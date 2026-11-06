@@ -270,6 +270,46 @@ impl Storage for StaleOnce {
         self.inner.ensure_schema().await
     }
 
+    async fn ensure_work_receipt_schema(&self) -> Result<(), StorageError> {
+        self.inner.ensure_work_receipt_schema().await
+    }
+
+    async fn work_receipt_projection_state(
+        &self,
+        scope: &Scope,
+    ) -> Result<hylla_storage::WorkReceiptProjectionState, StorageError> {
+        self.inner.work_receipt_projection_state(scope).await
+    }
+
+    async fn work_addressed_projection_state(
+        &self,
+        scope: &Scope,
+    ) -> Result<hylla_storage::WorkReceiptProjectionState, StorageError> {
+        self.inner.work_addressed_projection_state(scope).await
+    }
+
+    async fn publish_work_receipt_routes(
+        &self,
+        scope: &Scope,
+        generation: i64,
+        routes: &[hylla_storage::WorkReceiptRoute],
+    ) -> Result<bool, StorageError> {
+        self.inner
+            .publish_work_receipt_routes(scope, generation, routes)
+            .await
+    }
+
+    async fn publish_work_addressed_routes(
+        &self,
+        scope: &Scope,
+        generation: i64,
+        routes: &[hylla_storage::WorkAddressedRoute],
+    ) -> Result<bool, StorageError> {
+        self.inner
+            .publish_work_addressed_routes(scope, generation, routes)
+            .await
+    }
+
     async fn upsert_artifact(&self, r: &ArtifactRef, m: &ArtifactMeta) -> Result<(), StorageError> {
         self.inner.upsert_artifact(r, m).await
     }
@@ -303,6 +343,32 @@ impl Storage for StaleOnce {
 
     async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError> {
         self.inner.apply(cs).await
+    }
+
+    async fn apply_work_edit(
+        &self,
+        cs: ChangeSet<hylla_model::WorkEditPosition>,
+    ) -> Result<ApplyReport, StorageError> {
+        self.inner.apply_work_edit(cs).await
+    }
+
+    async fn apply_work_edit_forward(
+        &self,
+        cs: ChangeSet<hylla_model::WorkEditPosition>,
+        expect: CasExpectation,
+        receipts: Option<&[hylla_storage::WorkReceiptRoute]>,
+        addressed: Option<&[hylla_storage::WorkAddressedRoute]>,
+    ) -> Result<ApplyReport, StorageError> {
+        let landed = self
+            .inner
+            .apply_work_edit_forward(cs, expect, receipts, addressed)
+            .await;
+        let mut writes = self.writes.lock().expect("writes");
+        writes.0 += 1;
+        if landed.is_err() {
+            writes.1 += 1;
+        }
+        landed
     }
 
     async fn apply_cas(
@@ -487,6 +553,74 @@ async fn staged(path: &Utf8PathBuf, keys: &[&str]) -> (Arc<StaleOnce>, WorkGraph
         );
     }
     (stale, work, cards)
+}
+
+#[tokio::test]
+async fn fresh_stale_wrapper_initializes_and_preserves_work_projections() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let path = Utf8PathBuf::from_path_buf(tmp.path().join("work.db")).expect("utf8 path");
+    let (stale, work, _) = staged(&path, &[]).await;
+    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("work scope"));
+
+    assert!(
+        stale
+            .work_receipt_projection_state(&scope)
+            .await
+            .expect("receipt projection through wrapper")
+            .ready
+    );
+    assert!(
+        stale
+            .work_addressed_projection_state(&scope)
+            .await
+            .expect("addressed projection through wrapper")
+            .ready
+    );
+    assert_eq!(
+        stale.writes(),
+        (0, 0),
+        "initialization is not a guarded write"
+    );
+
+    let columns = DeclaredColumns::new(["todo"]).expect("declared columns");
+    let card = work
+        .create_card(
+            NewCard {
+                key: "fresh-wrapper".to_owned(),
+                author: orch(),
+                title: "Fresh wrapper".to_owned(),
+                column: "todo".to_owned(),
+                body: "A real addressed card".to_owned(),
+                to: vec!["builder".to_owned()],
+            },
+            &columns,
+        )
+        .await
+        .expect("create card through fresh wrapper");
+    assert_eq!(
+        stale
+            .get_node(&scope, &card.id)
+            .await
+            .expect("stored card")
+            .core
+            .id,
+        card.id
+    );
+    assert!(
+        stale
+            .work_receipt_projection_state(&scope)
+            .await
+            .expect("receipt projection after card write")
+            .ready
+    );
+    assert!(
+        stale
+            .work_addressed_projection_state(&scope)
+            .await
+            .expect("addressed projection after card write")
+            .ready
+    );
+    assert_eq!(stale.writes(), (1, 0), "only the card is a guarded write");
 }
 
 /// The victim built its mint against a head read before two rival writes, so it

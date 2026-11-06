@@ -228,6 +228,13 @@ impl hylla_enrich::EnrichmentStore for RealStore {
 /// `CasExpectation` pass through unchanged to the shared real SQLite store.
 #[async_trait]
 impl hylla_enrich::handlers::submit::EnrichmentSubmitStore for RealStore {
+    async fn enrichment_position(
+        &self,
+        _scope: &Scope,
+    ) -> Result<hylla_model::IngestPosition, hylla_enrich::HandlerError<Self::Error>> {
+        Ok(hylla_test_support::fixtures::fixture_position())
+    }
+
     async fn apply_enrichment_cas(
         &self,
         changes: ChangeSet,
@@ -328,7 +335,12 @@ async fn real_ingested_tier2_substrate_nodes_classify_graph_only() {
         .parse_file(&file_path)
         .expect("real bage parse of the tier-2 fixture");
     let build = CodeBuilder::new(&shared)
-        .build_file(&artifact, Snapshot::new(1), &parsed)
+        .build_file(
+            &artifact,
+            Snapshot::new(1),
+            hylla_test_support::fixtures::fixture_axes(),
+            &parsed,
+        )
         .await
         .expect("real CodeBuilder::build_file over the parsed fixture");
 
@@ -412,7 +424,12 @@ async fn containment_children_recalls_real_ingested_children_and_gate_rejects_be
         .parse_file(&file_path)
         .expect("real bage parse of the fixture file");
     let build = CodeBuilder::new(&shared)
-        .build_file(&artifact, Snapshot::new(1), &parsed)
+        .build_file(
+            &artifact,
+            Snapshot::new(1),
+            hylla_test_support::fixtures::fixture_axes(),
+            &parsed,
+        )
         .await
         .expect("real CodeBuilder::build_file over the parsed fixture");
     assert!(
@@ -422,6 +439,7 @@ async fn containment_children_recalls_real_ingested_children_and_gate_rejects_be
 
     let cs = ChangeSet {
         scope: scope.clone(),
+        position: hylla_test_support::fixtures::fixture_position(),
         evict_file_paths: Vec::new(),
         nodes: build.nodes,
         edges: build.edges,

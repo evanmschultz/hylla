@@ -307,6 +307,11 @@ mod tests {
         token: char,
     ) -> IngestCandidateApply {
         IngestCandidateApply {
+            position_request: hylla_storage::IngestPositionRequest {
+                scheme: hylla_model::ReleaseAxisScheme::SemverBitpack,
+                release: None,
+                git: hylla_storage::IngestGit::Gitless,
+            },
             artifact: artifact.clone(),
             expected_base,
             expected_mutation_epoch,

@@ -50,6 +50,7 @@ fn concept(segment: &str, content: &str) -> Node {
             split_label: None,
             structural_only: false,
         },
+        axes: hylla_test_support::fixtures::fixture_axes(),
         version: SnapshotWindow::open(Snapshot::committed(1).expect("c1")),
         enrichment: None,
     }
@@ -95,6 +96,7 @@ async fn a_lost_race_is_typed_drift_even_when_a_same_connection_read_overwrites_
     let b = racing_handle(&path).await;
     let probe = concept_id("reader-probe");
     a.apply(ChangeSet {
+        position: hylla_test_support::fixtures::fixture_position(),
         scope: Scope::Corpus,
         evict_file_paths: Vec::new(),
         nodes: vec![concept("reader-probe", "read by every reader")],
@@ -137,6 +139,7 @@ async fn a_lost_race_is_typed_drift_even_when_a_same_connection_read_overwrites_
             let segment = segment.clone();
             racers.push(tokio::spawn(async move {
                 let cs = ChangeSet {
+                    position: hylla_test_support::fixtures::fixture_position(),
                     scope: Scope::Corpus,
                     evict_file_paths: Vec::new(),
                     nodes: vec![concept(&segment, &format!("racer {racer}"))],

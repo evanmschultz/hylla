@@ -1174,6 +1174,9 @@ pub struct WorkingAdvanceReport {
 /// [`Storage::promote_working`] for the exact row semantics.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PromoteWorking {
+    /// Explicit release/git publication coordinates, independent of the edit band.
+    /// The full-ingest count stays at the latest published producer position.
+    pub position: hylla_model::IngestPosition,
     /// The artifact+branch whose working band is being committed. Selects the
     /// `scope_kind='artifact'` rows the promotion touches (GDD edits are always
     /// artifact-scoped code).
@@ -1520,6 +1523,8 @@ impl fmt::Display for IngestCheckpointState {
 /// Fully hydrated durable checkpoint for one artifact/branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IngestCheckpoint {
+    /// Exact authoritative position retained before publication.
+    pub provenance: crate::IngestProvenance,
     /// Artifact+branch owning the single retained row.
     pub artifact: ArtifactRef,
     /// Exact artifact head observed before candidate preparation; `None`
@@ -1561,6 +1566,8 @@ pub struct RetainedSummaryInvalidation {
 /// Complete candidate payload for the atomic structural+embedding transaction.
 #[derive(Debug, Clone, PartialEq)]
 pub struct IngestCandidateApply {
+    /// Declaration resolved against the published producer state under the write lock.
+    pub position_request: crate::IngestPositionRequest,
     /// Artifact+branch whose candidate is being applied.
     pub artifact: ArtifactRef,
     /// Exact artifact head expected inside the transaction.
@@ -1712,6 +1719,15 @@ pub trait Storage: Send + Sync {
     /// Absence means no candidate effects are recoverable. Adapters that do
     /// not implement the durable protocol fail loudly rather than returning
     /// `None`, which would falsely authorize an unsafe fresh apply.
+    /// Reads authoritative full-ingest clocks independently of GDD mappings.
+    async fn ingest_producer_state(
+        &self,
+        r: &ArtifactRef,
+    ) -> Result<crate::IngestProducerState, StorageError> {
+        let _ = r;
+        Err(StorageError::IngestCheckpointUnsupported)
+    }
+
     async fn ingest_checkpoint(
         &self,
         r: &ArtifactRef,
@@ -2133,6 +2149,25 @@ pub trait Storage: Send + Sync {
     /// not strictly forward of an open row is a LOUD reject, never a corrupt
     /// backward window.
     async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError>;
+
+    /// WORK rows carry edit positions and never allocate corpus ingest provenance.
+    async fn apply_work_edit(
+        &self,
+        _cs: ChangeSet<hylla_model::WorkEditPosition>,
+    ) -> Result<ApplyReport, StorageError> {
+        Err(StorageError::WorkReceiptProjectionUnsupported)
+    }
+
+    /// One WORK edit and its projections share the same forward CAS transaction.
+    async fn apply_work_edit_forward(
+        &self,
+        _cs: ChangeSet<hylla_model::WorkEditPosition>,
+        _expect: CasExpectation,
+        _receipts: Option<&[WorkReceiptRoute]>,
+        _addressed: Option<&[WorkAddressedRoute]>,
+    ) -> Result<ApplyReport, StorageError> {
+        Err(StorageError::WorkReceiptProjectionUnsupported)
+    }
 
     /// The compare-and-set variant of [`Storage::apply`] (SPEC §6.7.6.2),
     /// serving seven writers selected by [`CasExpectation::intent`]:
@@ -3334,6 +3369,18 @@ mod tests {
 
     /// A `depends_on/calls` edge fixture for the edge working-band accessor +
     /// fingerprint tests.
+    fn fixture_position() -> hylla_model::IngestPosition {
+        hylla_model::IngestPosition {
+            release: hylla_model::ReleasePosition {
+                scheme: hylla_model::ReleaseAxisScheme::SemverBitpack,
+                value: 1 << 42,
+                draft: false,
+            },
+            git: Some(17),
+            snapshot: hylla_model::IngestCount::try_from(37).unwrap(),
+        }
+    }
+
     fn edge_fixture() -> Edge {
         use hylla_model::{NodeIdBuilder, SnapshotWindow};
         let a = ArtifactRef::new("github.com/hylla-io/edge-fixture", "main").expect("ref");
@@ -3349,6 +3396,7 @@ mod tests {
             veracity: None,
             span: None,
             version: SnapshotWindow::open(Snapshot::working(2, 1).expect("working(2,1)")),
+            axes: hylla_model::AxisWindows::open(fixture_position()).unwrap(),
         }
     }
 
@@ -3671,6 +3719,7 @@ mod tests {
             IngestDigest::new("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
                 .unwrap();
         let changes = ChangeSet {
+            position: fixture_position(),
             scope: Scope::Artifact(artifact.clone()),
             evict_file_paths: Vec::new(),
             nodes: Vec::new(),
@@ -3688,6 +3737,11 @@ mod tests {
         assert!(matches!(
             store
                 .apply_ingest_candidate(IngestCandidateApply {
+                    position_request: crate::IngestPositionRequest {
+                        scheme: hylla_model::ReleaseAxisScheme::SemverBitpack,
+                        release: None,
+                        git: crate::IngestGit::Gitless,
+                    },
                     artifact: artifact.clone(),
                     expected_base: None,
                     expected_mutation_epoch: 0,
@@ -3810,6 +3864,7 @@ mod tests {
                     structural_only: false,
                 },
                 version: SnapshotWindow::open(Snapshot::committed(2).unwrap()),
+                axes: hylla_model::AxisWindows::open(fixture_position()).unwrap(),
                 enrichment: None,
             },
             expected_snapshot: Snapshot::committed(2).unwrap(),
@@ -3829,6 +3884,7 @@ mod tests {
             veracity: None,
             span: None,
             version: SnapshotWindow::open(Snapshot::working(2, 1).unwrap()),
+            axes: hylla_model::AxisWindows::open(fixture_position()).unwrap(),
         };
 
         let refused = [
@@ -3881,6 +3937,7 @@ mod tests {
             .segment("concept")
             .build();
         let changes = ChangeSet {
+            position: fixture_position(),
             scope: Scope::Corpus,
             evict_file_paths: Vec::new(),
             nodes: Vec::new(),

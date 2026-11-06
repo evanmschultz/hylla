@@ -2020,6 +2020,7 @@ mod tests {
                 ..Default::default()
             },
             version: SnapshotWindow::open(version_start),
+            axes: hylla_test_support::fixtures::fixture_axes(),
             enrichment: None,
         }
     }

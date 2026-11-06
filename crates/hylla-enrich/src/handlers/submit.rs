@@ -48,6 +48,14 @@ use crate::summary_embed::SummaryEmbedder;
 /// the target/child/frontier race this port closes.
 #[async_trait]
 pub trait EnrichmentSubmitStore: EnrichmentStore {
+    /// Reads the published scope position without allocating another full ingest.
+    async fn enrichment_position(
+        &self,
+        _scope: &Scope,
+    ) -> Result<hylla_model::IngestPosition, HandlerError<Self::Error>> {
+        Err(HandlerError::MissingPublicationPosition)
+    }
+
     /// Applies one atomic enrichment-submit compare-and-set together with the
     /// summary's own vector.
     ///
@@ -177,6 +185,8 @@ pub async fn submit_summary<S: EnrichmentSubmitStore>(
     let mut updated = context.node;
     updated.enrichment = Some(enrichment);
 
+    let position = store.enrichment_position(scope).await?;
+
     // Ahead of the write: a provider fault here must leave the node exactly as
     // it was, not a summary nobody can search for.
     let summary_embedding = embedder
@@ -186,6 +196,7 @@ pub async fn submit_summary<S: EnrichmentSubmitStore>(
 
     let cs = ChangeSet {
         scope: scope.clone(),
+        position,
         evict_file_paths: Vec::new(),
         nodes: vec![updated],
         edges: Vec::new(),
@@ -274,6 +285,13 @@ mod tests {
 
     #[async_trait]
     impl EnrichmentSubmitStore for SqliteStorage {
+        async fn enrichment_position(
+            &self,
+            _scope: &Scope,
+        ) -> Result<hylla_model::IngestPosition, HandlerError<Self::Error>> {
+            Ok(hylla_test_support::fixtures::fixture_publication_position())
+        }
+
         async fn apply_enrichment_cas(
             &self,
             changes: ChangeSet,
@@ -324,6 +342,7 @@ mod tests {
                 split_label: None,
                 structural_only: false,
             },
+            axes: hylla_test_support::fixtures::fixture_axes(),
             version: SnapshotWindow::open(Snapshot::new(version)),
             enrichment: None,
         }
@@ -341,6 +360,7 @@ mod tests {
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
             span: None,
+            axes: hylla_test_support::fixtures::fixture_axes(),
             version: SnapshotWindow::open(Snapshot::new(version)),
         }
     }
@@ -379,6 +399,7 @@ mod tests {
         let child = node(&artifact, "child", "code.Function", 1);
         let cs = ChangeSet {
             scope: scope.clone(),
+            position: hylla_test_support::fixtures::fixture_position(),
             evict_file_paths: Vec::new(),
             nodes: vec![parent.clone(), child.clone()],
             edges: vec![contains_edge(&artifact, "parent", "child", 1)],
@@ -432,6 +453,14 @@ mod tests {
             .get_node(&scope, &parent.core.id)
             .await
             .expect("get_node");
+        assert_eq!(
+            stored_parent.axes, parent.axes,
+            "summary retains every axis endpoint"
+        );
+        assert_eq!(
+            stored_parent.version, parent.version,
+            "summary retains the edit clock"
+        );
         let enrichment = stored_parent.enrichment.expect("enrichment written");
         assert_eq!(enrichment.status, EnrichmentStatus::Enriched);
         assert_eq!(enrichment.review_pass, 1);
@@ -450,6 +479,7 @@ mod tests {
         storage
             .apply(ChangeSet {
                 scope: scope.clone(),
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![leaf.clone()],
                 edges: Vec::new(),
@@ -479,6 +509,7 @@ mod tests {
         storage
             .apply(ChangeSet {
                 scope: scope.clone(),
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![leaf.clone()],
                 edges: Vec::new(),
@@ -507,6 +538,11 @@ mod tests {
             .get_node(&scope, &leaf.core.id)
             .await
             .expect("get_node");
+        assert_eq!(
+            stored.axes, leaf.axes,
+            "re-review never reopens the ingest axes"
+        );
+        assert_eq!(stored.version, leaf.version);
         assert_eq!(stored.enrichment.expect("enrichment").review_pass, 2);
     }
 
@@ -549,6 +585,7 @@ mod tests {
         storage
             .apply(ChangeSet {
                 scope: scope.clone(),
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: nodes.clone(),
                 edges: vec![Edge {
@@ -621,6 +658,7 @@ mod tests {
         storage
             .apply(ChangeSet {
                 scope: scope.clone(),
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![parent.clone(), child.clone(), leaf.clone()],
                 edges: vec![contains_edge(&artifact, "parent", "child", 1)],
@@ -661,6 +699,7 @@ mod tests {
         storage
             .apply(ChangeSet {
                 scope: scope.clone(),
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![target.clone()],
                 edges: Vec::new(),
@@ -714,6 +753,7 @@ mod tests {
         storage
             .apply(ChangeSet {
                 scope: scope.clone(),
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![parent.clone(), child.clone()],
                 edges: vec![contains_edge(&artifact, "parent", "child", version)],
@@ -791,6 +831,7 @@ mod tests {
         storage
             .apply(ChangeSet {
                 scope: scope.clone(),
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![frontier.clone()],
                 edges: Vec::new(),
@@ -810,6 +851,7 @@ mod tests {
         storage
             .apply(ChangeSet {
                 scope: scope.clone(),
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![added],
                 edges: vec![contains_edge(&artifact, "frontier", "added", version)],

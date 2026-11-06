@@ -24,6 +24,7 @@ use pretty_assertions::assert_eq;
 use smol_str::SmolStr;
 
 mod engine_guard;
+mod positions;
 
 const LIVE: Snapshot = Snapshot(Snapshot::SCALE);
 const AT: Snapshot = Snapshot(2 * Snapshot::SCALE);
@@ -58,6 +59,7 @@ fn concept_node(sense_id: &ConceptSenseId, name: &str) -> Node {
             split_label: None,
             structural_only: false,
         },
+        axes: hylla_model::AxisWindows::open(positions::initial()).unwrap(),
         version: SnapshotWindow::open(LIVE),
         enrichment: None,
     }
@@ -78,6 +80,7 @@ fn member_node(artifact: &ArtifactRef, segment: &str) -> Node {
             split_label: None,
             structural_only: false,
         },
+        axes: hylla_model::AxisWindows::open(positions::initial()).unwrap(),
         version: SnapshotWindow::open(LIVE),
         enrichment: None,
     }
@@ -95,6 +98,7 @@ fn expresses(member: &NodeId, sense_id: &ConceptSenseId, artifact: &ArtifactRef)
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         span: None,
+        axes: hylla_model::AxisWindows::open(positions::initial()).unwrap(),
         version: SnapshotWindow::open(LIVE),
     }
 }
@@ -109,6 +113,7 @@ async fn seed(
     Storage::apply(
         store,
         ChangeSet {
+            position: positions::initial(),
             scope: Scope::Corpus,
             evict_file_paths: Vec::new(),
             nodes: vec![concept_node(&from, "alpha"), concept_node(&to, "beta")],
@@ -125,6 +130,7 @@ async fn seed(
         Storage::apply(
             store,
             ChangeSet {
+                position: positions::initial(),
                 scope: Scope::Artifact(artifact.clone()),
                 evict_file_paths: Vec::new(),
                 nodes: vec![member.clone()],
@@ -169,7 +175,17 @@ async fn merge_write(
         concepts: vec![concept_node(from, "alpha"), concept_node(to, "beta")],
         aliases: Vec::new(),
     };
-    lower(&plan, &live, to, AT).expect("lower merge")
+    lower(
+        &plan,
+        &live,
+        to,
+        AT,
+        &positions::refine([
+            &ArtifactRef::new("github.com/me/one", "main").unwrap(),
+            &ArtifactRef::new("github.com/me/two", "main").unwrap(),
+        ]),
+    )
+    .expect("lower merge")
 }
 
 async fn live_expresses(store: &SqliteStorage, sense_id: &ConceptSenseId) -> Vec<Edge> {
@@ -284,7 +300,17 @@ async fn a_repoint_lands_with_no_corpus_batch() {
         concepts: vec![concept_node(&from, "alpha"), concept_node(&to, "beta")],
         aliases: Vec::new(),
     };
-    let write = lower(&plan, &live, &to, AT).expect("lower repoint");
+    let write = lower(
+        &plan,
+        &live,
+        &to,
+        AT,
+        &positions::refine([
+            &ArtifactRef::new("github.com/me/one", "main").unwrap(),
+            &ArtifactRef::new("github.com/me/two", "main").unwrap(),
+        ]),
+    )
+    .expect("lower repoint");
     assert!(write.corpus.is_none(), "a repoint mutates no corpus row");
     assert!(write.retirements.is_empty());
 
@@ -315,6 +341,7 @@ async fn a_split_fans_two_artifacts_to_two_different_senses() {
     Storage::apply(
         &store,
         ChangeSet {
+            position: positions::initial(),
             scope: Scope::Corpus,
             evict_file_paths: Vec::new(),
             nodes: vec![concept_node(&third, "gamma")],
@@ -356,7 +383,17 @@ async fn a_split_fans_two_artifacts_to_two_different_senses() {
         ],
         aliases: Vec::new(),
     };
-    let write = lower(&plan, &live, &from, AT).expect("lower split");
+    let write = lower(
+        &plan,
+        &live,
+        &from,
+        AT,
+        &positions::refine([
+            &ArtifactRef::new("github.com/me/one", "main").unwrap(),
+            &ArtifactRef::new("github.com/me/two", "main").unwrap(),
+        ]),
+    )
+    .expect("lower split");
     assert_eq!(write.memberships.len(), 2, "one batch per artifact scope");
     assert!(write.retirements.is_empty(), "a split retires nothing");
 
@@ -402,7 +439,17 @@ async fn a_prune_of_an_empty_sense_lands_corpus_only() {
         concepts: vec![concept_node(&to, "beta")],
         aliases: Vec::new(),
     };
-    let write = lower(&plan, &live, &to, AT).expect("lower prune");
+    let write = lower(
+        &plan,
+        &live,
+        &to,
+        AT,
+        &positions::refine([
+            &ArtifactRef::new("github.com/me/one", "main").unwrap(),
+            &ArtifactRef::new("github.com/me/two", "main").unwrap(),
+        ]),
+    )
+    .expect("lower prune");
     assert!(write.memberships.is_empty(), "a prune touches no artifact");
 
     Storage::apply_concept_refine(&store, write)

@@ -106,6 +106,7 @@ fn located_node(a: &ArtifactRef, segment: &str, snapshot: i64) -> Node {
             structural_only: false,
         },
         version: SnapshotWindow::open(Snapshot::new(snapshot)),
+        axes: hylla_test_support::fixtures::fixture_axes(),
         enrichment: None,
     }
 }
@@ -131,12 +132,14 @@ fn corpus_node(segment: &str, snapshot: i64) -> Node {
             structural_only: false,
         },
         version: SnapshotWindow::open(Snapshot::new(snapshot)),
+        axes: hylla_test_support::fixtures::fixture_axes(),
         enrichment: None,
     }
 }
 
 fn changeset(scope: Scope, nodes: Vec<Node>) -> ChangeSet {
     ChangeSet {
+        position: hylla_test_support::fixtures::fixture_position(),
         scope,
         evict_file_paths: Vec::new(),
         nodes,
@@ -455,6 +458,7 @@ async fn promote_sweep_retires_only_the_promoted_scope() {
         .expect("S1 working close");
     let promote = storage
         .promote_working(PromoteWorking {
+            position: hylla_test_support::fixtures::fixture_publication_position(),
             artifact: s1.clone(),
             band: 2,
             version: None,
@@ -625,6 +629,7 @@ async fn promote_sweep_bounds_each_embedding_by_its_own_scope_node() {
         .expect("working close");
     let promote = storage
         .promote_working(PromoteWorking {
+            position: hylla_test_support::fixtures::fixture_publication_position(),
             artifact: s1.clone(),
             band: 2,
             version: None,
@@ -836,6 +841,7 @@ async fn promote_sweep_verification_uses_the_embeddings_own_scope_node() {
         .expect("working close");
     let promote = storage
         .promote_working(PromoteWorking {
+            position: hylla_test_support::fixtures::fixture_publication_position(),
             artifact: s1.clone(),
             band: 2,
             version: None,

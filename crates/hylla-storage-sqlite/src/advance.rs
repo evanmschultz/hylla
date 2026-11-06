@@ -6,7 +6,7 @@
 //! row — per keystroke (the Go G3/G5 "one integer per edit" tar pit). Session
 //! identity is INFERRED FROM THE OPEN ROW'S BAND, never a session handle:
 //!
-//! - open row COMMITTED (`version_start` on a band boundary, `is_working() ==
+//! - open row COMMITTED (`edit_start` on a band boundary, `is_working() ==
 //!   false`) ⇒ the session's FIRST edit: the committed row is closed at
 //!   `working(N,1)` and ONE new working row is inserted at `working(N,1)`,
 //!   carrying the committed row's enrichment forward. This is the ONLY history
@@ -18,7 +18,7 @@
 //! The compare-and-set (BOTH working snapshot AND `region_hash`, read inside
 //! one `IMMEDIATE` transaction so the check-then-write is race-free) mirrors
 //! [`crate::SqliteStorage::apply_cas`]'s gate, but the mutation is an
-//! in-place `UPDATE` of `version_start`, deliberately NOT the close+insert of
+//! in-place `UPDATE` of `edit_start`, deliberately NOT the close+insert of
 //! `apply` (which would create the history row this primitive exists to avoid).
 //!
 //! [`advance_working_set`](SqliteStorage::advance_working_set) also folds in a
@@ -36,7 +36,7 @@
 //! the FIRST working row for an identity that has NO open row yet, at the
 //! caller-derived `working(N, seq)`. It is the create/move-dest write path that
 //! keeps a whole-file leg off `apply`'s committed-only guard (which typed-rejects
-//! any working-band `version_start` once the artifact has committed history).
+//! any working-band `edit_start` once the artifact has committed history).
 //! Unlike an advance/close it runs no prior-row CAS — its gate is open-row
 //! ABSENCE (an existing open row is a LOUD [`WorkingAdvanceConflict::AlreadyOpen`]
 //! reject). Opens, advances, and closes mix freely in ONE all-or-nothing fold
@@ -160,7 +160,7 @@ fn canonical_confidence(confidence: f32) -> f32 {
 /// `true` for a primary-key / unique constraint failure (SQLite EXTENDED
 /// codes `SQLITE_CONSTRAINT_PRIMARYKEY` 1555 / `SQLITE_CONSTRAINT_UNIQUE`
 /// 2067). An OPEN INSERT that
-/// hits one means the caller reused an existing row's `version_start`; the
+/// hits one means the caller reused an existing row's `edit_start`; the
 /// forward guard normally prevents it, but a raced re-open must map to a
 /// branchable `SeqReused` conflict rather than an opaque `Backend` (ruling 3).
 fn is_pk_unique_violation(err: &SqliteError) -> bool {
@@ -190,7 +190,7 @@ fn validate_edge_identity(
 }
 
 /// Derives the NEW working snapshot (+`first_edit`) an op moves to — for an
-/// advance the row's new `version_start`, for a close the `working(N, next
+/// advance the row's new `edit_start`, for a close the `working(N, next
 /// seq)` its window is closed AT. Seq exhaustion (`seq == SCALE-1`) fails LOUD
 /// via `Snapshot::working`'s range guard, never a silent wrap into band N+1.
 ///
@@ -239,17 +239,17 @@ fn derive_new_snapshot(
 ///
 /// The band is the `MAX` over FIVE committed signals, unioned so NO commit path
 /// can advance committed truth without moving this value (the pre-fix
-/// nodes-`version_start`-only scan missed delete-only / edge-only / EMPTY
-/// promotes, whose committed advance rides the mapping or a `version_end`
-/// boundary with no new `version_start` — the executed P5/P6 dead-end where the
+/// nodes-`edit_start`-only scan missed delete-only / edge-only / EMPTY
+/// promotes, whose committed advance rides the mapping or a `edit_end`
+/// boundary with no new `edit_start` — the executed P5/P6 dead-end where the
 /// next session re-minted the RETIRED band into an uncommittable edit):
-/// - (a) committed NODE `version_start`s (`% SCALE == 0`);
-/// - (b) committed EDGE `version_start`s (edges are mint-only today but
+/// - (a) committed NODE `edit_start`s (`% SCALE == 0`);
+/// - (b) committed EDGE `edit_start`s (edges are mint-only today but
 ///   `promote_working` re-stamps them to `committed(N+1)`, so a delete-only /
 ///   edge-only commit's head lives HERE);
 /// - (c) committed `version_END` boundaries (`% SCALE == 0`), nodes AND edges —
 ///   a delete-only commit re-stamps its pre-session close to `committed(N+1)`
-///   with NO new `version_start`, so the closed boundary IS the head signal (P5);
+///   with NO new `edit_start`, so the closed boundary IS the head signal (P5);
 /// - (d) the artifact's `snapshot_versions` mapping bands — an EMPTY promote
 ///   advances committed truth ONLY through the write-once mapping (no row moves
 ///   at all), so the mapping band is the sole head signal there (P6).
@@ -276,21 +276,21 @@ pub(crate) fn artifact_head_committed_band(
     // keyed), so its arm keys on `(artifact_id, branch)` alone.
     let mut stmt = tx.prepare(
         "SELECT MAX(band) FROM (
-                 SELECT MAX(version_start / ?1) AS band FROM nodes
+                 SELECT MAX(edit_start / ?1) AS band FROM nodes
                   WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                    AND version_start % ?1 = 0
+                    AND edit_start % ?1 = 0
                  UNION ALL
-                 SELECT MAX(version_start / ?1) FROM edges
+                 SELECT MAX(edit_start / ?1) FROM edges
                   WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                    AND version_start % ?1 = 0
+                    AND edit_start % ?1 = 0
                  UNION ALL
-                 SELECT MAX(version_end / ?1) FROM nodes
+                 SELECT MAX(edit_end / ?1) FROM nodes
                   WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                    AND version_end IS NOT NULL AND version_end % ?1 = 0
+                    AND edit_end IS NOT NULL AND edit_end % ?1 = 0
                  UNION ALL
-                 SELECT MAX(version_end / ?1) FROM edges
+                 SELECT MAX(edit_end / ?1) FROM edges
                   WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                    AND version_end IS NOT NULL AND version_end % ?1 = 0
+                    AND edit_end IS NOT NULL AND edit_end % ?1 = 0
                  UNION ALL
                  SELECT MAX(snapshot / ?1) FROM snapshot_versions
                   WHERE artifact_id = ?3 AND branch = ?4 AND snapshot % ?1 = 0
@@ -316,7 +316,7 @@ struct AdvancePlan {
     /// First edit (close committed + insert one working row) vs in-place
     /// UPDATE of an already-open working row.
     first_edit: bool,
-    /// The open row's current `version_start` — the UPDATE/close CAS guard.
+    /// The open row's current `edit_start` — the UPDATE/close CAS guard.
     open_start: i64,
     /// The committed row's enrichment blob, carried forward on a first edit
     /// (structural edit never mints or drops enrichment). `None`/ignored for
@@ -332,6 +332,8 @@ struct AdvancePlan {
     /// wrote stays labelled. An OPEN carries the fresh node's own label, or its
     /// artifact's when the artifact is labelled.
     carried_structural_only: bool,
+    /// An edit does not advance any full-ingest axis.
+    carried_axes: hylla_model::AxisWindows,
 }
 
 /// CAS read leg for ONE op (advance OR close): reads its single open row under
@@ -402,14 +404,15 @@ fn validate_and_plan(tx: &Connection, op: &WorkingSetOp) -> Result<AdvancePlan, 
         // casts to BLOB so it sees the bytes that were written: `kind`,
         // `name` (a tier-2 node's is its whole source expression) and
         // `content` may each legally contain U+0000 (`crate::text`).
-        "SELECT version_start, locator_json, enrichment_json, veracity,
+        "SELECT edit_start, locator_json, enrichment_json, veracity,
                     CAST(kind AS BLOB) AS kind,
                     CAST(name AS BLOB) AS name,
                     CAST(content AS BLOB) AS content,
-                    structural_only
+                    structural_only,
+                    version_start, version_end, git_start, git_end, snapshot_start, snapshot_end
              FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-               AND version_end IS NULL",
+               AND edit_end IS NULL AND snapshot_end = 9223372036854775807",
     )?;
     let mut rows = stmt.query((scope_kind, artifact_id, branch, node_id))?;
 
@@ -428,6 +431,7 @@ fn validate_and_plan(tx: &Connection, op: &WorkingSetOp) -> Result<AdvancePlan, 
         .ok_or_else(|| SqliteError::CorruptRow("node name is NULL".to_string()))?;
     let open_content: Option<String> = crate::text::blob_text(row, 6, "content")?;
     let carried_structural_only = crate::reads::structural_only_from(row.get(7)?)?;
+    let carried_axes = crate::temporal::row_windows(row, 8)?;
 
     // Exactly-one-open-row is the crate's identity invariant; a second open row
     // is corrupt lineage, surfaced loudly rather than advancing an arbitrary
@@ -495,6 +499,7 @@ fn validate_and_plan(tx: &Connection, op: &WorkingSetOp) -> Result<AdvancePlan, 
         carried_enrichment,
         carried_veracity,
         carried_structural_only,
+        carried_axes,
     })
 }
 
@@ -512,7 +517,7 @@ fn validate_and_plan_open(tx: &Connection, o: &WorkingOpen) -> Result<AdvancePla
     let id = &o.node.core.id;
     let open_at = o.node.version.version_start;
 
-    // An open mints a fresh HEAD row (`version_end` is written NULL): a caller
+    // An open mints a fresh HEAD row (`edit_end` is written NULL): a caller
     // that supplied a CLOSED window would have it silently coerced open, so a
     // `Some(_)` end is a LOUD reject (F-D3s-1a-2 ruling 3).
     if o.node.version.version_end.is_some() {
@@ -561,15 +566,15 @@ fn validate_and_plan_open(tx: &Connection, o: &WorkingOpen) -> Result<AdvancePla
     // Anti-clobber gate (open-row ABSENCE) + FORWARD guard in ONE aggregate read
     // under the write lock (race-free check-then-insert): the identity must have
     // NO open row, and the fresh open must land STRICTLY forward of every prior
-    // window boundary (max open `version_start` or max closed `version_end`) — a
+    // window boundary (max open `edit_start` or max closed `edit_end`) — a
     // backward re-open would put TWO rows in scope at one `as_of` (the DL-63-dead
     // overlap; runtime-proven probe S1). An all-rows aggregate always returns one
     // row (counts 0 / MAX NULL for a fresh identity).
     let mut stmt = tx.prepare(
         "SELECT
-                 COUNT(*) FILTER (WHERE version_end IS NULL),
-                 MAX(version_start),
-                 MAX(version_end)
+                 COUNT(*) FILTER (WHERE edit_end IS NULL AND snapshot_end = 9223372036854775807),
+                 MAX(edit_start),
+                 MAX(edit_end)
              FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4",
     )?;
@@ -633,6 +638,7 @@ fn validate_and_plan_open(tx: &Connection, o: &WorkingOpen) -> Result<AdvancePla
         // has no predecessor row to inherit an external-fact weight from.
         carried_veracity: o.node.core.veracity.map(f64::from),
         carried_structural_only: o.node.core.structural_only || artifact_structural_only,
+        carried_axes: o.node.axes,
     })
 }
 
@@ -643,7 +649,7 @@ fn validate_and_plan_open(tx: &Connection, o: &WorkingOpen) -> Result<AdvancePla
 /// caller-carried `veracity` verbatim. Shared by an
 /// advance's first-edit close+insert and an OPEN's create/move-dest insert — the
 /// two write legs that mint a brand-new working row. A plain INSERT (never an
-/// upsert): the caller already proved the target `version_start` is free (a
+/// upsert): the caller already proved the target `edit_start` is free (a
 /// first edit closed the committed row; an open asserted no open row and lands
 /// strictly above closed history), so a PK collision here is a real invariant
 /// break the backend surfaces LOUD rather than a silent `DO UPDATE` resurrection.
@@ -676,17 +682,21 @@ fn insert_working_row(
     let veracity = plan.carried_veracity;
     let split_label_json = crate::reads::split_label_json(node.core.split_label.as_ref())?;
     let structural_only = i64::from(plan.carried_structural_only || node.core.structural_only);
+    let axes = plan.carried_axes.endpoints();
+    let external_calls_json = serde_json::to_string(&node.core.external_calls)?;
     tx.execute(
         "INSERT INTO nodes
             (scope_kind, artifact_id, branch, node_id, kind, name, file_path,
-             locator_json, version_start, version_end, enrichment_json,
+             locator_json, edit_start, edit_end, enrichment_json,
              enrichment_status, review_due, review_pass, content, veracity,
-             split_label_json, structural_only)
+             split_label_json, structural_only,
+             version_start, version_end, git_start, git_end, snapshot_start, snapshot_end,
+             embedding_rejected, external_calls_json)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, ?10,
              json_extract(?10, '$.status'),
              json_extract(?10, '$.review_due'),
              json_extract(?10, '$.review_pass'),
-             ?11, ?12, ?13, ?14)",
+             ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
         rusqlite::params![
             scope_kind,
             artifact_id,
@@ -702,11 +712,19 @@ fn insert_working_row(
             veracity,
             split_label_json,
             structural_only,
+            axes.version_start,
+            axes.version_end,
+            axes.git_start,
+            axes.git_end,
+            axes.snapshot_start,
+            axes.snapshot_end,
+            i64::from(node.core.embedding_rejected),
+            external_calls_json,
         ],
     )
     .map_err(|e| {
         // A PK/unique collision here = the caller reused an existing row's
-        // `version_start` (the forward guard normally rules this out): map to a
+        // `edit_start` (the forward guard normally rules this out): map to a
         // branchable `SeqReused` conflict, never an opaque `Backend` (ruling 3).
         let err = SqliteError::from(e);
         if is_pk_unique_violation(&err) {
@@ -755,16 +773,16 @@ fn execute_plan(
 
         // CLOSE (DL-11 mid-session delete): close the open row's window at
         // `working(N, next seq)` with NO successor row — the node is invisible
-        // at HEAD (`version_end IS NOT NULL`) yet still resolvable at a prior
+        // at HEAD (`edit_end IS NOT NULL`) yet still resolvable at a prior
         // committed `as_of`. The forward guard runs through the domain model
-        // (never a raw `<`); the `version_start = open_start` guard makes a
+        // (never a raw `<`); the `edit_start = open_start` guard makes a
         // 0-row close impossible (the CAS already proved the open row).
         WorkingSetOp::Close(_) => {
             SnapshotWindow::open(op.expected_snapshot()).close(new_snapshot)?;
             tx.execute(
-                "UPDATE nodes SET version_end = ?1
+                "UPDATE nodes SET edit_end = ?1
                  WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4 AND node_id = ?5
-                   AND version_start = ?6 AND version_end IS NULL",
+                   AND edit_start = ?6 AND edit_end IS NULL AND snapshot_end = 9223372036854775807",
                 (
                     new_snapshot.value(),
                     scope_kind,
@@ -784,9 +802,9 @@ fn execute_plan(
             // (structural edit never mints or drops enrichment).
             SnapshotWindow::open(req.expected_snapshot).close(new_snapshot)?;
             tx.execute(
-                "UPDATE nodes SET version_end = ?1
+                "UPDATE nodes SET edit_end = ?1
                  WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4 AND node_id = ?5
-                   AND version_start = ?6 AND version_end IS NULL",
+                   AND edit_start = ?6 AND edit_end IS NULL AND snapshot_end = 9223372036854775807",
                 (
                     new_snapshot.value(),
                     scope_kind,
@@ -804,7 +822,7 @@ fn execute_plan(
             // IN-PLACE advance: UPDATE the open working row's snapshot + content
             // fields; NO new row (the identity's row count is unchanged) and the
             // enrichment columns are left intact (a working edit never rewrites
-            // enrichment). The `version_start = ?` guard makes a 0-row update
+            // enrichment). The `edit_start = ?` guard makes a 0-row update
             // impossible (the CAS already proved the open row), never silent.
             let node = &req.node;
             let new_file_path = node
@@ -826,10 +844,10 @@ fn execute_plan(
             // `apply`). It travels with the row untouched.
             tx.execute(
                 "UPDATE nodes
-                    SET version_start = ?1, kind = ?2, name = ?3, file_path = ?4,
+                    SET edit_start = ?1, kind = ?2, name = ?3, file_path = ?4,
                         locator_json = ?5, content = ?6
                  WHERE scope_kind = ?7 AND artifact_id = ?8 AND branch = ?9 AND node_id = ?10
-                   AND version_start = ?11 AND version_end IS NULL",
+                   AND edit_start = ?11 AND edit_end IS NULL AND snapshot_end = 9223372036854775807",
                 (
                     new_snapshot.value(),
                     node.core.kind.as_str(),
@@ -856,14 +874,14 @@ fn execute_plan(
 /// One EDGE op's VALIDATED plan (D3s-1a) — the edge counterpart of
 /// [`AdvancePlan`]. An `EdgeOpen` plans a fresh INSERT (`open_start` unused,
 /// `windows_closed = 0`); an `EdgeClose` plans a bare window-close
-/// (`open_start` = the open row's `version_start` CAS guard, `windows_closed =
+/// (`open_start` = the open row's `edit_start` CAS guard, `windows_closed =
 /// 1`). Produced by the read leg ([`validate_and_plan_edge`]), consumed by the
 /// write leg ([`execute_edge_plan`]) so all CAS runs before any write.
 struct EdgePlan {
     /// The working snapshot the row opens at (`EdgeOpen`) or is closed AT
     /// (`EdgeClose`).
     new_snapshot: Snapshot,
-    /// The open row's current `version_start` — the `EdgeClose` UPDATE CAS
+    /// The open row's current `edit_start` — the `EdgeClose` UPDATE CAS
     /// guard (`0`/ignored for an `EdgeOpen`, which INSERTs a fresh row).
     open_start: i64,
 }
@@ -963,9 +981,9 @@ fn validate_and_plan_edge_open(
     // of every prior boundary (ruling 2, kills probe S1's edge overlap).
     let mut stmt = tx.prepare(
         "SELECT
-                 COUNT(*) FILTER (WHERE version_end IS NULL),
-                 MAX(version_start),
-                 MAX(version_end)
+                 COUNT(*) FILTER (WHERE edit_end IS NULL AND snapshot_end = 9223372036854775807),
+                 MAX(edit_start),
+                 MAX(edit_end)
              FROM edges
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                AND from_id = ?4 AND to_id = ?5 AND edge_family = ?6 AND relation_kind = ?7",
@@ -1009,7 +1027,7 @@ fn validate_and_plan_edge_open(
 /// [`edge_content_fingerprint`] (`ContentHash`) — the locator-less drift guard
 /// replacing a node's `region_hash`. Missing ⇒ `NoOpenRow`, duplicated ⇒
 /// `MultipleOpenRows`. Plans the window-close at `working(N, next seq)` derived
-/// from the open row's actual `version_start`.
+/// from the open row's actual `edit_start`.
 fn validate_and_plan_edge_close(
     tx: &Connection,
     c: &WorkingEdgeClose,
@@ -1018,10 +1036,10 @@ fn validate_and_plan_edge_close(
     let relation_kind = c.relation_kind.as_deref().unwrap_or("");
 
     let mut stmt = tx.prepare(
-        "SELECT version_start, algo_provenance, confidence, confidence_tier FROM edges
+        "SELECT edit_start, algo_provenance, confidence, confidence_tier FROM edges
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                AND from_id = ?4 AND to_id = ?5 AND edge_family = ?6 AND relation_kind = ?7
-               AND version_end IS NULL",
+               AND edit_end IS NULL AND snapshot_end = 9223372036854775807",
     )?;
     let mut rows = stmt.query((
         scope_kind,
@@ -1159,9 +1177,11 @@ fn execute_edge_plan(
             tx.execute(
                 "INSERT INTO edges
                     (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind,
-                     algo_provenance, confidence, confidence_tier, veracity, version_start, version_end,
-                     span_ordinal, span_start, span_end)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, NULL, ?13, ?14, ?15)",
+                     algo_provenance, confidence, confidence_tier, veracity, edit_start, edit_end,
+                     span_ordinal, span_start, span_end,
+                     version_start, version_end, git_start, git_end, snapshot_start, snapshot_end)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, NULL, ?13, ?14, ?15,
+                         ?16, ?17, ?18, ?19, ?20, ?21)",
                 rusqlite::params![
                     scope_kind,
                     artifact_id,
@@ -1180,10 +1200,16 @@ fn execute_edge_plan(
                     span_ordinal,
                     span_start,
                     span_end,
+                    edge.axes.endpoints().version_start,
+                    edge.axes.endpoints().version_end,
+                    edge.axes.endpoints().git_start,
+                    edge.axes.endpoints().git_end,
+                    edge.axes.endpoints().snapshot_start,
+                    edge.axes.endpoints().snapshot_end,
                 ],
             )
             .map_err(|e| {
-                // PK/unique collision ⇒ reused `version_start` on this identity:
+                // PK/unique collision ⇒ reused `edit_start` on this identity:
                 // branchable `SeqReused`, never opaque `Backend` (ruling 3).
                 let err = SqliteError::from(e);
                 if is_pk_unique_violation(&err) {
@@ -1206,17 +1232,17 @@ fn execute_edge_plan(
 
         // EDGECLOSE: close the open row's window at working(N, next seq) with NO
         // successor row. Forward guard through the domain model (never a raw
-        // `<`); the `version_start = open_start` guard makes a 0-row close
+        // `<`); the `edit_start = open_start` guard makes a 0-row close
         // impossible (the CAS already proved the open row).
         WorkingSetOp::EdgeClose(c) => {
             let (scope_kind, artifact_id, branch) = scope_columns(&c.scope);
             let relation_kind = c.relation_kind.as_deref().unwrap_or("");
             SnapshotWindow::open(c.expected_snapshot).close(plan.new_snapshot)?;
             tx.execute(
-                "UPDATE edges SET version_end = ?1
+                "UPDATE edges SET edit_end = ?1
                  WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                    AND from_id = ?5 AND to_id = ?6 AND edge_family = ?7 AND relation_kind = ?8
-                   AND version_start = ?9 AND version_end IS NULL",
+                   AND edit_start = ?9 AND edit_end IS NULL AND snapshot_end = 9223372036854775807",
                 (
                     plan.new_snapshot.value(),
                     scope_kind,
@@ -1554,12 +1580,14 @@ mod tests {
                 structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(snapshot)),
+            axes: hylla_test_support::fixtures::fixture_axes(),
             enrichment: None,
         }
     }
 
     fn changeset(a: &ArtifactRef, node: Node) -> ChangeSet {
         ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope: Scope::Artifact(a.clone()),
             evict_file_paths: Vec::new(),
             nodes: vec![node],
@@ -1605,7 +1633,7 @@ mod tests {
     }
 
     /// Builds a [`WorkingSetOp::Open`] fold entry for `segment` opening a fresh
-    /// row at `open_at` (DL-9 create / move-dest). The node's `version_start` is
+    /// row at `open_at` (DL-9 create / move-dest). The node's `edit_start` is
     /// the snapshot it opens at, honored verbatim by the adapter.
     fn open_op(
         a: &ArtifactRef,
@@ -1624,7 +1652,7 @@ mod tests {
         })
     }
 
-    /// The single OPEN row's `(version_start, name, content)` for `id`, or
+    /// The single OPEN row's `(edit_start, name, content)` for `id`, or
     /// `None` when the identity has no open row (e.g. after a close). Lets the
     /// zero-write assertions check field-level state, not just row counts.
     async fn open_row_fields(
@@ -1634,15 +1662,15 @@ mod tests {
         let mut rows = store
             .conn
             .query(
-                "SELECT version_start, name, content FROM nodes
-                 WHERE node_id = ?1 AND version_end IS NULL",
+                "SELECT edit_start, name, content FROM nodes
+                 WHERE node_id = ?1 AND edit_end IS NULL AND snapshot_end = 9223372036854775807",
                 [id],
             )
             .await
             .expect("open-row query");
         let row = rows.next().await.expect("row")?;
         Some((
-            row.get(0).expect("version_start"),
+            row.get(0).expect("edit_start"),
             row.get(1).expect("name"),
             row.get(2).expect("content"),
         ))
@@ -1684,8 +1712,8 @@ mod tests {
             .query(
                 "SELECT
                      COUNT(*),
-                     COUNT(*) FILTER (WHERE version_end IS NULL),
-                     COUNT(*) FILTER (WHERE version_start % 1000000 != 0)
+                     COUNT(*) FILTER (WHERE edit_end IS NULL AND snapshot_end = 9223372036854775807),
+                     COUNT(*) FILTER (WHERE edit_start % 1000000 != 0)
                  FROM nodes WHERE node_id = ?1",
                 [id],
             )
@@ -1697,6 +1725,78 @@ mod tests {
             row.get(1).expect("open"),
             row.get(2).expect("working"),
         )
+    }
+
+    #[tokio::test]
+    async fn working_edits_carry_ingest_axes_without_closing_them() {
+        let (store, a) = fresh().await;
+        let position = hylla_model::IngestPosition {
+            release: hylla_model::ReleasePosition {
+                scheme: hylla_model::ReleaseAxisScheme::SemverBitpack,
+                value: 8_000_000_000,
+                draft: false,
+            },
+            git: Some(41),
+            snapshot: hylla_model::IngestCount::try_from(7).unwrap(),
+        };
+        let axes = hylla_model::AxisWindows::open(position).unwrap();
+        let mut node = located_node(
+            &a,
+            "axes",
+            Snapshot::committed(2).unwrap().value(),
+            "seed",
+            REGION_A,
+        );
+        node.axes = axes;
+        let mut batch = changeset(&a, node);
+        batch.position = position;
+        store.seed_raw(batch).await.unwrap();
+
+        let first = store
+            .advance_working(adv(&a, "axes", Snapshot::committed(2).unwrap(), REGION_A))
+            .await
+            .unwrap();
+        let second = store
+            .advance_working(adv(&a, "axes", first.new_snapshot, REGION_A))
+            .await
+            .unwrap();
+        store
+            .advance_working_set(vec![close_op(&a, "axes", second.new_snapshot, REGION_A)])
+            .await
+            .unwrap();
+
+        let id = NodeIdBuilder::new(&a).segment("axes").build();
+        let mut rows = store.conn.query(
+            "SELECT version_start, version_end, git_start, git_end, snapshot_start, snapshot_end,
+                    edit_start, edit_end FROM nodes WHERE node_id = ?1 ORDER BY edit_start",
+            [id.as_str()],
+        ).await.unwrap();
+        let expected = axes.endpoints();
+        let mut edit_starts = Vec::new();
+        while let Some(row) = rows.next().await.unwrap() {
+            assert_eq!(row.get::<i64>(0).unwrap(), expected.version_start);
+            assert_eq!(row.get::<i64>(1).unwrap(), expected.version_end);
+            assert_eq!(row.get::<i64>(2).unwrap(), expected.git_start);
+            assert_eq!(row.get::<i64>(3).unwrap(), expected.git_end);
+            assert_eq!(row.get::<i64>(4).unwrap(), expected.snapshot_start);
+            assert_eq!(row.get::<i64>(5).unwrap(), expected.snapshot_end);
+            edit_starts.push(row.get::<i64>(6).unwrap());
+            assert!(row.get::<Option<i64>>(7).unwrap().is_some());
+        }
+        assert_eq!(
+            edit_starts,
+            vec![
+                Snapshot::committed(2).unwrap().value(),
+                second.new_snapshot.value()
+            ]
+        );
+        drop(rows);
+        let recovered = store.abandon_working_band(&a).await.unwrap();
+        assert_eq!(recovered.nodes_removed, 1);
+        assert_eq!(recovered.committed_rows_reopened, 1);
+        let restored = store.get_node(&Scope::Artifact(a), &id).await.unwrap();
+        assert_eq!(restored.axes, axes);
+        assert_eq!(restored.core.name.as_str(), "seed");
     }
 
     /// In-place advance NEVER grows the row set: 5 advances over a working row
@@ -1791,7 +1891,7 @@ mod tests {
         let mut rows = store
             .conn
             .query(
-                "SELECT version_end FROM nodes WHERE node_id = ?1 AND version_start = ?2",
+                "SELECT edit_end FROM nodes WHERE node_id = ?1 AND edit_start = ?2",
                 (id.as_str(), committed),
             )
             .await
@@ -1990,6 +2090,7 @@ mod tests {
         let committed = Snapshot::committed(2).unwrap().value();
         store
             .seed_raw(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: Scope::Corpus,
                 evict_file_paths: Vec::new(),
                 nodes: vec![corpus_node(&a, "n", committed, "corpus-committed")],
@@ -2036,6 +2137,7 @@ mod tests {
         let committed = Snapshot::committed(2).unwrap().value();
         store
             .seed_raw(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: Scope::Corpus,
                 evict_file_paths: Vec::new(),
                 nodes: vec![corpus_node(&a, "n", committed, "corpus-committed")],
@@ -2231,7 +2333,7 @@ mod tests {
             .expect("first edit");
 
         // as_of committed(2): must resolve the closed committed row, not the
-        // working row (which sits at version_start = 2*SCALE+1 > 2*SCALE).
+        // working row (which sits at edit_start = 2*SCALE+1 > 2*SCALE).
         let scope = Scope::Artifact(a.clone());
         let as_of = NodeQuery {
             scope: Some(scope.clone()),
@@ -2539,7 +2641,7 @@ mod tests {
         ));
 
         // Field-level zero-write proof: every seed row is byte-intact — its
-        // open `version_start` still at working(2,2), its `name`/`content` the
+        // open `edit_start` still at working(2,2), its `name`/`content` the
         // pre-fold seed values (an advance would have bumped the seq AND
         // rewritten name→"{seg}-edit"/content).
         let seed_start = Snapshot::working(2, 2).unwrap().value();
@@ -2553,7 +2655,7 @@ mod tests {
             assert_eq!(
                 open_row_fields(&store, id.as_str()).await,
                 Some((seed_start, seg.to_string(), Some(seg.to_string()))),
-                "{seg}: open row byte-intact (version_start/name/content unchanged)"
+                "{seg}: open row byte-intact (edit_start/name/content unchanged)"
             );
         }
     }
@@ -2602,7 +2704,7 @@ mod tests {
             assert_eq!(
                 open_row_fields(&store, id.as_str()).await,
                 Some((seed_start, seg.to_string(), Some(seg.to_string()))),
-                "{seg}: open row byte-intact (version_start/name/content unchanged)"
+                "{seg}: open row byte-intact (edit_start/name/content unchanged)"
             );
         }
     }
@@ -2651,16 +2753,16 @@ mod tests {
         );
     }
 
-    /// Reads the `version_end` of the (single) row for `id`, or `None` when the
+    /// Reads the `edit_end` of the (single) row for `id`, or `None` when the
     /// row is still open — the close-point assertion for a DL-11 delete.
-    async fn row_version_end(store: &SqliteStorage, id: &str) -> Option<i64> {
+    async fn row_edit_end(store: &SqliteStorage, id: &str) -> Option<i64> {
         let mut rows = store
             .conn
-            .query("SELECT version_end FROM nodes WHERE node_id = ?1", [id])
+            .query("SELECT edit_end FROM nodes WHERE node_id = ?1", [id])
             .await
-            .expect("version_end query");
+            .expect("edit_end query");
         let row = rows.next().await.expect("row").expect("one row");
-        row.get(0).expect("version_end")
+        row.get(0).expect("edit_end")
     }
 
     /// A mixed fold — 2 in-place advances + 1 CLOSE (DL-11) — commits in ONE
@@ -2716,7 +2818,7 @@ mod tests {
         );
         assert_eq!(open_row_fields(&store, cw_id.as_str()).await, None);
         assert_eq!(
-            row_version_end(&store, cw_id.as_str()).await,
+            row_edit_end(&store, cw_id.as_str()).await,
             Some(Snapshot::working(2, 2).unwrap().value()),
             "closed AT working(2,2)"
         );
@@ -2806,10 +2908,10 @@ mod tests {
         assert_eq!(report.new_snapshot, Snapshot::working(2, 1).unwrap());
 
         // One row, zero open, and it is a COMMITTED-band row (its
-        // `version_start` is committed(2), a SCALE multiple) — just closed.
+        // `edit_start` is committed(2), a SCALE multiple) — just closed.
         assert_eq!(row_counts(&store, id.as_str()).await, (1, 0, 0));
         assert_eq!(
-            row_version_end(&store, id.as_str()).await,
+            row_edit_end(&store, id.as_str()).await,
             Some(Snapshot::working(2, 1).unwrap().value()),
         );
 
@@ -2871,7 +2973,7 @@ mod tests {
 
         assert_eq!(row_counts(&store, id.as_str()).await, (1, 0, 1));
         assert_eq!(
-            row_version_end(&store, id.as_str()).await,
+            row_edit_end(&store, id.as_str()).await,
             Some(Snapshot::working(2, 4).unwrap().value()),
         );
         let err = store
@@ -3155,6 +3257,7 @@ mod tests {
             veracity: None,
             span: None,
             version: SnapshotWindow::open(Snapshot::new(snapshot)),
+            axes: hylla_test_support::fixtures::fixture_axes(),
         }
     }
 
@@ -3202,8 +3305,8 @@ mod tests {
         })
     }
 
-    /// Raw `(version_start, version_end)` rows for an edge identity, ordered by
-    /// `version_start` — the field-level state a zero-write/round-trip assertion
+    /// Raw `(edit_start, edit_end)` rows for an edge identity, ordered by
+    /// `edit_start` — the field-level state a zero-write/round-trip assertion
     /// checks (avoids depending on the reader's dangling/snapshot semantics).
     async fn edge_rows(
         store: &SqliteStorage,
@@ -3213,8 +3316,8 @@ mod tests {
         let mut rows = store
             .conn
             .query(
-                "SELECT version_start, version_end FROM edges
-                 WHERE from_id LIKE ?1 AND to_id LIKE ?2 ORDER BY version_start ASC",
+                "SELECT edit_start, edit_end FROM edges
+                 WHERE from_id LIKE ?1 AND to_id LIKE ?2 ORDER BY edit_start ASC",
                 (format!("%{from_seg}"), format!("%{to_seg}")),
             )
             .await
@@ -3222,8 +3325,8 @@ mod tests {
         let mut out = Vec::new();
         while let Some(row) = rows.next().await.expect("row") {
             out.push((
-                row.get(0).expect("version_start"),
-                row.get(1).expect("version_end"),
+                row.get(0).expect("edit_start"),
+                row.get(1).expect("edit_end"),
             ));
         }
         out
@@ -3352,6 +3455,7 @@ mod tests {
         let committed = Snapshot::committed(2).unwrap().value();
         store
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: Scope::Artifact(a.clone()),
                 evict_file_paths: Vec::new(),
                 nodes: Vec::new(),
@@ -3570,7 +3674,7 @@ mod tests {
 
     /// Ruling 1 (node Open leg): a NEGATIVE open snapshot is rejected with ZERO
     /// writes. The reject now fires at ITEM-LEVEL — `Node::validate`'s window
-    /// guard (`SnapshotWindow::validate`) rejects a negative `version_start`
+    /// guard (`SnapshotWindow::validate`) rejects a negative `edit_start`
     /// BEFORE the working-band backend gate runs (validate-all-before-any-write,
     /// item validation precedes backend gates by design). The semantic ("a
     /// negative snapshot is not a mintable working band, zero writes") is
@@ -3599,7 +3703,7 @@ mod tests {
     }
 
     /// Ruling 3 (node Open leg): an open carrying a CLOSED window
-    /// (`version_end: Some`) is a typed `ClosedOpenWindow` reject — never a
+    /// (`edit_end: Some`) is a typed `ClosedOpenWindow` reject — never a
     /// silent coercion of the caller's end to an open HEAD row.
     #[tokio::test]
     async fn node_open_with_closed_window_is_rejected() {
@@ -3780,6 +3884,7 @@ mod tests {
         let edge = dep_edge(&a, "f", "t", committed.value());
         store
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: Scope::Artifact(a.clone()),
                 evict_file_paths: Vec::new(),
                 nodes: Vec::new(),
@@ -3982,6 +4087,7 @@ mod tests {
                 structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(snapshot)),
+            axes: hylla_test_support::fixtures::fixture_axes(),
             enrichment: None,
         }
     }
@@ -4025,18 +4131,19 @@ mod tests {
         );
     }
 
-    /// B0-CLOSE: an edge whose open row lands at a band-0 `version_start` (7) is
+    /// B0-CLOSE: an edge whose open row lands at a band-0 `edit_start` (7) is
     /// COMMITTED content under the single-source predicate, so an `EdgeClose`
     /// targeting it is a mint-only `CommittedClose` reject — a band-0 open row can
     /// never be closed through the working-band leg (`apply`/`promote`'s job).
     #[tokio::test]
     async fn b0_close_edge_at_band0_is_committed_close_reject() {
         let (store, a) = fresh().await;
-        // Seed a committed band-0 edge (version_start 7): `apply` accepts it — 7 is
+        // Seed a committed band-0 edge (edit_start 7): `apply` accepts it — 7 is
         // NOT a working band under `is_gdd_working_band`, so `reject_working_band`
         // passes it as legacy committed content.
         let edge = dep_edge(&a, "f", "t", 7);
         let cs = ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope: Scope::Artifact(a.clone()),
             evict_file_paths: Vec::new(),
             nodes: Vec::new(),
@@ -4418,6 +4525,7 @@ mod tests {
         del_e.version.version_end = Some(Snapshot::working(2, 5).unwrap());
         store
             .seed_raw(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: Scope::Artifact(a.clone()),
                 evict_file_paths: Vec::new(),
                 nodes: Vec::new(),

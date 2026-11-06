@@ -76,6 +76,9 @@ where
     /// The underlying store adapter failed.
     #[error("store error: {0}")]
     Store(E),
+    /// An in-place summary cannot allocate or infer the scope's ingest clocks.
+    #[error("enrichment requires the scope's authoritative published ingest position")]
+    MissingPublicationPosition,
     /// The containment-completeness gate rejected a submission.
     #[error(transparent)]
     Gate(#[from] GateError),
@@ -664,6 +667,7 @@ mod tests {
             // Committed band (`% SCALE == 0`): a raw `Snapshot::new(1)` reads as
             // WORKING (`is_working()`), which the snapshot-bounded `read_node_at`
             // skips — bounded-read fixtures must use committed bands.
+            axes: hylla_test_support::fixtures::fixture_axes(),
             version: SnapshotWindow::open(Snapshot::committed(version).unwrap()),
             enrichment: None,
         }
@@ -681,6 +685,7 @@ mod tests {
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
             span: None,
+            axes: hylla_test_support::fixtures::fixture_axes(),
             version: SnapshotWindow::open(Snapshot::committed(version).unwrap()),
         }
     }
@@ -697,6 +702,7 @@ mod tests {
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
             span: None,
+            axes: hylla_test_support::fixtures::fixture_axes(),
             version: SnapshotWindow::open(Snapshot::committed(version).unwrap()),
         }
     }
@@ -736,6 +742,7 @@ mod tests {
         storage
             .apply(ChangeSet {
                 scope: scope.clone(),
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![importer.clone(), imported.clone()],
                 edges: vec![import_edge(&artifact, "importer", "imported", 1)],
@@ -790,6 +797,7 @@ mod tests {
         storage
             .apply(ChangeSet {
                 scope: scope.clone(),
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![square.clone(), shape, barrel.clone(), area],
                 edges: vec![
@@ -841,6 +849,7 @@ mod tests {
 
         let cs = ChangeSet {
             scope: scope.clone(),
+            position: hylla_test_support::fixtures::fixture_position(),
             evict_file_paths: Vec::new(),
             nodes: vec![
                 parent.clone(),
@@ -896,6 +905,7 @@ mod tests {
         storage
             .apply(ChangeSet {
                 scope: scope.clone(),
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![parent.clone(), child],
                 edges: vec![contains_edge(&artifact, "parent", "child", 1)],
@@ -937,6 +947,7 @@ mod tests {
         storage
             .apply(ChangeSet {
                 scope: scope.clone(),
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![anchor.clone()],
                 edges: vec![Edge {
@@ -973,6 +984,7 @@ mod tests {
 
         let cs = ChangeSet {
             scope: scope.clone(),
+            position: hylla_test_support::fixtures::fixture_position(),
             evict_file_paths: Vec::new(),
             nodes: vec![page.clone()],
             edges: Vec::new(),
@@ -1001,6 +1013,7 @@ mod tests {
 
         let cs = ChangeSet {
             scope: scope.clone(),
+            position: hylla_test_support::fixtures::fixture_position(),
             evict_file_paths: Vec::new(),
             nodes: vec![parent.clone(), anon_block.clone()],
             edges: vec![contains_edge(&artifact, "parent", "block_0", 1)],
@@ -1050,6 +1063,7 @@ mod tests {
         storage
             .apply(ChangeSet {
                 scope: scope.clone(),
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![anchor.clone(), doc_root.clone()],
                 edges: Vec::new(),
@@ -1090,6 +1104,7 @@ mod tests {
         storage
             .apply(ChangeSet {
                 scope: scope.clone(),
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![n1],
                 edges: Vec::new(),
@@ -1099,6 +1114,7 @@ mod tests {
         storage
             .apply(ChangeSet {
                 scope: scope.clone(),
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![n2.clone()],
                 edges: Vec::new(),

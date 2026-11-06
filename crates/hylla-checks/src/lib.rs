@@ -21,7 +21,7 @@ pub mod topology;
 pub mod unit_scope;
 
 pub use graphcheck::{CheckError, GraphCheck};
-pub use sarif_ingest::{IngestError, LandReport, land_findings};
+pub use sarif_ingest::{IngestError, LandReport, land_findings, land_published_findings};
 pub use tier2_pairing::{LockBalanceCheck, ResourceLeakCheck, SpawnHygieneCheck};
 pub use topology::GodObjectCheck;
 pub use unit_scope::{DeclaredUnits, LanguageOf, UnitScopeError};

@@ -188,7 +188,13 @@ pub(crate) async fn seed_concepts(
         });
     }
 
-    let outcomes = submit_concepts(storage, &artifact, snapshot, requests).await?;
+    let position = match storage.ingest_producer_state(&artifact).await? {
+        hylla_storage::IngestProducerState::Published(provenance) => provenance.position,
+        hylla_storage::IngestProducerState::FreshScope => {
+            return Err(format!("artifact {artifact} has no published ingest position; ingest it before seeding concepts").into());
+        }
+    };
+    let outcomes = submit_concepts(storage, &artifact, snapshot, position, requests).await?;
     for outcome in &outcomes {
         tracing::info!(
             slug = %outcome.slug,
@@ -214,6 +220,18 @@ mod tests {
     use hylla_storage_sqlite::SqliteStorage;
 
     use super::*;
+
+    fn position() -> hylla_model::IngestPosition {
+        hylla_model::IngestPosition {
+            release: hylla_model::ReleasePosition {
+                scheme: hylla_model::ReleaseAxisScheme::SemverBitpack,
+                value: 1 << 42,
+                draft: false,
+            },
+            git: Some(37),
+            snapshot: hylla_model::IngestCount::try_from(1).unwrap(),
+        }
+    }
 
     fn artifact() -> ArtifactRef {
         ArtifactRef::new("hylla-fixture/e2e-seed", "main").expect("literal artifact")
@@ -253,6 +271,7 @@ mod tests {
                 content: Some(format!("fn {name}() {{}}")),
                 ..Default::default()
             },
+            axes: hylla_model::AxisWindows::open(position()).unwrap(),
             version: SnapshotWindow::open(Snapshot::committed(1).expect("band 1")),
             enrichment: None,
         }
@@ -266,6 +285,7 @@ mod tests {
         Storage::ensure_schema(&storage).await.expect("schema");
         storage
             .apply(ChangeSet {
+                position: position(),
                 scope: Scope::Artifact(artifact()),
                 evict_file_paths: Vec::new(),
                 nodes,

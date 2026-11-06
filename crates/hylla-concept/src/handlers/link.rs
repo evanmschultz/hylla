@@ -153,7 +153,10 @@ pub async fn link_corpus(
     thresholds: &ThresholdTable,
     budget: usize,
     guard: &EmbedGuard,
+    position: hylla_model::IngestPosition,
 ) -> Result<LinkCorpusOutcome, LinkCorpusError> {
+    let axes = hylla_model::AxisWindows::open(position)
+        .map_err(|error| StorageError::from(hylla_model::ChangeSetError::from(error)))?;
     let embed_threshold = thresholds_for(thresholds, embedder.model_id())?.embed;
     let judge_threshold = thresholds_for(thresholds, judge.model_id())?.judge;
 
@@ -215,6 +218,7 @@ pub async fn link_corpus(
             confidence_tier: hylla_model::ConfidenceTier::Inferred,
             veracity: None,
             span: None,
+            axes,
             version: hylla_model::SnapshotWindow::open(ANALOGY_VERSION),
         };
         let existing = lookup_existing_edge(store, &from, &to).await?;
@@ -232,6 +236,7 @@ pub async fn link_corpus(
     if !edges_to_write.is_empty() {
         store
             .apply(ChangeSet {
+                position,
                 scope: Scope::Corpus,
                 evict_file_paths: Vec::new(),
                 nodes: Vec::new(),

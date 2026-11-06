@@ -13,7 +13,11 @@
 
 pub mod blob;
 pub mod error;
+mod ingest_position;
 pub mod traits;
+pub use ingest_position::{
+    IngestGit, IngestPositionError, IngestPositionRequest, IngestProducerState, IngestProvenance,
+};
 mod work_embedding_job;
 
 pub use work_embedding_job::{

@@ -70,6 +70,7 @@ fn located_node(a: &ArtifactRef, segment: &str, snapshot: Snapshot) -> Node {
             split_label: None,
             structural_only: false,
         },
+        axes: hylla_test_support::fixtures::fixture_axes(),
         version: SnapshotWindow::open(snapshot),
         enrichment: None,
     }
@@ -77,6 +78,7 @@ fn located_node(a: &ArtifactRef, segment: &str, snapshot: Snapshot) -> Node {
 
 fn changeset(a: &ArtifactRef, nodes: Vec<Node>) -> ChangeSet {
     ChangeSet {
+        position: hylla_test_support::fixtures::fixture_position(),
         scope: Scope::Artifact(a.clone()),
         evict_file_paths: Vec::new(),
         nodes,
@@ -212,10 +214,26 @@ async fn multi_close_retires_each_at_its_own_endpoint(
     );
 
     let mut alpha_closed = alpha.clone();
+    alpha_closed.axes = alpha_closed
+        .axes
+        .close(
+            hylla_test_support::fixtures::fixture_publication_position(),
+            true,
+        )
+        .expect("first retirement");
     alpha_closed.version = SnapshotWindow::open(alpha_start)
         .close(alpha_close)
         .expect("closable alpha window");
     let mut beta_closed = beta.clone();
+    let mut later_retirement = hylla_test_support::fixtures::fixture_publication_position();
+    later_retirement.snapshot = later_retirement
+        .snapshot
+        .next()
+        .expect("second retirement count");
+    beta_closed.axes = beta_closed
+        .axes
+        .close(later_retirement, true)
+        .expect("second retirement");
     beta_closed.version = SnapshotWindow::open(beta_start)
         .close(beta_close)
         .expect("closable beta window");

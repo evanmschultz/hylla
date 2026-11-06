@@ -410,6 +410,7 @@ mod tests {
             version: hylla_model::SnapshotWindow::open(
                 hylla_model::Snapshot::committed(1).expect("committed"),
             ),
+            axes: hylla_test_support::fixtures::fixture_axes(),
             span: None,
         }
     }

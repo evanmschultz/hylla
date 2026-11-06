@@ -19,8 +19,9 @@ use camino::Utf8PathBuf;
 use futures::StreamExt;
 use hylla_findings::{Finding, FindingError, Severity, SourceLocation};
 use hylla_model::{
-    ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, EdgeQuery, Node, NodeCore, NodeId,
-    NodeIdBuilder, NodeQuery, Scope, Snapshot, SnapshotWindow,
+    ArtifactRef, AxisWindows, ChangeSet, ConfidenceTier, Edge, EdgeFamily, EdgeQuery,
+    IngestPosition, Node, NodeCore, NodeId, NodeIdBuilder, NodeQuery, Scope, Snapshot,
+    SnapshotWindow, TemporalError,
 };
 use hylla_storage::{Storage, StorageError};
 use thiserror::Error;
@@ -45,6 +46,8 @@ const DRIFT_PROVENANCE: &str = concat!("hylla-deps@", env!("CARGO_PKG_VERSION"))
 /// Errors [`land_drift_findings`]/[`cross_surface_findings`] can fail with.
 #[derive(Debug, Error)]
 pub enum JoinError {
+    #[error("invalid dep-drift ingest position: {0}")]
+    Temporal(#[from] TemporalError),
     /// A drift finding failed the falsifiability invariant before any write
     /// was attempted — the whole batch is rejected rather than landing some
     /// findings and silently dropping the malformed one.
@@ -117,10 +120,12 @@ pub async fn land_drift_findings(
     store: &dyn Storage,
     artifact: &ArtifactRef,
     version: Snapshot,
+    position: IngestPosition,
     manifest_file: &Utf8PathBuf,
     drifts: &[DepDrift],
     target_for_package: &HashMap<String, NodeId>,
 ) -> Result<DriftLandReport, JoinError> {
+    let axes = AxisWindows::open(position)?;
     if drifts.is_empty() {
         return Ok(DriftLandReport::default());
     }
@@ -170,6 +175,7 @@ pub async fn land_drift_findings(
                 structural_only: false,
             },
             version: SnapshotWindow::open(version),
+            axes,
             enrichment: None,
         });
 
@@ -186,6 +192,7 @@ pub async fn land_drift_findings(
                 veracity: None,
                 span: None,
                 version: SnapshotWindow::open(version),
+                axes,
             });
             edged += 1;
         }
@@ -194,6 +201,7 @@ pub async fn land_drift_findings(
     let report = store
         .apply(ChangeSet {
             scope,
+            position,
             evict_file_paths: Vec::new(),
             nodes,
             edges,

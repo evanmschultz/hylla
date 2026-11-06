@@ -180,7 +180,13 @@ impl AnalogyPairId {
             .build()
     }
 
-    fn edge(&self, kind: &str, provenance: SmolStr, confidence: f32) -> Edge {
+    fn edge(
+        &self,
+        kind: &str,
+        provenance: SmolStr,
+        confidence: f32,
+        axes: hylla_model::AxisWindows,
+    ) -> Edge {
         Edge {
             from: self.low.as_node_id().clone(),
             to: self.high.as_node_id().clone(),
@@ -192,6 +198,7 @@ impl AnalogyPairId {
             confidence_tier: ConfidenceTier::Inferred,
             veracity: None,
             span: None,
+            axes,
             version: SnapshotWindow::open(ANALOGY_VERSION),
         }
     }
@@ -412,7 +419,10 @@ impl CandidatePlan {
         self,
         store: &dyn Storage,
         run: &PrefilterRun<'_>,
+        position: hylla_model::IngestPosition,
     ) -> Result<QueueOutcome, AnalogyQueueError> {
+        let axes = hylla_model::AxisWindows::open(position)
+            .map_err(|error| StorageError::from(hylla_model::ChangeSetError::from(error)))?;
         check_threshold("embed", run.embed_threshold)?;
         let mut outcome = QueueOutcome {
             already_queued: self.already_queued,
@@ -485,11 +495,13 @@ impl CandidatePlan {
                         ANALOGY_CANDIDATE,
                         provenance.clone(),
                         q.score.min(1.0) as f32,
+                        axes,
                     )
                 })
                 .collect();
             store
                 .apply(ChangeSet {
+                    position,
                     scope: Scope::Corpus,
                     evict_file_paths: Vec::new(),
                     nodes: Vec::new(),
@@ -766,11 +778,12 @@ struct VerdictRecord {
 }
 
 impl VerdictRecord {
-    fn edge(&self, pair: &AnalogyPairId) -> Edge {
+    fn edge(&self, pair: &AnalogyPairId, axes: hylla_model::AxisWindows) -> Edge {
         pair.edge(
             &self.landed_as,
             SmolStr::from(self.provenance.as_str()),
             self.confidence,
+            axes,
         )
     }
 
@@ -825,18 +838,24 @@ async fn verdict_record(
 ///
 /// # Errors
 /// An unreadable verdict record or a storage failure.
-pub async fn land_recorded_verdicts(store: &dyn Storage) -> Result<usize, AnalogyQueueError> {
+pub async fn land_recorded_verdicts(
+    store: &dyn Storage,
+    position: hylla_model::IngestPosition,
+) -> Result<usize, AnalogyQueueError> {
+    let axes = hylla_model::AxisWindows::open(position)
+        .map_err(|error| StorageError::from(hylla_model::ChangeSetError::from(error)))?;
     let judged = pair_edges(store, &VERDICT_KINDS).await?;
     let edges: Vec<Edge> = verdict_records(store)
         .await?
         .iter()
         .filter(|(pair, _)| !judged.contains_key(*pair))
-        .map(|(pair, record)| record.edge(pair))
+        .map(|(pair, record)| record.edge(pair, axes))
         .collect();
     let landed = edges.len();
     if landed > 0 {
         store
             .apply(ChangeSet {
+                position,
                 scope: Scope::Corpus,
                 evict_file_paths: Vec::new(),
                 nodes: Vec::new(),
@@ -919,7 +938,10 @@ pub async fn record_verdict(
     verdict: &Verdict,
     judge_threshold: f64,
     algo_provenance: &str,
+    position: hylla_model::IngestPosition,
 ) -> Result<RecordedVerdict, AnalogyQueueError> {
+    let axes = hylla_model::AxisWindows::open(position)
+        .map_err(|error| StorageError::from(hylla_model::ChangeSetError::from(error)))?;
     check_threshold("judge", judge_threshold)?;
     if !(0.0..=1.0).contains(&verdict.confidence) {
         return Err(AnalogyQueueError::InvalidConfidence {
@@ -928,7 +950,7 @@ pub async fn record_verdict(
     }
     if let Err(refused) = require_pending(store, pair).await {
         if matches!(refused, AnalogyQueueError::NotPending { .. }) {
-            land_recorded_verdicts(store).await?;
+            land_recorded_verdicts(store, position).await?;
         }
         return Err(refused);
     }
@@ -949,6 +971,7 @@ pub async fn record_verdict(
     let claimed = store
         .apply_cas(
             ChangeSet {
+                position,
                 scope: Scope::Corpus,
                 evict_file_paths: Vec::new(),
                 nodes: vec![Node {
@@ -967,6 +990,7 @@ pub async fn record_verdict(
                         split_label: None,
                         structural_only: false,
                     },
+                    axes,
                     version: SnapshotWindow::open(ANALOGY_VERSION),
                     enrichment: None,
                 }],
@@ -989,15 +1013,16 @@ pub async fn record_verdict(
             cause: CasDriftCause::AnchorDrift,
             ..
         }) if id == record_id => {
-            land_recorded_verdicts(store).await?;
+            land_recorded_verdicts(store, position).await?;
             return Err(AnalogyQueueError::NotPending { pair: pair.clone() });
         }
         Err(other) => return Err(other.into()),
     }
-    let edge = record.edge(pair);
+    let edge = record.edge(pair, axes);
     let confidence = edge.confidence;
     store
         .apply(ChangeSet {
+            position,
             scope: Scope::Corpus,
             evict_file_paths: Vec::new(),
             nodes: Vec::new(),

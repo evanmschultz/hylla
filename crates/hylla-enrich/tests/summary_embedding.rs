@@ -53,6 +53,13 @@ impl EnrichmentStore for RealStore {
 
 #[async_trait]
 impl EnrichmentSubmitStore for RealStore {
+    async fn enrichment_position(
+        &self,
+        _scope: &Scope,
+    ) -> Result<hylla_model::IngestPosition, hylla_enrich::HandlerError<Self::Error>> {
+        Ok(hylla_test_support::fixtures::fixture_position())
+    }
+
     async fn apply_enrichment_cas(
         &self,
         changes: ChangeSet,
@@ -144,6 +151,7 @@ impl World {
                 split_label: None,
                 structural_only: false,
             },
+            axes: hylla_test_support::fixtures::fixture_axes(),
             version: SnapshotWindow::open(Snapshot::committed(1).expect("setup: committed")),
             enrichment: None,
         }
@@ -161,6 +169,7 @@ impl World {
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
             span: None,
+            axes: hylla_test_support::fixtures::fixture_axes(),
             version: SnapshotWindow::open(Snapshot::committed(1).expect("setup: committed")),
         }
     }
@@ -243,6 +252,7 @@ async fn submitted_summary_lands_beside_the_content_vector() {
         .storage
         .apply(ChangeSet {
             scope: world.scope(),
+            position: hylla_test_support::fixtures::fixture_position(),
             evict_file_paths: Vec::new(),
             nodes: vec![unit.clone(), container.clone()],
             edges: vec![world.contains(&container.core.id, &unit.core.id)],
@@ -372,6 +382,7 @@ async fn an_unreachable_endpoint_refuses_the_submit_and_writes_nothing() {
         .storage
         .apply(ChangeSet {
             scope: world.scope(),
+            position: hylla_test_support::fixtures::fixture_position(),
             evict_file_paths: Vec::new(),
             nodes: vec![unit.clone()],
             edges: Vec::new(),
@@ -433,6 +444,7 @@ async fn a_summary_for_a_structural_only_node_is_refused_and_writes_nothing() {
         .storage
         .apply(ChangeSet {
             scope: world.scope(),
+            position: hylla_test_support::fixtures::fixture_position(),
             evict_file_paths: Vec::new(),
             nodes: vec![container.clone()],
             edges: Vec::new(),
@@ -486,6 +498,7 @@ async fn an_over_cap_summary_refuses_the_submit_and_writes_nothing() {
         .storage
         .apply(ChangeSet {
             scope: world.scope(),
+            position: hylla_test_support::fixtures::fixture_position(),
             evict_file_paths: Vec::new(),
             nodes: vec![unit.clone()],
             edges: Vec::new(),

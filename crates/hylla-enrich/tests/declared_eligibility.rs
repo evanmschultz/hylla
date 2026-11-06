@@ -70,6 +70,13 @@ impl EnrichmentStore for RealStore {
 
 #[async_trait]
 impl EnrichmentSubmitStore for RealStore {
+    async fn enrichment_position(
+        &self,
+        _scope: &Scope,
+    ) -> Result<hylla_model::IngestPosition, hylla_enrich::HandlerError<Self::Error>> {
+        Ok(hylla_test_support::fixtures::fixture_position())
+    }
+
     async fn apply_enrichment_cas(
         &self,
         changes: ChangeSet,
@@ -133,6 +140,7 @@ async fn ingested() -> (RealStore, Vec<Node>) {
         .build_file(
             &artifact(),
             Snapshot::committed(1).expect("setup: committed band"),
+            hylla_test_support::fixtures::fixture_axes(),
             &parsed,
         )
         .await
@@ -142,6 +150,7 @@ async fn ingested() -> (RealStore, Vec<Node>) {
         &storage,
         ChangeSet {
             scope: Scope::Artifact(artifact()),
+            position: hylla_test_support::fixtures::fixture_position(),
             evict_file_paths: Vec::new(),
             nodes: build.nodes,
             edges: build.edges,

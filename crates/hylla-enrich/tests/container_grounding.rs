@@ -52,6 +52,24 @@ impl EnrichmentStore for RealStore {
 
 #[async_trait]
 impl hylla_enrich::handlers::submit::EnrichmentSubmitStore for RealStore {
+    async fn enrichment_position(
+        &self,
+        scope: &Scope,
+    ) -> Result<hylla_model::IngestPosition, hylla_enrich::HandlerError<Self::Error>> {
+        let Scope::Artifact(artifact) = scope else {
+            return Err(hylla_enrich::HandlerError::MissingPublicationPosition);
+        };
+        match Storage::ingest_producer_state(&*self.0, artifact)
+            .await
+            .map_err(hylla_enrich::HandlerError::Store)?
+        {
+            hylla_storage::IngestProducerState::Published(provenance) => Ok(provenance.position),
+            hylla_storage::IngestProducerState::FreshScope => {
+                Err(hylla_enrich::HandlerError::MissingPublicationPosition)
+            }
+        }
+    }
+
     async fn apply_enrichment_cas(
         &self,
         changes: ChangeSet,
@@ -118,10 +136,18 @@ fn embedder() -> hylla_enrich::SummaryEmbeddingRuntime {
 async fn ingested() -> (RealStore, TempDir) {
     let (storage, repo) = ingest_source(LIB_RS).await;
     let scope = Scope::Artifact(artifact());
+    let hylla_storage::IngestProducerState::Published(provenance) =
+        Storage::ingest_producer_state(&*storage, &artifact())
+            .await
+            .expect("published ingest clocks")
+    else {
+        panic!("fixture ingest must publish provenance");
+    };
     <SqliteStorage as Storage>::apply(
         &storage,
         ChangeSet {
             scope: scope.clone(),
+            position: provenance.position,
             evict_file_paths: Vec::new(),
             nodes: Vec::new(),
             edges: vec![Edge {
@@ -135,6 +161,7 @@ async fn ingested() -> (RealStore, TempDir) {
                 confidence_tier: ConfidenceTier::Extracted,
                 veracity: None,
                 span: None,
+                axes: hylla_model::AxisWindows::open(provenance.position).expect("published axes"),
                 version: SnapshotWindow::open(Snapshot::committed(2).expect("committed")),
             }],
         },

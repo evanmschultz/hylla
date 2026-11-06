@@ -17,6 +17,18 @@ use hylla_storage::Storage;
 use pretty_assertions::assert_eq;
 use support::TestStore;
 
+fn position() -> hylla_model::IngestPosition {
+    hylla_model::IngestPosition {
+        release: hylla_model::ReleasePosition {
+            scheme: hylla_model::ReleaseAxisScheme::SemverBitpack,
+            value: 3 << 42,
+            draft: false,
+        },
+        git: Some(83),
+        snapshot: hylla_model::IngestCount::try_from(19).unwrap(),
+    }
+}
+
 fn artifact() -> ArtifactRef {
     ArtifactRef::new("github.com/hylla-io/checks-fixture", "main").unwrap()
 }
@@ -68,6 +80,7 @@ fn code_node(name: &str, locator: Locator) -> Node {
             split_label: None,
             structural_only: false,
         },
+        axes: hylla_model::AxisWindows::open(position()).unwrap(),
         version: SnapshotWindow::open(Snapshot::new(1)),
         enrichment: None,
     }
@@ -85,6 +98,7 @@ async fn zizmor_sarif_lands_finding_nodes_edged_to_the_real_workflow_nodes() {
     let ci_node = code_node("ci.yml", locator("ci.yml", 1, 200));
     store
         .apply(ChangeSet {
+            position: position(),
             scope: Scope::Artifact(artifact.clone()),
             evict_file_paths: Vec::new(),
             nodes: vec![ci_node.clone()],
@@ -115,9 +129,10 @@ async fn zizmor_sarif_lands_finding_nodes_edged_to_the_real_workflow_nodes() {
         .count();
     assert_eq!(excessive_permissions, 1);
 
-    let report = hylla_checks::land_findings(&store, &artifact, Snapshot::new(2), &findings)
-        .await
-        .expect("landing real zizmor findings");
+    let report =
+        hylla_checks::land_findings(&store, &artifact, Snapshot::new(2), position(), &findings)
+            .await
+            .expect("landing real zizmor findings");
 
     assert_eq!(report.findings_landed, 7);
     assert_eq!(
@@ -145,6 +160,14 @@ async fn zizmor_sarif_lands_finding_nodes_edged_to_the_real_workflow_nodes() {
         .filter(|n| n.core.kind.as_str() == "checks.Finding")
         .collect();
     assert_eq!(finding_nodes.len(), 7);
+    for node in &finding_nodes {
+        let axes = node.axes.endpoints();
+        assert_eq!(axes.version_start, 3 << 42);
+        assert_eq!(axes.git_start, 83);
+        assert_eq!(axes.snapshot_start, 19);
+        assert!(node.axes.is_open());
+        assert_eq!(node.version.version_start, Snapshot::new(2));
+    }
 
     let all_edges: Vec<_> = {
         use futures::StreamExt;
@@ -159,6 +182,14 @@ async fn zizmor_sarif_lands_finding_nodes_edged_to_the_real_workflow_nodes() {
     };
     let flag_edges: Vec<_> = all_edges.iter().filter(|e| e.label() == "flags").collect();
     assert_eq!(flag_edges.len(), 7);
+    for edge in &flag_edges {
+        let axes = edge.axes.endpoints();
+        assert_eq!(axes.version_start, 3 << 42);
+        assert_eq!(axes.git_start, 83);
+        assert_eq!(axes.snapshot_start, 19);
+        assert!(edge.axes.is_open());
+        assert_eq!(edge.version.version_start, Snapshot::new(2));
+    }
     assert!(
         flag_edges.iter().all(|e| e.to == ci_node.core.id),
         "every flags edge must target the real ci.yml workflow node"
@@ -176,6 +207,7 @@ async fn osv_scanner_sarif_lands_and_edges_by_basename_only() {
     let lockfile_node = code_node("Cargo.lock", locator("Cargo.lock", 1, 9999));
     store
         .apply(ChangeSet {
+            position: position(),
             scope: Scope::Artifact(artifact.clone()),
             evict_file_paths: Vec::new(),
             nodes: vec![lockfile_node.clone()],
@@ -187,9 +219,10 @@ async fn osv_scanner_sarif_lands_and_edges_by_basename_only() {
     let findings = load_findings("osv_scanner_real.sarif.json");
     assert_eq!(findings.len(), 1);
 
-    let report = hylla_checks::land_findings(&store, &artifact, Snapshot::new(2), &findings)
-        .await
-        .expect("landing real osv-scanner findings");
+    let report =
+        hylla_checks::land_findings(&store, &artifact, Snapshot::new(2), position(), &findings)
+            .await
+            .expect("landing real osv-scanner findings");
 
     assert_eq!(report.findings_landed, 1);
     assert_eq!(report.findings_edged, 1);
@@ -221,6 +254,7 @@ async fn a_finding_with_no_resolvable_target_lands_unmatched_not_dropped() {
         &store,
         &artifact,
         Snapshot::new(1),
+        position(),
         std::slice::from_ref(&finding),
     )
     .await
@@ -260,6 +294,7 @@ async fn same_rule_at_two_locations_keeps_stable_identity_across_reordering() {
     let release_node = code_node("release.yml", locator("release.yml", 1, 200));
     store
         .apply(ChangeSet {
+            position: position(),
             scope: Scope::Artifact(artifact.clone()),
             evict_file_paths: Vec::new(),
             nodes: vec![ci_node.clone(), release_node.clone()],
@@ -320,6 +355,7 @@ async fn same_rule_at_two_locations_keeps_stable_identity_across_reordering() {
         &store,
         &artifact,
         Snapshot::new(2),
+        position(),
         &[finding_ci.clone(), finding_release.clone()],
     )
     .await
@@ -343,6 +379,7 @@ async fn same_rule_at_two_locations_keeps_stable_identity_across_reordering() {
         &store,
         &artifact,
         Snapshot::new(3),
+        position(),
         &[finding_release, finding_ci],
     )
     .await
@@ -374,6 +411,12 @@ async fn same_rule_at_two_locations_keeps_stable_identity_across_reordering() {
         .map(|r| r.expect("node read"))
         .filter(|n| {
             let is_finding = n.core.kind.as_str() == "checks.Finding";
+            if is_finding {
+                assert_eq!(n.axes.endpoints().version_start, 3 << 42);
+                assert_eq!(n.axes.endpoints().git_start, 83);
+                assert_eq!(n.axes.endpoints().snapshot_start, 19);
+                assert_eq!(n.version.version_start, Snapshot::new(3));
+            }
             async move { is_finding }
         })
         .count()
@@ -385,13 +428,36 @@ async fn same_rule_at_two_locations_keeps_stable_identity_across_reordering() {
     );
 }
 
+#[tokio::test]
+async fn published_landing_refuses_missing_context_without_writing() {
+    let store = TestStore::open().await;
+    let artifact = artifact();
+    let findings = load_findings("osv_scanner_real.sarif.json");
+    let error =
+        hylla_checks::land_published_findings(&store, &artifact, Snapshot::new(7), &findings)
+            .await
+            .expect_err("a scanner must not invent an ingest position");
+    assert!(
+        matches!(error, hylla_checks::IngestError::MissingPublicationPosition(ref scope) if scope == &artifact)
+    );
+    use futures::StreamExt;
+    let nodes: Vec<_> = store
+        .nodes(hylla_model::NodeQuery {
+            scope: Some(Scope::Artifact(artifact)),
+            ..Default::default()
+        })
+        .collect()
+        .await;
+    assert!(nodes.is_empty(), "refusal must precede publication");
+}
+
 /// An empty finding batch is a documented no-op, not a wasted `apply` call.
 #[tokio::test]
 async fn empty_findings_batch_is_a_no_op() {
     let store = TestStore::open().await;
     let artifact = artifact();
 
-    let report = hylla_checks::land_findings(&store, &artifact, Snapshot::new(1), &[])
+    let report = hylla_checks::land_findings(&store, &artifact, Snapshot::new(1), position(), &[])
         .await
         .expect("empty batch");
     assert_eq!(report, hylla_checks::LandReport::default());

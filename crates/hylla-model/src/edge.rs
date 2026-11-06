@@ -269,9 +269,10 @@ pub struct Edge {
     /// `[0.0, 1.0]` fail-loud; `#[serde(default)]` keeps pre-veracity JSON
     /// deserializing to `None`.
     pub veracity: Option<f32>,
-    /// The `(version_start, version_end)` lineage window this edge is valid
-    /// for.
+    /// The GDD edit clock is independent of the three persisted axes.
     pub version: SnapshotWindow,
+    /// Independent release, git and full-ingest bounds.
+    pub axes: crate::AxisWindows,
     /// Placement of `to` inside `from` when `to` is one of the pieces tiling
     /// `from`'s bytes; `contains` edges only.
     pub span: Option<ContainsSpan>,
@@ -292,6 +293,8 @@ struct EdgeWire {
     #[serde(default)]
     veracity: Option<f32>,
     version: SnapshotWindow,
+    #[serde(flatten)]
+    axes: crate::AxisWindows,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     span_ordinal: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -313,6 +316,7 @@ impl From<Edge> for EdgeWire {
             confidence_tier: e.confidence_tier,
             veracity: e.veracity,
             version: e.version,
+            axes: e.axes,
             span_ordinal: e.span.map(|s| s.ordinal),
             span_start: e.span.map(|s| s.start),
             span_end: e.span.map(|s| s.end),
@@ -350,6 +354,7 @@ impl TryFrom<EdgeWire> for Edge {
             confidence_tier: w.confidence_tier,
             veracity: w.veracity,
             version: w.version,
+            axes: w.axes,
             span,
         })
     }
@@ -511,6 +516,16 @@ mod tests {
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
             version: SnapshotWindow::open(Snapshot::new(1)),
+            axes: crate::AxisWindows::open(crate::IngestPosition {
+                release: crate::ReleasePosition {
+                    scheme: crate::ReleaseAxisScheme::SemverBitpack,
+                    value: 3 << 42,
+                    draft: false,
+                },
+                git: Some(91),
+                snapshot: crate::IngestCount::try_from(6).unwrap(),
+            })
+            .unwrap(),
             span: None,
         }
     }

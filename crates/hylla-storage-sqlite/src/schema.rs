@@ -72,6 +72,74 @@ fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, Sqli
         .any(|name| name == column))
 }
 
+/// Reject ambiguous persisted axes before any schema repair can change the file.
+fn require_temporal_shape(conn: &Connection) -> Result<(), SqliteError> {
+    let checkpoint_columns = table_columns(conn, "ingest_checkpoints")?;
+    if !checkpoint_columns.is_empty()
+        && !checkpoint_columns
+            .iter()
+            .any(|column| column == "ingest_provenance")
+    {
+        return Err(SqliteError::IncompatibleTemporalSchema {
+            table: "ingest_checkpoints".into(),
+            detail: "exact candidate provenance is required; legacy clocks cannot be inferred"
+                .into(),
+        });
+    }
+    for table in ["nodes", "edges"] {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT name, type, \"notnull\", pk FROM pragma_table_info('{table}')"
+        ))?;
+        let columns = stmt
+            .query_map((), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, bool>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        if columns.is_empty() {
+            continue;
+        }
+        for name in [
+            "version_start",
+            "version_end",
+            "git_start",
+            "git_end",
+            "snapshot_start",
+            "snapshot_end",
+            "edit_start",
+            "edit_end",
+        ] {
+            let nullable = name == "edit_end";
+            if !columns.iter().any(|(column, kind, not_null, _)| {
+                column == name && kind.eq_ignore_ascii_case("INTEGER") && (nullable || *not_null)
+            }) {
+                return Err(SqliteError::IncompatibleTemporalSchema {
+                    table: table.into(),
+                    detail: format!(
+                        "{name} must be INTEGER{}",
+                        if nullable { "" } else { " NOT NULL" }
+                    ),
+                });
+            }
+        }
+        let key_clock = columns
+            .iter()
+            .filter(|(_, _, _, pk)| *pk > 0)
+            .max_by_key(|(_, _, _, pk)| *pk);
+        if !key_clock.is_some_and(|(name, _, _, _)| name == "edit_start") {
+            return Err(SqliteError::IncompatibleTemporalSchema {
+                table: table.into(),
+                detail: "the row key must end in edit_start".into(),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// One piece placement is all three span values or none.
 macro_rules! edge_span_rule {
     () => {
@@ -96,8 +164,16 @@ macro_rules! edges_columns {
     confidence REAL NOT NULL,
     confidence_tier TEXT NOT NULL,
     veracity REAL,
-    version_start INTEGER NOT NULL,
-    version_end INTEGER,
+    version_start INTEGER NOT NULL CHECK (version_start >= 0 AND version_start < 9223372036854775807),
+    version_end INTEGER NOT NULL DEFAULT 9223372036854775807,
+    git_start INTEGER NOT NULL CHECK (git_start >= 0 AND git_start < 9223372036854775807),
+    git_end INTEGER NOT NULL DEFAULT 9223372036854775807,
+    snapshot_start INTEGER NOT NULL CHECK (snapshot_start >= 0 AND snapshot_start < 9223372036854775807),
+    snapshot_end INTEGER NOT NULL DEFAULT 9223372036854775807
+        CHECK (version_start <= version_end AND git_start <= git_end AND snapshot_start <= snapshot_end)
+        CHECK (snapshot_end = 9223372036854775807 OR (version_end < 9223372036854775807 AND git_end < 9223372036854775807)),
+    edit_start INTEGER NOT NULL,
+    edit_end INTEGER,
     span_ordinal INTEGER,
     span_start INTEGER,
     span_end INTEGER,
@@ -107,7 +183,7 @@ macro_rules! edges_columns {
     CHECK ("#,
             edge_span_rule!(),
             r#"),
-    PRIMARY KEY (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind, version_start)
+    PRIMARY KEY (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind, edit_start)
 )"#
         )
     };
@@ -130,8 +206,16 @@ macro_rules! nodes_columns {
     name TEXT NOT NULL,
     file_path TEXT,
     locator_json TEXT,
-    version_start INTEGER NOT NULL,
-    version_end INTEGER,
+    version_start INTEGER NOT NULL CHECK (version_start >= 0 AND version_start < 9223372036854775807),
+    version_end INTEGER NOT NULL DEFAULT 9223372036854775807,
+    git_start INTEGER NOT NULL CHECK (git_start >= 0 AND git_start < 9223372036854775807),
+    git_end INTEGER NOT NULL DEFAULT 9223372036854775807,
+    snapshot_start INTEGER NOT NULL CHECK (snapshot_start >= 0 AND snapshot_start < 9223372036854775807),
+    snapshot_end INTEGER NOT NULL DEFAULT 9223372036854775807
+        CHECK (version_start <= version_end AND git_start <= git_end AND snapshot_start <= snapshot_end)
+        CHECK (snapshot_end = 9223372036854775807 OR (version_end < 9223372036854775807 AND git_end < 9223372036854775807)),
+    edit_start INTEGER NOT NULL,
+    edit_end INTEGER,
     enrichment_json TEXT,
     enrichment_status TEXT,
     review_due INTEGER,
@@ -145,7 +229,7 @@ macro_rules! nodes_columns {
     uuid TEXT NOT NULL UNIQUE "#,
             hylla_sqlite::uuid_v4_default!(),
             r#",
-    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)
+    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, edit_start)
 )"#
         )
     };
@@ -288,6 +372,7 @@ macro_rules! ingest_checkpoints_columns {
     publication_mapping_scheme TEXT,
     publication_mapping_label TEXT,
     publication_mapping_git_hash TEXT,
+    ingest_provenance TEXT NOT NULL,
 
     request_digest TEXT NOT NULL CHECK (
         length(request_digest) = 64
@@ -438,7 +523,7 @@ const WINDOWED_TABLES: [&str; 3] = ["nodes", "edges", "node_embeddings"];
 pub(crate) fn snapshot_trigger_sql(table: &str) -> String {
     let undated = |end: &str| {
         format!(
-            "(NEW.{end} IS NOT NULL AND NOT EXISTS (
+            "(NEW.{end} IS NOT NULL AND NEW.{end} < 9223372036854775807 AND NOT EXISTS (
                  SELECT 1 FROM snapshots
                  WHERE scope_kind = NEW.scope_kind AND artifact_id = NEW.artifact_id
                    AND branch = NEW.branch AND snapshot = NEW.{end}))"
@@ -453,15 +538,20 @@ pub(crate) fn snapshot_trigger_sql(table: &str) -> String {
             undated = undated(end),
         )
     };
-    let when = format!("{} OR {}", undated("version_start"), undated("version_end"));
-    let body = format!("{}\n{}", record("version_start"), record("version_end"));
+    let (start, end) = if matches!(table, "nodes" | "edges") {
+        ("snapshot_start", "snapshot_end")
+    } else {
+        ("version_start", "version_end")
+    };
+    let when = format!("{} OR {}", undated(start), undated(end));
+    let body = format!("{}\n{}", record(start), record(end));
     format!(
         "CREATE TRIGGER IF NOT EXISTS {table}_snapshot_ai AFTER INSERT ON {table}
     WHEN {when} BEGIN
 {body}
 END;
 CREATE TRIGGER IF NOT EXISTS {table}_snapshot_au
-    AFTER UPDATE OF version_start, version_end ON {table}
+    AFTER UPDATE OF {start}, {end} ON {table}
     WHEN {when} BEGIN
 {body}
 END;"
@@ -502,7 +592,7 @@ DROP INDEX IF EXISTS idx_nodes_identity;
 
 CREATE INDEX IF NOT EXISTS idx_nodes_open_by_file
     ON nodes (scope_kind, artifact_id, branch, file_path)
-    WHERE version_end IS NULL;
+    WHERE snapshot_end = 9223372036854775807 AND edit_end IS NULL;
 
 CREATE TABLE IF NOT EXISTS edges "#,
     edges_columns!(),
@@ -518,7 +608,7 @@ DROP INDEX IF EXISTS idx_edges_identity;
 -- partial index (open rows only) serves the indexed per-node `to_id` lookup.
 CREATE INDEX IF NOT EXISTS idx_edges_open_by_to
     ON edges (scope_kind, artifact_id, branch, to_id)
-    WHERE version_end IS NULL;
+    WHERE snapshot_end = 9223372036854775807 AND edit_end IS NULL;
 
 CREATE TABLE IF NOT EXISTS snapshot_versions "#,
     snapshot_versions_columns!(),
@@ -581,6 +671,24 @@ CREATE TABLE IF NOT EXISTS activation "#,
 CREATE TABLE IF NOT EXISTS ingest_checkpoints "#,
     ingest_checkpoints_columns!(),
     r#";
+
+CREATE TABLE IF NOT EXISTS ingest_producer_state (
+    artifact_id TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    release_scheme TEXT NOT NULL CHECK(release_scheme IN ('semver_bitpack','release_draft')),
+    last_actual_release INTEGER,
+    release_position INTEGER NOT NULL CHECK(release_position >= 0 AND release_position < 9223372036854775807),
+    release_draft INTEGER NOT NULL CHECK(release_draft IN (0,1)),
+    ingest_count INTEGER NOT NULL CHECK(ingest_count >= 1 AND ingest_count < 9223372036854775807),
+    git_hash TEXT,
+    git_ordinal INTEGER,
+    provenance TEXT NOT NULL,
+    uuid TEXT NOT NULL UNIQUE "#,
+    hylla_sqlite::uuid_v4_default!(),
+    r#",
+    CHECK ((git_hash IS NULL AND git_ordinal IS NULL) OR (git_hash IS NOT NULL AND length(git_hash)>0 AND git_ordinal IS NOT NULL AND git_ordinal>=0 AND git_ordinal<9223372036854775807)),
+    PRIMARY KEY (artifact_id, branch)
+);
 
 CREATE TABLE IF NOT EXISTS summary_replacements_due (
     scope_kind TEXT NOT NULL CHECK (scope_kind = 'artifact'),
@@ -656,13 +764,13 @@ CREATE INDEX IF NOT EXISTS idx_nodes_review_due
 /// one endpoint seek per table, not a scan of every window in the scope.
 const HIGH_WATER_INDEX_SQL: &str = r#"
 CREATE INDEX IF NOT EXISTS idx_nodes_high_water
-    ON nodes (scope_kind, artifact_id, branch, COALESCE(version_end, version_start));
+    ON nodes (scope_kind, artifact_id, branch, COALESCE(edit_end, edit_start));
 CREATE INDEX IF NOT EXISTS idx_edges_high_water
-    ON edges (scope_kind, artifact_id, branch, COALESCE(version_end, version_start));
+    ON edges (scope_kind, artifact_id, branch, COALESCE(edit_end, edit_start));
 CREATE INDEX IF NOT EXISTS idx_nodes_opened
-    ON nodes (scope_kind, artifact_id, branch, version_start);
+    ON nodes (scope_kind, artifact_id, branch, edit_start);
 CREATE INDEX IF NOT EXISTS idx_edges_opened
-    ON edges (scope_kind, artifact_id, branch, version_start);
+    ON edges (scope_kind, artifact_id, branch, edit_start);
 CREATE INDEX IF NOT EXISTS idx_edges_into
     ON edges (scope_kind, artifact_id, branch, to_id, version_start);
 CREATE INDEX IF NOT EXISTS idx_nodes_closed
@@ -679,7 +787,7 @@ CREATE INDEX IF NOT EXISTS idx_edges_closed
 /// `version_end IS NULL` as written here.
 const OPEN_NODE_INDEX_SQL: &str = r#"
 CREATE INDEX IF NOT EXISTS idx_nodes_open
-    ON nodes (scope_kind, artifact_id, branch, node_id) WHERE version_end IS NULL;
+    ON nodes (scope_kind, artifact_id, branch, node_id) WHERE snapshot_end = 9223372036854775807 AND edit_end IS NULL;
 "#;
 
 impl SqliteStorage {
@@ -711,15 +819,18 @@ impl SqliteStorage {
     /// impossible.
     ///
     /// # Errors
-    /// Returns [`SqliteError::Backend`] if any underlying `execute_batch`
-    /// call fails (malformed SQL, IO failure).
+    /// Returns [`SqliteError::IncompatibleTemporalSchema`] before DDL if existing
+    /// graph tables cannot represent the independent temporal axes.
+    /// Returns [`SqliteError::Backend`] if a schema statement fails.
     pub async fn ensure_schema(&self) -> Result<(), SqliteError> {
         let this = self.clone();
         self.conn
             .with_conn(move |conn| {
                 // Before any DDL: a newer build's file is refused untouched.
                 read_schema_version(conn)?;
+                require_temporal_shape(conn)?;
                 conn.execute_batch(SCHEMA_SQL)?;
+                crate::temporal::ensure_indexes(conn)?;
                 ensure_enrichment_columns(conn)?;
                 ensure_snapshot_version_scheme_column(conn)?;
                 ensure_ingest_checkpoint_publication_columns(conn)?;
@@ -790,10 +901,10 @@ pub(crate) const WORK_CARD_PLACE: &str = "(CASE WHEN json_valid(content) THEN CA
 
 /// The end of a row's window as a pin sees it, so a read seeks past the versions closed
 /// before its pin. A working close counts as no end, because a committed pin still sees
-/// that row. `version_end IS NULL` as a partial index would lose a card moved after the
+/// that row. `edit_end IS NULL` as a partial index would lose a card moved after the
 /// reader took its pin. The scale must be a literal: an index holds no bound value. A
 /// test holds it to `Snapshot::SCALE`.
-pub(crate) const WORK_LIVE_END: &str = "(CASE WHEN version_end IS NULL OR version_end % 1000000 <> 0 THEN 9223372036854775807 ELSE version_end END)";
+pub(crate) const WORK_LIVE_END: &str = "(CASE WHEN edit_end IS NULL OR edit_end % 1000000 <> 0 THEN 9223372036854775807 ELSE edit_end END)";
 
 /// What makes a question a settings request. A row of bad JSON counts, so it reaches
 /// the reader instead of disappearing as an ordinary question. A read must repeat this
@@ -810,24 +921,25 @@ fn ensure_work_board_read_indexes(conn: &Connection) -> Result<(), SqliteError> 
     conn.execute_batch(&format!(
         "DROP INDEX IF EXISTS idx_work_card_place;
          CREATE INDEX IF NOT EXISTS idx_work_card_open_place ON nodes
-         (scope_kind, artifact_id, branch, {WORK_CARD_PLACE}, {WORK_LIVE_END}, node_id, version_start, version_end)
+         (scope_kind, artifact_id, branch, {WORK_CARD_PLACE}, {WORK_LIVE_END}, node_id, edit_start, edit_end)
          WHERE kind='work.card';
          CREATE INDEX IF NOT EXISTS idx_work_card_live ON nodes
-         (scope_kind, artifact_id, branch, node_id, {WORK_LIVE_END}, version_start, version_end)
+         (scope_kind, artifact_id, branch, node_id, {WORK_LIVE_END}, edit_start, edit_end)
          WHERE kind='work.card';
          CREATE INDEX IF NOT EXISTS idx_work_on_into ON edges
-         (scope_kind, artifact_id, branch, to_id, {WORK_LIVE_END}, from_id, version_start, version_end)
+         (scope_kind, artifact_id, branch, to_id, {WORK_LIVE_END}, from_id, edit_start, edit_end)
          WHERE relation_kind = 'on';
          CREATE INDEX IF NOT EXISTS idx_work_answers_into ON edges
-         (scope_kind, artifact_id, branch, to_id, {WORK_LIVE_END}, from_id, version_start, version_end)
+         (scope_kind, artifact_id, branch, to_id, {WORK_LIVE_END}, from_id, edit_start, edit_end)
          WHERE relation_kind = 'answers';
          CREATE INDEX IF NOT EXISTS idx_work_requests ON nodes
-         (scope_kind, artifact_id, branch, node_id, version_start, version_end)
+         (scope_kind, artifact_id, branch, node_id, edit_start, edit_end)
          WHERE kind='work.question' AND {WORK_QUESTION_IS_REQUEST};"
     ))?;
     Ok(())
 }
 
+// Projection `version_start` keys the source row's edit clock, not its release axis.
 fn ensure_work_receipt_projection(conn: &mut Connection) -> Result<(), SqliteError> {
     // Apart from the check below: a file that lacks only these indexes keeps its
     // projections valid. The dropped name is a shape nothing reads, which every card
@@ -1017,16 +1129,21 @@ fn backfill_snapshot_times(tx: &Connection, upgraded_at: &str) -> Result<(), Sql
         if !present {
             continue;
         }
+        let (start, end) = if matches!(table, "nodes" | "edges") {
+            ("snapshot_start", "snapshot_end")
+        } else {
+            ("version_start", "version_end")
+        };
         tx.execute(
             &format!(
                 "INSERT INTO snapshots
                      (scope_kind, artifact_id, branch, snapshot, created_at, backfilled)
                  SELECT scope_kind, artifact_id, branch, snapshot, ?1, 1 FROM (
-                     SELECT scope_kind, artifact_id, branch, version_start AS snapshot
+                     SELECT scope_kind, artifact_id, branch, {start} AS snapshot
                          FROM {table}
                      UNION
-                     SELECT scope_kind, artifact_id, branch, version_end
-                         FROM {table} WHERE version_end IS NOT NULL
+                     SELECT scope_kind, artifact_id, branch, {end}
+                         FROM {table} WHERE {end} IS NOT NULL AND {end} < 9223372036854775807
                  ) AS named
                  WHERE NOT EXISTS (
                      SELECT 1 FROM snapshots AS s
@@ -1599,6 +1716,7 @@ mod tests {
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
             version: from.version,
+            axes: from.axes,
             span: None,
         };
         let mut changes = make_changeset(Scope::Artifact(artifact), vec![from, to]);
@@ -1734,8 +1852,8 @@ mod tests {
                 "DROP INDEX idx_nodes_high_water;
                  DROP INDEX idx_edges_high_water;
                  INSERT INTO nodes
-                     (scope_kind, artifact_id, branch, node_id, kind, name, version_start, version_end)
-                 VALUES ('artifact', 'history', 'main', 'n', 'code.Function', 'n', 1, 7);",
+                     (scope_kind, artifact_id, branch, node_id, kind, name, version_start, version_end, git_start, git_end, snapshot_start, snapshot_end, edit_start, edit_end)
+                 VALUES ('artifact', 'history', 'main', 'n', 'code.Function', 'n', 4398046511104, 4398046511104, 17, 17, 37, 37, 1, 7);",
             )
             .await
             .expect("database without high-water indexes");
@@ -1774,7 +1892,7 @@ mod tests {
                 )?;
                 assert_eq!(
                     ddl,
-                    "CREATE INDEX idx_nodes_open\n    ON nodes (scope_kind, artifact_id, branch, node_id) WHERE version_end IS NULL"
+                    "CREATE INDEX idx_nodes_open\n    ON nodes (scope_kind, artifact_id, branch, node_id) WHERE snapshot_end = 9223372036854775807 AND edit_end IS NULL"
                 );
                 let get_node = crate::reads::get_node_sql();
                 for (name, sql) in [
@@ -1815,15 +1933,15 @@ mod tests {
         for start in 1..=CLOSED {
             seed.push_str(&format!(
                 "INSERT INTO nodes
-                     (scope_kind, artifact_id, branch, node_id, kind, name, version_start, version_end)
-                 VALUES ('artifact', 'history', 'main', 'n', 'work.column', 'n', {start}, {});\n",
+                     (scope_kind, artifact_id, branch, node_id, kind, name, version_start, version_end, git_start, git_end, snapshot_start, snapshot_end, edit_start, edit_end)
+                 VALUES ('artifact', 'history', 'main', 'n', 'work.column', 'n', 4398046511104, 4398046511104, 17, 17, 37, 37, {start}, {});\n",
                 start + 1
             ));
         }
         seed.push_str(&format!(
             "INSERT INTO nodes
-                 (scope_kind, artifact_id, branch, node_id, kind, name, version_start, version_end)
-             VALUES ('artifact', 'history', 'main', 'n', 'work.column', 'n', {}, NULL);",
+                 (scope_kind, artifact_id, branch, node_id, kind, name, version_start, version_end, git_start, git_end, snapshot_start, snapshot_end, edit_start, edit_end)
+             VALUES ('artifact', 'history', 'main', 'n', 'work.column', 'n', 4398046511104, 9223372036854775807, 17, 9223372036854775807, 37, 9223372036854775807, {}, NULL);",
             CLOSED + 1
         ));
         storage
@@ -1859,6 +1977,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn fresh_receipt_routes_are_keyed_by_the_projection_edit_clock() {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        storage
+            .ensure_work_receipt_schema()
+            .await
+            .expect("work schema");
+        storage
+            .ensure_work_receipt_schema()
+            .await
+            .expect("idempotent work schema");
+        storage.conn.with_conn(|conn| {
+            for edit in [1_000_000_i64, 2_000_000] {
+                conn.execute(
+                    "INSERT INTO work_receipt_routes
+                     (scope_kind,artifact_id,branch,node_id,version_start,recipient)
+                     VALUES ('artifact','hylla.work','main','hylla.work@main/receipt/r',?1,'orch')",
+                    [edit],
+                )?;
+            }
+            let mut stmt = conn.prepare(
+                "SELECT version_start FROM work_receipt_routes ORDER BY version_start",
+            )?;
+            let edits = stmt.query_map([], |row| row.get::<_, i64>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            assert_eq!(edits, vec![1_000_000, 2_000_000]);
+            assert!(conn.execute(
+                "INSERT INTO work_receipt_routes
+                 (scope_kind,artifact_id,branch,node_id,version_start,recipient)
+                 VALUES ('artifact','hylla.work','main','hylla.work@main/receipt/r',1000000,'other')",
+                [],
+            ).is_err(), "one route per receipt edit, independent of recipient");
+            Ok(())
+        }).await.expect("projection edit keys");
+    }
+
+    #[tokio::test]
     async fn receipt_projection_schema_invalidates_on_graph_mutation() {
         let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
@@ -1873,8 +2028,8 @@ mod tests {
                 [],
             )?;
             conn.execute_batch(
-                "INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,version_start,content)
-                 VALUES ('artifact','hylla.work','main','hylla.work@main/receipt/r','work.receipt','r',1000000,'{}');"
+                "INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,version_start,version_end,git_start,git_end,snapshot_start,snapshot_end,edit_start,content)
+                 VALUES ('artifact','hylla.work','main','hylla.work@main/receipt/r','work.receipt','r',4398046511104,9223372036854775807,17,9223372036854775807,37,9223372036854775807,1000000,'{}');"
             )?;
             let state: (i64, Option<i64>) = conn.query_row(
                 "SELECT generation,validated_generation FROM work_receipt_projection_state WHERE artifact_id='hylla.work' AND branch='main'",
@@ -1883,7 +2038,7 @@ mod tests {
             assert_eq!(state, (1, None));
             conn.execute("UPDATE work_receipt_projection_state SET validated_generation=generation", [])?;
             for index in 0..32 {
-                conn.execute("INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,version_start,content) VALUES ('artifact','hylla.work','main',?,'work.comment','comment',1000000,'{}')", [format!("ordinary-{index}")])?;
+                conn.execute("INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,version_start,version_end,git_start,git_end,snapshot_start,snapshot_end,edit_start,content) VALUES ('artifact','hylla.work','main',?,'work.comment','comment',4398046511104,9223372036854775807,17,9223372036854775807,37,9223372036854775807,1000000,'{}')", [format!("ordinary-{index}")])?;
                 conn.execute("UPDATE nodes SET content='moved' WHERE node_id=?", [format!("ordinary-{index}")])?;
             }
             let unchanged: (i64, Option<i64>) = conn.query_row(
@@ -1901,7 +2056,7 @@ mod tests {
             assert_eq!(state, (1, Some(1)), "rollback restores projection readiness");
             for (sql, expected) in [
                 ("UPDATE nodes SET content='changed' WHERE node_id='hylla.work@main/receipt/r'", 2),
-                ("INSERT INTO edges (scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,version_start) VALUES ('artifact','hylla.work','main','hylla.work@main/receipt/r','hylla.work@main/card/c','depends_on','receipt_of','fixture',1,'extracted',1000000)", 3),
+                ("INSERT INTO edges (scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,version_start,version_end,git_start,git_end,snapshot_start,snapshot_end,edit_start) VALUES ('artifact','hylla.work','main','hylla.work@main/receipt/r','hylla.work@main/card/c','depends_on','receipt_of','fixture',1,'extracted',4398046511104,9223372036854775807,17,9223372036854775807,37,9223372036854775807,1000000)", 3),
                 ("UPDATE edges SET confidence=0.5 WHERE relation_kind='receipt_of'", 4),
                 ("DELETE FROM edges WHERE relation_kind='receipt_of'", 5),
                 ("DELETE FROM nodes WHERE node_id='hylla.work@main/receipt/r'", 6),
@@ -1927,7 +2082,7 @@ mod tests {
             .await
             .expect("work schema");
         storage.conn.with_conn(|conn| {
-            conn.execute_batch("INSERT INTO nodes(scope_kind,artifact_id,branch,node_id,kind,name,version_start,content) VALUES('artifact','hylla.work','main','item','work.receipt','item',1000000,'{}');")?;
+            conn.execute_batch("INSERT INTO nodes(scope_kind,artifact_id,branch,node_id,kind,name,version_start,version_end,git_start,git_end,snapshot_start,snapshot_end,edit_start,content) VALUES('artifact','hylla.work','main','item','work.receipt','item',4398046511104,9223372036854775807,17,9223372036854775807,37,9223372036854775807,1000000,'{}');")?;
             for (sql,branches) in [
                 ("UPDATE nodes SET kind='work.comment' WHERE node_id='item'",vec!["main"]),
                 ("UPDATE nodes SET kind='work.receipt' WHERE node_id='item'",vec!["main"]),
@@ -1977,10 +2132,10 @@ mod tests {
             .expect("work schema");
         storage.conn.with_conn(|conn| {
             conn.execute_batch(
-                "INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,version_start,content)
-                 VALUES ('artifact','hylla.work','main','source','work.comment','source',1000000,'{}');
-                 INSERT INTO edges (scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,version_start)
-                 VALUES ('artifact','hylla.work','main','source','target','depends_on','on','fixture',1,'extracted',1000000);"
+                "INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,version_start,version_end,git_start,git_end,snapshot_start,snapshot_end,edit_start,content)
+                 VALUES ('artifact','hylla.work','main','source','work.comment','source',4398046511104,9223372036854775807,17,9223372036854775807,37,9223372036854775807,1000000,'{}');
+                 INSERT INTO edges (scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,version_start,version_end,git_start,git_end,snapshot_start,snapshot_end,edit_start)
+                 VALUES ('artifact','hylla.work','main','source','target','depends_on','on','fixture',1,'extracted',4398046511104,9223372036854775807,17,9223372036854775807,37,9223372036854775807,1000000);"
             )?;
             for (sql, branches) in [
                 ("UPDATE nodes SET kind='work.receipt' WHERE node_id='source'", vec!["main"]),
@@ -1993,7 +2148,7 @@ mod tests {
                 ("UPDATE edges SET relation_kind='on'", vec!["other"]),
                 ("UPDATE edges SET branch='main', relation_kind='receipt_of'", vec!["main", "other"]),
                 ("DELETE FROM nodes WHERE node_id='source'", vec!["main"]),
-                ("INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,version_start,content) VALUES ('artifact','hylla.work','main','source','work.comment','source',1000000,'{}')", vec!["main"]),
+                ("INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,version_start,version_end,git_start,git_end,snapshot_start,snapshot_end,edit_start,content) VALUES ('artifact','hylla.work','main','source','work.comment','source',4398046511104,9223372036854775807,17,9223372036854775807,37,9223372036854775807,1000000,'{}')", vec!["main"]),
             ] {
                 conn.execute("DELETE FROM work_receipt_projection_state", [])?;
                 conn.execute(sql, [])?;
@@ -2397,10 +2552,16 @@ mod tests {
                     file_path TEXT,
                     locator_json TEXT,
                     version_start INTEGER NOT NULL,
-                    version_end INTEGER,
+                    version_end INTEGER NOT NULL DEFAULT 9223372036854775807,
+                    git_start INTEGER NOT NULL,
+                    git_end INTEGER NOT NULL DEFAULT 9223372036854775807,
+                    snapshot_start INTEGER NOT NULL,
+                    snapshot_end INTEGER NOT NULL DEFAULT 9223372036854775807,
+                    edit_start INTEGER NOT NULL,
+                    edit_end INTEGER,
                     enrichment_json TEXT,
                     content TEXT,
-                    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)
+                    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, edit_start)
                 );
                 "#,
             )
@@ -2425,9 +2586,9 @@ mod tests {
             .execute(
                 "INSERT INTO nodes
                     (scope_kind, artifact_id, branch, node_id, kind, name,
-                     version_start, enrichment_json)
+                     version_start, git_start, snapshot_start, edit_start, enrichment_json)
                  VALUES ('CORPUS', 'a', 'main', 'n1', 'code.Function', 'f',
-                     1, ?1)",
+                     1, 1, 1, 1, ?1)",
                 [blob],
             )
             .await
@@ -2500,17 +2661,23 @@ mod tests {
                     scope_kind TEXT NOT NULL, artifact_id TEXT NOT NULL, branch TEXT NOT NULL,
                     node_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL,
                     file_path TEXT, locator_json TEXT,
-                    version_start INTEGER NOT NULL, version_end INTEGER,
+                    version_start INTEGER NOT NULL, version_end INTEGER NOT NULL DEFAULT 9223372036854775807,
+                    git_start INTEGER NOT NULL, git_end INTEGER NOT NULL DEFAULT 9223372036854775807,
+                    snapshot_start INTEGER NOT NULL, snapshot_end INTEGER NOT NULL DEFAULT 9223372036854775807,
+                    edit_start INTEGER NOT NULL, edit_end INTEGER,
                     enrichment_json TEXT, content TEXT,
-                    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)
+                    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, edit_start)
                 );
                 CREATE TABLE edges (
                     scope_kind TEXT NOT NULL, artifact_id TEXT NOT NULL, branch TEXT NOT NULL,
                     from_id TEXT NOT NULL, to_id TEXT NOT NULL, edge_family TEXT NOT NULL,
                     relation_kind TEXT NOT NULL DEFAULT '', algo_provenance TEXT NOT NULL,
                     confidence REAL NOT NULL, confidence_tier TEXT NOT NULL,
-                    version_start INTEGER NOT NULL, version_end INTEGER,
-                    PRIMARY KEY (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind, version_start)
+                    version_start INTEGER NOT NULL, version_end INTEGER NOT NULL DEFAULT 9223372036854775807,
+                    git_start INTEGER NOT NULL, git_end INTEGER NOT NULL DEFAULT 9223372036854775807,
+                    snapshot_start INTEGER NOT NULL, snapshot_end INTEGER NOT NULL DEFAULT 9223372036854775807,
+                    edit_start INTEGER NOT NULL, edit_end INTEGER,
+                    PRIMARY KEY (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind, edit_start)
                 );
                 "#,
             )
@@ -2522,8 +2689,8 @@ mod tests {
         storage
             .conn
             .execute(
-                "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, version_start)
-                 VALUES ('artifact', ?1, 'main', ?2, 'code.Function', 'f', 1)",
+                "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, version_start, git_start, snapshot_start, edit_start)
+                 VALUES ('artifact', ?1, 'main', ?2, 'code.Function', 'f', 1, 1, 1, 1)",
                 ("github.com/me/foo", node_id.as_str()),
             )
             .await
@@ -2531,8 +2698,8 @@ mod tests {
         storage
             .conn
             .execute(
-                "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, version_start)
-                 VALUES ('corpus', '', '', ?1, 'concept.Concept', 'c', 1)",
+                "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, version_start, git_start, snapshot_start, edit_start)
+                 VALUES ('corpus', '', '', ?1, 'concept.Concept', 'c', 1, 1, 1, 1)",
                 [corpus_id.as_str()],
             )
             .await
@@ -2541,8 +2708,8 @@ mod tests {
             .conn
             .execute(
                 "INSERT INTO edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family,
-                    relation_kind, algo_provenance, confidence, confidence_tier, version_start)
-                 VALUES ('artifact', ?1, 'main', ?2, ?3, 'depends_on', 'imports', 'ts@0.1.0', 0.9, 'EXTRACTED', 1)",
+                    relation_kind, algo_provenance, confidence, confidence_tier, version_start, git_start, snapshot_start, edit_start)
+                 VALUES ('artifact', ?1, 'main', ?2, ?3, 'depends_on', 'imports', 'ts@0.1.0', 0.9, 'EXTRACTED', 1, 1, 1, 1)",
                 ("github.com/me/foo", from_id.as_str(), to_id.as_str()),
             )
             .await
@@ -2659,9 +2826,12 @@ mod tests {
                     scope_kind TEXT NOT NULL, artifact_id TEXT NOT NULL, branch TEXT NOT NULL,
                     node_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL,
                     file_path TEXT, locator_json TEXT,
-                    version_start INTEGER NOT NULL, version_end INTEGER,
+                    version_start INTEGER NOT NULL, version_end INTEGER NOT NULL DEFAULT 9223372036854775807,
+                    git_start INTEGER NOT NULL, git_end INTEGER NOT NULL DEFAULT 9223372036854775807,
+                    snapshot_start INTEGER NOT NULL, snapshot_end INTEGER NOT NULL DEFAULT 9223372036854775807,
+                    edit_start INTEGER NOT NULL, edit_end INTEGER,
                     enrichment_json TEXT, content TEXT,
-                    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)
+                    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, edit_start)
                 );
                 "#,
             )
@@ -2672,8 +2842,8 @@ mod tests {
         storage
             .conn
             .execute(
-                "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, version_start)
-                 VALUES ('artifact', ?1, 'main', ?2, 'code.Function', 'f', 1)",
+                "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, version_start, git_start, snapshot_start, edit_start)
+                 VALUES ('artifact', ?1, 'main', ?2, 'code.Function', 'f', 1, 1, 1, 1)",
                 ("github.com/me/foo", node_id.as_str()),
             )
             .await
@@ -2759,9 +2929,12 @@ mod tests {
                     scope_kind TEXT NOT NULL, artifact_id TEXT NOT NULL, branch TEXT NOT NULL,
                     node_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL,
                     file_path TEXT, locator_json TEXT,
-                    version_start INTEGER NOT NULL, version_end INTEGER,
+                    version_start INTEGER NOT NULL, version_end INTEGER NOT NULL DEFAULT 9223372036854775807,
+                    git_start INTEGER NOT NULL, git_end INTEGER NOT NULL DEFAULT 9223372036854775807,
+                    snapshot_start INTEGER NOT NULL, snapshot_end INTEGER NOT NULL DEFAULT 9223372036854775807,
+                    edit_start INTEGER NOT NULL, edit_end INTEGER,
                     enrichment_json TEXT, content TEXT,
-                    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)
+                    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, edit_start)
                 );
                 INSERT INTO artifacts (artifact_id, branch, display_name, latest_version)
                     VALUES ('github.com/me/foo', 'main', 'foo', 1000000);
@@ -2772,8 +2945,8 @@ mod tests {
         storage
             .conn
             .execute(
-                "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, version_start)
-                 VALUES ('artifact', ?1, 'main', ?2, 'code.Function', 'f', 1000000)",
+                "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, version_start, git_start, snapshot_start, edit_start)
+                 VALUES ('artifact', ?1, 'main', ?2, 'code.Function', 'f', 1000000, 1, 1, 1000000)",
                 ("github.com/me/foo", node_id.as_str()),
             )
             .await
@@ -2839,14 +3012,20 @@ mod tests {
             confidence_tier TEXT NOT NULL,
             veracity REAL,
             version_start INTEGER NOT NULL,
-            version_end INTEGER,
-            PRIMARY KEY (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind, version_start)
+            version_end INTEGER NOT NULL DEFAULT 9223372036854775807,
+            git_start INTEGER NOT NULL,
+            git_end INTEGER NOT NULL DEFAULT 9223372036854775807,
+            snapshot_start INTEGER NOT NULL,
+            snapshot_end INTEGER NOT NULL DEFAULT 9223372036854775807,
+            edit_start INTEGER NOT NULL,
+            edit_end INTEGER,
+            PRIMARY KEY (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind, edit_start)
         );
         CREATE INDEX idx_edges_identity
             ON edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind);
         CREATE INDEX idx_edges_open_by_to
             ON edges (scope_kind, artifact_id, branch, to_id)
-            WHERE version_end IS NULL;
+            WHERE snapshot_end = 9223372036854775807;
     "#;
 
     /// The span columns as the additive migration left them on such a table.
@@ -2884,8 +3063,8 @@ mod tests {
             .conn
             .execute(
                 "INSERT INTO edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family,
-                    relation_kind, algo_provenance, confidence, confidence_tier, version_start)
-                 VALUES ('artifact', ?1, 'main', ?2, ?3, 'depends_on', 'imports', 'ts@0.1.0', 0.9, 'EXTRACTED', 1)",
+                    relation_kind, algo_provenance, confidence, confidence_tier, version_start, git_start, snapshot_start, edit_start)
+                 VALUES ('artifact', ?1, 'main', ?2, ?3, 'depends_on', 'imports', 'ts@0.1.0', 0.9, 'EXTRACTED', 1, 1, 1, 1)",
                 ("github.com/me/foo", from_id.as_str(), to_id.as_str()),
             )
             .await
@@ -2983,9 +3162,9 @@ mod tests {
             .execute(
                 "INSERT INTO edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family,
                     relation_kind, algo_provenance, confidence, confidence_tier, version_start,
-                    span_ordinal, span_start, span_end)
+                    git_start, snapshot_start, edit_start, span_ordinal, span_start, span_end)
                  VALUES ('artifact', ?1, 'main', ?2, ?3, 'depends_on', 'imports', 'ts@0.1.0', 0.9,
-                    'EXTRACTED', 2, 0, 0, NULL)",
+                    'EXTRACTED', 2, 2, 2, 2, 0, 0, NULL)",
                 (
                     "github.com/me/foo",
                     edge.from_id.as_str(),
@@ -3232,7 +3411,13 @@ mod tests {
             file_path TEXT,
             locator_json TEXT,
             version_start INTEGER NOT NULL,
-            version_end INTEGER,
+            version_end INTEGER NOT NULL DEFAULT 9223372036854775807,
+            git_start INTEGER NOT NULL,
+            git_end INTEGER NOT NULL DEFAULT 9223372036854775807,
+            snapshot_start INTEGER NOT NULL,
+            snapshot_end INTEGER NOT NULL DEFAULT 9223372036854775807,
+            edit_start INTEGER NOT NULL,
+            edit_end INTEGER,
             enrichment_json TEXT,
             enrichment_status TEXT,
             review_due INTEGER,
@@ -3243,11 +3428,11 @@ mod tests {
             external_calls_json TEXT,
             split_label_json TEXT,
             structural_only INTEGER NOT NULL DEFAULT 0 CHECK (structural_only IN (0, 1)),
-            PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)
+            PRIMARY KEY (scope_kind, artifact_id, branch, node_id, edit_start)
         );
         CREATE INDEX idx_nodes_open_by_file
             ON nodes (scope_kind, artifact_id, branch, file_path)
-            WHERE version_end IS NULL;
+            WHERE snapshot_end = 9223372036854775807;
     "#;
 
     /// One integer a statement answers.
@@ -3328,9 +3513,11 @@ mod tests {
         let insert = |id: &'static str, start: i64, end: Option<i64>, body: &'static str| {
             storage.conn.execute(
                 "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name,
-                     version_start, version_end, content)
+                     version_start, version_end, git_start, git_end, snapshot_start, snapshot_end,
+                     edit_start, edit_end, content)
                  VALUES ('artifact', 'github.com/me/foo', 'main', ?1, 'code.Function', ?1,
-                     ?2, ?3, ?4)",
+                     ?2, coalesce(?3, 9223372036854775807), ?2, coalesce(?3, 9223372036854775807),
+                     ?2 / 1000000, coalesce(?3 / 1000000, 9223372036854775807), ?2, ?3, ?4)",
                 (id, start, end, body),
             )
         };
@@ -3365,10 +3552,11 @@ mod tests {
             .conn
             .execute(
                 "INSERT INTO edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family,
-                    relation_kind, algo_provenance, confidence, confidence_tier, version_start)
+                    relation_kind, algo_provenance, confidence, confidence_tier, version_start,
+                    git_start, snapshot_start, edit_start)
                  VALUES ('artifact', 'github.com/me/foo', 'main', 'github.com/me/foo@main/a',
                     'github.com/me/foo@main/b', 'depends_on', 'calls', 'lsp@0.1.0', 0.9,
-                    'EXTRACTED', 2000000)",
+                    'EXTRACTED', 2000000, 2, 2, 2000000)",
                 (),
             )
             .await
@@ -3594,6 +3782,94 @@ mod tests {
             newer,
             "stamp left as found"
         );
+    }
+
+    #[test]
+    fn temporal_shape_requires_each_axis_and_the_edit_key_on_both_tables() {
+        for (table, ddl) in [("nodes", nodes_columns!()), ("edges", edges_columns!())] {
+            let conn = rusqlite::Connection::open_in_memory().expect("control connection");
+            conn.execute_batch(&format!("CREATE TABLE {table} {ddl}"))
+                .expect("current shape");
+            require_temporal_shape(&conn).expect("current graph shape accepted");
+            for endpoint in [
+                "version_start",
+                "version_end",
+                "git_start",
+                "git_end",
+                "snapshot_start",
+                "snapshot_end",
+                "edit_start",
+            ] {
+                let conn = rusqlite::Connection::open_in_memory().expect("probe connection");
+                let wrong = ddl.replace(
+                    &format!("{endpoint} INTEGER NOT NULL"),
+                    &format!("{endpoint} INTEGER"),
+                );
+                assert_ne!(wrong, ddl, "probe changes {table}.{endpoint}");
+                conn.execute_batch(&format!("CREATE TABLE {table} {wrong}"))
+                    .expect("nullable endpoint fixture");
+                assert!(
+                    matches!(require_temporal_shape(&conn), Err(SqliteError::IncompatibleTemporalSchema { table: found, .. }) if found == table)
+                );
+            }
+            let conn = rusqlite::Connection::open_in_memory().expect("key probe connection");
+            let wrong_key = ddl.replace(", edit_start)", ", snapshot_start)");
+            assert_ne!(wrong_key, ddl);
+            conn.execute_batch(&format!("CREATE TABLE {table} {wrong_key}"))
+                .expect("wrong key fixture");
+            assert!(matches!(
+                require_temporal_shape(&conn),
+                Err(SqliteError::IncompatibleTemporalSchema { .. })
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pre_axis_version_2_file_is_refused_before_any_schema_mutation() {
+        for table in ["nodes", "edges"] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let path = dir.path().join("hylla.db");
+            let conn = rusqlite::Connection::open(&path).expect("plain open");
+            conn.execute_batch(&format!(
+                "CREATE TABLE {table} (identity TEXT PRIMARY KEY, version_start INTEGER NOT NULL, version_end INTEGER);
+                 INSERT INTO {table} VALUES ('keep-me', 1000000, NULL);
+                 CREATE INDEX legacy_window ON {table}(version_start);
+                 PRAGMA user_version = 2;"
+            )).expect("pre-axis version 2 fixture");
+            let before_schema = dependents(&conn, table);
+            let before_rows = rows_without_uuid(&conn, table);
+            drop(conn);
+            let storage = SqliteStorage::open_local(&path).await.expect("open");
+            let before_bytes = std::fs::read(&path).expect("bytes before schema entry");
+            let err = storage
+                .ensure_schema()
+                .await
+                .expect_err("pre-axis file refused");
+            assert!(
+                matches!(&err, SqliteError::IncompatibleTemporalSchema { table: found, .. } if found == table),
+                "{err:?}"
+            );
+            let message = err.to_string();
+            assert!(message.contains("compatible Hylla"), "{message}");
+            assert!(message.contains("new empty database"), "{message}");
+            assert!(
+                message.contains("automatic conversion is not supported"),
+                "{message}"
+            );
+            assert_eq!(storage.schema_version().await.expect("stamp"), 2);
+            assert_eq!(
+                scalar(
+                    &storage,
+                    "SELECT count(*) FROM sqlite_master WHERE type = 'table'"
+                )
+                .await,
+                1
+            );
+            let conn = rusqlite::Connection::open(&path).expect("inspect refused file");
+            assert_eq!(dependents(&conn, table), before_schema);
+            assert_eq!(rows_without_uuid(&conn, table), before_rows);
+            assert_eq!(std::fs::read(&path).expect("refused bytes"), before_bytes);
+        }
     }
 
     /// A fresh file is stamped at the current version on its first open.

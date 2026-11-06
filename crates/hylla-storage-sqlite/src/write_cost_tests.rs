@@ -99,6 +99,7 @@ fn row(
             structural_only: false,
         },
         version: SnapshotWindow::open(Snapshot::new(version)),
+        axes: hylla_test_support::fixtures::fixture_axes(),
         enrichment: None,
     }
 }
@@ -156,6 +157,7 @@ impl Board {
         nodes.extend(extra);
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: self.scope(),
                 evict_file_paths: Vec::new(),
                 nodes,
@@ -172,6 +174,7 @@ impl Board {
         let card = card_row(&self.artifact, self.cards, self.column_version, &self.body);
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: self.scope(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![card, column_row(&self.artifact, self.column_version)],
@@ -200,6 +203,7 @@ impl Board {
         storage
             .apply_cas_forward(
                 ChangeSet {
+                    position: hylla_test_support::fixtures::fixture_position(),
                     scope: self.scope(),
                     evict_file_paths: Vec::new(),
                     nodes: vec![card, column_row(&self.artifact, self.column_version)],

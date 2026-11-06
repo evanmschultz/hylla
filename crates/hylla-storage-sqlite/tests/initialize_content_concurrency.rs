@@ -44,6 +44,7 @@ fn concept(segment: &str, content: &str) -> Node {
             split_label: None,
             structural_only: false,
         },
+        axes: hylla_test_support::fixtures::fixture_axes(),
         version: SnapshotWindow::open(Snapshot::committed(1).expect("c1")),
         enrichment: None,
     }
@@ -61,6 +62,7 @@ fn link(from: &NodeId, to: &NodeId, verb: &str) -> Edge {
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         span: None,
+        axes: hylla_test_support::fixtures::fixture_axes(),
         version: SnapshotWindow::open(Snapshot::committed(1).expect("c1")),
     }
 }
@@ -80,6 +82,7 @@ fn create_missing(id: &NodeId) -> CasExpectation {
 async fn seed_targets(storage: &SqliteStorage, segments: &[&str]) {
     storage
         .apply(ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope: Scope::Corpus,
             evict_file_paths: Vec::new(),
             nodes: segments.iter().map(|s| concept(s, "target")).collect(),
@@ -166,6 +169,7 @@ async fn sixteen_racers_on_two_handles_yield_one_winner_and_typed_drift_for_ever
         tasks.push(tokio::spawn(async move {
             let node = concept("sixteen-way-race", &format!("content from racer {racer}"));
             let cs = ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: Scope::Corpus,
                 evict_file_paths: Vec::new(),
                 nodes: vec![node],
@@ -217,6 +221,7 @@ async fn contention_outliving_the_declared_budget_is_a_typed_exhaustion_never_ra
 
     let id = concept_id("never-created");
     let cs = ChangeSet {
+        position: hylla_test_support::fixtures::fixture_position(),
         scope: Scope::Corpus,
         evict_file_paths: Vec::new(),
         nodes: vec![concept("never-created", "grounded content")],
@@ -264,6 +269,7 @@ async fn the_declared_busy_timeout_waits_out_a_briefly_held_rival_lock() {
 
     let id = concept_id("created-after-wait");
     let cs = ChangeSet {
+        position: hylla_test_support::fixtures::fixture_position(),
         scope: Scope::Corpus,
         evict_file_paths: Vec::new(),
         nodes: vec![concept("created-after-wait", "grounded content")],
@@ -310,6 +316,7 @@ async fn the_declared_backoff_sleeps_and_doubles_between_attempts_until_the_riva
 
     let id = concept_id("created-after-backoff");
     let cs = ChangeSet {
+        position: hylla_test_support::fixtures::fixture_position(),
         scope: Scope::Corpus,
         evict_file_paths: Vec::new(),
         nodes: vec![concept("created-after-backoff", "grounded content")],
@@ -344,6 +351,7 @@ async fn contention_on_an_undeclared_store_names_the_missing_declaration() {
 
     let id = concept_id("undeclared-write");
     let cs = ChangeSet {
+        position: hylla_test_support::fixtures::fixture_position(),
         scope: Scope::Corpus,
         evict_file_paths: Vec::new(),
         nodes: vec![concept("undeclared-write", "grounded content")],
@@ -416,6 +424,7 @@ async fn initialize_content_creates_the_node_with_its_outgoing_edges_in_one_writ
     let second = concept_id("link-target-two");
     seed_targets(&storage, &["link-target-one", "link-target-two"]).await;
     let cs = ChangeSet {
+        position: hylla_test_support::fixtures::fixture_position(),
         scope: Scope::Corpus,
         evict_file_paths: Vec::new(),
         nodes: vec![concept("created-with-links", "grounded content")],
@@ -453,6 +462,7 @@ async fn initialize_content_with_edges_that_fails_mid_write_lands_neither() {
     let healthy = concept_id("healthy-target");
     seed_targets(&storage, &["healthy-target", "poison-target"]).await;
     let cs = ChangeSet {
+        position: hylla_test_support::fixtures::fixture_position(),
         scope: Scope::Corpus,
         evict_file_paths: Vec::new(),
         nodes: vec![concept("doomed-with-links", "grounded content")],
@@ -501,6 +511,7 @@ async fn initialize_content_refuses_to_overwrite_a_rival_edge_from_the_new_id() 
     rival.algo_provenance = "rival@1".into();
     let report = storage
         .apply(ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope: Scope::Corpus,
             evict_file_paths: Vec::new(),
             nodes: Vec::new(),
@@ -516,6 +527,7 @@ async fn initialize_content_refuses_to_overwrite_a_rival_edge_from_the_new_id() 
     let err = storage
         .apply_cas(
             ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: Scope::Corpus,
                 evict_file_paths: Vec::new(),
                 nodes: vec![concept("not-yet-created", "grounded content")],
@@ -552,6 +564,7 @@ async fn initialize_content_refuses_when_closed_edge_history_from_the_new_id_exi
     rival.algo_provenance = "rival@1".into();
     storage
         .apply(ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope: Scope::Corpus,
             evict_file_paths: Vec::new(),
             nodes: Vec::new(),
@@ -559,12 +572,20 @@ async fn initialize_content_refuses_when_closed_edge_history_from_the_new_id_exi
         })
         .await
         .expect("open rival edge");
+    rival.axes = rival
+        .axes
+        .close(
+            hylla_test_support::fixtures::fixture_publication_position(),
+            true,
+        )
+        .expect("retired ingest axes");
     rival.version = SnapshotWindow {
         version_start: Snapshot::committed(1).expect("c1"),
         version_end: Some(Snapshot::committed(2).expect("c2")),
     };
     storage
         .apply(ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope: Scope::Corpus,
             evict_file_paths: Vec::new(),
             nodes: Vec::new(),
@@ -583,6 +604,7 @@ async fn initialize_content_refuses_when_closed_edge_history_from_the_new_id_exi
     let err = storage
         .apply_cas(
             ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: Scope::Corpus,
                 evict_file_paths: Vec::new(),
                 nodes: vec![node],
@@ -616,6 +638,7 @@ async fn initialize_content_refuses_an_edge_whose_source_is_not_the_new_node() {
     let id = concept_id("owner");
     let other = concept_id("someone-else");
     let cs = ChangeSet {
+        position: hylla_test_support::fixtures::fixture_position(),
         scope: Scope::Corpus,
         evict_file_paths: Vec::new(),
         nodes: vec![concept("owner", "grounded content")],
@@ -653,9 +676,16 @@ async fn a_forward_write_at_or_below_the_recorded_mark_is_refused_and_writes_not
     // The mark is a CLOSE at band 3, which no open row shows.
     storage
         .apply(ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope: Scope::Corpus,
             evict_file_paths: Vec::new(),
             nodes: vec![Node {
+                axes: hylla_test_support::fixtures::fixture_axes()
+                    .close(
+                        hylla_test_support::fixtures::fixture_publication_position(),
+                        true,
+                    )
+                    .expect("retired ingest axes"),
                 version: SnapshotWindow::open(at(1)).close(at(3)).expect("close"),
                 ..concept("earlier", "closed history")
             }],
@@ -677,6 +707,7 @@ async fn a_forward_write_at_or_below_the_recorded_mark_is_refused_and_writes_not
     for band in [2, 3] {
         let plain = storage
             .apply_forward(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: Scope::Corpus,
                 evict_file_paths: Vec::new(),
                 nodes: vec![placed("late", band)],
@@ -691,6 +722,7 @@ async fn a_forward_write_at_or_below_the_recorded_mark_is_refused_and_writes_not
         let guarded = storage
             .apply_cas_forward(
                 ChangeSet {
+                    position: hylla_test_support::fixtures::fixture_position(),
                     scope: Scope::Corpus,
                     evict_file_paths: Vec::new(),
                     nodes: vec![placed("guarded", band)],
@@ -710,6 +742,7 @@ async fn a_forward_write_at_or_below_the_recorded_mark_is_refused_and_writes_not
 
     storage
         .apply_forward(ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope: Scope::Corpus,
             evict_file_paths: Vec::new(),
             nodes: vec![placed("late", 4)],
@@ -722,6 +755,7 @@ async fn a_forward_write_at_or_below_the_recorded_mark_is_refused_and_writes_not
     storage
         .apply_cas_forward(
             ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: Scope::Corpus,
                 evict_file_paths: Vec::new(),
                 nodes: vec![placed("guarded", 5)],
@@ -761,10 +795,12 @@ async fn a_write_pinned_to_an_epoch_refuses_once_another_handle_writes_the_artif
             content: Some(content.to_string()),
             ..concept(segment, content).core
         },
+        axes: hylla_test_support::fixtures::fixture_axes(),
         version: window,
         enrichment: None,
     };
     let batch = |nodes: Vec<Node>| ChangeSet {
+        position: hylla_test_support::fixtures::fixture_position(),
         scope: scope.clone(),
         evict_file_paths: Vec::new(),
         nodes,
@@ -774,6 +810,13 @@ async fn a_write_pinned_to_an_epoch_refuses_once_another_handle_writes_the_artif
     pinned.apply(batch(vec![open.clone()])).await.expect("seed");
     let close = |read: &Node| {
         batch(vec![Node {
+            axes: read
+                .axes
+                .close(
+                    hylla_test_support::fixtures::fixture_publication_position(),
+                    true,
+                )
+                .expect("retired ingest axes"),
             version: read.version.close(at(2)).expect("close"),
             ..read.clone()
         }])
@@ -821,6 +864,7 @@ async fn a_write_pinned_to_an_epoch_refuses_once_another_handle_writes_the_artif
     let corpus = pinned
         .apply_forward_at_epoch(
             ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: Scope::Corpus,
                 evict_file_paths: Vec::new(),
                 nodes: vec![concept("pinned-corpus", "c")],

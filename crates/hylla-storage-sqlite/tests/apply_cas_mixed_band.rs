@@ -61,6 +61,7 @@ fn located_node(a: &ArtifactRef, segment: &str, snapshot: Snapshot) -> Node {
             split_label: None,
             structural_only: false,
         },
+        axes: hylla_test_support::fixtures::fixture_axes(),
         version: SnapshotWindow::open(snapshot),
         enrichment: None,
     }
@@ -68,6 +69,7 @@ fn located_node(a: &ArtifactRef, segment: &str, snapshot: Snapshot) -> Node {
 
 fn changeset(a: &ArtifactRef, nodes: Vec<Node>) -> ChangeSet {
     ChangeSet {
+        position: hylla_test_support::fixtures::fixture_position(),
         scope: Scope::Artifact(a.clone()),
         evict_file_paths: Vec::new(),
         nodes,
@@ -193,6 +195,13 @@ async fn mixed_band_cas_retires_the_committed_close_behind_a_working_sibling() {
     );
 
     let mut closed = doomed.clone();
+    closed.axes = closed
+        .axes
+        .close(
+            hylla_test_support::fixtures::fixture_publication_position(),
+            true,
+        )
+        .expect("retired ingest axes");
     closed.version = SnapshotWindow::open(legacy)
         .close(c1)
         .expect("closable window");

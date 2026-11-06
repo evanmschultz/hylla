@@ -247,6 +247,26 @@ impl hylla_enrich::EnrichmentStore for StorageAdapter<'_> {
 /// exact compare-and-set expectation to the real storage authority.
 #[async_trait]
 impl hylla_enrich::handlers::submit::EnrichmentSubmitStore for StorageAdapter<'_> {
+    async fn enrichment_position(
+        &self,
+        scope: &Scope,
+    ) -> Result<hylla_model::IngestPosition, hylla_enrich::HandlerError<Self::Error>> {
+        let Scope::Artifact(artifact) = scope else {
+            return Err(hylla_enrich::HandlerError::MissingPublicationPosition);
+        };
+        match self
+            .0
+            .ingest_producer_state(artifact)
+            .await
+            .map_err(hylla_enrich::HandlerError::Store)?
+        {
+            hylla_storage::IngestProducerState::Published(provenance) => Ok(provenance.position),
+            hylla_storage::IngestProducerState::FreshScope => {
+                Err(hylla_enrich::HandlerError::MissingPublicationPosition)
+            }
+        }
+    }
+
     async fn apply_enrichment_cas(
         &self,
         changes: ChangeSet,

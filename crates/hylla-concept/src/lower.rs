@@ -42,6 +42,10 @@ pub struct LiveRefineState {
 /// Why a plan could not be lowered against the live rows it was compiled from.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum LowerError {
+    #[error("missing authoritative published position for {scope:?}")]
+    MissingPosition { scope: Scope },
+    #[error(transparent)]
+    Temporal(#[from] hylla_model::TemporalError),
     /// The plan closes a membership no live edge holds — the caller's live read
     /// and its plan disagree.
     #[error("no live expresses edge from {member} to {sense_id}")]
@@ -95,6 +99,7 @@ pub fn lower(
     live: &LiveRefineState,
     gated: &ConceptSenseId,
     at: Snapshot,
+    positions: &BTreeMap<(String, String), hylla_model::IngestPosition>,
 ) -> Result<ConceptRefineWrite, LowerError> {
     // Keyed by the artifact pair rather than by `Scope`, which is not `Ord`.
     let mut membership_batches = BTreeMap::<ScopeKey, (Scope, Vec<Edge>)>::new();
@@ -131,6 +136,8 @@ pub fn lower(
                 for edge in matched {
                     let mut closed = edge.clone();
                     closed.version.version_end = Some(at);
+                    let position = published_position(positions, &edge.scope)?;
+                    closed.axes = edge.axes.close(position, position.git.is_some())?;
                     membership_batches
                         .entry(scope_key(&edge.scope))
                         .or_insert_with(|| (edge.scope.clone(), Vec::new()))
@@ -151,7 +158,13 @@ pub fn lower(
                         .entry(key.clone())
                         .or_insert_with(|| (scope.clone(), Vec::new()))
                         .1
-                        .push(expresses_edge(member, sense_id, scope, at));
+                        .push(expresses_edge(
+                            member,
+                            sense_id,
+                            scope,
+                            at,
+                            hylla_model::AxisWindows::open(published_position(positions, scope)?)?,
+                        ));
                 }
                 anchor_senses.insert(sense_id.as_node_id().clone(), sense_id.clone());
             }
@@ -167,13 +180,13 @@ pub fn lower(
                 anchor_senses.insert(sense_id.as_node_id().clone(), sense_id.clone());
                 // A later `OpenAlias` at this id overwrites this row: a merged
                 // sense is REPLACED by its alias, never closed and reopened.
+                let mut closed = live_row.clone();
+                closed.version.version_end = Some(at);
+                let position = published_position(positions, &Scope::Corpus)?;
+                closed.axes = live_row.axes.close(position, position.git.is_some())?;
                 corpus_nodes
                     .entry(sense_id.as_node_id().clone())
-                    .or_insert_with(|| {
-                        let mut closed = live_row.clone();
-                        closed.version.version_end = Some(at);
-                        closed
-                    });
+                    .or_insert(closed);
             }
             RefineIntent::CloseAlias {
                 alias_id,
@@ -188,6 +201,8 @@ pub fn lower(
                     })?;
                 let mut closed = live_edge.clone();
                 closed.version.version_end = Some(at);
+                let position = published_position(positions, &Scope::Corpus)?;
+                closed.axes = live_edge.axes.close(position, position.git.is_some())?;
                 corpus_edges.push(closed);
                 anchor_senses.insert(canonical_id.as_node_id().clone(), canonical_id.clone());
             }
@@ -195,10 +210,13 @@ pub fn lower(
                 label,
                 canonical_id,
             } => {
-                let mut node = concept_sense_alias_node(label, canonical_id).map_err(|_| {
-                    LowerError::SelfAlias {
-                        alias_id: label.sense_id().clone(),
-                    }
+                let mut node = concept_sense_alias_node(
+                    label,
+                    canonical_id,
+                    hylla_model::AxisWindows::open(published_position(positions, &Scope::Corpus)?)?,
+                )
+                .map_err(|_| LowerError::SelfAlias {
+                    alias_id: label.sense_id().clone(),
                 })?;
                 node.version = SnapshotWindow::open(at);
                 // Replaces a `CloseConcept` row at this id when the plan carries
@@ -210,10 +228,13 @@ pub fn lower(
                 alias_id,
                 canonical_id,
             } => {
-                let mut edge = sense_alias_of_edge(alias_id, canonical_id).map_err(|_| {
-                    LowerError::SelfAlias {
-                        alias_id: alias_id.clone(),
-                    }
+                let mut edge = sense_alias_of_edge(
+                    alias_id,
+                    canonical_id,
+                    hylla_model::AxisWindows::open(published_position(positions, &Scope::Corpus)?)?,
+                )
+                .map_err(|_| LowerError::SelfAlias {
+                    alias_id: alias_id.clone(),
                 })?;
                 edge.version = SnapshotWindow::open(at);
                 corpus_edges.push(edge);
@@ -253,24 +274,32 @@ pub fn lower(
         );
     }
 
-    let corpus = (!corpus_nodes.is_empty() || !corpus_edges.is_empty()).then(|| ChangeSet {
-        scope: Scope::Corpus,
-        evict_file_paths: Vec::new(),
-        nodes: corpus_nodes.into_values().collect(),
-        edges: corpus_edges,
-    });
+    let corpus = if !corpus_nodes.is_empty() || !corpus_edges.is_empty() {
+        Some(ChangeSet {
+            position: published_position(positions, &Scope::Corpus)?,
+            scope: Scope::Corpus,
+            evict_file_paths: Vec::new(),
+            nodes: corpus_nodes.into_values().collect(),
+            edges: corpus_edges,
+        })
+    } else {
+        None
+    };
 
     Ok(ConceptRefineWrite {
         corpus,
         memberships: membership_batches
             .into_values()
-            .map(|(scope, edges)| ChangeSet {
-                scope,
-                evict_file_paths: Vec::new(),
-                nodes: Vec::new(),
-                edges,
+            .map(|(scope, edges)| {
+                Ok(ChangeSet {
+                    position: published_position(positions, &scope)?,
+                    scope,
+                    evict_file_paths: Vec::new(),
+                    nodes: Vec::new(),
+                    edges,
+                })
             })
-            .collect(),
+            .collect::<Result<Vec<_>, LowerError>>()?,
         anchors,
         retirements,
         gated: gated.as_node_id().clone(),
@@ -292,7 +321,25 @@ fn scope_key(scope: &Scope) -> ScopeKey {
 }
 
 /// One artifact-scoped `expresses` edge, opened at the refine's snapshot.
-fn expresses_edge(member: &NodeId, sense_id: &ConceptSenseId, scope: &Scope, at: Snapshot) -> Edge {
+fn published_position(
+    positions: &BTreeMap<(String, String), hylla_model::IngestPosition>,
+    scope: &Scope,
+) -> Result<hylla_model::IngestPosition, LowerError> {
+    positions
+        .get(&scope_key(scope))
+        .copied()
+        .ok_or_else(|| LowerError::MissingPosition {
+            scope: scope.clone(),
+        })
+}
+
+fn expresses_edge(
+    member: &NodeId,
+    sense_id: &ConceptSenseId,
+    scope: &Scope,
+    at: Snapshot,
+    axes: hylla_model::AxisWindows,
+) -> Edge {
     Edge {
         from: member.clone(),
         to: sense_id.as_node_id().clone(),
@@ -304,6 +351,7 @@ fn expresses_edge(member: &NodeId, sense_id: &ConceptSenseId, scope: &Scope, at:
         confidence_tier: hylla_model::ConfidenceTier::Extracted,
         veracity: None,
         span: None,
+        axes,
         version: SnapshotWindow::open(at),
     }
 }
@@ -319,6 +367,13 @@ mod tests {
     use hylla_model::{ArtifactRef, NodeCore, NodeIdBuilder};
 
     use super::*;
+
+    mod positions {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/positions/mod.rs"
+        ));
+    }
 
     const LIVE: Snapshot = Snapshot(Snapshot::SCALE);
     const AT: Snapshot = Snapshot(2 * Snapshot::SCALE);
@@ -347,6 +402,7 @@ mod tests {
                 name: smol_str::SmolStr::from("alpha"),
                 ..Default::default()
             },
+            axes: hylla_model::AxisWindows::open(positions::initial()).unwrap(),
             version: SnapshotWindow::open(LIVE),
             enrichment: None,
         }
@@ -368,7 +424,13 @@ mod tests {
         };
 
         assert_eq!(
-            lower(&plan, &live, &sense_id, AT),
+            lower(
+                &plan,
+                &live,
+                &sense_id,
+                AT,
+                &positions::refine([&artifact()])
+            ),
             Err(LowerError::NoLiveMembership {
                 member: member(),
                 sense_id,
@@ -391,7 +453,13 @@ mod tests {
         };
 
         assert_eq!(
-            lower(&plan, &live, &sense_id, AT),
+            lower(
+                &plan,
+                &live,
+                &sense_id,
+                AT,
+                &positions::refine([&artifact()])
+            ),
             Err(LowerError::UnknownMemberScope { member: member() })
         );
     }
@@ -406,7 +474,13 @@ mod tests {
         }];
 
         assert_eq!(
-            lower(&plan, &LiveRefineState::default(), &sense_id, AT),
+            lower(
+                &plan,
+                &LiveRefineState::default(),
+                &sense_id,
+                AT,
+                &positions::refine([&artifact()])
+            ),
             Err(LowerError::NoLiveConcept {
                 sense_id: sense_id.clone()
             })
@@ -421,7 +495,13 @@ mod tests {
         let gated = sense(9);
 
         assert_eq!(
-            lower(&[], &LiveRefineState::default(), &gated, AT),
+            lower(
+                &[],
+                &LiveRefineState::default(),
+                &gated,
+                AT,
+                &positions::refine([&artifact()])
+            ),
             Err(LowerError::NoLiveConcept {
                 sense_id: gated.clone()
             })
@@ -443,7 +523,13 @@ mod tests {
         };
 
         assert_eq!(
-            lower(&plan, &live, &canonical_id, AT),
+            lower(
+                &plan,
+                &live,
+                &canonical_id,
+                AT,
+                &positions::refine([&artifact()])
+            ),
             Err(LowerError::NoLiveAlias { alias_id })
         );
     }
@@ -463,7 +549,7 @@ mod tests {
         };
 
         assert_eq!(
-            lower(&plan, &live, &id, AT),
+            lower(&plan, &live, &id, AT, &positions::refine([&artifact()])),
             Err(LowerError::SelfAlias {
                 alias_id: id.clone()
             })

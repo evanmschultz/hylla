@@ -282,28 +282,6 @@ fn checked_scope(scope: &Scope) -> Result<(), FeError> {
     }
 }
 
-/// Next COMMITTED ingest snapshot for `artifact` — band `N+1` where `N` is the
-/// current max committed band, or `committed(1)` for a first ingest. MIRRORS
-/// `hylla-cli`'s `cmd::ingest::next_committed_snapshot` (V6 reference): ingest-
-/// count semantics so no fe-api ingest writes the raw sub-`SCALE` band-0
-/// snapshot a GDD edit / reconcile sweep would treat as working-band residue
-/// (DL-18). Fail-loud on any storage read error or band overflow.
-async fn next_committed_snapshot(
-    storage: &dyn Storage,
-    artifact: &ArtifactRef,
-) -> Result<Snapshot, FeError> {
-    let next_band = match storage.get_artifact(artifact).await {
-        Ok(meta) => {
-            let band = meta.latest_version.band();
-            band.checked_add(1)
-                .ok_or(hylla_model::ModelError::SnapshotBandOverflow { band })?
-        }
-        Err(StorageError::ArtifactNotFound(_)) => 1,
-        Err(other) => return Err(FeError::Storage(other)),
-    };
-    Ok(Snapshot::committed(next_band)?)
-}
-
 fn exact_release_mapping(
     snapshot: Snapshot,
     release: hylla_model::ReleaseStamp,
@@ -314,65 +292,6 @@ fn exact_release_mapping(
         label: None,
         git_hash: None,
     }
-}
-
-fn release_matches(mapping: &SnapshotVersion, release: hylla_model::ReleaseStamp) -> bool {
-    mapping.version == Some(release) && mapping.label.is_none() && mapping.git_hash.is_none()
-}
-
-fn mapping_conflict(artifact: &ArtifactRef, snapshot: Snapshot) -> FeError {
-    StorageError::SnapshotVersionConflict {
-        artifact: artifact.clone(),
-        snapshot: snapshot.value(),
-    }
-    .into()
-}
-
-/// Chooses either an exact retained release retry or the next forward committed
-/// snapshot. A release mapping is replayable only while the current retained
-/// checkpoint is its finalized candidate; an older duplicate release fails
-/// loudly instead of silently minting another mapping.
-async fn select_release_candidate(
-    storage: &dyn Storage,
-    artifact: &ArtifactRef,
-    release: hylla_model::ReleaseStamp,
-) -> Result<Snapshot, FeError> {
-    let mappings = storage.snapshot_versions(artifact).await?;
-    let mut matching = mappings
-        .iter()
-        .filter(|mapping| release_matches(mapping, release));
-    let exact = matching.next();
-    if let Some(duplicate) = matching.next() {
-        return Err(mapping_conflict(artifact, duplicate.snapshot));
-    }
-
-    let checkpoint = storage.ingest_checkpoint(artifact).await?;
-    if let Some(mapping) = exact {
-        return match checkpoint.as_ref() {
-            Some(active)
-                if active.state == IngestCheckpointState::Finalized
-                    && active.candidate_snapshot == mapping.snapshot =>
-            {
-                Ok(mapping.snapshot)
-            }
-            _ => Err(mapping_conflict(artifact, mapping.snapshot)),
-        };
-    }
-
-    if let Some(active) = checkpoint {
-        let candidate_has_mapping = mappings
-            .iter()
-            .any(|mapping| mapping.snapshot == active.candidate_snapshot);
-        match (active.state, candidate_has_mapping) {
-            (IngestCheckpointState::Applied, false) => return Ok(active.candidate_snapshot),
-            (IngestCheckpointState::Finalized, true) => {}
-            (IngestCheckpointState::Applied, true) | (IngestCheckpointState::Finalized, false) => {
-                return Err(mapping_conflict(artifact, active.candidate_snapshot));
-            }
-        }
-    }
-
-    next_committed_snapshot(storage, artifact).await
 }
 
 fn map_code_ingest_error(error: IngestError<CodeOnlyDocLoadError>) -> FeError {
@@ -1230,18 +1149,28 @@ impl LiveFeApi {
         // use). A malformed string fails HERE, stranding no rows; a well-formed
         // one records byte-identically, so the `snapshot_versions.version` column
         // stays one encoding (else the V4 range resolver mis-orders).
-        let version = hylla_model::release::Version::parse_semver(&req.version)?;
-
-        let release = hylla_model::ReleaseStamp::semver(version);
-        // A matching currently-retained finalized checkpoint selects its exact
-        // candidate for acknowledgement recovery. Otherwise this chooses the next
-        // committed ingest-count band. The full typed mapping is bound directly
-        // into the pipeline request and atomically published with finalization, so
-        // changed repo OR release bytes cannot replay a different winner and a
-        // returned success can never precede mapping durability.
-        let snapshot =
-            select_release_candidate(self.storage.as_ref(), &req.artifact, release).await?;
-        let mapping = exact_release_mapping(snapshot, release);
+        hylla_model::release::Version::parse_semver(&req.version)?;
+        // This host is code-only; non-code hosts require an explicit scheme.
+        let position_request = hylla_ingest::position::position_request(
+            &req.repo,
+            Some(hylla_ingest::position::ReleaseSchemeInput::SemverBitpack),
+            Some(&req.version),
+        )
+        .map_err(|error| FeError::Storage(error.into()))?;
+        let (snapshot, position) = hylla_ingest::position::resolve_position(
+            self.storage.as_ref(),
+            &req.artifact,
+            &position_request,
+        )
+        .await?;
+        let mapping = hylla_ingest::position::publication_mapping(
+            self.storage.as_ref(),
+            &req.artifact,
+            snapshot,
+            &position_request,
+            None,
+        )
+        .await?;
         // Without a source nothing is declared: an embedding ingest refuses any
         // parser node rather than guessing its class.
         let (language_servers, embedding_units, language_containers, skip_list) =
@@ -1266,6 +1195,7 @@ impl LiveFeApi {
             None => language_servers,
         };
         let pipeline = code_only_pipeline(self.storage.clone(), runtime)
+            .with_position_request(position_request)
             .with_language_servers(language_servers)
             .with_session_pool(self.lsp_session_pool.clone())
             // Without it this host drops every file into `ungrouped_files` while
@@ -1278,7 +1208,7 @@ impl LiveFeApi {
             .with_artifact_type(declared.artifact_type)
             .with_plan_gate(declared.gate);
         let report = pipeline
-            .ingest_with_publication(&req.repo, req.artifact.clone(), snapshot, Some(mapping))
+            .ingest_with_publication(&req.repo, req.artifact.clone(), snapshot, position, mapping)
             .await
             .map_err(map_code_ingest_error)?;
 
@@ -5416,13 +5346,23 @@ mod tests {
         let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
         let snapshot = Snapshot::committed(1).unwrap();
 
+        let position_request = hylla_storage::IngestPositionRequest {
+            scheme: hylla_model::ReleaseAxisScheme::SemverBitpack,
+            release: None,
+            git: hylla_storage::IngestGit::Gitless,
+        };
+        let position = hylla_storage::IngestProducerState::FreshScope
+            .resolve(&position_request)
+            .unwrap()
+            .position;
         code_only_pipeline(
             storage.clone(),
             Some(hylla_ingest::testing::content_embedding_runtime()),
         )
+        .with_position_request(position_request)
         .with_language_servers(hylla_ingest::testing::serverless_languages())
         .with_embedding_units(hylla_ingest::testing::shipped_embedding_units())
-        .ingest(&repo, artifact.clone(), snapshot)
+        .ingest(&repo, artifact.clone(), snapshot, position)
         .await
         .expect("legacy no-publication ingest finalizes");
         let checkpoint_before = storage

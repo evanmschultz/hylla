@@ -98,6 +98,16 @@ impl Storage for TestStore {
         self.0.snapshot_versions(r).await.map_err(Into::into)
     }
 
+    async fn ingest_producer_state(
+        &self,
+        artifact: &ArtifactRef,
+    ) -> Result<hylla_storage::IngestProducerState, StorageError> {
+        self.0
+            .ingest_producer_state(artifact)
+            .await
+            .map_err(Into::into)
+    }
+
     async fn apply(&self, cs: ChangeSet) -> Result<hylla_model::ApplyReport, StorageError> {
         self.0.apply(cs).await.map_err(Into::into)
     }

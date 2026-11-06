@@ -42,6 +42,18 @@ fn artifact(id: &str) -> ArtifactRef {
     ArtifactRef::new(id, "main").unwrap()
 }
 
+fn position() -> hylla_model::IngestPosition {
+    hylla_model::IngestPosition {
+        release: hylla_model::ReleasePosition {
+            scheme: hylla_model::ReleaseAxisScheme::SemverBitpack,
+            value: 7 << 42,
+            draft: false,
+        },
+        git: Some(43),
+        snapshot: hylla_model::IngestCount::try_from(1).unwrap(),
+    }
+}
+
 fn pin() -> SnapshotPredicate {
     SnapshotPredicate::at(Snapshot::committed(1).unwrap())
 }
@@ -65,6 +77,7 @@ fn node(artifact: &ArtifactRef, segment: &str, kind: &str, enriched: bool) -> No
             split_label: None,
             structural_only: false,
         },
+        axes: hylla_model::AxisWindows::open(position()).unwrap(),
         version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
         enrichment: enriched.then(|| Enrichment {
             algo_provenance: "summarize@0.1.0".into(),
@@ -90,6 +103,7 @@ fn contains(artifact: &ArtifactRef, from: &str, to: &str) -> Edge {
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         span: None,
+        axes: hylla_model::AxisWindows::open(position()).unwrap(),
         version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
     }
 }
@@ -97,6 +111,7 @@ fn contains(artifact: &ArtifactRef, from: &str, to: &str) -> Edge {
 async fn seed(store: &SqliteStorage, artifact: &ArtifactRef, nodes: Vec<Node>, edges: Vec<Edge>) {
     store
         .apply(ChangeSet {
+            position: position(),
             scope: Scope::Artifact(artifact.clone()),
             evict_file_paths: Vec::new(),
             nodes,
@@ -113,7 +128,7 @@ async fn mark(
     pairs_cut: u64,
 ) -> Result<bool, ExtractReadyError> {
     let grounding = container_grounding(store, &policy(), a, &id(a, segment), pin()).await?;
-    mark_container_extracted(store, &grounding, pairs_cut).await
+    mark_container_extracted(store, &grounding, pairs_cut, position()).await
 }
 
 /// A package holding a file holding two functions, one of which holds a
@@ -252,6 +267,13 @@ async fn a_marked_container_leaves_the_feed_and_marking_is_idempotent() {
     }))
     .await;
     assert_eq!(markers.len(), 1);
+    let persisted = markers[0].as_ref().expect("marker row");
+    assert_eq!(
+        persisted.axes,
+        hylla_model::AxisWindows::open(position()).unwrap()
+    );
+    assert_eq!(persisted.axes.endpoints().git_start, 43);
+    assert_eq!(persisted.axes.endpoints().snapshot_start, 1);
 }
 
 /// A container whose grounding changed after it was extracted is offered

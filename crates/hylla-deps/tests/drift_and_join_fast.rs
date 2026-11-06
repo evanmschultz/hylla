@@ -12,6 +12,18 @@ use hylla_model::{
 use hylla_storage_sqlite::SqliteStorage;
 use pretty_assertions::assert_eq;
 
+fn position() -> hylla_model::IngestPosition {
+    hylla_model::IngestPosition {
+        release: hylla_model::ReleasePosition::code(
+            None,
+            Some(hylla_model::Version::from_raw(1 << 42)),
+        )
+        .unwrap(),
+        git: Some(17),
+        snapshot: hylla_model::IngestCount::try_from(37).unwrap(),
+    }
+}
+
 fn artifact() -> ArtifactRef {
     ArtifactRef::new("github.com/hylla-io/deps-fixture", "main").unwrap()
 }
@@ -33,6 +45,7 @@ fn seed_node(name: &str, kind: &str) -> Node {
             structural_only: false,
         },
         version: SnapshotWindow::open(Snapshot::new(1)),
+        axes: hylla_model::AxisWindows::open(position()).unwrap(),
         enrichment: None,
     }
 }
@@ -50,6 +63,7 @@ fn flags_edge(from: &NodeId, to: &NodeId, artifact: &ArtifactRef) -> Edge {
         veracity: None,
         span: None,
         version: SnapshotWindow::open(Snapshot::new(2)),
+        axes: hylla_model::AxisWindows::open(position()).unwrap(),
     }
 }
 
@@ -115,6 +129,7 @@ async fn cross_surface_join_spans_deps_ci_and_docker_findings_on_one_graph() {
     storage
         .apply(ChangeSet {
             scope: Scope::Artifact(artifact.clone()),
+            position: position(),
             evict_file_paths: Vec::new(),
             nodes: vec![
                 deps_module.clone(),
@@ -150,6 +165,7 @@ async fn cross_surface_join_spans_deps_ci_and_docker_findings_on_one_graph() {
         &storage,
         &artifact,
         Snapshot::new(2),
+        position(),
         &"Cargo.toml".into(),
         &drifts,
         &targets,
@@ -167,6 +183,7 @@ async fn cross_surface_join_spans_deps_ci_and_docker_findings_on_one_graph() {
     storage
         .apply(ChangeSet {
             scope: Scope::Artifact(artifact.clone()),
+            position: position(),
             evict_file_paths: Vec::new(),
             nodes: vec![ci_finding.clone(), docker_finding.clone()],
             edges: vec![

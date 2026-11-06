@@ -13,6 +13,37 @@ use hylla_model::{
     SnapshotWindow,
 };
 
+/// Synthetic full-ingest coordinates, independent of every fixture's GDD edit clock.
+/// These fixtures edit one image at one release and git tip; temporal-ingest
+/// tests must instead declare their own positions for each full ingest.
+pub fn fixture_position() -> hylla_model::IngestPosition {
+    hylla_model::IngestPosition {
+        release: hylla_model::ReleasePosition {
+            scheme: hylla_model::ReleaseAxisScheme::SemverBitpack,
+            value: 1 << 42,
+            draft: false,
+        },
+        git: Some(17),
+        snapshot: hylla_model::IngestCount::try_from(37).expect("synthetic ingest count"),
+    }
+}
+
+/// Publication after the fixture's initial image; repeated publications must
+/// declare their own later count rather than reuse this position.
+pub fn fixture_publication_position() -> hylla_model::IngestPosition {
+    let mut position = fixture_position();
+    position.snapshot = position
+        .snapshot
+        .next()
+        .expect("synthetic publication count");
+    position
+}
+
+/// Independent bounds for the single full-ingest image used by GDD fixtures.
+pub fn fixture_axes() -> hylla_model::AxisWindows {
+    hylla_model::AxisWindows::open(fixture_position()).expect("synthetic image position")
+}
+
 /// A stable fixture artifact identity every contract-suite check can reuse.
 ///
 /// Uses `ArtifactRef::new` (never a struct literal) so the fixture itself
@@ -46,6 +77,7 @@ pub fn make_node(artifact: &ArtifactRef, segment: &str, version: i64) -> Node {
             structural_only: false,
         },
         version: SnapshotWindow::open(Snapshot::new(version)),
+        axes: fixture_axes(),
         enrichment: None,
     }
 }
@@ -192,6 +224,7 @@ pub fn write_rust_crate(dir: &std::path::Path, source: &str) {
 pub fn make_changeset(scope: Scope, nodes: Vec<Node>) -> ChangeSet {
     ChangeSet {
         scope,
+        position: fixture_position(),
         evict_file_paths: Vec::new(),
         nodes,
         edges: Vec::new(),

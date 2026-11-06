@@ -52,6 +52,7 @@ fn node_with_content(a: &ArtifactRef, segment: &str, content: &str, snapshot: i6
             split_label: None,
             structural_only: false,
         },
+        axes: hylla_test_support::fixtures::fixture_axes(),
         version: SnapshotWindow::open(Snapshot::new(snapshot)),
         enrichment: None,
     }
@@ -87,6 +88,7 @@ async fn assert_content_round_trips(db_name: &str, segment: &str, content: &str)
 
     storage
         .apply(ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope: scope.clone(),
             evict_file_paths: Vec::new(),
             nodes: vec![node.clone()],
@@ -187,11 +189,13 @@ async fn assert_contained_pair_round_trips(
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         span: None,
+        axes: hylla_test_support::fixtures::fixture_axes(),
         version: SnapshotWindow::open(Snapshot::new(snapshot)),
     };
 
     storage
         .apply(ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope: scope.clone(),
             evict_file_paths: Vec::new(),
             nodes: vec![parent.clone(), child.clone()],
@@ -224,6 +228,7 @@ async fn assert_contained_pair_round_trips(
     storage
         .apply_cas(
             ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![submitted],

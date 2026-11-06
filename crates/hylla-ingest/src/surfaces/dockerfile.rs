@@ -7,7 +7,8 @@
 
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_model::{
-    ArtifactRef, LocatorError, Node, NodeCore, NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
+    ArtifactRef, AxisWindows, IngestPosition, LocatorError, Node, NodeCore, NodeIdBuilder, Scope,
+    Snapshot, SnapshotWindow, TemporalError,
 };
 use ignore::WalkBuilder;
 use thiserror::Error;
@@ -20,6 +21,9 @@ use crate::surfaces::locator::whole_file_locator;
 /// Errors building Dockerfile surface nodes.
 #[derive(Debug, Error)]
 pub enum DockerfileError {
+    /// Independent row clocks must be valid before the surface is read.
+    #[error(transparent)]
+    Temporal(#[from] TemporalError),
     /// The `ignore` crate failed reading a directory entry — surfaced
     /// rather than silently skipped (same rationale as
     /// [`crate::walker::WalkError::Ignore`]).
@@ -75,7 +79,9 @@ impl SurfaceWalker for DockerfileWalker {
         root: &Utf8Path,
         artifact: &ArtifactRef,
         version: Snapshot,
+        position: IngestPosition,
     ) -> Result<BuildOutput, DockerfileError> {
+        position.validate()?;
         crate::walker::refuse_file_root(root).map_err(DockerfileError::Root)?;
         let mut builder = WalkBuilder::new(root.as_std_path());
         builder.sort_by_file_name(|a, b| a.cmp(b));
@@ -116,7 +122,7 @@ impl SurfaceWalker for DockerfileWalker {
                 })?;
             let rel = crate::walker::root_relative(root, &path).map_err(DockerfileError::Root)?;
             out.nodes
-                .push(dockerfile_node(artifact, version, &rel, &src)?);
+                .push(dockerfile_node(artifact, version, position, &rel, &src)?);
         }
 
         Ok(out)
@@ -127,9 +133,11 @@ impl SurfaceWalker for DockerfileWalker {
         source: &SourceTree,
         artifact: &ArtifactRef,
         version: Snapshot,
+        position: IngestPosition,
     ) -> Result<BuildOutput, DockerfileError> {
+        position.validate()?;
         let Some(tracked) = source.tracked_files() else {
-            return self.walk(source.root(), artifact, version);
+            return self.walk(source.root(), artifact, version, position);
         };
         let paths: Vec<Utf8PathBuf> = tracked
             .filter(|path| {
@@ -144,7 +152,7 @@ impl SurfaceWalker for DockerfileWalker {
                 source,
             })?;
             out.nodes
-                .push(dockerfile_node(artifact, version, &rel, &src)?);
+                .push(dockerfile_node(artifact, version, position, &rel, &src)?);
         }
         Ok(out)
     }
@@ -154,6 +162,7 @@ impl SurfaceWalker for DockerfileWalker {
 fn dockerfile_node(
     artifact: &ArtifactRef,
     version: Snapshot,
+    position: IngestPosition,
     rel: &Utf8Path,
     src: &[u8],
 ) -> Result<Node, DockerfileError> {
@@ -178,6 +187,7 @@ fn dockerfile_node(
             structural_only: false,
         },
         version: SnapshotWindow::open(version),
+        axes: AxisWindows::open(position)?,
         enrichment: None,
     })
 }
@@ -188,6 +198,18 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+
+    fn position() -> IngestPosition {
+        IngestPosition {
+            release: hylla_model::ReleasePosition {
+                scheme: hylla_model::ReleaseAxisScheme::SemverBitpack,
+                value: 4 << 42,
+                draft: false,
+            },
+            git: Some(103),
+            snapshot: hylla_model::IngestCount::try_from(1).unwrap(),
+        }
+    }
 
     fn artifact() -> ArtifactRef {
         ArtifactRef::new("github.com/me/foo", "main").unwrap()
@@ -221,13 +243,13 @@ mod tests {
                 .collect()
         };
         let disk = DockerfileWalker
-            .walk(&root, &artifact(), Snapshot::new(1))
+            .walk(&root, &artifact(), Snapshot::new(1), position())
             .expect("walk disk");
         assert_eq!(read(disk), ["Dockerfile.prod", "src/Dockerfile.prod"]);
         let source = SourceTree::open(&root, "main").expect("open");
         assert!(source.tracked_files().is_some(), "a git source");
         let tracked = DockerfileWalker
-            .walk_source(&source, &artifact(), Snapshot::new(1))
+            .walk_source(&source, &artifact(), Snapshot::new(1), position())
             .expect("walk git source");
         assert_eq!(read(tracked), ["Dockerfile.prod", "src/Dockerfile.prod"]);
     }
@@ -276,7 +298,7 @@ mod tests {
         symlink("../.Env.Local", root.join("svc/Dockerfile")).unwrap();
 
         let disk = DockerfileWalker
-            .walk(&root, &artifact(), Snapshot::new(1))
+            .walk(&root, &artifact(), Snapshot::new(1), position())
             .expect("no env file is read");
         assert_eq!(paths(disk), ["Dockerfile"]);
 
@@ -284,7 +306,7 @@ mod tests {
         std::fs::write(&control, "FROM scratch\n").unwrap();
         unreadable(&control);
         let err = DockerfileWalker
-            .walk(&root, &artifact(), Snapshot::new(1))
+            .walk(&root, &artifact(), Snapshot::new(1), position())
             .expect_err("an unreadable Dockerfile fails the walk");
         assert!(
             matches!(&err, DockerfileError::Read { path, .. } if *path == control),
@@ -303,7 +325,7 @@ mod tests {
             root.join("Dockerfile"),
         ] {
             let err = DockerfileWalker
-                .walk(&file_root, &artifact(), Snapshot::new(1))
+                .walk(&file_root, &artifact(), Snapshot::new(1), position())
                 .expect_err("a file root is refused");
             assert!(
                 matches!(
@@ -323,7 +345,7 @@ mod tests {
         let source = SourceTree::open(&git_root, "main").expect("open");
         assert!(source.tracked_files().is_some(), "a git source");
         let tracked = DockerfileWalker
-            .walk_source(&source, &artifact(), Snapshot::new(1))
+            .walk_source(&source, &artifact(), Snapshot::new(1), position())
             .expect("walk git source");
         assert_eq!(paths(tracked), ["Dockerfile", "src/Dockerfile"]);
     }
@@ -342,7 +364,7 @@ mod tests {
         let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
 
         let out = DockerfileWalker
-            .walk(&root, &artifact(), Snapshot::new(1))
+            .walk(&root, &artifact(), Snapshot::new(1), position())
             .expect("walk repo tree");
 
         assert_eq!(out.nodes.len(), 2);
@@ -370,7 +392,7 @@ mod tests {
         let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
 
         let out = DockerfileWalker
-            .walk(&root, &artifact(), Snapshot::new(1))
+            .walk(&root, &artifact(), Snapshot::new(1), position())
             .expect("walk repo tree");
 
         assert_eq!(

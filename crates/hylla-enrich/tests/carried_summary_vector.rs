@@ -58,6 +58,24 @@ impl EnrichmentStore for RealStore {
 
 #[async_trait]
 impl EnrichmentSubmitStore for RealStore {
+    async fn enrichment_position(
+        &self,
+        scope: &Scope,
+    ) -> Result<hylla_model::IngestPosition, hylla_enrich::HandlerError<Self::Error>> {
+        let Scope::Artifact(artifact) = scope else {
+            return Err(hylla_enrich::HandlerError::MissingPublicationPosition);
+        };
+        match Storage::ingest_producer_state(&self.0, artifact)
+            .await
+            .map_err(hylla_enrich::HandlerError::Store)?
+        {
+            hylla_storage::IngestProducerState::Published(provenance) => Ok(provenance.position),
+            hylla_storage::IngestProducerState::FreshScope => {
+                Err(hylla_enrich::HandlerError::MissingPublicationPosition)
+            }
+        }
+    }
+
     async fn apply_enrichment_cas(
         &self,
         changes: ChangeSet,

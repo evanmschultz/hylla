@@ -2,6 +2,10 @@
 //! whole graph as it stood at one write: what it holds does not change when a
 //! later write lands. Real SQLite, through the public surface only.
 
+#[macro_use]
+#[path = "support/work_edit.rs"]
+mod work_edit;
+
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
 use hylla_storage::StorageError;
@@ -137,7 +141,7 @@ async fn automatic_question_words_follow_only_the_open_question_at_the_snapshot(
 
 #[tokio::test]
 async fn malformed_answer_does_not_poison_an_unrelated_card_read() {
-    use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
+    use hylla_model::{ArtifactRef, Scope, Snapshot, SnapshotWindow};
 
     let dir = tempfile::tempdir().unwrap();
     let work = open(&dir).await;
@@ -161,7 +165,7 @@ async fn malformed_answer_does_not_poison_an_unrelated_card_read() {
     row.core.content = Some("not valid work payload".into());
     row.version = SnapshotWindow::open(at);
     work.storage()
-        .apply(ChangeSet {
+        .apply_work_edit(work_edit! {
             scope,
             nodes: vec![row],
             edges: Vec::new(),
@@ -244,7 +248,7 @@ async fn automatic_question_uses_the_earliest_of_two_answer_rows() {
 
 #[tokio::test]
 async fn automatic_question_keeps_card_words_before_the_answer_write() {
-    use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
+    use hylla_model::{ArtifactRef, Scope, Snapshot, SnapshotWindow};
     let dir = tempfile::tempdir().unwrap();
     let work = open(&dir).await;
     let original = work
@@ -280,7 +284,7 @@ async fn automatic_question_keeps_card_words_before_the_answer_write() {
     answer_row.version = SnapshotWindow::open(at);
     card_row.version = SnapshotWindow::open(at);
     work.storage()
-        .apply(ChangeSet {
+        .apply_work_edit(work_edit! {
             scope,
             nodes: vec![answer_row, card_row],
             edges: Vec::new(),
@@ -351,7 +355,7 @@ async fn automatic_question_requires_ownership_and_one_cause() {
 
 #[tokio::test]
 async fn recipient_cached_head_reuses_only_unchanged_decoded_rows() {
-    use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
+    use hylla_model::{ArtifactRef, Scope, Snapshot, SnapshotWindow};
     let dir = tempfile::tempdir().expect("tempdir");
     let work = open(&dir).await;
     let mut input = card("cached-version");
@@ -386,7 +390,7 @@ async fn recipient_cached_head_reuses_only_unchanged_decoded_rows() {
     row.version =
         SnapshotWindow::open(Snapshot::committed(pin.value() / Snapshot::SCALE + 1).expect("next"));
     work.storage()
-        .apply(ChangeSet {
+        .apply_work_edit(work_edit! {
             scope,
             nodes: vec![row],
             edges: vec![],
@@ -606,7 +610,7 @@ async fn recipient_ids_keep_alias_pins_self_exclusion_and_receipt_stages() {
 #[tokio::test]
 async fn malformed_json_reaches_work_decoding_with_ready_and_incomplete_projections() {
     use futures::TryStreamExt;
-    use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
+    use hylla_model::{ArtifactRef, Scope, Snapshot, SnapshotWindow};
     use hylla_work::ReceiptStage;
 
     for ready in [false, true] {
@@ -644,7 +648,7 @@ async fn malformed_json_reaches_work_decoding_with_ready_and_incomplete_projecti
             row.version = SnapshotWindow::open(pin);
             row.core.content = Some("not a payload".into());
             work.storage()
-                .apply(ChangeSet {
+                .apply_work_edit(work_edit! {
                     scope: scope.clone(),
                     nodes: vec![row],
                     edges: vec![],
@@ -735,7 +739,7 @@ async fn malformed_json_reaches_work_decoding_with_ready_and_incomplete_projecti
 
 #[tokio::test]
 async fn malformed_removal_history_names_the_corrupt_row() {
-    use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
+    use hylla_model::{ArtifactRef, Scope, Snapshot, SnapshotWindow};
 
     for ready in [false, true] {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -776,7 +780,7 @@ async fn malformed_removal_history_names_the_corrupt_row() {
         row.core.content = Some("not a payload".into());
         row.version = SnapshotWindow::open(pin);
         work.storage()
-            .apply(ChangeSet {
+            .apply_work_edit(work_edit! {
                 scope: scope.clone(),
                 nodes: vec![row],
                 edges: vec![],
@@ -808,7 +812,7 @@ async fn malformed_removal_history_names_the_corrupt_row() {
 #[tokio::test]
 async fn malformed_pending_request_remains_visible_for_work_decoding() {
     use futures::TryStreamExt;
-    use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
+    use hylla_model::{ArtifactRef, Scope, Snapshot, SnapshotWindow};
 
     for ready in [false, true] {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -839,7 +843,7 @@ async fn malformed_pending_request_remains_visible_for_work_decoding() {
         row.core.content = Some("not a payload".into());
         row.version = SnapshotWindow::open(pin);
         work.storage()
-            .apply(ChangeSet {
+            .apply_work_edit(work_edit! {
                 scope: scope.clone(),
                 nodes: vec![row],
                 edges: vec![],
@@ -878,7 +882,7 @@ async fn malformed_pending_request_remains_visible_for_work_decoding() {
 
 #[tokio::test]
 async fn addressed_projection_invalidates_raw_edits_and_caches_corruption() {
-    use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
+    use hylla_model::{ArtifactRef, Scope, Snapshot, SnapshotWindow};
     let dir = tempfile::tempdir().expect("tempdir");
     let work = open(&dir).await;
     let mut input = card("addressed-corruption");
@@ -901,7 +905,7 @@ async fn addressed_projection_invalidates_raw_edits_and_caches_corruption() {
             .expect("pin"),
     );
     work.storage()
-        .apply(ChangeSet {
+        .apply_work_edit(work_edit! {
             scope: scope.clone(),
             nodes: vec![row],
             edges: vec![],
@@ -940,7 +944,7 @@ async fn addressed_projection_invalidates_raw_edits_and_caches_corruption() {
             .expect("repair pin"),
     );
     work.storage()
-        .apply(ChangeSet {
+        .apply_work_edit(work_edit! {
             scope,
             nodes: vec![repaired],
             edges: vec![],
@@ -1050,7 +1054,7 @@ async fn ordinary_card_moves_preserve_receipt_projection_without_refresh_scans()
 
 #[tokio::test]
 async fn receipt_backfill_ignores_foreign_scope_but_rejects_local_misplaced_records() {
-    use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
+    use hylla_model::{ArtifactRef, Scope, Snapshot, SnapshotWindow};
     use hylla_work::ReceiptStage;
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -1078,7 +1082,7 @@ async fn receipt_backfill_ignores_foreign_scope_but_rejects_local_misplaced_reco
     foreign.core.scope = foreign_scope.clone();
     foreign.core.content = Some("{".into());
     work.storage()
-        .apply(ChangeSet {
+        .apply_work_edit(work_edit! {
             scope: foreign_scope,
             nodes: vec![foreign],
             edges: vec![],
@@ -1093,7 +1097,7 @@ async fn receipt_backfill_ignores_foreign_scope_but_rejects_local_misplaced_reco
             .expect("next");
     local.version = SnapshotWindow::open(at);
     work.storage()
-        .apply(ChangeSet {
+        .apply_work_edit(work_edit! {
             scope: scope.clone(),
             nodes: vec![local],
             edges: vec![],
@@ -1111,7 +1115,7 @@ async fn receipt_backfill_ignores_foreign_scope_but_rejects_local_misplaced_reco
     misplaced.version =
         SnapshotWindow::open(Snapshot::committed(at.value() / Snapshot::SCALE + 1).expect("next"));
     work.storage()
-        .apply(ChangeSet {
+        .apply_work_edit(work_edit! {
             scope,
             nodes: vec![misplaced],
             edges: vec![],
@@ -1127,7 +1131,7 @@ async fn receipt_backfill_ignores_foreign_scope_but_rejects_local_misplaced_reco
 #[tokio::test]
 async fn receipt_projection_backfill_reports_realistic_board_cost() {
     use hylla_model::{
-        ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, NodeIdBuilder, Scope, Snapshot,
+        ArtifactRef, ConfidenceTier, Edge, EdgeFamily, NodeIdBuilder, Scope, Snapshot,
         SnapshotWindow,
     };
     use hylla_work::ReceiptStage;
@@ -1175,6 +1179,8 @@ async fn receipt_projection_backfill_reports_realistic_board_cost() {
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         version: SnapshotWindow::open(at),
+        axes: hylla_model::WorkEditPosition::windows(SnapshotWindow::open(at))
+            .expect("WORK window"),
         span: None,
     };
     let mut history = [Vec::new(), Vec::new()];
@@ -1259,7 +1265,7 @@ async fn receipt_projection_backfill_reports_realistic_board_cost() {
             phases_started.elapsed()
         );
         work.storage()
-            .apply(ChangeSet {
+            .apply_work_edit(work_edit! {
                 scope: scope.clone(),
                 nodes,
                 edges: vec![],
@@ -1277,7 +1283,7 @@ async fn receipt_projection_backfill_reports_realistic_board_cost() {
         phases_started.elapsed()
     );
     work.storage()
-        .apply(ChangeSet {
+        .apply_work_edit(work_edit! {
             scope: scope.clone(),
             nodes: rows,
             edges,
@@ -1321,7 +1327,7 @@ async fn receipt_projection_backfill_reports_realistic_board_cost() {
 
 #[tokio::test]
 async fn receipt_projection_reopens_idempotently_and_corruption_keeps_cards_readable() {
-    use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
+    use hylla_model::{ArtifactRef, Scope, Snapshot, SnapshotWindow};
     use hylla_work::ReceiptStage;
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -1373,7 +1379,7 @@ async fn receipt_projection_reopens_idempotently_and_corruption_keeps_cards_read
             .expect("next"),
     );
     work.storage()
-        .apply(ChangeSet {
+        .apply_work_edit(work_edit! {
             scope: scope.clone(),
             nodes: vec![row],
             edges: vec![],
@@ -1432,7 +1438,7 @@ async fn receipt_projection_reopens_idempotently_and_corruption_keeps_cards_read
             .expect("repair pin"),
     );
     work.storage()
-        .apply(ChangeSet {
+        .apply_work_edit(work_edit! {
             scope,
             nodes: vec![repaired],
             edges: vec![],
@@ -1463,7 +1469,7 @@ async fn receipt_projection_reopens_idempotently_and_corruption_keeps_cards_read
 
 #[tokio::test]
 async fn receipt_edge_without_receipt_payload_fails_before_and_after_refresh() {
-    use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
+    use hylla_model::{ArtifactRef, Scope, Snapshot, SnapshotWindow};
     use hylla_work::ReceiptStage;
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -1491,7 +1497,7 @@ async fn receipt_edge_without_receipt_payload_fails_before_and_after_refresh() {
             .expect("next pin");
     row.version = SnapshotWindow::open(pin);
     work.storage()
-        .apply(ChangeSet {
+        .apply_work_edit(work_edit! {
             scope,
             nodes: vec![row],
             edges: vec![],
@@ -1548,7 +1554,7 @@ async fn receipt_source_coverage_case(
     covered: bool,
 ) {
     use futures::TryStreamExt;
-    use hylla_model::{ArtifactRef, ChangeSet, EdgeQuery, Scope, Snapshot, SnapshotWindow};
+    use hylla_model::{ArtifactRef, EdgeQuery, Scope, Snapshot, SnapshotWindow};
     use hylla_work::ReceiptStage;
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -1591,7 +1597,7 @@ async fn receipt_source_coverage_case(
         source.core.id = source_id.clone();
         source.version = window(start, end);
         work.storage()
-            .apply(ChangeSet {
+            .apply_work_edit(work_edit! {
                 scope: scope.clone(),
                 nodes: vec![source],
                 edges: vec![],
@@ -1604,7 +1610,7 @@ async fn receipt_source_coverage_case(
     for &(start, end) in edge_windows {
         edge.version = window(start, end);
         work.storage()
-            .apply(ChangeSet {
+            .apply_work_edit(work_edit! {
                 scope: scope.clone(),
                 nodes: vec![],
                 edges: vec![edge.clone()],
@@ -1710,7 +1716,7 @@ async fn receipt_source_coverage_case(
         later.core.id = source_id.clone();
         later.version = SnapshotWindow::open(pin(20));
         work.storage()
-            .apply(ChangeSet {
+            .apply_work_edit(work_edit! {
                 scope: scope.clone(),
                 nodes: vec![later],
                 edges: vec![],
@@ -1804,7 +1810,7 @@ async fn receipt_source_coverage_accepts_gap_between_edges() {
 
 async fn receipt_source_coverage_recovery() {
     use futures::TryStreamExt;
-    use hylla_model::{ArtifactRef, ChangeSet, EdgeQuery, Scope, Snapshot, SnapshotWindow};
+    use hylla_model::{ArtifactRef, EdgeQuery, Scope, Snapshot, SnapshotWindow};
     use hylla_work::ReceiptStage;
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -1846,7 +1852,7 @@ async fn receipt_source_coverage_recovery() {
             source.version = source.version.close(pin(end)).expect("window");
         }
         work.storage()
-            .apply(ChangeSet {
+            .apply_work_edit(work_edit! {
                 scope: scope.clone(),
                 nodes: vec![source.clone()],
                 edges: vec![],
@@ -1860,7 +1866,7 @@ async fn receipt_source_coverage_recovery() {
         .close(pin(6))
         .expect("edge window");
     work.storage()
-        .apply(ChangeSet {
+        .apply_work_edit(work_edit! {
             scope: scope.clone(),
             nodes: vec![],
             edges: vec![edge],
@@ -1906,7 +1912,7 @@ async fn receipt_source_coverage_recovery() {
         .close(pin(4))
         .expect("gap window");
     work.storage()
-        .apply(ChangeSet {
+        .apply_work_edit(work_edit! {
             scope: scope.clone(),
             nodes: vec![source],
             edges: vec![],
@@ -1996,9 +2002,7 @@ async fn receipt_source_coverage_repair_clears_cached_corruption() {
 #[tokio::test]
 async fn receipt_source_coverage_foreign_source_cannot_fill_local_gap() {
     use futures::TryStreamExt;
-    use hylla_model::{
-        ArtifactRef, ChangeSet, EdgeQuery, NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
-    };
+    use hylla_model::{ArtifactRef, EdgeQuery, NodeIdBuilder, Scope, Snapshot, SnapshotWindow};
     use hylla_work::ReceiptStage;
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -2040,7 +2044,7 @@ async fn receipt_source_coverage_foreign_source_cannot_fill_local_gap() {
     source.core.scope = foreign_scope.clone();
     source.version = SnapshotWindow::open(at);
     work.storage()
-        .apply(ChangeSet {
+        .apply_work_edit(work_edit! {
             scope: foreign_scope.clone(),
             nodes: vec![source],
             edges: vec![],
@@ -2061,7 +2065,7 @@ async fn receipt_source_coverage_foreign_source_cannot_fill_local_gap() {
     edge.from = source_id.clone();
     edge.version = SnapshotWindow::open(at);
     work.storage()
-        .apply(ChangeSet {
+        .apply_work_edit(work_edit! {
             scope: scope.clone(),
             nodes: vec![],
             edges: vec![edge],
@@ -2089,7 +2093,7 @@ async fn receipt_source_coverage_foreign_source_cannot_fill_local_gap() {
 #[tokio::test]
 async fn receipt_refresh_ignores_foreign_edges_with_local_source_ids() {
     use futures::TryStreamExt;
-    use hylla_model::{ArtifactRef, ChangeSet, EdgeQuery, Scope, Snapshot, SnapshotWindow};
+    use hylla_model::{ArtifactRef, EdgeQuery, Scope, Snapshot, SnapshotWindow};
     use hylla_work::ReceiptStage;
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -2124,7 +2128,7 @@ async fn receipt_refresh_ignores_foreign_edges_with_local_source_ids() {
     foreign_edge.from = item.id.clone();
     foreign_edge.to = receipt.node.id.clone();
     work.storage()
-        .apply(ChangeSet {
+        .apply_work_edit(work_edit! {
             scope: foreign_scope,
             nodes: vec![],
             edges: vec![foreign_edge],
@@ -2140,7 +2144,7 @@ async fn receipt_refresh_ignores_foreign_edges_with_local_source_ids() {
         .expect("receipt row");
     local.version = SnapshotWindow::open(pin);
     work.storage()
-        .apply(ChangeSet {
+        .apply_work_edit(work_edit! {
             scope: scope.clone(),
             nodes: vec![local],
             edges: vec![],
@@ -2171,7 +2175,7 @@ async fn receipt_refresh_ignores_foreign_edges_with_local_source_ids() {
 
 #[tokio::test]
 async fn receipt_refresh_checks_only_overlapping_source_windows() {
-    use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
+    use hylla_model::{ArtifactRef, Scope, Snapshot, SnapshotWindow};
     use hylla_work::ReceiptStage;
     let dir = tempfile::tempdir().expect("tempdir");
     let work = open(&dir).await;
@@ -2213,7 +2217,7 @@ async fn receipt_refresh_checks_only_overlapping_source_windows() {
     later.core.content = Some(content.to_string());
     later.version = SnapshotWindow::open(close_at);
     work.storage()
-        .apply(ChangeSet {
+        .apply_work_edit(work_edit! {
             scope,
             nodes: vec![later],
             edges: vec![closed],
@@ -2231,7 +2235,7 @@ async fn receipt_refresh_checks_only_overlapping_source_windows() {
 #[tokio::test]
 async fn receipt_refresh_validates_historical_source_overlap_and_payload_kinds() {
     use futures::TryStreamExt;
-    use hylla_model::{ArtifactRef, ChangeSet, EdgeQuery, Scope, Snapshot, SnapshotWindow};
+    use hylla_model::{ArtifactRef, EdgeQuery, Scope, Snapshot, SnapshotWindow};
     use hylla_work::ReceiptStage;
     for (case, corrupt_start, corrupt_end, edge_start, edge_end, valid) in [
         ("before", 1, 2, 2, 4, true),
@@ -2269,7 +2273,7 @@ async fn receipt_refresh_validates_historical_source_overlap_and_payload_kinds()
             .close(pin(0))
             .expect("original edge window");
         work.storage()
-            .apply(ChangeSet {
+            .apply_work_edit(work_edit! {
                 scope: scope.clone(),
                 nodes: vec![],
                 edges: vec![original_edge],
@@ -2291,25 +2295,55 @@ async fn receipt_refresh_validates_historical_source_overlap_and_payload_kinds()
             .close(pin(corrupt_end))
             .expect("source window");
         work.storage()
-            .apply(ChangeSet {
+            .apply_work_edit(work_edit! {
                 scope: scope.clone(),
                 nodes: vec![malformed],
-                edges: vec![edge],
+                edges: vec![],
                 evict_file_paths: vec![],
             })
             .await
-            .expect("history");
+            .expect("source history");
+        work.storage()
+            .apply_work_edit(work_edit::changeset(scope.clone(), vec![], vec![edge]))
+            .await
+            .expect("edge history");
         let mut restored = original;
         restored.version = SnapshotWindow::open(pin(corrupt_end));
         work.storage()
-            .apply(ChangeSet {
-                scope,
+            .apply_work_edit(work_edit! {
+                scope: scope.clone(),
                 nodes: vec![restored],
                 edges: vec![],
                 evict_file_paths: vec![],
             })
             .await
             .expect("restore current receipt");
+        // Payload controls must not fail because their historical edit clocks disagree.
+        let mut history = work.storage().nodes(hylla_model::NodeQuery {
+            scope: Some(scope.clone()),
+            snapshot: Some(hylla_model::SnapshotPredicate::AtOrAfter(Snapshot::new(0))),
+            ..Default::default()
+        });
+        while let Some(row) = history.try_next().await.expect("node history") {
+            assert_eq!(
+                row.axes,
+                hylla_model::WorkEditPosition::windows(row.version).expect("WORK node axes"),
+                "{case}: {}",
+                row.core.id
+            );
+        }
+        let mut history = work.storage().edges(EdgeQuery {
+            scope: Some(scope),
+            snapshot: Some(hylla_model::SnapshotPredicate::AtOrAfter(Snapshot::new(0))),
+            ..Default::default()
+        });
+        while let Some(row) = history.try_next().await.expect("edge history") {
+            assert_eq!(
+                row.axes,
+                hylla_model::WorkEditPosition::windows(row.version).expect("WORK edge axes"),
+                "{case}"
+            );
+        }
         let result = work.refresh_receipt_projection().await;
         if valid {
             assert!(result.expect(case), "{case}");
@@ -2343,7 +2377,7 @@ async fn receipt_refresh_validates_historical_source_overlap_and_payload_kinds()
             .expect("pin"),
     );
     work.storage()
-        .apply(ChangeSet {
+        .apply_work_edit(work_edit! {
             scope,
             nodes: vec![row],
             edges: vec![],
@@ -2358,7 +2392,7 @@ async fn receipt_refresh_validates_historical_source_overlap_and_payload_kinds()
 
 #[tokio::test]
 async fn receipt_refresh_rejects_unlinked_receipt_without_record() {
-    use hylla_model::{ArtifactRef, ChangeSet, NodeIdBuilder, Scope, Snapshot, SnapshotWindow};
+    use hylla_model::{ArtifactRef, NodeIdBuilder, Scope, Snapshot, SnapshotWindow};
     use hylla_work::ReceiptStage;
     let dir = tempfile::tempdir().expect("tempdir");
     let work = open(&dir).await;
@@ -2391,7 +2425,7 @@ async fn receipt_refresh_rejects_unlinked_receipt_without_record() {
             .expect("pin"),
     );
     work.storage()
-        .apply(ChangeSet {
+        .apply_work_edit(work_edit! {
             scope,
             nodes: vec![row],
             edges: vec![],
@@ -2406,7 +2440,7 @@ async fn receipt_refresh_rejects_unlinked_receipt_without_record() {
 
 #[tokio::test]
 async fn recipient_add_provenance_survives_self_and_received_filters() {
-    use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
+    use hylla_model::{ArtifactRef, Scope, Snapshot, SnapshotWindow};
     use hylla_work::ReceiptStage;
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -2444,7 +2478,7 @@ async fn recipient_add_provenance_survives_self_and_received_filters() {
             .expect("pin");
     row.version = SnapshotWindow::open(at);
     work.storage()
-        .apply(ChangeSet {
+        .apply_work_edit(work_edit! {
             scope,
             nodes: vec![row],
             edges: vec![],
@@ -2465,7 +2499,7 @@ async fn recipient_add_provenance_survives_self_and_received_filters() {
 
 #[tokio::test]
 async fn recipient_ids_validate_foreign_receipts_before_filtering() {
-    use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
+    use hylla_model::{ArtifactRef, Scope, Snapshot, SnapshotWindow};
     use hylla_work::ReceiptStage;
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -2498,7 +2532,7 @@ async fn recipient_ids_validate_foreign_receipts_before_filtering() {
         .expect("pin");
         row.version = SnapshotWindow::open(at);
         work.storage()
-            .apply(ChangeSet {
+            .apply_work_edit(work_edit! {
                 scope: scope.clone(),
                 nodes: vec![row],
                 edges: vec![],
@@ -2525,7 +2559,7 @@ async fn overwrite_row(
     id: &hylla_model::NodeId,
     content: String,
 ) -> hylla_model::Snapshot {
-    use hylla_model::{ChangeSet, Snapshot, SnapshotWindow};
+    use hylla_model::{Snapshot, SnapshotWindow};
 
     let mut row = work
         .storage()
@@ -2538,7 +2572,7 @@ async fn overwrite_row(
     row.version = SnapshotWindow::open(pin);
     row.core.content = Some(content);
     work.storage()
-        .apply(ChangeSet {
+        .apply_work_edit(work_edit! {
             scope: work_scope(),
             nodes: vec![row],
             edges: vec![],
@@ -2994,7 +3028,7 @@ async fn settled_rows_the_decoder_rejects_fail_loud_under_a_ready_projection() {
 #[tokio::test]
 async fn closed_since_selects_only_the_requested_scope_kind_and_close_interval() {
     use hylla_model::{ArtifactRef, Scope, Snapshot, SnapshotWindow};
-    use hylla_test_support::fixtures::{make_changeset, make_node};
+    use hylla_test_support::fixtures::make_node;
 
     let dir = tempfile::tempdir().expect("tempdir");
     let work = open(&dir).await;
@@ -3020,16 +3054,26 @@ async fn closed_since_selects_only_the_requested_scope_kind_and_close_interval()
     }
     let wanted = rows[1].core.id.clone();
     let comment = rows[4].core.id.clone();
-    work.storage()
-        .apply(make_changeset(Scope::Artifact(artifact), rows))
-        .await
-        .expect("local windows");
+    for row in rows {
+        work.storage()
+            .apply_work_edit(work_edit::changeset(
+                Scope::Artifact(artifact.clone()),
+                vec![row],
+                vec![],
+            ))
+            .await
+            .expect("local window");
+    }
     let foreign = ArtifactRef::new("foreign", "main").expect("foreign scope");
     let mut row = make_node(&foreign, "foreign-card", at(1).value());
     row.core.kind = WorkNodeKind::Card.as_str().into();
     row.version = SnapshotWindow::open(at(1)).close(at(3)).expect("window");
     work.storage()
-        .apply(make_changeset(Scope::Artifact(foreign), vec![row]))
+        .apply_work_edit(work_edit::changeset(
+            Scope::Artifact(foreign),
+            vec![row],
+            vec![],
+        ))
         .await
         .expect("foreign window");
 
@@ -3056,7 +3100,7 @@ async fn closed_since_selects_only_the_requested_scope_kind_and_close_interval()
 #[tokio::test]
 async fn compact_order_does_not_decode_foreign_order_rows() {
     use hylla_model::{ArtifactRef, Scope};
-    use hylla_test_support::fixtures::{make_changeset, make_node};
+    use hylla_test_support::fixtures::make_node;
 
     let dir = tempfile::tempdir().expect("tempdir");
     let work = open(&dir).await;
@@ -3069,7 +3113,11 @@ async fn compact_order_does_not_decode_foreign_order_rows() {
     let mut row = make_node(&foreign, "invalid-order", pin.value());
     row.core.kind = WorkNodeKind::Order.as_str().into();
     work.storage()
-        .apply(make_changeset(Scope::Artifact(foreign), vec![row]))
+        .apply_work_edit(work_edit::changeset(
+            Scope::Artifact(foreign),
+            vec![row],
+            vec![],
+        ))
         .await
         .expect("foreign order");
     assert_eq!(
@@ -3085,7 +3133,6 @@ async fn compact_order_does_not_decode_foreign_order_rows() {
 async fn pinned_head_excludes_foreign_edges_between_local_endpoints() {
     use futures::TryStreamExt;
     use hylla_model::{ArtifactRef, EdgeQuery, Scope};
-    use hylla_test_support::fixtures::make_changeset;
 
     let dir = tempfile::tempdir().expect("tempdir");
     let work = open(&dir).await;
@@ -3117,9 +3164,11 @@ async fn pinned_head_excludes_foreign_edges_between_local_endpoints() {
     let foreign = Scope::Artifact(ArtifactRef::new("foreign", "main").expect("scope"));
     edge.scope = foreign.clone();
     edge.to = b.id.clone();
-    let mut changes = make_changeset(foreign, Vec::new());
-    changes.edges.push(edge);
-    work.storage().apply(changes).await.expect("foreign edge");
+    let changes = work_edit::changeset(foreign, Vec::new(), vec![edge]);
+    work.storage()
+        .apply_work_edit(changes)
+        .await
+        .expect("foreign edge");
 
     let head = work.head().await.expect("head");
     assert_eq!(
@@ -3666,7 +3715,7 @@ async fn refresh_does_not_reread_closed_history_before_its_pin() {
 async fn refresh_does_not_read_foreign_scope_windows() {
     use futures::TryStreamExt;
     use hylla_model::{ArtifactRef, EdgeQuery, Scope, Snapshot};
-    use hylla_test_support::fixtures::{make_changeset, make_node};
+    use hylla_test_support::fixtures::make_node;
 
     let dir = tempfile::tempdir().expect("directory");
     let work = open(&dir).await;
@@ -3695,7 +3744,9 @@ async fn refresh_does_not_read_foreign_scope_windows() {
         branch: "main".into(),
     };
     let mut first = make_node(&foreign, "first", old.value() + Snapshot::SCALE);
-    let second = make_node(&foreign, "second", old.value() + Snapshot::SCALE);
+    let mut second = make_node(&foreign, "second", old.value() + Snapshot::SCALE);
+    first.core.kind = WorkNodeKind::Run.as_str().into();
+    second.core.kind = WorkNodeKind::Run.as_str().into();
     let mut edge = work
         .storage()
         .edges(EdgeQuery {
@@ -3713,12 +3764,15 @@ async fn refresh_does_not_read_foreign_scope_windows() {
         .close(Snapshot::new(old.value() + Snapshot::SCALE * 2))
         .expect("closed edge");
     first.version = edge.version;
-    let mut changes = make_changeset(Scope::Artifact(foreign), vec![first, second]);
-    changes.edges.push(edge);
+    let scope = Scope::Artifact(foreign);
     work.storage()
-        .apply(changes)
+        .apply_work_edit(work_edit::changeset(scope.clone(), vec![second], vec![]))
         .await
-        .expect("foreign windows");
+        .expect("foreign open window");
+    work.storage()
+        .apply_work_edit(work_edit::changeset(scope, vec![first], vec![edge]))
+        .await
+        .expect("foreign closed windows");
     assert_eq!(retained.refresh(&work, pin).await.expect("refresh"), 0);
     assert_eq!(retained.ids_of(WorkNodeKind::Card), vec![a.id.clone()]);
     assert_eq!(retained.ids_of(WorkNodeKind::Question), vec![q.id.clone()]);
@@ -3729,7 +3783,7 @@ async fn refresh_does_not_read_foreign_scope_windows() {
 #[tokio::test]
 async fn refresh_closing_one_edge_preserves_parallel_ownership_in_both_maps() {
     use futures::TryStreamExt;
-    use hylla_model::{ArtifactRef, ChangeSet, EdgeQuery, Scope, Snapshot};
+    use hylla_model::{ArtifactRef, EdgeQuery, Scope, Snapshot};
 
     let dir = tempfile::tempdir().expect("directory");
     let work = open(&dir).await;
@@ -3777,7 +3831,7 @@ async fn refresh_closing_one_edge_preserves_parallel_ownership_in_both_maps() {
     let close = Snapshot::new(retained.at().value() + Snapshot::SCALE);
     edges[0].version = edges[0].version.close(close).expect("close edge");
     work.storage()
-        .apply(ChangeSet {
+        .apply_work_edit(work_edit! {
             scope,
             nodes: Vec::new(),
             edges,

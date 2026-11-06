@@ -179,6 +179,7 @@ pub async fn refine_concepts(
     store: &dyn Storage,
     op: &RefineOp,
     at: Snapshot,
+    positions: &std::collections::BTreeMap<(String, String), hylla_model::IngestPosition>,
 ) -> Result<RefineOutcome, RefineConceptsError> {
     if at.is_working() {
         return Err(RefineConceptsError::UncommittedBand { at });
@@ -201,7 +202,7 @@ pub async fn refine_concepts(
         concepts: live.concepts,
         aliases: live.aliases,
     };
-    let write = lower(&plan, &state, gated(op), at)?;
+    let write = lower(&plan, &state, gated(op), at, positions)?;
     let artifact_scopes = write.memberships.len();
     let senses_retired = write
         .retirements

@@ -1253,6 +1253,21 @@ impl HyllaServer {
 }
 
 impl HyllaServer {
+    pub(crate) async fn concept_artifact_position(
+        &self,
+        artifact: &hylla_model::ArtifactRef,
+    ) -> Result<hylla_model::IngestPosition, ConceptToolError> {
+        match self.storage().ingest_producer_state(artifact).await? {
+            hylla_storage::IngestProducerState::Published(provenance) => Ok(provenance.position),
+            hylla_storage::IngestProducerState::FreshScope => {
+                Err(hylla_storage::StorageError::Validation(format!(
+                    "artifact {artifact} has no authoritative published ingest position"
+                ))
+                .into())
+            }
+        }
+    }
+
     pub(crate) async fn run_submit_concepts(
         &self,
         params: SubmitConceptsParams,
@@ -1383,6 +1398,7 @@ impl HyllaServer {
             self.storage(),
             &artifact,
             edge_snapshot,
+            self.concept_artifact_position(&artifact).await?,
             requests,
         )
         .await?;
@@ -1407,6 +1423,7 @@ impl HyllaServer {
                     self.storage(),
                     grounding,
                     prefilter.considered - prefilter.queued,
+                    self.concept_artifact_position(&artifact).await?,
                 )
                 .await?,
             ),
@@ -1779,9 +1796,13 @@ impl HyllaServer {
             // so the SPEC-named `out-of-scope-write` survives to the wire unflattened
             // (same path `resolve_authority` uses for its typed tags).
             .map_err(|e| ConceptToolError::Authority(e.into()))?;
-        let outcome =
-            hylla_concept::handlers::mark_extract_done(self.storage(), &bounded.artifact_ref)
-                .await?;
+        let outcome = hylla_concept::handlers::mark_extract_done(
+            self.storage(),
+            &bounded.artifact_ref,
+            self.concept_artifact_position(&bounded.artifact_ref)
+                .await?,
+        )
+        .await?;
         Ok(ConceptExtractMarkDoneOutput {
             marker_id: outcome.marker_id.to_string(),
             newly_marked: outcome.newly_marked,

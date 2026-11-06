@@ -48,6 +48,7 @@ fn located_node(a: &ArtifactRef, segment: &str, snapshot: i64) -> Node {
             split_label: None,
             structural_only: false,
         },
+        axes: hylla_test_support::fixtures::fixture_axes(),
         version: SnapshotWindow::open(Snapshot::new(snapshot)),
         enrichment: None,
     }
@@ -103,6 +104,7 @@ async fn control_evict_route_retires_the_embedding_window() {
 
     storage
         .apply(ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope: scope.clone(),
             evict_file_paths: Vec::new(),
             nodes: vec![node.clone()],
@@ -127,6 +129,7 @@ async fn control_evict_route_retires_the_embedding_window() {
     marker.core.locator = None;
     storage
         .apply(ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope: scope.clone(),
             evict_file_paths: vec![String::from(FILE_PATH).into()],
             nodes: vec![marker],

@@ -173,6 +173,8 @@ pub enum IngestError<LE>
 where
     LE: std::error::Error + Send + Sync + 'static,
 {
+    #[error("invalid ingest position: {0}")]
+    Temporal(#[from] hylla_model::TemporalError),
     /// Nodes were built for a language the supplied unit declaration never
     /// names, so no declared rule governs their embedding.
     #[error(transparent)]
@@ -615,6 +617,7 @@ pub enum EmbeddingExecutionError {
 /// signature; every field is explicit at each call site (no `Default`) so a new
 /// axis fails to compile rather than silently taking a default nobody chose.
 struct IngestRunOptions<'a> {
+    position: hylla_model::IngestPosition,
     /// Cooperative abort; checked at the start and again before apply.
     cancel: &'a CancelToken,
     /// bage-file build fan-out bound; clamped to at least 1. `1` = the forced
@@ -713,6 +716,7 @@ impl StorageNodeLookup {
                 &store,
                 ChangeSet {
                     scope: scope.clone(),
+                    position: hylla_test_support::fixtures::fixture_position(),
                     evict_file_paths: Vec::new(),
                     nodes: rows,
                     edges: Vec::new(),
@@ -754,6 +758,7 @@ where
     blobs: Arc<B>,
     parser: Arc<FileParser>,
     content_embedding: Option<ContentEmbeddingRuntime>,
+    position_request: Option<hylla_storage::IngestPositionRequest>,
     language_servers: LanguageServers,
     language_containers: LanguageContainers,
     session_pool: Arc<LspSessionPool>,
@@ -819,6 +824,7 @@ where
             blobs: Arc::new(blobs),
             parser: Arc::new(FileParser::new()),
             content_embedding: None,
+            position_request: None,
             language_servers: LanguageServers::default(),
             language_containers: LanguageContainers::default(),
             session_pool: LspSessionPool::new(),
@@ -834,6 +840,12 @@ where
             #[cfg(test)]
             test_injection: std::sync::Mutex::default(),
         }
+    }
+
+    /// Declares provenance independently of the legacy edit clock.
+    pub fn with_position_request(mut self, request: hylla_storage::IngestPositionRequest) -> Self {
+        self.position_request = Some(request);
+        self
     }
 
     /// Declares this ingest STRUCTURAL-ONLY (DL-320 item 4, DL-328): nodes and
@@ -970,22 +982,30 @@ where
         source: &SourceTree,
         artifact: &ArtifactRef,
         version: Snapshot,
+        position: hylla_model::IngestPosition,
     ) -> Result<WalkedSurfaces, IngestError<L::Error>> {
         let ignore = &self.call_ignore;
         let lockfile = LockfileWalker
-            .walk_surface_source_ignoring(source, artifact, version, &self.skip_list, ignore)
+            .walk_surface_source_ignoring(
+                source,
+                artifact,
+                version,
+                position,
+                &self.skip_list,
+                ignore,
+            )
             .map_err(|source| IngestError::LockfileSurface {
                 repo: repo.to_owned(),
                 source: Box::new(source),
             })?;
         let mut workflows = GhActionsWalker
-            .walk_source(source, artifact, version)
+            .walk_source(source, artifact, version, position)
             .map_err(|source| IngestError::GhActionsSurface {
                 repo: repo.to_owned(),
                 source,
             })?;
         let mut dockerfiles = DockerfileWalker
-            .walk_source(source, artifact, version)
+            .walk_source(source, artifact, version, position)
             .map_err(|source| IngestError::DockerfileSurface {
                 repo: repo.to_owned(),
                 source,
@@ -1122,11 +1142,12 @@ where
         repo: &Utf8Path,
         artifact: ArtifactRef,
         version: Snapshot,
+        position: hylla_model::IngestPosition,
     ) -> Result<IngestReport, IngestError<L::Error>>
     where
         S: 'static,
     {
-        self.ingest_with_cancel(repo, artifact, version, &CancelToken::new())
+        self.ingest_with_cancel(repo, artifact, version, position, &CancelToken::new())
             .await
     }
 
@@ -1149,6 +1170,7 @@ where
         repo: &Utf8Path,
         artifact: ArtifactRef,
         version: Snapshot,
+        position: hylla_model::IngestPosition,
         allow_dirty: bool,
     ) -> Result<IngestReport, IngestError<L::Error>>
     where
@@ -1159,6 +1181,7 @@ where
             artifact,
             version,
             IngestRunOptions {
+                position,
                 cancel: &CancelToken::new(),
                 concurrency: default_concurrency(),
                 allow_dirty,
@@ -1182,6 +1205,7 @@ where
         repo: &Utf8Path,
         artifact: ArtifactRef,
         version: Snapshot,
+        position: hylla_model::IngestPosition,
         cancel: &CancelToken,
     ) -> Result<IngestReport, IngestError<L::Error>>
     where
@@ -1192,6 +1216,7 @@ where
             artifact,
             version,
             IngestRunOptions {
+                position,
                 cancel,
                 concurrency: default_concurrency(),
                 allow_dirty: false,
@@ -1214,6 +1239,7 @@ where
         repo: &Utf8Path,
         artifact: ArtifactRef,
         version: Snapshot,
+        position: hylla_model::IngestPosition,
         operation_identity: &[u8],
     ) -> Result<IngestReport, IngestError<L::Error>>
     where
@@ -1224,6 +1250,7 @@ where
             artifact,
             version,
             IngestRunOptions {
+                position,
                 cancel: &CancelToken::new(),
                 concurrency: default_concurrency(),
                 allow_dirty: false,
@@ -1251,6 +1278,7 @@ where
         repo: &Utf8Path,
         artifact: ArtifactRef,
         version: Snapshot,
+        position: hylla_model::IngestPosition,
         publication_mapping: Option<SnapshotVersion>,
     ) -> Result<IngestReport, IngestError<L::Error>>
     where
@@ -1261,6 +1289,7 @@ where
             artifact,
             version,
             IngestRunOptions {
+                position,
                 cancel: &CancelToken::new(),
                 concurrency: default_concurrency(),
                 allow_dirty: false,
@@ -1281,6 +1310,7 @@ where
         repo: &Utf8Path,
         artifact: ArtifactRef,
         version: Snapshot,
+        position: hylla_model::IngestPosition,
         publication_mapping: Option<SnapshotVersion>,
         request_trace: Option<&crate::lsp::trace::TraceDeclaration>,
     ) -> Result<IngestReport, IngestError<L::Error>>
@@ -1292,6 +1322,7 @@ where
             artifact,
             version,
             IngestRunOptions {
+                position,
                 cancel: &CancelToken::new(),
                 concurrency: default_concurrency(),
                 allow_dirty: false,
@@ -1321,6 +1352,43 @@ where
     where
         S: 'static,
     {
+        options.position.validate()?;
+        let declaration = self.position_request.as_ref().ok_or_else(|| {
+            IngestError::CheckpointApply(StorageError::IngestPosition(
+                hylla_storage::IngestPositionError::MissingRequired("ingest position declaration"),
+            ))
+        })?;
+        let retained = self
+            .storage
+            .ingest_checkpoint(&artifact)
+            .await
+            .map_err(IngestError::CheckpointApply)?;
+        let resolved = match retained {
+            Some(checkpoint) if checkpoint.candidate_snapshot == version => {
+                if checkpoint.provenance.request != *declaration {
+                    return Err(IngestError::CheckpointApply(StorageError::IngestPosition(
+                        hylla_storage::IngestPositionError::CandidateConflict,
+                    )));
+                }
+                checkpoint.provenance.position
+            }
+            _ => {
+                self.storage
+                    .ingest_producer_state(&artifact)
+                    .await
+                    .map_err(IngestError::CheckpointApply)?
+                    .resolve(declaration)
+                    .map_err(|error| {
+                        IngestError::CheckpointApply(StorageError::IngestPosition(error))
+                    })?
+                    .position
+            }
+        };
+        if options.position != resolved {
+            return Err(IngestError::CheckpointApply(StorageError::IngestPosition(
+                hylla_storage::IngestPositionError::CandidateConflict,
+            )));
+        }
         let request_trace_path = options.request_trace.map(|declared| declared.path.clone());
         let mut trace = crate::lsp::trace::RunTrace::open(None)?;
         let mut lease = None;
@@ -1382,6 +1450,7 @@ where
         S: 'static,
     {
         let IngestRunOptions {
+            position,
             cancel,
             concurrency,
             allow_dirty,
@@ -1389,6 +1458,7 @@ where
             operation_identity,
             request_trace,
         } = options;
+        let axes = hylla_model::AxisWindows::open(position)?;
         if self.structural_only && self.content_embedding.is_some() {
             return Err(IngestError::StructuralOnlyWithEmbedding);
         }
@@ -1725,7 +1795,7 @@ where
         }
         // Read-only, and ahead of the type check because their files are kinds
         // the declared type must cover too.
-        let surfaces = self.walk_surfaces(repo, &source, &artifact, version)?;
+        let surfaces = self.walk_surfaces(repo, &source, &artifact, version, position)?;
         if let Some(cover) = &self.artifact_type {
             // The plain-text opt-in is itself this call's declaration for the
             // files it reaches, so it is honoured under any type (DL-410
@@ -1865,14 +1935,19 @@ where
                             .expect("ingest parse worker panicked")
                         };
                         let res = match parsed {
-                            Ok(parsed) => {
-                                build_bage_file(reader.as_ref(), &artifact, version, &file, &parsed)
-                                    .await
-                                    .map(|built| {
-                                        let kinds = parsed.minted_kinds();
-                                        (built, kinds, parsed.into_facts())
-                                    })
-                            }
+                            Ok(parsed) => build_bage_file(
+                                reader.as_ref(),
+                                &artifact,
+                                version,
+                                axes,
+                                &file,
+                                &parsed,
+                            )
+                            .await
+                            .map(|built| {
+                                let kinds = parsed.minted_kinds();
+                                (built, kinds, parsed.into_facts())
+                            }),
                             Err(e) => Err(e),
                         };
                         out.push((idx, file.path, res));
@@ -2015,6 +2090,7 @@ where
                 self.blobs.as_ref(),
                 &artifact,
                 version,
+                axes,
                 &source,
                 file,
                 page_split,
@@ -2143,7 +2219,7 @@ where
         // files the language binds together, and the artifact node closes the
         // containment tree above them.
         let (containers, undeclared) =
-            build_containers(&artifact, version, &nodes, &self.language_containers);
+            build_containers(&artifact, version, axes, &nodes, &self.language_containers);
         if !undeclared.is_empty() {
             tracing::info!(
                 artifact = %artifact,
@@ -2264,8 +2340,16 @@ where
                 &evict_file_paths,
             ));
         }
+        let axes = hylla_model::AxisWindows::open(position)?;
+        for node in &mut nodes {
+            node.axes = axes;
+        }
+        for edge in &mut edges {
+            edge.axes = axes;
+        }
         let mut cs = ChangeSet {
             scope,
+            position,
             evict_file_paths,
             nodes,
             edges,
@@ -2414,6 +2498,7 @@ where
                 &name_starts,
                 &artifact,
                 version,
+                axes,
                 &cs.nodes,
                 &depth,
             )
@@ -2478,6 +2563,7 @@ where
                 &facts,
                 &artifact,
                 version,
+                axes,
                 &cs.nodes,
                 &depth,
             )
@@ -2526,6 +2612,7 @@ where
                 &name_starts,
                 &artifact,
                 version,
+                axes,
                 &cs.nodes,
                 &depth,
             )
@@ -2573,6 +2660,7 @@ where
                 &facts,
                 &artifact,
                 version,
+                axes,
                 &cs.nodes,
                 &depth,
             )
@@ -2612,6 +2700,7 @@ where
                 &name_starts,
                 &artifact,
                 version,
+                axes,
                 &cs.nodes,
                 &cs.edges,
                 &depth,
@@ -2777,6 +2866,18 @@ where
             detail: source.to_string(),
         })?;
         let request = bind_operation_identity(request, operation_identity);
+        let declaration_bytes =
+            serde_json::to_vec(self.position_request.as_ref().ok_or_else(|| {
+                IngestError::CheckpointApply(StorageError::IngestPosition(
+                    hylla_storage::IngestPositionError::MissingRequired(
+                        "ingest position declaration",
+                    ),
+                ))
+            })?)
+            .map_err(|error| IngestError::CheckpointDigest {
+                detail: error.to_string(),
+            })?;
+        let request = bind_operation_identity(request, Some(&declaration_bytes));
         digest_phase.finish(cs.nodes.len());
 
         if let Some(checkpoint) = same_candidate_checkpoint {
@@ -2959,6 +3060,13 @@ where
         let outcome = self
             .storage
             .apply_ingest_candidate(IngestCandidateApply {
+                position_request: self.position_request.clone().ok_or_else(|| {
+                    IngestError::CheckpointApply(StorageError::IngestPosition(
+                        hylla_storage::IngestPositionError::MissingRequired(
+                            "ingest position declaration",
+                        ),
+                    ))
+                })?,
                 artifact: artifact.clone(),
                 expected_base,
                 expected_mutation_epoch,
@@ -3963,6 +4071,7 @@ mod tests {
                 artifact.clone(),
                 Snapshot::committed(1).unwrap(),
                 IngestRunOptions {
+                    position: hylla_test_support::fixtures::fixture_position(),
                     cancel: &cancel,
                     concurrency: 1,
                     allow_dirty: false,
@@ -4024,6 +4133,7 @@ mod tests {
                 artifact.clone(),
                 Snapshot::committed(1).unwrap(),
                 IngestRunOptions {
+                    position: hylla_test_support::fixtures::fixture_position(),
                     cancel: &cancel,
                     concurrency: 1,
                     allow_dirty: false,
@@ -4061,6 +4171,7 @@ mod tests {
                 artifact.clone(),
                 Snapshot::committed(1).unwrap(),
                 IngestRunOptions {
+                    position: hylla_test_support::fixtures::fixture_position(),
                     cancel: &cancel,
                     concurrency: 1,
                     allow_dirty: false,
@@ -4080,6 +4191,7 @@ mod tests {
                 artifact.clone(),
                 Snapshot::committed(1).unwrap(),
                 IngestRunOptions {
+                    position: hylla_test_support::fixtures::fixture_position(),
                     cancel: &cancel,
                     concurrency: 8,
                     allow_dirty: false,
@@ -6378,6 +6490,7 @@ mod tests {
                     artifact.clone(),
                     Snapshot::committed(1).unwrap(),
                     IngestRunOptions {
+                        position: hylla_test_support::fixtures::fixture_position(),
                         cancel: &cancel,
                         concurrency: 1,
                         allow_dirty: false,
@@ -7982,6 +8095,7 @@ while True:
             .apply_enrichment_submit(
                 ChangeSet {
                     scope: scope.clone(),
+                    position: hylla_test_support::fixtures::fixture_position(),
                     evict_file_paths: Vec::new(),
                     nodes: vec![updated],
                     edges: Vec::new(),
@@ -10406,6 +10520,7 @@ while True:
                 ArtifactRef::new("github.com/me/parse-bound", "main").unwrap(),
                 Snapshot::committed(1).unwrap(),
                 IngestRunOptions {
+                    position: hylla_test_support::fixtures::fixture_position(),
                     cancel: &cancel,
                     concurrency: BOUND,
                     allow_dirty: false,

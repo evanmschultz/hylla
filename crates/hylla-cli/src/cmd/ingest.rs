@@ -237,6 +237,9 @@ pub struct IngestArgs {
     /// `--release-label`, never here.
     #[arg(long)]
     pub release_version: Option<String>,
+    /// Required release encoding: semver_bitpack or release_draft.
+    #[arg(long)]
+    pub release_scheme: hylla_ingest::position::ReleaseSchemeInput,
     /// Prerelease/build/display label (`rc.1`, `build.7`, …) recorded in the
     /// mapping row's `label` column (F9). ORDER-NEUTRAL — never itself packed
     /// into the release identity.
@@ -402,12 +405,11 @@ pub async fn run(env: &common::HostEnv, args: IngestArgs) -> anyhow::Result<Inge
     // takes DL-3 precedence as a `SemverBitpack` release stamp; with no
     // `--release-version` a git ingest records a `GitOrdinal` stamp (DL-24),
     // resolved in `build_release_mapping`.
-    let release_version = args
-        .release_version
-        .as_deref()
-        .map(parse_release_version)
-        .transpose()?
-        .map(Version::value);
+    let position_request = hylla_ingest::position::position_request(
+        &args.repo,
+        Some(args.release_scheme),
+        args.release_version.as_deref(),
+    )?;
     let call_ignore = hylla_ingest::CallIgnore::new(&args.ignore)?;
 
     // Locations resolve through the app_data_dir model (INV-010, INV-011):
@@ -464,7 +466,16 @@ pub async fn run(env: &common::HostEnv, args: IngestArgs) -> anyhow::Result<Inge
     // Default snapshot = ingest-count (band N+1 after the artifact's current
     // max; first ingest = band 1). Replaces the KILLED unix-timestamp default
     // so snapshots stay dense + monotonic per (artifact_id, branch).
-    let snapshot = next_committed_snapshot(&storage, &artifact).await?;
+    let (snapshot, position) =
+        hylla_ingest::position::resolve_position(&storage, &artifact, &position_request).await?;
+    let mapping = hylla_ingest::position::publication_mapping(
+        &storage,
+        &artifact,
+        snapshot,
+        &position_request,
+        args.release_label.clone(),
+    )
+    .await?;
     // Blob root = the resolved data-dir `blobs/`, NOT a cwd-relative
     // `.hylla/blobs` (INV-010): a `data_dir`/`HYLLA_DATA_DIR` override or
     // the platform default owns it, so ingest never writes under `pwd`.
@@ -473,6 +484,7 @@ pub async fn run(env: &common::HostEnv, args: IngestArgs) -> anyhow::Result<Inge
     let doc_loader = resolve_doc_loader(&cascade)?;
     let pipeline = declaration.install(
         IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), doc_loader, blobs)
+            .with_position_request(position_request)
             .with_language_servers(language_servers)
             .with_language_containers(language_containers)
             .with_embedding_units(embedding_units)
@@ -543,20 +555,15 @@ pub async fn run(env: &common::HostEnv, args: IngestArgs) -> anyhow::Result<Inge
     // element and `--json` could not report it as data.
     let ingested = if args.allow_dirty {
         pipeline
-            .ingest_allow_dirty(&args.repo, artifact.clone(), snapshot, true)
+            .ingest_allow_dirty(&args.repo, artifact.clone(), snapshot, position, true)
             .await
     } else {
-        let mapping = release_mapping(
-            snapshot,
-            &args.repo,
-            release_version,
-            args.release_label.clone(),
-        )?;
         pipeline
             .ingest_with_publication_and_trace(
                 &args.repo,
                 artifact.clone(),
                 snapshot,
+                position,
                 mapping,
                 request_trace.as_ref(),
             )
@@ -995,6 +1002,7 @@ mod tests {
                 mode: IngestMode::Embeddings,
                 artifact_id: "github.com/hylla-io/cli-ingest-fixture".to_string(),
                 branch: "main".to_string(),
+                release_scheme: hylla_ingest::position::ReleaseSchemeInput::SemverBitpack,
                 release_version: None,
                 release_label: None,
                 allow_dirty: false,
@@ -1056,6 +1064,7 @@ mod tests {
             mode: IngestMode::Embeddings,
             artifact_id: artifact_id.to_string(),
             branch: "main".to_string(),
+            release_scheme: hylla_ingest::position::ReleaseSchemeInput::SemverBitpack,
             release_version: None,
             release_label: None,
             allow_dirty: false,
@@ -1232,6 +1241,7 @@ mod tests {
                 mode: IngestMode::Embeddings,
                 artifact_id: "github.com/hylla-io/pdf-wiring-fixture".to_string(),
                 branch: "main".to_string(),
+                release_scheme: hylla_ingest::position::ReleaseSchemeInput::SemverBitpack,
                 release_version: None,
                 release_label: None,
                 allow_dirty: false,
@@ -1313,6 +1323,7 @@ mod tests {
                 mode: IngestMode::Embeddings,
                 artifact_id: "github.com/hylla-io/pdf-gate-row".to_string(),
                 branch: "main".to_string(),
+                release_scheme: hylla_ingest::position::ReleaseSchemeInput::SemverBitpack,
                 release_version: None,
                 release_label: None,
                 allow_dirty: false,
@@ -1359,6 +1370,7 @@ mod tests {
                 mode: IngestMode::Embeddings,
                 artifact_id: String::new(),
                 branch: "main".to_string(),
+                release_scheme: hylla_ingest::position::ReleaseSchemeInput::SemverBitpack,
                 release_version: None,
                 release_label: None,
                 allow_dirty: false,
@@ -1445,6 +1457,7 @@ mod tests {
             mode: IngestMode::Embeddings,
             artifact_id: "github.com/hylla-io/monotonic".to_string(),
             branch: "main".to_string(),
+            release_scheme: hylla_ingest::position::ReleaseSchemeInput::SemverBitpack,
             release_version: None,
             release_label: None,
             allow_dirty: false,
@@ -1500,6 +1513,7 @@ mod tests {
                 mode: IngestMode::Embeddings,
                 artifact_id: "github.com/hylla-io/release".to_string(),
                 branch: "main".to_string(),
+                release_scheme: hylla_ingest::position::ReleaseSchemeInput::SemverBitpack,
                 release_version: Some("1.2.3".to_string()),
                 release_label: None,
                 allow_dirty: false,
@@ -1549,6 +1563,7 @@ mod tests {
                 mode: IngestMode::Embeddings,
                 artifact_id: "github.com/hylla-io/labelled".to_string(),
                 branch: "main".to_string(),
+                release_scheme: hylla_ingest::position::ReleaseSchemeInput::SemverBitpack,
                 release_version: None,
                 release_label: Some("rc.1".to_string()),
                 allow_dirty: false,
@@ -1593,6 +1608,7 @@ mod tests {
                 mode: IngestMode::Embeddings,
                 artifact_id: "github.com/hylla-io/dirty".to_string(),
                 branch: "main".to_string(),
+                release_scheme: hylla_ingest::position::ReleaseSchemeInput::SemverBitpack,
                 release_version: Some("9.9.9".to_string()),
                 release_label: Some("rc.1".to_string()),
                 allow_dirty: true,
@@ -1637,6 +1653,7 @@ mod tests {
                 mode: IngestMode::Embeddings,
                 artifact_id: "github.com/hylla-io/overflow".to_string(),
                 branch: "main".to_string(),
+                release_scheme: hylla_ingest::position::ReleaseSchemeInput::SemverBitpack,
                 release_version: Some("2097152.0.0".to_string()),
                 release_label: None,
                 allow_dirty: false,
@@ -1701,6 +1718,7 @@ mod tests {
                 mode: IngestMode::Embeddings,
                 artifact_id: "github.com/hylla-io/badver".to_string(),
                 branch: "main".to_string(),
+                release_scheme: hylla_ingest::position::ReleaseSchemeInput::SemverBitpack,
                 release_version: Some("1.2.x".to_string()),
                 release_label: None,
                 allow_dirty: false,
@@ -2197,6 +2215,7 @@ mod tests {
                 mode: IngestMode::Embeddings,
                 artifact_id: "github.com/hylla-io/doi-nofatal".to_string(),
                 branch: "main".to_string(),
+                release_scheme: hylla_ingest::position::ReleaseSchemeInput::SemverBitpack,
                 release_version: None,
                 release_label: None,
                 allow_dirty: false,

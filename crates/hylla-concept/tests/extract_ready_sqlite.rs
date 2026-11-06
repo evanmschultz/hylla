@@ -20,6 +20,7 @@ use hylla_storage_sqlite::SqliteStorage;
 use pretty_assertions::assert_eq;
 
 mod engine_guard;
+mod positions;
 
 /// A declaration for these fixtures: every node routes to `fixture`, whose
 /// one kind is a unit.
@@ -60,6 +61,7 @@ fn node(artifact: &ArtifactRef, segment: &str, kind: &str, enriched: bool) -> No
             split_label: None,
             structural_only: false,
         },
+        axes: hylla_model::AxisWindows::open(positions::initial()).unwrap(),
         version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
         enrichment: enriched.then(|| Enrichment {
             algo_provenance: "summarize@0.1.0".into(),
@@ -85,6 +87,7 @@ fn contains_edge(artifact: &ArtifactRef, from: &str, to: &str) -> Edge {
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         span: None,
+        axes: hylla_model::AxisWindows::open(positions::initial()).unwrap(),
         version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
     }
 }
@@ -92,6 +95,7 @@ fn contains_edge(artifact: &ArtifactRef, from: &str, to: &str) -> Edge {
 async fn seed(store: &SqliteStorage, artifact: &ArtifactRef, nodes: Vec<Node>, edges: Vec<Edge>) {
     store
         .apply(ChangeSet {
+            position: positions::initial(),
             scope: Scope::Artifact(artifact.clone()),
             evict_file_paths: Vec::new(),
             nodes,
@@ -179,7 +183,9 @@ async fn mark_done_is_idempotent_flips_ready_and_never_pollutes_the_frontier() {
             .ready
     );
 
-    let first = mark_extract_done(&store, &a).await.expect("mark");
+    let first = mark_extract_done(&store, &a, positions::initial())
+        .await
+        .expect("mark");
     assert!(first.newly_marked, "first mark mints the marker");
     assert_eq!(first.marker_id, extract_done_marker_id(&a));
 
@@ -193,7 +199,9 @@ async fn mark_done_is_idempotent_flips_ready_and_never_pollutes_the_frontier() {
         "the corpus marker must not surface in the artifact enrichment frontier"
     );
 
-    let second = mark_extract_done(&store, &a).await.expect("re-mark");
+    let second = mark_extract_done(&store, &a, positions::initial())
+        .await
+        .expect("re-mark");
     assert!(
         !second.newly_marked,
         "a re-mark is an idempotent in-place upsert"
@@ -229,6 +237,7 @@ async fn wrong_kind_node_squatting_the_marker_id_fails_loud_never_silent_done() 
     // A concept.Concept node (NOT concept.ExtractDone) occupying the marker id.
     store
         .apply(ChangeSet {
+            position: positions::initial(),
             scope: Scope::Corpus,
             evict_file_paths: Vec::new(),
             nodes: vec![Node {
@@ -245,6 +254,7 @@ async fn wrong_kind_node_squatting_the_marker_id_fails_loud_never_silent_done() 
                     split_label: None,
                     structural_only: false,
                 },
+                axes: hylla_model::AxisWindows::open(positions::initial()).unwrap(),
                 version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
                 enrichment: None,
             }],
@@ -265,7 +275,7 @@ async fn wrong_kind_node_squatting_the_marker_id_fails_loud_never_silent_done() 
         "got {ready_err:?}"
     );
 
-    let mark_err = mark_extract_done(&store, &a)
+    let mark_err = mark_extract_done(&store, &a, positions::initial())
         .await
         .expect_err("re-marking over a corrupt marker must fail loud, never overwrite");
     assert!(
@@ -301,7 +311,9 @@ async fn reopen_reemits_only_unmarked_artifacts() {
             Vec::new(),
         )
         .await;
-        mark_extract_done(&store, &marked).await.expect("mark one");
+        mark_extract_done(&store, &marked, positions::initial())
+            .await
+            .expect("mark one");
     } // drop closes the handle
 
     let store = SqliteStorage::open_local(&db_path).await.expect("reopen");

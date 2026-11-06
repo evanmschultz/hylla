@@ -253,6 +253,7 @@ mod tests {
             },
             // Committed band: raw `Snapshot::new(1)` reads as WORKING, which the
             // snapshot-bounded ready stream now skips.
+            axes: hylla_test_support::fixtures::fixture_axes(),
             version: SnapshotWindow::open(Snapshot::committed(version).unwrap()),
             enrichment: None,
         }
@@ -276,6 +277,7 @@ mod tests {
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
             span: None,
+            axes: hylla_test_support::fixtures::fixture_axes(),
             version: SnapshotWindow::open(Snapshot::committed(version).unwrap()),
         }
     }
@@ -292,6 +294,7 @@ mod tests {
             confidence_tier: ConfidenceTier::Inferred,
             veracity: None,
             span: None,
+            axes: hylla_test_support::fixtures::fixture_axes(),
             version: SnapshotWindow::open(Snapshot::committed(version).unwrap()),
         }
     }
@@ -343,6 +346,7 @@ mod tests {
         storage
             .apply(ChangeSet {
                 scope: scope.clone(),
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![
                     shape.clone(),
@@ -364,6 +368,7 @@ mod tests {
         storage
             .apply(ChangeSet {
                 scope: scope.clone(),
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![enriched(shape), enriched(exposed)],
                 edges: Vec::new(),
@@ -406,6 +411,7 @@ mod tests {
         storage
             .apply(ChangeSet {
                 scope: scope.clone(),
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes,
                 edges,
@@ -431,6 +437,7 @@ mod tests {
         storage
             .apply(ChangeSet {
                 scope: scope.clone(),
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: all.iter().map(|n| enriched((*n).clone())).collect(),
                 edges: Vec::new(),
@@ -516,6 +523,7 @@ mod tests {
         storage
             .apply(ChangeSet {
                 scope: scope.clone(),
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![importer.clone(), target.clone()],
                 edges: vec![import_edge(&artifact, "importer", "target", 1)],
@@ -548,6 +556,7 @@ mod tests {
         storage
             .apply(ChangeSet {
                 scope: scope.clone(),
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![enriched_target],
                 edges: Vec::new(),
@@ -581,6 +590,7 @@ mod tests {
         storage
             .apply(ChangeSet {
                 scope: scope.clone(),
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![importer.clone(), stub.clone()],
                 edges: vec![import_edge(&artifact, "importer", "std::io", 1)],
@@ -618,6 +628,7 @@ mod tests {
         storage
             .apply(ChangeSet {
                 scope: scope.clone(),
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![parent.clone(), child.clone()],
                 edges: vec![contains_edge(&artifact, "parent", "child", 1)],
@@ -652,6 +663,7 @@ mod tests {
         storage
             .apply(ChangeSet {
                 scope: scope.clone(),
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![enriched_child],
                 edges: Vec::new(),
@@ -683,6 +695,7 @@ mod tests {
         storage
             .apply(ChangeSet {
                 scope: scope.clone(),
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![parent.clone(), anon_block.clone()],
                 edges: vec![contains_edge(&artifact, "parent", "block_0", 1)],
@@ -721,6 +734,7 @@ mod tests {
         storage
             .apply(ChangeSet {
                 scope: scope.clone(),
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![anchor.clone(), decl.clone()],
                 // A cycle: the two nodes collapse into a single SCC unit.
@@ -856,6 +870,7 @@ mod tests {
         storage
             .apply(ChangeSet {
                 scope: scope.clone(),
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![leaf],
                 edges: Vec::new(),

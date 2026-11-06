@@ -1657,6 +1657,7 @@ mod tests {
                 ..Default::default()
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
+            axes: hylla_test_support::fixtures::fixture_axes(),
             enrichment: None,
         }
     }

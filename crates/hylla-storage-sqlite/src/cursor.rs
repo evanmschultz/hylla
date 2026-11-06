@@ -129,7 +129,7 @@ impl ResumeKey {
         }
         let fits = values.len() == keys.len()
             && values.iter().zip(keys).all(|(value, key)| {
-                if *key == "version_start" {
+                if matches!(*key, "version_start" | "edit_start") {
                     matches!(value, Value::Integer(_))
                 } else {
                     matches!(value, Value::Text(_))
@@ -182,6 +182,27 @@ mod tests {
         let decoded =
             ResumeKey::decode(&key.into_cursor(), ResumeKind::Edge, &EDGE_KEYS).expect("decode");
         assert_eq!(decoded.values(), values.as_slice());
+    }
+
+    #[test]
+    fn node_and_edge_history_cursors_keep_the_integer_edit_start() {
+        for kind in [ResumeKind::Node, ResumeKind::Edge] {
+            let keys: &[&str] = match kind {
+                ResumeKind::Node => &["node_id", "edit_start"],
+                ResumeKind::Edge => &["from_id", "to_id", "edit_start"],
+            };
+            let mut values = vec![text("identity"); keys.len() - 1];
+            values.push(Value::Integer(2_000_000));
+            let cursor = ResumeKey::new(kind, values.clone()).unwrap().into_cursor();
+            assert_eq!(
+                ResumeKey::decode(&cursor, kind, keys).unwrap().values(),
+                values
+            );
+            let mut invalid = values;
+            *invalid.last_mut().unwrap() = text("2000000");
+            let cursor = ResumeKey::new(kind, invalid).unwrap().into_cursor();
+            assert!(ResumeKey::decode(&cursor, kind, keys).is_err());
+        }
     }
 
     #[test]

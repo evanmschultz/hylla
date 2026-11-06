@@ -97,7 +97,12 @@ async fn builder_code_rename_reingest_keeps_the_primary_id_mints_an_alias_edge_a
     let path = write_fixture(&dir, "fn foo() -> i32 {\n    1\n}\n");
     let parsed_v1 = FileParser::new().parse_file(&path).unwrap();
     let out_v1 = CodeBuilder::new(&base(&storage, &artifact).await)
-        .build_file(&artifact, Snapshot::new(1), &parsed_v1)
+        .build_file(
+            &artifact,
+            Snapshot::new(1),
+            hylla_test_support::fixtures::fixture_axes(),
+            &parsed_v1,
+        )
         .await
         .expect("build v1");
     let primary_id = foo_decl_id(&out_v1.nodes);
@@ -105,6 +110,7 @@ async fn builder_code_rename_reingest_keeps_the_primary_id_mints_an_alias_edge_a
     storage
         .apply(ChangeSet {
             scope: scope.clone(),
+            position: hylla_test_support::fixtures::fixture_position(),
             evict_file_paths: Vec::new(),
             nodes: out_v1.nodes,
             edges: out_v1.edges,
@@ -128,6 +134,7 @@ async fn builder_code_rename_reingest_keeps_the_primary_id_mints_an_alias_edge_a
     storage
         .apply(ChangeSet {
             scope: scope.clone(),
+            position: hylla_test_support::fixtures::fixture_position(),
             evict_file_paths: Vec::new(),
             nodes: vec![enriched],
             edges: Vec::new(),
@@ -139,7 +146,12 @@ async fn builder_code_rename_reingest_keeps_the_primary_id_mints_an_alias_edge_a
     let path_v2 = write_fixture(&dir, "fn bar() -> i32 {\n    1\n}\n");
     let parsed_v2 = FileParser::new().parse_file(&path_v2).unwrap();
     let out_v2 = CodeBuilder::new(&base(&storage, &artifact).await)
-        .build_file(&artifact, Snapshot::new(2), &parsed_v2)
+        .build_file(
+            &artifact,
+            Snapshot::new(2),
+            hylla_test_support::fixtures::fixture_axes(),
+            &parsed_v2,
+        )
         .await
         .expect("build v2");
 
@@ -177,6 +189,7 @@ async fn builder_code_rename_reingest_keeps_the_primary_id_mints_an_alias_edge_a
     storage
         .apply(ChangeSet {
             scope: scope.clone(),
+            position: hylla_test_support::fixtures::fixture_position(),
             evict_file_paths: Vec::new(),
             nodes: out_v2.nodes,
             edges: out_v2.edges,
@@ -242,13 +255,19 @@ async fn builder_code_stable_reingest_of_an_unrenamed_decl_keeps_the_same_id_and
     let parsed = FileParser::new().parse_file(&path).unwrap();
 
     let out_v1 = CodeBuilder::new(&base(&storage, &artifact).await)
-        .build_file(&artifact, Snapshot::new(1), &parsed)
+        .build_file(
+            &artifact,
+            Snapshot::new(1),
+            hylla_test_support::fixtures::fixture_axes(),
+            &parsed,
+        )
         .await
         .unwrap();
     let id_v1 = foo_decl_id(&out_v1.nodes);
     storage
         .apply(ChangeSet {
             scope: Scope::Artifact(artifact.clone()),
+            position: hylla_test_support::fixtures::fixture_position(),
             evict_file_paths: Vec::new(),
             nodes: out_v1.nodes,
             edges: out_v1.edges,
@@ -258,7 +277,12 @@ async fn builder_code_stable_reingest_of_an_unrenamed_decl_keeps_the_same_id_and
 
     // Re-ingest the SAME (unchanged) source at a later version.
     let out_v2 = CodeBuilder::new(&base(&storage, &artifact).await)
-        .build_file(&artifact, Snapshot::new(2), &parsed)
+        .build_file(
+            &artifact,
+            Snapshot::new(2),
+            hylla_test_support::fixtures::fixture_axes(),
+            &parsed,
+        )
         .await
         .unwrap();
     let id_v2 = foo_decl_id(&out_v2.nodes);
@@ -286,7 +310,12 @@ async fn builder_code_containment_edges_are_built_and_no_per_file_import_edge_is
     );
     let parsed = FileParser::new().parse_file(&path).unwrap();
     let out = CodeBuilder::new(&base(&storage, &artifact).await)
-        .build_file(&artifact, Snapshot::new(1), &parsed)
+        .build_file(
+            &artifact,
+            Snapshot::new(1),
+            hylla_test_support::fixtures::fixture_axes(),
+            &parsed,
+        )
         .await
         .unwrap();
 
@@ -347,7 +376,12 @@ async fn builder_code_sibling_insertion_above_unchanged_decls_does_not_misattrib
     );
     let parsed_v1 = FileParser::new().parse_file(&path).unwrap();
     let out_v1 = CodeBuilder::new(&base(&storage, &artifact).await)
-        .build_file(&artifact, Snapshot::new(1), &parsed_v1)
+        .build_file(
+            &artifact,
+            Snapshot::new(1),
+            hylla_test_support::fixtures::fixture_axes(),
+            &parsed_v1,
+        )
         .await
         .expect("build v1");
     let foo_id_v1 = foo_decl_id(&out_v1.nodes);
@@ -362,6 +396,7 @@ async fn builder_code_sibling_insertion_above_unchanged_decls_does_not_misattrib
     storage
         .apply(ChangeSet {
             scope: scope.clone(),
+            position: hylla_test_support::fixtures::fixture_position(),
             evict_file_paths: Vec::new(),
             nodes: out_v1.nodes,
             edges: out_v1.edges,
@@ -377,7 +412,12 @@ async fn builder_code_sibling_insertion_above_unchanged_decls_does_not_misattrib
     );
     let parsed_v2 = FileParser::new().parse_file(&path_v2).unwrap();
     let out_v2 = CodeBuilder::new(&base(&storage, &artifact).await)
-        .build_file(&artifact, Snapshot::new(2), &parsed_v2)
+        .build_file(
+            &artifact,
+            Snapshot::new(2),
+            hylla_test_support::fixtures::fixture_axes(),
+            &parsed_v2,
+        )
         .await
         .expect("build v2 — must not error on a resolution collision");
 
@@ -434,6 +474,7 @@ async fn builder_code_sibling_insertion_above_unchanged_decls_does_not_misattrib
     storage
         .apply(ChangeSet {
             scope: scope.clone(),
+            position: hylla_test_support::fixtures::fixture_position(),
             evict_file_paths: Vec::new(),
             nodes: out_v2.nodes,
             edges: out_v2.edges,
@@ -474,13 +515,19 @@ async fn builder_code_rename_plus_new_sibling_inserted_before_it_does_not_misatt
     let path = write_fixture(&dir, "fn widgetHandler() -> i32 {\n    1\n}\n");
     let parsed_v1 = FileParser::new().parse_file(&path).unwrap();
     let out_v1 = CodeBuilder::new(&base(&storage, &artifact).await)
-        .build_file(&artifact, Snapshot::new(1), &parsed_v1)
+        .build_file(
+            &artifact,
+            Snapshot::new(1),
+            hylla_test_support::fixtures::fixture_axes(),
+            &parsed_v1,
+        )
         .await
         .expect("build v1");
     let a_id_v1 = foo_decl_id_named(&out_v1.nodes, "widgetHandler");
     storage
         .apply(ChangeSet {
             scope: scope.clone(),
+            position: hylla_test_support::fixtures::fixture_position(),
             evict_file_paths: Vec::new(),
             nodes: out_v1.nodes,
             edges: out_v1.edges,
@@ -497,7 +544,12 @@ async fn builder_code_rename_plus_new_sibling_inserted_before_it_does_not_misatt
     );
     let parsed_v2 = FileParser::new().parse_file(&path_v2).unwrap();
     let out_v2 = CodeBuilder::new(&base(&storage, &artifact).await)
-        .build_file(&artifact, Snapshot::new(2), &parsed_v2)
+        .build_file(
+            &artifact,
+            Snapshot::new(2),
+            hylla_test_support::fixtures::fixture_axes(),
+            &parsed_v2,
+        )
         .await
         .expect("build v2");
 
@@ -555,6 +607,7 @@ async fn builder_code_rename_plus_new_sibling_inserted_before_it_does_not_misatt
     storage
         .apply(ChangeSet {
             scope: scope.clone(),
+            position: hylla_test_support::fixtures::fixture_position(),
             evict_file_paths: Vec::new(),
             nodes: out_v2.nodes,
             edges: out_v2.edges,
@@ -585,13 +638,19 @@ async fn builder_code_ambiguous_name_similarity_tie_mints_fresh_ids_for_both_nev
     let path = write_fixture(&dir, "fn abc() -> i32 {\n    1\n}\n");
     let parsed_v1 = FileParser::new().parse_file(&path).unwrap();
     let out_v1 = CodeBuilder::new(&base(&storage, &artifact).await)
-        .build_file(&artifact, Snapshot::new(1), &parsed_v1)
+        .build_file(
+            &artifact,
+            Snapshot::new(1),
+            hylla_test_support::fixtures::fixture_axes(),
+            &parsed_v1,
+        )
         .await
         .expect("build v1");
     let abc_id_v1 = foo_decl_id_named(&out_v1.nodes, "abc");
     storage
         .apply(ChangeSet {
             scope: scope.clone(),
+            position: hylla_test_support::fixtures::fixture_position(),
             evict_file_paths: Vec::new(),
             nodes: out_v1.nodes,
             edges: out_v1.edges,
@@ -605,7 +664,12 @@ async fn builder_code_ambiguous_name_similarity_tie_mints_fresh_ids_for_both_nev
     );
     let parsed_v2 = FileParser::new().parse_file(&path_v2).unwrap();
     let out_v2 = CodeBuilder::new(&base(&storage, &artifact).await)
-        .build_file(&artifact, Snapshot::new(2), &parsed_v2)
+        .build_file(
+            &artifact,
+            Snapshot::new(2),
+            hylla_test_support::fixtures::fixture_axes(),
+            &parsed_v2,
+        )
         .await
         .expect("build v2");
 
@@ -653,6 +717,7 @@ async fn builder_code_ambiguous_name_similarity_tie_mints_fresh_ids_for_both_nev
     storage
         .apply(ChangeSet {
             scope: scope.clone(),
+            position: hylla_test_support::fixtures::fixture_position(),
             evict_file_paths: Vec::new(),
             nodes: out_v2.nodes,
             edges: out_v2.edges,
@@ -685,7 +750,12 @@ async fn builder_code_real_multi_decl_file_mints_unique_ids_for_every_declaratio
     let parsed = FileParser::new().parse_file(&path).unwrap();
 
     let out = CodeBuilder::new(&base(&storage, &artifact).await)
-        .build_file(&artifact, Snapshot::new(1), &parsed)
+        .build_file(
+            &artifact,
+            Snapshot::new(1),
+            hylla_test_support::fixtures::fixture_axes(),
+            &parsed,
+        )
         .await
         .expect("a real multi-declaration file must never raise DuplicateNodeId");
 
@@ -725,6 +795,7 @@ async fn builder_code_real_multi_decl_file_mints_unique_ids_for_every_declaratio
     storage
         .apply(ChangeSet {
             scope: Scope::Artifact(artifact),
+            position: hylla_test_support::fixtures::fixture_position(),
             evict_file_paths: Vec::new(),
             nodes: out.nodes,
             edges: out.edges,
@@ -749,7 +820,12 @@ async fn builder_code_file_and_decl_nodes_carry_exact_source_content() {
     let path = write_fixture(&dir, src);
     let parsed = FileParser::new().parse_file(&path).unwrap();
     let mut out = CodeBuilder::new(&base(&storage, &artifact).await)
-        .build_file(&artifact, Snapshot::new(1), &parsed)
+        .build_file(
+            &artifact,
+            Snapshot::new(1),
+            hylla_test_support::fixtures::fixture_axes(),
+            &parsed,
+        )
         .await
         .expect("build");
     // The production pass, run where ingest runs it: after every piece exists.
@@ -821,6 +897,7 @@ async fn builder_code_file_and_decl_nodes_carry_exact_source_content() {
     storage
         .apply(ChangeSet {
             scope: Scope::Artifact(artifact),
+            position: hylla_test_support::fixtures::fixture_position(),
             evict_file_paths: Vec::new(),
             nodes: out.nodes,
             edges: out.edges,
@@ -852,7 +929,12 @@ async fn builder_code_tier2_sites_emit_nodes_with_extracted_containment_and_no_i
     let path = write_fixture(&dir, src);
     let parsed = FileParser::new().parse_file(&path).unwrap();
     let out = CodeBuilder::new(&base(&storage, &artifact).await)
-        .build_file(&artifact, Snapshot::new(1), &parsed)
+        .build_file(
+            &artifact,
+            Snapshot::new(1),
+            hylla_test_support::fixtures::fixture_axes(),
+            &parsed,
+        )
         .await
         .expect("build");
 
@@ -942,6 +1024,7 @@ async fn builder_code_tier2_sites_emit_nodes_with_extracted_containment_and_no_i
     storage
         .apply(ChangeSet {
             scope: Scope::Artifact(artifact),
+            position: hylla_test_support::fixtures::fixture_position(),
             evict_file_paths: Vec::new(),
             nodes: out.nodes,
             edges: out.edges,
@@ -963,7 +1046,12 @@ async fn builder_code_tier2_node_kinds_match_the_enrichment_substrate_taxonomy()
     let path = write_fixture(&dir, src);
     let parsed = FileParser::new().parse_file(&path).unwrap();
     let out = CodeBuilder::new(&base(&storage, &artifact).await)
-        .build_file(&artifact, Snapshot::new(1), &parsed)
+        .build_file(
+            &artifact,
+            Snapshot::new(1),
+            hylla_test_support::fixtures::fixture_axes(),
+            &parsed,
+        )
         .await
         .expect("build");
 
@@ -995,7 +1083,12 @@ async fn builder_code_identical_sibling_sites_get_distinct_ids() {
     let path = write_fixture(&dir, src);
     let parsed = FileParser::new().parse_file(&path).unwrap();
     let out = CodeBuilder::new(&base(&storage, &artifact).await)
-        .build_file(&artifact, Snapshot::new(1), &parsed)
+        .build_file(
+            &artifact,
+            Snapshot::new(1),
+            hylla_test_support::fixtures::fixture_axes(),
+            &parsed,
+        )
         .await
         .expect("build");
 
@@ -1014,6 +1107,7 @@ async fn builder_code_identical_sibling_sites_get_distinct_ids() {
     storage
         .apply(ChangeSet {
             scope: Scope::Artifact(artifact),
+            position: hylla_test_support::fixtures::fixture_position(),
             evict_file_paths: Vec::new(),
             nodes: out.nodes,
             edges: out.edges,
@@ -1038,7 +1132,12 @@ async fn builder_code_tier2_forward_only_reingest_closes_windows_and_mints_fresh
     let parsed = FileParser::new().parse_file(&path).unwrap();
 
     let out_v1 = CodeBuilder::new(&base(&storage, &artifact).await)
-        .build_file(&artifact, Snapshot::new(1), &parsed)
+        .build_file(
+            &artifact,
+            Snapshot::new(1),
+            hylla_test_support::fixtures::fixture_axes(),
+            &parsed,
+        )
         .await
         .expect("build v1");
     let rel_id_v1 = out_v1
@@ -1052,6 +1151,7 @@ async fn builder_code_tier2_forward_only_reingest_closes_windows_and_mints_fresh
     storage
         .apply(ChangeSet {
             scope: scope.clone(),
+            position: hylla_test_support::fixtures::fixture_position(),
             evict_file_paths: Vec::new(),
             nodes: out_v1.nodes,
             edges: out_v1.edges,
@@ -1060,7 +1160,12 @@ async fn builder_code_tier2_forward_only_reingest_closes_windows_and_mints_fresh
         .expect("apply v1");
 
     let out_v2 = CodeBuilder::new(&base(&storage, &artifact).await)
-        .build_file(&artifact, Snapshot::new(2), &parsed)
+        .build_file(
+            &artifact,
+            Snapshot::new(2),
+            hylla_test_support::fixtures::fixture_axes(),
+            &parsed,
+        )
         .await
         .expect("build v2 — deterministic ids, never DuplicateNodeId");
     let rel_id_v2 = out_v2
@@ -1078,6 +1183,7 @@ async fn builder_code_tier2_forward_only_reingest_closes_windows_and_mints_fresh
     storage
         .apply(ChangeSet {
             scope: scope.clone(),
+            position: hylla_test_support::fixtures::fixture_position(),
             evict_file_paths: Vec::new(),
             nodes: out_v2.nodes,
             edges: out_v2.edges,
@@ -1110,7 +1216,12 @@ async fn build_and_apply(
 ) -> Vec<Node> {
     let parsed = FileParser::new().parse_file(path).unwrap();
     let out = CodeBuilder::new(&base(storage, artifact).await)
-        .build_file(artifact, Snapshot::new(version), &parsed)
+        .build_file(
+            artifact,
+            Snapshot::new(version),
+            hylla_test_support::fixtures::fixture_axes(),
+            &parsed,
+        )
         .await
         .unwrap_or_else(|e| panic!("build v{version}: {e}"));
     let decls: Vec<Node> = out
@@ -1123,6 +1234,7 @@ async fn build_and_apply(
     storage
         .apply(ChangeSet {
             scope: Scope::Artifact(artifact.clone()),
+            position: hylla_test_support::fixtures::fixture_position(),
             evict_file_paths: Vec::new(),
             nodes: out.nodes,
             edges: out.edges,
@@ -1267,7 +1379,12 @@ async fn builder_code_a_slash_inside_a_name_stays_inside_one_id_segment() {
         let storage = store().await;
         let parsed = FileParser::new().parse_file(path).unwrap();
         let out = CodeBuilder::new(&base(&storage, &artifact).await)
-            .build_file(&artifact, Snapshot::new(1), &parsed)
+            .build_file(
+                &artifact,
+                Snapshot::new(1),
+                hylla_test_support::fixtures::fixture_axes(),
+                &parsed,
+            )
             .await
             .unwrap_or_else(|e| panic!("{path}: {e}"));
         let names: std::collections::HashMap<&NodeId, &str> = out
@@ -1365,7 +1482,12 @@ async fn builder_code_file_with_no_tier2_sites_mints_no_substrate_nodes() {
     let path = write_fixture(&dir, "fn foo() -> i32 {\n    1\n}\n");
     let parsed = FileParser::new().parse_file(&path).unwrap();
     let out = CodeBuilder::new(&base(&storage, &artifact).await)
-        .build_file(&artifact, Snapshot::new(1), &parsed)
+        .build_file(
+            &artifact,
+            Snapshot::new(1),
+            hylla_test_support::fixtures::fixture_axes(),
+            &parsed,
+        )
         .await
         .expect("build");
 

@@ -31,6 +31,7 @@ use hylla_test_support::dev_route::{
 use smol_str::SmolStr;
 
 mod engine_guard;
+mod positions;
 
 /// The canonical embedding model for Hylla's own evidence, on the same
 /// OpenRouter endpoint as the dev chat route.
@@ -103,6 +104,7 @@ async fn sense(
     let member = NodeIdBuilder::new(artifact).segment(name).build();
     store
         .apply(ChangeSet {
+            position: positions::initial(),
             scope: Scope::Artifact(artifact.clone()),
             evict_file_paths: Vec::new(),
             nodes: vec![Node {
@@ -119,6 +121,7 @@ async fn sense(
                     split_label: None,
                     structural_only: false,
                 },
+                axes: hylla_model::AxisWindows::open(positions::initial()).unwrap(),
                 version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
                 enrichment: None,
             }],
@@ -130,6 +133,7 @@ async fn sense(
         store,
         artifact,
         Snapshot::committed(1).unwrap(),
+        positions::initial(),
         vec![SelectedSubmitConceptRequest {
             name: SmolStr::from(name),
             summary: SmolStr::from(summary),
@@ -175,6 +179,7 @@ async fn queued_by_real_embeddings(
                 budget: 1,
                 guard: &guard,
             },
+            positions::initial(),
         )
         .await
         .expect("queue against the real embedder");
@@ -249,6 +254,7 @@ async fn real_embeddings_queue_the_analogous_pair_and_a_real_judge_accepts_it() 
             &verdict,
             0.5,
             &format!("dev-judge@{}", AnalogyJudge::model_id(&judge)),
+            positions::initial(),
         )
         .await
         .expect("record the verdict");

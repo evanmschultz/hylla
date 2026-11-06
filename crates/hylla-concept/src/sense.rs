@@ -748,6 +748,13 @@ mod tests {
 
     use super::*;
 
+    mod positions {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/positions/mod.rs"
+        ));
+    }
+
     fn uuid_v4(text: &str) -> Uuid {
         Uuid::parse_str(text).expect("valid UUID")
     }
@@ -781,6 +788,7 @@ mod tests {
                 split_label: None,
                 structural_only: false,
             },
+            axes: hylla_model::AxisWindows::open(positions::initial()).unwrap(),
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
         }
@@ -801,6 +809,7 @@ mod tests {
                 split_label: None,
                 structural_only: false,
             },
+            axes: hylla_model::AxisWindows::open(positions::initial()).unwrap(),
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
         }
@@ -818,6 +827,7 @@ mod tests {
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
             span: None,
+            axes: hylla_model::AxisWindows::open(positions::initial()).unwrap(),
             version: SnapshotWindow::open(Snapshot::new(1)),
         }
     }

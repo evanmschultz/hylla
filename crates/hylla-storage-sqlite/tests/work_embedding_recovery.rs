@@ -46,6 +46,7 @@ fn node() -> Node {
             content: Some("owned recovery card content".into()),
             ..Default::default()
         },
+        axes: hylla_test_support::fixtures::fixture_axes(),
         version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
         enrichment: None,
     }
@@ -85,6 +86,7 @@ async fn accepted(store: &SqliteStorage) -> (WorkEmbeddingJobFence, WorkEmbeddin
     Storage::apply(
         store,
         ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope: Scope::Artifact(scope()),
             nodes: vec![node.clone()],
             edges: vec![],
@@ -325,6 +327,7 @@ async fn replace_node(store: &SqliteStorage) -> Node {
     Storage::apply(
         store,
         ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope: Scope::Artifact(scope()),
             nodes: vec![replacement.clone()],
             edges: vec![],
@@ -401,6 +404,7 @@ async fn published_coverage_rejects_changed_current_fingerprint_at_the_same_snap
     Storage::apply(
         &store,
         ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope: Scope::Artifact(scope()),
             nodes: vec![changed.clone()],
             edges: vec![],
@@ -458,6 +462,7 @@ async fn published_coverage_rejects_aba_content_at_a_later_current_snapshot() {
     Storage::apply(
         &store,
         ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope: Scope::Artifact(scope()),
             nodes: vec![restored.clone()],
             edges: vec![],

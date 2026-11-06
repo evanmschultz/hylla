@@ -136,6 +136,7 @@ pub(crate) fn concept_sense_node(
     sense_id: &ConceptSenseId,
     concept: &Concept,
     version_start: Snapshot,
+    axes: hylla_model::AxisWindows,
 ) -> Node {
     Node {
         core: NodeCore {
@@ -151,6 +152,7 @@ pub(crate) fn concept_sense_node(
             split_label: None,
             structural_only: false,
         },
+        axes,
         version: SnapshotWindow::open(version_start),
         enrichment: None,
     }
@@ -192,8 +194,12 @@ pub fn mint_or_resolve(existing: Option<Edge>, candidate: Edge) -> MintedEdges {
                 demoted_candidate: Some(demoted),
             }
         }
-        Some(_existing_edge) => MintedEdges {
-            canonical: candidate,
+        Some(existing_edge) => MintedEdges {
+            canonical: Edge {
+                axes: existing_edge.axes,
+                version: existing_edge.version,
+                ..candidate
+            },
             demoted_candidate: None,
         },
     }
@@ -222,6 +228,7 @@ fn demote_below(mut edge: Edge, ceiling: f32) -> Edge {
 pub fn concept_sense_alias_node(
     alias: &ConceptLabelRef,
     canonical_id: &ConceptSenseId,
+    axes: hylla_model::AxisWindows,
 ) -> Result<Node, MintError> {
     reject_self_alias(alias.sense_id(), canonical_id)?;
     Ok(Node {
@@ -238,6 +245,7 @@ pub fn concept_sense_alias_node(
             split_label: None,
             structural_only: false,
         },
+        axes,
         version: SnapshotWindow::open(REFINE_VERSION),
         enrichment: None,
     })
@@ -250,6 +258,7 @@ pub fn concept_sense_alias_node(
 pub fn sense_alias_of_edge(
     alias_id: &ConceptSenseId,
     canonical_id: &ConceptSenseId,
+    axes: hylla_model::AxisWindows,
 ) -> Result<Edge, MintError> {
     reject_self_alias(alias_id, canonical_id)?;
     Ok(Edge {
@@ -263,6 +272,7 @@ pub fn sense_alias_of_edge(
         confidence_tier: ConfidenceTier::Inferred,
         veracity: None,
         span: None,
+        axes,
         version: SnapshotWindow::open(REFINE_VERSION),
     })
 }
@@ -304,6 +314,19 @@ mod tests {
 
     use super::*;
 
+    fn fixture_axes() -> hylla_model::AxisWindows {
+        hylla_model::AxisWindows::open(hylla_model::IngestPosition {
+            release: hylla_model::ReleasePosition {
+                scheme: hylla_model::ReleaseAxisScheme::SemverBitpack,
+                value: 3 << 42,
+                draft: false,
+            },
+            git: Some(41),
+            snapshot: hylla_model::IngestCount::try_from(1).unwrap(),
+        })
+        .unwrap()
+    }
+
     fn candidate() -> ConceptCandidate {
         ConceptCandidate {
             name: SmolStr::from("Binary Search"),
@@ -335,6 +358,7 @@ mod tests {
                 split_label: None,
                 structural_only: false,
             },
+            axes: fixture_axes(),
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
         };
@@ -403,8 +427,29 @@ mod tests {
             confidence_tier: tier,
             veracity: None,
             span: None,
+            axes: fixture_axes(),
             version: SnapshotWindow::open(Snapshot::new(1)),
         }
+    }
+
+    #[test]
+    fn refreshing_an_edge_retains_its_published_axes() {
+        let existing = edge("analogy@v1", 0.6, ConfidenceTier::Inferred);
+        let mut candidate = edge("analogy@v2", 0.9, ConfidenceTier::Inferred);
+        candidate.axes = hylla_model::AxisWindows::open(hylla_model::IngestPosition {
+            release: hylla_model::ReleasePosition {
+                scheme: hylla_model::ReleaseAxisScheme::SemverBitpack,
+                value: 4 << 42,
+                draft: false,
+            },
+            git: Some(59),
+            snapshot: hylla_model::IngestCount::try_from(3).unwrap(),
+        })
+        .unwrap();
+        let result = mint_or_resolve(Some(existing.clone()), candidate);
+        assert_eq!(result.canonical.axes, existing.axes);
+        assert_eq!(result.canonical.version, existing.version);
+        assert_eq!(result.canonical.confidence, 0.9);
     }
 
     #[test]
@@ -528,7 +573,7 @@ mod tests {
         )
         .unwrap();
         let alias = live_label_ref(&alias_id, "binary-search");
-        let node = concept_sense_alias_node(&alias, &canonical_id).unwrap();
+        let node = concept_sense_alias_node(&alias, &canonical_id, fixture_axes()).unwrap();
         assert_eq!(node.core.id, alias_id.clone().into_node_id());
         assert_eq!(node.core.kind.as_str(), "concept.ConceptAlias");
         assert_eq!(node.core.scope, Scope::Corpus);
@@ -549,7 +594,7 @@ mod tests {
             uuid::Uuid::parse_str("00000000-0000-4000-8000-000000000002").unwrap(),
         )
         .unwrap();
-        let edge = sense_alias_of_edge(&alias_id, &canonical_id).unwrap();
+        let edge = sense_alias_of_edge(&alias_id, &canonical_id, fixture_axes()).unwrap();
         assert_eq!(edge.from, alias_id.into_node_id());
         assert_eq!(edge.to, canonical_id.into_node_id());
         assert_eq!(edge.edge_family, EdgeFamily::DependsOn);
@@ -572,8 +617,14 @@ mod tests {
             sense_id: sense_id.clone(),
         };
 
-        assert_eq!(concept_sense_alias_node(&alias, &sense_id), Err(expected()));
-        assert_eq!(sense_alias_of_edge(&sense_id, &sense_id), Err(expected()));
+        assert_eq!(
+            concept_sense_alias_node(&alias, &sense_id, fixture_axes()),
+            Err(expected())
+        );
+        assert_eq!(
+            sense_alias_of_edge(&sense_id, &sense_id, fixture_axes()),
+            Err(expected())
+        );
         assert_eq!(
             resolve_sense_through_alias(&sense_id, Some(&sense_id)),
             Err(expected())

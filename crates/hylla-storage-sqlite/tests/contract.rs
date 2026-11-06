@@ -251,6 +251,7 @@ async fn activation_writes_leave_temporal_reads_byte_identical() {
         confidence_tier: hylla_model::ConfidenceTier::Extracted,
         veracity: None,
         span: None,
+        axes: hylla_test_support::fixtures::fixture_axes(),
         version: SnapshotWindow::open(Snapshot::new(1)),
     };
     let mut cs = make_changeset(scope.clone(), vec![parent, child]);

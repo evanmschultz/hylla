@@ -18,6 +18,7 @@ use pretty_assertions::assert_eq;
 use smol_str::SmolStr;
 
 mod engine_guard;
+mod positions;
 
 async fn store() -> SqliteStorage {
     let s = SqliteStorage::open_in_memory().await.expect("open");
@@ -29,6 +30,23 @@ fn artifact(id: &str) -> ArtifactRef {
     ArtifactRef::new(id, "main").unwrap()
 }
 
+fn refine_positions<'a>(
+    artifacts: impl IntoIterator<Item = &'a ArtifactRef>,
+) -> std::collections::BTreeMap<(String, String), hylla_model::IngestPosition> {
+    let mut positions =
+        std::collections::BTreeMap::from([((String::new(), String::new()), positions::initial())]);
+    positions.extend(artifacts.into_iter().map(|artifact| {
+        (
+            (
+                artifact.artifact_id.to_string(),
+                artifact.branch.to_string(),
+            ),
+            positions::initial(),
+        )
+    }));
+    positions
+}
+
 fn band(n: i64) -> Snapshot {
     Snapshot::committed(n).unwrap()
 }
@@ -37,6 +55,7 @@ async fn seed_member(store: &SqliteStorage, artifact: &ArtifactRef, segment: &st
     let id = NodeIdBuilder::new(artifact).segment(segment).build();
     store
         .apply(ChangeSet {
+            position: positions::initial(),
             scope: Scope::Artifact(artifact.clone()),
             evict_file_paths: Vec::new(),
             nodes: vec![Node {
@@ -53,6 +72,7 @@ async fn seed_member(store: &SqliteStorage, artifact: &ArtifactRef, segment: &st
                     split_label: None,
                     structural_only: false,
                 },
+                axes: hylla_model::AxisWindows::open(positions::initial()).unwrap(),
                 version: SnapshotWindow::open(band(1)),
                 enrichment: None,
             }],
@@ -74,6 +94,7 @@ async fn sense(
         store,
         artifact,
         band(1),
+        positions::initial(),
         vec![SelectedSubmitConceptRequest {
             name: SmolStr::from(name),
             summary: SmolStr::from(format!("a grounded summary of {name}")),
@@ -144,6 +165,7 @@ async fn a_merge_across_artifacts_moves_every_membership_and_leaves_an_alias() {
         &store,
         &two,
         band(1),
+        positions::initial(),
         vec![SelectedSubmitConceptRequest {
             name: "halving".into(),
             summary: "a grounded summary of halving".into(),
@@ -163,6 +185,7 @@ async fn a_merge_across_artifacts_moves_every_membership_and_leaves_an_alias() {
             to: to.clone(),
         },
         band(2),
+        &refine_positions([&one, &two]),
     )
     .await
     .expect("merge");
@@ -197,6 +220,7 @@ async fn pruning_a_populated_sense_is_refused_and_writes_nothing() {
             sense_id: s.clone(),
         },
         band(2),
+        &refine_positions([&one]),
     )
     .await
     .expect_err("populated prune");
@@ -230,6 +254,7 @@ async fn pruning_an_empty_sense_closes_its_row() {
             sense_id: s.clone(),
         },
         band(2),
+        &refine_positions([&one]),
     )
     .await
     .expect("prune");
@@ -256,6 +281,7 @@ async fn a_refine_in_the_band_its_rows_opened_writes_nothing() {
             to: to.clone(),
         },
         band(1),
+        &refine_positions([&one, &two]),
     )
     .await
     .expect_err("same-band close");
@@ -286,6 +312,7 @@ async fn a_working_band_is_refused() {
             sense_id: s.clone(),
         },
         Snapshot::new(Snapshot::SCALE + 1),
+        &refine_positions([&one]),
     )
     .await
     .expect_err("working band");

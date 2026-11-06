@@ -30,6 +30,7 @@ pub mod search_types;
 pub mod slug;
 pub mod snapshot;
 pub mod splitter;
+pub mod temporal;
 pub mod unit_rules;
 pub mod veracity;
 pub mod weights;
@@ -65,6 +66,12 @@ pub use search_types::{
 pub use slug::{SlugDeduper, derive_slug};
 pub use snapshot::{Snapshot, SnapshotWindow};
 pub use splitter::{Splitter, TypeSplit, UnknownSplitter};
+pub use temporal::{
+    AxisComparison, AxisEndpoint, AxisFilter, AxisWindows, IngestCount, IngestPosition, OPEN_END,
+    OperationPosition, ReleaseAxisScheme, ReleasePosition, ReleaseQueryWarning, ScopeAxes,
+    TemporalAxis, TemporalEdge, TemporalError, TemporalNode, ValidatedAxisQuery, WindowEndpoints,
+    WorkEditPosition,
+};
 pub use unit_rules::{
     ContainerScope, LanguageContainer, ReExportRule, UnitClass, UnitRuleError, UnitRules,
     declared_spelling,
@@ -166,4 +173,8 @@ pub enum ModelError {
         /// The offending component value.
         value: u32,
     },
+
+    /// Infinity is reserved for open temporal window ends, never a release.
+    #[error("packed semver i64::MAX is reserved for open window ends")]
+    ReservedVersion,
 }

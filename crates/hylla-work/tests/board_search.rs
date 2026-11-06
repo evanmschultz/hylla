@@ -6,6 +6,10 @@
 //! here is the plumbing, not what a model means. The real-model tier is at the
 //! bottom.
 
+#[macro_use]
+#[path = "support/work_edit.rs"]
+mod work_edit;
+
 use std::collections::BTreeSet;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
@@ -1273,8 +1277,8 @@ async fn every_comment_question_and_answer_is_its_own_unit_and_finds_its_card() 
 async fn a_search_never_returns_another_branchs_or_projects_cards_or_comments() {
     use futures::TryStreamExt;
     use hylla_model::{
-        ArtifactRef, ChangeSet, EdgeQuery, EmbeddingFacet, NodeIdBuilder, NodeQuery, Scope,
-        SearchQuery, Snapshot, SnapshotWindow, VectorSearchMode,
+        ArtifactRef, EdgeQuery, EmbeddingFacet, NodeIdBuilder, NodeQuery, Scope, SearchQuery,
+        Snapshot, SnapshotWindow, VectorSearchMode,
     };
     use hylla_storage::{EmbeddingOutcome, EmbeddingWrite};
 
@@ -1373,7 +1377,7 @@ async fn a_search_never_returns_another_branchs_or_projects_cards_or_comments() 
             })
             .collect();
         work.storage()
-            .apply(ChangeSet {
+            .apply_work_edit(work_edit! {
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: nodes.clone(),

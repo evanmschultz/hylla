@@ -141,6 +141,7 @@ pub async fn build(
     names: &HashMap<NodeId, u64>,
     artifact: &ArtifactRef,
     version: Snapshot,
+    axes: hylla_model::AxisWindows,
     nodes: &[Node],
     edges: &[Edge],
     depth: &ContainmentDepth,
@@ -257,7 +258,7 @@ pub async fn build(
     Ok(DeclaredBodyEdges {
         edges: pairs
             .into_iter()
-            .map(|(from, to)| declared_body_edge(from, to, &scope, version))
+            .map(|(from, to)| declared_body_edge(from, to, &scope, version, axes))
             .collect(),
         unresolved: asked
             .into_iter()
@@ -334,7 +335,13 @@ fn names_the_whole_file(text: &str, start: u64, end: u64) -> bool {
     start == 0 && end >= text.trim_end().len() as u64
 }
 
-fn declared_body_edge(from: NodeId, to: NodeId, scope: &Scope, version: Snapshot) -> Edge {
+fn declared_body_edge(
+    from: NodeId,
+    to: NodeId,
+    scope: &Scope,
+    version: Snapshot,
+    axes: hylla_model::AxisWindows,
+) -> Edge {
     Edge {
         from,
         to,
@@ -346,6 +353,7 @@ fn declared_body_edge(from: NodeId, to: NodeId, scope: &Scope, version: Snapshot
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         version: SnapshotWindow::open(version),
+        axes,
         // A span places a piece inside the bytes it tiles; a declaration's body
         // elsewhere is not containment.
         span: None,
@@ -403,6 +411,7 @@ mod tests {
             id("t"),
             &Scope::Artifact(artifact.clone()),
             Snapshot::committed(1).expect("committed"),
+            hylla_test_support::fixtures::fixture_axes(),
         );
         contains.edge_family = EdgeFamily::Contains;
         contains.relation_kind = None;
@@ -460,6 +469,7 @@ mod tests {
             id("src/report.rs"),
             &Scope::Artifact(artifact.clone()),
             Snapshot::committed(1).expect("committed"),
+            hylla_test_support::fixtures::fixture_axes(),
         );
         assert!(edge.is_dependency_ordering(), "{edge:?}");
     }

@@ -235,6 +235,7 @@ mod tests {
                 ..NodeCore::default()
             },
             version: SnapshotWindow::open(Snapshot::new(at)),
+            axes: hylla_test_support::fixtures::fixture_axes(),
             enrichment: None,
         }
     }
@@ -251,6 +252,7 @@ mod tests {
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
             version: SnapshotWindow::open(Snapshot::new(at)),
+            axes: hylla_test_support::fixtures::fixture_axes(),
             span: None,
         }
     }
@@ -270,6 +272,7 @@ mod tests {
     fn candidate(g_body: &str) -> ChangeSet {
         ChangeSet {
             scope: Scope::Artifact(artifact()),
+            position: hylla_test_support::fixtures::fixture_position(),
             evict_file_paths: vec!["a.rs".into(), "b.rs".into()],
             nodes: vec![
                 node("a.rs/f", "fn f() { g() }", 2),

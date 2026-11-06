@@ -113,21 +113,35 @@ pub fn rows(
     scope: &Scope,
     recorded: &RecordedSlot,
     version: Snapshot,
+    axes: hylla_model::AxisWindows,
 ) -> Vec<Node> {
-    let mut rows = vec![bookkeeping_node(&slot.name, scope, &recorded.name, version)];
+    let mut rows = vec![bookkeeping_node(
+        &slot.name,
+        scope,
+        &recorded.name,
+        version,
+        axes,
+    )];
     if recorded.owns != recorded.name {
         rows.push(bookkeeping_node(
             &slot.owner,
             scope,
             &recorded.owns,
             version,
+            axes,
         ));
     }
     rows
 }
 
 /// One locator-less, content-less bookkeeping row holding `slug` at `id`.
-pub(crate) fn bookkeeping_node(id: &NodeId, scope: &Scope, slug: &str, version: Snapshot) -> Node {
+pub(crate) fn bookkeeping_node(
+    id: &NodeId,
+    scope: &Scope,
+    slug: &str,
+    version: Snapshot,
+    axes: hylla_model::AxisWindows,
+) -> Node {
     Node {
         core: NodeCore {
             id: id.clone(),
@@ -143,6 +157,7 @@ pub(crate) fn bookkeeping_node(id: &NodeId, scope: &Scope, slug: &str, version: 
             structural_only: false,
         },
         version: SnapshotWindow::open(version),
+        axes,
         enrichment: None,
     }
 }
@@ -168,7 +183,17 @@ mod tests {
     async fn seeded(recorded: &RecordedSlot) -> StorageNodeLookup {
         let scope = Scope::Artifact(artifact());
         let committed = Snapshot::committed(1).expect("committed");
-        StorageNodeLookup::holding(&scope, rows(&slot(), &scope, recorded, committed)).await
+        StorageNodeLookup::holding(
+            &scope,
+            rows(
+                &slot(),
+                &scope,
+                recorded,
+                committed,
+                hylla_test_support::fixtures::fixture_axes(),
+            ),
+        )
+        .await
     }
 
     fn recorded(name: &str, owns: &str) -> RecordedSlot {
@@ -192,6 +217,7 @@ mod tests {
             &Scope::Artifact(artifact()),
             &recorded("foo", "foo"),
             Snapshot::new(1),
+            hylla_test_support::fixtures::fixture_axes(),
         );
         assert_eq!(slot_rows.len(), 1);
         let reader = seeded(&recorded("foo", "foo")).await;

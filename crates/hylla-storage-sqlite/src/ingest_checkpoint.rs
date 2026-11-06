@@ -49,7 +49,8 @@ const SELECT_CHECKPOINT: &str = "
         files_evicted,
         embeddings_written,
         embeddings_rejected_over_cap,
-        result_receipt
+        result_receipt,
+        ingest_provenance
     FROM ingest_checkpoints
     WHERE artifact_id = ?1 AND branch = ?2
 ";
@@ -137,6 +138,13 @@ impl SqliteStorage {
                         existing.payload_version,
                     )?;
                     if existing.candidate_snapshot == request.candidate {
+                        if existing.provenance.position != request.changes.position
+                            || existing.provenance.request != request.position_request
+                        {
+                            return Err(
+                                hylla_storage::IngestPositionError::CandidateConflict.into()
+                            );
+                        }
                         if existing.request_digest != request.request_digest {
                             return Err(SqliteError::IngestDigestConflict {
                                 artifact: request.artifact.clone(),
@@ -210,6 +218,12 @@ impl SqliteStorage {
                     });
                 }
 
+                let provenance = crate::temporal::producer_state(&tx, &request.artifact)?
+                    .resolve(&request.position_request)?;
+                if provenance.position != request.changes.position {
+                    return Err(hylla_storage::IngestPositionError::CandidateConflict.into());
+                }
+                validate_mapping_provenance(request.publication_mapping.as_ref(), &provenance)?;
                 let batch_version = structural_validation?;
                 vector_validation?;
                 let apply_report = write_prevalidated_batch(&tx, &request.changes, batch_version)?;
@@ -220,7 +234,13 @@ impl SqliteStorage {
                     &request.embeddings,
                 )?;
 
-                store_applied_checkpoint(&tx, &request, apply_report, embedding_report)?;
+                store_applied_checkpoint(
+                    &tx,
+                    &request,
+                    &provenance,
+                    apply_report,
+                    embedding_report,
+                )?;
                 bump_mutation_epoch(&tx, &request.artifact)?;
                 let checkpoint =
                     checkpoint_in_transaction(&tx, &request.artifact)?.ok_or_else(|| {
@@ -319,6 +339,13 @@ impl SqliteStorage {
                     });
                 }
                 if checkpoint.state == IngestCheckpointState::Finalized {
+                    if crate::temporal::producer_state(&tx, &request.artifact)?
+                        != hylla_storage::IngestProducerState::Published(
+                            checkpoint.provenance.clone(),
+                        )
+                    {
+                        return Err(hylla_storage::IngestPositionError::CandidateConflict.into());
+                    }
                     if let Some(mapping) = checkpoint.publication_mapping.as_ref() {
                         require_snapshot_version_in_transaction(
                             &tx,
@@ -355,6 +382,12 @@ impl SqliteStorage {
                         mapping,
                     )?;
                 }
+
+                crate::temporal::publish_provenance(
+                    &tx,
+                    &request.artifact,
+                    &checkpoint.provenance,
+                )?;
 
                 let finalized = returned_rows(
                     &tx,
@@ -613,25 +646,29 @@ fn invert_applied_candidate(tx: &Connection, scoped: (&str, &str, i64)) -> Resul
     tx.execute(
         "DELETE FROM nodes
              WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-               AND version_start = ?3",
+               AND edit_start = ?3",
         scoped,
     )?;
     tx.execute(
         "DELETE FROM edges
              WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-               AND version_start = ?3",
+               AND edit_start = ?3",
         scoped,
     )?;
     tx.execute(
-        "UPDATE nodes SET version_end = NULL
+        "UPDATE nodes SET edit_end = NULL,
+                 version_end = 9223372036854775807, git_end = 9223372036854775807,
+                 snapshot_end = 9223372036854775807
              WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-               AND version_end = ?3",
+               AND edit_end = ?3",
         scoped,
     )?;
     tx.execute(
-        "UPDATE edges SET version_end = NULL
+        "UPDATE edges SET edit_end = NULL,
+                 version_end = 9223372036854775807, git_end = 9223372036854775807,
+                 snapshot_end = 9223372036854775807
              WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-               AND version_end = ?3",
+               AND edit_end = ?3",
         scoped,
     )?;
 
@@ -713,7 +750,7 @@ fn record_retained_summary_replacements(
         ) = tx.query_row(
             "SELECT kind, name, content, locator_json, uuid, enrichment_json FROM nodes \
              WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2 AND node_id=?3 \
-             AND version_start=?4 AND version_end IS NULL",
+             AND edit_start=?4 AND edit_end IS NULL AND snapshot_end=9223372036854775807",
             rusqlite::params![
                 request.artifact.artifact_id.as_str(),
                 request.artifact.branch.as_str(),
@@ -886,6 +923,7 @@ fn head_in_transaction(
 fn store_applied_checkpoint(
     tx: &Connection,
     request: &IngestCandidateApply,
+    provenance: &hylla_storage::IngestProvenance,
     apply_report: ApplyReport,
     embedding_report: EmbeddingApplyReport,
 ) -> Result<(), SqliteError> {
@@ -950,6 +988,10 @@ fn store_applied_checkpoint(
         Value::Integer(files?),
         Value::Integer(embedded?),
         Value::Integer(rejected?),
+        Value::Text(
+            serde_json::to_string(provenance)
+                .map_err(|error| corrupt(&request.artifact, error.to_string()))?,
+        ),
     ];
     tx.execute(
         "INSERT INTO ingest_checkpoints (
@@ -960,11 +1002,11 @@ fn store_applied_checkpoint(
             request_digest, write_digest, state, payload_version,
             receipt_seed, nodes_written, edges_written, windows_closed,
             files_evicted, embeddings_written, embeddings_rejected_over_cap,
-            result_receipt
+            result_receipt, ingest_provenance
         ) VALUES (
             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
             ?11, ?12, 'applied', ?13, ?14,
-            ?15, ?16, ?17, ?18, ?19, ?20, NULL
+            ?15, ?16, ?17, ?18, ?19, ?20, NULL, ?21
         )
         ON CONFLICT(artifact_id, branch) DO UPDATE SET
             candidate_snapshot = excluded.candidate_snapshot,
@@ -986,7 +1028,8 @@ fn store_applied_checkpoint(
             files_evicted = excluded.files_evicted,
             embeddings_written = excluded.embeddings_written,
             embeddings_rejected_over_cap = excluded.embeddings_rejected_over_cap,
-            result_receipt = NULL",
+            result_receipt = NULL,
+            ingest_provenance = excluded.ingest_provenance",
         rusqlite::params_from_iter(params),
     )?;
     Ok(())
@@ -1081,7 +1124,11 @@ fn hydrate_checkpoint(
         }
     }
 
+    let provenance =
+        crate::temporal::decode_provenance(&text(row, 20, "ingest_provenance", artifact)?)?;
+    validate_mapping_provenance(publication_mapping.as_ref(), &provenance)?;
     Ok(IngestCheckpoint {
+        provenance,
         artifact: artifact.clone(),
         base_snapshot: base_raw.map(Snapshot::new),
         candidate_snapshot: Snapshot::new(candidate_raw),
@@ -1252,6 +1299,46 @@ fn validate_publication_mapping(
                 stamp.value
             ),
         ));
+    }
+    Ok(())
+}
+
+fn validate_mapping_provenance(
+    mapping: Option<&SnapshotVersion>,
+    provenance: &hylla_storage::IngestProvenance,
+) -> Result<(), SqliteError> {
+    let Some(mapping) = mapping else {
+        return Ok(());
+    };
+    let hash = match &provenance.git {
+        hylla_storage::IngestGit::Gitless => None,
+        hylla_storage::IngestGit::Tip { hash, .. } => Some(hash.as_str()),
+    };
+    if mapping.git_hash.as_deref() != hash {
+        return Err(hylla_storage::IngestPositionError::CandidateConflict.into());
+    }
+    // The legacy mapping names declared releases, never a draft's packed position.
+    if mapping.version.is_none()
+        && (provenance.request.scheme == hylla_model::ReleaseAxisScheme::SemverBitpack
+            && provenance.request.release.is_some()
+            || provenance.position.git.is_some())
+    {
+        return Err(hylla_storage::IngestPositionError::CandidateConflict.into());
+    }
+    if let Some(stamp) = mapping.version {
+        let matches = match stamp.scheme {
+            VersionScheme::SemverBitpack => {
+                provenance.request.scheme == hylla_model::ReleaseAxisScheme::SemverBitpack
+                    && provenance.request.release == Some(stamp.value)
+                    && provenance.last_actual_release == Some(stamp.value)
+            }
+            VersionScheme::GitOrdinal => {
+                provenance.request.release.is_none() && provenance.position.git == Some(stamp.value)
+            }
+        };
+        if !matches {
+            return Err(hylla_storage::IngestPositionError::CandidateConflict.into());
+        }
     }
     Ok(())
 }
@@ -1449,6 +1536,11 @@ mod tests {
         write_digest: IngestDigest,
     ) -> IngestCandidateApply {
         IngestCandidateApply {
+            position_request: hylla_storage::IngestPositionRequest {
+                scheme: hylla_model::ReleaseAxisScheme::SemverBitpack,
+                release: None,
+                git: hylla_storage::IngestGit::Gitless,
+            },
             artifact: artifact(),
             expected_base,
             expected_mutation_epoch: 0,
@@ -3830,6 +3922,7 @@ mod tests {
             veracity: None,
             span: None,
             version: SnapshotWindow::open(snapshot),
+            axes: from.axes,
         }
     }
 
@@ -3851,6 +3944,11 @@ mod tests {
             hylla_test_support::fixtures::make_changeset(Scope::Artifact(target.clone()), nodes);
         changes.edges = edges;
         IngestCandidateApply {
+            position_request: hylla_storage::IngestPositionRequest {
+                scheme: hylla_model::ReleaseAxisScheme::SemverBitpack,
+                release: None,
+                git: hylla_storage::IngestGit::Gitless,
+            },
             artifact: target.clone(),
             expected_base,
             expected_mutation_epoch,

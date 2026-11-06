@@ -44,6 +44,7 @@ fn id_of(a: &ArtifactRef, segment: &str) -> NodeId {
 async fn seed_committed_head(store: &SqliteStorage, a: &ArtifactRef, band: i64) {
     store
         .apply(ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope: Scope::Artifact(a.clone()),
             evict_file_paths: Vec::new(),
             nodes: vec![located_node(
@@ -85,6 +86,7 @@ fn located_node(a: &ArtifactRef, segment: &str, snapshot: i64, name: &str) -> No
             split_label: None,
             structural_only: false,
         },
+        axes: hylla_test_support::fixtures::fixture_axes(),
         version: SnapshotWindow::open(Snapshot::new(snapshot)),
         enrichment: None,
     }
@@ -103,6 +105,7 @@ fn edge_at(a: &ArtifactRef, from: &str, to: &str, snapshot: i64) -> Edge {
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         span: None,
+        axes: hylla_test_support::fixtures::fixture_axes(),
         version: SnapshotWindow::open(Snapshot::new(snapshot)),
     }
 }
@@ -179,6 +182,7 @@ async fn promote_restamps_open_working_edge_and_deletes_closed_residue() {
 
     let report = store
         .promote_working(PromoteWorking {
+            position: hylla_test_support::fixtures::fixture_publication_position(),
             artifact: a.clone(),
             band: 2,
             version: None,
@@ -223,6 +227,7 @@ async fn promote_folds_node_and_edge_restamp_counts() {
     // Committed node, first-edited into the working band.
     store
         .apply(ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope: Scope::Artifact(a.clone()),
             evict_file_paths: Vec::new(),
             nodes: vec![located_node(
@@ -253,6 +258,7 @@ async fn promote_folds_node_and_edge_restamp_counts() {
 
     let report = store
         .promote_working(PromoteWorking {
+            position: hylla_test_support::fixtures::fixture_publication_position(),
             artifact: a.clone(),
             band: 2,
             version: None,
@@ -359,6 +365,7 @@ async fn abandon_discards_working_nodes_and_edges_and_restores_head() {
     // Committed node, first-edited into the working band.
     store
         .apply(ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope: Scope::Artifact(a.clone()),
             evict_file_paths: Vec::new(),
             nodes: vec![located_node(
@@ -452,6 +459,7 @@ async fn abandon_working_band_reachable_through_port() {
     // First-edit a committed node into the working band, then abandon via dyn.
     store
         .apply(ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope: Scope::Artifact(a.clone()),
             evict_file_paths: Vec::new(),
             nodes: vec![located_node(
@@ -501,6 +509,7 @@ async fn clean_promote_then_abandon_resurrects_nothing() {
     // Committed node first-edited into band 2 + a fresh working edge.
     store
         .apply(ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope: Scope::Artifact(a.clone()),
             evict_file_paths: Vec::new(),
             nodes: vec![located_node(
@@ -530,6 +539,7 @@ async fn clean_promote_then_abandon_resurrects_nothing() {
 
     store
         .promote_working(PromoteWorking {
+            position: hylla_test_support::fixtures::fixture_publication_position(),
             artifact: a.clone(),
             band: 2,
             version: None,

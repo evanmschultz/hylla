@@ -637,6 +637,8 @@ pub(crate) enum GddToolError {
     /// failed.
     #[error(transparent)]
     Storage(#[from] hylla_storage::StorageError),
+    #[error(transparent)]
+    PublicationPosition(#[from] hylla_model::TemporalError),
     /// A `hylla-model` invariant rejected the request: `ArtifactRef::new` on
     /// an empty `artifact_id`/`branch`, or a non-forward
     /// [`hylla_model::SnapshotWindow::close`] when closing a whole-file leg's
@@ -1246,6 +1248,10 @@ impl From<GddToolError> for rmcp::ErrorData {
             // keeps its canonical JSON-RPC shape/tag everywhere in this
             // crate, not just here.
             GddToolError::Scope(e) => e.into(),
+            e @ GddToolError::PublicationPosition(_) => rmcp::ErrorData::invalid_params(
+                e.to_string(),
+                Some(serde_json::json!({ "hylla_error": "invalid_publication_position" })),
+            ),
             // D4c: a caller-fault authority violation (wrong artifact for a
             // trusted root) → `invalid_params` with a stable machine tag, NOT
             // `internal_error` — mirrors the `trust_required` contract so a
@@ -1649,9 +1655,50 @@ pub struct GraphEditEdgeOutput {
     pub snapshot: i64,
 }
 
+/// Publication coordinates must be resolved by the caller, not inferred from
+/// the edit band or a hash's spelling.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GddReleaseScheme {
+    SemverBitpack,
+    ReleaseDraft,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct GddPublicationPosition {
+    pub release_value: i64,
+    pub release_scheme: GddReleaseScheme,
+    pub draft: bool,
+    pub git_ordinal: Option<i64>,
+    pub ingest_count: i64,
+}
+
+impl GddPublicationPosition {
+    fn resolve(&self) -> Result<hylla_model::IngestPosition, hylla_model::TemporalError> {
+        let position = hylla_model::IngestPosition {
+            release: hylla_model::ReleasePosition {
+                scheme: match self.release_scheme {
+                    GddReleaseScheme::ReleaseDraft => hylla_model::ReleaseAxisScheme::ReleaseDraft,
+                    GddReleaseScheme::SemverBitpack => {
+                        hylla_model::ReleaseAxisScheme::SemverBitpack
+                    }
+                },
+                value: self.release_value,
+                draft: self.draft,
+            },
+            git: self.git_ordinal,
+            snapshot: hylla_model::IngestCount::try_from(self.ingest_count)?,
+        };
+        position.validate()?;
+        Ok(position)
+    }
+}
+
 /// Wire params for `hylla_gdd_commit` (D5b): the GDD-session commit + promote.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct GddCommitParams {
+    /// Required publication coordinates; omission is a wire validation error.
+    pub publication_position: GddPublicationPosition,
     /// The trusted git worktree the session edited (trust anchor + commit root).
     pub repo_path: String,
     /// The artifact whose working band is being committed.
@@ -4610,6 +4657,8 @@ impl HyllaServer {
         // arms on a degenerate first-write commit, whose failure it then clears.
         let session_pin = self.enforce_write_session(&artifact).await?;
 
+        let publication_position = params.publication_position.resolve()?;
+
         // Band-race close (sol MAJOR): hold the EXCLUSIVE operation guard for the
         // WHOLE scan->git->promote critical section, so no concurrent edit can
         // land an open working row in this band between the path scan and
@@ -4707,6 +4756,7 @@ impl HyllaServer {
                 let report = self
                     .storage()
                     .promote_working(hylla_storage::PromoteWorking {
+                        position: publication_position,
                         artifact: artifact.clone(),
                         band,
                         version: None,
@@ -4788,6 +4838,7 @@ impl HyllaServer {
                 let report = self
                     .storage()
                     .promote_working(hylla_storage::PromoteWorking {
+                        position: publication_position,
                         artifact: artifact.clone(),
                         band,
                         version: None,
@@ -4844,6 +4895,7 @@ impl HyllaServer {
             let report = self
                 .storage()
                 .promote_working(hylla_storage::PromoteWorking {
+                    position: publication_position,
                     artifact: artifact.clone(),
                     band,
                     version: None,
@@ -7654,6 +7706,7 @@ mod tests {
         let report = server
             .storage()
             .promote_working(hylla_storage::PromoteWorking {
+                position: hylla_test_support::fixtures::fixture_publication_position(),
                 artifact: artifact.clone(),
                 band: 1,
                 version: None,
@@ -7708,8 +7761,40 @@ mod tests {
         }
     }
 
+    #[test]
+    fn commit_requires_resolved_publication_coordinates_on_the_wire() {
+        let mut wire = serde_json::json!({
+            "repo_path": "/fixture", "artifact_id": "fixture", "branch": "main",
+            "message": "publish", "allow_dirty": false,
+        });
+        assert!(serde_json::from_value::<GddCommitParams>(wire.clone()).is_err());
+        wire["publication_position"] = serde_json::json!({
+            "release_value": 1_i64 << 42, "release_scheme": "semver_bitpack",
+            "draft": false, "git_ordinal": 23, "ingest_count": 38,
+        });
+        let accepted = serde_json::from_value::<GddCommitParams>(wire.clone()).unwrap();
+        let position = accepted.publication_position.resolve().unwrap();
+        assert_eq!(position.git, Some(23));
+        assert_eq!(position.snapshot.value(), 38);
+        wire["publication_position"]["ingest_count"] = (-1).into();
+        let malformed = serde_json::from_value::<GddCommitParams>(wire).unwrap();
+        assert!(malformed.publication_position.resolve().is_err());
+    }
+
+    fn publication_params() -> GddPublicationPosition {
+        let position = hylla_test_support::fixtures::fixture_publication_position();
+        GddPublicationPosition {
+            release_value: position.release.value,
+            release_scheme: GddReleaseScheme::SemverBitpack,
+            draft: position.release.draft,
+            git_ordinal: position.git,
+            ingest_count: position.snapshot.value(),
+        }
+    }
+
     fn commit_params(artifact: &ArtifactRef, repo_path: &str) -> GddCommitParams {
         GddCommitParams {
+            publication_position: publication_params(),
             repo_path: repo_path.to_string(),
             artifact_id: artifact.artifact_id.to_string(),
             branch: artifact.branch.to_string(),
@@ -14736,6 +14821,7 @@ mod tests {
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: "main".into(),
                 version: "0.0.1".into(),
+                release_scheme: Some(hylla_ingest::position::ReleaseSchemeInput::SemverBitpack),
                 blob_root: Some(blobs.path().to_str().unwrap().to_string()),
                 mode: crate::tools::ingest::IngestMode::Embeddings,
                 artifact_type: "code".into(),
@@ -15865,6 +15951,7 @@ mod tests {
                 .map(|_| ()),
             GddWriteLeg::Commit => server
                 .run_gdd_commit(GddCommitParams {
+                    publication_position: publication_params(),
                     repo_path,
                     artifact_id: target.artifact_id.to_string(),
                     branch: target.branch.to_string(),

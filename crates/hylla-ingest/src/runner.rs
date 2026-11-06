@@ -174,6 +174,7 @@ pub async fn run_file<R, L, B>(
     blobs: &B,
     artifact: &ArtifactRef,
     version: Snapshot,
+    axes: hylla_model::AxisWindows,
     source: &SourceTree,
     walked: &WalkedFile,
     split: Option<SplitSize>,
@@ -199,7 +200,7 @@ where
                 })?;
             let out = DocLoadBuilder::new(loader)
                 .with_split(split, splitter)
-                .build_bytes(artifact, version, &walked.path, bytes, blobs)
+                .build_bytes(artifact, version, axes, &walked.path, bytes, blobs)
                 .await?;
             let blobs_stored = u64::from(out.raw.is_some()) + out.pages.len() as u64;
             Ok(FileOutcome::Built(FileBuildOutput {
@@ -210,7 +211,7 @@ where
             }))
         }
         FileBuilder::Section | FileBuilder::Code => Ok(FileOutcome::Built(
-            run_bage_file(parser, code_reader, artifact, version, source, walked).await?,
+            run_bage_file(parser, code_reader, artifact, version, axes, source, walked).await?,
         )),
         text_route @ (FileBuilder::PlainText | FileBuilder::Jsonl | FileBuilder::Dotenv) => {
             let src = source
@@ -220,13 +221,17 @@ where
                     source,
                 })?;
             let out = match text_route {
-                FileBuilder::Jsonl => plain::build_jsonl(artifact, version, &walked.path, &src)?,
-                FileBuilder::Dotenv => plain::build_dotenv(artifact, version, &walked.path, &src)?,
+                FileBuilder::Jsonl => {
+                    plain::build_jsonl(artifact, version, axes, &walked.path, &src)?
+                }
+                FileBuilder::Dotenv => {
+                    plain::build_dotenv(artifact, version, axes, &walked.path, &src)?
+                }
                 _ => {
                     let size = split.ok_or_else(|| RunFileError::NoSplitSize {
                         path: walked.path.clone(),
                     })?;
-                    plain::build_plain_text(artifact, version, &walked.path, &src, size)?
+                    plain::build_plain_text(artifact, version, axes, &walked.path, &src, size)?
                 }
             };
             Ok(FileOutcome::Built(FileBuildOutput {
@@ -341,6 +346,7 @@ pub async fn run_bage_file<R>(
     code_reader: &R,
     artifact: &ArtifactRef,
     version: Snapshot,
+    axes: hylla_model::AxisWindows,
     source: &SourceTree,
     walked: &WalkedFile,
 ) -> Result<FileBuildOutput, BageBuildError<R::Error>>
@@ -348,7 +354,7 @@ where
     R: NodeLookup,
 {
     let parsed = parse_bage_file(parser, source, walked, |_| None)?;
-    build_bage_file(code_reader, artifact, version, walked, &parsed).await
+    build_bage_file(code_reader, artifact, version, axes, walked, &parsed).await
 }
 
 /// One `Route::Bage` file read and parsed: the CPU half of
@@ -468,6 +474,7 @@ pub(crate) async fn build_bage_file<R>(
     code_reader: &R,
     artifact: &ArtifactRef,
     version: Snapshot,
+    axes: hylla_model::AxisWindows,
     walked: &WalkedFile,
     parsed: &ParsedBage,
 ) -> Result<FileBuildOutput, BageBuildError<R::Error>>
@@ -477,7 +484,7 @@ where
     match parsed {
         ParsedBage::Section { src, sections } => {
             let out = DocBuilder::new(code_reader)
-                .build_sections(artifact, version, &walked.path, src, sections)
+                .build_sections(artifact, version, axes, &walked.path, src, sections)
                 .await?;
             Ok(FileBuildOutput {
                 nodes: out.nodes,
@@ -488,7 +495,7 @@ where
         }
         ParsedBage::Code { parsed, .. } => {
             let out = CodeBuilder::new(code_reader)
-                .build_file(artifact, version, parsed)
+                .build_file(artifact, version, axes, parsed)
                 .await?;
             Ok(FileBuildOutput {
                 nodes: out.nodes,
@@ -560,6 +567,7 @@ mod tests {
             &blobs,
             &artifact(),
             Snapshot::new(1),
+            hylla_test_support::fixtures::fixture_axes(),
             &SourceTree::dir(root.clone()),
             &walked,
             None,
@@ -600,6 +608,7 @@ mod tests {
             &blobs,
             &artifact(),
             Snapshot::new(1),
+            hylla_test_support::fixtures::fixture_axes(),
             &SourceTree::dir(root.clone()),
             &walked,
             None,
@@ -646,6 +655,7 @@ mod tests {
             &blobs,
             &artifact(),
             Snapshot::new(1),
+            hylla_test_support::fixtures::fixture_axes(),
             &SourceTree::dir(root.clone()),
             &walked,
             None,

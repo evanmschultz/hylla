@@ -416,6 +416,7 @@ pub async fn build(
     names: &HashMap<NodeId, u64>,
     artifact: &ArtifactRef,
     version: Snapshot,
+    axes: hylla_model::AxisWindows,
     nodes: &[Node],
     depth: &ContainmentDepth,
 ) -> (Duration, Result<CallEdges, CallEdgeError>) {
@@ -567,7 +568,7 @@ pub async fn build(
             unplaced,
             edges: pairs
                 .into_iter()
-                .map(|(from, to)| calls_edge(from, to, &scope, version))
+                .map(|(from, to)| calls_edge(from, to, &scope, version, axes))
                 .collect(),
             external: external
                 .into_iter()
@@ -924,7 +925,13 @@ fn calling_unit(callee: &Callee, units: &symbols::LanguageSymbols) -> NodeId {
         .map_or_else(|| callee.from.clone(), |unit| unit.id.clone())
 }
 
-fn calls_edge(from: NodeId, to: NodeId, scope: &Scope, version: Snapshot) -> Edge {
+fn calls_edge(
+    from: NodeId,
+    to: NodeId,
+    scope: &Scope,
+    version: Snapshot,
+    axes: hylla_model::AxisWindows,
+) -> Edge {
     Edge {
         from,
         to,
@@ -936,6 +943,7 @@ fn calls_edge(from: NodeId, to: NodeId, scope: &Scope, version: Snapshot) -> Edg
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         version: SnapshotWindow::open(version),
+        axes,
         // A span places a piece inside the bytes it tiles; a call is not containment.
         span: None,
     }

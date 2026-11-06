@@ -1,11 +1,15 @@
 #[path = "../../../app/src-tauri/tests/real_app/recovery_oracle.rs"]
 mod recovery_oracle;
 
+#[macro_use]
+#[path = "support/work_edit.rs"]
+mod work_edit;
+
 use std::panic::AssertUnwindSafe;
 
 use futures::{FutureExt, TryStreamExt};
 use hylla_model::{
-    ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, EdgeQuery, NodeId, Scope, Snapshot,
+    ArtifactRef, ConfidenceTier, Edge, EdgeFamily, EdgeQuery, NodeId, Scope, Snapshot,
     SnapshotWindow,
 };
 use hylla_work::{
@@ -338,7 +342,7 @@ async fn recovery_control_rejects_transient_non_notice_between_equal_endpoints()
         .expect("close transient Run");
     f.graph
         .storage()
-        .apply(ChangeSet {
+        .apply_work_edit(work_edit! {
             scope: scope(),
             nodes: vec![stored],
             edges: Vec::new(),
@@ -378,7 +382,7 @@ async fn recovery_control_rejects_transient_non_notice_between_equal_endpoints()
 async fn apply_edges(f: &Fixture, edges: Vec<Edge>) {
     f.graph
         .storage()
-        .apply(ChangeSet {
+        .apply_work_edit(work_edit! {
             scope: scope(),
             nodes: Vec::new(),
             edges,
@@ -400,6 +404,10 @@ fn extra_edge(f: &Fixture, at: i64) -> Edge {
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         version: SnapshotWindow::open(Snapshot::committed(at).expect("edge band")),
+        axes: hylla_model::WorkEditPosition::windows(SnapshotWindow::open(
+            Snapshot::committed(at).expect("edge band"),
+        ))
+        .expect("WORK edge window"),
         span: None,
     }
 }

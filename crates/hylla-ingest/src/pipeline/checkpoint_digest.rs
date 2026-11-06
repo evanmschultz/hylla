@@ -212,11 +212,13 @@ fn encode_changeset(
 ) -> Result<(), CanonicalDigestError> {
     let ChangeSet {
         scope,
+        position,
         evict_file_paths,
         nodes,
         edges,
     } = changes;
     encode_scope(encoder, scope);
+    encoder.string(&serde_json::to_string(position).expect("typed position serializes"));
 
     let mut paths: Vec<&str> = evict_file_paths.iter().map(|path| path.as_str()).collect();
     paths.sort_by(|left, right| left.as_bytes().cmp(right.as_bytes()));
@@ -364,10 +366,12 @@ fn encode_node(encoder: &mut CanonicalEncoder, node: &Node) -> Result<(), Canoni
     let Node {
         core,
         version,
+        axes,
         enrichment,
     } = node;
     encode_node_core(encoder, core)?;
     encode_window(encoder, version);
+    encode_axes(encoder, *axes);
     encode_option(encoder, enrichment.as_ref(), |encoder, enrichment| {
         encode_enrichment(encoder, enrichment)
     });
@@ -442,6 +446,7 @@ fn encode_edge(encoder: &mut CanonicalEncoder, edge: &Edge) -> Result<(), Canoni
         confidence_tier,
         veracity,
         version,
+        axes,
         span,
     } = edge;
     encode_node_id(encoder, from);
@@ -460,6 +465,7 @@ fn encode_edge(encoder: &mut CanonicalEncoder, edge: &Edge) -> Result<(), Canoni
     });
     encode_optional_f32(encoder, *veracity, "edge.veracity")?;
     encode_window(encoder, version);
+    encode_axes(encoder, *axes);
     encode_option(encoder, span.as_ref(), |encoder, span| {
         encoder.u32(span.ordinal);
         encoder.u64(span.start);
@@ -577,6 +583,20 @@ fn encode_scope(encoder: &mut CanonicalEncoder, scope: &Scope) {
             encode_artifact(encoder, artifact);
         }
         Scope::Corpus => encoder.u8(1),
+    }
+}
+
+fn encode_axes(encoder: &mut CanonicalEncoder, axes: hylla_model::AxisWindows) {
+    let ends = axes.endpoints();
+    for value in [
+        ends.version_start,
+        ends.version_end,
+        ends.git_start,
+        ends.git_end,
+        ends.snapshot_start,
+        ends.snapshot_end,
+    ] {
+        encoder.i64(value);
     }
 }
 
@@ -807,6 +827,7 @@ mod tests {
                 structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
+            axes: hylla_test_support::fixtures::fixture_axes(),
             enrichment: None,
         }
     }
@@ -851,12 +872,43 @@ mod tests {
             veracity: None,
             span: None,
             version: SnapshotWindow::open(Snapshot::new(1)),
+            axes: hylla_test_support::fixtures::fixture_axes(),
+        }
+    }
+
+    #[test]
+    fn independent_positions_and_row_windows_change_the_digest() {
+        let artifact = artifact();
+        let a = node("a", Some("bytes"));
+        let b = node("b", Some("other"));
+        let original = change_set(vec![a.clone(), b.clone()], vec![edge(&a, &b)], &[]);
+        let baseline = vectorless_digest(&artifact, &original);
+
+        let mut changed = original.clone();
+        changed.position.git = Some(101);
+        assert_ne!(baseline, vectorless_digest(&artifact, &changed));
+
+        for axis in 0..3 {
+            let mut position = original.position;
+            match axis {
+                0 => position.release.value += 1,
+                1 => position.git = Some(102),
+                _ => position.snapshot = position.snapshot.next().unwrap(),
+            }
+            let axes = hylla_model::AxisWindows::open(position).unwrap();
+            let mut changed_node = original.clone();
+            changed_node.nodes[0].axes = axes;
+            assert_ne!(baseline, vectorless_digest(&artifact, &changed_node));
+            let mut changed_edge = original.clone();
+            changed_edge.edges[0].axes = axes;
+            assert_ne!(baseline, vectorless_digest(&artifact, &changed_edge));
         }
     }
 
     fn change_set(nodes: Vec<Node>, edges: Vec<Edge>, paths: &[&str]) -> ChangeSet {
         ChangeSet {
             scope: scope(),
+            position: hylla_test_support::fixtures::fixture_position(),
             evict_file_paths: paths.iter().map(Utf8PathBuf::from).collect(),
             nodes,
             edges,
@@ -1098,6 +1150,7 @@ mod tests {
         assert_eq!(first.to_string(), second.to_string());
         let changes = ChangeSet {
             scope: Scope::Corpus,
+            position: hylla_test_support::fixtures::fixture_position(),
             evict_file_paths: vec![],
             nodes: vec![],
             edges: vec![],

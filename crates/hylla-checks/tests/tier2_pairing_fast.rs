@@ -24,6 +24,18 @@ use hylla_storage::Storage;
 use pretty_assertions::assert_eq;
 use support::TestStore;
 
+fn position() -> hylla_model::IngestPosition {
+    hylla_model::IngestPosition {
+        release: hylla_model::ReleasePosition {
+            scheme: hylla_model::ReleaseAxisScheme::SemverBitpack,
+            value: 2 << 42,
+            draft: false,
+        },
+        git: Some(11),
+        snapshot: hylla_model::IngestCount::try_from(5).unwrap(),
+    }
+}
+
 fn artifact() -> ArtifactRef {
     ArtifactRef::new("github.com/hylla-io/tier2-fixture", "main").unwrap()
 }
@@ -88,6 +100,7 @@ fn node(artifact: &ArtifactRef, seg: &str, kind: &str, loc: Option<Locator>) -> 
             split_label: None,
             structural_only: false,
         },
+        axes: hylla_model::AxisWindows::open(position()).unwrap(),
         version: SnapshotWindow::open(Snapshot::new(1)),
         enrichment: None,
     }
@@ -106,6 +119,7 @@ fn contains(from: &NodeId, to: &NodeId, scope: &Scope) -> Edge {
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         span: None,
+        axes: hylla_model::AxisWindows::open(position()).unwrap(),
         version: SnapshotWindow::open(Snapshot::new(1)),
     }
 }
@@ -128,6 +142,7 @@ async fn seed_scope(store: &TestStore, artifact: &ArtifactRef, sites: &[(&str, &
 
     store
         .apply(ChangeSet {
+            position: position(),
             scope,
             evict_file_paths: Vec::new(),
             nodes,
@@ -261,6 +276,7 @@ async fn file_scope_acquisition_is_not_flagged() {
     let edge = contains(&file_id, &site.core.id, &scope);
     store
         .apply(ChangeSet {
+            position: position(),
             scope,
             evict_file_paths: Vec::new(),
             nodes: vec![file, site],
@@ -290,6 +306,7 @@ async fn seed_tree(
         .collect();
     store
         .apply(ChangeSet {
+            position: position(),
             scope,
             evict_file_paths: Vec::new(),
             nodes: nodes.to_vec(),

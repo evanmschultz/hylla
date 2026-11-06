@@ -130,6 +130,7 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
         &self,
         artifact: &ArtifactRef,
         version: Snapshot,
+        axes: hylla_model::AxisWindows,
         parsed: &ParsedFile,
     ) -> Result<BuildOutput, BuildError<R::Error>> {
         let scope = Scope::Artifact(artifact.clone());
@@ -146,6 +147,7 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
             parsed.content.clone(),
             parsed.locator.clone(),
             version,
+            axes,
         ));
 
         let positions = ids::nest(&parsed.blocks);
@@ -320,6 +322,7 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
                         &parent_segments,
                         &settled,
                         version,
+                        axes,
                     ));
                 }
                 slot_decisions.extend(settled);
@@ -353,6 +356,7 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
                 &scope,
                 &stable_slug,
                 version,
+                axes,
             ));
 
             if renamed_from.is_some() {
@@ -361,7 +365,8 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
                 // name would compute.
                 let naive_id =
                     ids::build_id(artifact, &child_segments(&parent_segments, &candidate_slug));
-                out.edges.push(rename_edge(&id, &naive_id, &scope, version));
+                out.edges
+                    .push(rename_edge(&id, &naive_id, &scope, version, axes));
             }
 
             if let Some(at) = block
@@ -370,12 +375,13 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
             {
                 out.name_starts.push((id.clone(), at));
             }
-            out.nodes.push(decl_node(&id, &scope, block, version));
+            out.nodes.push(decl_node(&id, &scope, block, version, axes));
             out.edges.push(contains_edge(
                 &parent_id,
                 &id,
                 &scope,
                 version,
+                axes,
                 Some(span_of(&block.locator, block_ordinals[i])),
             ));
 
@@ -399,12 +405,14 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
             let mut own_segments = parent_segments.to_vec();
             own_segments.push(format!("#interstitial:{n}"));
             let id = ids::build_id(artifact, &own_segments);
-            out.nodes.push(interstitial_node(&id, &scope, gap, version));
+            out.nodes
+                .push(interstitial_node(&id, &scope, gap, version, axes));
             out.edges.push(contains_edge(
                 parent_id,
                 &id,
                 &scope,
                 version,
+                axes,
                 Some(span_of(&gap.locator, gap_ordinals[g])),
             ));
         }
@@ -440,13 +448,13 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
             let id = ids::build_id(artifact, &own_segments);
 
             out.nodes
-                .push(tier2_node(&id, &scope, site, family, version));
+                .push(tier2_node(&id, &scope, site, family, version, axes));
             // `annotates`, never `contains`: a site marks bytes its enclosing
             // piece already holds and sites overlap each other, so it is not a
             // piece of anything and must not appear where a reader tiles a
             // container's bytes (`ANNOTATES_VERB`).
             out.edges
-                .push(annotates_edge(&id, parent_id, &scope, version));
+                .push(annotates_edge(&id, parent_id, &scope, version, axes));
         }
 
         // Defense in depth against a resolution bug reintroducing the
@@ -792,6 +800,7 @@ impl SlotGroup<'_> {
         parent_segments: &[String],
         settled: &HashMap<usize, SlotDecision>,
         version: Snapshot,
+        axes: hylla_model::AxisWindows,
     ) -> Vec<Node> {
         let changed = self.members.iter().map(|(j, candidate_slug)| RecordedSlot {
             name: candidate_slug.clone(),
@@ -807,7 +816,7 @@ impl SlotGroup<'_> {
             .enumerate()
             .flat_map(|(ordinal, recorded)| {
                 let slot = slot_ids(artifact, parent_segments, self.kind, ordinal);
-                registry::rows(&slot, scope, &recorded, version)
+                registry::rows(&slot, scope, &recorded, version, axes)
             })
             .collect()
     }
@@ -867,6 +876,7 @@ fn file_node(
     content: Option<String>,
     locator: Option<hylla_model::Locator>,
     version: Snapshot,
+    axes: hylla_model::AxisWindows,
 ) -> Node {
     Node {
         core: NodeCore {
@@ -883,6 +893,7 @@ fn file_node(
             structural_only: false,
         },
         version: SnapshotWindow::open(version),
+        axes,
         enrichment: None,
     }
 }
@@ -897,6 +908,7 @@ fn decl_node(
     scope: &Scope,
     block: &crate::parser::ParsedBlock,
     version: Snapshot,
+    axes: hylla_model::AxisWindows,
 ) -> Node {
     Node {
         core: NodeCore {
@@ -913,6 +925,7 @@ fn decl_node(
             structural_only: false,
         },
         version: SnapshotWindow::open(version),
+        axes,
         enrichment: None,
     }
 }
@@ -1012,6 +1025,7 @@ fn tier2_node(
     site: &ParsedSite,
     family: &str,
     version: Snapshot,
+    axes: hylla_model::AxisWindows,
 ) -> Node {
     let name = if site.name.is_empty() {
         family
@@ -1033,6 +1047,7 @@ fn tier2_node(
             structural_only: false,
         },
         version: SnapshotWindow::open(version),
+        axes,
         enrichment: None,
     }
 }
@@ -1042,6 +1057,7 @@ pub(crate) fn contains_edge(
     to: &NodeId,
     scope: &Scope,
     version: Snapshot,
+    axes: hylla_model::AxisWindows,
     span: Option<ContainsSpan>,
 ) -> Edge {
     Edge {
@@ -1056,6 +1072,7 @@ pub(crate) fn contains_edge(
         veracity: None,
         span,
         version: SnapshotWindow::open(version),
+        axes,
     }
 }
 
@@ -1086,7 +1103,13 @@ pub fn strip_container_content(nodes: &mut [Node], edges: &[Edge]) {
 
 /// Binds a tier-2 marker to the node whose bytes it annotates
 /// ([`hylla_model::edge::ANNOTATES_VERB`]).
-fn annotates_edge(site: &NodeId, target: &NodeId, scope: &Scope, version: Snapshot) -> Edge {
+fn annotates_edge(
+    site: &NodeId,
+    target: &NodeId,
+    scope: &Scope,
+    version: Snapshot,
+    axes: hylla_model::AxisWindows,
+) -> Edge {
     Edge {
         from: site.clone(),
         to: target.clone(),
@@ -1099,6 +1122,7 @@ fn annotates_edge(site: &NodeId, target: &NodeId, scope: &Scope, version: Snapsh
         veracity: None,
         span: None,
         version: SnapshotWindow::open(version),
+        axes,
     }
 }
 
@@ -1160,7 +1184,13 @@ fn span_of(locator: &hylla_model::Locator, ordinal: u32) -> ContainsSpan {
 
 /// One interstitial piece node: graph structure holding the exact bytes of
 /// its run, so the file reproduces from its leaves.
-fn interstitial_node(id: &NodeId, scope: &Scope, gap: &ParsedGap, version: Snapshot) -> Node {
+fn interstitial_node(
+    id: &NodeId,
+    scope: &Scope,
+    gap: &ParsedGap,
+    version: Snapshot,
+    axes: hylla_model::AxisWindows,
+) -> Node {
     Node {
         core: NodeCore {
             id: id.clone(),
@@ -1177,11 +1207,18 @@ fn interstitial_node(id: &NodeId, scope: &Scope, gap: &ParsedGap, version: Snaps
             structural_only: false,
         },
         version: SnapshotWindow::open(version),
+        axes,
         enrichment: None,
     }
 }
 
-fn rename_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Snapshot) -> Edge {
+fn rename_edge(
+    from: &NodeId,
+    to: &NodeId,
+    scope: &Scope,
+    version: Snapshot,
+    axes: hylla_model::AxisWindows,
+) -> Edge {
     Edge {
         from: from.clone(),
         to: to.clone(),
@@ -1197,6 +1234,7 @@ fn rename_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Snapshot) -> 
         veracity: None,
         span: None,
         version: SnapshotWindow::open(version),
+        axes,
     }
 }
 
@@ -1249,7 +1287,12 @@ mod content_anchor_bounds_tests {
         let store = fresh_store(&artifact).await;
         let started = std::time::Instant::now();
         let out = CodeBuilder::new(&store)
-            .build_file(&artifact, Snapshot::committed(1).unwrap(), &parsed)
+            .build_file(
+                &artifact,
+                Snapshot::committed(1).unwrap(),
+                hylla_test_support::fixtures::fixture_axes(),
+                &parsed,
+            )
             .await
             .unwrap();
         let took = started.elapsed();
@@ -1275,7 +1318,12 @@ mod content_anchor_bounds_tests {
         let artifact = ArtifactRef::new("github.com/me/anchors", "main").unwrap();
         let store = fresh_store(&artifact).await;
         let out = CodeBuilder::new(&store)
-            .build_file(&artifact, Snapshot::committed(1).unwrap(), &parsed)
+            .build_file(
+                &artifact,
+                Snapshot::committed(1).unwrap(),
+                hylla_test_support::fixtures::fixture_axes(),
+                &parsed,
+            )
             .await
             .unwrap();
 

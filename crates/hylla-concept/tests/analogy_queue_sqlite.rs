@@ -33,6 +33,7 @@ use pretty_assertions::assert_eq;
 use smol_str::SmolStr;
 
 mod engine_guard;
+mod positions;
 
 const EMBED_MODEL: &str = "test-embedder";
 
@@ -124,6 +125,7 @@ fn member(artifact: &ArtifactRef, segment: &str) -> NodeId {
 async fn seed_member(store: &SqliteStorage, artifact: &ArtifactRef, id: &NodeId) {
     store
         .apply(ChangeSet {
+            position: positions::initial(),
             scope: Scope::Artifact(artifact.clone()),
             evict_file_paths: Vec::new(),
             nodes: vec![Node {
@@ -140,6 +142,7 @@ async fn seed_member(store: &SqliteStorage, artifact: &ArtifactRef, id: &NodeId)
                     split_label: None,
                     structural_only: false,
                 },
+                axes: hylla_model::AxisWindows::open(positions::initial()).unwrap(),
                 version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
                 enrichment: None,
             }],
@@ -177,6 +180,7 @@ async fn sense(
         store,
         &submitting,
         Snapshot::committed(1).unwrap(),
+        positions::initial(),
         vec![SelectedSubmitConceptRequest {
             name: SmolStr::from(name),
             summary: SmolStr::from(summary),
@@ -257,7 +261,11 @@ async fn a_cross_artifact_pair_above_threshold_is_queued_once_with_its_score() {
     let embedder = geometry();
     let guard = guard();
     let outcome = plan
-        .queue(&store, &run(&embedder, &guard, 0.5, 10))
+        .queue(
+            &store,
+            &run(&embedder, &guard, 0.5, 10),
+            positions::initial(),
+        )
         .await
         .expect("queue");
     assert_eq!(outcome.queued.len(), 1);
@@ -295,7 +303,11 @@ async fn senses_of_one_artifact_are_never_paired_and_nothing_is_embedded() {
     let embedder = geometry();
     let guard = guard();
     let outcome = plan
-        .queue(&store, &run(&embedder, &guard, 0.0, 10))
+        .queue(
+            &store,
+            &run(&embedder, &guard, 0.0, 10),
+            positions::initial(),
+        )
         .await
         .expect("queue");
     assert_eq!(embedder.calls(), 0, "the embedder was called");
@@ -330,7 +342,11 @@ async fn a_queued_pair_is_not_scored_again() {
     plan_candidates(&store, std::slice::from_ref(&search))
         .await
         .unwrap()
-        .queue(&store, &run(&embedder, &guard, 0.5, 10))
+        .queue(
+            &store,
+            &run(&embedder, &guard, 0.5, 10),
+            positions::initial(),
+        )
         .await
         .unwrap();
 
@@ -352,7 +368,11 @@ async fn a_budget_cut_keeps_the_best_pair_and_is_reported() {
     let outcome = plan_candidates(&store, std::slice::from_ref(&search))
         .await
         .unwrap()
-        .queue(&store, &run(&embedder, &guard, 0.0, 1))
+        .queue(
+            &store,
+            &run(&embedder, &guard, 0.0, 1),
+            positions::initial(),
+        )
         .await
         .expect("queue");
     assert_eq!(outcome.considered, 2);
@@ -376,7 +396,11 @@ async fn a_threshold_outside_the_unit_range_is_refused_before_embedding() {
     let err = plan_candidates(&store, &[search])
         .await
         .unwrap()
-        .queue(&store, &run(&embedder, &guard, -0.2, 10))
+        .queue(
+            &store,
+            &run(&embedder, &guard, -0.2, 10),
+            positions::initial(),
+        )
         .await
         .expect_err("negative threshold");
     assert!(
@@ -411,7 +435,11 @@ async fn queued_pair(store: &SqliteStorage) -> (AnalogyPairId, ConceptSenseId, C
     plan_candidates(store, std::slice::from_ref(&search))
         .await
         .unwrap()
-        .queue(store, &run(&embedder, &guard, 0.5, 10))
+        .queue(
+            store,
+            &run(&embedder, &guard, 0.5, 10),
+            positions::initial(),
+        )
         .await
         .unwrap();
     (
@@ -446,9 +474,16 @@ async fn an_accepted_verdict_writes_analogous_to_beside_its_candidate() {
     assert!(summaries.contains(&SEARCH) && summaries.contains(&BISECT));
     assert_eq!(ctx.prefilter.as_str(), "embedding-prefilter@test-embedder");
 
-    let recorded = record_verdict(&store, &pair, &verdict(true, 0.9), 0.7, "judge@sonnet")
-        .await
-        .expect("verdict");
+    let recorded = record_verdict(
+        &store,
+        &pair,
+        &verdict(true, 0.9),
+        0.7,
+        "judge@sonnet",
+        positions::initial(),
+    )
+    .await
+    .expect("verdict");
     assert_eq!(recorded.decision, VerdictDecision::Accepted);
 
     let accepted = corpus_edges(&store, "analogous-to").await;
@@ -478,9 +513,16 @@ async fn a_rejecting_verdict_is_recorded_not_dropped() {
     ] {
         let store = store().await;
         let (pair, _, _) = queued_pair(&store).await;
-        let recorded = record_verdict(&store, &pair, &verdict(analogous, 0.4), 0.7, "judge@m")
-            .await
-            .expect("verdict");
+        let recorded = record_verdict(
+            &store,
+            &pair,
+            &verdict(analogous, 0.4),
+            0.7,
+            "judge@m",
+            positions::initial(),
+        )
+        .await
+        .expect("verdict");
         assert_eq!(recorded.decision, VerdictDecision::Rejected(reason));
         let rejected = corpus_edges(&store, ANALOGY_REJECTED).await;
         assert_eq!(rejected.len(), 1);
@@ -501,12 +543,26 @@ async fn a_rejecting_verdict_is_recorded_not_dropped() {
 async fn a_second_verdict_on_a_judged_pair_is_refused() {
     let store = store().await;
     let (pair, _, _) = queued_pair(&store).await;
-    record_verdict(&store, &pair, &verdict(false, 0.8), 0.7, "judge@m")
-        .await
-        .expect("first");
-    let err = record_verdict(&store, &pair, &verdict(true, 0.95), 0.7, "judge@m")
-        .await
-        .expect_err("second");
+    record_verdict(
+        &store,
+        &pair,
+        &verdict(false, 0.8),
+        0.7,
+        "judge@m",
+        positions::initial(),
+    )
+    .await
+    .expect("first");
+    let err = record_verdict(
+        &store,
+        &pair,
+        &verdict(true, 0.95),
+        0.7,
+        "judge@m",
+        positions::initial(),
+    )
+    .await
+    .expect_err("second");
     assert!(
         matches!(err, AnalogyQueueError::NotPending { .. }),
         "{err:?}"
@@ -521,18 +577,32 @@ async fn an_unqueued_pair_or_an_out_of_range_confidence_is_refused() {
     let (pair, search, _) = queued_pair(&store).await;
     let other = sense(&store, Some(&artifact("github.com/me/x")), "o", SORTING, 9).await;
     let unqueued = AnalogyPairId::new(search, other).unwrap();
-    let err = record_verdict(&store, &unqueued, &verdict(true, 0.9), 0.7, "judge@m")
-        .await
-        .expect_err("unqueued");
+    let err = record_verdict(
+        &store,
+        &unqueued,
+        &verdict(true, 0.9),
+        0.7,
+        "judge@m",
+        positions::initial(),
+    )
+    .await
+    .expect_err("unqueued");
     assert!(
         matches!(err, AnalogyQueueError::NotPending { .. }),
         "{err:?}"
     );
 
     for bad in [1.5_f32, -0.1, f32::NAN] {
-        let err = record_verdict(&store, &pair, &verdict(true, bad), 0.7, "judge@m")
-            .await
-            .expect_err("out of range");
+        let err = record_verdict(
+            &store,
+            &pair,
+            &verdict(true, bad),
+            0.7,
+            "judge@m",
+            positions::initial(),
+        )
+        .await
+        .expect_err("out of range");
         assert!(
             matches!(err, AnalogyQueueError::InvalidConfidence { .. }),
             "{err:?}"
@@ -569,7 +639,11 @@ async fn pending_within_an_artifact_lists_only_its_pairs() {
     let far = plan_candidates(&store, &[far_a])
         .await
         .unwrap()
-        .queue(&store, &run(&embedder, &guard, 0.9, 10))
+        .queue(
+            &store,
+            &run(&embedder, &guard, 0.9, 10),
+            positions::initial(),
+        )
         .await
         .unwrap();
     assert_eq!(far.queued.len(), 1, "only the two far senses pair: {far:?}");
@@ -599,6 +673,7 @@ async fn a_human_curated_pair_is_not_offered_for_a_verdict() {
             };
             store
                 .apply(ChangeSet {
+                    position: positions::initial(),
                     scope: Scope::Corpus,
                     evict_file_paths: Vec::new(),
                     nodes: Vec::new(),
@@ -613,6 +688,7 @@ async fn a_human_curated_pair_is_not_offered_for_a_verdict() {
                         confidence_tier: ConfidenceTier::Extracted,
                         veracity: None,
                         span: None,
+                        axes: hylla_model::AxisWindows::open(positions::initial()).unwrap(),
                         version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
                     }],
                 })
@@ -621,9 +697,16 @@ async fn a_human_curated_pair_is_not_offered_for_a_verdict() {
             let queue = pending_pairs(&store, None).await.unwrap();
             assert!(queue.pending.is_empty(), "low_to_high={low_to_high}");
             assert_eq!(queue.judged, 1);
-            let err = record_verdict(&store, &pair, &verdict(analogous, 0.9), 0.7, "judge@m")
-                .await
-                .expect_err("judged");
+            let err = record_verdict(
+                &store,
+                &pair,
+                &verdict(analogous, 0.9),
+                0.7,
+                "judge@m",
+                positions::initial(),
+            )
+            .await
+            .expect_err("judged");
             assert!(
                 matches!(err, AnalogyQueueError::NotPending { .. }),
                 "{err:?}"
@@ -652,6 +735,7 @@ async fn racing_verdicts_on_one_pair_land_exactly_one() {
                         &verdict(i % 2 == 0, 0.9),
                         0.7,
                         "judge@m",
+                        positions::initial(),
                     )
                     .await
                 })
@@ -678,9 +762,16 @@ async fn racing_verdicts_on_one_pair_land_exactly_one() {
 async fn a_recorded_verdict_without_its_edge_is_counted_and_landed() {
     let first = store().await;
     let (pair, _, _) = queued_pair(&first).await;
-    record_verdict(&first, &pair, &verdict(true, 0.9), 0.7, "judge@m")
-        .await
-        .expect("verdict");
+    record_verdict(
+        &first,
+        &pair,
+        &verdict(true, 0.9),
+        0.7,
+        "judge@m",
+        positions::initial(),
+    )
+    .await
+    .expect("verdict");
     let record: Vec<Node> = first
         .nodes(hylla_model::NodeQuery {
             scope: Some(Scope::Corpus),
@@ -698,6 +789,7 @@ async fn a_recorded_verdict_without_its_edge_is_counted_and_landed() {
     assert_eq!(same, pair);
     second
         .apply(ChangeSet {
+            position: positions::initial(),
             scope: Scope::Corpus,
             evict_file_paths: Vec::new(),
             nodes: record,
@@ -708,9 +800,16 @@ async fn a_recorded_verdict_without_its_edge_is_counted_and_landed() {
     let queue = pending_pairs(&second, None).await.unwrap();
     assert!(queue.pending.is_empty());
     assert_eq!((queue.judged, queue.unlanded), (1, 1));
-    let err = record_verdict(&second, &pair, &verdict(false, 0.9), 0.7, "judge@other")
-        .await
-        .expect_err("already recorded");
+    let err = record_verdict(
+        &second,
+        &pair,
+        &verdict(false, 0.9),
+        0.7,
+        "judge@other",
+        positions::initial(),
+    )
+    .await
+    .expect_err("already recorded");
     assert!(
         matches!(err, AnalogyQueueError::NotPending { .. }),
         "{err:?}"
@@ -722,7 +821,12 @@ async fn a_recorded_verdict_without_its_edge_is_counted_and_landed() {
         "the refusal finished the recorded verdict, not its own"
     );
     assert_eq!(pending_pairs(&second, None).await.unwrap().unlanded, 0);
-    assert_eq!(land_recorded_verdicts(&second).await.unwrap(), 0);
+    assert_eq!(
+        land_recorded_verdicts(&second, positions::initial())
+            .await
+            .unwrap(),
+        0
+    );
 }
 
 /// A pair one of whose senses was merged away since it was queued is stale:
@@ -747,6 +851,7 @@ async fn a_pair_with_a_retired_sense_is_stale_and_refused() {
             to: survivor,
         },
         Snapshot::committed(2).unwrap(),
+        &positions::refine([&artifact("github.com/me/code")]),
     )
     .await
     .expect("merge");
@@ -756,9 +861,16 @@ async fn a_pair_with_a_retired_sense_is_stale_and_refused() {
     assert_eq!(queue.stale, 1);
     for err in [
         pair_context(&store, &pair).await.expect_err("context"),
-        record_verdict(&store, &pair, &verdict(true, 0.9), 0.7, "judge@m")
-            .await
-            .expect_err("verdict"),
+        record_verdict(
+            &store,
+            &pair,
+            &verdict(true, 0.9),
+            0.7,
+            "judge@m",
+            positions::initial(),
+        )
+        .await
+        .expect_err("verdict"),
     ] {
         assert!(
             matches!(&err, AnalogyQueueError::NotLive { sense_id, .. } if *sense_id == search),
@@ -802,6 +914,7 @@ async fn embeddings_of_different_widths_are_refused_and_nothing_is_queued() {
                 budget: 10,
                 guard: &guard,
             },
+            positions::initial(),
         )
         .await
         .expect_err("ragged widths");

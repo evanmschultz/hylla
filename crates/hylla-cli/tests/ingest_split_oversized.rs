@@ -188,6 +188,7 @@ async fn ingest_declaring(
             mode,
             artifact_id: artifact.to_owned(),
             branch: "main".to_owned(),
+            release_scheme: hylla_ingest::position::ReleaseSchemeInput::SemverBitpack,
             release_version: None,
             release_label: None,
             allow_dirty: false,

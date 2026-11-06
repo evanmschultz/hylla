@@ -63,6 +63,7 @@ pub fn build_page_chunks(
     page_id: &NodeId,
     page_segments: &[String],
     version: Snapshot,
+    axes: hylla_model::AxisWindows,
     page_text: &str,
     size: Option<SplitSize>,
     splitter: Splitter,
@@ -77,8 +78,9 @@ pub fn build_page_chunks(
         segments.push(segment.clone());
         let id = ids::build_id(artifact, &segments);
         out.nodes
-            .push(chunk_node(&id, scope, &segment, content, version));
-        out.edges.push(contains_edge(page_id, &id, scope, version));
+            .push(chunk_node(&id, scope, &segment, content, version, axes));
+        out.edges
+            .push(contains_edge(page_id, &id, scope, version, axes));
     }
     Ok(out)
 }
@@ -106,7 +108,14 @@ pub fn chunk_text(
 /// One `doc.Chunk` leaf. `locator: None` because page-extracted text has no
 /// byte range in the source file (see module doc); its text lives in
 /// `content` so summarization/embedding can read it directly.
-fn chunk_node(id: &NodeId, scope: &Scope, name: &str, content: String, version: Snapshot) -> Node {
+fn chunk_node(
+    id: &NodeId,
+    scope: &Scope,
+    name: &str,
+    content: String,
+    version: Snapshot,
+    axes: hylla_model::AxisWindows,
+) -> Node {
     Node {
         core: NodeCore {
             id: id.clone(),
@@ -122,11 +131,18 @@ fn chunk_node(id: &NodeId, scope: &Scope, name: &str, content: String, version: 
             structural_only: false,
         },
         version: SnapshotWindow::open(version),
+        axes,
         enrichment: None,
     }
 }
 
-fn contains_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Snapshot) -> Edge {
+fn contains_edge(
+    from: &NodeId,
+    to: &NodeId,
+    scope: &Scope,
+    version: Snapshot,
+    axes: hylla_model::AxisWindows,
+) -> Edge {
     Edge {
         from: from.clone(),
         to: to.clone(),
@@ -139,6 +155,7 @@ fn contains_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Snapshot) -
         veracity: None,
         span: None,
         version: SnapshotWindow::open(version),
+        axes,
     }
 }
 
@@ -277,6 +294,7 @@ mod tests {
             &page_id,
             &segments,
             Snapshot::new(1),
+            hylla_test_support::fixtures::fixture_axes(),
             "a \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}",
             size(4),
             Splitter::Lines,
@@ -297,6 +315,7 @@ mod tests {
                 &page_id,
                 &segments,
                 Snapshot::new(1),
+                hylla_test_support::fixtures::fixture_axes(),
                 &text,
                 size(200),
                 Splitter::Lines,
@@ -323,6 +342,7 @@ mod tests {
             &page_id,
             &segments,
             Snapshot::new(1),
+            hylla_test_support::fixtures::fixture_axes(),
             &text,
             size(100),
             Splitter::Lines,

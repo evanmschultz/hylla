@@ -730,6 +730,10 @@ where
     // graph (structural touches only notice/edge identities, never the paper).
     let mut veracity_intents: Vec<VeracityIntent> = Vec::new();
     for pg in &planned {
+        let position = crate::position::published_position(storage, &pg.scope).await?;
+        let axes = hylla_model::AxisWindows::open(position)
+            .map_err(hylla_storage::IngestPositionError::from)
+            .map_err(StorageError::from)?;
         if !pg.notice_exists {
             structural
                 .entry(pg.scope.clone())
@@ -749,6 +753,7 @@ where
                         split_label: None,
                         structural_only: false,
                     },
+                    axes,
                     version: SnapshotWindow::open(effective),
                     enrichment: None,
                 });
@@ -771,6 +776,7 @@ where
                         confidence_tier: ConfidenceTier::Extracted,
                         veracity: None,
                         span: None,
+                        axes,
                         version: SnapshotWindow::open(effective),
                     });
                 report.edges_minted += 1;
@@ -792,7 +798,9 @@ where
         if nodes.is_empty() && edges.is_empty() {
             continue;
         }
+        let position = crate::position::published_position(storage, &scope).await?;
         let cs = ChangeSet {
+            position,
             scope,
             evict_file_paths: Vec::new(),
             nodes,
@@ -967,11 +975,13 @@ where
         );
         // Carry the whole open row forward, flipping ONLY veracity + window — so
         // a concurrent structural update the re-read observed is preserved.
+        let position = crate::position::published_position(storage, &intent.scope).await?;
         let mut updated = head.clone();
         updated.core.veracity = intent.target;
         updated.version = SnapshotWindow::open(snapshot);
 
         let cs = ChangeSet {
+            position,
             scope: intent.scope.clone(),
             evict_file_paths: Vec::new(),
             nodes: vec![updated],

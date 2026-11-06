@@ -20,8 +20,8 @@
 use std::collections::HashMap;
 
 use hylla_model::{
-    ArtifactRef, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeId, NodeIdBuilder, Scope,
-    Snapshot, SnapshotWindow,
+    ArtifactRef, AxisWindows, ConfidenceTier, Edge, EdgeFamily, IngestPosition, Node, NodeCore,
+    NodeId, NodeIdBuilder, Scope, Snapshot, SnapshotWindow, TemporalError,
 };
 
 use crate::manifest::{LockEdge, LockedDep};
@@ -112,10 +112,12 @@ pub struct DependencyGraph {
 pub fn build_dependency_graph(
     artifact: &ArtifactRef,
     version: Snapshot,
+    position: IngestPosition,
     ecosystem: &str,
     packages: &[LockedDep],
     edges: &[LockEdge],
-) -> DependencyGraph {
+) -> Result<DependencyGraph, TemporalError> {
+    let axes = AxisWindows::open(position)?;
     let scope = Scope::Artifact(artifact.clone());
 
     // package name -> its locked versions, for resolving a version-less edge.
@@ -144,6 +146,7 @@ pub fn build_dependency_graph(
                 structural_only: false,
             },
             version: SnapshotWindow::open(version),
+            axes,
             enrichment: None,
         });
     }
@@ -180,6 +183,7 @@ pub fn build_dependency_graph(
             veracity: None,
             span: None,
             version: SnapshotWindow::open(version),
+            axes,
         });
     }
 
@@ -189,11 +193,11 @@ pub fn build_dependency_graph(
         edges_unresolved: unresolved,
         edges_self_referential: self_referential,
     };
-    DependencyGraph {
+    Ok(DependencyGraph {
         nodes,
         edges: graph_edges,
         report,
-    }
+    })
 }
 
 /// Resolves a [`LockEdge`]'s child to a concrete locked version: the edge's
@@ -225,6 +229,33 @@ mod tests {
 
     use super::*;
     use crate::manifest::{CargoManifestParser, ManifestParser};
+
+    fn position() -> IngestPosition {
+        IngestPosition {
+            release: hylla_model::ReleasePosition::code(
+                None,
+                Some(hylla_model::Version::from_raw(1 << 42)),
+            )
+            .unwrap(),
+            git: Some(17),
+            snapshot: hylla_model::IngestCount::try_from(37).unwrap(),
+        }
+    }
+
+    #[test]
+    fn dependency_graph_rejects_invalid_position_even_without_packages() {
+        let artifact = ArtifactRef::new("fixture", "main").unwrap();
+        let mut invalid = position();
+        invalid.git = Some(hylla_model::OPEN_END);
+        assert!(matches!(
+            build_dependency_graph(&artifact, Snapshot::new(1), invalid, "cargo", &[], &[]),
+            Err(TemporalError::InvalidPosition { .. })
+        ));
+        let graph =
+            build_dependency_graph(&artifact, Snapshot::new(1), position(), "cargo", &[], &[])
+                .unwrap();
+        assert!(graph.nodes.is_empty());
+    }
 
     /// A five-package chain `root -> a -> b -> c -> d`, plus a second locked
     /// version of `shared` a version-less edge must NOT resolve to — real
@@ -264,7 +295,15 @@ version = "1.0.0"
         let art = artifact();
         let packages = CargoManifestParser.parse_lock(CARGO_LOCK).unwrap();
         let edges = CargoManifestParser.parse_lock_edges(CARGO_LOCK).unwrap();
-        let graph = build_dependency_graph(&art, Snapshot::new(1), "cargo", &packages, &edges);
+        let graph = build_dependency_graph(
+            &art,
+            Snapshot::new(1),
+            position(),
+            "cargo",
+            &packages,
+            &edges,
+        )
+        .expect("valid independent ingest position");
         assert_eq!(graph.report.packages_written, 5);
         assert_eq!(graph.report.edges_written, 4, "root->a->b->c->d = 4 edges");
         assert_eq!(graph.report.edges_unresolved, 0);
@@ -278,9 +317,20 @@ version = "1.0.0"
         let art = artifact();
         let packages = CargoManifestParser.parse_lock(CARGO_LOCK).unwrap();
         let edges = CargoManifestParser.parse_lock_edges(CARGO_LOCK).unwrap();
-        let graph = build_dependency_graph(&art, Snapshot::new(1), "cargo", &packages, &edges);
+        let graph = build_dependency_graph(
+            &art,
+            Snapshot::new(1),
+            position(),
+            "cargo",
+            &packages,
+            &edges,
+        )
+        .expect("valid independent ingest position");
         assert_eq!(graph.nodes.len(), 5);
         assert_eq!(graph.edges.len(), 4);
+        let expected_axes = AxisWindows::open(position()).unwrap();
+        assert!(graph.nodes.iter().all(|node| node.axes == expected_axes));
+        assert!(graph.edges.iter().all(|edge| edge.axes == expected_axes));
         assert_eq!(graph.report.packages_written, 5);
         assert_eq!(graph.report.edges_written, 4);
         assert_eq!(graph.report.edges_unresolved, 0);
@@ -324,7 +374,15 @@ version = "0.1.0"
         let art = artifact();
         let packages = CargoManifestParser.parse_lock(SELF_DEP_LOCK).unwrap();
         let edges = CargoManifestParser.parse_lock_edges(SELF_DEP_LOCK).unwrap();
-        let graph = build_dependency_graph(&art, Snapshot::new(1), "cargo", &packages, &edges);
+        let graph = build_dependency_graph(
+            &art,
+            Snapshot::new(1),
+            position(),
+            "cargo",
+            &packages,
+            &edges,
+        )
+        .expect("valid independent ingest position");
         let from = dep_package_id(&art, "cargo", "hylla-ingest", "0.1.0");
         let to = dep_package_id(&art, "cargo", "hylla-deps", "0.1.0");
         assert!(
@@ -343,7 +401,15 @@ version = "0.1.0"
         let art = artifact();
         let packages = CargoManifestParser.parse_lock(SELF_DEP_LOCK).unwrap();
         let edges = CargoManifestParser.parse_lock_edges(SELF_DEP_LOCK).unwrap();
-        let graph = build_dependency_graph(&art, Snapshot::new(1), "cargo", &packages, &edges);
+        let graph = build_dependency_graph(
+            &art,
+            Snapshot::new(1),
+            position(),
+            "cargo",
+            &packages,
+            &edges,
+        )
+        .expect("valid independent ingest position");
         assert!(
             graph.edges.iter().all(|e| e.from != e.to),
             "no self-loop may reach a ChangeSet"
@@ -379,7 +445,15 @@ version = "2.0.0"
 "#;
         let packages = CargoManifestParser.parse_lock(lock).unwrap();
         let edges = CargoManifestParser.parse_lock_edges(lock).unwrap();
-        let graph = build_dependency_graph(&art, Snapshot::new(1), "cargo", &packages, &edges);
+        let graph = build_dependency_graph(
+            &art,
+            Snapshot::new(1),
+            position(),
+            "cargo",
+            &packages,
+            &edges,
+        )
+        .expect("valid independent ingest position");
         assert_eq!(graph.report.edges_written, 0);
         assert_eq!(
             graph.report.edges_unresolved, 1,

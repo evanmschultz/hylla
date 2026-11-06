@@ -687,9 +687,11 @@ impl Validate for NodeCore {
 pub struct Node {
     /// Identity, kind, and locator.
     pub core: NodeCore,
-    /// The `(version_start, version_end)` lineage window this row is valid
-    /// for (SPEC §3.1.2).
+    /// The GDD edit clock is not a release or a full-ingest count.
     pub version: SnapshotWindow,
+    /// Independent release, git and full-ingest bounds.
+    #[serde(flatten)]
+    pub axes: crate::AxisWindows,
     /// Enrichment state, once the bottom-up summary pipeline has reached
     /// this node; `None` before enrichment (or forever, for a node that is
     /// itself content only, never a summary target).
@@ -732,6 +734,19 @@ mod tests {
             file_raw_hash: HashHex::parse("ea797be75ac87c05").unwrap(),
             file_norm_hash: HashHex::parse("eff696b098387009").unwrap(),
         }
+    }
+
+    fn axes() -> crate::AxisWindows {
+        crate::AxisWindows::open(crate::IngestPosition {
+            release: crate::ReleasePosition {
+                scheme: crate::ReleaseAxisScheme::SemverBitpack,
+                value: 2 << 42,
+                draft: false,
+            },
+            git: Some(73),
+            snapshot: crate::IngestCount::try_from(4).unwrap(),
+        })
+        .unwrap()
     }
 
     fn node_core() -> NodeCore {
@@ -1064,6 +1079,7 @@ mod tests {
     fn node_validate_delegates_to_core() {
         let node = Node {
             core: node_core(),
+            axes: axes(),
             version: SnapshotWindow::open(crate::snapshot::Snapshot::new(1)),
             enrichment: None,
         };
@@ -1074,6 +1090,7 @@ mod tests {
         let id = invalid_core.id.clone();
         let node = Node {
             core: invalid_core,
+            axes: axes(),
             version: SnapshotWindow::open(crate::snapshot::Snapshot::new(1)),
             enrichment: None,
         };
@@ -1486,6 +1503,7 @@ mod tests {
         // Node::validate only checked core, so this validated Ok.
         let node = Node {
             core: node_core(),
+            axes: axes(),
             version: SnapshotWindow {
                 version_start: crate::snapshot::Snapshot::new(5),
                 version_end: Some(crate::snapshot::Snapshot::new(3)),
@@ -1502,6 +1520,7 @@ mod tests {
     fn node_validate_rejects_negative_window_start() {
         let node = Node {
             core: node_core(),
+            axes: axes(),
             version: SnapshotWindow {
                 version_start: crate::snapshot::Snapshot::new(-1),
                 version_end: None,

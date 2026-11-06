@@ -251,12 +251,14 @@ pub async fn submit_concepts(
     store: &dyn Storage,
     artifact: &ArtifactRef,
     edge_version: Snapshot,
+    position: hylla_model::IngestPosition,
     requests: Vec<SubmitConceptRequest>,
 ) -> Result<Vec<SubmitConceptOutcome>, SubmitConceptsError> {
     submit_selected_concepts(
         store,
         artifact,
         edge_version,
+        position,
         requests.into_iter().map(Into::into).collect(),
     )
     .await
@@ -271,6 +273,7 @@ pub async fn submit_selected_concepts(
     store: &dyn Storage,
     artifact: &ArtifactRef,
     edge_version: Snapshot,
+    position: hylla_model::IngestPosition,
     requests: Vec<SelectedSubmitConceptRequest>,
 ) -> Result<Vec<SubmitConceptOutcome>, SubmitConceptsError> {
     let gated = requests
@@ -286,7 +289,7 @@ pub async fn submit_selected_concepts(
 
     let mut outcomes = Vec::with_capacity(plans.len());
     for plan in plans {
-        outcomes.push(execute_plan(store, artifact, edge_version, plan).await?);
+        outcomes.push(execute_plan(store, artifact, edge_version, position, plan).await?);
     }
     Ok(outcomes)
 }
@@ -490,6 +493,7 @@ async fn execute_plan(
     store: &dyn Storage,
     artifact: &ArtifactRef,
     edge_version: Snapshot,
+    position: hylla_model::IngestPosition,
     plan: SubmissionPlan,
 ) -> Result<SubmitConceptOutcome, SubmitConceptsError> {
     let initialize_expected = match plan.before.as_ref() {
@@ -508,7 +512,14 @@ async fn execute_plan(
         summary: plan.summary.clone(),
         domain: plan.domain.clone(),
     };
-    let mint_node = concept_sense_node(&plan.sense_id, &concept, expected_version_start);
+    let axes = hylla_model::AxisWindows::open(position)
+        .map_err(|error| StorageError::from(hylla_model::ChangeSetError::from(error)))?;
+    let mint_node = concept_sense_node(
+        &plan.sense_id,
+        &concept,
+        expected_version_start,
+        plan.before.as_ref().map_or(axes, |existing| existing.axes),
+    );
 
     let edges: Vec<Edge> = plan
         .node_ids
@@ -524,6 +535,7 @@ async fn execute_plan(
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
             span: None,
+            axes,
             version: SnapshotWindow::open(edge_version),
         })
         .collect();
@@ -536,6 +548,7 @@ async fn execute_plan(
             initialize_expected,
             expected_version_start,
             mint_node,
+            position,
         )
         .await?
     } else {
@@ -545,6 +558,7 @@ async fn execute_plan(
             &plan,
             initialize_expected,
             mint_node,
+            position,
             edges,
         )
         .await?
@@ -567,6 +581,7 @@ async fn write_sense_alone(
     initialize_expected: Option<InitializeContentExpected>,
     expected_version_start: Snapshot,
     mint_node: hylla_model::Node,
+    position: hylla_model::IngestPosition,
 ) -> Result<bool, SubmitConceptsError> {
     let Some(expected) = initialize_expected else {
         return Ok(false);
@@ -574,6 +589,7 @@ async fn write_sense_alone(
     let write = store
         .apply_cas(
             ChangeSet {
+                position,
                 scope: Scope::Corpus,
                 evict_file_paths: Vec::new(),
                 nodes: vec![mint_node],
@@ -614,6 +630,7 @@ async fn write_sense_with_membership(
     plan: &SubmissionPlan,
     initialize_expected: Option<InitializeContentExpected>,
     mint_node: hylla_model::Node,
+    position: hylla_model::IngestPosition,
     edges: Vec<Edge>,
 ) -> Result<bool, SubmitConceptsError> {
     let membership = |anchor: ConceptMutationAnchor, mint: Option<Box<ConceptMint>>| {
@@ -629,6 +646,7 @@ async fn write_sense_with_membership(
         }
     };
     let batch = |edges: Vec<Edge>| ChangeSet {
+        position,
         scope: Scope::Artifact(artifact.clone()),
         evict_file_paths: Vec::new(),
         nodes: Vec::new(),
@@ -734,6 +752,7 @@ struct ExistingConcept {
     reference: ConceptSenseRef,
     summary: SmolStr,
     version_start: Snapshot,
+    axes: hylla_model::AxisWindows,
 }
 
 async fn lookup_existing(
@@ -754,6 +773,7 @@ async fn lookup_existing(
                 reference,
                 summary: node.core.content.map(SmolStr::from).unwrap_or_default(),
                 version_start: node.version.version_start,
+                axes: node.axes,
             }))
         }
         Err(StorageError::NodeNotFound { .. }) => Ok(None),

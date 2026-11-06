@@ -1126,6 +1126,7 @@ mod tests {
                 structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::committed(band).unwrap()),
+            axes: hylla_test_support::fixtures::fixture_axes(),
             enrichment: None,
         }
     }
@@ -1179,6 +1180,7 @@ mod tests {
             veracity: None,
             span: None,
             version: SnapshotWindow::open(version_start),
+            axes: hylla_test_support::fixtures::fixture_axes(),
         }
     }
 
@@ -1215,6 +1217,7 @@ mod tests {
         storage
             .apply(ChangeSet {
                 scope,
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![a.clone(), b.clone(), c.clone()],
                 edges,
@@ -1284,6 +1287,7 @@ mod tests {
             storage
                 .apply(ChangeSet {
                     scope,
+                    position: hylla_test_support::fixtures::fixture_position(),
                     evict_file_paths: Vec::new(),
                     nodes,
                     edges,
@@ -1440,6 +1444,7 @@ mod tests {
         storage
             .apply(ChangeSet {
                 scope: scope.clone(),
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![legacy.clone()],
                 edges: vec![edge_with_snapshot(artifact, &a, &legacy, Snapshot::new(1))],
@@ -1449,6 +1454,7 @@ mod tests {
         storage
             .apply(ChangeSet {
                 scope: scope.clone(),
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![a.clone(), b.clone()],
                 edges: vec![imports_edge_at(artifact, &a, &b, 1)],
@@ -1479,6 +1485,7 @@ mod tests {
         storage
             .apply(ChangeSet {
                 scope: scope.clone(),
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![later.clone()],
                 edges: vec![imports_edge_at(artifact, &a, &later, 2)],
@@ -1752,6 +1759,7 @@ mod tests {
             ) -> Result<Vec<hylla_findings::Finding>, hylla_checks::CheckError> {
                 let batch = ChangeSet {
                     scope: self.scope.clone(),
+                    position: hylla_test_support::fixtures::fixture_position(),
                     evict_file_paths: Vec::new(),
                     nodes: vec![self.probe.clone()],
                     edges: Vec::new(),
@@ -1982,6 +1990,7 @@ mod tests {
         storage
             .apply(ChangeSet {
                 scope: scope.clone(),
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![probe.clone()],
                 edges: Vec::new(),
@@ -2390,6 +2399,7 @@ mod tests {
             scope: work_scope.clone(),
             nodes: vec![work_node.clone()],
             edges: vec![],
+            position: hylla_test_support::fixtures::fixture_position(),
             evict_file_paths: vec![],
         })
         .await
@@ -2542,6 +2552,7 @@ mod tests {
                     view.apply_work_addressed_forward(
                         hylla_model::ChangeSet {
                             scope: scope.clone(),
+                            position: hylla_test_support::fixtures::fixture_position(),
                             evict_file_paths: vec![],
                             nodes: vec![probe.clone()],
                             edges: vec![],
@@ -2586,6 +2597,7 @@ mod tests {
                     view.apply_work_receipts_forward(
                         hylla_model::ChangeSet {
                             scope: scope.clone(),
+                            position: hylla_test_support::fixtures::fixture_position(),
                             evict_file_paths: vec![],
                             nodes: vec![probe.clone()],
                             edges: vec![],
@@ -2720,6 +2732,7 @@ mod tests {
                 door(
                     "promote_working",
                     view.promote_working(hylla_storage::PromoteWorking {
+                        position: hylla_test_support::fixtures::fixture_publication_position(),
                         artifact: artifact.clone(),
                         band: 1,
                         version: None,
@@ -2743,6 +2756,7 @@ mod tests {
                     view.apply_enrichment_submit(
                         hylla_model::ChangeSet {
                             scope: scope.clone(),
+                            position: hylla_test_support::fixtures::fixture_position(),
                             evict_file_paths: Vec::new(),
                             nodes: vec![probe.clone()],
                             edges: Vec::new(),
@@ -2782,6 +2796,7 @@ mod tests {
                     view.apply_cas_forward(
                         hylla_model::ChangeSet {
                             scope: scope.clone(),
+                            position: hylla_test_support::fixtures::fixture_position(),
                             evict_file_paths: Vec::new(),
                             nodes: vec![probe.clone()],
                             edges: Vec::new(),
@@ -2803,6 +2818,7 @@ mod tests {
                     "apply_forward",
                     view.apply_forward(hylla_model::ChangeSet {
                         scope: scope.clone(),
+                        position: hylla_test_support::fixtures::fixture_position(),
                         evict_file_paths: Vec::new(),
                         nodes: vec![probe.clone()],
                         edges: Vec::new(),
@@ -2817,6 +2833,7 @@ mod tests {
                     view.apply_forward_at_epoch(
                         hylla_model::ChangeSet {
                             scope: scope.clone(),
+                            position: hylla_test_support::fixtures::fixture_position(),
                             evict_file_paths: Vec::new(),
                             nodes: vec![probe.clone()],
                             edges: Vec::new(),
@@ -3003,6 +3020,7 @@ mod tests {
                 store
                     .apply(ChangeSet {
                         scope: self.scope.clone(),
+                        position: hylla_test_support::fixtures::fixture_position(),
                         evict_file_paths: Vec::new(),
                         nodes: vec![self.probe.clone()],
                         edges: Vec::new(),
@@ -3310,6 +3328,7 @@ mod tests {
         storage
             .apply(ChangeSet {
                 scope: scope.clone(),
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![target.clone()],
                 edges: Vec::new(),
@@ -3684,6 +3703,7 @@ mod tests {
         storage
             .apply(ChangeSet {
                 scope: scope.clone(),
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![a.clone(), b.clone()],
                 edges: vec![imports_edge_at(&artifact, &a, &b, 1)],
@@ -3697,6 +3717,7 @@ mod tests {
         storage
             .apply(ChangeSet {
                 scope,
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: vec!["b.rs".into()],
                 nodes: vec![c],
                 edges: Vec::new(),
@@ -3788,6 +3809,7 @@ mod tests {
                 structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
+            axes: hylla_test_support::fixtures::fixture_axes(),
             enrichment: None,
         }
     }
@@ -3819,6 +3841,7 @@ mod tests {
             veracity: None,
             span: None,
             version: SnapshotWindow::open(version_start),
+            axes: hylla_test_support::fixtures::fixture_axes(),
         }
     }
 
@@ -3882,6 +3905,7 @@ mod tests {
         storage
             .apply(ChangeSet {
                 scope,
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![func.clone(), acquire.clone()],
                 edges: vec![contains_edge(&artifact, &func, &acquire)],
@@ -3942,6 +3966,7 @@ mod tests {
         storage
             .apply(ChangeSet {
                 scope,
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![func.clone(), acquire.clone()],
                 edges: vec![contains_edge(&artifact, &func, &acquire)],
@@ -4016,6 +4041,7 @@ mod tests {
         storage
             .apply(ChangeSet {
                 scope: scope.clone(),
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![func.clone(), early.clone()],
                 edges: vec![contains_edge(&artifact, &func, &early)],
@@ -4025,6 +4051,7 @@ mod tests {
         storage
             .apply(ChangeSet {
                 scope,
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![late.clone()],
                 edges: vec![contains_edge_at(
@@ -4130,6 +4157,7 @@ mod tests {
         storage
             .apply(ChangeSet {
                 scope: scope.clone(),
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![
                     Node {
@@ -4145,6 +4173,7 @@ mod tests {
         storage
             .apply(ChangeSet {
                 scope,
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![func.clone()],
                 edges: Vec::new(),
@@ -4427,10 +4456,12 @@ mod tests {
         let graph = hylla_deps::build_dependency_graph(
             &artifact,
             Snapshot::committed(1).unwrap(),
+            hylla_test_support::fixtures::fixture_position(),
             "cargo",
             &packages,
             &dep_edges,
-        );
+        )
+        .expect("valid independent fixture position");
 
         // A ci.Workflow node + a deps.Finding that flags it — the cross-surface
         // JOIN the deps/ci-workflow-exposure check reads back.
@@ -4457,6 +4488,7 @@ mod tests {
                 structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
+            axes: hylla_test_support::fixtures::fixture_axes(),
             enrichment: None,
         });
         nodes.push(Node {
@@ -4474,6 +4506,7 @@ mod tests {
                 structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
+            axes: hylla_test_support::fixtures::fixture_axes(),
             enrichment: None,
         });
         let mut edges = graph.edges;
@@ -4489,6 +4522,7 @@ mod tests {
             veracity: None,
             span: None,
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
+            axes: hylla_test_support::fixtures::fixture_axes(),
         });
 
         let storage = SqliteStorage::open_in_memory().await.expect("open");
@@ -4496,6 +4530,7 @@ mod tests {
         storage
             .apply(ChangeSet {
                 scope,
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes,
                 edges,
@@ -4638,7 +4673,15 @@ version = "1.0.0"
         // Drive the REAL production ingest entry point (non-git tempdir → the
         // dirty-tree gate admits it).
         let report = pipeline
-            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .ingest(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+                hylla_model::IngestPosition {
+                    git: None,
+                    ..hylla_test_support::fixtures::fixture_position()
+                },
+            )
             .await
             .expect("full pipeline ingest");
 
@@ -4712,6 +4755,7 @@ version = "1.0.0"
             &storage,
             &artifact,
             Snapshot::committed(1).unwrap(),
+            hylla_test_support::fixtures::fixture_position(),
             &Utf8PathBuf::from("Cargo.toml"),
             &[DepDrift {
                 package: "root".into(),

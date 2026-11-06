@@ -58,6 +58,7 @@ fn located_node(a: &ArtifactRef, segment: &str, snapshot: i64) -> Node {
             split_label: None,
             structural_only: false,
         },
+        axes: hylla_test_support::fixtures::fixture_axes(),
         version: SnapshotWindow::open(Snapshot::new(snapshot)),
         enrichment: None,
     }
@@ -119,6 +120,7 @@ async fn one_apply_retires_every_embedding_window_across_4097_closed_nodes() {
 
     storage
         .apply(ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope: scope.clone(),
             evict_file_paths: Vec::new(),
             nodes: doomed.clone(),
@@ -146,6 +148,13 @@ async fn one_apply_retires_every_embedding_window_across_4097_closed_nodes() {
         .iter()
         .map(|node| {
             let mut closed = node.clone();
+            closed.axes = closed
+                .axes
+                .close(
+                    hylla_test_support::fixtures::fixture_publication_position(),
+                    true,
+                )
+                .expect("retired ingest axes");
             closed.version = SnapshotWindow::open(opened)
                 .close(closed_at)
                 .expect("closable window");
@@ -156,6 +165,7 @@ async fn one_apply_retires_every_embedding_window_across_4097_closed_nodes() {
 
     storage
         .apply(ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope: scope.clone(),
             evict_file_paths: Vec::new(),
             nodes: closing,

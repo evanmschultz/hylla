@@ -721,6 +721,7 @@ mod tests {
                 structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::committed(1).expect("snapshot")),
+            axes: hylla_test_support::fixtures::fixture_axes(),
             enrichment: None,
         }
     }
@@ -737,6 +738,7 @@ mod tests {
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
             version: SnapshotWindow::open(Snapshot::committed(1).expect("snapshot")),
+            axes: hylla_test_support::fixtures::fixture_axes(),
             span,
         }
     }
@@ -760,6 +762,7 @@ mod tests {
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
             version: SnapshotWindow::open(Snapshot::committed(1).expect("snapshot")),
+            axes: hylla_test_support::fixtures::fixture_axes(),
             span: None,
         }
     }

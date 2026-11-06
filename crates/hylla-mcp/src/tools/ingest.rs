@@ -550,6 +550,13 @@ impl Storage for StorageAdapter {
         self.0.list_artifacts().await
     }
 
+    async fn ingest_producer_state(
+        &self,
+        r: &ArtifactRef,
+    ) -> Result<hylla_storage::IngestProducerState, StorageError> {
+        self.0.ingest_producer_state(r).await
+    }
+
     async fn ingest_checkpoint(
         &self,
         r: &ArtifactRef,
@@ -1129,6 +1136,10 @@ pub struct IngestParams {
     /// `snapshot_versions.version` column). A re-ingest lands a fresh committed
     /// band, so its mapping key never collides.
     pub version: String,
+    /// Required release encoding: semver_bitpack or release_draft.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub release_scheme: Option<hylla_ingest::position::ReleaseSchemeInput>,
     /// Root directory content-addressed doc blobs are stored under. Omitted =
     /// the `blobs` dir under the data dir this server's host resolved, the
     /// same root `hylla ingest` writes; never a path under the working dir.
@@ -1954,7 +1965,17 @@ impl HyllaServer {
         // band and no mapping row (disk/graph mutation must never precede a
         // rejectable parse); a well-formed one records byte-identically to a CLI
         // ingest, so the `snapshot_versions.version` column stays one encoding.
-        let version = Version::parse_semver(&params.version)?;
+        let position_request = hylla_ingest::position::position_request(
+            camino::Utf8Path::new(&params.repo),
+            params.release_scheme,
+            Some(&params.version),
+        )
+        .map_err(|error| match error {
+            hylla_ingest::position::PositionInputError::Semver(error) => {
+                IngestToolError::ReleaseVersion(error)
+            }
+            other => IngestToolError::Storage(other.into()),
+        })?;
         let blob_root = blob_root_for(params.blob_root, self.blob_root.as_ref())?;
 
         // Read BEFORE the first corpus read; the gate itself runs inside the
@@ -1993,7 +2014,20 @@ impl HyllaServer {
         // later GDD edit / reconcile sweep would treat as working-band residue
         // and destroy — the DL-18 reachable data-loss path. The caller's
         // `version` is a release identity, recorded in the mapping below.
-        let snapshot = next_committed_snapshot(storage.as_ref(), &artifact).await?;
+        let (snapshot, position) = hylla_ingest::position::resolve_position(
+            storage.as_ref(),
+            &artifact,
+            &position_request,
+        )
+        .await?;
+        let mapping = hylla_ingest::position::publication_mapping(
+            storage.as_ref(),
+            &artifact,
+            snapshot,
+            &position_request,
+            None,
+        )
+        .await?;
 
         let repo = Utf8PathBuf::from(params.repo);
         let blobs = FsBlobStore::new(blob_root);
@@ -2028,6 +2062,7 @@ impl HyllaServer {
         };
         let mut pipeline = declaration.install(
             IngestPipeline::<_, PdfiumDocLoader, _>::new(adapter, doc_loader, blobs)
+                .with_position_request(position_request)
                 .with_language_servers(language_servers)
                 .with_session_pool(self.lsp_session_pool.clone())
                 .with_language_containers(language_containers)
@@ -2048,18 +2083,13 @@ impl HyllaServer {
         // The caller's release identity publishes in the SAME transaction as
         // the graph head, so a refused mapping leaves no graph behind. Explicit
         // semver only (DL-25 Q1: this surface has no auto-git path).
-        let mapping = SnapshotVersion {
-            snapshot,
-            version: Some(ReleaseStamp::semver(version)),
-            label: None,
-            git_hash: None,
-        };
         let report = pipeline
             .ingest_with_publication_and_trace(
                 &repo,
                 artifact.clone(),
                 snapshot,
-                Some(mapping),
+                position,
+                mapping,
                 request_trace.as_ref(),
             )
             .await
@@ -2737,6 +2767,7 @@ mod tests {
                 .to_string(),
             artifact_id: "github.com/hylla-io/mcp-split-per-ingest".into(),
             branch: "main".into(),
+            release_scheme: Some(hylla_ingest::position::ReleaseSchemeInput::SemverBitpack),
             version: "0.0.1".into(),
             blob_root: Some(
                 Utf8PathBuf::from_path_buf(blobs.path().to_path_buf())
@@ -3004,6 +3035,7 @@ mod tests {
                     .to_string(),
                 artifact_id: "github.com/hylla-io/mcp-blob-root".into(),
                 branch: "main".into(),
+                release_scheme: Some(hylla_ingest::position::ReleaseSchemeInput::SemverBitpack),
                 version: "0.0.1".into(),
                 blob_root,
                 mode: IngestMode::Embeddings,
@@ -3627,6 +3659,7 @@ mod tests {
                 repo: repo_path,
                 artifact_id: "github.com/hylla-io/mcp-ingest-fixture".into(),
                 branch: "main".into(),
+                release_scheme: Some(hylla_ingest::position::ReleaseSchemeInput::SemverBitpack),
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
@@ -3682,6 +3715,7 @@ mod tests {
                 repo: repo_path,
                 artifact_id: "github.com/hylla-io/mcp-embedding-fixture".into(),
                 branch: "main".into(),
+                release_scheme: Some(hylla_ingest::position::ReleaseSchemeInput::SemverBitpack),
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
@@ -3799,6 +3833,7 @@ mod tests {
                 repo: repo_path,
                 artifact_id: "github.com/hylla-io/mcp-zero-eligible-fixture".into(),
                 branch: "main".into(),
+                release_scheme: Some(hylla_ingest::position::ReleaseSchemeInput::SemverBitpack),
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
@@ -3875,6 +3910,7 @@ mod tests {
                 repo: repo_path,
                 artifact_id: artifact_id.into(),
                 branch: "main".into(),
+                release_scheme: Some(hylla_ingest::position::ReleaseSchemeInput::SemverBitpack),
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
@@ -4008,6 +4044,7 @@ mod tests {
                 repo: repo_path.clone(),
                 artifact_id: artifact_id.into(),
                 branch: "main".into(),
+                release_scheme: Some(hylla_ingest::position::ReleaseSchemeInput::SemverBitpack),
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
@@ -4148,6 +4185,7 @@ mod tests {
                 repo: papers_dir,
                 artifact_id: "github.com/hylla-io/mcp-pdf-wiring-fixture".into(),
                 branch: "main".into(),
+                release_scheme: Some(hylla_ingest::position::ReleaseSchemeInput::SemverBitpack),
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
@@ -4201,6 +4239,7 @@ mod tests {
             repo: repo_path.clone(),
             artifact_id: "github.com/hylla-io/mcp-ingest-band".into(),
             branch: "main".into(),
+            release_scheme: Some(hylla_ingest::position::ReleaseSchemeInput::SemverBitpack),
             version: version.into(),
             blob_root: Some(blob_root.clone()),
             mode: IngestMode::Embeddings,
@@ -4285,6 +4324,7 @@ mod tests {
                 repo: repo_path,
                 artifact_id: "github.com/hylla-io/mcp-gdd-e2e".into(),
                 branch: "main".into(),
+                release_scheme: Some(hylla_ingest::position::ReleaseSchemeInput::SemverBitpack),
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
@@ -4419,6 +4459,7 @@ mod tests {
             repo: repo_path.clone(),
             artifact_id: "github.com/hylla-io/mcp-edit-session".into(),
             branch: "main".into(),
+            release_scheme: Some(hylla_ingest::position::ReleaseSchemeInput::SemverBitpack),
             version: version.into(),
             blob_root: Some(blob_root.clone()),
             mode: IngestMode::Embeddings,
@@ -4537,6 +4578,7 @@ mod tests {
                 repo: repo_path,
                 artifact_id: "github.com/hylla-io/mcp-encoding".into(),
                 branch: "main".into(),
+                release_scheme: Some(hylla_ingest::position::ReleaseSchemeInput::SemverBitpack),
                 version: "1.2.3".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
@@ -4585,6 +4627,7 @@ mod tests {
                 repo: repo_path,
                 artifact_id: "github.com/hylla-io/mcp-bad-encoding".into(),
                 branch: "main".into(),
+                release_scheme: Some(hylla_ingest::position::ReleaseSchemeInput::SemverBitpack),
                 version: "1.2.3-rc.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
@@ -4644,6 +4687,7 @@ mod tests {
                     repo: repo_path.clone(),
                     artifact_id: "github.com/hylla-io/mcp-mixed-order".into(),
                     branch: "main".into(),
+                    release_scheme: Some(hylla_ingest::position::ReleaseSchemeInput::SemverBitpack),
                     version: v.into(),
                     blob_root: Some(blob_root.clone()),
                     mode: IngestMode::Embeddings,
@@ -4725,6 +4769,7 @@ mod tests {
                 repo: repo_path.clone(),
                 artifact_id: artifact_id.into(),
                 branch: "main".into(),
+                release_scheme: Some(hylla_ingest::position::ReleaseSchemeInput::SemverBitpack),
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
@@ -4974,6 +5019,7 @@ mod tests {
             "artifact_id": artifact_id,
             "branch": "main",
             "version": "0.0.1",
+            "release_scheme": "semver_bitpack",
             "blob_root": blob_root,
             "artifact_type": "code",
             "prompt_profile": "default",
@@ -5033,6 +5079,7 @@ mod tests {
                 repo: repo_path.clone(),
                 artifact_id: artifact_id.into(),
                 branch: "main".into(),
+                release_scheme: Some(hylla_ingest::position::ReleaseSchemeInput::SemverBitpack),
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root.clone()),
                 mode: IngestMode::Embeddings,
@@ -5061,6 +5108,7 @@ mod tests {
                 repo: repo_path,
                 artifact_id: structural_id.into(),
                 branch: "main".into(),
+                release_scheme: Some(hylla_ingest::position::ReleaseSchemeInput::SemverBitpack),
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Structural,
@@ -5170,6 +5218,7 @@ mod tests {
             "artifact_id": artifact_id,
             "branch": "main",
             "version": "0.0.1",
+            "release_scheme": "semver_bitpack",
             "blob_root": blob_root,
             "mode": "embeddings",
             "artifact_type": "code",

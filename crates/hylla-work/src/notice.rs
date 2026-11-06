@@ -7,7 +7,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use hylla_model::{ChangeSet, Node, NodeId};
+use crate::ChangeSet;
+use hylla_model::{Node, NodeId};
 use hylla_storage::{CasDriftCause, CasExpectation, CasIntent, RetireAnchor, StorageError};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -341,6 +342,11 @@ impl WorkGraph {
                         .map(|row| {
                             Ok(Node {
                                 version: row.version.close(at)?,
+                                axes: hylla_model::WorkEditPosition::windows(
+                                    row.version.close(at)?,
+                                )
+                                .map_err(hylla_model::ChangeSetError::from)
+                                .map_err(StorageError::from)?,
                                 ..row.clone()
                             })
                         })
@@ -348,6 +354,7 @@ impl WorkGraph {
                     Ok((
                         ChangeSet {
                             scope: self.scope.clone(),
+                            position: hylla_model::WorkEditPosition { edit: at },
                             evict_file_paths: Vec::new(),
                             nodes,
                             edges: Vec::new(),

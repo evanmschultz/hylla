@@ -46,7 +46,12 @@ async fn builder_doc_markdown_fixture_yields_a_nested_section_chain_with_slugs()
     );
 
     let out = DocBuilder::new(&base(&storage, &artifact).await)
-        .build_file(&artifact, Snapshot::new(1), &path)
+        .build_file(
+            &artifact,
+            Snapshot::new(1),
+            hylla_test_support::fixtures::fixture_axes(),
+            &path,
+        )
         .await
         .expect("build markdown file");
 
@@ -112,7 +117,12 @@ async fn builder_doc_preamble_before_first_heading_does_not_mint_a_phantom_secti
     );
 
     let out = DocBuilder::new(&base(&storage, &artifact).await)
-        .build_file(&artifact, Snapshot::new(1), &path)
+        .build_file(
+            &artifact,
+            Snapshot::new(1),
+            hylla_test_support::fixtures::fixture_axes(),
+            &path,
+        )
         .await
         .expect("build markdown file with preamble");
 
@@ -157,7 +167,12 @@ async fn builder_doc_headless_markdown_yields_no_phantom_section() {
     let path = write_markdown(&dir, "Just a paragraph, no heading at all.\n");
 
     let out = DocBuilder::new(&base(&storage, &artifact).await)
-        .build_file(&artifact, Snapshot::new(1), &path)
+        .build_file(
+            &artifact,
+            Snapshot::new(1),
+            hylla_test_support::fixtures::fixture_axes(),
+            &path,
+        )
         .await
         .expect("build headless markdown file");
 
@@ -181,7 +196,12 @@ async fn builder_doc_heading_rename_reingest_keeps_the_primary_id_and_mints_an_a
 
     let path_v1 = write_markdown(&dir, "# Title\n\n## Overview\n\nBody.\n");
     let out_v1 = DocBuilder::new(&base(&storage, &artifact).await)
-        .build_file(&artifact, Snapshot::new(1), &path_v1)
+        .build_file(
+            &artifact,
+            Snapshot::new(1),
+            hylla_test_support::fixtures::fixture_axes(),
+            &path_v1,
+        )
         .await
         .expect("build v1");
     let overview_id = out_v1
@@ -196,6 +216,7 @@ async fn builder_doc_heading_rename_reingest_keeps_the_primary_id_and_mints_an_a
     storage
         .apply(hylla_model::ChangeSet {
             scope: scope.clone(),
+            position: hylla_test_support::fixtures::fixture_position(),
             evict_file_paths: Vec::new(),
             nodes: out_v1.nodes,
             edges: out_v1.edges,
@@ -206,7 +227,12 @@ async fn builder_doc_heading_rename_reingest_keeps_the_primary_id_and_mints_an_a
     // v2 renames "Overview" -> "Summary" in place.
     let path_v2 = write_markdown(&dir, "# Title\n\n## Summary\n\nBody.\n");
     let out_v2 = DocBuilder::new(&base(&storage, &artifact).await)
-        .build_file(&artifact, Snapshot::new(2), &path_v2)
+        .build_file(
+            &artifact,
+            Snapshot::new(2),
+            hylla_test_support::fixtures::fixture_axes(),
+            &path_v2,
+        )
         .await
         .expect("build v2");
 
@@ -249,7 +275,13 @@ async fn builder_doc_heading_renamed_repeatedly_keeps_its_first_id() {
     {
         let src = format!("# Title\n\n## {title}\n\nBody.\n");
         let out = DocBuilder::new(&base(&storage, &artifact).await)
-            .build_bytes(&artifact, Snapshot::new(n as i64 + 1), path, src.as_bytes())
+            .build_bytes(
+                &artifact,
+                Snapshot::new(n as i64 + 1),
+                hylla_test_support::fixtures::fixture_axes(),
+                path,
+                src.as_bytes(),
+            )
             .await
             .unwrap_or_else(|e| panic!("build {title}: {e}"));
         let id = out
@@ -289,6 +321,7 @@ async fn builder_doc_heading_renamed_repeatedly_keeps_its_first_id() {
         storage
             .apply(hylla_model::ChangeSet {
                 scope: scope.clone(),
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: vec![path.to_owned()],
                 nodes: out.nodes,
                 edges: out.edges,
@@ -326,7 +359,13 @@ async fn builder_doc_pdf_fixture_yields_doc_and_page_nodes_with_blob_refs_and_pa
 
     let artifact = ArtifactRef::new("github.com/me/doc-pdf", "main").unwrap();
     let out = DocLoadBuilder::new(loader)
-        .build_file(&artifact, Snapshot::new(1), &pdf_path, &blobs)
+        .build_file(
+            &artifact,
+            Snapshot::new(1),
+            hylla_test_support::fixtures::fixture_axes(),
+            &pdf_path,
+            &blobs,
+        )
         .await
         .expect("build pdf doc load output");
 

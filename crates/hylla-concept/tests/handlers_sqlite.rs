@@ -48,6 +48,7 @@ use smol_str::SmolStr;
 use tokio::sync::Barrier;
 
 mod engine_guard;
+mod positions;
 
 /// See module doc: a real, delegating bridge from `SqliteStorage`'s inherent
 /// methods to the `hylla_storage::Storage` port trait.
@@ -63,6 +64,16 @@ struct SqliteAdapter {
     fail_concept_mutation_cas: bool,
     injected_nodes: Vec<Node>,
     injected_edges: Vec<Edge>,
+}
+
+// A retirement does not imply that another full ingest occurred.
+fn retired_axes() -> hylla_model::AxisWindows {
+    let at = positions::initial();
+    let mut endpoints = hylla_model::AxisWindows::open(at).unwrap().endpoints();
+    endpoints.version_end = at.release.value;
+    endpoints.git_end = at.git.unwrap();
+    endpoints.snapshot_end = at.snapshot.value();
+    endpoints.try_into().unwrap()
 }
 
 fn sense_id(n: u64) -> ConceptSenseId {
@@ -85,6 +96,7 @@ fn sense_node(id: &ConceptSenseId, slug: &str, summary: &str) -> Node {
             split_label: None,
             structural_only: false,
         },
+        axes: hylla_model::AxisWindows::open(positions::initial()).unwrap(),
         version: SnapshotWindow::open(Snapshot::new(Snapshot::SCALE)),
         enrichment: None,
     }
@@ -105,6 +117,7 @@ fn alias_node(id: &ConceptSenseId, slug: &str, content: Option<&str>) -> Node {
             split_label: None,
             structural_only: false,
         },
+        axes: hylla_model::AxisWindows::open(positions::initial()).unwrap(),
         version: SnapshotWindow::open(Snapshot::new(Snapshot::SCALE)),
         enrichment: None,
     }
@@ -122,6 +135,7 @@ fn alias_edge(from: &ConceptSenseId, to: &ConceptSenseId) -> Edge {
         confidence_tier: ConfidenceTier::Inferred,
         veracity: None,
         span: None,
+        axes: hylla_model::AxisWindows::open(positions::initial()).unwrap(),
         version: SnapshotWindow::open(Snapshot::new(Snapshot::SCALE)),
     }
 }
@@ -135,6 +149,7 @@ async fn try_seed_registry(
 ) -> Result<(), StorageError> {
     store
         .apply(ChangeSet {
+            position: positions::initial(),
             scope: Scope::Corpus,
             evict_file_paths: Vec::new(),
             nodes,
@@ -155,6 +170,7 @@ async fn seed_registry(store: &SqliteAdapter, nodes: Vec<Node>, edges: Vec<Edge>
 async fn seed_sources(store: &dyn Storage, artifact: &ArtifactRef, ids: &[NodeId]) {
     store
         .apply(ChangeSet {
+            position: positions::initial(),
             scope: Scope::Artifact(artifact.clone()),
             evict_file_paths: Vec::new(),
             nodes: ids
@@ -173,6 +189,7 @@ async fn seed_sources(store: &dyn Storage, artifact: &ArtifactRef, ids: &[NodeId
                         split_label: None,
                         structural_only: false,
                     },
+                    axes: hylla_model::AxisWindows::open(positions::initial()).unwrap(),
                     version: SnapshotWindow::open(Snapshot::new(Snapshot::SCALE)),
                     enrichment: None,
                 })
@@ -447,6 +464,7 @@ async fn resolve_reports_retired_legacy_history_instead_of_missing() {
     let slug = ConceptSlug::from_raw("retired");
     let id = ConceptSenseId::new(concept_node_id(&slug)).unwrap();
     let mut retired = sense_node(&id, "retired", "historical summary");
+    retired.axes = retired_axes();
     retired.version = retired
         .version
         .close(Snapshot::new(2 * Snapshot::SCALE))
@@ -761,6 +779,7 @@ async fn submit_auto_retains_the_legacy_identity_for_an_unambiguous_slug() {
         &store,
         &artifact,
         Snapshot::new(Snapshot::SCALE),
+        positions::initial(),
         vec![request(
             "Binary Search",
             "Searches a sorted collection by halving the range.",
@@ -793,6 +812,7 @@ async fn a_failed_membership_cas_leaves_no_corpus_concept_behind() {
         &store,
         &artifact,
         Snapshot::new(Snapshot::SCALE),
+        positions::initial(),
         vec![request(
             "Ring Buffer",
             "A fixed-size queue whose write head wraps to the front.",
@@ -833,6 +853,7 @@ fn corpus_concept_payload(id: &NodeId, slug: &str, summary: &str, version: Snaps
             split_label: None,
             structural_only: false,
         },
+        axes: hylla_model::AxisWindows::open(positions::initial()).unwrap(),
         version: SnapshotWindow::open(version),
         enrichment: None,
     }
@@ -850,6 +871,7 @@ fn expresses_edge(from: &NodeId, to: &NodeId, artifact: &ArtifactRef, version: S
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         span: None,
+        axes: hylla_model::AxisWindows::open(positions::initial()).unwrap(),
         version: SnapshotWindow::open(version),
     }
 }
@@ -895,6 +917,7 @@ async fn a_refused_mint_writes_no_membership_edge() {
         &store,
         &artifact,
         Snapshot::new(Snapshot::SCALE),
+        positions::initial(),
         vec![request(
             "Ring Buffer",
             "A fixed-size queue whose write head wraps to the front.",
@@ -913,6 +936,7 @@ async fn a_refused_mint_writes_no_membership_edge() {
     let error = store
         .apply_cas(
             ChangeSet {
+                position: positions::initial(),
                 scope: Scope::Artifact(artifact.clone()),
                 evict_file_paths: Vec::new(),
                 nodes: Vec::new(),
@@ -986,6 +1010,7 @@ async fn a_membership_write_failing_after_the_mint_persists_neither() {
     let ahead = Snapshot::new(5 * Snapshot::SCALE);
     store
         .apply(ChangeSet {
+            position: positions::initial(),
             scope: Scope::Artifact(artifact.clone()),
             evict_file_paths: Vec::new(),
             nodes: Vec::new(),
@@ -998,6 +1023,7 @@ async fn a_membership_write_failing_after_the_mint_persists_neither() {
     let error = store
         .apply_cas(
             ChangeSet {
+                position: positions::initial(),
                 scope: Scope::Artifact(artifact.clone()),
                 evict_file_paths: Vec::new(),
                 nodes: Vec::new(),
@@ -1061,6 +1087,7 @@ async fn submit_same_new_key_with_two_slugs_rejects_before_any_write() {
         &store,
         &artifact,
         Snapshot::new(Snapshot::SCALE),
+        positions::initial(),
         vec![
             selected_request(
                 "first slug",
@@ -1116,6 +1143,7 @@ async fn submit_same_new_key_and_slug_twice_in_one_batch_converges_exactly() {
         &store,
         &artifact,
         Snapshot::new(Snapshot::SCALE),
+        positions::initial(),
         vec![
             selected_request(
                 "same slug",
@@ -1174,6 +1202,7 @@ async fn submit_later_retired_new_key_prevents_earlier_batch_write() {
     let key = uuid::Uuid::parse_str("00000000-0000-4000-8000-000000005701").unwrap();
     let id = ConceptSenseId::from_mint_key(key).unwrap();
     let mut retired = sense_node(&id, "retired-key", "historical");
+    retired.axes = retired_axes();
     retired.version = retired
         .version
         .close(Snapshot::new(2 * Snapshot::SCALE))
@@ -1185,6 +1214,7 @@ async fn submit_later_retired_new_key_prevents_earlier_batch_write() {
         &store,
         &artifact,
         Snapshot::new(Snapshot::SCALE),
+        positions::initial(),
         vec![
             selected_request(
                 "fresh before retired",
@@ -1235,6 +1265,7 @@ async fn submit_later_foreign_source_prevents_all_concept_and_edge_writes() {
         &store,
         &owner_artifact,
         Snapshot::new(Snapshot::SCALE),
+        positions::initial(),
         vec![
             request(
                 "valid source concept",
@@ -1289,6 +1320,7 @@ async fn submit_later_auto_ambiguity_preflights_the_whole_batch_before_writes() 
         &store,
         &artifact,
         Snapshot::new(Snapshot::SCALE),
+        positions::initial(),
         vec![
             request("fresh", "A grounded fresh summary.", "docs", Vec::new()),
             request("shared", "A grounded shared summary.", "docs", Vec::new()),
@@ -1336,6 +1368,7 @@ async fn submit_exact_selects_each_homonym_and_targets_only_that_exact_id() {
         &store,
         &artifact,
         Snapshot::new(Snapshot::SCALE),
+        positions::initial(),
         vec![
             selected_request(
                 "shared",
@@ -1389,6 +1422,7 @@ async fn submit_same_new_key_on_independent_handles_converges_on_one_node() {
         &first,
         &artifact,
         Snapshot::new(Snapshot::SCALE),
+        positions::initial(),
         vec![selected_request(
             "stable",
             "Stable grounded summary.",
@@ -1401,6 +1435,7 @@ async fn submit_same_new_key_on_independent_handles_converges_on_one_node() {
         &second,
         &artifact,
         Snapshot::new(Snapshot::SCALE),
+        positions::initial(),
         vec![selected_request(
             "stable",
             "Stable competing summary.",
@@ -1424,6 +1459,7 @@ async fn submit_same_new_key_on_independent_handles_converges_on_one_node() {
         &first,
         &artifact,
         Snapshot::new(Snapshot::SCALE),
+        positions::initial(),
         vec![selected_request(
             "stable",
             "Stable retry summary.",
@@ -1465,6 +1501,7 @@ async fn production_submit_vs_zero_member_prune_has_one_consistent_winner() {
     let concept = sense_node(&sense, "submit-prune", "grounded race summary");
     submit_storage
         .apply(ChangeSet {
+            position: positions::initial(),
             scope: Scope::Corpus,
             evict_file_paths: Vec::new(),
             nodes: vec![concept.clone()],
@@ -1488,11 +1525,13 @@ async fn production_submit_vs_zero_member_prune_has_one_consistent_winner() {
             split_label: None,
             structural_only: false,
         },
+        axes: hylla_model::AxisWindows::open(positions::initial()).unwrap(),
         version: SnapshotWindow::open(c1),
         enrichment: None,
     };
     submit_storage
         .apply(ChangeSet {
+            position: positions::initial(),
             scope: Scope::Artifact(artifact.clone()),
             evict_file_paths: Vec::new(),
             nodes: vec![source],
@@ -1502,8 +1541,10 @@ async fn production_submit_vs_zero_member_prune_has_one_consistent_winner() {
         .expect("seed artifact source");
 
     let mut retired = concept;
+    retired.axes = retired_axes();
     retired.version = SnapshotWindow::open(c1).close(c2).expect("close concept");
     let prune_changes = ChangeSet {
+        position: positions::initial(),
         scope: Scope::Corpus,
         evict_file_paths: Vec::new(),
         nodes: vec![retired],
@@ -1537,6 +1578,7 @@ async fn production_submit_vs_zero_member_prune_has_one_consistent_winner() {
                 submit.as_ref(),
                 &artifact,
                 c1,
+                positions::initial(),
                 vec![selected_request(
                     "Submit Prune",
                     "grounded race summary",
@@ -1609,6 +1651,7 @@ async fn submit_different_new_keys_create_distinct_same_name_senses() {
         &store,
         &artifact,
         Snapshot::new(Snapshot::SCALE),
+        positions::initial(),
         vec![
             selected_request(
                 "shared",
@@ -1649,6 +1692,7 @@ async fn submit_reused_new_key_with_different_slug_rejects_whole_batch() {
         &store,
         &artifact,
         Snapshot::new(Snapshot::SCALE),
+        positions::initial(),
         vec![selected_request(
             "original",
             "Original grounded meaning.",
@@ -1667,6 +1711,7 @@ async fn submit_reused_new_key_with_different_slug_rejects_whole_batch() {
         &store,
         &artifact,
         Snapshot::new(Snapshot::SCALE),
+        positions::initial(),
         vec![
             selected_request(
                 "must-not-write",
@@ -1730,6 +1775,7 @@ async fn submit_auto_through_merged_legacy_alias_targets_canonical_exact_id() {
         &store,
         &artifact,
         Snapshot::new(Snapshot::SCALE),
+        positions::initial(),
         vec![request(
             "old name",
             "A resubmitted grounded summary.",
@@ -1760,6 +1806,7 @@ async fn submit_auto_retired_legacy_id_is_not_reopened() {
     let slug = ConceptSlug::from_raw("retired-submit");
     let id = ConceptSenseId::new(concept_node_id(&slug)).unwrap();
     let mut retired = sense_node(&id, slug.as_str(), "historical");
+    retired.axes = retired_axes();
     retired.version = retired
         .version
         .close(Snapshot::new(2 * Snapshot::SCALE))
@@ -1769,6 +1816,7 @@ async fn submit_auto_retired_legacy_id_is_not_reopened() {
         &store,
         &artifact("github.com/me/retired-submit"),
         Snapshot::new(Snapshot::SCALE),
+        positions::initial(),
         vec![request(
             "retired submit",
             "A grounded attempted resurrection.",
@@ -1820,6 +1868,7 @@ async fn simultaneous_missing_submissions_have_one_actual_created_winner() {
         &first,
         &first_artifact,
         Snapshot::new(1),
+        positions::initial(),
         vec![request(
             "Binary Search",
             FIRST,
@@ -1831,6 +1880,7 @@ async fn simultaneous_missing_submissions_have_one_actual_created_winner() {
         &second,
         &second_artifact,
         Snapshot::new(1),
+        positions::initial(),
         vec![request(
             "binary search",
             SECOND,
@@ -1894,6 +1944,7 @@ async fn simultaneous_blank_submissions_converge_on_one_grounded_winner() {
     };
     first_storage
         .apply(ChangeSet {
+            position: positions::initial(),
             scope: Scope::Corpus,
             evict_file_paths: Vec::new(),
             nodes: vec![Node {
@@ -1910,6 +1961,7 @@ async fn simultaneous_blank_submissions_converge_on_one_grounded_winner() {
                     split_label: None,
                     structural_only: false,
                 },
+                axes: hylla_model::AxisWindows::open(positions::initial()).unwrap(),
                 version: SnapshotWindow::open(Snapshot::committed(1).expect("c1")),
                 enrichment: Some(enrichment.clone()),
             }],
@@ -1941,6 +1993,7 @@ async fn simultaneous_blank_submissions_converge_on_one_grounded_winner() {
             &first,
             &first_artifact,
             Snapshot::new(1),
+            positions::initial(),
             vec![request(
                 "Binary Search",
                 FIRST,
@@ -1952,6 +2005,7 @@ async fn simultaneous_blank_submissions_converge_on_one_grounded_winner() {
             &second,
             &second_artifact,
             Snapshot::new(1),
+            positions::initial(),
             vec![request(
                 "binary search",
                 SECOND,
@@ -2005,6 +2059,7 @@ async fn submit_from_two_artifacts_converges_on_one_corpus_node() {
         &store,
         &artifact_a,
         Snapshot::new(1),
+        positions::initial(),
         vec![request(
             "Binary Search",
             "A search algorithm over sorted collections.",
@@ -2021,6 +2076,7 @@ async fn submit_from_two_artifacts_converges_on_one_corpus_node() {
         &store,
         &artifact_b,
         Snapshot::new(1),
+        positions::initial(),
         vec![request(
             "binary search",
             "A different but equivalent grounding.",
@@ -2102,12 +2158,24 @@ async fn resubmitting_the_same_concept_is_idempotent() {
         )
     };
 
-    submit_concepts(&store, &artifact, Snapshot::new(1), vec![req()])
-        .await
-        .expect("first submit");
-    let second = submit_concepts(&store, &artifact, Snapshot::new(1), vec![req()])
-        .await
-        .expect("re-submit must not error");
+    submit_concepts(
+        &store,
+        &artifact,
+        Snapshot::new(1),
+        positions::initial(),
+        vec![req()],
+    )
+    .await
+    .expect("first submit");
+    let second = submit_concepts(
+        &store,
+        &artifact,
+        Snapshot::new(1),
+        positions::initial(),
+        vec![req()],
+    )
+    .await
+    .expect("re-submit must not error");
     assert!(!second[0].created, "re-submit converges, never re-mints");
 
     let concept_nodes: Vec<_> = futures::StreamExt::collect::<Vec<_>>(store.nodes(NodeQuery {
@@ -2154,6 +2222,7 @@ async fn submitted_concept_persists_its_summary_and_preserves_it_on_converge() {
         &store,
         &artifact_a,
         Snapshot::new(1),
+        positions::initial(),
         vec![request(
             "Binary Search",
             FIRST_SUMMARY,
@@ -2183,6 +2252,7 @@ async fn submitted_concept_persists_its_summary_and_preserves_it_on_converge() {
         &store,
         &artifact_b,
         Snapshot::new(1),
+        positions::initial(),
         vec![request(
             "binary search",
             "A different, later grounding that must NOT clobber the canonical one.",
@@ -2227,6 +2297,7 @@ async fn legacy_empty_content_concept_is_healed_on_resubmit() {
         &store,
         &artifact_a,
         Snapshot::new(1),
+        positions::initial(),
         vec![request(
             "Binary Search",
             "placeholder",
@@ -2249,6 +2320,7 @@ async fn legacy_empty_content_concept_is_healed_on_resubmit() {
     // Simulate a legacy pre-E6 row: same id, committed band, `content: None`.
     store
         .apply(ChangeSet {
+            position: positions::initial(),
             scope: Scope::Corpus,
             evict_file_paths: Vec::new(),
             nodes: vec![Node {
@@ -2265,6 +2337,7 @@ async fn legacy_empty_content_concept_is_healed_on_resubmit() {
                     split_label: None,
                     structural_only: false,
                 },
+                axes: hylla_model::AxisWindows::open(positions::initial()).unwrap(),
                 version: SnapshotWindow::open(vstart),
                 enrichment: None,
             }],
@@ -2279,6 +2352,7 @@ async fn legacy_empty_content_concept_is_healed_on_resubmit() {
         &store,
         &artifact_a,
         Snapshot::new(2),
+        positions::initial(),
         vec![request(
             "Binary Search",
             REAL_SUMMARY,
@@ -2324,6 +2398,7 @@ async fn first_grounded_summary_wins_a_different_second_submit_does_not_clobber(
         &store,
         &artifact_a,
         Snapshot::new(1),
+        positions::initial(),
         vec![request("Binary Search", FIRST, "rust-source", vec![a_node])],
     )
     .await
@@ -2334,6 +2409,7 @@ async fn first_grounded_summary_wins_a_different_second_submit_does_not_clobber(
         &store,
         &artifact_a,
         Snapshot::new(2),
+        positions::initial(),
         vec![request(
             "binary search",
             "A LATER, different grounding that must not win.",
@@ -2380,6 +2456,7 @@ async fn legacy_whitespace_only_content_concept_is_healed_on_resubmit() {
         &store,
         &artifact_a,
         Snapshot::new(1),
+        positions::initial(),
         vec![request(
             "Binary Search",
             "placeholder",
@@ -2402,6 +2479,7 @@ async fn legacy_whitespace_only_content_concept_is_healed_on_resubmit() {
     // Simulate a legacy WHITESPACE-only summary row: same id, committed band.
     store
         .apply(ChangeSet {
+            position: positions::initial(),
             scope: Scope::Corpus,
             evict_file_paths: Vec::new(),
             nodes: vec![Node {
@@ -2418,6 +2496,7 @@ async fn legacy_whitespace_only_content_concept_is_healed_on_resubmit() {
                     split_label: None,
                     structural_only: false,
                 },
+                axes: hylla_model::AxisWindows::open(positions::initial()).unwrap(),
                 version: SnapshotWindow::open(vstart),
                 enrichment: None,
             }],
@@ -2431,6 +2510,7 @@ async fn legacy_whitespace_only_content_concept_is_healed_on_resubmit() {
         &store,
         &artifact_a,
         Snapshot::new(2),
+        positions::initial(),
         vec![request(
             "Binary Search",
             REAL_SUMMARY,
@@ -2571,6 +2651,7 @@ async fn submit_sense(
         store,
         &artifact("github.com/me/link-senses"),
         Snapshot::new(Snapshot::SCALE),
+        positions::initial(),
         vec![selected_request(
             name,
             summary,
@@ -2669,6 +2750,7 @@ async fn link_corpus_links_two_homonym_senses_by_exact_id() {
         &link_thresholds(),
         10,
         &permissive_guard(),
+        positions::initial(),
     )
     .await
     .expect("exact homonym cards link");
@@ -2708,6 +2790,7 @@ async fn link_corpus_edge_lands_on_the_selected_homonym_only() {
         &link_thresholds(),
         10,
         &permissive_guard(),
+        positions::initial(),
     )
     .await
     .expect("exact card plus unique slug card link");
@@ -2753,6 +2836,7 @@ async fn link_corpus_refuses_an_ambiguous_slug() {
         &link_thresholds(),
         10,
         &permissive_guard(),
+        positions::initial(),
     )
     .await
     .expect_err("ambiguous slug must refuse");
@@ -2794,6 +2878,7 @@ async fn link_corpus_refuses_a_slug_with_no_live_sense() {
         &link_thresholds(),
         10,
         &permissive_guard(),
+        positions::initial(),
     )
     .await
     .expect_err("missing slug must refuse");
@@ -2823,6 +2908,7 @@ async fn link_corpus_refuses_an_exact_id_with_no_live_node() {
         &link_thresholds(),
         10,
         &permissive_guard(),
+        positions::initial(),
     )
     .await
     .expect_err("dead exact id must refuse");
@@ -2861,6 +2947,7 @@ async fn link_corpus_refuses_one_sense_named_twice() {
         &link_thresholds(),
         10,
         &permissive_guard(),
+        positions::initial(),
     )
     .await
     .expect_err("duplicate sense must refuse");
@@ -2943,6 +3030,7 @@ async fn link_corpus_persists_a_new_analogous_to_edge_with_provenance() {
         &link_thresholds(),
         10,
         &permissive_guard(),
+        positions::initial(),
     )
     .await
     .expect("link_corpus succeeds against a real store");
@@ -3026,6 +3114,7 @@ async fn link_corpus_mints_each_accepted_verdict_on_its_own_pair() {
         &link_thresholds(),
         10,
         &permissive_guard(),
+        positions::initial(),
     )
     .await
     .expect("three cross-domain cards link");
@@ -3103,6 +3192,7 @@ async fn link_corpus_mints_a_lone_accepted_verdict_on_its_own_pair() {
         &link_thresholds(),
         10,
         &permissive_guard(),
+        positions::initial(),
     )
     .await
     .expect("three cross-domain cards link");
@@ -3149,6 +3239,7 @@ async fn link_corpus_writes_no_edge_when_the_judge_rejects_the_pair() {
         &link_thresholds(),
         10,
         &permissive_guard(),
+        positions::initial(),
     )
     .await
     .expect("link_corpus succeeds even with zero accepted pairs");
@@ -3200,6 +3291,7 @@ async fn identical_summaries_still_need_the_judge_and_its_no_mints_nothing() {
         &link_thresholds(),
         10,
         &permissive_guard(),
+        positions::initial(),
     )
     .await
     .expect("link_corpus succeeds against a real store");
@@ -3277,10 +3369,12 @@ async fn link_corpus_preserves_a_human_curated_edge_and_demotes_the_losing_candi
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         span: None,
+        axes: hylla_model::AxisWindows::open(positions::initial()).unwrap(),
         version: SnapshotWindow::open(Snapshot::new(1)),
     };
     store
         .apply(ChangeSet {
+            position: positions::initial(),
             scope: Scope::Corpus,
             evict_file_paths: Vec::new(),
             nodes: Vec::new(),
@@ -3307,6 +3401,7 @@ async fn link_corpus_preserves_a_human_curated_edge_and_demotes_the_losing_candi
         &link_thresholds(),
         10,
         &permissive_guard(),
+        positions::initial(),
     )
     .await
     .expect("link_corpus succeeds against a real store");

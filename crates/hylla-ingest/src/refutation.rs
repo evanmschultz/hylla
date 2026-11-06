@@ -178,6 +178,7 @@ where
     };
 
     let snapshot = next_committed_snapshot(storage, scope).await?;
+    let position = crate::position::published_position(storage, scope).await?;
     let mut writes: Vec<Node> = Vec::new();
 
     if let Some(enrichment) = origin.enrichment.as_mut() {
@@ -227,6 +228,7 @@ where
     if !writes.is_empty() {
         let applied = storage
             .apply(ChangeSet {
+                position,
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: writes,

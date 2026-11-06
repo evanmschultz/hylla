@@ -110,9 +110,10 @@ impl<'r, R: NodeLookup> DocBuilder<'r, R> {
         &self,
         artifact: &ArtifactRef,
         version: Snapshot,
+        axes: hylla_model::AxisWindows,
         file_path: &Utf8Path,
     ) -> Result<DocBuildOutput, DocBuildError<R::Error>> {
-        self.build_file_in(artifact, version, Utf8Path::new(""), file_path)
+        self.build_file_in(artifact, version, axes, Utf8Path::new(""), file_path)
             .await
     }
 
@@ -125,6 +126,7 @@ impl<'r, R: NodeLookup> DocBuilder<'r, R> {
         &self,
         artifact: &ArtifactRef,
         version: Snapshot,
+        axes: hylla_model::AxisWindows,
         root: &Utf8Path,
         file_path: &Utf8Path,
     ) -> Result<DocBuildOutput, DocBuildError<R::Error>> {
@@ -133,7 +135,8 @@ impl<'r, R: NodeLookup> DocBuilder<'r, R> {
             path: read_path.clone(),
             source,
         })?;
-        self.build_bytes(artifact, version, file_path, &src).await
+        self.build_bytes(artifact, version, axes, file_path, &src)
+            .await
     }
 
     /// [`Self::build_file`] over `src`, the bytes of root-relative
@@ -145,11 +148,12 @@ impl<'r, R: NodeLookup> DocBuilder<'r, R> {
         &self,
         artifact: &ArtifactRef,
         version: Snapshot,
+        axes: hylla_model::AxisWindows,
         file_path: &Utf8Path,
         src: &[u8],
     ) -> Result<DocBuildOutput, DocBuildError<R::Error>> {
         let sections = sections_of(file_path, src)?;
-        self.build_sections(artifact, version, file_path, src, &sections)
+        self.build_sections(artifact, version, axes, file_path, src, &sections)
             .await
     }
 
@@ -163,6 +167,7 @@ impl<'r, R: NodeLookup> DocBuilder<'r, R> {
         &self,
         artifact: &ArtifactRef,
         version: Snapshot,
+        axes: hylla_model::AxisWindows,
         file_path: &Utf8Path,
         src: &[u8],
         sections: &[MarkdownSection],
@@ -183,7 +188,7 @@ impl<'r, R: NodeLookup> DocBuilder<'r, R> {
 
         let mut out = DocBuildOutput::default();
         out.nodes
-            .push(file_node(&file_id, &scope, &file_segment, version));
+            .push(file_node(&file_id, &scope, &file_segment, version, axes));
 
         let mut dedup = SlugDeduper::new();
         let mut resolved_ids: Vec<NodeId> = Vec::with_capacity(sections.len());
@@ -218,6 +223,7 @@ impl<'r, R: NodeLookup> DocBuilder<'r, R> {
                     owns: stable_slug.clone(),
                 },
                 version,
+                axes,
             ));
 
             let mut own_segments = parent_segments.clone();
@@ -228,7 +234,8 @@ impl<'r, R: NodeLookup> DocBuilder<'r, R> {
                 let mut naive_segments = parent_segments.clone();
                 naive_segments.push(candidate_slug.clone());
                 let naive_id = ids::build_id(artifact, &naive_segments);
-                out.edges.push(rename_edge(&id, &naive_id, &scope, version));
+                out.edges
+                    .push(rename_edge(&id, &naive_id, &scope, version, axes));
             }
 
             let region_hash =
@@ -254,10 +261,16 @@ impl<'r, R: NodeLookup> DocBuilder<'r, R> {
                     source,
                 })?;
 
-            out.nodes
-                .push(section_node(&id, &scope, &section.title, locator, version));
+            out.nodes.push(section_node(
+                &id,
+                &scope,
+                &section.title,
+                locator,
+                version,
+                axes,
+            ));
             out.edges
-                .push(contains_edge(&parent_id, &id, &scope, version));
+                .push(contains_edge(&parent_id, &id, &scope, version, axes));
 
             resolved_segments.push(own_segments);
             resolved_ids.push(id);
@@ -416,7 +429,13 @@ fn node_text(n: &MdNode, src: &[u8]) -> String {
         .to_string()
 }
 
-fn file_node(id: &NodeId, scope: &Scope, file_segment: &str, version: Snapshot) -> Node {
+fn file_node(
+    id: &NodeId,
+    scope: &Scope,
+    file_segment: &str,
+    version: Snapshot,
+    axes: hylla_model::AxisWindows,
+) -> Node {
     Node {
         core: NodeCore {
             id: id.clone(),
@@ -432,6 +451,7 @@ fn file_node(id: &NodeId, scope: &Scope, file_segment: &str, version: Snapshot) 
             structural_only: false,
         },
         version: SnapshotWindow::open(version),
+        axes,
         enrichment: None,
     }
 }
@@ -442,6 +462,7 @@ fn section_node(
     title: &str,
     locator: Locator,
     version: Snapshot,
+    axes: hylla_model::AxisWindows,
 ) -> Node {
     Node {
         core: NodeCore {
@@ -458,11 +479,18 @@ fn section_node(
             structural_only: false,
         },
         version: SnapshotWindow::open(version),
+        axes,
         enrichment: None,
     }
 }
 
-fn contains_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Snapshot) -> Edge {
+fn contains_edge(
+    from: &NodeId,
+    to: &NodeId,
+    scope: &Scope,
+    version: Snapshot,
+    axes: hylla_model::AxisWindows,
+) -> Edge {
     Edge {
         from: from.clone(),
         to: to.clone(),
@@ -475,10 +503,17 @@ fn contains_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Snapshot) -
         veracity: None,
         span: None,
         version: SnapshotWindow::open(version),
+        axes,
     }
 }
 
-fn rename_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Snapshot) -> Edge {
+fn rename_edge(
+    from: &NodeId,
+    to: &NodeId,
+    scope: &Scope,
+    version: Snapshot,
+    axes: hylla_model::AxisWindows,
+) -> Edge {
     Edge {
         from: from.clone(),
         to: to.clone(),
@@ -492,5 +527,6 @@ fn rename_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Snapshot) -> 
         veracity: None,
         span: None,
         version: SnapshotWindow::open(version),
+        axes,
     }
 }

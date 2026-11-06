@@ -15,8 +15,8 @@ use hylla_deps::{
     NpmManifestParser, PoetryManifestParser, YarnManifestParser, build_dependency_graph,
 };
 use hylla_model::{
-    ArtifactRef, Edge, LocatorError, Node, NodeCore, NodeId, NodeIdBuilder, Scope, Snapshot,
-    SnapshotWindow,
+    ArtifactRef, AxisWindows, Edge, IngestPosition, LocatorError, Node, NodeCore, NodeId,
+    NodeIdBuilder, Scope, Snapshot, SnapshotWindow, TemporalError,
 };
 use ignore::WalkBuilder;
 use smol_str::SmolStr;
@@ -77,6 +77,8 @@ fn dependency_parser(ecosystem: &str) -> Option<Box<dyn ManifestParser>> {
 /// Errors building lockfile surface nodes.
 #[derive(Debug, Error)]
 pub enum LockfileError {
+    #[error("invalid lockfile ingest position: {0}")]
+    Temporal(#[from] TemporalError),
     /// The `ignore` crate failed reading a directory entry.
     #[error("walk error: {0}")]
     Walk(#[from] ignore::Error),
@@ -181,6 +183,39 @@ struct DiscoveredLockfile {
 pub struct LockfileWalker;
 
 impl LockfileWalker {
+    /// Independent clocks are required even for a flat lockfile surface.
+    pub fn walk(
+        &self,
+        root: &Utf8Path,
+        artifact: &ArtifactRef,
+        version: Snapshot,
+        position: IngestPosition,
+    ) -> Result<BuildOutput, LockfileError> {
+        position.validate()?;
+        let mut out = BuildOutput::default();
+        for lockfile in self.discover(root, &SkipList::shipped())? {
+            out.nodes
+                .push(self.lockfile_node(artifact, version, position, &lockfile)?);
+        }
+        Ok(out)
+    }
+
+    pub fn walk_source(
+        &self,
+        source: &SourceTree,
+        artifact: &ArtifactRef,
+        version: Snapshot,
+        position: IngestPosition,
+    ) -> Result<BuildOutput, LockfileError> {
+        position.validate()?;
+        let mut out = BuildOutput::default();
+        for lockfile in self.discover_source(source, &SkipList::shipped())? {
+            out.nodes
+                .push(self.lockfile_node(artifact, version, position, &lockfile)?);
+        }
+        Ok(out)
+    }
+
     /// Walks `root` for every recognized lockfile and reads its bytes once.
     ///
     /// Disables every `ignore` layer: this walker's entire reason to exist is
@@ -282,6 +317,7 @@ impl LockfileWalker {
         &self,
         artifact: &ArtifactRef,
         version: Snapshot,
+        position: IngestPosition,
         lockfile: &DiscoveredLockfile,
     ) -> Result<Node, LockfileError> {
         let locator = whole_file_locator(&lockfile.path, &lockfile.src).map_err(|source| {
@@ -309,6 +345,7 @@ impl LockfileWalker {
                 structural_only: false,
             },
             version: SnapshotWindow::open(version),
+            axes: AxisWindows::open(position)?,
             enrichment: None,
         })
     }
@@ -334,11 +371,13 @@ impl LockfileWalker {
         root: &Utf8Path,
         artifact: &ArtifactRef,
         version: Snapshot,
+        position: IngestPosition,
     ) -> Result<LockfileSurface, LockfileError> {
         self.fold_surface(
             self.discover(root, &SkipList::shipped())?,
             artifact,
             version,
+            position,
         )
     }
 
@@ -353,9 +392,15 @@ impl LockfileWalker {
         source: &SourceTree,
         artifact: &ArtifactRef,
         version: Snapshot,
+        position: IngestPosition,
         skip: &SkipList,
     ) -> Result<LockfileSurface, LockfileError> {
-        self.fold_surface(self.discover_source(source, skip)?, artifact, version)
+        self.fold_surface(
+            self.discover_source(source, skip)?,
+            artifact,
+            version,
+            position,
+        )
     }
 
     /// [`Self::walk_surface_source`] less every lockfile the call's `ignore`
@@ -368,12 +413,13 @@ impl LockfileWalker {
         source: &SourceTree,
         artifact: &ArtifactRef,
         version: Snapshot,
+        position: IngestPosition,
         skip: &SkipList,
         ignore: &crate::ignore_list::CallIgnore,
     ) -> Result<LockfileSurface, LockfileError> {
         let mut discovered = self.discover_source(source, skip)?;
         discovered.retain(|lockfile| !ignore.ignores(&lockfile.path));
-        self.fold_surface(discovered, artifact, version)
+        self.fold_surface(discovered, artifact, version, position)
     }
 
     fn fold_surface(
@@ -381,7 +427,9 @@ impl LockfileWalker {
         discovered: Vec<DiscoveredLockfile>,
         artifact: &ArtifactRef,
         version: Snapshot,
+        position: IngestPosition,
     ) -> Result<LockfileSurface, LockfileError> {
+        position.validate()?;
         let mut surface = LockfileSurface::default();
         // Cross-lockfile dedup accumulators, single-sourced HERE at the fold
         // point (never scattered): repos with more than one lockfile — this
@@ -398,7 +446,7 @@ impl LockfileWalker {
         let mut node_origin: HashMap<NodeId, NodeOrigin> = HashMap::new();
         let mut edge_origin: HashMap<EdgeIdentity, EdgeOrigin> = HashMap::new();
         for lockfile in discovered {
-            let lockfile_node = self.lockfile_node(artifact, version, &lockfile)?;
+            let lockfile_node = self.lockfile_node(artifact, version, position, &lockfile)?;
             fold_node(
                 &mut surface.output.nodes,
                 &mut node_origin,
@@ -426,8 +474,14 @@ impl LockfileWalker {
                         path: lockfile.path.clone(),
                         source,
                     })?;
-            let graph =
-                build_dependency_graph(artifact, version, parser.ecosystem(), &packages, &edges);
+            let graph = build_dependency_graph(
+                artifact,
+                version,
+                position,
+                parser.ecosystem(),
+                &packages,
+                &edges,
+            )?;
             // `report` is Copy — take it before draining nodes/edges into the
             // dedup fold so the per-lockfile counts still surface truthfully.
             let report = graph.report;
@@ -575,13 +629,9 @@ impl SurfaceWalker for LockfileWalker {
         root: &Utf8Path,
         artifact: &ArtifactRef,
         version: Snapshot,
+        position: IngestPosition,
     ) -> Result<BuildOutput, LockfileError> {
-        let mut out = BuildOutput::default();
-        for lockfile in self.discover(root, &SkipList::shipped())? {
-            out.nodes
-                .push(self.lockfile_node(artifact, version, &lockfile)?);
-        }
-        Ok(out)
+        LockfileWalker::walk(self, root, artifact, version, position)
     }
 
     fn walk_source(
@@ -589,13 +639,9 @@ impl SurfaceWalker for LockfileWalker {
         source: &SourceTree,
         artifact: &ArtifactRef,
         version: Snapshot,
+        position: IngestPosition,
     ) -> Result<BuildOutput, LockfileError> {
-        let mut out = BuildOutput::default();
-        for lockfile in self.discover_source(source, &SkipList::shipped())? {
-            out.nodes
-                .push(self.lockfile_node(artifact, version, &lockfile)?);
-        }
-        Ok(out)
+        LockfileWalker::walk_source(self, source, artifact, version, position)
     }
 }
 
@@ -689,11 +735,21 @@ mod tests {
         symlink("../.env.local", root.join("svc/Cargo.lock")).unwrap();
 
         let walked = LockfileWalker
-            .walk(&root, &artifact(), Snapshot::new(1))
+            .walk(
+                &root,
+                &artifact(),
+                Snapshot::new(1),
+                hylla_test_support::fixtures::fixture_position(),
+            )
             .expect("no env file is read");
         assert_eq!(names(&walked), ["Cargo.lock"]);
         let surface = LockfileWalker
-            .walk_surface(&root, &artifact(), Snapshot::new(1))
+            .walk_surface(
+                &root,
+                &artifact(),
+                Snapshot::new(1),
+                hylla_test_support::fixtures::fixture_position(),
+            )
             .expect("no env file is read");
         assert_eq!(names(&surface.output), ["Cargo.lock"]);
 
@@ -701,7 +757,12 @@ mod tests {
         std::fs::write(&control, "").unwrap();
         unreadable(&control);
         let err = LockfileWalker
-            .walk(&root, &artifact(), Snapshot::new(1))
+            .walk(
+                &root,
+                &artifact(),
+                Snapshot::new(1),
+                hylla_test_support::fixtures::fixture_position(),
+            )
             .expect_err("an unreadable lockfile fails the walk");
         assert!(
             matches!(&err, LockfileError::Read { path, .. } if *path == control),
@@ -726,11 +787,21 @@ mod tests {
             root.join("Cargo.lock"),
         ] {
             let err = LockfileWalker
-                .walk(&file_root, &artifact(), Snapshot::new(1))
+                .walk(
+                    &file_root,
+                    &artifact(),
+                    Snapshot::new(1),
+                    hylla_test_support::fixtures::fixture_position(),
+                )
                 .expect_err("a file root is refused");
             assert!(is_refused(&err, &file_root), "walk {file_root}: {err:?}");
             let err = LockfileWalker
-                .walk_surface(&file_root, &artifact(), Snapshot::new(1))
+                .walk_surface(
+                    &file_root,
+                    &artifact(),
+                    Snapshot::new(1),
+                    hylla_test_support::fixtures::fixture_position(),
+                )
                 .expect_err("a file root is refused");
             assert!(
                 is_refused(&err, &file_root),
@@ -746,7 +817,12 @@ mod tests {
         let source = SourceTree::open(&git_root, "main").expect("open");
         assert!(source.tracked_files().is_some(), "a git source");
         let tracked = LockfileWalker
-            .walk_source(&source, &artifact(), Snapshot::new(1))
+            .walk_source(
+                &source,
+                &artifact(),
+                Snapshot::new(1),
+                hylla_test_support::fixtures::fixture_position(),
+            )
             .expect("walk git source");
         assert_eq!(names(&tracked), ["Cargo.lock", "src/Cargo.lock"]);
     }
@@ -792,7 +868,12 @@ mod tests {
         std::fs::write(dir.path().join(name), fixture(fixture_rel)).unwrap();
         let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
         LockfileWalker
-            .walk_surface(&root, &artifact(), Snapshot::new(1))
+            .walk_surface(
+                &root,
+                &artifact(),
+                Snapshot::new(1),
+                hylla_test_support::fixtures::fixture_position(),
+            )
             .expect("walk_surface")
     }
 
@@ -893,7 +974,12 @@ mod tests {
         .unwrap();
         let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
         let err = LockfileWalker
-            .walk_surface(&root, &artifact(), Snapshot::new(1))
+            .walk_surface(
+                &root,
+                &artifact(),
+                Snapshot::new(1),
+                hylla_test_support::fixtures::fixture_position(),
+            )
             .expect_err("a yarn entry with no version is refused");
         assert!(
             matches!(&err, LockfileError::Manifest { path, .. } if path == "yarn.lock"),
@@ -914,7 +1000,12 @@ mod tests {
         .unwrap();
         let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
         let surface = LockfileWalker
-            .walk_surface(&root, &artifact(), Snapshot::new(1))
+            .walk_surface(
+                &root,
+                &artifact(),
+                Snapshot::new(1),
+                hylla_test_support::fixtures::fixture_position(),
+            )
             .expect("walk_surface");
         assert!(surface.output.nodes.is_empty(), "{:?}", kinds(&surface));
     }
@@ -933,7 +1024,12 @@ mod tests {
         let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
 
         let out = LockfileWalker
-            .walk(&root, &artifact(), Snapshot::new(1))
+            .walk(
+                &root,
+                &artifact(),
+                Snapshot::new(1),
+                hylla_test_support::fixtures::fixture_position(),
+            )
             .expect("walk repo tree");
 
         assert_eq!(out.nodes.len(), 2);
@@ -971,7 +1067,12 @@ mod tests {
         let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
 
         let out = LockfileWalker
-            .walk(&root, &artifact(), Snapshot::new(1))
+            .walk(
+                &root,
+                &artifact(),
+                Snapshot::new(1),
+                hylla_test_support::fixtures::fixture_position(),
+            )
             .expect("walk repo tree");
 
         let kinds: Vec<&str> = out.nodes.iter().map(|n| n.core.kind.as_str()).collect();
@@ -1026,7 +1127,12 @@ version = "2.0.0"
         let art = artifact();
 
         let surface = LockfileWalker
-            .walk_surface(&root, &art, Snapshot::new(1))
+            .walk_surface(
+                &root,
+                &art,
+                Snapshot::new(1),
+                hylla_test_support::fixtures::fixture_position(),
+            )
             .expect("walk_surface");
 
         // One report for the single Cargo.lock: root->a, a->b resolve (2 edges);
@@ -1046,6 +1152,7 @@ version = "2.0.0"
         storage
             .apply(ChangeSet {
                 scope: Scope::Artifact(art.clone()),
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: surface.output.nodes,
                 edges: surface.output.edges,
@@ -1133,7 +1240,12 @@ version = "2.0.1"
         let art = artifact();
 
         let surface = LockfileWalker
-            .walk_surface(&root, &art, Snapshot::new(1))
+            .walk_surface(
+                &root,
+                &art,
+                Snapshot::new(1),
+                hylla_test_support::fixtures::fixture_position(),
+            )
             .expect("walk_surface folds the shared identity, no error");
 
         // Two per-lockfile reports, each with its own 1 package-edge; the fold
@@ -1178,6 +1290,7 @@ version = "2.0.1"
         storage
             .apply(ChangeSet {
                 scope: Scope::Artifact(art.clone()),
+                position: hylla_test_support::fixtures::fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: surface.output.nodes,
                 edges: surface.output.edges,
@@ -1237,6 +1350,7 @@ version = "2.0.1"
                 structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
+            axes: hylla_test_support::fixtures::fixture_axes(),
             enrichment: None,
         }
     }
@@ -1309,6 +1423,7 @@ version = "2.0.1"
             veracity: None,
             span: None,
             version: SnapshotWindow::open(Snapshot::new(1)),
+            axes: hylla_test_support::fixtures::fixture_axes(),
         };
         let mut edges = Vec::new();
         let mut origin = HashMap::new();

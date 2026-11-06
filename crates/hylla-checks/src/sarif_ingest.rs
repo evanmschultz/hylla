@@ -13,8 +13,8 @@
 use futures::StreamExt;
 use hylla_findings::{Finding, FindingError, SourceLocation};
 use hylla_model::{
-    ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeIdBuilder,
-    NodeQuery, Scope, Snapshot, SnapshotWindow,
+    ArtifactRef, AxisWindows, ChangeSet, ConfidenceTier, Edge, EdgeFamily, IngestPosition, Node,
+    NodeCore, NodeIdBuilder, NodeQuery, Scope, Snapshot, SnapshotWindow, TemporalError,
 };
 use hylla_storage::{Storage, StorageError};
 use thiserror::Error;
@@ -43,6 +43,10 @@ pub enum IngestError {
     /// The underlying graph read/write failed.
     #[error("graph storage error while landing findings: {0}")]
     Storage(#[from] StorageError),
+    #[error("invalid finding publication position: {0}")]
+    Temporal(#[from] TemporalError),
+    #[error("SARIF landing requires a published ingest position for {0:?}")]
+    MissingPublicationPosition(ArtifactRef),
 }
 
 /// What [`land_findings`] actually did — every count is real, never a
@@ -62,7 +66,31 @@ pub struct LandReport {
     pub findings_unmatched: u64,
 }
 
-/// Lands `findings` onto `artifact`'s graph at `version`: one finding node
+/// Lands findings against the artifact's published ingest, without allocating an ingest.
+/// The edit clock remains independent of all three published axes.
+///
+/// # Errors
+/// Refuses a scope with no published ingest, or propagates storage and finding errors.
+pub async fn land_published_findings(
+    store: &dyn Storage,
+    artifact: &ArtifactRef,
+    version: Snapshot,
+    findings: &[Finding],
+) -> Result<LandReport, IngestError> {
+    if findings.is_empty() {
+        return Ok(LandReport::default());
+    }
+    let position = match store.ingest_producer_state(artifact).await? {
+        hylla_storage::IngestProducerState::Published(provenance) => provenance.position,
+        hylla_storage::IngestProducerState::FreshScope => {
+            return Err(IngestError::MissingPublicationPosition(artifact.clone()));
+        }
+    };
+    land_findings(store, artifact, version, position, findings).await
+}
+
+/// Lands `findings` onto `artifact`'s graph at the independent edit `version`
+/// and caller-resolved ingest `position`: one finding node
 /// per finding, edged to the code/doc node it resolves to by `(path,
 /// range)` when one exists.
 ///
@@ -83,11 +111,13 @@ pub async fn land_findings(
     store: &dyn Storage,
     artifact: &ArtifactRef,
     version: Snapshot,
+    position: IngestPosition,
     findings: &[Finding],
 ) -> Result<LandReport, IngestError> {
     if findings.is_empty() {
         return Ok(LandReport::default());
     }
+    let axes = AxisWindows::open(position)?;
     for finding in findings {
         finding.validate()?;
     }
@@ -163,6 +193,7 @@ pub async fn land_findings(
                 split_label: None,
                 structural_only: false,
             },
+            axes,
             version: SnapshotWindow::open(version),
             enrichment: None,
         });
@@ -179,6 +210,7 @@ pub async fn land_findings(
                 confidence_tier: ConfidenceTier::Inferred,
                 veracity: None,
                 span: None,
+                axes,
                 version: SnapshotWindow::open(version),
             });
             edged += 1;
@@ -190,6 +222,7 @@ pub async fn land_findings(
     let report = store
         .apply(ChangeSet {
             scope,
+            position,
             evict_file_paths: Vec::new(),
             nodes: cs_nodes,
             edges: cs_edges,
@@ -262,6 +295,18 @@ mod tests {
         }
     }
 
+    fn fixture_position() -> IngestPosition {
+        IngestPosition {
+            release: hylla_model::ReleasePosition {
+                scheme: hylla_model::ReleaseAxisScheme::SemverBitpack,
+                value: 3 << 42,
+                draft: false,
+            },
+            git: Some(83),
+            snapshot: hylla_model::IngestCount::try_from(19).unwrap(),
+        }
+    }
+
     fn node(name: &str, locator: Locator) -> Node {
         let artifact = artifact();
         Node {
@@ -278,6 +323,7 @@ mod tests {
                 split_label: None,
                 structural_only: false,
             },
+            axes: AxisWindows::open(fixture_position()).unwrap(),
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
         }

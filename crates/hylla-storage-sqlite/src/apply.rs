@@ -24,7 +24,7 @@ use hylla_storage::{
     CasExpectation, CasIntent, ConceptRefineWrite, EmbeddingFacet, EmbeddingOutcome,
     EmbeddingWrite, VeracityAnchor,
 };
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 
 use crate::{
     SqliteError, SqliteStorage,
@@ -125,6 +125,31 @@ impl SqliteStorage {
     /// - [`SqliteError::Backend`]/[`SqliteError::Json`] on a SQLite or
     ///   locator/enrichment serialization failure — the transaction is
     ///   dropped without committing, rolling back any partial work.
+    pub async fn apply_work_edit(
+        &self,
+        cs: ChangeSet<hylla_model::WorkEditPosition>,
+    ) -> Result<ApplyReport, SqliteError> {
+        self.apply_landing(cs, Landing::Anywhere, None).await
+    }
+
+    pub async fn apply_work_edit_forward(
+        &self,
+        cs: ChangeSet<hylla_model::WorkEditPosition>,
+        expect: CasExpectation,
+        receipts: Option<&[hylla_storage::WorkReceiptRoute]>,
+        addressed: Option<&[hylla_storage::WorkAddressedRoute]>,
+    ) -> Result<ApplyReport, SqliteError> {
+        self.apply_cas_with_summary_vector(
+            cs,
+            expect,
+            None,
+            Landing::AboveHighWater,
+            receipts.map(<[_]>::to_vec),
+            addressed.map(<[_]>::to_vec),
+        )
+        .await
+    }
+
     pub async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, SqliteError> {
         self.apply_landing(cs, Landing::Anywhere, None).await
     }
@@ -161,7 +186,7 @@ impl SqliteStorage {
 
     async fn apply_landing(
         &self,
-        cs: ChangeSet,
+        cs: ChangeSet<impl Copy + Into<hylla_model::OperationPosition> + Send + Sync + 'static>,
         landing: Landing,
         expected_mutation_epoch: Option<u64>,
     ) -> Result<ApplyReport, SqliteError> {
@@ -611,14 +636,18 @@ impl SqliteStorage {
 
     async fn apply_cas_with_summary_vector(
         &self,
-        cs: ChangeSet,
+        cs: ChangeSet<impl Copy + Into<hylla_model::OperationPosition> + Send + Sync + 'static>,
         expect: CasExpectation,
         summary_vector: Option<EmbeddingWrite>,
         landing: Landing,
         receipt_routes: Option<Vec<hylla_storage::WorkReceiptRoute>>,
         addressed_routes: Option<Vec<hylla_storage::WorkAddressedRoute>>,
     ) -> Result<ApplyReport, SqliteError> {
-        let batch_version = validate_batch(&cs)?;
+        let batch_version = if matches!(&expect.intent, CasIntent::EnrichmentSubmit { .. }) {
+            validate_batch_payload(&cs, None, true)?
+        } else {
+            validate_batch(&cs)?
+        };
 
         // H1 (runtime-proven BLOCKER): a CAS batch carrying TWO rows for one node
         // identity is a caller bug the ordered ON CONFLICT upsert would resolve as
@@ -870,7 +899,7 @@ impl SqliteStorage {
     fn apply_cas_attempt(
         &self,
         conn: &mut Connection,
-        cs: &ChangeSet,
+        cs: &ChangeSet<impl Copy + Into<hylla_model::OperationPosition>>,
         expect: &CasExpectation,
         batch_version: Option<Snapshot>,
         options: CasAttemptOptions<'_>,
@@ -962,6 +991,9 @@ impl SqliteStorage {
         if let Some(artifact) = artifact {
             reject_applied_checkpoint(&tx, artifact, "apply_cas")?;
         }
+        if matches!(&expect.intent, CasIntent::EnrichmentSubmit { .. }) {
+            validate_enrichment_position(&tx, cs)?;
+        }
         cas_gate(
             &tx,
             scope_kind,
@@ -1023,6 +1055,7 @@ impl SqliteStorage {
         {
             let mut corpus_cs = ChangeSet {
                 scope: Scope::Corpus,
+                position: cs.position,
                 evict_file_paths: Vec::new(),
                 nodes: vec![mint.node.clone()],
                 edges: Vec::new(),
@@ -1315,7 +1348,9 @@ fn reject_working_frontier(
 /// [`SqliteError::WorkingBandApply`] carrying the first offending snapshot (its
 /// `version_start` field is the window-end value when the end is the offender —
 /// the offending snapshot, not necessarily a start).
-fn reject_working_band(cs: &ChangeSet) -> Result<(), SqliteError> {
+fn reject_working_band(
+    cs: &ChangeSet<impl Copy + Into<hylla_model::OperationPosition>>,
+) -> Result<(), SqliteError> {
     // Flatten each window to BOTH its ends: a committed start closed into the
     // working band is a reconcile-resurrection hazard, not just a working start.
     let node_snaps = cs
@@ -1360,7 +1395,9 @@ fn reject_working_band(cs: &ChangeSet) -> Result<(), SqliteError> {
 ///
 /// # Errors
 /// [`SqliteError::WorkingBandApply`] carrying the first offending edge snapshot.
-fn reject_working_band_edges(cs: &ChangeSet) -> Result<(), SqliteError> {
+fn reject_working_band_edges(
+    cs: &ChangeSet<impl Copy + Into<hylla_model::OperationPosition>>,
+) -> Result<(), SqliteError> {
     let offender = cs
         .edges
         .iter()
@@ -1412,7 +1449,9 @@ fn reject_working_band_edges(cs: &ChangeSet) -> Result<(), SqliteError> {
 ///
 /// # Errors
 /// [`SqliteError::CasDrift`] naming the first node closed into a working band.
-fn reject_structural_pre_closed_working_end(cs: &ChangeSet) -> Result<(), SqliteError> {
+fn reject_structural_pre_closed_working_end(
+    cs: &ChangeSet<impl Copy + Into<hylla_model::OperationPosition>>,
+) -> Result<(), SqliteError> {
     if let Some(n) = cs
         .nodes
         .iter()
@@ -1446,7 +1485,9 @@ fn reject_structural_pre_closed_working_end(cs: &ChangeSet) -> Result<(), Sqlite
 ///
 /// # Errors
 /// [`SqliteError::CasDrift`] naming the first corpus-scoped working-band node.
-fn reject_corpus_scope_working_band(cs: &ChangeSet) -> Result<(), SqliteError> {
+fn reject_corpus_scope_working_band(
+    cs: &ChangeSet<impl Copy + Into<hylla_model::OperationPosition>>,
+) -> Result<(), SqliteError> {
     if matches!(cs.scope, Scope::Artifact(_)) {
         return Ok(());
     }
@@ -1514,7 +1555,7 @@ fn reject_structural_working_band_authority(
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
-    cs: &ChangeSet,
+    cs: &ChangeSet<impl Copy + Into<hylla_model::OperationPosition>>,
 ) -> Result<(), SqliteError> {
     // Committed-only re-ingest carries no working row — nothing to gate, skip the
     // head read entirely.
@@ -1627,7 +1668,9 @@ fn reject_structural_working_band_authority(
 ///
 /// Returns `Some((id, detail))` naming the first duplicate (edge names its
 /// `from`), or `None` when every identity is unique.
-fn find_duplicate_identity(cs: &ChangeSet) -> Option<(NodeId, String)> {
+fn find_duplicate_identity(
+    cs: &ChangeSet<impl Copy + Into<hylla_model::OperationPosition>>,
+) -> Option<(NodeId, String)> {
     let mut seen: BTreeSet<&NodeId> = BTreeSet::new();
     for node in &cs.nodes {
         if !seen.insert(&node.core.id) {
@@ -1678,7 +1721,7 @@ fn find_duplicate_identity(cs: &ChangeSet) -> Option<(NodeId, String)> {
 /// to advance (or is absent from the batch — an anchored node whose veracity the
 /// caller claims to write MUST be present to write it).
 fn reject_non_advancing_veracity(
-    cs: &ChangeSet,
+    cs: &ChangeSet<impl Copy + Into<hylla_model::OperationPosition>>,
     anchors: &BTreeMap<NodeId, VeracityAnchor>,
 ) -> Result<(), SqliteError> {
     for (id, anchor) in anchors {
@@ -1725,7 +1768,7 @@ fn reject_non_advancing_veracity(
 /// counter monotonic-by-one so a re-submitted stale payload cannot masquerade as
 /// a fresh review.
 fn validate_enrichment_submit_batch(
-    cs: &ChangeSet,
+    cs: &ChangeSet<impl Copy + Into<hylla_model::OperationPosition>>,
     gated_id: &NodeId,
     expected_version_start: Snapshot,
     expected_content_fingerprint: &hylla_model::HashHex,
@@ -1834,7 +1877,7 @@ fn validate_enrichment_submit_batch(
 /// second scope as narrow as the first: one open, committed, trim-nonblank
 /// `concept.Concept` row, at the gated identity, carrying nothing else.
 fn validate_concept_mint(
-    cs: &ChangeSet,
+    cs: &ChangeSet<impl Copy + Into<hylla_model::OperationPosition>>,
     gated_id: &NodeId,
     anchors: &BTreeMap<NodeId, hylla_storage::traits::ConceptMutationAnchor>,
     retirements: &BTreeSet<NodeId>,
@@ -1931,7 +1974,7 @@ fn validate_concept_mint(
 /// guard prevents an otherwise-valid anchor from authorizing unrelated graph
 /// writes ("CAS smuggling").
 fn validate_concept_mutation_batch(
-    cs: &ChangeSet,
+    cs: &ChangeSet<impl Copy + Into<hylla_model::OperationPosition>>,
     gated_id: &NodeId,
     anchors: &BTreeMap<NodeId, hylla_storage::traits::ConceptMutationAnchor>,
     retirements: &BTreeSet<NodeId>,
@@ -2161,17 +2204,31 @@ fn validate_concept_mutation_batch(
 /// - [`SqliteError::Validation`] if `cs` fails its own validation.
 /// - [`SqliteError::ScopeMismatch`] if any node/edge declares a foreign scope.
 /// - [`SqliteError::EvictionRequiresVersion`] if evictions carry no version.
-fn validate_batch(cs: &ChangeSet) -> Result<Option<Snapshot>, SqliteError> {
+fn validate_batch(
+    cs: &ChangeSet<impl Copy + Into<hylla_model::OperationPosition>>,
+) -> Result<Option<Snapshot>, SqliteError> {
     validate_batch_at(cs, None)
 }
 
 /// [`validate_batch`] for a caller that knows the version its batch writes
 /// at: an eviction-only batch closes at `declared` instead of being refused.
 fn validate_batch_at(
-    cs: &ChangeSet,
+    cs: &ChangeSet<impl Copy + Into<hylla_model::OperationPosition>>,
     declared: Option<Snapshot>,
 ) -> Result<Option<Snapshot>, SqliteError> {
-    cs.validate()?;
+    validate_batch_payload(cs, declared, false)
+}
+
+fn validate_batch_payload(
+    cs: &ChangeSet<impl Copy + Into<hylla_model::OperationPosition>>,
+    declared: Option<Snapshot>,
+    enrichment: bool,
+) -> Result<Option<Snapshot>, SqliteError> {
+    if enrichment {
+        cs.validate_enrichment_payload()?;
+    } else {
+        cs.validate()?;
+    }
 
     for node in &cs.nodes {
         if node.core.scope != cs.scope {
@@ -2213,7 +2270,9 @@ fn validate_batch_at(
 /// Keeping this as one helper prevents the journal path from accepting a
 /// batch shape ordinary `apply` rejects (duplicate identity or working-band
 /// content) while letting both callers open their own transaction boundary.
-pub(crate) fn prevalidate_apply_batch(cs: &ChangeSet) -> Result<Option<Snapshot>, SqliteError> {
+pub(crate) fn prevalidate_apply_batch(
+    cs: &ChangeSet<impl Copy + Into<hylla_model::OperationPosition>>,
+) -> Result<Option<Snapshot>, SqliteError> {
     prevalidate_apply_batch_at(cs, None)
 }
 
@@ -2221,7 +2280,7 @@ pub(crate) fn prevalidate_apply_batch(cs: &ChangeSet) -> Result<Option<Snapshot>
 /// before its rows are read: an ingest candidate writes every row at its
 /// candidate snapshot, so a re-ingest that only drops files still closes them.
 pub(crate) fn prevalidate_apply_batch_at(
-    cs: &ChangeSet,
+    cs: &ChangeSet<impl Copy + Into<hylla_model::OperationPosition>>,
     declared: Option<Snapshot>,
 ) -> Result<Option<Snapshot>, SqliteError> {
     let batch_version = validate_batch_at(cs, declared)?;
@@ -2245,7 +2304,7 @@ pub(crate) fn prevalidate_apply_batch_at(
 /// before committing.
 pub(crate) fn write_prevalidated_batch(
     tx: &Connection,
-    cs: &ChangeSet,
+    cs: &ChangeSet<impl Copy + Into<hylla_model::OperationPosition>>,
     batch_version: Option<Snapshot>,
 ) -> Result<ApplyReport, SqliteError> {
     let (scope_kind, artifact_id, branch) = scope_columns(&cs.scope);
@@ -2292,7 +2351,7 @@ pub(crate) fn write_prevalidated_batch(
 /// [`SqliteError::Json`] on a SQLite or serialization failure.
 fn write_batch(
     tx: &Connection,
-    cs: &ChangeSet,
+    cs: &ChangeSet<impl Copy + Into<hylla_model::OperationPosition>>,
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
@@ -2336,6 +2395,7 @@ fn write_batch(
             artifact_id,
             branch,
             node,
+            cs.position.into(),
             enforce_non_overlap,
             probes.nodes,
         )?;
@@ -2360,6 +2420,7 @@ fn write_batch(
             artifact_id,
             branch,
             edge,
+            cs.position.into(),
             enforce_non_overlap,
             probes.edges,
         )?;
@@ -2452,7 +2513,7 @@ pub(crate) const APPLY_STATEMENTS: usize = 30;
 ///   path, AF7(b) probe6).
 fn evict_paths(
     tx: &Connection,
-    cs: &ChangeSet,
+    cs: &ChangeSet<impl Copy + Into<hylla_model::OperationPosition>>,
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
@@ -2594,9 +2655,9 @@ fn evict_paths(
             }
             SnapshotWindow::open(Snapshot::new(open_start)).close(close_at)?;
             tx.prepare_cached(
-                "UPDATE nodes SET version_end = ?1
+                "UPDATE nodes SET edit_end = ?1, version_end = ?7, git_end = ?8, snapshot_end = ?9
                  WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                   AND node_id = ?5 AND version_start = ?6 AND version_end IS NULL",
+                   AND node_id = ?5 AND edit_start = ?6 AND snapshot_end = 9223372036854775807 AND edit_end IS NULL",
             )?
             .execute((
                 close_at.value(),
@@ -2605,6 +2666,9 @@ fn evict_paths(
                 branch,
                 node_id.as_str(),
                 open_start,
+                close_axis_ends(cs.position.into(), close_at)?.0,
+                close_axis_ends(cs.position.into(), close_at)?.1,
+                close_axis_ends(cs.position.into(), close_at)?.2,
             ))?;
             windows_closed += 1;
             retired_embedding_windows.insert(crate::reads::parse_node_id(&node_id)?, close_at);
@@ -2650,9 +2714,9 @@ fn evict_paths(
 /// order instead of its index, once per evicted path and over every closed
 /// row the scope has ever held. [`open_rows_in_scope`] keeps each row once.
 fn evict_drain_sql() -> (String, String) {
-    const OPEN_IN_SCOPE: &str = "SELECT node_id, version_start FROM nodes
+    const OPEN_IN_SCOPE: &str = "SELECT node_id, edit_start FROM nodes
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                   AND version_end IS NULL";
+                   AND snapshot_end = 9223372036854775807 AND edit_end IS NULL";
     let locator_sql = format!("{OPEN_IN_SCOPE} AND file_path = ?4");
     let union_sql = format!(
         "{locator_sql}
@@ -2764,10 +2828,10 @@ const INGEST_OWNED_OUTBOUND_KINDS: &[(&str, &str)] = &[
 /// any provenance; `readded_present` = batch-restated-open (identity-seeded,
 /// evicting batches only) → OUTBOUND only, gated to
 /// [`INGEST_OWNED_OUTBOUND_KINDS`].
-struct IncidentCloseCtx<'a> {
+struct IncidentCloseCtx<'a, P> {
     /// The batch being applied — its `edges` decide which incident edges the batch
     /// RE-OPENS/RE-STATES (skipped here, [`apply_edge`]'s to close).
-    cs: &'a ChangeSet,
+    cs: &'a ChangeSet<P>,
     /// Scope-triple columns keying the `edges` table probe.
     scope_kind: &'a str,
     artifact_id: &'a str,
@@ -2822,7 +2886,10 @@ struct IncidentCloseCtx<'a> {
 ///
 /// # Panics on unknown kinds? No — the gate is an ALLOWLIST membership test, so an
 /// edge kind ingest does not own simply survives (the safe direction).
-fn close_incident_edges(tx: &Connection, ctx: IncidentCloseCtx<'_>) -> Result<u64, SqliteError> {
+fn close_incident_edges(
+    tx: &Connection,
+    ctx: IncidentCloseCtx<'_, impl Copy + Into<hylla_model::OperationPosition>>,
+) -> Result<u64, SqliteError> {
     let IncidentCloseCtx {
         cs,
         scope_kind,
@@ -2879,9 +2946,9 @@ fn close_incident_edges(tx: &Connection, ctx: IncidentCloseCtx<'_>) -> Result<u6
     for (node_id, columns, ingest_owned_only) in probes {
         for &column in columns {
             let sql = format!(
-                "SELECT from_id, to_id, edge_family, relation_kind, version_start FROM edges
+                "SELECT from_id, to_id, edge_family, relation_kind, edit_start FROM edges
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                   AND {column} = ?4 AND version_end IS NULL"
+                   AND {column} = ?4 AND snapshot_end = 9223372036854775807 AND edit_end IS NULL"
             );
             let mut stmt = tx.prepare_cached(&sql)?;
             let mut rows = stmt.query((scope_kind, artifact_id, branch, node_id))?;
@@ -2968,10 +3035,10 @@ fn close_incident_edges(tx: &Connection, ctx: IncidentCloseCtx<'_>) -> Result<u6
         )?;
         SnapshotWindow::open(Snapshot::new(open_start)).close(close_at)?;
         tx.prepare_cached(
-            "UPDATE edges SET version_end = ?1
+            "UPDATE edges SET edit_end = ?1, version_end = ?10, git_end = ?11, snapshot_end = ?12
              WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                AND from_id = ?5 AND to_id = ?6 AND edge_family = ?7 AND relation_kind = ?8
-               AND version_start = ?9 AND version_end IS NULL",
+               AND edit_start = ?9 AND snapshot_end = 9223372036854775807 AND edit_end IS NULL",
         )?
         .execute((
             close_at.value(),
@@ -2983,6 +3050,9 @@ fn close_incident_edges(tx: &Connection, ctx: IncidentCloseCtx<'_>) -> Result<u6
             edge_family.as_str(),
             relation_kind.as_str(),
             open_start,
+            close_axis_ends(cs.position.into(), close_at)?.0,
+            close_axis_ends(cs.position.into(), close_at)?.1,
+            close_axis_ends(cs.position.into(), close_at)?.2,
         ))?;
         windows_closed += 1;
     }
@@ -2994,7 +3064,7 @@ fn close_incident_edges(tx: &Connection, ctx: IncidentCloseCtx<'_>) -> Result<u6
 pub(crate) const GRAFT_CARRYFORWARD_SQL: &str =
     "SELECT enrichment_json, veracity, embedding_rejected, structural_only FROM nodes
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-                   AND version_end IS NULL";
+                   AND snapshot_end = 9223372036854775807 AND edit_end IS NULL";
 
 /// For every intent except [`CasIntent::EnrichmentSubmit`], replaces every batch
 /// node's `enrichment` (and, under [`CasIntent::Structural`], its `veracity`)
@@ -3026,6 +3096,42 @@ pub(crate) const GRAFT_CARRYFORWARD_SQL: &str =
 /// # Errors
 /// [`SqliteError::Backend`]/[`SqliteError::Json`] on a SQLite or
 /// enrichment-deserialization failure.
+fn validate_enrichment_position(
+    tx: &Connection,
+    cs: &ChangeSet<impl Copy + Into<hylla_model::OperationPosition>>,
+) -> Result<(), SqliteError> {
+    let Scope::Artifact(artifact) = &cs.scope else {
+        return Err(hylla_storage::IngestPositionError::MissingRequired(
+            "artifact-scoped enrichment provenance",
+        )
+        .into());
+    };
+    let state = crate::temporal::producer_state(tx, artifact)?;
+    if let hylla_storage::IngestProducerState::Published(provenance) = state {
+        if hylla_model::OperationPosition::Corpus(provenance.position) == cs.position.into() {
+            return Ok(());
+        }
+    }
+    // A known finalized receipt remains valid even if the producer head changes.
+    // Row/content CAS, not clock freshness, decides whether a summary is stale.
+    let raw: Option<String> = tx
+        .query_row(
+            "SELECT ingest_provenance FROM ingest_checkpoints
+         WHERE artifact_id = ?1 AND branch = ?2 AND state = 'finalized'",
+            (artifact.artifact_id.as_str(), artifact.branch.as_str()),
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(raw) = raw
+        && hylla_model::OperationPosition::Corpus(
+            crate::temporal::decode_provenance(&raw)?.position,
+        ) == cs.position.into()
+    {
+        return Ok(());
+    }
+    Err(hylla_storage::IngestPositionError::CandidateConflict.into())
+}
+
 fn graft_open_carryforward(
     tx: &Connection,
     scope_kind: &str,
@@ -3053,10 +3159,12 @@ fn graft_open_carryforward(
                             locator_json,
                             CAST(content AS BLOB) AS content,
                             veracity, embedding_rejected, external_calls_json,
-                            split_label_json, structural_only
+                            split_label_json, structural_only,
+                            version_start, version_end, git_start, git_end,
+                            snapshot_start, snapshot_end
                      FROM nodes
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-                       AND version_end IS NULL",
+                       AND snapshot_end = 9223372036854775807 AND edit_end IS NULL",
         )?;
         for node in nodes {
             let mut rows = stmt.query((scope_kind, artifact_id, branch, node.core.id.as_str()))?;
@@ -3071,6 +3179,16 @@ fn graft_open_carryforward(
                 .unwrap_or_default();
             node.core.split_label = crate::reads::split_label_from(row.get(7)?)?;
             node.core.structural_only = crate::reads::structural_only_from(row.get(8)?)?;
+            node.axes = hylla_model::WindowEndpoints {
+                version_start: row.get(9)?,
+                version_end: row.get(10)?,
+                git_start: row.get(11)?,
+                git_end: row.get(12)?,
+                snapshot_start: row.get(13)?,
+                snapshot_end: row.get(14)?,
+            }
+            .try_into()
+            .map_err(|error: hylla_model::TemporalError| SqliteError::Validation(error.into()))?;
             // `kind`/`name` are NOT NULL in the schema, so a NULL here is
             // corruption rather than an absent value.
             node.core.kind = crate::text::blob_text(row, 0, "kind")?
@@ -3194,7 +3312,7 @@ fn reject_existing_edges_from(
 /// # Errors
 /// [`SqliteError::CasDrift`] with [`CasDriftCause::MalformedIntent`].
 fn validate_create_group_batch(
-    cs: &ChangeSet,
+    cs: &ChangeSet<impl Copy + Into<hylla_model::OperationPosition>>,
     gated: &NodeId,
     anchors: &BTreeMap<NodeId, VeracityAnchor>,
     moves: &BTreeMap<NodeId, String>,
@@ -3381,10 +3499,10 @@ fn open_edge_start(
     edge: &Edge,
 ) -> Result<Option<i64>, SqliteError> {
     let mut stmt = tx.prepare_cached(
-        "SELECT version_start FROM edges
+        "SELECT edit_start FROM edges
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                AND from_id = ?4 AND to_id = ?5 AND edge_family = ?6 AND relation_kind = ?7
-               AND version_end IS NULL",
+               AND snapshot_end = 9223372036854775807 AND edit_end IS NULL",
     )?;
     let mut rows = stmt.query(rusqlite::params![
         scope_kind,
@@ -3423,18 +3541,18 @@ fn gate_initialize_content(
         // `content` casts to BLOB so the blankness gate below sees the whole
         // stored value: content may legally begin with U+0000 (`crate::text`),
         // and a populated row read short would look blank and be healed over.
-        "SELECT version_start, version_end, CAST(content AS BLOB) AS content
+        "SELECT edit_start, (snapshot_end = 9223372036854775807 AND edit_end IS NULL), CAST(content AS BLOB) AS content
              FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-             ORDER BY version_start",
+             ORDER BY edit_start",
     )?;
     let mut rows = stmt.query((scope_kind, artifact_id, branch, node_id.as_str()))?;
     let mut physical_rows = 0_u64;
     let mut open_row: Option<(i64, Option<String>)> = None;
     while let Some(row) = rows.next()? {
         physical_rows += 1;
-        let version_end: Option<i64> = row.get(1)?;
-        if version_end.is_none() {
+        let is_open: bool = row.get(1)?;
+        if is_open {
             if open_row.is_some() {
                 return Err(SqliteError::CasDrift {
                     id: node_id.clone(),
@@ -3758,10 +3876,10 @@ fn cas_gate(
             //     edit and no committed grounding claim can be made about it.
             let mut live_children = BTreeSet::<NodeId>::new();
             let mut stmt = tx.prepare_cached(
-                "SELECT to_id, version_start FROM edges
+                "SELECT to_id, edit_start FROM edges
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                        AND from_id = ?4 AND edge_family = 'contains'
-                       AND version_end IS NULL",
+                       AND snapshot_end = 9223372036854775807 AND edit_end IS NULL",
             )?;
             let mut rows =
                 stmt.query((scope_kind, artifact_id, branch, expect.node_id.as_str()))?;
@@ -3978,7 +4096,7 @@ fn reject_dangling_edges<'a>(
     let mut stmt = tx.prepare_cached(
         "SELECT from_id, to_id, relation_kind FROM edges
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                   AND version_end IS NULL AND (from_id = ?4 OR to_id = ?4)
+                   AND snapshot_end = 9223372036854775807 AND edit_end IS NULL AND (from_id = ?4 OR to_id = ?4)
                  LIMIT 1",
     )?;
     for id in retired {
@@ -4035,7 +4153,7 @@ fn reject_stale_landing(
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
-    cs: &ChangeSet,
+    cs: &ChangeSet<impl Copy + Into<hylla_model::OperationPosition>>,
 ) -> Result<(), SqliteError> {
     let high = crate::reads::scope_high_water(tx, scope_kind, artifact_id, branch, None)?;
     let landing = |window: SnapshotWindow| window.version_end.unwrap_or(window.version_start);
@@ -4071,7 +4189,7 @@ fn reject_stale_landing(
 /// [`SqliteError::CasDrift`] (`MalformedIntent`) naming the first offence, or
 /// [`SqliteError::WorkingBandApply`] for a working-band snapshot.
 fn validate_retire_batch(
-    cs: &ChangeSet,
+    cs: &ChangeSet<impl Copy + Into<hylla_model::OperationPosition>>,
     gated: &NodeId,
     anchors: &BTreeMap<NodeId, hylla_storage::RetireAnchor>,
 ) -> Result<(), SqliteError> {
@@ -4147,7 +4265,7 @@ fn live_alias_inventory(
         "SELECT from_id FROM edges
              WHERE scope_kind = 'corpus' AND artifact_id = '' AND branch = ''
                AND to_id = ?1 AND edge_family = 'depends_on'
-               AND relation_kind = 'alias-of' AND version_end IS NULL
+               AND relation_kind = 'alias-of' AND snapshot_end = 9223372036854775807 AND edit_end IS NULL
              ORDER BY from_id",
     )?;
     let mut rows = stmt.query([concept_id.as_str()])?;
@@ -4448,11 +4566,11 @@ fn live_alias_projections(
     alias_id: &NodeId,
 ) -> Result<Vec<LiveAliasProjection>, SqliteError> {
     let mut stmt = tx.prepare_cached(
-        "SELECT to_id, version_start FROM edges
+        "SELECT to_id, edit_start FROM edges
              WHERE scope_kind = 'corpus' AND artifact_id = '' AND branch = ''
                AND from_id = ?1 AND edge_family = 'depends_on'
-               AND relation_kind = 'alias-of' AND version_end IS NULL
-             ORDER BY to_id, version_start",
+               AND relation_kind = 'alias-of' AND snapshot_end = 9223372036854775807 AND edit_end IS NULL
+             ORDER BY to_id, edit_start",
     )?;
     let mut rows = stmt.query([alias_id.as_str()])?;
     let mut projections = Vec::new();
@@ -4477,7 +4595,7 @@ fn first_live_expresses_member(
     let mut stmt = tx.prepare_cached(
         "SELECT from_id FROM edges
              WHERE to_id = ?1 AND edge_family = 'depends_on'
-               AND relation_kind = 'expresses' AND version_end IS NULL
+               AND relation_kind = 'expresses' AND snapshot_end = 9223372036854775807 AND edit_end IS NULL
              ORDER BY scope_kind, artifact_id, branch, from_id
              LIMIT 1",
     )?;
@@ -4508,9 +4626,9 @@ fn open_row_version_start(
     node_id: &NodeId,
 ) -> Result<Option<i64>, SqliteError> {
     let mut stmt = tx.prepare_cached(
-        "SELECT version_start FROM nodes
+        "SELECT edit_start FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-               AND version_end IS NULL",
+               AND snapshot_end = 9223372036854775807 AND edit_end IS NULL",
     )?;
     let mut rows = stmt.query((scope_kind, artifact_id, branch, node_id.as_str()))?;
     match rows.next()? {
@@ -4565,13 +4683,13 @@ impl OpenCasRow {
 /// Every raw-text column the anchors cover casts to BLOB so they see the bytes
 /// that were written: `kind`, `name` (a tier-2 node's is its whole source
 /// expression) and `content` may each legally contain U+0000 (`crate::text`).
-pub(crate) const OPEN_CAS_ROW_SQL: &str = "SELECT version_start, locator_json,
+pub(crate) const OPEN_CAS_ROW_SQL: &str = "SELECT edit_start, locator_json,
                     CAST(kind AS BLOB) AS kind,
                     CAST(name AS BLOB) AS name,
                     CAST(content AS BLOB) AS content, enrichment_json
              FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-               AND version_end IS NULL";
+               AND snapshot_end = 9223372036854775807 AND edit_end IS NULL";
 
 /// Reads the SINGLE currently-open row for `node_id` inside the caller's
 /// `IMMEDIATE` transaction — the shared read every [`cas_gate`] anchor check is
@@ -4635,13 +4753,13 @@ fn describe_window(start: i64, end: Option<i64>) -> String {
 }
 
 /// The closed-history read [`reject_closed_window_overlap`] makes.
-pub(crate) const CLOSED_WINDOW_OVERLAP_SQL: &str = "SELECT version_start, version_end FROM nodes
+pub(crate) const CLOSED_WINDOW_OVERLAP_SQL: &str = "SELECT edit_start, edit_end FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-               AND version_end IS NOT NULL
-               AND version_start <> ?5
-               AND ?5 < version_end
-               AND (?6 IS NULL OR version_start < ?6)
-             ORDER BY version_start
+               AND edit_end IS NOT NULL
+               AND edit_start <> ?5
+               AND ?5 < edit_end
+               AND (?6 IS NULL OR edit_start < ?6)
+             ORDER BY edit_start
              LIMIT 1";
 
 /// Refuses an incoming node window that INTERSECTS an already-CLOSED window of
@@ -4703,9 +4821,10 @@ const NODE_UPSERT_SQL: &str = "INSERT INTO nodes
             (scope_kind, artifact_id, branch, node_id, kind, name, file_path,
              locator_json, version_start, version_end, enrichment_json,
              enrichment_status, review_due, review_pass, content, veracity,
-             embedding_rejected, external_calls_json, split_label_json, structural_only)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
-         ON CONFLICT (scope_kind, artifact_id, branch, node_id, version_start) DO UPDATE SET
+             embedding_rejected, external_calls_json, split_label_json, structural_only,
+             git_start, git_end, snapshot_start, snapshot_end, edit_start, edit_end)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)
+         ON CONFLICT (scope_kind, artifact_id, branch, node_id, edit_start) DO UPDATE SET
             kind = excluded.kind,
             name = excluded.name,
             file_path = excluded.file_path,
@@ -4720,15 +4839,19 @@ const NODE_UPSERT_SQL: &str = "INSERT INTO nodes
             embedding_rejected = excluded.embedding_rejected,
             external_calls_json = excluded.external_calls_json,
             split_label_json = excluded.split_label_json,
-            structural_only = excluded.structural_only";
+            structural_only = excluded.structural_only,
+            git_end = excluded.git_end,
+            snapshot_end = excluded.snapshot_end,
+            edit_end = excluded.edit_end";
 
 /// The edge row write, as [`NODE_UPSERT_SQL`] is the node's.
 const EDGE_UPSERT_SQL: &str = "INSERT INTO edges
             (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind,
              algo_provenance, confidence, confidence_tier, veracity, version_start, version_end,
-             span_ordinal, span_start, span_end)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
-         ON CONFLICT (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind, version_start)
+             span_ordinal, span_start, span_end,
+             git_start, git_end, snapshot_start, snapshot_end, edit_start, edit_end)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
+         ON CONFLICT (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind, edit_start)
          DO UPDATE SET
             algo_provenance = excluded.algo_provenance,
             confidence = excluded.confidence,
@@ -4737,12 +4860,29 @@ const EDGE_UPSERT_SQL: &str = "INSERT INTO edges
             version_end = excluded.version_end,
             span_ordinal = excluded.span_ordinal,
             span_start = excluded.span_start,
-            span_end = excluded.span_end";
+            span_end = excluded.span_end,
+            git_end = excluded.git_end,
+            snapshot_end = excluded.snapshot_end,
+            edit_end = excluded.edit_end";
+
+/// A historical WORK row closes at its successor's start, not the batch's edit.
+fn close_axis_ends(
+    position: hylla_model::OperationPosition,
+    close_at: Snapshot,
+) -> Result<(i64, i64, i64), hylla_model::TemporalError> {
+    match position {
+        hylla_model::OperationPosition::Corpus(_) => position.starts(),
+        hylla_model::OperationPosition::WorkEdit(_) => {
+            hylla_model::OperationPosition::from(hylla_model::WorkEditPosition { edit: close_at })
+                .starts()
+        }
+    }
+}
 
 /// The open-window read every node row of a scope holding rows makes first.
-pub(crate) const OPEN_NODE_WINDOW_SQL: &str = "SELECT version_start FROM nodes
+pub(crate) const OPEN_NODE_WINDOW_SQL: &str = "SELECT edit_start FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-               AND version_end IS NULL";
+               AND snapshot_end = 9223372036854775807 AND edit_end IS NULL";
 
 /// Closes any open prior window for `node`'s identity, then upserts its row
 /// at its own `version_start`. Returns how many rows the close step
@@ -4756,6 +4896,7 @@ fn apply_node(
     artifact_id: &str,
     branch: &str,
     node: &Node,
+    position: hylla_model::OperationPosition,
     enforce_non_overlap: bool,
     probe: bool,
 ) -> Result<u64, SqliteError> {
@@ -4763,6 +4904,15 @@ fn apply_node(
     let new_start = node.version.version_start.value();
 
     if enforce_non_overlap && probe {
+        let mut statement = tx.prepare_cached(
+            "SELECT version_start, git_start, snapshot_start FROM nodes
+             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+               AND node_id = ?4 AND edit_start = ?5",
+        )?;
+        let mut rows = statement.query((scope_kind, artifact_id, branch, node_id, new_start))?;
+        if let Some(row) = rows.next()? {
+            reject_changed_axis_starts(row, node.axes)?;
+        }
         reject_closed_window_overlap(
             tx,
             scope_kind,
@@ -4783,6 +4933,7 @@ fn apply_node(
             node_id,
             new_start,
             node.version.version_end.map(Snapshot::value),
+            position,
         )?
     } else {
         0
@@ -4799,13 +4950,32 @@ fn apply_node(
     Ok(closed)
 }
 
+/// An edit identity cannot silently retain different ingest coordinates from its payload.
+fn reject_changed_axis_starts(
+    row: &rusqlite::Row<'_>,
+    axes: hylla_model::AxisWindows,
+) -> Result<(), SqliteError> {
+    let stored: (i64, i64, i64) = (row.get(0)?, row.get(1)?, row.get(2)?);
+    let incoming = axes.endpoints();
+    if stored
+        != (
+            incoming.version_start,
+            incoming.git_start,
+            incoming.snapshot_start,
+        )
+    {
+        return Err(hylla_model::TemporalError::BatchPositionMismatch.into());
+    }
+    Ok(())
+}
+
 /// Rows per statement when a scope that holds no node row is written. The
 /// statement binds every column of every row, so this times the column count
 /// stays inside SQLite's bound-parameter limit, which a test checks.
 const FRESH_NODE_ROWS: usize = 500;
 
 /// The columns of one node row, as [`NODE_UPSERT_SQL`] binds them.
-const NODE_COLUMNS: usize = 20;
+const NODE_COLUMNS: usize = 26;
 
 /// The node row write for `rows` rows in one statement: the same columns and
 /// the same conflict rule as [`NODE_UPSERT_SQL`], whose text it is built from.
@@ -4919,8 +5089,8 @@ fn node_row(
         text(node.core.name.as_str()),
         opt_text(file_path),
         opt_text(locator_json),
-        Value::Integer(node.version.version_start.value()),
-        opt_int(version_end),
+        Value::Integer(node.axes.endpoints().version_start),
+        Value::Integer(node.axes.endpoints().version_end),
         opt_text(enrichment_json),
         opt_text(enrichment_status.map(str::to_owned)),
         opt_int(review_due),
@@ -4931,6 +5101,12 @@ fn node_row(
         opt_text(external_calls_json),
         opt_text(split_label_json),
         Value::Integer(structural_only),
+        Value::Integer(node.axes.endpoints().git_start),
+        Value::Integer(node.axes.endpoints().git_end),
+        Value::Integer(node.axes.endpoints().snapshot_start),
+        Value::Integer(node.axes.endpoints().snapshot_end),
+        Value::Integer(node.version.version_start.value()),
+        opt_int(version_end),
     ])
 }
 
@@ -4959,14 +5135,14 @@ fn reject_closed_edge_window_overlap(
     new_end: Option<i64>,
 ) -> Result<(), SqliteError> {
     let mut stmt = tx.prepare_cached(
-        "SELECT version_start, version_end FROM edges
+        "SELECT edit_start, edit_end FROM edges
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                AND from_id = ?4 AND to_id = ?5 AND edge_family = ?6 AND relation_kind = ?7
-               AND version_end IS NOT NULL
-               AND version_start <> ?8
-               AND ?8 < version_end
-               AND (?9 IS NULL OR version_start < ?9)
-             ORDER BY version_start
+               AND edit_end IS NOT NULL
+               AND edit_start <> ?8
+               AND ?8 < edit_end
+               AND (?9 IS NULL OR edit_start < ?9)
+             ORDER BY edit_start
              LIMIT 1",
     )?;
     let mut rows = stmt.query(rusqlite::params![
@@ -5011,6 +5187,7 @@ fn apply_edge(
     artifact_id: &str,
     branch: &str,
     edge: &Edge,
+    position: hylla_model::OperationPosition,
     enforce_non_overlap: bool,
     probe: bool,
 ) -> Result<u64, SqliteError> {
@@ -5025,6 +5202,25 @@ fn apply_edge(
     let new_start = edge.version.version_start.value();
 
     if enforce_non_overlap && probe {
+        let mut statement = tx.prepare_cached(
+            "SELECT version_start, git_start, snapshot_start FROM edges
+             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+               AND from_id = ?4 AND to_id = ?5 AND edge_family = ?6
+               AND relation_kind = ?7 AND edit_start = ?8",
+        )?;
+        let mut rows = statement.query((
+            scope_kind,
+            artifact_id,
+            branch,
+            from_id,
+            to_id,
+            edge_family,
+            relation_kind,
+            new_start,
+        ))?;
+        if let Some(row) = rows.next()? {
+            reject_changed_axis_starts(row, edge.axes)?;
+        }
         reject_closed_edge_window_overlap(
             tx,
             scope_kind,
@@ -5049,6 +5245,7 @@ fn apply_edge(
             relation_kind,
             new_start,
             edge.version.version_end.map(Snapshot::value),
+            position,
         )?
     } else {
         0
@@ -5074,11 +5271,17 @@ fn apply_edge(
             f64::from(edge.confidence),
             confidence_tier_str(edge.confidence_tier),
             veracity,
-            new_start,
-            version_end,
+            edge.axes.endpoints().version_start,
+            edge.axes.endpoints().version_end,
             span_ordinal,
             span_start,
             span_end,
+            edge.axes.endpoints().git_start,
+            edge.axes.endpoints().git_end,
+            edge.axes.endpoints().snapshot_start,
+            edge.axes.endpoints().snapshot_end,
+            new_start,
+            version_end,
         ])?;
 
     Ok(closed)
@@ -5117,6 +5320,7 @@ fn close_open_node_window(
     node_id: &str,
     new_start: i64,
     new_end: Option<i64>,
+    position: hylla_model::OperationPosition,
 ) -> Result<u64, SqliteError> {
     // Read and released before the close below writes the same table.
     let open_start: Option<i64> = {
@@ -5158,9 +5362,9 @@ fn close_open_node_window(
     SnapshotWindow::open(Snapshot::new(open_start)).close(Snapshot::new(new_start))?;
 
     tx.prepare_cached(
-        "UPDATE nodes SET version_end = ?1
+        "UPDATE nodes SET edit_end = ?1, version_end = ?7, git_end = ?8, snapshot_end = ?9
          WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4 AND node_id = ?5
-           AND version_start = ?6 AND version_end IS NULL",
+           AND edit_start = ?6 AND snapshot_end = 9223372036854775807 AND edit_end IS NULL",
     )?
     .execute((
         new_start,
@@ -5169,6 +5373,9 @@ fn close_open_node_window(
         branch,
         node_id,
         open_start,
+        close_axis_ends(position, Snapshot::new(new_start))?.0,
+        close_axis_ends(position, Snapshot::new(new_start))?.1,
+        close_axis_ends(position, Snapshot::new(new_start))?.2,
     ))?;
 
     Ok(1)
@@ -5196,14 +5403,15 @@ fn close_open_edge_window(
     relation_kind: &str,
     new_start: i64,
     new_end: Option<i64>,
+    position: hylla_model::OperationPosition,
 ) -> Result<u64, SqliteError> {
     // Read and released before the close below writes the same table.
     let open_start: Option<i64> = {
         let mut stmt = tx.prepare_cached(
-            "SELECT version_start FROM edges
+            "SELECT edit_start FROM edges
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                AND from_id = ?4 AND to_id = ?5 AND edge_family = ?6 AND relation_kind = ?7
-               AND version_end IS NULL",
+               AND snapshot_end = 9223372036854775807 AND edit_end IS NULL",
         )?;
         let mut rows = stmt.query((
             scope_kind,
@@ -5243,10 +5451,10 @@ fn close_open_edge_window(
     SnapshotWindow::open(Snapshot::new(open_start)).close(Snapshot::new(new_start))?;
 
     tx.prepare_cached(
-        "UPDATE edges SET version_end = ?1
+        "UPDATE edges SET edit_end = ?1, version_end = ?10, git_end = ?11, snapshot_end = ?12
          WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
            AND from_id = ?5 AND to_id = ?6 AND edge_family = ?7 AND relation_kind = ?8
-           AND version_start = ?9 AND version_end IS NULL",
+           AND edit_start = ?9 AND snapshot_end = 9223372036854775807 AND edit_end IS NULL",
     )?
     .execute((
         new_start,
@@ -5258,6 +5466,9 @@ fn close_open_edge_window(
         edge_family,
         relation_kind,
         open_start,
+        close_axis_ends(position, Snapshot::new(new_start))?.0,
+        close_axis_ends(position, Snapshot::new(new_start))?.1,
+        close_axis_ends(position, Snapshot::new(new_start))?.2,
     ))?;
 
     Ok(1)
@@ -5279,7 +5490,360 @@ mod tests {
     async fn store() -> SqliteStorage {
         let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
+        // CAS fixtures edit an already published image, never allocate an ingest.
         storage
+            .conn
+            .with_conn(|conn| {
+                let position = hylla_test_support::fixtures::fixture_position();
+                let git = hylla_storage::IngestGit::Tip {
+                    hash: "fixture-tip".into(),
+                    ordinal: 17,
+                };
+                crate::temporal::publish_provenance(
+                    conn,
+                    &artifact(),
+                    &hylla_storage::IngestProvenance {
+                        request: hylla_storage::IngestPositionRequest {
+                            scheme: position.release.scheme,
+                            release: Some(position.release.value),
+                            git: git.clone(),
+                        },
+                        position,
+                        last_actual_release: Some(position.release.value),
+                        git,
+                    },
+                )
+            })
+            .await
+            .expect("published fixture provenance");
+        storage
+    }
+
+    #[tokio::test]
+    async fn same_ingest_edits_keep_history_and_latest_head_cas() {
+        let storage = store().await;
+        let scope = Scope::Artifact(artifact());
+        let position = hylla_model::IngestPosition {
+            release: hylla_model::ReleasePosition {
+                scheme: hylla_model::ReleaseAxisScheme::SemverBitpack,
+                value: 3 << 42,
+                draft: false,
+            },
+            git: Some(83),
+            snapshot: hylla_model::IngestCount::try_from(19).expect("ingest count"),
+        };
+        let first = Snapshot::committed(2).expect("first edit");
+        let second = Snapshot::committed(3).expect("second edit");
+        let third = Snapshot::committed(4).expect("third edit");
+        let mut old = located_node(first.value(), "0000000000000001");
+        old.axes = hylla_model::AxisWindows::open(position).expect("independent axes");
+        old.core.content = Some("first image".into());
+        let mut initial = changeset_with(vec![old.clone()]);
+        initial.position = position;
+        storage.apply(initial).await.expect("initial image");
+        let mut latest = old.clone();
+        latest.version = SnapshotWindow::open(second);
+        latest.core.content = Some("second image".into());
+        let mut edit = changeset_with(vec![latest.clone()]);
+        edit.position = position;
+        storage
+            .apply(edit)
+            .await
+            .expect("second edit in same ingest");
+        let head = storage
+            .get_node(&scope, &latest.core.id)
+            .await
+            .expect("HEAD");
+        assert_eq!(head.core.content.as_deref(), Some("second image"));
+        assert_eq!(head.version.version_start, second);
+        assert_eq!(head.axes, latest.axes);
+        let marker = storage
+            .graph_head(Some(scope.clone()))
+            .await
+            .expect("HEAD counts");
+        assert_eq!(marker.node_count, 1);
+        let page = storage
+            .nodes_page(
+                hylla_model::NodeQuery {
+                    scope: Some(scope.clone()),
+                    ..Default::default()
+                },
+                std::num::NonZeroU32::new(1).expect("page size"),
+                None,
+            )
+            .await
+            .expect("HEAD page");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].version.version_start, second);
+        let historical = storage
+            .get_node_at(&scope, &latest.core.id, first)
+            .await
+            .expect("explicit edit history");
+        assert_eq!(historical.core.content.as_deref(), Some("first image"));
+        let history: Vec<(i64, Option<i64>, i64, i64)> = storage.conn.with_read(|conn| {
+            let mut statement = conn.prepare("SELECT edit_start, edit_end, snapshot_start, snapshot_end FROM nodes ORDER BY edit_start")?;
+            let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        }).await.expect("retained history");
+        assert_eq!(
+            history,
+            vec![
+                (first.value(), Some(second.value()), 19, 19),
+                (second.value(), None, 19, i64::MAX),
+            ]
+        );
+        latest.version = SnapshotWindow::open(third);
+        let mut cas = changeset_with(vec![latest.clone()]);
+        cas.position = position;
+        storage
+            .apply_cas(cas, expectation(second.value(), "0000000000000001"))
+            .await
+            .expect("CAS selects latest edit, not closed history");
+        let next_position = hylla_model::IngestPosition {
+            git: Some(84),
+            snapshot: hylla_model::IngestCount::try_from(20).expect("next ingest"),
+            ..position
+        };
+        latest.version = SnapshotWindow::open(Snapshot::committed(5).expect("next edit clock"));
+        latest.axes = hylla_model::AxisWindows::open(next_position).expect("next axes");
+        latest.core.content = Some("next ingest".into());
+        let mut next = changeset_with(vec![latest.clone()]);
+        next.position = next_position;
+        storage
+            .apply_forward(next)
+            .await
+            .expect("subsequent ingest");
+        let head = storage
+            .get_node(&scope, &latest.core.id)
+            .await
+            .expect("next HEAD");
+        assert_eq!(head.core.content.as_deref(), Some("next ingest"));
+        assert_eq!(head.axes, latest.axes);
+        let marker = storage
+            .graph_head(Some(scope))
+            .await
+            .expect("next HEAD counts");
+        assert_eq!(marker.node_count, 1);
+    }
+
+    #[tokio::test]
+    async fn same_edit_axis_mismatch_refuses_nodes_and_edges_without_mutation() {
+        for edge_only in [false, true] {
+            for axis in 0..3 {
+                let storage = store().await;
+                let start = Snapshot::committed(1).unwrap();
+                let mut source = located_node(start.value(), "0000000000000001");
+                source.core.content = Some("original".into());
+                let target = located_node_seg("target", start.value(), "0000000000000002");
+                let edge = edge_at("target", start.value(), None);
+                let mut original = changeset_with(vec![source.clone(), target]);
+                original.edges.push(edge.clone());
+                storage.apply(original.clone()).await.unwrap();
+                // Control: an identical same-edit retry remains valid.
+                storage.apply(original.clone()).await.unwrap();
+                let before = storage
+                    .graph_head(Some(original.scope.clone()))
+                    .await
+                    .unwrap();
+                let mut changed = original.position;
+                match axis {
+                    0 => changed.release.value += 1,
+                    1 => changed.git = Some(changed.git.unwrap() + 1),
+                    _ => changed.snapshot = changed.snapshot.next().unwrap(),
+                }
+                let mut rejected = changeset_with(Vec::new());
+                rejected.position = changed;
+                let mut canary = located_node_seg("canary", start.value(), "0000000000000003");
+                canary.axes = hylla_model::AxisWindows::open(changed).unwrap();
+                let canary_id = canary.core.id.clone();
+                rejected.nodes.push(canary);
+                if edge_only {
+                    let mut changed_edge = edge.clone();
+                    changed_edge.axes = hylla_model::AxisWindows::open(changed).unwrap();
+                    changed_edge.confidence = 0.5;
+                    rejected.edges.push(changed_edge);
+                } else {
+                    let mut changed_node = source.clone();
+                    changed_node.axes = hylla_model::AxisWindows::open(changed).unwrap();
+                    changed_node.core.content = Some("must not land".into());
+                    rejected.nodes.push(changed_node);
+                }
+                assert!(matches!(
+                    storage.apply(rejected).await,
+                    Err(SqliteError::Temporal(
+                        hylla_model::TemporalError::BatchPositionMismatch
+                    ))
+                ));
+                assert_eq!(
+                    storage
+                        .graph_head(Some(original.scope.clone()))
+                        .await
+                        .unwrap(),
+                    before
+                );
+                assert!(storage.get_node(&original.scope, &canary_id).await.is_err());
+                assert_eq!(
+                    storage
+                        .get_node(&original.scope, &source.core.id)
+                        .await
+                        .unwrap(),
+                    source
+                );
+                assert_eq!(
+                    storage
+                        .edges_page(
+                            hylla_model::EdgeQuery {
+                                scope: Some(original.scope),
+                                ..Default::default()
+                            },
+                            std::num::NonZeroU32::new(2).unwrap(),
+                            None
+                        )
+                        .await
+                        .unwrap()
+                        .items,
+                    vec![edge]
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn node_and_edge_history_pages_continue_after_integer_edit_keys() {
+        let storage = store().await;
+        let first = Snapshot::committed(1).unwrap();
+        let second = Snapshot::committed(2).unwrap();
+        let mut source = located_node(first.value(), "0000000000000001");
+        let mut target = located_node_seg("target", first.value(), "0000000000000002");
+        let mut edge = edge_at("target", first.value(), None);
+        let mut initial = changeset_with(vec![source.clone(), target.clone()]);
+        initial.edges.push(edge.clone());
+        storage.apply(initial).await.unwrap();
+        source.version = SnapshotWindow::open(second);
+        target.version = SnapshotWindow::open(second);
+        edge.version = SnapshotWindow::open(second);
+        let mut next = changeset_with(vec![source, target]);
+        next.edges.push(edge);
+        storage.apply(next).await.unwrap();
+        let size = std::num::NonZeroU32::new(1).unwrap();
+        let predicate = Some(hylla_model::SnapshotPredicate::AtOrAfter(first));
+        let nodes = hylla_model::NodeQuery {
+            scope: Some(Scope::Artifact(artifact())),
+            snapshot: predicate,
+            ..Default::default()
+        };
+        let edges = hylla_model::EdgeQuery {
+            scope: Some(Scope::Artifact(artifact())),
+            snapshot: predicate,
+            ..Default::default()
+        };
+        let mut after = None;
+        let mut node_starts = Vec::new();
+        loop {
+            let page = storage
+                .nodes_page(nodes.clone(), size, after)
+                .await
+                .unwrap();
+            node_starts.extend(
+                page.items
+                    .into_iter()
+                    .map(|node| node.version.version_start),
+            );
+            after = page.next_cursor;
+            if after.is_none() {
+                break;
+            }
+            assert!(node_starts.len() < 4, "node cursor failed to progress");
+        }
+        assert_eq!(node_starts, vec![first, second, first, second]);
+        let mut after = None;
+        let mut edge_starts = Vec::new();
+        loop {
+            let page = storage
+                .edges_page(edges.clone(), size, after)
+                .await
+                .unwrap();
+            edge_starts.extend(
+                page.items
+                    .into_iter()
+                    .map(|edge| edge.version.version_start),
+            );
+            after = page.next_cursor;
+            if after.is_none() {
+                break;
+            }
+            assert!(edge_starts.len() < 2, "edge cursor failed to progress");
+        }
+        assert_eq!(edge_starts, vec![first, second]);
+    }
+
+    #[tokio::test]
+    async fn committed_preclosed_rows_require_explicit_closed_ingest_axes() {
+        for edge_only in [false, true] {
+            let storage = store().await;
+            let first = Snapshot::committed(1).unwrap();
+            let second = Snapshot::committed(2).unwrap();
+            let source = located_node(first.value(), "0000000000000001");
+            let target = located_node_seg("target", first.value(), "0000000000000002");
+            let edge = edge_at("target", first.value(), None);
+            let mut initial = changeset_with(vec![source.clone(), target]);
+            initial.edges.push(edge.clone());
+            storage.apply(initial.clone()).await.unwrap();
+            let mut closed = changeset_with(Vec::new());
+            if edge_only {
+                let mut payload = edge.clone();
+                payload.version = payload.version.close(second).unwrap();
+                closed.edges.push(payload);
+            } else {
+                let mut payload = source.clone();
+                payload.version = payload.version.close(second).unwrap();
+                closed.nodes.push(payload);
+            }
+            let before = storage
+                .graph_head(Some(initial.scope.clone()))
+                .await
+                .unwrap();
+            assert!(matches!(
+                storage.apply(closed.clone()).await,
+                Err(SqliteError::Validation(
+                    hylla_model::ChangeSetError::CommittedLifecycleMismatch
+                ))
+            ));
+            assert_eq!(
+                storage
+                    .graph_head(Some(initial.scope.clone()))
+                    .await
+                    .unwrap(),
+                before
+            );
+            let mut retirement = initial.position;
+            retirement.snapshot = retirement.snapshot.next().unwrap();
+            retirement.git = retirement.git.map(|git| git + 1);
+            let axes = hylla_model::AxisWindows::open(initial.position)
+                .unwrap()
+                .close(retirement, retirement.git.is_some())
+                .unwrap();
+            for node in &mut closed.nodes {
+                node.axes = axes;
+            }
+            for edge in &mut closed.edges {
+                edge.axes = axes;
+            }
+            storage.apply(closed).await.unwrap();
+            let endpoints = storage.conn.with_read(move |conn| {
+                let table = if edge_only { "edges" } else { "nodes" };
+                let sql = format!("SELECT version_end, git_end, snapshot_end FROM {table} WHERE edit_end IS NOT NULL");
+                Ok(conn.query_row(&sql, [], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?)))?)
+            }).await.unwrap();
+            assert_eq!(
+                endpoints,
+                (
+                    retirement.release.value,
+                    retirement.git.unwrap(),
+                    retirement.snapshot.value()
+                )
+            );
+        }
     }
 
     /// Schema-ready test store with a concrete vector capability.
@@ -5311,6 +5875,7 @@ mod tests {
             .expect("closed window");
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: Scope::Corpus,
                 nodes: vec![orphan],
                 edges: vec![],
@@ -5348,11 +5913,13 @@ mod tests {
             confidence_tier: hylla_model::ConfidenceTier::Extracted,
             veracity: None,
             version: SnapshotWindow::open(second),
+            axes: hylla_test_support::fixtures::fixture_axes(),
             span: None,
         };
         storage
             .apply_cas(
                 ChangeSet {
+                    position: hylla_test_support::fixtures::fixture_position(),
                     scope: Scope::Artifact(artifact()),
                     nodes: vec![],
                     edges: vec![edge],
@@ -5403,6 +5970,7 @@ mod tests {
         let concept_id = concept.core.id.clone();
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: Scope::Corpus,
                 evict_file_paths: Vec::new(),
                 nodes: vec![concept.clone()],
@@ -5430,6 +5998,7 @@ mod tests {
         storage
             .apply_concept_refine(ConceptRefineWrite {
                 corpus: Some(ChangeSet {
+                    position: hylla_test_support::fixtures::fixture_position(),
                     scope: Scope::Corpus,
                     evict_file_paths: Vec::new(),
                     nodes: vec![retired],
@@ -5514,12 +6083,14 @@ mod tests {
                 structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(version_start)),
+            axes: hylla_test_support::fixtures::fixture_axes(),
             enrichment: None,
         }
     }
 
     fn changeset_with(nodes: Vec<Node>) -> ChangeSet {
         ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope: Scope::Artifact(artifact()),
             evict_file_paths: Vec::new(),
             nodes,
@@ -5664,8 +6235,8 @@ mod tests {
         let mut rows = storage
             .conn
             .query(
-                "SELECT version_start, version_end FROM nodes
-                 WHERE node_id = ?1 ORDER BY version_start",
+                "SELECT edit_start, edit_end FROM nodes
+                 WHERE node_id = ?1 ORDER BY edit_start",
                 [NodeIdBuilder::new(&artifact())
                     .segment("thing")
                     .build()
@@ -5709,6 +6280,7 @@ mod tests {
         edge.to = NodeIdBuilder::new(artifact).segment("dep").build();
         edge.scope = scope.clone();
         ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope,
             evict_file_paths: Vec::new(),
             nodes: vec![node],
@@ -5725,8 +6297,8 @@ mod tests {
             .conn
             .query(
                 &format!(
-                    "SELECT branch, version_start, version_end FROM {table}
-                     ORDER BY branch, version_start"
+                    "SELECT branch, edit_start, edit_end FROM {table}
+                     ORDER BY branch, edit_start"
                 ),
                 (),
             )
@@ -5772,6 +6344,7 @@ mod tests {
             })
             .collect();
         ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope,
             evict_file_paths: Vec::new(),
             nodes,
@@ -5866,6 +6439,7 @@ mod tests {
             edge.from = card.core.id.clone();
             edge.to = NodeIdBuilder::new(&artifact()).segment("n0").build();
             let cs = ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: card.core.scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![card.clone()],
@@ -5924,7 +6498,7 @@ mod tests {
             let mut rows = storage
                 .conn
                 .query(
-                    "SELECT to_id, version_start, version_end FROM edges WHERE from_id = ?1",
+                    "SELECT to_id, edit_start, edit_end FROM edges WHERE from_id = ?1",
                     [card.core.id.as_str()],
                 )
                 .await
@@ -6219,8 +6793,8 @@ mod tests {
         let mut rows = storage
             .conn
             .query(
-                "SELECT version_start, version_end FROM nodes
-                 WHERE node_id = ?1 ORDER BY version_start",
+                "SELECT edit_start, edit_end FROM nodes
+                 WHERE node_id = ?1 ORDER BY edit_start",
                 [NodeIdBuilder::new(&artifact())
                     .segment("thing")
                     .build()
@@ -6317,6 +6891,7 @@ mod tests {
     /// An edge-only `ChangeSet` under this artifact's scope.
     fn edge_changeset(edges: Vec<Edge>) -> ChangeSet {
         ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope: Scope::Artifact(artifact()),
             evict_file_paths: Vec::new(),
             nodes: Vec::new(),
@@ -6330,8 +6905,8 @@ mod tests {
         let mut rows = storage
             .conn
             .query(
-                "SELECT version_start, version_end FROM edges
-                 WHERE from_id = ?1 AND to_id = ?2 ORDER BY version_start",
+                "SELECT edit_start, edit_end FROM edges
+                 WHERE from_id = ?1 AND to_id = ?2 ORDER BY edit_start",
                 (
                     located_id().as_str(),
                     NodeIdBuilder::new(&artifact())
@@ -6455,7 +7030,7 @@ mod tests {
         let mut rows = storage
             .conn
             .query(
-                "SELECT version_start, version_end FROM nodes WHERE node_id = ?1",
+                "SELECT edit_start, edit_end FROM nodes WHERE node_id = ?1",
                 [NodeIdBuilder::new(&artifact())
                     .segment("thing")
                     .build()
@@ -6617,6 +7192,7 @@ mod tests {
                 structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
+            axes: hylla_test_support::fixtures::fixture_axes(),
             enrichment: Some(Enrichment {
                 algo_provenance: "summarize@0.1.0".into(),
                 algo_version: "v1".into(),
@@ -6760,6 +7336,7 @@ mod tests {
                 structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(version_start)),
+            axes: hylla_test_support::fixtures::fixture_axes(),
             enrichment: None,
         }
     }
@@ -6801,12 +7378,14 @@ mod tests {
                 structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
+            axes: hylla_test_support::fixtures::fixture_axes(),
             enrichment: None,
         }
     }
 
     fn initialize_changeset(content: &str) -> ChangeSet {
         ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope: Scope::Corpus,
             evict_file_paths: Vec::new(),
             nodes: vec![initialize_node(content)],
@@ -6845,9 +7424,9 @@ mod tests {
         let mut rows = storage
             .conn
             .query(
-                "SELECT version_start, version_end, kind, name, content, locator_json,
+                "SELECT edit_start, edit_end, kind, name, content, locator_json,
                         enrichment_json, veracity, embedding_rejected
-                 FROM nodes WHERE node_id = ?1 ORDER BY version_start",
+                 FROM nodes WHERE node_id = ?1 ORDER BY edit_start",
                 [initialize_id().as_str()],
             )
             .await
@@ -6962,6 +7541,7 @@ mod tests {
         });
         let expected_enrichment = blank.enrichment.clone();
         a.apply(ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope: Scope::Corpus,
             evict_file_paths: Vec::new(),
             nodes: vec![blank],
@@ -7020,6 +7600,7 @@ mod tests {
                 structural_only: false,
             },
             version: SnapshotWindow::open(version),
+            axes: hylla_test_support::fixtures::fixture_axes(),
             enrichment: None,
         }
     }
@@ -7062,6 +7643,7 @@ mod tests {
                 structural_only: false,
             },
             version: SnapshotWindow::open(version),
+            axes: hylla_test_support::fixtures::fixture_axes(),
             enrichment: None,
         }
     }
@@ -7084,6 +7666,7 @@ mod tests {
                 structural_only: false,
             },
             version,
+            axes: hylla_test_support::fixtures::fixture_axes(),
             enrichment: None,
         }
     }
@@ -7099,6 +7682,7 @@ mod tests {
             confidence: 1.0,
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
+            axes: hylla_test_support::fixtures::fixture_axes(),
             span: None,
             version,
         }
@@ -7152,6 +7736,7 @@ mod tests {
         );
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: Scope::Corpus,
                 evict_file_paths: Vec::new(),
                 nodes: vec![a.clone(), b.clone(), alias.clone()],
@@ -7172,11 +7757,11 @@ mod tests {
         let mut node_rows = storage
             .conn
             .query(
-                "SELECT kind, content, version_start, version_end
+                "SELECT kind, content, edit_start, edit_end
                  FROM nodes
                  WHERE scope_kind = 'corpus' AND artifact_id = '' AND branch = ''
                    AND node_id = ?1
-                 ORDER BY version_start",
+                 ORDER BY edit_start",
                 [alias_id.as_str()],
             )
             .await
@@ -7194,12 +7779,12 @@ mod tests {
         let mut edge_rows = storage
             .conn
             .query(
-                "SELECT to_id, version_start, version_end
+                "SELECT to_id, edit_start, edit_end
                  FROM edges
                  WHERE scope_kind = 'corpus' AND artifact_id = '' AND branch = ''
                    AND from_id = ?1 AND edge_family = 'depends_on'
                    AND relation_kind = 'alias-of'
-                 ORDER BY to_id, version_start",
+                 ORDER BY to_id, edit_start",
                 [alias_id.as_str()],
             )
             .await
@@ -7228,6 +7813,7 @@ mod tests {
         let err = storage
             .apply_cas(
                 ChangeSet {
+                    position: hylla_test_support::fixtures::fixture_position(),
                     scope: Scope::Corpus,
                     evict_file_paths: Vec::new(),
                     nodes: vec![transition_alias(
@@ -7280,6 +7866,7 @@ mod tests {
         let b = transition_concept("same-start-b", c1);
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: Scope::Corpus,
                 evict_file_paths: Vec::new(),
                 nodes: vec![a.clone(), b.clone()],
@@ -7292,6 +7879,7 @@ mod tests {
         let err = storage
             .apply_cas(
                 ChangeSet {
+                    position: hylla_test_support::fixtures::fixture_position(),
                     scope: Scope::Corpus,
                     evict_file_paths: Vec::new(),
                     nodes: vec![transition_alias(
@@ -7352,6 +7940,7 @@ mod tests {
         storage
             .apply_cas(
                 ChangeSet {
+                    position: hylla_test_support::fixtures::fixture_position(),
                     scope: Scope::Corpus,
                     evict_file_paths: Vec::new(),
                     nodes: vec![transition_alias(
@@ -7414,6 +8003,7 @@ mod tests {
         let b = transition_concept("cycle-b", c1);
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: Scope::Corpus,
                 evict_file_paths: Vec::new(),
                 nodes: vec![a.clone(), b.clone()],
@@ -7427,6 +8017,7 @@ mod tests {
         let err = storage
             .apply_cas(
                 ChangeSet {
+                    position: hylla_test_support::fixtures::fixture_position(),
                     scope: Scope::Corpus,
                     evict_file_paths: Vec::new(),
                     nodes: vec![
@@ -7496,6 +8087,7 @@ mod tests {
         let err = storage
             .apply_cas(
                 ChangeSet {
+                    position: hylla_test_support::fixtures::fixture_position(),
                     scope: Scope::Corpus,
                     evict_file_paths: Vec::new(),
                     nodes: vec![
@@ -7559,6 +8151,7 @@ mod tests {
         let concept = race_concept(version);
         let concept_id = concept.core.id.clone();
         a.apply(ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope: Scope::Corpus,
             evict_file_paths: Vec::new(),
             nodes: vec![concept.clone()],
@@ -7570,6 +8163,7 @@ mod tests {
         let source_id = source.core.id.clone();
         let artifact_scope = source.core.scope.clone();
         a.apply(ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope: artifact_scope.clone(),
             evict_file_paths: Vec::new(),
             nodes: vec![source],
@@ -7579,6 +8173,7 @@ mod tests {
         .expect("seed artifact member");
 
         let submit_cs = ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope: artifact_scope.clone(),
             evict_file_paths: Vec::new(),
             nodes: Vec::new(),
@@ -7592,6 +8187,7 @@ mod tests {
                 confidence: 1.0,
                 confidence_tier: ConfidenceTier::Extracted,
                 veracity: None,
+                axes: hylla_test_support::fixtures::fixture_axes(),
                 span: None,
                 version: SnapshotWindow::open(version),
             }],
@@ -7601,6 +8197,7 @@ mod tests {
             .close(close_at)
             .expect("close concept");
         let prune_cs = ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope: Scope::Corpus,
             evict_file_paths: Vec::new(),
             nodes: vec![retired],
@@ -7637,7 +8234,7 @@ mod tests {
             .query(
                 "SELECT COUNT(*) FROM nodes
                  WHERE scope_kind = 'corpus' AND artifact_id = '' AND branch = ''
-                   AND node_id = ?1 AND version_end IS NULL",
+                   AND node_id = ?1 AND snapshot_end = 9223372036854775807",
                 [concept_id.as_str()],
             )
             .await
@@ -7648,7 +8245,7 @@ mod tests {
             .query(
                 "SELECT COUNT(*) FROM edges
                  WHERE to_id = ?1 AND edge_family = 'depends_on'
-                   AND relation_kind = 'expresses' AND version_end IS NULL",
+                   AND relation_kind = 'expresses' AND snapshot_end = 9223372036854775807",
                 [concept_id.as_str()],
             )
             .await
@@ -7723,6 +8320,7 @@ mod tests {
         blank_v2.version = SnapshotWindow::open(Snapshot::committed(2).unwrap());
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: Scope::Corpus,
                 evict_file_paths: Vec::new(),
                 nodes: vec![blank_v2],
@@ -7737,6 +8335,7 @@ mod tests {
         let err = storage
             .apply_cas(
                 ChangeSet {
+                    position: hylla_test_support::fixtures::fixture_position(),
                     scope: Scope::Corpus,
                     evict_file_paths: Vec::new(),
                     nodes: vec![attempted],
@@ -7781,6 +8380,7 @@ mod tests {
         blank_v2.core.embedding_rejected = true;
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: Scope::Corpus,
                 evict_file_paths: Vec::new(),
                 nodes: vec![blank_v2],
@@ -7796,6 +8396,7 @@ mod tests {
         storage
             .apply_cas(
                 ChangeSet {
+                    position: hylla_test_support::fixtures::fixture_position(),
                     scope: Scope::Corpus,
                     evict_file_paths: Vec::new(),
                     nodes: vec![healed],
@@ -7834,6 +8435,7 @@ mod tests {
             .expect("closed history window");
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: Scope::Corpus,
                 evict_file_paths: Vec::new(),
                 nodes: vec![closed],
@@ -7869,6 +8471,7 @@ mod tests {
         let err = working_store
             .apply_cas(
                 ChangeSet {
+                    position: hylla_test_support::fixtures::fixture_position(),
                     scope: Scope::Corpus,
                     evict_file_paths: Vec::new(),
                     nodes: vec![working],
@@ -7888,6 +8491,7 @@ mod tests {
         let err = preclosed_store
             .apply_cas(
                 ChangeSet {
+                    position: hylla_test_support::fixtures::fixture_position(),
                     scope: Scope::Corpus,
                     evict_file_paths: Vec::new(),
                     nodes: vec![preclosed],
@@ -7986,6 +8590,7 @@ mod tests {
             .expect("seed victim vector");
 
         let committed_reingest = ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope: Scope::Artifact(artifact()),
             evict_file_paths: vec!["src/victim.rs".into()],
             nodes: vec![located_node(c2.value(), REGION_B)],
@@ -8024,6 +8629,7 @@ mod tests {
             .expect("seed victim vector");
 
         let working_reingest = ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope: Scope::Artifact(artifact()),
             evict_file_paths: vec!["src/victim.rs".into()],
             nodes: vec![located_node(working.value(), REGION_B)],
@@ -8261,6 +8867,7 @@ mod tests {
         seed.core.scope = Scope::Corpus;
         seed.core.id = corpus_c.clone();
         let seed_cs = ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope: Scope::Corpus,
             evict_file_paths: Vec::new(),
             nodes: vec![seed],
@@ -8275,6 +8882,7 @@ mod tests {
         mint.core.scope = Scope::Corpus;
         mint.core.id = corpus_c.clone();
         let mint_cs = ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope: Scope::Corpus,
             evict_file_paths: Vec::new(),
             nodes: vec![mint],
@@ -8546,7 +9154,7 @@ mod tests {
             let mut rows = storage
                 .conn
                 .query(
-                    "SELECT version_end FROM nodes WHERE node_id = ?1 AND version_start = ?2",
+                    "SELECT edit_end FROM nodes WHERE node_id = ?1 AND edit_start = ?2",
                     (gone_id.as_str(), committed1),
                 )
                 .await
@@ -9089,6 +9697,7 @@ mod tests {
                 structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(version_start)),
+            axes: hylla_test_support::fixtures::fixture_axes(),
             enrichment: None,
         }
     }
@@ -9145,7 +9754,7 @@ mod tests {
         let mut rows = storage
             .conn
             .query(
-                "SELECT version_start, version_end, veracity FROM nodes WHERE node_id = ?1",
+                "SELECT edit_start, edit_end, veracity FROM nodes WHERE node_id = ?1",
                 [id.as_str()],
             )
             .await
@@ -9430,6 +10039,7 @@ mod tests {
         // Evict sib's file: closes its window, leaving NO open row (a marker node
         // supplies the batch version the eviction closes at).
         let evict = ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope: Scope::Artifact(artifact()),
             evict_file_paths: vec!["src/lib.rs".into()],
             nodes: vec![paper_node("evict-marker", 2)],
@@ -9837,6 +10447,7 @@ mod tests {
             confidence: 0.9,
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
+            axes: hylla_test_support::fixtures::fixture_axes(),
             span: None,
             version,
         }
@@ -9959,6 +10570,7 @@ mod tests {
                 structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(snapshot)),
+            axes: hylla_test_support::fixtures::fixture_axes(),
             enrichment: None,
         }
     }
@@ -9996,11 +10608,13 @@ mod tests {
             confidence: 0.9,
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
+            axes: hylla_test_support::fixtures::fixture_axes(),
             span: None,
             version: SnapshotWindow::open(Snapshot::new(working)),
         };
         storage
             .seed_raw(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![kept.clone(), target],
@@ -10013,6 +10627,7 @@ mod tests {
         // live working outbound imports edge is now probed by
         // `close_incident_edges` and must trip the clobber guard.
         let reingest = ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope: scope.clone(),
             evict_file_paths: vec!["src/lib.rs".into()],
             nodes: vec![located_lib_node("wkeep", committed3)],
@@ -10031,7 +10646,7 @@ mod tests {
         let mut rows = storage
             .conn
             .query(
-                "SELECT COUNT(*) FROM edges WHERE version_start = ?1 AND version_end IS NULL",
+                "SELECT COUNT(*) FROM edges WHERE edit_start = ?1 AND snapshot_end = 9223372036854775807 AND edit_end IS NULL",
                 [working],
             )
             .await
@@ -10058,6 +10673,7 @@ mod tests {
                 structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(version)),
+            axes: hylla_test_support::fixtures::fixture_axes(),
             enrichment: None,
         }
     }
@@ -10067,7 +10683,7 @@ mod tests {
     async fn open_node_ids(storage: &SqliteStorage) -> BTreeSet<String> {
         let mut rows = storage
             .conn
-            .query("SELECT node_id FROM nodes WHERE version_end IS NULL", ())
+            .query("SELECT node_id FROM nodes WHERE snapshot_end = 9223372036854775807 AND edit_end IS NULL", ())
             .await
             .expect("open node query");
         let mut ids = BTreeSet::new();
@@ -10118,6 +10734,7 @@ mod tests {
             .collect();
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: Scope::Artifact(main.clone()),
                 evict_file_paths: Vec::new(),
                 nodes: seed_nodes,
@@ -10128,6 +10745,7 @@ mod tests {
         for foreign in [&dev, &other] {
             storage
                 .apply(ChangeSet {
+                    position: hylla_test_support::fixtures::fixture_position(),
                     scope: Scope::Artifact(foreign.clone()),
                     evict_file_paths: Vec::new(),
                     nodes: vec![kinded_node(foreign, "src/a", "file.Source", v1)],
@@ -10139,6 +10757,7 @@ mod tests {
 
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: Scope::Artifact(main.clone()),
                 evict_file_paths: vec!["src/a".into(), "docs/g.md".into(), "papers/p.pdf".into()],
                 nodes: vec![plain_node("post", v2)],
@@ -10181,6 +10800,7 @@ mod tests {
         let v2 = Snapshot::committed(2).unwrap().value();
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![located_node_seg("src/lib.rs/f", v1, REGION_A)],
@@ -10190,6 +10810,7 @@ mod tests {
             .expect("seed a node under src/lib.rs by locator and by id");
         let report = storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope,
                 evict_file_paths: vec!["src/lib.rs".into()],
                 nodes: vec![plain_node("post", v2)],
@@ -10214,6 +10835,7 @@ mod tests {
         let live = kinded_node(&main, "src/a", "file.Source", working);
         storage
             .seed_raw(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: Scope::Artifact(main.clone()),
                 evict_file_paths: Vec::new(),
                 nodes: vec![live.clone()],
@@ -10224,6 +10846,7 @@ mod tests {
 
         let err = storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: Scope::Artifact(main.clone()),
                 evict_file_paths: vec!["src/a".into()],
                 nodes: vec![plain_node("post", Snapshot::committed(2).unwrap().value())],
@@ -10255,6 +10878,7 @@ mod tests {
         let live = kinded_node(&main, "src/remedy", "file.Source", working);
         storage
             .seed_raw(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: Scope::Artifact(main.clone()),
                 evict_file_paths: Vec::new(),
                 nodes: vec![live.clone()],
@@ -10265,6 +10889,7 @@ mod tests {
 
         let err = storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: Scope::Artifact(main.clone()),
                 evict_file_paths: vec!["src/remedy".into()],
                 nodes: vec![plain_node(
@@ -10301,6 +10926,7 @@ mod tests {
         let live = kinded_node(&main, "src/tracks", "file.Source", working);
         ingest_store
             .seed_raw(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: Scope::Artifact(main.clone()),
                 evict_file_paths: Vec::new(),
                 nodes: vec![live],
@@ -10310,6 +10936,7 @@ mod tests {
             .expect("seed live working file node raw");
         let ingest_rendered = ingest_store
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: Scope::Artifact(main.clone()),
                 evict_file_paths: vec!["src/tracks".into()],
                 nodes: vec![plain_node(
@@ -10332,6 +10959,7 @@ mod tests {
         let (parent, child, edge) = enrichment_seed(committed);
         submit_store
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: Scope::Artifact(main.clone()),
                 evict_file_paths: Vec::new(),
                 nodes: vec![parent.clone(), child.clone()],
@@ -10396,6 +11024,7 @@ mod tests {
             confidence: 1.0,
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
+            axes: hylla_test_support::fixtures::fixture_axes(),
             span: None,
             version: SnapshotWindow::open(Snapshot::new(version)),
         };
@@ -10427,6 +11056,94 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn enrichment_submit_requires_known_position_and_retains_axes_and_ingest_count() {
+        let storage = store().await;
+        let scope = Scope::Artifact(artifact());
+        let (parent, child, edge) = enrichment_seed(Snapshot::committed(1).unwrap().value());
+        let initial = ChangeSet {
+            scope: scope.clone(),
+            position: hylla_test_support::fixtures::fixture_position(),
+            nodes: vec![parent.clone(), child.clone()],
+            edges: vec![edge],
+            evict_file_paths: vec![],
+        };
+        storage.apply(initial.clone()).await.unwrap();
+        let provenance = hylla_storage::IngestProvenance {
+            request: hylla_storage::IngestPositionRequest {
+                scheme: initial.position.release.scheme,
+                release: Some(initial.position.release.value),
+                git: hylla_storage::IngestGit::Tip {
+                    hash: "published-tip".into(),
+                    ordinal: 17,
+                },
+            },
+            position: initial.position,
+            last_actual_release: Some(initial.position.release.value),
+            git: hylla_storage::IngestGit::Tip {
+                hash: "published-tip".into(),
+                ordinal: 17,
+            },
+        };
+        let published = provenance.clone();
+        storage
+            .conn
+            .with_conn(move |conn| {
+                crate::temporal::publish_provenance(conn, &artifact(), &published)
+            })
+            .await
+            .unwrap();
+
+        for fault in ["scheme", "release", "draft", "git", "count"] {
+            let mut batch = enrichment_submit_cs(&parent, submit_enrichment(1, "fabricated"));
+            match fault {
+                "scheme" => {
+                    batch.position.release.scheme = hylla_model::ReleaseAxisScheme::ReleaseDraft
+                }
+                "release" => batch.position.release.value += 1,
+                "draft" => batch.position.release.draft = true,
+                "git" => batch.position.git = Some(18),
+                "count" => batch.position.snapshot = batch.position.snapshot.next().unwrap(),
+                _ => unreachable!(),
+            }
+            assert!(
+                matches!(
+                    storage
+                        .apply_cas(batch, enrichment_expectation(&parent, &child, None))
+                        .await,
+                    Err(SqliteError::IngestPosition(
+                        hylla_storage::IngestPositionError::CandidateConflict
+                    ))
+                ),
+                "{fault}"
+            );
+            let retained = storage.get_node(&scope, &parent.core.id).await.unwrap();
+            assert_eq!(retained.axes, parent.axes);
+            assert_eq!(retained.enrichment, None);
+            assert_eq!(
+                storage.ingest_producer_state(&artifact()).await.unwrap(),
+                hylla_storage::IngestProducerState::Published(provenance.clone())
+            );
+        }
+
+        let mut accepted = enrichment_submit_cs(&parent, submit_enrichment(1, "accepted"));
+        let mut invented = initial.position;
+        invented.snapshot = hylla_model::IngestCount::try_from(36).unwrap();
+        accepted.nodes[0].axes = hylla_model::AxisWindows::open(invented).unwrap();
+        storage
+            .apply_cas(accepted, enrichment_expectation(&parent, &child, None))
+            .await
+            .unwrap();
+        let retained = storage.get_node(&scope, &parent.core.id).await.unwrap();
+        assert_eq!(retained.axes, parent.axes);
+        assert_eq!(retained.version, parent.version);
+        assert_eq!(retained.enrichment.unwrap().summary, "accepted");
+        assert_eq!(
+            storage.ingest_producer_state(&artifact()).await.unwrap(),
+            hylla_storage::IngestProducerState::Published(provenance)
+        );
+    }
+
     fn enrichment_submit_cs(parent: &Node, enrichment: Enrichment) -> ChangeSet {
         let mut node = parent.clone();
         node.enrichment = Some(enrichment);
@@ -10446,6 +11163,7 @@ mod tests {
         let (parent, child, edge) = enrichment_seed(committed);
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: Scope::Artifact(main.clone()),
                 evict_file_paths: Vec::new(),
                 nodes: vec![parent.clone(), child.clone()],
@@ -10458,6 +11176,7 @@ mod tests {
         working_edge.version = SnapshotWindow::open(Snapshot::new(committed + 4));
         storage
             .seed_raw(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: Scope::Artifact(main.clone()),
                 evict_file_paths: Vec::new(),
                 nodes: Vec::new(),
@@ -10523,6 +11242,7 @@ mod tests {
             SnapshotWindow::open(Snapshot::new(Snapshot::committed(1).unwrap().value() + 5));
         storage
             .seed_raw(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: Scope::Corpus,
                 evict_file_paths: Vec::new(),
                 nodes: vec![live],
@@ -10577,6 +11297,7 @@ mod tests {
         let committed = Snapshot::committed(1).unwrap().value();
         let (parent, child, edge) = enrichment_seed(committed);
         a.apply(ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope: Scope::Artifact(artifact()),
             evict_file_paths: Vec::new(),
             nodes: vec![parent.clone(), child.clone()],
@@ -10659,6 +11380,7 @@ mod tests {
         working_parent.version = SnapshotWindow::open(Snapshot::new(working));
         storage
             .seed_raw(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![working_parent.clone(), child.clone()],
@@ -10699,6 +11421,7 @@ mod tests {
         working_child.version = SnapshotWindow::open(Snapshot::new(working));
         storage
             .seed_raw(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![parent.clone(), working_child.clone()],
@@ -10729,6 +11452,7 @@ mod tests {
         working_edge.version = SnapshotWindow::open(Snapshot::new(working));
         storage
             .seed_raw(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![parent.clone(), child.clone()],
@@ -10779,6 +11503,7 @@ mod tests {
         let (parent, child, edge) = enrichment_seed(committed);
         storage
             .seed_raw(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![parent.clone(), child.clone()],
@@ -10793,11 +11518,13 @@ mod tests {
             .conn
             .execute(
                 "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name,
-                                    locator_json, content, version_start, version_end,
+                                    locator_json, content, version_start, version_end, git_start, git_end,
+                                    snapshot_start, snapshot_end, edit_start, edit_end,
                                     enrichment_json, enrichment_status, review_due, review_pass,
                                     veracity, embedding_rejected)
                  VALUES ('artifact', ?1, ?2, ?3, 'code.Function', 'esubmit-child',
-                         NULL, 'child body', ?4, NULL, NULL, NULL, NULL, NULL, NULL, 0)",
+                         NULL, 'child body', 4398046511104, 9223372036854775807, 17, 9223372036854775807,
+                         37, 9223372036854775807, ?4, NULL, NULL, NULL, NULL, NULL, NULL, 0)",
                 (
                     a.artifact_id.as_str(),
                     a.branch.as_str(),
@@ -10840,6 +11567,7 @@ mod tests {
         let (parent, child, edge) = enrichment_seed(committed);
         storage
             .seed_raw(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![parent.clone(), child.clone()],
@@ -10854,13 +11582,15 @@ mod tests {
             .execute(
                 "INSERT INTO edges
                     (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind,
-                     algo_provenance, confidence, confidence_tier, veracity, version_start, version_end)
+                     algo_provenance, confidence, confidence_tier, veracity, version_start, version_end,
+                     git_start, git_end, snapshot_start, snapshot_end, edit_start, edit_end)
                  SELECT scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind,
-                        algo_provenance, confidence, confidence_tier, veracity, ?5, NULL
+                        algo_provenance, confidence, confidence_tier, veracity, version_start, version_end,
+                        git_start, git_end, snapshot_start, snapshot_end, ?5, NULL
                  FROM edges
                  WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
                    AND from_id = ?3 AND to_id = ?4 AND edge_family = 'contains'
-                   AND version_start = ?6 AND version_end IS NULL",
+                   AND edit_start = ?6 AND snapshot_end = 9223372036854775807 AND edit_end IS NULL",
                 (
                     a.artifact_id.as_str(),
                     a.branch.as_str(),
@@ -10907,6 +11637,7 @@ mod tests {
         let (parent, child, edge) = enrichment_seed(committed);
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![parent.clone(), child.clone()],
@@ -10971,6 +11702,7 @@ mod tests {
         parent.core.split_label = Some(label.clone());
         storage
             .apply(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![parent.clone(), child.clone()],

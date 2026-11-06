@@ -62,9 +62,8 @@ use camino::Utf8Path;
 use futures::TryStreamExt;
 use hylla_config::{Cascade, ConfigError, DataDirs};
 use hylla_model::{
-    ApplyReport, ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, EdgeQuery, ModelError,
-    Node, NodeCore, NodeId, NodeIdBuilder, NodeQuery, Scope, Snapshot, SnapshotPredicate,
-    SnapshotWindow,
+    ApplyReport, ArtifactRef, ConfidenceTier, Edge, EdgeFamily, EdgeQuery, ModelError, Node,
+    NodeCore, NodeId, NodeIdBuilder, NodeQuery, Scope, Snapshot, SnapshotPredicate, SnapshotWindow,
 };
 use hylla_storage::traits::{InitializeContentExpected, VeracityAnchor};
 use hylla_storage::{
@@ -77,6 +76,8 @@ use uuid::Uuid;
 
 /// Artifact every work node lives under; the file, not this id, is what keeps
 /// work nodes out of the corpus.
+type ChangeSet = hylla_model::ChangeSet<hylla_model::WorkEditPosition>;
+
 const WORK_ARTIFACT_ID: &str = "hylla.work";
 const WORK_BRANCH: &str = "main";
 /// Key of the board's one nesting node ([`WorkNodeKind::Nesting`]).
@@ -2325,6 +2326,13 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
         id: node.core.id.clone(),
         reason,
     };
+    let expected_axes = hylla_model::WorkEditPosition::windows(node.version)
+        .map_err(|error| corrupt(format!("work edit axes: {error}")))?;
+    if node.axes != expected_axes {
+        return Err(corrupt(
+            "row axes do not declare the WORK edit clock".to_owned(),
+        ));
+    }
     let kind = WorkNodeKind::from_token(&node.core.kind)
         .ok_or_else(|| corrupt(format!("unknown kind {:?}", node.core.kind)))?;
     let content = node
@@ -4426,6 +4434,7 @@ impl WorkGraph {
                 Ok((
                     ChangeSet {
                         scope: self.scope.clone(),
+                        position: hylla_model::WorkEditPosition { edit: at },
                         evict_file_paths: Vec::new(),
                         nodes,
                         edges,
@@ -4506,6 +4515,7 @@ impl WorkGraph {
                 structural_only: false,
             },
             version: window,
+            axes: hylla_model::WorkEditPosition::windows(window).expect("valid work edit window"),
             enrichment: None,
         })
     }
@@ -4523,6 +4533,7 @@ impl WorkGraph {
             veracity: None,
             span: None,
             version: window,
+            axes: hylla_model::WorkEditPosition::windows(window).expect("valid work edit window"),
         }
     }
 
@@ -4879,6 +4890,9 @@ impl WorkGraph {
                     .map(|row| {
                         Ok(Node {
                             version: row.version.close(at)?,
+                            axes: hylla_model::WorkEditPosition::windows(row.version.close(at)?)
+                                .map_err(hylla_model::ChangeSetError::from)
+                                .map_err(StorageError::from)?,
                             ..row.clone()
                         })
                     })
@@ -4888,6 +4902,9 @@ impl WorkGraph {
                     .map(|e| {
                         Ok(Edge {
                             version: e.version.close(at)?,
+                            axes: hylla_model::WorkEditPosition::windows(e.version.close(at)?)
+                                .map_err(hylla_model::ChangeSetError::from)
+                                .map_err(StorageError::from)?,
                             ..e.clone()
                         })
                     })
@@ -4895,6 +4912,7 @@ impl WorkGraph {
                 Ok((
                     ChangeSet {
                         scope: self.scope.clone(),
+                        position: hylla_model::WorkEditPosition { edit: at },
                         evict_file_paths: Vec::new(),
                         nodes,
                         edges,
@@ -5118,11 +5136,13 @@ impl WorkGraph {
                     .collect::<Result<Vec<_>, WorkError>>()?;
                 match self
                     .storage
-                    .apply_work_receipts_forward(changes.clone(), expect.clone(), &routes)
+                    .apply_work_edit_forward(changes.clone(), expect.clone(), Some(&routes), None)
                     .await
                 {
                     Err(StorageError::WorkReceiptProjectionUnsupported) => {
-                        self.storage.apply_cas_forward(changes, expect).await
+                        self.storage
+                            .apply_work_edit_forward(changes, expect, None, None)
+                            .await
                     }
                     result => result,
                 }
@@ -5140,11 +5160,13 @@ impl WorkGraph {
                     .collect::<Result<Vec<_>, _>>()?;
                 match self
                     .storage
-                    .apply_work_addressed_forward(changes.clone(), expect.clone(), &routes)
+                    .apply_work_edit_forward(changes.clone(), expect.clone(), None, Some(&routes))
                     .await
                 {
                     Err(StorageError::WorkReceiptProjectionUnsupported) => {
-                        self.storage.apply_cas_forward(changes, expect).await
+                        self.storage
+                            .apply_work_edit_forward(changes, expect, None, None)
+                            .await
                     }
                     result => result,
                 }
@@ -5232,6 +5254,9 @@ impl WorkGraph {
                 let window = SnapshotWindow::open(at);
                 let mut next = current.clone();
                 next.version = window;
+                next.axes = hylla_model::WorkEditPosition::windows(window)
+                    .map_err(hylla_model::ChangeSetError::from)
+                    .map_err(StorageError::from)?;
                 next.core.content = Some(content.clone());
                 // Deviates from the storage G7 caller obligation on purpose: the
                 // edges are this node's own new version, but a mint the anchor map
@@ -5250,6 +5275,7 @@ impl WorkGraph {
                 Ok((
                     ChangeSet {
                         scope: self.scope.clone(),
+                        position: hylla_model::WorkEditPosition { edit: at },
                         evict_file_paths: Vec::new(),
                         nodes,
                         edges,
@@ -5368,6 +5394,9 @@ impl WorkGraph {
             Some((_, row)) => {
                 let mut row = row.clone();
                 row.version = window;
+                row.axes = hylla_model::WorkEditPosition::windows(window)
+                    .map_err(hylla_model::ChangeSetError::from)
+                    .map_err(StorageError::from)?;
                 row.core.content = Some(encode(&guard.id, &Payload::of(next))?);
                 Ok(row)
             }
@@ -5887,6 +5916,9 @@ impl WorkGraph {
                 for (current, content) in &rows {
                     let mut next = current.clone();
                     next.version = window;
+                    next.axes = hylla_model::WorkEditPosition::windows(window)
+                        .map_err(hylla_model::ChangeSetError::from)
+                        .map_err(StorageError::from)?;
                     next.core.content = Some(content.clone());
                     nodes.push(next);
                 }
@@ -5907,6 +5939,9 @@ impl WorkGraph {
                     for edge in &moves.close {
                         edges.push(Edge {
                             version: edge.version.close(at)?,
+                            axes: hylla_model::WorkEditPosition::windows(edge.version.close(at)?)
+                                .map_err(hylla_model::ChangeSetError::from)
+                                .map_err(StorageError::from)?,
                             ..edge.clone()
                         });
                     }
@@ -5938,6 +5973,7 @@ impl WorkGraph {
                 Ok((
                     ChangeSet {
                         scope: self.scope.clone(),
+                        position: hylla_model::WorkEditPosition { edit: at },
                         evict_file_paths: Vec::new(),
                         nodes,
                         edges,
@@ -6956,6 +6992,7 @@ impl WorkGraph {
                         Ok((
                             ChangeSet {
                                 scope: self.scope.clone(),
+                                position: hylla_model::WorkEditPosition { edit: at },
                                 evict_file_paths: Vec::new(),
                                 nodes,
                                 edges,
@@ -7119,7 +7156,10 @@ mod tests {
             }
             graph
                 .storage
-                .apply(ChangeSet {
+                .apply_work_edit(ChangeSet {
+                    position: hylla_model::WorkEditPosition {
+                        edit: row.version.version_start,
+                    },
                     scope,
                     nodes: vec![row],
                     edges: vec![],
@@ -7228,6 +7268,7 @@ mod tests {
                 Ok((
                     ChangeSet {
                         scope: graph.scope.clone(),
+                        position: hylla_model::WorkEditPosition { edit: at },
                         evict_file_paths: Vec::new(),
                         nodes: vec![graph.row(&node, "landed", window)?],
                         edges: Vec::new(),
@@ -7383,6 +7424,10 @@ mod tests {
                 split_label: None,
                 structural_only: false,
             },
+            axes: hylla_model::WorkEditPosition::windows(SnapshotWindow::open(
+                Snapshot::committed(1).expect("snapshot"),
+            ))
+            .expect("work axes"),
             version: SnapshotWindow::open(Snapshot::committed(1).expect("snapshot")),
             enrichment: None,
         }
@@ -7824,6 +7869,221 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn existing_column_guard_axes_follow_each_attempts_edit_clock() {
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
+            .await
+            .expect("open");
+        let work = WorkGraph::from_storage(Arc::new(storage))
+            .await
+            .expect("schema");
+        let columns = DeclaredColumns::new(["todo"]).expect("columns");
+        let author = Author::new("orch").expect("author");
+        work.create_card(
+            NewCard {
+                key: "first".into(),
+                author: author.clone(),
+                title: "First".into(),
+                column: "todo".into(),
+                body: "body".into(),
+                to: Vec::new(),
+            },
+            &columns,
+        )
+        .await
+        .expect("first card creates the column guard");
+        let guard = work.column_guard("todo", &columns).await.expect("guard");
+        let original = &guard.read.as_ref().expect("existing guard").1;
+        let next = guard.next(&author);
+        let at = work.next_snapshot().await.expect("next edit");
+        for edit in [at, Snapshot::new(at.value() + Snapshot::SCALE)] {
+            let window = SnapshotWindow::open(edit);
+            let row = work
+                .guard_row(&guard, &next, window)
+                .expect("guard revision");
+            assert_eq!(row.version, window);
+            assert_eq!(
+                row.axes,
+                hylla_model::WorkEditPosition::windows(window).unwrap()
+            );
+            ChangeSet {
+                scope: work.scope.clone(),
+                position: hylla_model::WorkEditPosition { edit },
+                evict_file_paths: Vec::new(),
+                nodes: vec![row],
+                edges: Vec::new(),
+            }
+            .validate()
+            .expect("each rebuilt guard matches its operation");
+        }
+        let persisted = work
+            .storage
+            .get_node(&work.scope, &guard.id)
+            .await
+            .expect("stored guard");
+        assert_eq!(persisted.version, original.version);
+        assert_eq!(persisted.axes, original.axes);
+        work.create_card(
+            NewCard {
+                key: "second".into(),
+                author,
+                title: "Second".into(),
+                column: "todo".into(),
+                body: "body".into(),
+                to: Vec::new(),
+            },
+            &columns,
+        )
+        .await
+        .expect("another card advances the existing guard");
+        let persisted = work
+            .storage
+            .get_node(&work.scope, &guard.id)
+            .await
+            .expect("advanced guard");
+        assert_eq!(persisted.version, SnapshotWindow::open(at));
+        assert_eq!(
+            persisted.axes,
+            hylla_model::WorkEditPosition::windows(persisted.version).unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn work_edit_domain_creates_moves_reads_without_ingest_provenance() {
+        let dir = tempfile::tempdir().expect("owned state");
+        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("work.db")).unwrap();
+        let mut cascade = Cascade::new();
+        cascade.push(
+            hylla_config::Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML).unwrap(),
+        );
+        let work = WorkGraph::open_at(&path, &cascade).await.unwrap();
+        let columns = DeclaredColumns::new(["todo", "done"]).unwrap();
+        let card = work
+            .create_card(
+                NewCard {
+                    key: "work-domain".into(),
+                    author: Author::new("orch").unwrap(),
+                    title: "Typed work edit".into(),
+                    column: "todo".into(),
+                    body: "No corpus clocks".into(),
+                    to: Vec::new(),
+                },
+                &columns,
+            )
+            .await
+            .unwrap();
+        let moved = work
+            .move_card(&card, Author::new("orch").unwrap(), "done", &columns)
+            .await
+            .unwrap();
+        assert_eq!(work.node(&card.id).await.unwrap(), moved);
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let provenance_rows: i64 = conn
+            .query_row("SELECT count(*) FROM ingest_producer_state", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(provenance_rows, 0);
+        let mut stmt = conn.prepare("SELECT edit_start, edit_end, version_start, version_end, git_start, git_end, snapshot_start, snapshot_end FROM nodes WHERE node_id=?1 ORDER BY edit_start").unwrap();
+        let rows = stmt
+            .query_map([card.id.as_str()], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Option<i64>>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, i64>(5)?,
+                    row.get::<_, i64>(6)?,
+                    row.get::<_, i64>(7)?,
+                ))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        for (
+            start,
+            end,
+            version_start,
+            version_end,
+            git_start,
+            git_end,
+            snapshot_start,
+            snapshot_end,
+        ) in rows
+        {
+            assert_eq!((version_start, git_start, snapshot_start), (0, 0, start));
+            assert_eq!(snapshot_end, end.unwrap_or(hylla_model::OPEN_END));
+            let unused_end = if end.is_some() {
+                0
+            } else {
+                hylla_model::OPEN_END
+            };
+            assert_eq!((version_end, git_end), (unused_end, unused_end));
+        }
+        drop(stmt);
+        drop(conn);
+        let at = work.next_snapshot().await.unwrap();
+        let ordinary = WorkNode::fresh(
+            work.id_for(WorkNodeKind::Comment, "ordinary").unwrap(),
+            WorkNodeKind::Comment,
+            Author::new("orch").unwrap(),
+            "ordinary edit".into(),
+        );
+        let row = work
+            .row(&ordinary, "ordinary", SnapshotWindow::open(at))
+            .unwrap();
+        let changes = ChangeSet {
+            scope: work.scope.clone(),
+            position: hylla_model::WorkEditPosition { edit: at },
+            evict_file_paths: Vec::new(),
+            nodes: vec![row.clone()],
+            edges: Vec::new(),
+        };
+        let mut wrong_axes = changes.clone();
+        wrong_axes.nodes[0].axes = hylla_model::WorkEditPosition::windows(SnapshotWindow::open(
+            Snapshot::new(at.value() + 1),
+        ))
+        .unwrap();
+        assert!(work.storage.apply_work_edit(wrong_axes).await.is_err());
+        assert!(work.node(&ordinary.id).await.is_err());
+        work.storage.apply_work_edit(changes).await.unwrap();
+        assert_eq!(work.node(&ordinary.id).await.unwrap().body, ordinary.body);
+        let corpus = hylla_model::ChangeSet {
+            scope: work.scope.clone(),
+            position: hylla_model::IngestPosition {
+                release: hylla_model::ReleasePosition {
+                    scheme: hylla_model::ReleaseAxisScheme::SemverBitpack,
+                    value: 0,
+                    draft: true,
+                },
+                git: None,
+                snapshot: hylla_model::IngestCount::try_from(at.value()).unwrap(),
+            },
+            evict_file_paths: Vec::new(),
+            nodes: vec![row],
+            edges: Vec::new(),
+        };
+        assert!(
+            corpus.validate().is_err(),
+            "WORK cannot claim corpus provenance"
+        );
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        assert_eq!(
+            conn.query_row("SELECT count(*) FROM ingest_producer_state", [], |row| row
+                .get::<_, i64>(
+                0
+            ))
+            .unwrap(),
+            0
+        );
+        drop(conn);
+        drop(work);
+        let reopened = WorkGraph::open_at(&path, &cascade).await.unwrap();
+        assert_eq!(reopened.node(&card.id).await.unwrap(), moved);
+    }
+
     /// A card's question about itself hangs on it and names it as its cause;
     /// it is the card's open question until answered, and one arrival asks once.
     #[tokio::test]
@@ -7989,6 +8249,10 @@ mod tests {
                 split_label: None,
                 structural_only: false,
             },
+            axes: hylla_model::WorkEditPosition::windows(SnapshotWindow::open(
+                Snapshot::committed(1).expect("snapshot"),
+            ))
+            .expect("work axes"),
             version: SnapshotWindow::open(Snapshot::committed(1).expect("snapshot")),
             enrichment: None,
         };

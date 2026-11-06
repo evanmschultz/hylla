@@ -611,6 +611,13 @@ mod tests {
 
     use super::*;
 
+    mod positions {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/positions/mod.rs"
+        ));
+    }
+
     fn id(n: u64) -> ConceptSenseId {
         ConceptSenseId::from_mint_key(
             uuid::Uuid::parse_str(&format!("00000000-0000-4000-8000-{n:012x}")).unwrap(),
@@ -633,6 +640,7 @@ mod tests {
                 split_label: None,
                 structural_only: false,
             },
+            axes: hylla_model::AxisWindows::open(positions::initial()).unwrap(),
             version: SnapshotWindow::open(Snapshot::new(Snapshot::SCALE)),
             enrichment: None,
         })
@@ -658,6 +666,7 @@ mod tests {
                 split_label: None,
                 structural_only: false,
             },
+            axes: hylla_model::AxisWindows::open(positions::initial()).unwrap(),
             version: SnapshotWindow::open(Snapshot::new(Snapshot::SCALE)),
             enrichment: None,
         };
@@ -672,6 +681,7 @@ mod tests {
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
             span: None,
+            axes: hylla_model::AxisWindows::open(positions::initial()).unwrap(),
             version: SnapshotWindow::open(Snapshot::new(Snapshot::SCALE)),
         };
         ConceptAliasRef::from_live_parts(&node, &edge, canonical).unwrap()
@@ -913,8 +923,18 @@ mod tests {
             })
             .expect("repointed existing alias intent");
 
-        let node = crate::concept_sense_alias_node(label, canonical_id).unwrap();
-        let edge = crate::sense_alias_of_edge(label.sense_id(), canonical_id).unwrap();
+        let node = crate::concept_sense_alias_node(
+            label,
+            canonical_id,
+            hylla_model::AxisWindows::open(positions::initial()).unwrap(),
+        )
+        .unwrap();
+        let edge = crate::sense_alias_of_edge(
+            label.sense_id(),
+            canonical_id,
+            hylla_model::AxisWindows::open(positions::initial()).unwrap(),
+        )
+        .unwrap();
         assert_eq!(node.core.id, alias_id.clone().into_node_id());
         assert_eq!(node.core.name.as_str(), "persisted-old");
         assert_eq!(node.core.content.as_deref(), Some(to.as_str()));
@@ -952,8 +972,18 @@ mod tests {
             })
             .expect("demoted canonical alias intent");
 
-        let node = crate::concept_sense_alias_node(label, canonical_id).unwrap();
-        let edge = crate::sense_alias_of_edge(label.sense_id(), canonical_id).unwrap();
+        let node = crate::concept_sense_alias_node(
+            label,
+            canonical_id,
+            hylla_model::AxisWindows::open(positions::initial()).unwrap(),
+        )
+        .unwrap();
+        let edge = crate::sense_alias_of_edge(
+            label.sense_id(),
+            canonical_id,
+            hylla_model::AxisWindows::open(positions::initial()).unwrap(),
+        )
+        .unwrap();
         assert_eq!(node.core.id, from.clone().into_node_id());
         assert_eq!(node.core.name.as_str(), "demoted-name");
         assert_eq!(node.core.content.as_deref(), Some(to.as_str()));

@@ -509,12 +509,12 @@ impl SqliteStorage {
                 )?;
                 let current = if covered {
                     let mut statement = tx.prepare(
-                        "SELECT n.version_start, n.locator_json, CAST(n.kind AS BLOB),
+                        "SELECT n.edit_start, n.locator_json, CAST(n.kind AS BLOB),
                         CAST(n.name AS BLOB), CAST(n.content AS BLOB)
                      FROM nodes n JOIN work_embedding_jobs j
                         ON n.artifact_id=j.artifact_id AND n.branch=j.branch
                      WHERE j.uuid=?1 AND n.scope_kind='artifact' AND n.node_id=?2
-                        AND n.version_end IS NULL",
+                        AND n.snapshot_end = 9223372036854775807 AND n.edit_end IS NULL",
                     )?;
                     let mut rows =
                         statement.query(rusqlite::params![fence.job_uuid, key.node_id.as_str()])?;
@@ -771,11 +771,13 @@ mod tests {
             version: hylla_model::SnapshotWindow::open(
                 hylla_model::Snapshot::committed(1).unwrap(),
             ),
+            axes: hylla_test_support::fixtures::fixture_axes(),
             enrichment: None,
         };
         hylla_storage::Storage::apply(
             &store,
             hylla_model::ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: hylla_model::Scope::Artifact(scope),
                 nodes: vec![node.clone()],
                 edges: vec![],

@@ -15,7 +15,8 @@ use std::fs;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_model::{
-    ArtifactRef, LocatorError, Node, NodeCore, NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
+    ArtifactRef, AxisWindows, IngestPosition, LocatorError, Node, NodeCore, NodeIdBuilder, Scope,
+    Snapshot, SnapshotWindow, TemporalError,
 };
 use thiserror::Error;
 
@@ -34,12 +35,13 @@ pub trait SurfaceWalker {
     type Error: std::error::Error + Send + Sync + 'static;
 
     /// Walks `root` for this surface's files, minting one node per match
-    /// scoped to `artifact` at `version`.
+    /// scoped to `artifact` at `version`, with independently resolved row clocks.
     fn walk(
         &self,
         root: &Utf8Path,
         artifact: &ArtifactRef,
         version: Snapshot,
+        position: IngestPosition,
     ) -> Result<BuildOutput, Self::Error>;
 
     /// [`SurfaceWalker::walk`] over an ingest's [`SourceTree`]: a git source
@@ -50,12 +52,16 @@ pub trait SurfaceWalker {
         source: &SourceTree,
         artifact: &ArtifactRef,
         version: Snapshot,
+        position: IngestPosition,
     ) -> Result<BuildOutput, Self::Error>;
 }
 
 /// Errors building GitHub Actions workflow surface nodes.
 #[derive(Debug, Error)]
 pub enum GhActionsError {
+    /// Independent row clocks must be valid before the surface is read.
+    #[error(transparent)]
+    Temporal(#[from] TemporalError),
     /// `.github/workflows` exists but could not be listed (permissions,
     /// vanished mid-walk) — surfaced rather than silently skipped, since a
     /// swallowed read error would silently drop workflow nodes with no
@@ -116,7 +122,9 @@ impl SurfaceWalker for GhActionsWalker {
         root: &Utf8Path,
         artifact: &ArtifactRef,
         version: Snapshot,
+        position: IngestPosition,
     ) -> Result<BuildOutput, GhActionsError> {
+        position.validate()?;
         let dir = root.join(".github").join("workflows");
         let mut out = BuildOutput::default();
         if !dir.is_dir() {
@@ -153,7 +161,7 @@ impl SurfaceWalker for GhActionsWalker {
             })?;
             let rel = crate::walker::root_relative(root, &path).map_err(GhActionsError::Root)?;
             out.nodes
-                .push(workflow_node(artifact, version, &rel, &src)?);
+                .push(workflow_node(artifact, version, position, &rel, &src)?);
         }
 
         Ok(out)
@@ -164,9 +172,11 @@ impl SurfaceWalker for GhActionsWalker {
         source: &SourceTree,
         artifact: &ArtifactRef,
         version: Snapshot,
+        position: IngestPosition,
     ) -> Result<BuildOutput, GhActionsError> {
+        position.validate()?;
         let Some(tracked) = source.tracked_files() else {
-            return self.walk(source.root(), artifact, version);
+            return self.walk(source.root(), artifact, version, position);
         };
         let workflows = Utf8Path::new(".github/workflows");
         let paths: Vec<Utf8PathBuf> = tracked
@@ -180,7 +190,7 @@ impl SurfaceWalker for GhActionsWalker {
                 source,
             })?;
             out.nodes
-                .push(workflow_node(artifact, version, &rel, &src)?);
+                .push(workflow_node(artifact, version, position, &rel, &src)?);
         }
         Ok(out)
     }
@@ -190,6 +200,7 @@ impl SurfaceWalker for GhActionsWalker {
 fn workflow_node(
     artifact: &ArtifactRef,
     version: Snapshot,
+    position: IngestPosition,
     rel: &Utf8Path,
     src: &[u8],
 ) -> Result<Node, GhActionsError> {
@@ -214,6 +225,7 @@ fn workflow_node(
             structural_only: false,
         },
         version: SnapshotWindow::open(version),
+        axes: AxisWindows::open(position)?,
         enrichment: None,
     })
 }
@@ -225,8 +237,91 @@ mod tests {
 
     use super::*;
 
+    fn position() -> IngestPosition {
+        IngestPosition {
+            release: hylla_model::ReleasePosition {
+                scheme: hylla_model::ReleaseAxisScheme::SemverBitpack,
+                value: 4 << 42,
+                draft: false,
+            },
+            git: Some(103),
+            snapshot: hylla_model::IngestCount::try_from(1).unwrap(),
+        }
+    }
+
     fn artifact() -> ArtifactRef {
         ArtifactRef::new("github.com/me/foo", "main").unwrap()
+    }
+
+    #[test]
+    fn shared_surface_contract_preserves_independent_clocks() {
+        fn check<W: SurfaceWalker>(walker: &W, root: &Utf8Path, expected_kind: &str) {
+            let out = SurfaceWalker::walk(walker, root, &artifact(), Snapshot::new(1), position())
+                .expect("valid independent clocks");
+            assert_eq!(out.nodes.len(), 1);
+            assert_eq!(out.nodes[0].core.kind.as_str(), expected_kind);
+            assert_eq!(out.nodes[0].axes, AxisWindows::open(position()).unwrap());
+            let source = SourceTree::open(root, "main").expect("open directory source");
+            let from_source = SurfaceWalker::walk_source(
+                walker,
+                &source,
+                &artifact(),
+                Snapshot::new(1),
+                position(),
+            )
+            .expect("shared source contract accepts explicit clocks");
+            assert_eq!(from_source.nodes.len(), 1);
+            assert_eq!(from_source.nodes[0].axes, out.nodes[0].axes);
+        }
+
+        let dir = TempDir::new().unwrap();
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+        std::fs::create_dir_all(root.join(".github/workflows")).unwrap();
+        std::fs::write(root.join(".github/workflows/ci.yml"), "name: ci\n").unwrap();
+        std::fs::write(root.join("Dockerfile"), "FROM scratch\n").unwrap();
+        std::fs::write(root.join("Cargo.lock"), "version = 4\n").unwrap();
+        check(&GhActionsWalker, &root, "ci.Workflow");
+        check(
+            &super::super::dockerfile::DockerfileWalker,
+            &root,
+            "build.Dockerfile",
+        );
+        check(
+            &super::super::lockfile::LockfileWalker,
+            &root,
+            "build.Lockfile.Cargo",
+        );
+    }
+
+    #[test]
+    fn invalid_position_is_refused_even_when_no_files_match() {
+        let dir = TempDir::new().unwrap();
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+        let mut invalid = position();
+        invalid.git = Some(-1);
+        assert!(matches!(
+            GhActionsWalker.walk(&root, &artifact(), Snapshot::new(1), invalid),
+            Err(GhActionsError::Temporal(_))
+        ));
+        assert!(matches!(
+            super::super::dockerfile::DockerfileWalker.walk(
+                &root,
+                &artifact(),
+                Snapshot::new(1),
+                invalid
+            ),
+            Err(super::super::dockerfile::DockerfileError::Temporal(_))
+        ));
+        assert!(matches!(
+            SurfaceWalker::walk(
+                &super::super::lockfile::LockfileWalker,
+                &root,
+                &artifact(),
+                Snapshot::new(1),
+                invalid,
+            ),
+            Err(super::super::lockfile::LockfileError::Temporal(_))
+        ));
     }
 
     #[test]
@@ -234,7 +329,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
         let out = GhActionsWalker
-            .walk(&root, &artifact(), Snapshot::new(1))
+            .walk(&root, &artifact(), Snapshot::new(1), position())
             .expect("missing workflows dir is not an error");
         assert!(out.nodes.is_empty());
     }
@@ -250,7 +345,7 @@ mod tests {
         let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
 
         let out = GhActionsWalker
-            .walk(&root, &artifact(), Snapshot::new(1))
+            .walk(&root, &artifact(), Snapshot::new(1), position())
             .expect("walk workflows dir");
 
         assert_eq!(out.nodes.len(), 2);
@@ -287,7 +382,7 @@ mod tests {
         let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
 
         let out = GhActionsWalker
-            .walk(&root, &artifact(), Snapshot::new(1))
+            .walk(&root, &artifact(), Snapshot::new(1), position())
             .expect("walk workflows dir");
         let names: Vec<&str> = out.nodes.iter().map(|n| n.core.name.as_str()).collect();
         assert_eq!(names, ["ci.yml"]);

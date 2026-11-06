@@ -74,9 +74,8 @@ pub enum SemverParseError {
         /// The raw component text.
         value: String,
     },
-    /// A component parsed as `u32` but `>= 2^21` — the packed-field overflow
-    /// from [`Version::from_semver`], carried transparently so callers keep the
-    /// typed [`SemverComponent`].
+    /// A numeric release exceeds a packed field or equals reserved infinity.
+    /// The typed [`ModelError`] from [`Version::from_semver`] is preserved.
     #[error(transparent)]
     Overflow(#[from] ModelError),
 }
@@ -110,7 +109,8 @@ impl Version {
     /// [`ModelError::SemverOverflow`] carrying the offending
     /// [`SemverComponent`] + its value when any component `>= 2^21`
     /// ([`Version::MAX_COMPONENT`]). Checked major→minor→patch; the first
-    /// out-of-range component is reported.
+    /// out-of-range component is reported. [`ModelError::ReservedVersion`]
+    /// rejects the all-max tuple because its packed value is open-end infinity.
     pub fn from_semver(major: u32, minor: u32, patch: u32) -> Result<Self, ModelError> {
         for (component, value) in [
             (SemverComponent::Major, major),
@@ -124,6 +124,9 @@ impl Version {
         let packed = (i64::from(major) << (2 * Self::COMPONENT_BITS))
             | (i64::from(minor) << Self::COMPONENT_BITS)
             | i64::from(patch);
+        if packed == crate::OPEN_END {
+            return Err(ModelError::ReservedVersion);
+        }
         Ok(Self(packed))
     }
 
@@ -363,7 +366,7 @@ mod tests {
 
     #[test]
     fn components_round_trip_inverts_from_semver() {
-        for (ma, mi, pa) in [(0, 0, 0), (1, 2, 3), (2_097_151, 2_097_151, 2_097_151)] {
+        for (ma, mi, pa) in [(0, 0, 0), (1, 2, 3), (2_097_151, 2_097_151, 2_097_150)] {
             let v = Version::from_semver(ma, mi, pa).unwrap();
             assert_eq!(v.components(), (ma, mi, pa));
         }
@@ -399,14 +402,28 @@ mod tests {
     }
 
     #[test]
-    fn max_component_minus_one_is_legal_boundary() {
-        // Falsification: 2^21 - 1 is the largest legal component (off-by-one
-        // guard at the boundary). Highest packed value stays positive i64.
-        let top = Version::MAX_COMPONENT - 1; // 2_097_151
-        let v = Version::from_semver(top, top, top).unwrap();
-        assert!(v.value() > 0, "packed version must stay non-negative");
-        // All-max components exactly saturate the 63 usable bits: i64::MAX.
-        assert_eq!(v.value(), i64::MAX);
+    fn largest_finite_version_is_legal_and_infinity_is_reserved() {
+        let top = Version::MAX_COMPONENT - 1;
+        let v = Version::from_semver(top, top, top - 1).unwrap();
+        assert_eq!(v.value(), crate::OPEN_END - 1);
+        assert_eq!(v.components(), (top, top, top - 1));
+        assert_eq!(
+            Version::from_semver(top, top, top),
+            Err(ModelError::ReservedVersion)
+        );
+        assert!(matches!(
+            Version::parse_semver("2097151.2097151.2097151"),
+            Err(SemverParseError::Overflow(ModelError::ReservedVersion))
+        ));
+        for components in [(top, 0, 0), (0, top, 0), (0, 0, top)] {
+            let (major, minor, patch) = components;
+            assert_eq!(
+                Version::from_semver(major, minor, patch)
+                    .unwrap()
+                    .components(),
+                components
+            );
+        }
     }
 
     #[test]

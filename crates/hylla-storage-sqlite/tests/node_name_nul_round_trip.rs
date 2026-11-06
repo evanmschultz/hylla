@@ -82,6 +82,7 @@ fn node_named(
             split_label: None,
             structural_only: false,
         },
+        axes: hylla_test_support::fixtures::fixture_axes(),
         version: SnapshotWindow::open(Snapshot::new(snapshot)),
         enrichment: None,
     }
@@ -133,6 +134,7 @@ async fn assert_name_round_trips(db_name: &str, segment: &str, kind: &str, name:
 
     storage
         .apply(ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope: scope.clone(),
             evict_file_paths: Vec::new(),
             nodes: vec![node.clone()],
@@ -251,6 +253,7 @@ async fn assert_cas_graft_preserves_name(db_name: &str, segment: &str, name: &st
 
     storage
         .apply(ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope: scope.clone(),
             evict_file_paths: Vec::new(),
             nodes: vec![node.clone()],
@@ -265,6 +268,7 @@ async fn assert_cas_graft_preserves_name(db_name: &str, segment: &str, name: &st
     storage
         .apply_cas(
             ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![submitted],
@@ -332,6 +336,7 @@ async fn assert_working_advance_plans(db_name: &str, segment: &str, name: &str) 
 
     storage
         .apply(ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope: scope.clone(),
             evict_file_paths: Vec::new(),
             nodes: vec![node.clone()],
@@ -392,6 +397,7 @@ async fn the_reproducer_name_is_stored_and_read_back_byte_for_byte() {
 
     storage
         .apply(ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope: scope.clone(),
             evict_file_paths: Vec::new(),
             nodes: vec![node.clone()],

@@ -377,6 +377,7 @@ pub async fn mark_container_extracted(
     store: &dyn Storage,
     grounding: &ContainerGrounding,
     pairs_cut: u64,
+    position: hylla_model::IngestPosition,
 ) -> Result<bool, ExtractReadyError> {
     let container = &grounding.container;
     let marker_id = container_extract_marker_id(container);
@@ -389,8 +390,10 @@ pub async fn mark_container_extracted(
         pairs_cut,
     };
     let content = serde_json::to_string(&mark).expect("a marker serializes");
+    let axes = marker_axes(store, &marker_id, position).await?;
     store
         .apply(ChangeSet {
+            position,
             scope: Scope::Corpus,
             evict_file_paths: Vec::new(),
             nodes: vec![Node {
@@ -407,6 +410,7 @@ pub async fn mark_container_extracted(
                     split_label: None,
                     structural_only: false,
                 },
+                axes,
                 version: SnapshotWindow::open(CONCEPT_VERSION),
                 enrichment: None,
             }],
@@ -421,6 +425,20 @@ pub async fn mark_container_extracted(
         });
     }
     Ok(newly)
+}
+
+async fn marker_axes(
+    store: &dyn Storage,
+    id: &NodeId,
+    position: hylla_model::IngestPosition,
+) -> Result<hylla_model::AxisWindows, ExtractReadyError> {
+    let opened = hylla_model::AxisWindows::open(position)
+        .map_err(|error| StorageError::from(hylla_model::ChangeSetError::from(error)))?;
+    match store.get_node(&Scope::Corpus, id).await {
+        Ok(node) => Ok(node.axes),
+        Err(StorageError::NodeNotFound { .. }) => Ok(opened),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// The container marker at `id`, if any; a wrong-kind occupant or an
@@ -585,9 +603,11 @@ pub async fn extract_ready(
 pub async fn mark_extract_done(
     store: &dyn Storage,
     artifact: &ArtifactRef,
+    position: hylla_model::IngestPosition,
 ) -> Result<MarkExtractDoneOutcome, ExtractReadyError> {
     let marker_id = extract_done_marker_id(artifact);
     let newly_marked = !marker_exists(store, artifact).await?;
+    let axes = marker_axes(store, &marker_id, position).await?;
 
     let marker = Node {
         core: NodeCore {
@@ -603,11 +623,13 @@ pub async fn mark_extract_done(
             split_label: None,
             structural_only: false,
         },
+        axes,
         version: SnapshotWindow::open(CONCEPT_VERSION),
         enrichment: None,
     };
     store
         .apply(ChangeSet {
+            position,
             scope: Scope::Corpus,
             evict_file_paths: Vec::new(),
             nodes: vec![marker],

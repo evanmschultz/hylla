@@ -208,6 +208,7 @@ pub async fn build(
     facts: &[FileFacts],
     artifact: &ArtifactRef,
     version: Snapshot,
+    axes: hylla_model::AxisWindows,
     nodes: &[Node],
     depth: &ContainmentDepth,
 ) -> Result<ImportEdges, ImportEdgeError> {
@@ -402,7 +403,7 @@ pub async fn build(
     Ok(ImportEdges {
         edges: pairs
             .into_iter()
-            .map(|(from, to)| imports_edge(from, to, &scope, version))
+            .map(|(from, to)| imports_edge(from, to, &scope, version, axes))
             .collect(),
         external,
         unresolved,
@@ -521,7 +522,13 @@ fn innermost(units: &[Unit], byte: u64) -> Option<&Unit> {
         .min_by_key(|u| (std::cmp::Reverse(u.depth), u.end - u.start))
 }
 
-fn imports_edge(from: NodeId, to: NodeId, scope: &Scope, version: Snapshot) -> Edge {
+fn imports_edge(
+    from: NodeId,
+    to: NodeId,
+    scope: &Scope,
+    version: Snapshot,
+    axes: hylla_model::AxisWindows,
+) -> Edge {
     Edge {
         from,
         to,
@@ -533,6 +540,7 @@ fn imports_edge(from: NodeId, to: NodeId, scope: &Scope, version: Snapshot) -> E
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         version: SnapshotWindow::open(version),
+        axes,
         // A span places a piece inside the bytes it tiles; an import is not containment.
         span: None,
     }

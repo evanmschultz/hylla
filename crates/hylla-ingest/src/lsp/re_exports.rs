@@ -151,6 +151,7 @@ pub async fn build(
     facts: &[FileFacts],
     artifact: &ArtifactRef,
     version: Snapshot,
+    axes: hylla_model::AxisWindows,
     nodes: &[Node],
     depth: &ContainmentDepth,
 ) -> Result<ReExportEdges, ReExportError> {
@@ -340,7 +341,7 @@ pub async fn build(
     Ok(ReExportEdges {
         edges: pairs
             .into_iter()
-            .map(|(from, to)| re_exports_edge(from, to, &scope, version))
+            .map(|(from, to)| re_exports_edge(from, to, &scope, version, axes))
             .collect(),
         gaps,
         external,
@@ -466,7 +467,13 @@ fn gap(
     }
 }
 
-fn re_exports_edge(from: NodeId, to: NodeId, scope: &Scope, version: Snapshot) -> Edge {
+fn re_exports_edge(
+    from: NodeId,
+    to: NodeId,
+    scope: &Scope,
+    version: Snapshot,
+    axes: hylla_model::AxisWindows,
+) -> Edge {
     Edge {
         from,
         to,
@@ -478,6 +485,7 @@ fn re_exports_edge(from: NodeId, to: NodeId, scope: &Scope, version: Snapshot) -
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         version: SnapshotWindow::open(version),
+        axes,
         // A span places a piece inside the bytes it tiles; forwarding a name
         // is not containment.
         span: None,
@@ -546,6 +554,7 @@ mod tests {
             id("B"),
             &Scope::Artifact(artifact()),
             Snapshot::committed(1).expect("committed"),
+            hylla_test_support::fixtures::fixture_axes(),
         );
         assert!(edge.is_dependency_ordering(), "{edge:?}");
         assert_eq!(edge.relation_kind.as_deref(), Some("re-exports"));

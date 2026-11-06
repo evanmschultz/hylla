@@ -54,6 +54,7 @@ fn located_node(a: &ArtifactRef, segment: &str, file: &str, snapshot: Snapshot) 
             split_label: None,
             structural_only: false,
         },
+        axes: hylla_test_support::fixtures::fixture_axes(),
         version: SnapshotWindow::open(snapshot),
         enrichment: None,
     }
@@ -61,6 +62,7 @@ fn located_node(a: &ArtifactRef, segment: &str, file: &str, snapshot: Snapshot) 
 
 fn changeset(a: &ArtifactRef, nodes: Vec<Node>) -> ChangeSet {
     ChangeSet {
+        position: hylla_test_support::fixtures::fixture_position(),
         scope: Scope::Artifact(a.clone()),
         evict_file_paths: Vec::new(),
         nodes,
@@ -159,6 +161,13 @@ async fn committed_structural_cas_close_retires_the_embedding_window() {
 
     let mut closed = doomed.clone();
     closed.version = SnapshotWindow::open(c1).close(c2).expect("closable window");
+    closed.axes = closed
+        .axes
+        .close(
+            hylla_test_support::fixtures::fixture_publication_position(),
+            true,
+        )
+        .expect("retired ingest axes");
     let replacement = located_node(&a, "kept", "src/lib.rs", c2);
     storage
         .apply_cas(

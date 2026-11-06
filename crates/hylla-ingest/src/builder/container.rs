@@ -57,6 +57,7 @@ struct FileMembers<'a> {
 pub fn build_containers(
     artifact: &ArtifactRef,
     version: Snapshot,
+    axes: hylla_model::AxisWindows,
     nodes: &[Node],
     declared: &LanguageContainers,
 ) -> (BuildOutput, Vec<String>) {
@@ -70,6 +71,7 @@ pub fn build_containers(
         ARTIFACT_KIND,
         artifact.artifact_id.as_str(),
         version,
+        axes,
     ));
 
     let files = file_members(nodes);
@@ -101,20 +103,33 @@ pub fn build_containers(
             &format!("{CONTAINER_KIND_PREFIX}{kind}"),
             container_name(&directory, artifact),
             version,
+            axes,
         ));
         for file_id in grouped_files {
             out.edges
-                .push(contains_edge(&id, file_id, &scope, version, None));
+                .push(contains_edge(&id, file_id, &scope, version, axes, None));
         }
-        out.edges
-            .push(contains_edge(&artifact_id, &id, &scope, version, None));
+        out.edges.push(contains_edge(
+            &artifact_id,
+            &id,
+            &scope,
+            version,
+            axes,
+            None,
+        ));
     }
 
     // A file whose language declares no container still hangs from the
     // artifact, so no node is stranded outside the containment tree.
     for file_id in ungrouped_files {
-        out.edges
-            .push(contains_edge(&artifact_id, file_id, &scope, version, None));
+        out.edges.push(contains_edge(
+            &artifact_id,
+            file_id,
+            &scope,
+            version,
+            axes,
+            None,
+        ));
     }
 
     (out, undeclared.into_keys().map(str::to_owned).collect())
@@ -158,7 +173,14 @@ fn container_name<'a>(directory: &'a Utf8Path, artifact: &'a ArtifactRef) -> &'a
         .unwrap_or_else(|| artifact.artifact_id.as_str())
 }
 
-fn container_node(id: &NodeId, scope: &Scope, kind: &str, name: &str, version: Snapshot) -> Node {
+fn container_node(
+    id: &NodeId,
+    scope: &Scope,
+    kind: &str,
+    name: &str,
+    version: Snapshot,
+    axes: hylla_model::AxisWindows,
+) -> Node {
     Node {
         core: NodeCore {
             id: id.clone(),
@@ -174,6 +196,7 @@ fn container_node(id: &NodeId, scope: &Scope, kind: &str, name: &str, version: S
             structural_only: false,
         },
         version: SnapshotWindow::open(version),
+        axes,
         enrichment: None,
     }
 }

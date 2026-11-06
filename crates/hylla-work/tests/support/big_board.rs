@@ -110,6 +110,7 @@ fn cloned_row(
         .build();
     row.core.name = key.into();
     row.version = window;
+    row.axes = hylla_model::WorkEditPosition::windows(window).expect("WORK window");
     let mut payload: serde_json::Value =
         serde_json::from_str(row.core.content.as_deref().expect("template")).expect("json");
     payload["uuid"] = serde_json::json!(uuid);
@@ -245,6 +246,8 @@ async fn seed(work: &WorkGraph, limits: &WorkLimits) -> Seeded {
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         version: SnapshotWindow::open(at),
+        axes: hylla_model::WorkEditPosition::windows(SnapshotWindow::open(at))
+            .expect("WORK edge window"),
         span: None,
     };
 
@@ -333,6 +336,7 @@ async fn seed(work: &WorkGraph, limits: &WorkLimits) -> Seeded {
             .build();
         assert_eq!(row.core.id.as_str().len(), RECEIPT_ID_WIDTH);
         row.version = SnapshotWindow::open(at);
+        row.axes = hylla_model::WorkEditPosition::windows(row.version).expect("WORK window");
         let mut payload: serde_json::Value =
             serde_json::from_str(row.core.content.as_deref().expect("receipt")).expect("json");
         payload["uuid"] = serde_json::json!(uuid);
@@ -357,6 +361,7 @@ async fn seed(work: &WorkGraph, limits: &WorkLimits) -> Seeded {
             .build();
         assert_eq!(row.core.id.as_str().len(), COMMENT_ID_WIDTH);
         row.version = SnapshotWindow::open(at);
+        row.axes = hylla_model::WorkEditPosition::windows(row.version).expect("WORK window");
         let to = if index < ADDRESSED_TO_READER {
             READER
         } else {
@@ -409,8 +414,9 @@ async fn seed(work: &WorkGraph, limits: &WorkLimits) -> Seeded {
     assert_eq!(receipts, RECEIPTS);
 
     work.storage()
-        .apply(ChangeSet {
+        .apply_work_edit(ChangeSet::<hylla_model::WorkEditPosition> {
             scope: scope.clone(),
+            position: hylla_model::WorkEditPosition { edit: at },
             nodes: rows,
             edges,
             evict_file_paths: Vec::new(),

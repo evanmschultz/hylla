@@ -32,7 +32,8 @@ use hylla_storage::{
 };
 
 use crate::fixtures::{
-    make_changeset, make_invalid_node, make_located_node, make_many_nodes, make_node, test_artifact,
+    fixture_axes, fixture_position, make_changeset, make_invalid_node, make_located_node,
+    make_many_nodes, make_node, test_artifact,
 };
 
 /// A stable xxHash64-shaped `region_hash` the working-advance check anchors on.
@@ -269,6 +270,7 @@ where
 
     let evict = ChangeSet {
         scope: scope.clone(),
+        position: fixture_position(),
         evict_file_paths: vec!["src/lib.rs".into()],
         nodes: vec![make_node(&artifact, "faceted-eviction-marker", c2.value())],
         edges: Vec::new(),
@@ -308,6 +310,7 @@ fn initialize_expectation(
 fn initialize_changeset(node: Node, edges: Vec<Edge>) -> ChangeSet {
     ChangeSet {
         scope: Scope::Artifact(test_artifact()),
+        position: fixture_position(),
         evict_file_paths: Vec::new(),
         nodes: vec![node],
         edges,
@@ -488,6 +491,7 @@ async fn initialize_content_never_rewrites_a_rival_edge_from_the_new_id_through_
     store
         .apply(ChangeSet {
             scope: scope.clone(),
+            position: fixture_position(),
             evict_file_paths: Vec::new(),
             nodes: Vec::new(),
             edges: vec![rival],
@@ -643,6 +647,7 @@ fn group_batch(band: i64, tag: &str) -> ChangeSet {
     let copy = format!("copy-{tag}");
     ChangeSet {
         scope: Scope::Artifact(test_artifact()),
+        position: fixture_position(),
         evict_file_paths: Vec::new(),
         nodes: vec![
             group_member(&comment, "what should change", band),
@@ -783,6 +788,7 @@ async fn create_group_refuses_whole_group_on_any_gate_failure_through_the_port<S
                 store
                     .apply(ChangeSet {
                         scope: scope.clone(),
+                        position: fixture_position(),
                         evict_file_paths: Vec::new(),
                         nodes: Vec::new(),
                         edges: vec![group_link("original-b", "card", 1)],
@@ -958,6 +964,7 @@ async fn seed_retire_pair<S: Storage>(store: &S) -> (Scope, Node, Node, Edge) {
     store
         .apply(ChangeSet {
             scope: scope.clone(),
+            position: fixture_position(),
             evict_file_paths: Vec::new(),
             nodes: vec![a.clone(), b.clone()],
             edges: vec![edge.clone()],
@@ -983,6 +990,7 @@ async fn retire_closes_anchored_nodes_and_their_edges_through_the_port<S, F, Fut
         .apply_cas(
             ChangeSet {
                 scope: scope.clone(),
+                position: fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![closed_at(&a, c2), closed_at(&b, c2)],
                 edges: vec![edge_closed_at(&edge, c2)],
@@ -1024,6 +1032,7 @@ async fn retire_refuses_to_leave_an_open_edge_naming_a_closed_node_through_the_p
         .apply_cas(
             ChangeSet {
                 scope: scope.clone(),
+                position: fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![closed_at(&a, c2)],
                 edges: Vec::new(),
@@ -1069,6 +1078,7 @@ where
         .apply_cas(
             ChangeSet {
                 scope: scope.clone(),
+                position: fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![closed_at(&a, c3), closed_at(&b, c3)],
                 edges: vec![edge_closed_at(&edge, c3)],
@@ -1094,6 +1104,7 @@ where
             "unanchored node",
             ChangeSet {
                 scope: scope.clone(),
+                position: fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![closed_at(&a, c2), closed_at(&b, c2)],
                 edges: vec![edge_closed_at(&edge, c2)],
@@ -1104,6 +1115,7 @@ where
             "open node row",
             ChangeSet {
                 scope: scope.clone(),
+                position: fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![a.clone()],
                 edges: Vec::new(),
@@ -1114,6 +1126,7 @@ where
             "open edge",
             ChangeSet {
                 scope: scope.clone(),
+                position: fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![closed_at(&a, c2), closed_at(&b, c2)],
                 edges: vec![open_edge],
@@ -1124,6 +1137,7 @@ where
             "anchor without its close",
             ChangeSet {
                 scope: scope.clone(),
+                position: fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![closed_at(&a, c2)],
                 edges: vec![edge_closed_at(&edge, c2)],
@@ -1323,6 +1337,7 @@ fn contract_contains(scope: Scope, from: NodeId, to: NodeId, version: Snapshot) 
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         span: None,
+        axes: fixture_axes(),
         version: SnapshotWindow::open(version),
     }
 }
@@ -1367,6 +1382,7 @@ impl EnrichmentFixture {
         store
             .apply(ChangeSet {
                 scope: scope.clone(),
+                position: fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes,
                 edges,
@@ -1735,6 +1751,7 @@ where
     store
         .apply(ChangeSet {
             scope: fixture.scope.clone(),
+            position: fixture_position(),
             evict_file_paths: Vec::new(),
             nodes: vec![extra.clone()],
             edges: vec![contract_contains(
@@ -1856,6 +1873,7 @@ where
     store
         .apply(ChangeSet {
             scope: fixture.scope.clone(),
+            position: fixture_position(),
             evict_file_paths: Vec::new(),
             nodes: Vec::new(),
             edges: vec![contract_contains(
@@ -2269,6 +2287,7 @@ fn contract_concept_node(segment: &str, version: Snapshot) -> Node {
             structural_only: false,
         },
         version: SnapshotWindow::open(version),
+        axes: fixture_axes(),
         enrichment: None,
     }
 }
@@ -2285,6 +2304,7 @@ fn contract_expresses(scope: Scope, from: NodeId, to: NodeId, version: Snapshot)
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         span: None,
+        axes: fixture_axes(),
         version: SnapshotWindow::open(version),
     }
 }
@@ -2374,6 +2394,7 @@ fn contract_alias_edge(from: NodeId, to: NodeId, version: Snapshot, end: Option<
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         span: None,
+        axes: fixture_axes(),
         version: SnapshotWindow {
             version_start: version,
             version_end: end,
@@ -2420,6 +2441,7 @@ where
         .apply_cas(
             ChangeSet {
                 scope: other_scope.clone(),
+                position: fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: Vec::new(),
                 edges: vec![edge],
@@ -2493,6 +2515,7 @@ where
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         span: None,
+        axes: fixture_axes(),
         version: SnapshotWindow::open(version),
     };
     let mut seed = make_changeset(Scope::Corpus, vec![concept.clone(), alias.clone()]);
@@ -2589,6 +2612,7 @@ where
         .apply_cas(
             ChangeSet {
                 scope: Scope::Corpus,
+                position: fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![retarget],
                 edges: vec![contract_alias_edge(
@@ -2662,6 +2686,7 @@ async fn concept_mutation_same_start_canonical_replacement_rejects_through_the_p
         .apply_cas(
             ChangeSet {
                 scope: Scope::Corpus,
+                position: fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![replacement],
                 edges: vec![contract_alias_edge(
@@ -2726,6 +2751,7 @@ where
         .apply_cas(
             ChangeSet {
                 scope: Scope::Corpus,
+                position: fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![contract_alias_node("paired-x", &b.core.id, c2, None)],
                 edges: vec![
@@ -2799,6 +2825,7 @@ where
         .apply_cas(
             ChangeSet {
                 scope: Scope::Corpus,
+                position: fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![
                     contract_alias_node("cycle-a", &b.core.id, c2, None),
@@ -2882,6 +2909,7 @@ where
         .apply_cas(
             ChangeSet {
                 scope: Scope::Corpus,
+                position: fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![
                     contract_alias_node("retiring-target-x", &b.core.id, c2, None),
@@ -2983,6 +3011,7 @@ where
         .apply_cas(
             ChangeSet {
                 scope: scope.clone(),
+                position: fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![smuggled],
                 edges: vec![valid_edge.clone()],
@@ -3010,6 +3039,7 @@ where
         .apply_cas(
             ChangeSet {
                 scope: scope.clone(),
+                position: fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: Vec::new(),
                 edges: vec![wrong_target],
@@ -3029,6 +3059,7 @@ where
         .apply_cas(
             ChangeSet {
                 scope: scope.clone(),
+                position: fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: Vec::new(),
                 edges: vec![wrong_kind],
@@ -3046,6 +3077,7 @@ where
         .apply_cas(
             ChangeSet {
                 scope: scope.clone(),
+                position: fixture_position(),
                 evict_file_paths: vec!["src/lib.rs".into()],
                 nodes: Vec::new(),
                 edges: vec![valid_edge.clone()],
@@ -3068,6 +3100,7 @@ where
         .apply_cas(
             ChangeSet {
                 scope: scope.clone(),
+                position: fixture_position(),
                 evict_file_paths: Vec::new(),
                 nodes: Vec::new(),
                 edges: vec![valid_edge],
@@ -3684,6 +3717,7 @@ where
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         span: None,
+        axes: fixture_axes(),
         version: SnapshotWindow::open(Snapshot::new(working)),
     });
     let mut anchors = std::collections::BTreeMap::new();
@@ -4121,6 +4155,7 @@ where
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         span: None,
+        axes: fixture_axes(),
         version,
     };
     let open_edge = mk_edge(SnapshotWindow::open(working));
@@ -4407,6 +4442,7 @@ where
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         span: None,
+        axes: fixture_axes(),
         version: {
             let open = SnapshotWindow::open(Snapshot::new(2));
             match close_at {
@@ -4560,6 +4596,7 @@ where
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         span: None,
+        axes: fixture_axes(),
         version: SnapshotWindow::open(Snapshot::new(version)),
     };
 
@@ -4627,6 +4664,7 @@ where
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         span: None,
+        axes: fixture_axes(),
         version: SnapshotWindow::open(Snapshot::new(version)),
     };
 
@@ -4801,6 +4839,7 @@ where
         Err(StorageError::WorkingAdvanceUnsupported) => {
             let p = store
                 .promote_working(PromoteWorking {
+                    position: crate::fixtures::fixture_publication_position(),
                     artifact: artifact.clone(),
                     band: 1,
                     version: None,
@@ -4825,6 +4864,7 @@ where
     // Promote band 1 → committed(2).
     let report = store
         .promote_working(PromoteWorking {
+            position: crate::fixtures::fixture_publication_position(),
             artifact: artifact.clone(),
             band: 1,
             version: None,
@@ -4927,6 +4967,7 @@ where
         // WorkingAdvanceUnsupported, never a silent false PASS (S3).
         let promote = store
             .promote_working(PromoteWorking {
+                position: crate::fixtures::fixture_publication_position(),
                 artifact: artifact.clone(),
                 band: 1,
                 version: None,
@@ -4945,6 +4986,7 @@ where
     // First promote → committed(2), column advances.
     store
         .promote_working(PromoteWorking {
+            position: crate::fixtures::fixture_publication_position(),
             artifact: artifact.clone(),
             band: 1,
             version: None,
@@ -4969,6 +5011,7 @@ where
     // The leapfrog guard rejects it BEFORE the mapping insert / column write.
     let err = store
         .promote_working(PromoteWorking {
+            position: crate::fixtures::fixture_publication_position(),
             artifact: artifact.clone(),
             band: 3,
             version: None,
@@ -5143,6 +5186,7 @@ where
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         span: None,
+        axes: fixture_axes(),
         version: SnapshotWindow::open(Snapshot::new(committed))
             .close(Snapshot::new(working))
             .expect("close forward into the working band"),
@@ -5440,6 +5484,7 @@ where
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         span: None,
+        axes: fixture_axes(),
         // Otherwise well-formed — the ONLY fault is the backward window.
         version: SnapshotWindow {
             version_start: Snapshot::new(5),
@@ -5510,6 +5555,7 @@ where
             structural_only: false,
         },
         version: SnapshotWindow::open(Snapshot::committed(1).expect("committed(1)")),
+        axes: fixture_axes(),
         enrichment: None,
     };
     // Batch scope = Corpus (single-scope batch parity); the node id is the fault.
@@ -5556,6 +5602,7 @@ where
             structural_only: false,
         },
         version: SnapshotWindow::open(Snapshot::committed(1).expect("committed(1)")),
+        axes: fixture_axes(),
         enrichment: None,
     };
     store
@@ -5609,6 +5656,7 @@ where
             structural_only: false,
         },
         version: SnapshotWindow::open(Snapshot::committed(1).expect("committed(1)")),
+        axes: fixture_axes(),
         enrichment: None,
     };
     let err = store
@@ -5678,6 +5726,7 @@ where
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         span: None,
+        axes: fixture_axes(),
         version: SnapshotWindow::open(Snapshot::committed(1).expect("committed(1)")),
     });
     let err = store
@@ -6724,6 +6773,7 @@ where
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         span: None,
+        axes: fixture_axes(),
         version: SnapshotWindow::open(Snapshot::new(v1)),
     });
     store.apply(seed).await.expect("seed under+ext+edge");
@@ -6822,6 +6872,7 @@ where
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         span: None,
+        axes: fixture_axes(),
         version: SnapshotWindow::open(committed),
     });
     store.apply(seed_b).await.expect("seed scope-B node + edge");
@@ -6902,6 +6953,7 @@ where
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         span: None,
+        axes: fixture_axes(),
         version: SnapshotWindow::open(Snapshot::new(c1)),
     });
     store.apply(seed).await.expect("seed victim+ext+edge");
@@ -7053,6 +7105,7 @@ where
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         span: None,
+        axes: fixture_axes(),
         version: SnapshotWindow::open(Snapshot::new(version)),
     };
     let mut seed = make_changeset(scope.clone(), vec![under.clone(), ext.clone()]);
@@ -7136,6 +7189,7 @@ async fn eviction_reingest_readded_node_drops_outbound_edge_closes_it_through_th
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         span: None,
+        axes: fixture_axes(),
         version: SnapshotWindow::open(Snapshot::new(version)),
     };
     let inbound = Edge {
@@ -7149,6 +7203,7 @@ async fn eviction_reingest_readded_node_drops_outbound_edge_closes_it_through_th
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         span: None,
+        axes: fixture_axes(),
         version: SnapshotWindow::open(Snapshot::new(v2)),
     };
     let mut seed = make_changeset(scope.clone(), vec![kept.clone(), ext.clone()]);
@@ -7278,6 +7333,7 @@ async fn eviction_reingest_locatorless_file_node_drops_imports_edge_closes_it_th
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         span: None,
+        axes: fixture_axes(),
         version: SnapshotWindow::open(Snapshot::new(version)),
     };
     // XH2 `imports` shape (code.rs `imports_edge`, Resolved tier).
@@ -7292,6 +7348,7 @@ async fn eviction_reingest_locatorless_file_node_drops_imports_edge_closes_it_th
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         span: None,
+        axes: fixture_axes(),
         version: SnapshotWindow::open(Snapshot::new(v2)),
     };
     let mut seed = make_changeset(
@@ -7404,6 +7461,7 @@ async fn eviction_reingest_readded_node_keeps_cross_surface_outbound_edge_throug
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         span: None,
+        axes: fixture_axes(),
         version: SnapshotWindow::open(Snapshot::new(v2)),
     };
     // CROSS-SURFACE outbound edge (hylla-concept `expresses`, artifact-scope,
@@ -7419,6 +7477,7 @@ async fn eviction_reingest_readded_node_keeps_cross_surface_outbound_edge_throug
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         span: None,
+        axes: fixture_axes(),
         version: SnapshotWindow::open(Snapshot::new(v2)),
     };
     let mut seed = make_changeset(scope.clone(), vec![kept.clone(), ext, cpt.clone()]);
@@ -7506,6 +7565,7 @@ async fn eviction_reingest_readded_node_drops_language_server_edges_closes_them_
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         span: None,
+        axes: fixture_axes(),
         version: SnapshotWindow::open(Snapshot::new(at)),
     };
     const VERBS: [&str; 3] = ["calls", "implements", "re-exports"];
@@ -7613,6 +7673,7 @@ async fn eviction_reingest_deps_package_drops_depends_on_edge_closes_it_through_
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
             span: None,
+            axes: fixture_axes(),
             version: SnapshotWindow::open(Snapshot::new(version)),
         }
     };
@@ -7809,6 +7870,7 @@ where
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         span: None,
+        axes: fixture_axes(),
         version,
     };
     let mut cs = make_changeset(scope.clone(), vec![from.clone(), to.clone()]);
@@ -7950,6 +8012,7 @@ where
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         span: None,
+        axes: fixture_axes(),
         version,
     };
     let mut seed = make_changeset(scope.clone(), vec![endpoint.clone(), ext.clone()]);
@@ -8030,6 +8093,7 @@ where
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         span: None,
+        axes: fixture_axes(),
         version,
     };
     let mut seed = make_changeset(scope.clone(), vec![victim, ext.clone()]);
@@ -8278,6 +8342,7 @@ where
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         span: None,
+        axes: fixture_axes(),
         version: SnapshotWindow::open(Snapshot::new(working)),
     });
     let expect = CasExpectation {
@@ -8350,6 +8415,7 @@ where
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         span: None,
+        axes: fixture_axes(),
         version: SnapshotWindow::open(Snapshot::new(start))
             .close(Snapshot::new(working_end))
             .expect("close forward into the working band"),
@@ -8786,6 +8852,7 @@ where
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         span: None,
+        axes: fixture_axes(),
         version,
     };
 
@@ -9113,6 +9180,7 @@ async fn structural_cas_compound_working_end_node_and_edge_is_casdrift_through_t
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         span: None,
+        axes: fixture_axes(),
         version: SnapshotWindow::open(Snapshot::new(working_end)),
     });
     let expect = CasExpectation {

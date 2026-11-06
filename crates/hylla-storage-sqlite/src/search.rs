@@ -310,7 +310,7 @@ fn search_sql(q: &SearchQuery, offset: usize, limit: usize) -> (String, Vec<Valu
 
 /// Shared HEAD-vs-typed-[`SnapshotPredicate`] filter for the FTS join (SPEC
 /// §3.1.2 typed temporal predicates). `None` selects the open (HEAD) window
-/// (`n.version_end IS NULL`); a `Some(pred)` maps each comparator to
+/// (`n.edit_end IS NULL`); a `Some(pred)` maps each comparator to
 /// bound-parameterized SQL against the `nodes` alias `n`:
 ///
 /// - [`At(v)`](SnapshotPredicate::At) — POINT-IN-TIME (`as_of`): the row whose
@@ -354,9 +354,11 @@ fn push_snapshot_predicate(
     pred: Option<SnapshotPredicate>,
 ) {
     match pred {
-        None => clauses.push("n.version_end IS NULL".to_string()),
+        None => {
+            clauses.push("n.snapshot_end = 9223372036854775807 AND n.edit_end IS NULL".to_string())
+        }
         Some(SnapshotPredicate::At(v)) => {
-            clauses.push("n.version_start <= ?".to_string());
+            clauses.push("n.edit_start <= ?".to_string());
             params.push(Value::Integer(v.value()));
             if v.is_committed() {
                 // COMMITTED as_of (DL-69 r3 + DL-70 item d + D6): honor only
@@ -372,55 +374,54 @@ fn push_snapshot_predicate(
                 // stops double-resolving. Then exclude the working-band overlay
                 // by `version_start`. The `n.`-qualified twin of `crate::reads`'s
                 // committed-`At` carve-out — the two MUST stay in lockstep.
-                // Ordinary `n.version_end > v` arm honors ONLY COMMITTED
+                // Ordinary `n.edit_end > v` arm honors ONLY COMMITTED
                 // end-stamps (`% SCALE = 0`); ALL working end-stamps route through
                 // the successor-guarded disjunct (lockstep with reads.rs — see the
                 // same-band-boundary double-resolve note there).
                 let successor_exists = committed_successor_exists_sql();
                 clauses.push(format!(
-                    "(n.version_end IS NULL OR (n.version_end > ? AND n.version_end % ? = 0) \
-                       OR (n.version_end >= ? AND n.version_end % ? <> 0 \
+                    "(n.edit_end IS NULL OR (n.edit_end > ? AND n.edit_end % ? = 0) \
+                       OR (n.edit_end >= ? AND n.edit_end % ? <> 0 \
                             AND NOT {successor_exists}))"
                 ));
-                params.push(Value::Integer(v.value())); // n.version_end > ?
-                params.push(Value::Integer(Snapshot::SCALE)); // n.version_end % ? = 0
-                params.push(Value::Integer(Snapshot::SCALE)); // n.version_end >= ?
-                params.push(Value::Integer(Snapshot::SCALE)); // n.version_end % ? <> 0
-                params.push(Value::Integer(Snapshot::SCALE)); // succ.version_start % ?
-                params.push(Value::Integer(v.value())); // succ.version_start <= ?
+                params.push(Value::Integer(v.value())); // n.edit_end > ?
+                params.push(Value::Integer(Snapshot::SCALE)); // n.edit_end % ? = 0
+                params.push(Value::Integer(Snapshot::SCALE)); // n.edit_end >= ?
+                params.push(Value::Integer(Snapshot::SCALE)); // n.edit_end % ? <> 0
+                params.push(Value::Integer(Snapshot::SCALE)); // succ.edit_start % ?
+                params.push(Value::Integer(v.value())); // succ.edit_start <= ?
                 push_exclude_working_band(clauses, params);
             } else {
                 // WORKING-pinned point-in-time: plain half-open window resolves
                 // the GDD session's own in-flight overlay row.
-                clauses.push("(n.version_end IS NULL OR n.version_end > ?)".to_string());
+                clauses.push("(n.edit_end IS NULL OR n.edit_end > ?)".to_string());
                 params.push(Value::Integer(v.value()));
             }
         }
         Some(SnapshotPredicate::Before(v)) => {
-            clauses.push("n.version_start < ?".to_string());
+            clauses.push("n.edit_start < ?".to_string());
             params.push(Value::Integer(v.value()));
             push_committed_only(clauses, params);
         }
         Some(SnapshotPredicate::AtOrBefore(v)) => {
-            clauses.push("n.version_start <= ?".to_string());
+            clauses.push("n.edit_start <= ?".to_string());
             params.push(Value::Integer(v.value()));
             push_committed_only(clauses, params);
         }
         Some(SnapshotPredicate::After(v)) => {
-            clauses.push("n.version_start > ?".to_string());
+            clauses.push("n.edit_start > ?".to_string());
             params.push(Value::Integer(v.value()));
             push_committed_only(clauses, params);
         }
         Some(SnapshotPredicate::AtOrAfter(v)) => {
-            clauses.push("n.version_start >= ?".to_string());
+            clauses.push("n.edit_start >= ?".to_string());
             params.push(Value::Integer(v.value()));
             push_committed_only(clauses, params);
         }
         Some(SnapshotPredicate::ClosedAfter(v)) => {
             // As `crate::reads`: only a committed close counts.
             clauses.push(
-                "n.version_end IS NOT NULL AND n.version_end > ? AND n.version_end % ? = 0"
-                    .to_string(),
+                "n.edit_end IS NOT NULL AND n.edit_end > ? AND n.edit_end % ? = 0".to_string(),
             );
             params.push(Value::Integer(v.value()));
             params.push(Value::Integer(Snapshot::SCALE));
@@ -430,14 +431,14 @@ fn push_snapshot_predicate(
 }
 
 /// Restricts an inequality (release-range / history) read to COMMITTED-band
-/// rows only — `n.version_start % SCALE = 0`. Working-band rows
+/// rows only — `n.edit_start % SCALE = 0`. Working-band rows
 /// (`version_start % SCALE != 0`) are in-flight GDD edit state and MUST stay
 /// invisible to `Before`/`AtOrBefore`/`After`/`AtOrAfter`. `SCALE` is a
 /// compile-time constant but bound as a `Value::Integer` param to keep this
 /// module's zero-string-interpolation posture. Mirrors `crate::reads`'s
 /// `push_committed_only` (reads.rs:580).
 fn push_committed_only(clauses: &mut Vec<String>, params: &mut Vec<Value>) {
-    clauses.push("n.version_start % ? = 0".to_string());
+    clauses.push("n.edit_start % ? = 0".to_string());
     params.push(Value::Integer(Snapshot::SCALE));
 }
 
@@ -452,7 +453,7 @@ fn push_committed_only(clauses: &mut Vec<String>, params: &mut Vec<Value>) {
 /// the latter. `n.`-qualified twin of `crate::reads::push_exclude_working_band`.
 /// Both `SCALE` bounds are `Value::Integer` params (zero string interpolation).
 fn push_exclude_working_band(clauses: &mut Vec<String>, params: &mut Vec<Value>) {
-    clauses.push("(n.version_start < ? OR n.version_start % ? = 0)".to_string());
+    clauses.push("(n.edit_start < ? OR n.edit_start % ? = 0)".to_string());
     params.push(Value::Integer(Snapshot::SCALE));
     params.push(Value::Integer(Snapshot::SCALE));
 }
@@ -469,12 +470,12 @@ fn push_exclude_working_band(clauses: &mut Vec<String>, params: &mut Vec<Value>)
 ///   → probe empty → guard passes → the committed original stays FTS-resolvable
 ///   mid-session (the locked P1-no-vanish contract).
 /// - P8 (a STRANDED band-(N-k) first-edit-close residue below a LATER committed
-///   truth: a row with `version_start % SCALE = 0` AND `> n.version_start` AND
+///   truth: a row with `version_start % SCALE = 0` AND `> n.edit_start` AND
 ///   `<= v`) → probe non-empty → guard fails → the stale residue stops
 ///   double-resolving as an FTS hit, leaving EXACTLY the later truth.
 ///
-/// The discriminator is `succ.version_start > n.version_START` (NOT
-/// `> n.version_end`): the residue's working close stamp can sit above the
+/// The discriminator is `succ.edit_start > n.edit_START` (NOT
+/// `> n.edit_end`): the residue's working close stamp can sit above the
 /// later truth's committed `version_start` at a same-band boundary, so an
 /// end-anchored probe misses that successor. Lockstep with
 /// `crate::reads::committed_successor_exists_sql`.
@@ -486,9 +487,9 @@ fn committed_successor_exists_sql() -> String {
     "EXISTS (SELECT 1 FROM nodes succ \
        WHERE succ.scope_kind = n.scope_kind AND succ.artifact_id = n.artifact_id \
          AND succ.branch = n.branch AND succ.node_id = n.node_id \
-         AND succ.version_start % ? = 0 \
-         AND succ.version_start > n.version_start \
-         AND succ.version_start <= ?)"
+         AND succ.edit_start % ? = 0 \
+         AND succ.edit_start > n.edit_start \
+         AND succ.edit_start <= ?)"
         .to_string()
 }
 
@@ -903,7 +904,7 @@ mod tests {
             storage
                 .conn
                 .execute(
-                    "UPDATE nodes SET veracity = ?1 WHERE version_end IS NULL",
+                    "UPDATE nodes SET veracity = ?1 WHERE snapshot_end = 9223372036854775807 AND edit_end IS NULL",
                     [written],
                 )
                 .await
@@ -1373,7 +1374,7 @@ mod tests {
     /// committed truth (`[committed(3), None)`) on the SAME identity must STOP
     /// resolving as an FTS hit once the later truth supersedes it — otherwise
     /// `search(At(committed(3)))` double-resolves BOTH. Pre-fix the FTS
-    /// working-end-stamp honor disjunct (`n.version_end % SCALE <> 0`) resurfaced
+    /// working-end-stamp honor disjunct (`n.edit_end % SCALE <> 0`) resurfaced
     /// the residue; the D6 correlated committed-successor `NOT EXISTS` withdraws
     /// the honor because `committed(3)` (`% SCALE = 0`, `> working(1,1)`, `<=
     /// 3·SCALE`) supersedes it → EXACTLY the later truth.
@@ -1441,7 +1442,7 @@ mod tests {
     /// D6 SAME-BAND BOUNDARY FTS twin (finding 6): a stranded residue
     /// `[committed(1), working(3,1))` whose working close stamp
     /// (`working(3,1) = 3*SCALE+1`) sits ABOVE `committed(3) = 3*SCALE`. The
-    /// ordinary `n.version_end > v` arm (now committed-end-only) must not honor
+    /// ordinary `n.edit_end > v` arm (now committed-end-only) must not honor
     /// the working stamp, and the successor probe (now anchored on
     /// `version_start`) must still detect the band-3 truth. `search(At(committed(3)))`
     /// resolves EXACTLY the truth — never both.
@@ -1591,7 +1592,7 @@ mod tests {
         storage
             .conn
             .execute(
-                "UPDATE nodes SET content = 'fn body qzvrewritten' WHERE version_end IS NULL",
+                "UPDATE nodes SET content = 'fn body qzvrewritten' WHERE snapshot_end = 9223372036854775807 AND edit_end IS NULL",
                 (),
             )
             .await

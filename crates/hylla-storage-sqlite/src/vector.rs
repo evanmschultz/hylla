@@ -1048,22 +1048,22 @@ macro_rules! open_embedding_windows_sql {
     ($identity:literal) => {
         concat!(
             "SELECT e.node_id, e.version_start, n.node_id IS NOT NULL,
-                    n.version_start, n.version_end, e.facet
+                    n.edit_start, n.edit_end, e.facet
              FROM node_embeddings AS e
              LEFT JOIN nodes AS n
                ON n.scope_kind = e.scope_kind
               AND n.artifact_id = e.artifact_id
               AND n.branch = e.branch
               AND n.node_id = e.node_id
-              AND n.version_start <= e.version_start
-              AND (n.version_end IS NULL
-                   OR n.version_end < 0
-                   OR e.version_start < n.version_end)
+              AND n.edit_start <= e.version_start
+              AND (n.edit_end IS NULL
+                   OR n.edit_end < 0
+                   OR e.version_start < n.edit_end)
              WHERE e.scope_kind = ?1 AND e.artifact_id = ?2 AND e.branch = ?3",
             $identity,
             "
                AND e.version_end IS NULL
-             ORDER BY e.node_id, e.facet, e.version_start, n.version_start"
+             ORDER BY e.node_id, e.facet, e.version_start, n.edit_start"
         )
     };
 }
@@ -1197,8 +1197,8 @@ macro_rules! open_embeddings_without_live_node_sql {
                    AND n.artifact_id = e.artifact_id
                    AND n.branch = e.branch
                    AND n.node_id = e.node_id
-                   AND n.version_end IS NULL
-                   AND n.version_start <= e.version_start
+                   AND n.snapshot_end = 9223372036854775807 AND n.edit_end IS NULL
+                   AND n.edit_start <= e.version_start
                )"
         )
     };
@@ -1699,7 +1699,7 @@ impl SqliteStorage {
              LEFT JOIN nodes m
                ON m.scope_kind = scored.scope_kind AND m.artifact_id = scored.artifact_id
               AND m.branch = scored.branch AND m.node_id = scored.node_id
-              AND m.version_end IS NULL
+              AND m.snapshot_end = 9223372036854775807 AND m.edit_end IS NULL
              WHERE scored.facet_rank = 1
              ORDER BY scored.distance ASC NULLS LAST, scored.facet ASC,
                       scored.scope_kind ASC, scored.artifact_id ASC, scored.branch ASC,
@@ -1983,7 +1983,7 @@ impl SqliteStorage {
                 // `name` is its whole source expression and its `content` is
                 // raw source, either of which may legally contain U+0000
                 // (`crate::text`).
-                "SELECT version_start, locator_json,
+                "SELECT edit_start, locator_json,
                             CAST(kind AS BLOB) AS kind,
                             CAST(name AS BLOB) AS name,
                             CAST(content AS BLOB) AS content,
@@ -1991,7 +1991,7 @@ impl SqliteStorage {
                             length(trim(json_extract(enrichment_json, '$.summary')))
                      FROM nodes
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-                       AND version_end IS NULL",
+                       AND snapshot_end = 9223372036854775807 AND edit_end IS NULL",
             )?;
             let mut rows = stmt.query((scope_kind, artifact_id, branch, write.node_id.as_str()))?;
             let Some(row) = rows.next()? else {
@@ -2221,8 +2221,8 @@ impl SqliteStorage {
                             tx,
                             "UPDATE nodes SET embedding_rejected = 0
                                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                                   AND node_id = ?4 AND version_start = ?5
-                                   AND version_end IS NULL
+                                   AND node_id = ?4 AND edit_start = ?5
+                                   AND snapshot_end = 9223372036854775807 AND edit_end IS NULL
                                  RETURNING 1",
                             (
                                 scope_kind,
@@ -2281,7 +2281,7 @@ impl SqliteStorage {
                         tx,
                         "UPDATE nodes SET embedding_rejected = 1
                              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                               AND node_id = ?4 AND version_start = ?5 AND version_end IS NULL
+                               AND node_id = ?4 AND edit_start = ?5 AND snapshot_end = 9223372036854775807 AND edit_end IS NULL
                              RETURNING 1",
                         (
                             scope_kind,
@@ -2659,8 +2659,12 @@ mod tests {
             .conn
             .execute(
                 "INSERT OR IGNORE INTO nodes
-                    (scope_kind, artifact_id, branch, node_id, kind, name, version_start, version_end)
-                 VALUES (?1, ?2, ?3, ?4, 'fn', 'thing', ?5, NULL)",
+                    (scope_kind, artifact_id, branch, node_id, kind, name,
+                     version_start, version_end, git_start, git_end, snapshot_start, snapshot_end,
+                     edit_start, edit_end)
+                 VALUES (?1, ?2, ?3, ?4, 'fn', 'thing',
+                         4398046511104, 9223372036854775807, 17, 9223372036854775807,
+                         37, 9223372036854775807, ?5, NULL)",
                 (
                     sk,
                     aid,
@@ -2922,6 +2926,7 @@ mod tests {
             let node = located_eligible_node(&artifact, "changed", working, "src/changed.rs");
             storage
                 .seed_raw(hylla_model::ChangeSet {
+                    position: hylla_test_support::fixtures::fixture_position(),
                     scope: scope.clone(),
                     nodes: vec![node.clone()],
                     edges: vec![],
@@ -2945,6 +2950,7 @@ mod tests {
             }
             insert_raw_vector_head(&storage, &scope, &node.core.id, s1().value()).await;
             let request = hylla_storage::PromoteWorking {
+                position: hylla_test_support::fixtures::fixture_publication_position(),
                 artifact: artifact.clone(),
                 band: 1,
                 version: None,
@@ -4765,6 +4771,7 @@ mod tests {
         snapshot: Snapshot,
     ) -> hylla_model::ChangeSet {
         hylla_model::ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope: Scope::Artifact(artifact.clone()),
             evict_file_paths: vec![file_path.into()],
             nodes: vec![eligible_node(artifact, "eviction-marker", snapshot)],
@@ -4808,6 +4815,7 @@ mod tests {
         storage
             .apply_cas(
                 hylla_model::ChangeSet {
+                    position: hylla_test_support::fixtures::fixture_position(),
                     scope: scope.clone(),
                     evict_file_paths: vec!["src/b.rs".into()],
                     nodes: vec![working_a, restated_b],
@@ -4828,9 +4836,9 @@ mod tests {
         let mut rows = storage
             .conn
             .query(
-                "SELECT version_start, version_end FROM nodes
+                "SELECT edit_start, edit_end FROM nodes
                  WHERE scope_kind=?1 AND artifact_id=?2 AND branch=?3 AND node_id=?4
-                 ORDER BY version_start",
+                 ORDER BY edit_start",
                 (scope_kind, artifact_id, branch, b.core.id.as_str()),
             )
             .await
@@ -4912,9 +4920,9 @@ mod tests {
         let changed = storage
             .conn
             .execute_returning(
-                "UPDATE nodes SET version_start = ?5
+                "UPDATE nodes SET edit_start = ?5
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                   AND node_id = ?4 AND version_end IS NULL
+                   AND node_id = ?4 AND snapshot_end = 9223372036854775807 AND edit_end IS NULL
                  RETURNING 1",
                 (scope_kind, artifact_id, branch, id.as_str(), version_start),
             )
@@ -4962,16 +4970,18 @@ mod tests {
             .execute_returning(
                 "INSERT INTO nodes
                     (scope_kind, artifact_id, branch, node_id, kind, name, file_path,
-                     locator_json, version_start, version_end, enrichment_json,
+                     locator_json, edit_start, edit_end, enrichment_json,
                      enrichment_status, review_due, review_pass, content, veracity,
-                     embedding_rejected)
+                     embedding_rejected, version_start, version_end, git_start, git_end,
+                     snapshot_start, snapshot_end)
                  SELECT scope_kind, artifact_id, branch, node_id, kind, name, file_path,
                         locator_json, ?5, NULL, enrichment_json,
                         enrichment_status, review_due, review_pass, content, veracity,
-                        embedding_rejected
+                        embedding_rejected, version_start, version_end, git_start, git_end,
+                        snapshot_start, snapshot_end
                  FROM nodes
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-                   AND version_end IS NULL
+                   AND snapshot_end = 9223372036854775807 AND edit_end IS NULL
                  RETURNING 1",
                 (scope_kind, artifact_id, branch, id.as_str(), version_start),
             )
@@ -4985,10 +4995,10 @@ mod tests {
         let mut rows = storage
             .conn
             .query(
-                "SELECT version_start FROM nodes
+                "SELECT edit_start FROM nodes
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-                   AND version_end IS NULL
-                 ORDER BY version_start",
+                   AND snapshot_end = 9223372036854775807 AND edit_end IS NULL
+                 ORDER BY edit_start",
                 (scope_kind, artifact_id, branch, id.as_str()),
             )
             .await
@@ -5007,7 +5017,7 @@ mod tests {
             .query(
                 "SELECT embedding_rejected FROM nodes
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                   AND node_id = ?4 AND version_end IS NULL",
+                   AND node_id = ?4 AND snapshot_end = 9223372036854775807 AND edit_end IS NULL",
                 (scope_kind, artifact_id, branch, id.as_str()),
             )
             .await
@@ -5175,7 +5185,7 @@ mod tests {
                  BEFORE UPDATE OF embedding_rejected ON nodes
                  WHEN NEW.node_id = '{}' AND (
                      SELECT embedding_rejected FROM nodes
-                     WHERE node_id = '{}' AND version_end IS NULL
+                     WHERE node_id = '{}' AND snapshot_end = 9223372036854775807 AND edit_end IS NULL
                  ) = 1
                  BEGIN
                      SELECT RAISE(ABORT, 'second embedding rejection after first sibling mutation');
@@ -6252,8 +6262,12 @@ mod tests {
         let (sk, aid, br) = scope_columns(scope);
         tx.execute(
             "INSERT INTO nodes
-                (scope_kind, artifact_id, branch, node_id, kind, name, version_start, version_end)
-             VALUES (?1, ?2, ?3, ?4, 'fn', 'marker', ?5, NULL)",
+                (scope_kind, artifact_id, branch, node_id, kind, name,
+                 version_start, version_end, git_start, git_end, snapshot_start, snapshot_end,
+                 edit_start, edit_end)
+             VALUES (?1, ?2, ?3, ?4, 'fn', 'marker',
+                     4398046511104, 9223372036854775807, 17, 9223372036854775807,
+                     37, 9223372036854775807, ?5, NULL)",
             (sk, aid, br, id.as_str(), start),
         )
         .expect("open node insert");
@@ -6299,9 +6313,9 @@ mod tests {
         let (sk, aid, br) = scope_columns(scope);
         let changed = returned_rows(
             tx,
-            "UPDATE nodes SET version_end = ?5
+            "UPDATE nodes SET edit_end = ?5
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                   AND node_id = ?4 AND version_end IS NULL
+                   AND node_id = ?4 AND snapshot_end = 9223372036854775807 AND edit_end IS NULL
                  RETURNING 1",
             (sk, aid, br, id.as_str(), version_end),
         )
@@ -6658,9 +6672,9 @@ mod tests {
         let closed = first_open
             .conn
             .execute_returning(
-                "UPDATE nodes SET version_end = ?5
+                "UPDATE nodes SET edit_end = ?5
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                   AND node_id = ?4 AND version_end IS NULL
+                   AND node_id = ?4 AND snapshot_end = 9223372036854775807 AND edit_end IS NULL
                  RETURNING 1",
                 (sk, aid, br, left.core.id.as_str(), c2.value()),
             )
@@ -7069,8 +7083,11 @@ mod tests {
             .conn
             .execute(
                 "INSERT INTO nodes
-                    (scope_kind, artifact_id, branch, node_id, kind, name, version_start, version_end)
-                 VALUES (?1, ?2, ?3, 'legacy/one', 'fn', 'legacy', ?4, ?5)",
+                    (scope_kind, artifact_id, branch, node_id, kind, name,
+                     version_start, version_end, git_start, git_end, snapshot_start, snapshot_end,
+                     edit_start, edit_end)
+                 VALUES (?1, ?2, ?3, 'legacy/one', 'fn', 'legacy',
+                         4398046511104, 4398046511104, 17, 17, 37, 38, ?4, ?5)",
                 (sk, aid, br, s1().value(), c2.value()),
             )
             .await

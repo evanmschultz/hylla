@@ -16,6 +16,18 @@ fn artifact() -> ArtifactRef {
     ArtifactRef::new("github.com/hylla-io/topology-fixture", "main").unwrap()
 }
 
+fn position() -> hylla_model::IngestPosition {
+    hylla_model::IngestPosition {
+        release: hylla_model::ReleasePosition {
+            scheme: hylla_model::ReleaseAxisScheme::SemverBitpack,
+            value: 1 << 42,
+            draft: false,
+        },
+        git: Some(7),
+        snapshot: hylla_model::IngestCount::try_from(3).unwrap(),
+    }
+}
+
 fn node(artifact: &ArtifactRef, name: &str) -> Node {
     Node {
         core: NodeCore {
@@ -31,6 +43,7 @@ fn node(artifact: &ArtifactRef, name: &str) -> Node {
             split_label: None,
             structural_only: false,
         },
+        axes: hylla_model::AxisWindows::open(position()).unwrap(),
         version: SnapshotWindow::open(Snapshot::new(1)),
         enrichment: None,
     }
@@ -48,6 +61,7 @@ fn edge(from: &NodeId, to: &NodeId, scope: &Scope) -> Edge {
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         span: None,
+        axes: hylla_model::AxisWindows::open(position()).unwrap(),
         version: SnapshotWindow::open(Snapshot::new(1)),
     }
 }
@@ -80,6 +94,7 @@ async fn seed_god_object_fixture(
 
     store
         .apply(ChangeSet {
+            position: position(),
             scope,
             evict_file_paths: Vec::new(),
             nodes,

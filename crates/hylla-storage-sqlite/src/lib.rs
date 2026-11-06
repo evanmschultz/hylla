@@ -32,6 +32,7 @@ pub mod reconcile;
 pub mod schema;
 pub mod search;
 pub mod snapshot_time;
+pub mod temporal;
 mod text;
 pub mod vector;
 mod work_embedding_jobs;
@@ -289,6 +290,14 @@ impl std::error::Error for BackendError {
 /// impl below.
 #[derive(Debug, Error)]
 pub enum SqliteError {
+    #[error(transparent)]
+    IngestPosition(#[from] hylla_storage::IngestPositionError),
+    #[error(transparent)]
+    Temporal(#[from] hylla_model::TemporalError),
+
+    #[error("temporal slice conflict: {0}")]
+    TemporalConflict(String),
+
     /// Durable Work job ownership was refused.
     #[error(transparent)]
     WorkEmbeddingJob(#[from] hylla_storage::WorkEmbeddingJobError),
@@ -640,6 +649,19 @@ pub enum SqliteError {
         found: i64,
         /// The newest version this build reads.
         supported: i64,
+    },
+
+    /// Existing graph tables cannot safely be interpreted as independent temporal axes.
+    #[error(
+        "the graph database table {table} lacks the required three-axis shape ({detail}); \
+         no schema changes were made — keep this file and open it with its compatible Hylla \
+         build, or explicitly choose a new empty database; automatic conversion is not supported"
+    )]
+    IncompatibleTemporalSchema {
+        /// The incompatible graph table.
+        table: String,
+        /// The incompatible column or key declaration.
+        detail: String,
     },
 
     /// A time that has no stored form, or stored text that is not that form.
@@ -1112,6 +1134,9 @@ impl From<SqliteError> for hylla_storage::StorageError {
     /// contract `hylla_storage::StorageError`'s own doc comment describes.
     fn from(err: SqliteError) -> Self {
         match err {
+            SqliteError::IngestPosition(error) => {
+                hylla_storage::StorageError::IngestPosition(error)
+            }
             SqliteError::WorkEmbeddingJob(error) => {
                 hylla_storage::StorageError::WorkEmbeddingJob(error)
             }
@@ -1622,6 +1647,15 @@ impl Storage for SqliteStorage {
             .map_err(StorageError::from)
     }
 
+    async fn ingest_producer_state(
+        &self,
+        r: &ArtifactRef,
+    ) -> Result<hylla_storage::IngestProducerState, hylla_storage::StorageError> {
+        SqliteStorage::ingest_producer_state(self, r)
+            .await
+            .map_err(Into::into)
+    }
+
     async fn ingest_checkpoint(
         &self,
         r: &ArtifactRef,
@@ -1775,6 +1809,27 @@ impl Storage for SqliteStorage {
         SqliteStorage::total_retrievals(self)
             .await
             .map_err(StorageError::from)
+    }
+
+    async fn apply_work_edit(
+        &self,
+        cs: ChangeSet<hylla_model::WorkEditPosition>,
+    ) -> Result<ApplyReport, StorageError> {
+        SqliteStorage::apply_work_edit(self, cs)
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn apply_work_edit_forward(
+        &self,
+        cs: ChangeSet<hylla_model::WorkEditPosition>,
+        expect: CasExpectation,
+        receipts: Option<&[hylla_storage::WorkReceiptRoute]>,
+        addressed: Option<&[hylla_storage::WorkAddressedRoute]>,
+    ) -> Result<ApplyReport, StorageError> {
+        SqliteStorage::apply_work_edit_forward(self, cs, expect, receipts, addressed)
+            .await
+            .map_err(Into::into)
     }
 
     async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError> {

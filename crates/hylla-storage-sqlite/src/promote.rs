@@ -7,24 +7,24 @@
 //! residue from mid-session deletes). At `hylla_gdd_commit` time the whole band
 //! is promoted at once:
 //!
-//! - OPEN working rows (`version_start` strictly inside band `N`,
-//!   `version_end IS NULL`) RE-STAMP to `committed(N+1)` — the edits and
+//! - OPEN working rows (`edit_start` strictly inside band `N`,
+//!   `edit_end IS NULL`) RE-STAMP to `committed(N+1)` — the edits and
 //!   session-created nodes become the new committed HEAD.
-//! - CLOSED working residue (a `version_start` inside band `N` whose window is
+//! - CLOSED working residue (a `edit_start` inside band `N` whose window is
 //!   closed) is DELETED — a create-then-delete / edit-then-delete node that
 //!   never reached commit does not persist (SPEC: "uncommitted GDD-only states
 //!   do not persist").
 //! - PRE-SESSION CLOSES are RE-STAMPED FORWARD (DL-70 ruling 1, the HYLLA.md §1
 //!   "pre-session rows close at (N+1)*SCALE" mandate): a committed row a
-//!   first-edit closed INTO the band (`version_start` on a committed boundary,
-//!   `version_end` a working snapshot in `(N*SCALE, (N+1)*SCALE)`) has its
-//!   `version_end` re-stamped to `committed(N+1)`. A legacy band-0 RAW committed
-//!   original (`version_start < SCALE`) is re-stamped too — the predicate is the
-//!   COMPLEMENT of `is_gdd_working_band` on `version_start` (`% SCALE == 0 OR
+//!   first-edit closed INTO the band (`edit_start` on a committed boundary,
+//!   `edit_end` a working snapshot in `(N*SCALE, (N+1)*SCALE)`) has its
+//!   `edit_end` re-stamped to `committed(N+1)`. A legacy band-0 RAW committed
+//!   original (`edit_start < SCALE`) is re-stamped too — the predicate is the
+//!   COMPLEMENT of `is_gdd_working_band` on `edit_start` (`% SCALE == 0 OR
 //!   < SCALE`, DL-72 ruling 1). The pre-edit node survives as durable history (so
 //!   `as_of committed(N)` reads stay intact) but now closes at the committed
 //!   boundary, NOT mid-band — otherwise reconcile/abandon's reopen predicate
-//!   (the same complement + `version_end` working) would match it and RESURRECT
+//!   (the same complement + `edit_end` working) would match it and RESURRECT
 //!   the pre-edit original after a clean promote.
 //! - The write-once `snapshot_versions` mapping is recorded at `committed(N+1)`.
 //!
@@ -38,7 +38,7 @@
 //! Both `nodes` AND `edges` carry a working band (D3s-1a wired mint-only
 //! `EdgeOpen`/`EdgeClose` legs via [`crate::advance`]), so promotion re-stamps
 //! and drops residue on BOTH tables in the SAME transaction. Edges are
-//! mint-only (D3s-1a): an edge working row's `version_start` is ALWAYS inside
+//! mint-only (D3s-1a): an edge working row's `edit_start` is ALWAYS inside
 //! band `N` (no committed edge is ever closed INTO the band, unlike a node's
 //! first-edit), so the pre-session-close re-stamp matches ZERO edge rows today —
 //! it is mirrored on the edge table for symmetry with the node leg (the DL-70
@@ -101,6 +101,8 @@ impl SqliteStorage {
             SqliteError::Validation(ChangeSetError::Node(NodeError::InvalidScope(e)))
         })?;
 
+        req.position.validate()?;
+
         // DL-70 ruling 2: only a real GDD working band (N >= 1) can be promoted.
         // Band 0 addresses the legacy RAW committed content (values `1..SCALE`),
         // band < 0 is nonsense; either would make the `(N*SCALE, (N+1)*SCALE)`
@@ -134,6 +136,7 @@ impl SqliteStorage {
 
                 let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 reject_applied_checkpoint(&tx, &req.artifact, "promote_working")?;
+                validate_publication_position(&tx, &req)?;
 
                 // FORWARD GUARD (DL-72 ruling 2): the resulting committed(N+1) MUST be
                 // STRICTLY forward of the artifact's committed HEAD band. Promoting band
@@ -216,6 +219,16 @@ impl SqliteStorage {
                     }
                 }
 
+                validate_publication_windows(
+                    &tx,
+                    scope_kind,
+                    artifact_id,
+                    branch,
+                    band_scale,
+                    next_scale,
+                    req.position,
+                )?;
+
                 // Write-once mapping FIRST (fail-fast on double-commit): an
                 // `ON CONFLICT DO NOTHING` insert affecting zero rows means band N+1
                 // was already committed ⇒ typed conflict, and returning here drops the
@@ -257,29 +270,29 @@ impl SqliteStorage {
                 // a multi-band situation is a LOUD signal, not a silent partial commit.
                 // Distinct working bands (from EITHER endpoint, nodes AND edges) other
                 // than `req.band`, collected in-txn before the re-stamp mutates band N.
-                // Band N's own rows all key on band N (`version_start`/`version_end /
+                // Band N's own rows all key on band N (`edit_start`/`edit_end /
                 // SCALE == req.band`) and are excluded by `band != ?5`.
                 let mut other_working_bands = Vec::new();
                 {
                     let mut stmt = tx.prepare(
                         "SELECT DISTINCT band FROM (
-                         SELECT version_start / ?1 AS band FROM nodes
+                         SELECT edit_start / ?1 AS band FROM nodes
                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                            AND version_start >= ?1 AND version_start % ?1 != 0
+                            AND edit_start >= ?1 AND edit_start % ?1 != 0
                          UNION
-                         SELECT version_start / ?1 AS band FROM edges
+                         SELECT edit_start / ?1 AS band FROM edges
                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                            AND version_start >= ?1 AND version_start % ?1 != 0
+                            AND edit_start >= ?1 AND edit_start % ?1 != 0
                          UNION
-                         SELECT version_end / ?1 AS band FROM nodes
+                         SELECT edit_end / ?1 AS band FROM nodes
                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                            AND version_end IS NOT NULL
-                            AND version_end >= ?1 AND version_end % ?1 != 0
+                            AND edit_end IS NOT NULL
+                            AND edit_end >= ?1 AND edit_end % ?1 != 0
                          UNION
-                         SELECT version_end / ?1 AS band FROM edges
+                         SELECT edit_end / ?1 AS band FROM edges
                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                            AND version_end IS NOT NULL
-                            AND version_end >= ?1 AND version_end % ?1 != 0
+                            AND edit_end IS NOT NULL
+                            AND edit_end >= ?1 AND edit_end % ?1 != 0
                      )
                      WHERE band != ?5
                      ORDER BY band",
@@ -292,16 +305,19 @@ impl SqliteStorage {
                 }
 
                 // RE-STAMP open working rows of band N to committed(N+1). The
-                // `version_start > band_scale AND < next_scale` interval selects exactly
+                // `edit_start > band_scale AND < next_scale` interval selects exactly
                 // the working seqs `1..SCALE` and excludes committed(N) (= band_scale),
                 // so a closed committed history row is never touched. No PK collision:
                 // band N+1 is a fresh committed band with no prior row.
                 let promoted_ids = returned_node_ids(
                     &tx,
-                    "UPDATE nodes SET version_start = ?1
+                    "UPDATE nodes SET edit_start = ?1,
+                     version_start = ?7, version_end = 9223372036854775807,
+                     git_start = ?8, git_end = 9223372036854775807,
+                     snapshot_start = ?9, snapshot_end = 9223372036854775807
                  WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                   AND version_start > ?5 AND version_start < ?6
-                   AND version_end IS NULL
+                   AND edit_start > ?5 AND edit_start < ?6
+                   AND edit_end IS NULL
                  RETURNING node_id",
                     (
                         next_scale,
@@ -310,29 +326,32 @@ impl SqliteStorage {
                         branch,
                         band_scale,
                         next_scale,
+                        req.position.release.value,
+                        req.position.git.unwrap_or(0),
+                        req.position.snapshot.value(),
                     ),
                 )?;
                 let rows_promoted = promoted_ids.len() as u64;
 
                 // RE-STAMP pre-session CLOSES forward (DL-70 ruling 1 — THE mandate;
                 // DL-72 ruling 1 band-0 extension): a committed row a first-edit closed
-                // INTO band N has `version_start` on a committed boundary (`% SCALE == 0`)
+                // INTO band N has `edit_start` on a committed boundary (`% SCALE == 0`)
                 // OR is a legacy band-0 RAW committed value (`< SCALE`, e.g. `new(7)`) —
-                // the COMPLEMENT of `is_gdd_working_band` on `version_start`, so a band-0
+                // the COMPLEMENT of `is_gdd_working_band` on `edit_start`, so a band-0
                 // original's close is re-stamped too (pre-fix the `% SCALE = 0`-only
                 // predicate left it mid-band and reconcile/abandon RESURRECTED it, the
-                // executed B1 BLOCKER). Its `version_end` is a working snapshot strictly
+                // executed B1 BLOCKER). Its `edit_end` is a working snapshot strictly
                 // inside `(band_scale, next_scale)` — the `> band_scale` guard keeps
-                // legacy raw sub-`SCALE` window closes (`version_end < SCALE`) safe.
+                // legacy raw sub-`SCALE` window closes (`edit_end < SCALE`) safe.
                 // HYLLA.md §1: on
                 // commit those pre-session rows "close at (N+1)*SCALE". Re-stamping
-                // `version_end` forward to `next_scale` (committed(N+1)) is load-bearing:
+                // `edit_end` forward to `next_scale` (committed(N+1)) is load-bearing:
                 // otherwise the row stays closed MID-BAND and reconcile/abandon's reopen
-                // predicate (`version_start % SCALE = 0 AND version_end` working) matches
+                // predicate (`edit_start % SCALE = 0 AND edit_end` working) matches
                 // it and RESURRECTS the pre-edit original (executed clean-promote ->
                 // abandon reopened=1 BLOCKER). After this a clean promote leaves ZERO
                 // rows matching that predicate, so the reopen leg is decidable. The
-                // interval is exclusive at both ends: `version_end = band_scale`
+                // interval is exclusive at both ends: `edit_end = band_scale`
                 // (committed(N) history) and `= next_scale` (already forward) are
                 // untouched; no committed boundary lies strictly inside, so only working
                 // closes match. Distinct from the open re-stamp (those are HEAD, counted
@@ -341,10 +360,11 @@ impl SqliteStorage {
                 // so the mandate mutation is auditable, never silent.
                 let restamped_ids = returned_node_ids(
                     &tx,
-                    "UPDATE nodes SET version_end = ?1
+                    "UPDATE nodes SET edit_end = ?1,
+                     version_end = ?7, git_end = ?8, snapshot_end = ?9
                  WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                   AND (version_start % ?6 = 0 OR version_start < ?6)
-                   AND version_end > ?5 AND version_end < ?1
+                   AND (edit_start % ?6 = 0 OR edit_start < ?6)
+                   AND edit_end > ?5 AND edit_end < ?1
                  RETURNING node_id",
                     (
                         next_scale,
@@ -353,20 +373,23 @@ impl SqliteStorage {
                         branch,
                         band_scale,
                         Snapshot::SCALE,
+                        req.position.release.value,
+                        req.position.git.unwrap_or(0),
+                        req.position.snapshot.value(),
                     ),
                 )?;
                 let restamped_node_closes = restamped_ids.len() as u64;
 
                 // DELETE closed working residue of band N (mid-session create/edit-
                 // then-delete states that never commit). The re-stamped rows are now at
-                // `version_start = next_scale` (NOT < next_scale) and open, so they can
+                // `edit_start = next_scale` (NOT < next_scale) and open, so they can
                 // never match this closed-row delete.
                 let residue_ids = returned_node_ids(
                     &tx,
                     "DELETE FROM nodes
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                   AND version_start > ?4 AND version_start < ?5
-                   AND version_end IS NOT NULL
+                   AND edit_start > ?4 AND edit_start < ?5
+                   AND edit_end IS NOT NULL
                  RETURNING node_id",
                     (scope_kind, artifact_id, branch, band_scale, next_scale),
                 )?;
@@ -404,17 +427,20 @@ impl SqliteStorage {
                 )?;
 
                 // EDGE leg, SAME txn (D3s-2): re-stamp OPEN working edge rows of band N
-                // to committed(N+1) — mint-only, so an edge working row's version_start
+                // to committed(N+1) — mint-only, so an edge working row's edit_start
                 // is always inside `(band_scale, next_scale)` and never a committed
                 // boundary; no PK collision (band N+1 is fresh). The re-stamped rows
                 // then sit at `next_scale` (open), never matching the closed-residue
                 // delete below.
                 let edge_rows_promoted = returned_rows(
                     &tx,
-                    "UPDATE edges SET version_start = ?1
+                    "UPDATE edges SET edit_start = ?1,
+                     version_start = ?7, version_end = 9223372036854775807,
+                     git_start = ?8, git_end = 9223372036854775807,
+                     snapshot_start = ?9, snapshot_end = 9223372036854775807
                  WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                   AND version_start > ?5 AND version_start < ?6
-                   AND version_end IS NULL
+                   AND edit_start > ?5 AND edit_start < ?6
+                   AND edit_end IS NULL
                  RETURNING 1",
                     (
                         next_scale,
@@ -423,6 +449,9 @@ impl SqliteStorage {
                         branch,
                         band_scale,
                         next_scale,
+                        req.position.release.value,
+                        req.position.git.unwrap_or(0),
+                        req.position.snapshot.value(),
                     ),
                 )?;
 
@@ -435,10 +464,11 @@ impl SqliteStorage {
                 // rowcount (0 today) folds into `restamped_closes` alongside the node leg.
                 let restamped_edge_closes = returned_rows(
                     &tx,
-                    "UPDATE edges SET version_end = ?1
+                    "UPDATE edges SET edit_end = ?1,
+                     version_end = ?7, git_end = ?8, snapshot_end = ?9
                  WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                   AND (version_start % ?6 = 0 OR version_start < ?6)
-                   AND version_end > ?5 AND version_end < ?1
+                   AND (edit_start % ?6 = 0 OR edit_start < ?6)
+                   AND edit_end > ?5 AND edit_end < ?1
                  RETURNING 1",
                     (
                         next_scale,
@@ -447,6 +477,9 @@ impl SqliteStorage {
                         branch,
                         band_scale,
                         Snapshot::SCALE,
+                        req.position.release.value,
+                        req.position.git.unwrap_or(0),
+                        req.position.snapshot.value(),
                     ),
                 )?;
 
@@ -456,8 +489,8 @@ impl SqliteStorage {
                     &tx,
                     "DELETE FROM edges
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                   AND version_start > ?4 AND version_start < ?5
-                   AND version_end IS NOT NULL
+                   AND edit_start > ?4 AND edit_start < ?5
+                   AND edit_end IS NOT NULL
                  RETURNING 1",
                     (scope_kind, artifact_id, branch, band_scale, next_scale),
                 )?;
@@ -542,6 +575,119 @@ impl SqliteStorage {
     }
 }
 
+/// An edit publication cannot allocate or guess a full-ingest coordinate.
+fn validate_publication_position(
+    tx: &rusqlite::Connection,
+    req: &PromoteWorking,
+) -> Result<(), SqliteError> {
+    let state = crate::temporal::producer_state(tx, &req.artifact)?;
+    let hylla_storage::IngestProducerState::Published(prior) = &state else {
+        return Err(hylla_storage::IngestPositionError::MissingRequired(
+            "published full-ingest provenance",
+        )
+        .into());
+    };
+    let git = match (&req.git_hash, req.position.git) {
+        (Some(hash), Some(ordinal)) => hylla_storage::IngestGit::Tip {
+            hash: hash.clone(),
+            ordinal,
+        },
+        (None, None) => hylla_storage::IngestGit::Gitless,
+        _ => return Err(hylla_storage::IngestPositionError::GitAvailabilityChanged.into()),
+    };
+    let release = match &req.version {
+        Some(stamp) if stamp.scheme == hylla_model::VersionScheme::GitOrdinal => {
+            if req.position.git != Some(stamp.value) {
+                return Err(hylla_storage::IngestPositionError::CandidateConflict.into());
+            }
+            None
+        }
+        Some(stamp) => {
+            let expected_scheme = match prior.position.release.scheme {
+                hylla_model::ReleaseAxisScheme::SemverBitpack => "semver_bitpack",
+                hylla_model::ReleaseAxisScheme::ReleaseDraft => "release_draft",
+            };
+            if stamp.scheme.as_str() != expected_scheme {
+                return Err(hylla_storage::IngestPositionError::SchemeMismatch.into());
+            }
+            Some(match prior.position.release.scheme {
+                hylla_model::ReleaseAxisScheme::SemverBitpack => stamp.value,
+                hylla_model::ReleaseAxisScheme::ReleaseDraft => {
+                    let (release, minor, draft) =
+                        hylla_model::Version::from_raw(stamp.value).components();
+                    if minor != 0 || draft != 0 {
+                        return Err(hylla_model::TemporalError::InvalidReleaseDraft.into());
+                    }
+                    i64::from(release)
+                }
+            })
+        }
+        None => None,
+    };
+    let expected = state.resolve_edit(&hylla_storage::IngestPositionRequest {
+        scheme: prior.position.release.scheme,
+        release,
+        git,
+    })?;
+    if expected.position != req.position {
+        return Err(hylla_storage::IngestPositionError::CandidateConflict.into());
+    }
+    Ok(())
+}
+
+/// Publication validates durable windows before any edit-clock restamp can hide them.
+fn validate_publication_windows(
+    tx: &rusqlite::Connection,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+    band_scale: i64,
+    next_scale: i64,
+    position: hylla_model::IngestPosition,
+) -> Result<(), SqliteError> {
+    for table in ["nodes", "edges"] {
+        let prior: Option<i64> = tx.query_row(
+            &format!(
+                "SELECT MAX(snapshot_start) FROM {table}
+                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                        AND (edit_start % ?4 = 0 OR edit_start < ?4)"
+            ),
+            (scope_kind, artifact_id, branch, Snapshot::SCALE),
+            |row| row.get(0),
+        )?;
+        if let Some(prior) = prior
+            && position.snapshot.value() < prior
+        {
+            return Err(hylla_model::TemporalError::Backward {
+                axis: hylla_model::TemporalAxis::Snapshot,
+                prior,
+                next: position.snapshot.value(),
+            }
+            .into());
+        }
+        let mut stmt = tx.prepare(&format!(
+            "SELECT version_start, version_end, git_start, git_end,
+                    snapshot_start, snapshot_end FROM {table}
+             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+               AND ((edit_start > ?4 AND edit_start < ?5 AND edit_end IS NULL)
+                 OR ((edit_start % ?6 = 0 OR edit_start < ?6)
+                   AND edit_end > ?4 AND edit_end < ?5))"
+        ))?;
+        let mut rows = stmt.query((
+            scope_kind,
+            artifact_id,
+            branch,
+            band_scale,
+            next_scale,
+            Snapshot::SCALE,
+        ))?;
+        while let Some(row) = rows.next()? {
+            crate::temporal::row_windows(row, 0)?.close(position, position.git.is_some())?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use hylla_model::{
@@ -587,12 +733,14 @@ mod tests {
                 structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(snapshot)),
+            axes: hylla_test_support::fixtures::fixture_axes(),
             enrichment: None,
         }
     }
 
     fn changeset(a: &ArtifactRef, node: Node) -> ChangeSet {
         ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope: Scope::Artifact(a.clone()),
             evict_file_paths: Vec::new(),
             nodes: vec![node],
@@ -622,12 +770,12 @@ mod tests {
     }
 
     /// `(total rows, open rows)` for the identity, plus the single open row's
-    /// `version_start` when present.
+    /// `edit_start` when present.
     async fn row_state(store: &SqliteStorage, id: &str) -> (i64, i64, Option<i64>) {
         let mut rows = store
             .conn
             .query(
-                "SELECT COUNT(*), COUNT(*) FILTER (WHERE version_end IS NULL) FROM nodes
+                "SELECT COUNT(*), COUNT(*) FILTER (WHERE edit_end IS NULL) FROM nodes
                  WHERE node_id = ?1",
                 [id],
             )
@@ -639,7 +787,7 @@ mod tests {
         let mut ors = store
             .conn
             .query(
-                "SELECT version_start FROM nodes WHERE node_id = ?1 AND version_end IS NULL",
+                "SELECT edit_start FROM nodes WHERE node_id = ?1 AND edit_end IS NULL",
                 [id],
             )
             .await
@@ -648,12 +796,111 @@ mod tests {
             .next()
             .await
             .expect("open fetch")
-            .map(|r| r.get::<i64>(0).expect("version_start"));
+            .map(|r| r.get::<i64>(0).expect("edit_start"));
         (total, open, open_start)
     }
 
     fn id_of(a: &ArtifactRef, segment: &str) -> NodeId {
         NodeIdBuilder::new(a).segment(segment).build()
+    }
+
+    #[tokio::test]
+    async fn publication_axes_close_history_and_open_successors_independently_of_edit_band() {
+        let (store, a) = fresh().await;
+        let base = Snapshot::committed(2).unwrap();
+        seed(&store, &a, "axis-edit", base.value(), "before").await;
+        store
+            .advance_working(WorkingAdvance {
+                node: located_node(&a, "axis-edit", 0, "after"),
+                expected_snapshot: base,
+                expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+            })
+            .await
+            .unwrap();
+        let mut position = hylla_test_support::fixtures::fixture_publication_position();
+        position.release.value += 3;
+        position.git = Some(23);
+        store
+            .promote_working(PromoteWorking {
+                position,
+                artifact: a,
+                band: 2,
+                version: None,
+                label: None,
+                git_hash: None,
+            })
+            .await
+            .unwrap();
+        store
+            .conn
+            .with_conn(move |conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT version_start, version_end, git_start, git_end,
+                        snapshot_start, snapshot_end, edit_start, edit_end
+                 FROM nodes ORDER BY edit_start",
+                )?;
+                let mut rows = stmt.query(())?;
+                let prior = rows.next()?.expect("durable history");
+                let prior_axes = crate::temporal::row_windows(prior, 0)?.endpoints();
+                assert_eq!(prior_axes.version_end, position.release.value);
+                assert_eq!(prior_axes.git_end, 23);
+                assert_eq!(prior_axes.snapshot_end, 38);
+                assert_eq!(
+                    prior.get::<_, i64>(7)?,
+                    Snapshot::committed(3).unwrap().value()
+                );
+                let next = rows.next()?.expect("published successor");
+                assert_eq!(
+                    crate::temporal::row_windows(next, 0)?,
+                    hylla_model::AxisWindows::open(position)?
+                );
+                assert_eq!(
+                    next.get::<_, i64>(6)?,
+                    Snapshot::committed(3).unwrap().value()
+                );
+                assert!(rows.next()?.is_none());
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn publication_without_full_ingest_provenance_rolls_back() {
+        let (store, a) = fresh().await;
+        let base = Snapshot::committed(2).unwrap();
+        seed(&store, &a, "axis-edit", base.value(), "before").await;
+        store
+            .advance_working(WorkingAdvance {
+                node: located_node(&a, "axis-edit", 0, "after"),
+                expected_snapshot: base,
+                expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+            })
+            .await
+            .unwrap();
+        let error = store
+            .promote_working(PromoteWorking {
+                position: hylla_test_support::fixtures::fixture_position(),
+                artifact: a.clone(),
+                band: 2,
+                version: None,
+                label: None,
+                git_hash: None,
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            SqliteError::IngestPosition(hylla_storage::IngestPositionError::MissingRequired(
+                "published full-ingest provenance"
+            ))
+        ));
+        let id = id_of(&a, "axis-edit");
+        assert_eq!(
+            row_state(&store, id.as_str()).await,
+            (2, 1, Some(Snapshot::working(2, 1).unwrap().value()))
+        );
+        assert!(store.snapshot_versions(&a).await.unwrap().is_empty());
     }
 
     /// A session's open working edit promotes to committed(N+1), and its closed
@@ -703,6 +950,11 @@ mod tests {
 
         let report = store
             .promote_working(PromoteWorking {
+                position: {
+                    let mut position = hylla_test_support::fixtures::fixture_publication_position();
+                    position.snapshot = hylla_model::IngestCount::try_from(39).unwrap();
+                    position
+                },
                 artifact: a.clone(),
                 band: 2,
                 version: Some(ReleaseStamp::semver_bitpack(42)),
@@ -793,6 +1045,11 @@ mod tests {
             .expect("edit n1");
         store
             .promote_working(PromoteWorking {
+                position: {
+                    let mut position = hylla_test_support::fixtures::fixture_publication_position();
+                    position.snapshot = hylla_model::IngestCount::try_from(39).unwrap();
+                    position
+                },
                 artifact: a.clone(),
                 band: 2,
                 version: None,
@@ -813,6 +1070,7 @@ mod tests {
         .await;
         let err = store
             .promote_working(PromoteWorking {
+                position: hylla_test_support::fixtures::fixture_publication_position(),
                 artifact: a.clone(),
                 band: 3,
                 version: None,
@@ -883,6 +1141,11 @@ mod tests {
 
         let report = store
             .promote_working(PromoteWorking {
+                position: {
+                    let mut position = hylla_test_support::fixtures::fixture_publication_position();
+                    position.snapshot = hylla_model::IngestCount::try_from(39).unwrap();
+                    position
+                },
                 artifact: a.clone(),
                 band: 2,
                 version: None,
@@ -946,6 +1209,11 @@ mod tests {
             .expect("first edit");
         store
             .promote_working(PromoteWorking {
+                position: {
+                    let mut position = hylla_test_support::fixtures::fixture_publication_position();
+                    position.snapshot = hylla_model::IngestCount::try_from(39).unwrap();
+                    position
+                },
                 artifact: a.clone(),
                 band: 2,
                 version: Some(ReleaseStamp::semver_bitpack(1)),
@@ -958,6 +1226,11 @@ mod tests {
         // A second promote at band 2 targets committed(3) — mapping exists.
         let err = store
             .promote_working(PromoteWorking {
+                position: {
+                    let mut position = hylla_test_support::fixtures::fixture_publication_position();
+                    position.snapshot = hylla_model::IngestCount::try_from(39).unwrap();
+                    position
+                },
                 artifact: a.clone(),
                 band: 2,
                 version: Some(ReleaseStamp::semver_bitpack(99)),
@@ -1015,6 +1288,7 @@ mod tests {
 
         let report = store
             .promote_working(PromoteWorking {
+                position: hylla_test_support::fixtures::fixture_publication_position(),
                 artifact: main.clone(),
                 band: 1,
                 version: None,
@@ -1029,7 +1303,7 @@ mod tests {
         let mut rows = store
             .conn
             .query(
-                "SELECT version_start FROM nodes WHERE branch = 'dev' AND node_id = ?1",
+                "SELECT edit_start FROM nodes WHERE branch = 'dev' AND node_id = ?1",
                 [id_of(&dev, "n").as_str()],
             )
             .await
@@ -1069,6 +1343,7 @@ mod tests {
             .expect("first edit");
         store
             .promote_working(PromoteWorking {
+                position: hylla_test_support::fixtures::fixture_publication_position(),
                 artifact: a.clone(),
                 band: 1,
                 version: None,
@@ -1165,6 +1440,11 @@ mod tests {
 
         let report = store
             .promote_working(PromoteWorking {
+                position: {
+                    let mut position = hylla_test_support::fixtures::fixture_publication_position();
+                    position.snapshot = hylla_model::IngestCount::try_from(39).unwrap();
+                    position
+                },
                 artifact: a.clone(),
                 band: 2,
                 version: None,
@@ -1205,6 +1485,7 @@ mod tests {
 
         let report = store
             .promote_working(PromoteWorking {
+                position: hylla_test_support::fixtures::fixture_publication_position(),
                 artifact: a.clone(),
                 band: 1,
                 version: None,
@@ -1233,6 +1514,7 @@ mod tests {
         for band in [0_i64, -1] {
             let err = store
                 .promote_working(PromoteWorking {
+                    position: hylla_test_support::fixtures::fixture_publication_position(),
                     artifact: a.clone(),
                     band,
                     version: None,
@@ -1295,6 +1577,7 @@ mod tests {
         );
         store
             .promote_working(PromoteWorking {
+                position: hylla_test_support::fixtures::fixture_publication_position(),
                 artifact: a.clone(),
                 band: 1,
                 version: None,
@@ -1323,6 +1606,11 @@ mod tests {
         // promote(2) → committed(3): B's edit commits (pre-fix promote(1) conflicts).
         let report = store
             .promote_working(PromoteWorking {
+                position: {
+                    let mut position = hylla_test_support::fixtures::fixture_publication_position();
+                    position.snapshot = hylla_model::IngestCount::try_from(39).unwrap();
+                    position
+                },
                 artifact: a.clone(),
                 band: 2,
                 version: None,
@@ -1381,6 +1669,7 @@ mod tests {
 
         let err = store
             .promote_working(PromoteWorking {
+                position: hylla_test_support::fixtures::fixture_publication_position(),
                 artifact: a.clone(),
                 band: 1,
                 version: None,
@@ -1418,7 +1707,7 @@ mod tests {
     /// B0-FE-PROMOTE (DL-72 ruling 1): a legacy band-0 RAW committed row
     /// (`Snapshot::new(7)`) first-edited then promoted — the pre-session close of
     /// the band-0 original is RE-STAMPED forward (`restamped_closes == 1`, the
-    /// complement predicate reaches `version_start < SCALE`), so `At(committed(2))`
+    /// complement predicate reaches `edit_start < SCALE`), so `At(committed(2))`
     /// resolves the SINGLE edited HEAD row. Pre-fix the `% SCALE = 0`-only
     /// predicate left the band-0 close mid-band (restamped_closes 0, immortal dup).
     #[tokio::test]
@@ -1441,6 +1730,7 @@ mod tests {
 
         let report = store
             .promote_working(PromoteWorking {
+                position: hylla_test_support::fixtures::fixture_publication_position(),
                 artifact: a.clone(),
                 band: 1,
                 version: None,
@@ -1510,6 +1800,11 @@ mod tests {
 
         let report = store
             .promote_working(PromoteWorking {
+                position: {
+                    let mut position = hylla_test_support::fixtures::fixture_publication_position();
+                    position.snapshot = hylla_model::IngestCount::try_from(39).unwrap();
+                    position
+                },
                 artifact: a.clone(),
                 band: 2,
                 version: None,
@@ -1526,11 +1821,11 @@ mod tests {
     }
 
     /// P5 (DL-73 ruling 1): a DELETE-ONLY commit advances committed truth with NO
-    /// new `version_start` — the pre-session close re-stamps to `committed(N+1)`
+    /// new `edit_start` — the pre-session close re-stamps to `committed(N+1)`
     /// (head-source arm c) and the mapping records `committed(N+1)` (arm d). The
     /// next session's first edit of a still-`committed(1)` sibling MUST mint the
     /// CURRENT band 2, then `promote(2)` commits. Pre-fix
-    /// `artifact_head_committed_band` scanned committed NODE `version_start`s
+    /// `artifact_head_committed_band` scanned committed NODE `edit_start`s
     /// only, so head read 1, the edit RE-MINTED the retired band 1 (whose
     /// `committed(2)` mapping already existed) → `promote(1)` typed-rejected and
     /// the edit was UNCOMMITTABLE (the executed delete-flow dead-end at commit #2).
@@ -1562,6 +1857,7 @@ mod tests {
             .expect("delete a");
         store
             .promote_working(PromoteWorking {
+                position: hylla_test_support::fixtures::fixture_publication_position(),
                 artifact: a.clone(),
                 band: 1,
                 version: None,
@@ -1573,7 +1869,7 @@ mod tests {
 
         // Session 2: edit `b` (still committed(1)). MUST mint the CURRENT band 2 —
         // head advanced via `a`'s re-stamped close (arm c) + the committed(2)
-        // mapping (arm d), with NO new committed version_start anywhere.
+        // mapping (arm d), with NO new committed edit_start anywhere.
         let r = store
             .advance_working(WorkingAdvance {
                 node: located_node(&a, "b", 0, "b-v1"),
@@ -1591,6 +1887,11 @@ mod tests {
         // promote(2) → committed(3): b's edit commits (pre-fix promote(1) conflicts).
         let report = store
             .promote_working(PromoteWorking {
+                position: {
+                    let mut position = hylla_test_support::fixtures::fixture_publication_position();
+                    position.snapshot = hylla_model::IngestCount::try_from(39).unwrap();
+                    position
+                },
                 artifact: a.clone(),
                 band: 2,
                 version: None,
@@ -1629,6 +1930,7 @@ mod tests {
         // committed(2). Head at promote time = 1 (x committed(1)); next 2 > 1 ✓.
         let report = store
             .promote_working(PromoteWorking {
+                position: hylla_test_support::fixtures::fixture_publication_position(),
                 artifact: a.clone(),
                 band: 1,
                 version: None,
@@ -1641,7 +1943,7 @@ mod tests {
         assert_eq!(report.restamped_closes, 0, "nothing closed");
 
         // Edit x (still committed(1)): head advanced to band 2 via the MAPPING
-        // alone — no version_start/version_end boundary moved.
+        // alone — no edit_start/edit_end boundary moved.
         let r = store
             .advance_working(WorkingAdvance {
                 node: located_node(&a, "x", 0, "x-v1"),
@@ -1657,6 +1959,11 @@ mod tests {
         );
         let report = store
             .promote_working(PromoteWorking {
+                position: {
+                    let mut position = hylla_test_support::fixtures::fixture_publication_position();
+                    position.snapshot = hylla_model::IngestCount::try_from(39).unwrap();
+                    position
+                },
                 artifact: a.clone(),
                 band: 2,
                 version: None,
@@ -1692,6 +1999,7 @@ mod tests {
         for band in [2_i64, 3, 100] {
             let err = store
                 .promote_working(PromoteWorking {
+                    position: hylla_test_support::fixtures::fixture_publication_position(),
                     artifact: a.clone(),
                     band,
                     version: Some(ReleaseStamp::semver_bitpack(band)),
@@ -1760,6 +2068,7 @@ mod tests {
 
         let report = store
             .promote_working(PromoteWorking {
+                position: hylla_test_support::fixtures::fixture_publication_position(),
                 artifact: a.clone(),
                 band: 5,
                 version: None,
@@ -1788,6 +2097,7 @@ mod tests {
         };
         let err = store
             .promote_working(PromoteWorking {
+                position: hylla_test_support::fixtures::fixture_publication_position(),
                 artifact: bad_ref.clone(),
                 band: 1,
                 version: Some(ReleaseStamp::semver_bitpack(1)),
@@ -1843,6 +2153,7 @@ mod tests {
 
         let report = store
             .promote_working(PromoteWorking {
+                position: hylla_test_support::fixtures::fixture_publication_position(),
                 artifact: a.clone(),
                 band: 1,
                 version: None,
@@ -1915,6 +2226,7 @@ mod tests {
             .expect("first edit");
         store
             .promote_working(PromoteWorking {
+                position: hylla_test_support::fixtures::fixture_publication_position(),
                 artifact: a.clone(),
                 band: 1,
                 version: None,
@@ -1935,6 +2247,7 @@ mod tests {
         // the mapping insert / column write.
         let err = store
             .promote_working(PromoteWorking {
+                position: hylla_test_support::fixtures::fixture_publication_position(),
                 artifact: a.clone(),
                 band: 3,
                 version: None,

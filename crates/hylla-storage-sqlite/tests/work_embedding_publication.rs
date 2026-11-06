@@ -53,11 +53,13 @@ fn node(segment: &str) -> Node {
             ..Default::default()
         },
         version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
+        axes: hylla_test_support::fixtures::fixture_axes(),
         enrichment: None,
     }
 }
 fn changes(nodes: Vec<Node>) -> ChangeSet {
     ChangeSet {
+        position: hylla_test_support::fixtures::fixture_position(),
         scope: Scope::Artifact(scope()),
         nodes,
         edges: vec![],

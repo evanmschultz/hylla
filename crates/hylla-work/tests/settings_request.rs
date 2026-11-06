@@ -2,6 +2,10 @@
 //! Approve or Deny, and only that applies it. Real SQLite for both files,
 //! through the public surface only.
 
+#[macro_use]
+#[path = "support/work_edit.rs"]
+mod work_edit;
+
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
 use hylla_settings::{
@@ -962,7 +966,7 @@ async fn a_delayed_settings_answer_preserves_explicit_question_words() {
 #[tokio::test]
 async fn automatic_provenance_on_a_delayed_settings_answer_pins_before_settlement() {
     use futures::TryStreamExt;
-    use hylla_model::{ArtifactRef, ChangeSet, EdgeQuery, Scope};
+    use hylla_model::{ArtifactRef, EdgeQuery, Scope};
     use hylla_work::{NewWorkNode, WorkEdgeKind, WorkNodeKind};
     let w = world().await;
     let (card, question) = ask_on_the_board(&w, "automatic-delayed-words").await;
@@ -997,7 +1001,7 @@ async fn automatic_provenance_on_a_delayed_settings_answer_pins_before_settlemen
     edges[0].from = question.id.clone();
     w.work
         .storage()
-        .apply(ChangeSet {
+        .apply_work_edit(work_edit! {
             scope,
             nodes: Vec::new(),
             edges,
@@ -1637,7 +1641,7 @@ async fn a_recorded_pick_survives_a_restart_and_no_pick_reaches_the_asker_and_th
 #[tokio::test]
 async fn decision_ahead_reports_corrupt_recipient_removal_history() {
     use futures::TryStreamExt;
-    use hylla_model::{ArtifactRef, ChangeSet, NodeQuery, Scope, Snapshot, SnapshotWindow};
+    use hylla_model::{ArtifactRef, NodeQuery, Scope, Snapshot, SnapshotWindow};
     use hylla_work::settings_request::DecisionsAhead;
 
     let w = world().await;
@@ -1708,7 +1712,7 @@ async fn decision_ahead_reports_corrupt_recipient_removal_history() {
     row.version = SnapshotWindow::open(pin);
     w.work
         .storage()
-        .apply(ChangeSet {
+        .apply_work_edit(work_edit! {
             scope,
             nodes: vec![row],
             edges: vec![],

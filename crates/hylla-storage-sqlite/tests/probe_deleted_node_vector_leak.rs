@@ -53,6 +53,7 @@ fn located_node(a: &ArtifactRef, segment: &str, snapshot: i64) -> Node {
             split_label: None,
             structural_only: false,
         },
+        axes: hylla_test_support::fixtures::fixture_axes(),
         version: SnapshotWindow::open(Snapshot::new(snapshot)),
         enrichment: None,
     }
@@ -60,6 +61,7 @@ fn located_node(a: &ArtifactRef, segment: &str, snapshot: i64) -> Node {
 
 fn changeset(a: &ArtifactRef, nodes: Vec<Node>) -> ChangeSet {
     ChangeSet {
+        position: hylla_test_support::fixtures::fixture_position(),
         scope: Scope::Artifact(a.clone()),
         evict_file_paths: Vec::new(),
         nodes,
@@ -158,6 +160,7 @@ async fn probe_gdd_commit_route_deleted_node_still_returned_by_top_k() {
     // GDD commit.
     let promote = storage
         .promote_working(PromoteWorking {
+            position: hylla_test_support::fixtures::fixture_publication_position(),
             artifact: a.clone(),
             band: 2,
             version: None,
@@ -232,6 +235,13 @@ async fn probe_plain_apply_empty_evict_deleted_node_still_returned_by_top_k() {
 
     // Pre-closed window, EMPTY evict_file_paths.
     let mut closed = node.clone();
+    closed.axes = closed
+        .axes
+        .close(
+            hylla_test_support::fixtures::fixture_publication_position(),
+            true,
+        )
+        .expect("retired ingest axes");
     closed.version = SnapshotWindow::open(Snapshot::committed(2).unwrap())
         .close(Snapshot::committed(3).unwrap())
         .expect("closable window");

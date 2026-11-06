@@ -156,10 +156,11 @@ impl<'l, L: DocLoader> DocLoadBuilder<'l, L> {
         &self,
         artifact: &ArtifactRef,
         version: Snapshot,
+        axes: hylla_model::AxisWindows,
         file_path: &Utf8Path,
         blobs: &B,
     ) -> Result<DocLoadOutput, DocLoadBuildError<L::Error>> {
-        self.build_file_in(artifact, version, Utf8Path::new(""), file_path, blobs)
+        self.build_file_in(artifact, version, axes, Utf8Path::new(""), file_path, blobs)
             .await
     }
 
@@ -172,6 +173,7 @@ impl<'l, L: DocLoader> DocLoadBuilder<'l, L> {
         &self,
         artifact: &ArtifactRef,
         version: Snapshot,
+        axes: hylla_model::AxisWindows,
         root: &Utf8Path,
         file_path: &Utf8Path,
         blobs: &B,
@@ -181,7 +183,7 @@ impl<'l, L: DocLoader> DocLoadBuilder<'l, L> {
             path: read_path.clone(),
             source,
         })?;
-        self.build_bytes(artifact, version, file_path, bytes, blobs)
+        self.build_bytes(artifact, version, axes, file_path, bytes, blobs)
             .await
     }
 
@@ -194,6 +196,7 @@ impl<'l, L: DocLoader> DocLoadBuilder<'l, L> {
         &self,
         artifact: &ArtifactRef,
         version: Snapshot,
+        axes: hylla_model::AxisWindows,
         file_path: &Utf8Path,
         bytes: Vec<u8>,
         blobs: &B,
@@ -218,7 +221,7 @@ impl<'l, L: DocLoader> DocLoadBuilder<'l, L> {
             ..Default::default()
         };
         out.nodes
-            .push(doc_node(&doc_id, &scope, &file_segment, version));
+            .push(doc_node(&doc_id, &scope, &file_segment, version, axes));
 
         for page in loaded.pages {
             let page_segments = vec![file_segment.clone(), page.index.to_string()];
@@ -227,9 +230,9 @@ impl<'l, L: DocLoader> DocLoadBuilder<'l, L> {
                 .segment(page.index.to_string())
                 .build();
             out.nodes
-                .push(page_node(&page_id, &scope, page.index, version));
+                .push(page_node(&page_id, &scope, page.index, version, axes));
             out.edges
-                .push(contains_edge(&doc_id, &page_id, &scope, version));
+                .push(contains_edge(&doc_id, &page_id, &scope, version, axes));
 
             let chunks = chunk::build_page_chunks(
                 artifact,
@@ -237,6 +240,7 @@ impl<'l, L: DocLoader> DocLoadBuilder<'l, L> {
                 &page_id,
                 &page_segments,
                 version,
+                axes,
                 &page.text,
                 self.split,
                 self.splitter,
@@ -260,7 +264,13 @@ impl<'l, L: DocLoader> DocLoadBuilder<'l, L> {
     }
 }
 
-fn doc_node(id: &NodeId, scope: &Scope, file_segment: &str, version: Snapshot) -> Node {
+fn doc_node(
+    id: &NodeId,
+    scope: &Scope,
+    file_segment: &str,
+    version: Snapshot,
+    axes: hylla_model::AxisWindows,
+) -> Node {
     Node {
         core: NodeCore {
             id: id.clone(),
@@ -276,6 +286,7 @@ fn doc_node(id: &NodeId, scope: &Scope, file_segment: &str, version: Snapshot) -
             structural_only: false,
         },
         version: SnapshotWindow::open(version),
+        axes,
         enrichment: None,
     }
 }
@@ -283,7 +294,13 @@ fn doc_node(id: &NodeId, scope: &Scope, file_segment: &str, version: Snapshot) -
 /// Builds one `doc.Page` node. It holds no text: its `doc.Chunk` children do,
 /// so the page's content is stored once and a page is summarised from its
 /// chunks like any container.
-fn page_node(id: &NodeId, scope: &Scope, index: usize, version: Snapshot) -> Node {
+fn page_node(
+    id: &NodeId,
+    scope: &Scope,
+    index: usize,
+    version: Snapshot,
+    axes: hylla_model::AxisWindows,
+) -> Node {
     Node {
         core: NodeCore {
             id: id.clone(),
@@ -299,11 +316,18 @@ fn page_node(id: &NodeId, scope: &Scope, index: usize, version: Snapshot) -> Nod
             structural_only: false,
         },
         version: SnapshotWindow::open(version),
+        axes,
         enrichment: None,
     }
 }
 
-fn contains_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Snapshot) -> Edge {
+fn contains_edge(
+    from: &NodeId,
+    to: &NodeId,
+    scope: &Scope,
+    version: Snapshot,
+    axes: hylla_model::AxisWindows,
+) -> Edge {
     Edge {
         from: from.clone(),
         to: to.clone(),
@@ -316,6 +340,7 @@ fn contains_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Snapshot) -
         veracity: None,
         span: None,
         version: SnapshotWindow::open(version),
+        axes,
     }
 }
 
@@ -387,6 +412,7 @@ mod file_root_kind_lockstep_tests {
         let parser = FileParser::new();
         let artifact = ArtifactRef::new("github.com/me/file-roots", "main").expect("artifact ref");
         let version = Snapshot::committed(1).expect("committed snapshot");
+        let axes = hylla_test_support::fixtures::fixture_axes();
         let size = crate::split::SplitSize::checked_against_cap(
             std::num::NonZeroUsize::new(100).expect("positive"),
             u64::MAX,
@@ -418,6 +444,7 @@ mod file_root_kind_lockstep_tests {
                 &blobs,
                 &artifact,
                 version,
+                axes,
                 &crate::source::SourceTree::dir(root),
                 file,
                 Some(size),

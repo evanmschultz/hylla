@@ -457,6 +457,7 @@ mod tests {
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
             version: SnapshotWindow::open(at),
+            axes: hylla_test_support::fixtures::fixture_axes(),
             span: None,
         };
         let mut changes = make_changeset(scope.clone(), vec![node]);

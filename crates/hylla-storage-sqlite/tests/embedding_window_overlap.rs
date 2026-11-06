@@ -93,6 +93,7 @@ fn located_node(a: &ArtifactRef, segment: &str, snapshot: Snapshot) -> Node {
             structural_only: false,
         },
         version: SnapshotWindow::open(snapshot),
+        axes: hylla_test_support::fixtures::fixture_axes(),
         enrichment: None,
     }
 }
@@ -109,6 +110,7 @@ fn embedded_write(node: &Node) -> EmbeddingWrite {
 
 fn changeset(scope: Scope, nodes: Vec<Node>) -> ChangeSet {
     ChangeSet {
+        position: hylla_test_support::fixtures::fixture_position(),
         scope,
         evict_file_paths: Vec::new(),
         nodes,
@@ -159,8 +161,24 @@ async fn apply_candidate(
         .artifact_mutation_epoch(artifact)
         .await
         .expect("mutation epoch");
+    let position_request = hylla_storage::IngestPositionRequest {
+        scheme: hylla_model::ReleaseAxisScheme::SemverBitpack,
+        release: None,
+        git: hylla_storage::IngestGit::Gitless,
+    };
+    let position = storage
+        .ingest_producer_state(artifact)
+        .await?
+        .resolve(&position_request)
+        .map_err(SqliteError::from)?
+        .position;
+    let mut nodes = fixture.nodes;
+    for node in &mut nodes {
+        node.axes = hylla_model::AxisWindows::open(position).map_err(SqliteError::from)?;
+    }
     storage
         .apply_ingest_candidate(IngestCandidateApply {
+            position_request,
             artifact: artifact.clone(),
             expected_base: fixture.expected_base,
             expected_mutation_epoch: epoch,
@@ -169,13 +187,14 @@ async fn apply_candidate(
             request_digest: fixture.request_digest,
             write_digest: digest('f'),
             changes: ChangeSet {
+                position,
                 scope: Scope::Artifact(artifact.clone()),
                 evict_file_paths: fixture
                     .evict_file_paths
                     .into_iter()
                     .map(Into::into)
                     .collect(),
-                nodes: fixture.nodes,
+                nodes,
                 edges: Vec::new(),
             },
             retained_summary_invalidations: Vec::new(),
@@ -713,6 +732,7 @@ async fn promotion_leaves_disjoint_embedding_windows() {
         .expect("working close");
     storage
         .promote_working(PromoteWorking {
+            position: hylla_test_support::fixtures::fixture_publication_position(),
             artifact: artifact.clone(),
             band: 2,
             version: None,

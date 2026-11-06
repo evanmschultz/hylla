@@ -304,6 +304,7 @@ fn closes(rest: &str, quote: char) -> bool {
 pub fn build_dotenv(
     artifact: &ArtifactRef,
     version: Snapshot,
+    axes: hylla_model::AxisWindows,
     path: &Utf8Path,
     src: &[u8],
 ) -> Result<BuildOutput, TextRouteError> {
@@ -312,6 +313,7 @@ pub fn build_dotenv(
     Ok(build_pieces(
         artifact,
         version,
+        axes,
         path,
         src,
         DOTENV_FILE_KIND,
@@ -340,6 +342,7 @@ pub fn build_dotenv(
 pub fn build_plain_text(
     artifact: &ArtifactRef,
     version: Snapshot,
+    axes: hylla_model::AxisWindows,
     path: &Utf8Path,
     src: &[u8],
     size: SplitSize,
@@ -349,6 +352,7 @@ pub fn build_plain_text(
     let mut out = build_pieces(
         artifact,
         version,
+        axes,
         path,
         src,
         PLAIN_TEXT_FILE_KIND,
@@ -374,6 +378,7 @@ pub fn build_plain_text(
 pub fn build_jsonl(
     artifact: &ArtifactRef,
     version: Snapshot,
+    axes: hylla_model::AxisWindows,
     path: &Utf8Path,
     src: &[u8],
 ) -> Result<BuildOutput, TextRouteError> {
@@ -381,6 +386,7 @@ pub fn build_jsonl(
     Ok(build_pieces(
         artifact,
         version,
+        axes,
         path,
         src,
         JSONL_FILE_KIND,
@@ -413,6 +419,7 @@ fn utf8<'a>(path: &Utf8Path, src: &'a [u8]) -> Result<&'a str, TextRouteError> {
 fn build_pieces<'a>(
     artifact: &ArtifactRef,
     version: Snapshot,
+    axes: hylla_model::AxisWindows,
     path: &Utf8Path,
     src: &[u8],
     file_kind: &str,
@@ -438,6 +445,7 @@ fn build_pieces<'a>(
         None,
         None,
         version,
+        axes,
     ));
 
     let (mut start, mut line, mut col) = (0usize, 1u32, 0u32);
@@ -466,6 +474,7 @@ fn build_pieces<'a>(
             Some(locator),
             Some(text.to_owned()),
             version,
+            axes,
         ));
         out.edges.push(Edge {
             from: file_id.clone(),
@@ -479,6 +488,7 @@ fn build_pieces<'a>(
             veracity: None,
             span: None,
             version: SnapshotWindow::open(version),
+            axes,
         });
         (start, line, col) = (end, end_line, end_col);
     }
@@ -508,6 +518,7 @@ fn node(
     locator: Option<Locator>,
     content: Option<String>,
     version: Snapshot,
+    axes: hylla_model::AxisWindows,
 ) -> Node {
     Node {
         core: NodeCore {
@@ -524,6 +535,7 @@ fn node(
             structural_only: false,
         },
         version: SnapshotWindow::open(version),
+        axes,
         enrichment: None,
     }
 }
@@ -585,6 +597,7 @@ mod tests {
         let out = build_plain_text(
             &artifact(),
             snapshot(),
+            hylla_test_support::fixtures::fixture_axes(),
             Utf8Path::new("notes.txt"),
             src,
             size(40),
@@ -642,6 +655,7 @@ mod tests {
         let out = build_plain_text(
             &artifact(),
             snapshot(),
+            hylla_test_support::fixtures::fixture_axes(),
             Utf8Path::new("notes.txt"),
             src,
             size(30),
@@ -661,6 +675,7 @@ mod tests {
         let out = build_plain_text(
             &artifact(),
             snapshot(),
+            hylla_test_support::fixtures::fixture_axes(),
             Utf8Path::new("a.txt"),
             src,
             size(12),
@@ -687,6 +702,7 @@ mod tests {
         let error = build_plain_text(
             &artifact(),
             snapshot(),
+            hylla_test_support::fixtures::fixture_axes(),
             Utf8Path::new("book.epub"),
             b"PK\x03\x04\xff\xfe",
             size(40),
@@ -708,6 +724,7 @@ mod tests {
         let error = build_plain_text(
             &artifact(),
             snapshot(),
+            hylla_test_support::fixtures::fixture_axes(),
             Utf8Path::new("e.txt"),
             src,
             size(4),
@@ -724,6 +741,7 @@ mod tests {
         let out = build_plain_text(
             &artifact(),
             snapshot(),
+            hylla_test_support::fixtures::fixture_axes(),
             Utf8Path::new("empty.txt"),
             b"",
             size(4),
@@ -740,6 +758,7 @@ mod tests {
         let out = build_jsonl(
             &artifact(),
             snapshot(),
+            hylla_test_support::fixtures::fixture_axes(),
             Utf8Path::new("data/rows.jsonl"),
             src,
         )
@@ -786,6 +805,7 @@ mod tests {
             let error = build_jsonl(
                 &artifact(),
                 snapshot(),
+                hylla_test_support::fixtures::fixture_axes(),
                 Utf8Path::new("x.jsonl"),
                 src.as_bytes(),
             )
@@ -800,8 +820,14 @@ mod tests {
 
     #[test]
     fn a_trailing_newline_ends_the_last_record_rather_than_adding_one() {
-        let out = build_jsonl(&artifact(), snapshot(), Utf8Path::new("x.jsonl"), b"1\n2\n")
-            .expect("jsonl");
+        let out = build_jsonl(
+            &artifact(),
+            snapshot(),
+            hylla_test_support::fixtures::fixture_axes(),
+            Utf8Path::new("x.jsonl"),
+            b"1\n2\n",
+        )
+        .expect("jsonl");
         assert_eq!(out.nodes.len(), 3, "a file node and two records");
         assert!(
             out.nodes.iter().all(|n| n.core.split_label.is_none()),
@@ -822,6 +848,7 @@ mod tests {
         let out = build_dotenv(
             &artifact(),
             snapshot(),
+            hylla_test_support::fixtures::fixture_axes(),
             Utf8Path::new("svc/.env.example"),
             src,
         )
@@ -871,6 +898,7 @@ mod tests {
             let error = build_dotenv(
                 &artifact(),
                 snapshot(),
+                hylla_test_support::fixtures::fixture_axes(),
                 Utf8Path::new(".env.example"),
                 src.as_bytes(),
             )
@@ -889,8 +917,14 @@ mod tests {
     #[test]
     fn an_env_template_takes_a_byte_order_mark_and_a_bare_key() {
         let src = "\u{feff}API_URL=\nSECRET_KEY\nexport TOKEN # set by CI\n".as_bytes();
-        let out = build_dotenv(&artifact(), snapshot(), Utf8Path::new(".env.example"), src)
-            .expect("env template");
+        let out = build_dotenv(
+            &artifact(),
+            snapshot(),
+            hylla_test_support::fixtures::fixture_axes(),
+            Utf8Path::new(".env.example"),
+            src,
+        )
+        .expect("env template");
         let names: Vec<&str> = out.nodes[1..]
             .iter()
             .map(|n| n.core.name.as_str())
@@ -908,14 +942,21 @@ mod tests {
         let out = build_dotenv(
             &artifact(),
             snapshot(),
+            hylla_test_support::fixtures::fixture_axes(),
             Utf8Path::new(".env.example"),
             b"# nothing to set yet\n",
         )
         .expect("comments");
         assert_eq!(out.nodes.len(), 2);
         assert_eq!(out.nodes[1].core.name.as_str(), "comments");
-        let empty = build_dotenv(&artifact(), snapshot(), Utf8Path::new(".env.example"), b"")
-            .expect("empty");
+        let empty = build_dotenv(
+            &artifact(),
+            snapshot(),
+            hylla_test_support::fixtures::fixture_axes(),
+            Utf8Path::new(".env.example"),
+            b"",
+        )
+        .expect("empty");
         assert_eq!(empty.nodes.len(), 1, "only the file node");
     }
 }

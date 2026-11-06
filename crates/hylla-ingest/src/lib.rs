@@ -33,6 +33,7 @@ pub mod lsp {
 pub mod parser;
 pub mod pipeline;
 pub mod plan;
+pub mod position;
 pub mod refutation;
 pub mod report;
 pub mod retraction;

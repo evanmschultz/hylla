@@ -11,12 +11,12 @@
 //! working row is opened; further edits advance that working row in place. A
 //! clean end runs `promote_working` (commit) or an abandon (discard). If the
 //! process instead crashes mid-session, the DB is left with:
-//! - OPEN working rows (`version_start % SCALE != 0`, `version_end IS NULL`),
-//! - CLOSED working residue (`version_start % SCALE != 0`, closed), and
-//! - a COMMITTED row closed INTO the working band — `version_start` on a
+//! - OPEN working rows (`edit_start % SCALE != 0`, `edit_end IS NULL`),
+//! - CLOSED working residue (`edit_start % SCALE != 0`, closed), and
+//! - a COMMITTED row closed INTO the working band — `edit_start` on a
 //!   committed boundary (`% SCALE == 0`) OR a legacy band-0 RAW value
 //!   (`< SCALE`), the COMPLEMENT of `is_gdd_working_band` (DL-72 ruling 1), with
-//!   `version_end` a band-`>= 1` working close — the pre-edit original, now
+//!   `edit_end` a band-`>= 1` working close — the pre-edit original, now
 //!   invisible at HEAD.
 //!
 //! The sweep RESTORES committed HEAD by re-opening those committed rows, then
@@ -34,8 +34,8 @@
 //!
 //! EDGES ALSO GET A COMMITTED-REOPEN ARM (DL-76 ruling 3): a Structural-CAS+evict
 //! crash sweep can close a COMMITTED incident edge INTO the working band (its
-//! `version_end` stamped at the working `batch_version` when a node it anchors is
-//! evicted mid-session). Such an edge is committed (its `version_start` is a
+//! `edit_end` stamped at the working `batch_version` when a node it anchors is
+//! evicted mid-session). Such an edge is committed (its `edit_start` is a
 //! committed boundary / band-0 raw), so the working-row DELETE never removes it —
 //! pre-fix it stayed permanently closed, ERASED from HEAD, while the node leg
 //! recovered. The sweep now RE-OPENS those committed edges too, guarded by the
@@ -67,12 +67,12 @@ use crate::{
 // the anomaly SELECT ([`REOPEN_ANOMALY_SQL`]) and the guarded reopen UPDATE
 // ([`REOPEN_GUARDED_SQL`]) so the two can NEVER disagree about which candidates
 // are safe. A candidate = a committed row a first-edit closed INTO a working band
-// (`version_start` on a committed boundary `% SCALE = 0` OR a band-0 RAW value
-// `< SCALE`; `version_end` a band-`>= 1` working close). It has CONFLICTING LATER
+// (`edit_start` on a committed boundary `% SCALE = 0` OR a band-0 RAW value
+// `< SCALE`; `edit_end` a band-`>= 1` working close). It has CONFLICTING LATER
 // TRUTH when its identity ALSO holds any of: an already-open COMMITTED HEAD
-// (`version_end IS NULL` on a committed / band-0 row — reopening would
-// double-open); a COMMITTED `version_start` STRICTLY AFTER the candidate's (a
-// committed successor superseded it); or a COMMITTED `version_end` boundary
+// (`edit_end IS NULL` on a committed / band-0 row — reopening would
+// double-open); a COMMITTED `edit_start` STRICTLY AFTER the candidate's (a
+// committed successor superseded it); or a COMMITTED `edit_end` boundary
 // STRICTLY AFTER the candidate's (the identity was committed-CLOSED/deleted later
 // — the executed P8 shape). "COMMITTED" on EVERY later-truth arm takes the SAME
 // DL-72 r1 COMPLEMENT of `is_gdd_working_band` the candidate arm uses
@@ -83,7 +83,7 @@ use crate::{
 // the candidate arm accepted raw rows, so a later RAW deletion was INVISIBLE and
 // reconcile silently RESURRECTED a committed-deleted identity (the executed
 // PROBE-R shape, DL-76 ruling 1). The correlated `later` self-join excludes the
-// candidate itself on every arm (its own `version_end` is a mid-band working
+// candidate itself on every arm (its own `edit_end` is a mid-band working
 // close, never a committed boundary; the successor arms use STRICT `>`), so a
 // lone stranded first-edit close is always reopenable. Both consts take params
 // `(scope_kind, artifact_id, branch, SCALE)`.
@@ -92,7 +92,7 @@ use crate::{
 // mirrors this predicate arm-for-arm on the edge identity
 // `(from_id, to_id, edge_family, relation_kind)` (DL-76 ruling 3): a committed
 // incident edge a Structural-CAS+evict crash sweep closed INTO the working band
-// (`version_end` at `batch_version`) is now reopened to HEAD too — before, the
+// (`edit_end` at `batch_version`) is now reopened to HEAD too — before, the
 // edge leg was assumed mint-only and a swept committed edge was ERASED from HEAD
 // permanently while the node leg recovered.
 
@@ -101,16 +101,16 @@ use crate::{
 /// of resurrecting. Ordered for a deterministic report.
 const REOPEN_ANOMALY_SQL: &str = "SELECT DISTINCT c.node_id FROM nodes AS c
      WHERE c.scope_kind = ?1 AND c.artifact_id = ?2 AND c.branch = ?3
-       AND (c.version_start % ?4 = 0 OR c.version_start < ?4)
-       AND c.version_end IS NOT NULL AND c.version_end >= ?4 AND c.version_end % ?4 != 0
+       AND (c.edit_start % ?4 = 0 OR c.edit_start < ?4)
+       AND c.edit_end IS NOT NULL AND c.edit_end >= ?4 AND c.edit_end % ?4 != 0
        AND EXISTS (
            SELECT 1 FROM nodes AS later
             WHERE later.scope_kind = ?1 AND later.artifact_id = ?2 AND later.branch = ?3
               AND later.node_id = c.node_id
               AND (
-                  (later.version_end IS NULL AND (later.version_start % ?4 = 0 OR later.version_start < ?4))
-                  OR ((later.version_start % ?4 = 0 OR later.version_start < ?4) AND later.version_start > c.version_start)
-                  OR (later.version_end IS NOT NULL AND (later.version_end % ?4 = 0 OR later.version_end < ?4) AND later.version_end > c.version_start)
+                  (later.edit_end IS NULL AND (later.edit_start % ?4 = 0 OR later.edit_start < ?4))
+                  OR ((later.edit_start % ?4 = 0 OR later.edit_start < ?4) AND later.edit_start > c.edit_start)
+                  OR (later.edit_end IS NOT NULL AND (later.edit_end % ?4 = 0 OR later.edit_end < ?4) AND later.edit_end > c.edit_start)
               )
        )
      ORDER BY c.node_id";
@@ -122,18 +122,18 @@ const REOPEN_ANOMALY_SQL: &str = "SELECT DISTINCT c.node_id FROM nodes AS c
 /// does not reliably support aliasing an UPDATE target); the correlated `later`
 /// subquery references the outer row by the bare table name `nodes`, matching
 /// [`REOPEN_ANOMALY_SQL`]'s `c`-aliased predicate arm-for-arm.
-const REOPEN_GUARDED_SQL: &str = "UPDATE nodes SET version_end = NULL
+const REOPEN_GUARDED_SQL: &str = "UPDATE nodes SET edit_end = NULL
      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-       AND (version_start % ?4 = 0 OR version_start < ?4)
-       AND version_end IS NOT NULL AND version_end >= ?4 AND version_end % ?4 != 0
+       AND (edit_start % ?4 = 0 OR edit_start < ?4)
+       AND edit_end IS NOT NULL AND edit_end >= ?4 AND edit_end % ?4 != 0
        AND NOT EXISTS (
            SELECT 1 FROM nodes AS later
             WHERE later.scope_kind = ?1 AND later.artifact_id = ?2 AND later.branch = ?3
               AND later.node_id = nodes.node_id
               AND (
-                  (later.version_end IS NULL AND (later.version_start % ?4 = 0 OR later.version_start < ?4))
-                  OR ((later.version_start % ?4 = 0 OR later.version_start < ?4) AND later.version_start > nodes.version_start)
-                  OR (later.version_end IS NOT NULL AND (later.version_end % ?4 = 0 OR later.version_end < ?4) AND later.version_end > nodes.version_start)
+                  (later.edit_end IS NULL AND (later.edit_start % ?4 = 0 OR later.edit_start < ?4))
+                  OR ((later.edit_start % ?4 = 0 OR later.edit_start < ?4) AND later.edit_start > nodes.edit_start)
+                  OR (later.edit_end IS NOT NULL AND (later.edit_end % ?4 = 0 OR later.edit_end < ?4) AND later.edit_end > nodes.edit_start)
               )
        )
      RETURNING 1";
@@ -148,41 +148,41 @@ const REOPEN_GUARDED_SQL: &str = "UPDATE nodes SET version_end = NULL
 /// site). Params `(scope_kind, artifact_id, branch, SCALE)`.
 const REOPEN_EDGE_ANOMALY_SQL: &str = "SELECT DISTINCT c.from_id FROM edges AS c
      WHERE c.scope_kind = ?1 AND c.artifact_id = ?2 AND c.branch = ?3
-       AND (c.version_start % ?4 = 0 OR c.version_start < ?4)
-       AND c.version_end IS NOT NULL AND c.version_end >= ?4 AND c.version_end % ?4 != 0
+       AND (c.edit_start % ?4 = 0 OR c.edit_start < ?4)
+       AND c.edit_end IS NOT NULL AND c.edit_end >= ?4 AND c.edit_end % ?4 != 0
        AND EXISTS (
            SELECT 1 FROM edges AS later
             WHERE later.scope_kind = ?1 AND later.artifact_id = ?2 AND later.branch = ?3
               AND later.from_id = c.from_id AND later.to_id = c.to_id
               AND later.edge_family = c.edge_family AND later.relation_kind = c.relation_kind
               AND (
-                  (later.version_end IS NULL AND (later.version_start % ?4 = 0 OR later.version_start < ?4))
-                  OR ((later.version_start % ?4 = 0 OR later.version_start < ?4) AND later.version_start > c.version_start)
-                  OR (later.version_end IS NOT NULL AND (later.version_end % ?4 = 0 OR later.version_end < ?4) AND later.version_end > c.version_start)
+                  (later.edit_end IS NULL AND (later.edit_start % ?4 = 0 OR later.edit_start < ?4))
+                  OR ((later.edit_start % ?4 = 0 OR later.edit_start < ?4) AND later.edit_start > c.edit_start)
+                  OR (later.edit_end IS NOT NULL AND (later.edit_end % ?4 = 0 OR later.edit_end < ?4) AND later.edit_end > c.edit_start)
               )
        )
      ORDER BY c.from_id";
 
 /// EDGE counterpart of [`REOPEN_GUARDED_SQL`] (DL-76 ruling 3): re-opens a
 /// committed incident edge a Structural-CAS+evict crash sweep closed into the
-/// working band (`version_end` at the working `batch_version`), guarded by the
+/// working band (`edit_end` at the working `batch_version`), guarded by the
 /// SAME `NOT EXISTS` conflict predicate so a committed-DELETED edge is never
 /// resurrected. UNALIASED UPDATE target (SQLite); the correlated `later` subquery
 /// references the outer row by the bare table name `edges`. Params
 /// `(scope_kind, artifact_id, branch, SCALE)`.
-const REOPEN_EDGE_GUARDED_SQL: &str = "UPDATE edges SET version_end = NULL
+const REOPEN_EDGE_GUARDED_SQL: &str = "UPDATE edges SET edit_end = NULL
      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-       AND (version_start % ?4 = 0 OR version_start < ?4)
-       AND version_end IS NOT NULL AND version_end >= ?4 AND version_end % ?4 != 0
+       AND (edit_start % ?4 = 0 OR edit_start < ?4)
+       AND edit_end IS NOT NULL AND edit_end >= ?4 AND edit_end % ?4 != 0
        AND NOT EXISTS (
            SELECT 1 FROM edges AS later
             WHERE later.scope_kind = ?1 AND later.artifact_id = ?2 AND later.branch = ?3
               AND later.from_id = edges.from_id AND later.to_id = edges.to_id
               AND later.edge_family = edges.edge_family AND later.relation_kind = edges.relation_kind
               AND (
-                  (later.version_end IS NULL AND (later.version_start % ?4 = 0 OR later.version_start < ?4))
-                  OR ((later.version_start % ?4 = 0 OR later.version_start < ?4) AND later.version_start > edges.version_start)
-                  OR (later.version_end IS NOT NULL AND (later.version_end % ?4 = 0 OR later.version_end < ?4) AND later.version_end > edges.version_start)
+                  (later.edit_end IS NULL AND (later.edit_start % ?4 = 0 OR later.edit_start < ?4))
+                  OR ((later.edit_start % ?4 = 0 OR later.edit_start < ?4) AND later.edit_start > edges.edit_start)
+                  OR (later.edit_end IS NOT NULL AND (later.edit_end % ?4 = 0 OR later.edit_end < ?4) AND later.edit_end > edges.edit_start)
               )
        )
      RETURNING 1";
@@ -191,13 +191,13 @@ const REOPEN_EDGE_GUARDED_SQL: &str = "UPDATE edges SET version_end = NULL
 /// `(scope_kind, artifact_id, branch, SCALE)`.
 const DELETE_WORKING_NODES_SQL: &str = "DELETE FROM nodes
      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-       AND version_start >= ?4 AND version_start % ?4 != 0
+       AND edit_start >= ?4 AND edit_start % ?4 != 0
      RETURNING 1";
 
 /// EDGE counterpart of [`DELETE_WORKING_NODES_SQL`].
 const DELETE_WORKING_EDGES_SQL: &str = "DELETE FROM edges
      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-       AND version_start >= ?4 AND version_start % ?4 != 0
+       AND edit_start >= ?4 AND edit_start % ?4 != 0
      RETURNING 1";
 
 impl SqliteStorage {
@@ -211,7 +211,7 @@ impl SqliteStorage {
     /// `apply`/`upsert_artifact` non-atomicity signature). The baseline clamp
     /// (DL-72 ruling 4) keeps a ratified band-0-corpus session — working band 1
     /// over committed head 0 — from being a FALSE anomaly. A working row's band
-    /// is `version_start / SCALE`
+    /// is `edit_start / SCALE`
     /// (integer division). A GDD working row is one OFF a committed `SCALE`
     /// boundary (`% SCALE != 0`) AND at or above band 1 (`>= SCALE`): the second
     /// guard protects legacy/other-path ingests that still key rows at RAW
@@ -255,7 +255,7 @@ impl SqliteStorage {
                 // signal reads the SAME authoritative in-txn head source as first-edit
                 // derive + promote's forward guard ([`artifact_head_committed_band`]) so
                 // it never lags a delete-only/edge-only/EMPTY commit whose committed
-                // truth moved via a `version_end` boundary or the `snapshot_versions`
+                // truth moved via a `edit_end` boundary or the `snapshot_versions`
                 // mapping alone. The caller-supplied `head_band` is kept as a conservative
                 // FLOOR (a caller that knows of a higher head never lowers the baseline).
                 // Clamped `>= 1` so a ratified band-0-corpus session (working band 1 over
@@ -274,10 +274,10 @@ impl SqliteStorage {
                 // BEFORE the mutations so the fail-loud signal is captured even though
                 // those rows are then removed / reopened. `?1` (SCALE) is reused; SQLite
                 // numbered params allow reuse. The band derives from BOTH endpoints:
-                // - `version_start / SCALE` for working START rows (open edits + closed
+                // - `edit_start / SCALE` for working START rows (open edits + closed
                 //   residue), nodes AND edges — so an edge-only band stranded ahead is
                 //   still flagged;
-                // - `version_end / SCALE` for a COMMITTED row closed INTO a working band
+                // - `edit_end / SCALE` for a COMMITTED row closed INTO a working band
                 //   ahead of head (a "close-only" stranded band whose open successor was
                 //   lost) — DL-70 ruling 4: the reopen leg below would SILENTLY REPAIR
                 //   that band's HEAD, so it must surface here instead of vanishing.
@@ -287,27 +287,27 @@ impl SqliteStorage {
                 {
                     let mut stmt = tx.prepare(
                         "SELECT DISTINCT band FROM (
-                         SELECT version_start / ?1 AS band FROM nodes
+                         SELECT edit_start / ?1 AS band FROM nodes
                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                            AND version_start >= ?1 AND version_start % ?1 != 0
-                            AND version_start / ?1 > ?5
+                            AND edit_start >= ?1 AND edit_start % ?1 != 0
+                            AND edit_start / ?1 > ?5
                          UNION
-                         SELECT version_start / ?1 AS band FROM edges
+                         SELECT edit_start / ?1 AS band FROM edges
                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                            AND version_start >= ?1 AND version_start % ?1 != 0
-                            AND version_start / ?1 > ?5
+                            AND edit_start >= ?1 AND edit_start % ?1 != 0
+                            AND edit_start / ?1 > ?5
                          UNION
-                         SELECT version_end / ?1 AS band FROM nodes
+                         SELECT edit_end / ?1 AS band FROM nodes
                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                            AND version_end IS NOT NULL
-                            AND version_end >= ?1 AND version_end % ?1 != 0
-                            AND version_end / ?1 > ?5
+                            AND edit_end IS NOT NULL
+                            AND edit_end >= ?1 AND edit_end % ?1 != 0
+                            AND edit_end / ?1 > ?5
                          UNION
-                         SELECT version_end / ?1 AS band FROM edges
+                         SELECT edit_end / ?1 AS band FROM edges
                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                            AND version_end IS NOT NULL
-                            AND version_end >= ?1 AND version_end % ?1 != 0
-                            AND version_end / ?1 > ?5
+                            AND edit_end IS NOT NULL
+                            AND edit_end >= ?1 AND edit_end % ?1 != 0
+                            AND edit_end / ?1 > ?5
                      )
                      ORDER BY band",
                     )?;
@@ -347,15 +347,15 @@ impl SqliteStorage {
                 }
 
                 // RE-OPEN committed rows closed INTO a working band (DL-72 ruling 1
-                // band-0 extension): `version_start` on a committed boundary
+                // band-0 extension): `edit_start` on a committed boundary
                 // (`% SCALE = 0`) OR a legacy band-0 RAW committed value (`< SCALE`) —
                 // the COMPLEMENT of `is_gdd_working_band`, so a band-0 original a
                 // first-edit closed into the band is reopened too (pre-fix the
                 // `% SCALE = 0`-only predicate left it closed → committed HEAD LOST, the
-                // executed B1 BLOCKER). `version_end` must be a band-`>= 1` working
+                // executed B1 BLOCKER). `edit_end` must be a band-`>= 1` working
                 // snapshot: the `>= SCALE` guard is load-bearing — it leaves legacy raw
                 // sub-`SCALE` window closes (MCP/fe-api time-travel history, both
-                // endpoints `< SCALE`) intact, so the band-0-`version_start` arm reopens
+                // endpoints `< SCALE`) intact, so the band-0-`edit_start` arm reopens
                 // ONLY rows closed INTO a real working band, never raw→raw history. The
                 // `NOT EXISTS` clause (DL-73 ruling 3) skips a candidate whose identity has
                 // conflicting later committed truth — those surface in `reopen_anomalies`
@@ -370,7 +370,7 @@ impl SqliteStorage {
                 // the working `batch_version`; mirror the node reopen so the edge returns
                 // to HEAD instead of being permanently erased. Same `NOT EXISTS` guard, so
                 // a committed-deleted edge is not resurrected. Run BEFORE the working-edge
-                // DELETE, though a reopened edge carries a committed `version_start` and so
+                // DELETE, though a reopened edge carries a committed `edit_start` and so
                 // never matches that delete regardless of order.
                 let committed_edges_reopened = returned_rows(
                     &tx,
@@ -381,7 +381,7 @@ impl SqliteStorage {
                 // DELETE every GDD working row (band `>= 1`, off a committed boundary):
                 // open edits AND closed residue. The `>= SCALE` guard spares legacy raw
                 // sub-`SCALE` committed rows; the rows re-opened above have a committed
-                // `version_start`, so they can never match this delete.
+                // `edit_start`, so they can never match this delete.
                 let working_nodes_removed = returned_rows(
                     &tx,
                     DELETE_WORKING_NODES_SQL,
@@ -389,7 +389,7 @@ impl SqliteStorage {
                 )?;
 
                 // DELETE every stranded working EDGE row (open + closed). The committed
-                // edges the reopen leg above restored carry a committed `version_start`, so
+                // edges the reopen leg above restored carry a committed `edit_start`, so
                 // they can never match this delete; the `>= SCALE` guard spares legacy raw
                 // sub-`SCALE` committed edges exactly as it does for nodes.
                 let working_edges_removed = returned_rows(
@@ -442,7 +442,7 @@ impl SqliteStorage {
     ///
     /// Three effects in ONE `BEGIN IMMEDIATE` transaction:
     /// - RE-OPEN committed NODE rows a first-edit closed INTO the working band
-    ///   (`version_start` on a committed boundary, `version_end` a band-`>= 1`
+    ///   (`edit_start` on a committed boundary, `edit_end` a band-`>= 1`
     ///   working snapshot) — restores the pre-edit original to HEAD so the
     ///   discard leaves no gap. RE-OPEN committed EDGES closed into the band too
     ///   (DL-76 ruling 3 — a Structural-CAS+evict crash sweep can close a committed
@@ -481,8 +481,8 @@ impl SqliteStorage {
 
                 // Restore committed HEAD: re-open the first-edit-closed originals (same
                 // predicate + REOPEN GUARD as reconcile's leg, DL-72 ruling 1 band-0
-                // extension + DL-73 ruling 3 — `version_start` on a committed boundary OR
-                // a band-0 RAW value `< SCALE`, `version_end` a band-`>= 1` working close
+                // extension + DL-73 ruling 3 — `edit_start` on a committed boundary OR
+                // a band-0 RAW value `< SCALE`, `edit_end` a band-`>= 1` working close
                 // guarded by `>= SCALE`, AND no conflicting later committed truth). A
                 // candidate with conflicting later truth is NOT reopened (would resurrect
                 // committed-deleted state) but surfaced as a fail-loud anomaly, collected
@@ -607,12 +607,14 @@ mod tests {
                 structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(snapshot)),
+            axes: hylla_test_support::fixtures::fixture_axes(),
             enrichment: None,
         }
     }
 
     fn changeset(a: &ArtifactRef, node: Node) -> ChangeSet {
         ChangeSet {
+            position: hylla_test_support::fixtures::fixture_position(),
             scope: Scope::Artifact(a.clone()),
             evict_file_paths: Vec::new(),
             nodes: vec![node],
@@ -650,7 +652,7 @@ mod tests {
         let mut rows = store
             .conn
             .query(
-                "SELECT COUNT(*), COUNT(*) FILTER (WHERE version_end IS NULL) FROM nodes
+                "SELECT COUNT(*), COUNT(*) FILTER (WHERE edit_end IS NULL) FROM nodes
                  WHERE node_id = ?1",
                 [id.as_str()],
             )
@@ -815,12 +817,14 @@ mod tests {
             veracity: None,
             span: None,
             version: window,
+            axes: hylla_test_support::fixtures::fixture_axes(),
         }
     }
 
     async fn seed_edges(store: &SqliteStorage, a: &ArtifactRef, edges: Vec<Edge>) {
         store
             .seed_raw(ChangeSet {
+                position: hylla_test_support::fixtures::fixture_position(),
                 scope: Scope::Artifact(a.clone()),
                 evict_file_paths: Vec::new(),
                 nodes: Vec::new(),
@@ -831,10 +835,10 @@ mod tests {
     }
 
     /// W11-5c ruling 3: BOTH edge UNION arms of the band-ahead scan (edge
-    /// `version_start` AND edge `version_end`) must flag an EDGE row stranded
+    /// `edit_start` AND edge `edit_end`) must flag an EDGE row stranded
     /// AHEAD of the artifact head. Head is band 1; a working edge OPEN at band 3
-    /// exercises the `version_start` arm (reconcile.rs edge-start UNION), and a
-    /// committed edge CLOSED into band 5 exercises the `version_end` arm (a
+    /// exercises the `edit_start` arm (reconcile.rs edge-start UNION), and a
+    /// committed edge CLOSED into band 5 exercises the `edit_end` arm (a
     /// "close-only" stranded band). Deleting EITHER edge arm drops its band from
     /// `bands_ahead` and fails this — the only edge-arm discriminator in the
     /// suite (M3: the fixture rework had lost it).
@@ -933,7 +937,7 @@ mod tests {
 
     /// B0-FE-ABANDON (DL-72 ruling 1): a legacy band-0 RAW committed row
     /// (`Snapshot::new(7)`) first-edited then ABANDONED — the reopen predicate's
-    /// complement arm (`version_start < SCALE`) reopens the band-0 original, so
+    /// complement arm (`edit_start < SCALE`) reopens the band-0 original, so
     /// committed HEAD is RESTORED (`committed_rows_reopened == 1`). Pre-fix the
     /// `% SCALE = 0`-only predicate never matched it → committed HEAD LOST.
     #[tokio::test]
@@ -1064,11 +1068,11 @@ mod tests {
     /// DL-70 ruling 4 discriminator (item 4): a committed row closed INTO a band
     /// AHEAD of head with NO open working successor (a "close-only" stranded
     /// band, e.g. the successor row was lost) is flagged via the `version_END`
-    /// scan. Pre-fix `bands_ahead` scanned `version_start` only, so this band
-    /// had no `version_start` residue and the reopen leg SILENTLY repaired its
+    /// scan. Pre-fix `bands_ahead` scanned `edit_start` only, so this band
+    /// had no `edit_start` residue and the reopen leg SILENTLY repaired its
     /// HEAD with an empty `bands_ahead`.
     #[tokio::test]
-    async fn close_only_band_ahead_flagged_via_version_end() {
+    async fn close_only_band_ahead_flagged_via_edit_end() {
         let (store, a) = fresh().await;
         seed(
             &store,
@@ -1085,7 +1089,7 @@ mod tests {
         store
             .conn
             .execute(
-                "UPDATE nodes SET version_end = ?1 WHERE node_id = ?2",
+                "UPDATE nodes SET edit_end = ?1 WHERE node_id = ?2",
                 (Snapshot::working(3, 1).unwrap().value(), id.as_str()),
             )
             .await
@@ -1099,7 +1103,7 @@ mod tests {
         assert_eq!(
             report.bands_ahead,
             vec![3],
-            "close-only band 3 flagged via version_end (pre-fix: empty)"
+            "close-only band 3 flagged via edit_end (pre-fix: empty)"
         );
         // The reopen leg still restores HEAD, but no longer SILENTLY: the
         // band-ahead signal surfaced it.
@@ -1138,8 +1142,11 @@ mod tests {
                 .execute(
                     "INSERT INTO nodes
                         (scope_kind, artifact_id, branch, node_id, kind, name,
-                         version_start, version_end)
-                     VALUES (?1, ?2, ?3, ?4, 'code.Function', 'del', ?5, ?6)",
+                         edit_start, edit_end,
+                         version_start, version_end, git_start, git_end, snapshot_start, snapshot_end)
+                     VALUES (?1, ?2, ?3, ?4, 'code.Function', 'del', ?5, ?6,
+                             17, 9223372036854775807, 41, 9223372036854775807,
+                             7, 9223372036854775807)",
                     (sk, aid, br, id.as_str(), vs, ve),
                 )
                 .await
@@ -1181,7 +1188,7 @@ mod tests {
         let mut rows = store
             .conn
             .query(
-                "SELECT version_end FROM nodes WHERE node_id = ?1 AND version_start = ?2",
+                "SELECT edit_end FROM nodes WHERE node_id = ?1 AND edit_start = ?2",
                 (id.as_str(), Snapshot::committed(1).unwrap().value()),
             )
             .await
@@ -1261,8 +1268,11 @@ mod tests {
             .execute(
                 "INSERT INTO nodes
                     (scope_kind, artifact_id, branch, node_id, kind, name,
-                     version_start, version_end)
-                 VALUES (?1, ?2, ?3, ?4, 'code.Function', 'del', 5, 7)",
+                     edit_start, edit_end,
+                     version_start, version_end, git_start, git_end, snapshot_start, snapshot_end)
+                 VALUES (?1, ?2, ?3, ?4, 'code.Function', 'del', 5, 7,
+                         17, 9223372036854775807, 41, 9223372036854775807,
+                         7, 9223372036854775807)",
                 (sk, aid, br, id.as_str()),
             )
             .await
@@ -1291,7 +1301,7 @@ mod tests {
         let mut rows = store
             .conn
             .query(
-                "SELECT version_end FROM nodes WHERE node_id = ?1 AND version_start = 1",
+                "SELECT edit_end FROM nodes WHERE node_id = ?1 AND edit_start = 1",
                 [id.as_str()],
             )
             .await
@@ -1311,7 +1321,7 @@ mod tests {
         let mut rows = store
             .conn
             .query(
-                "SELECT COUNT(*), COUNT(*) FILTER (WHERE version_end IS NULL) FROM edges
+                "SELECT COUNT(*), COUNT(*) FILTER (WHERE edit_end IS NULL) FROM edges
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3",
                 (sk, aid, br),
             )
@@ -1322,8 +1332,8 @@ mod tests {
     }
 
     /// DL-76 ruling 3 (reconcile leg): a committed incident EDGE a Structural-CAS+
-    /// evict crash sweep closed INTO the working band (`version_start` committed(1),
-    /// `version_end` working(1,1), no later truth) is REOPENED to HEAD, exactly like
+    /// evict crash sweep closed INTO the working band (`edit_start` committed(1),
+    /// `edit_end` working(1,1), no later truth) is REOPENED to HEAD, exactly like
     /// a node — the crash sweep no longer permanently ERASES edges. Pre-fix the edge
     /// leg had no reopen counterpart, so the edge stayed closed (absent at HEAD)
     /// while the node leg recovered (`committed_rows_reopened == 0`).
@@ -1475,12 +1485,12 @@ mod tests {
         let mut rows = store
             .conn
             .query(
-                "SELECT version_start FROM nodes WHERE artifact_id = ?1
-                 UNION SELECT version_end FROM nodes
-                     WHERE artifact_id = ?1 AND version_end IS NOT NULL
-                 UNION SELECT version_start FROM edges WHERE artifact_id = ?1
-                 UNION SELECT version_end FROM edges
-                     WHERE artifact_id = ?1 AND version_end IS NOT NULL
+                "SELECT edit_start FROM nodes WHERE artifact_id = ?1
+                 UNION SELECT edit_end FROM nodes
+                     WHERE artifact_id = ?1 AND edit_end IS NOT NULL
+                 UNION SELECT edit_start FROM edges WHERE artifact_id = ?1
+                 UNION SELECT edit_end FROM edges
+                     WHERE artifact_id = ?1 AND edit_end IS NOT NULL
                  ORDER BY 1",
                 [artifact().artifact_id.as_str()],
             )
@@ -1570,6 +1580,7 @@ mod tests {
         let working = session(&store, &a).await;
         let report = store
             .promote_working(hylla_storage::PromoteWorking {
+                position: hylla_test_support::fixtures::fixture_publication_position(),
                 artifact: a.clone(),
                 band: 1,
                 version: None,
@@ -1615,6 +1626,7 @@ mod tests {
         seed(&store, &a, "stranded", stranded, "residue").await;
         let report = store
             .promote_working(hylla_storage::PromoteWorking {
+                position: hylla_test_support::fixtures::fixture_publication_position(),
                 artifact: a.clone(),
                 band: 1,
                 version: None,

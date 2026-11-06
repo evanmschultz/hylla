@@ -160,6 +160,7 @@ pub async fn build(
     names: &HashMap<NodeId, u64>,
     artifact: &ArtifactRef,
     version: Snapshot,
+    axes: hylla_model::AxisWindows,
     nodes: &[Node],
     depth: &symbols::ContainmentDepth,
 ) -> Result<ImplementsEdges, ImplementsEdgeError> {
@@ -268,7 +269,7 @@ pub async fn build(
     Ok(ImplementsEdges {
         edges: pairs
             .into_iter()
-            .map(|(from, to)| implements_edge(from, to, &scope, version))
+            .map(|(from, to)| implements_edge(from, to, &scope, version, axes))
             .collect(),
         unnamed_declarations,
         unsupported_languages,
@@ -401,7 +402,13 @@ fn names_its_own_obligation(site_symbols: &[symbols::Symbol], at: u64, query: &N
     symbols::innermost(site_symbols, at).is_some_and(|s| &s.id == query)
 }
 
-fn implements_edge(from: NodeId, to: NodeId, scope: &Scope, version: Snapshot) -> Edge {
+fn implements_edge(
+    from: NodeId,
+    to: NodeId,
+    scope: &Scope,
+    version: Snapshot,
+    axes: hylla_model::AxisWindows,
+) -> Edge {
     Edge {
         from,
         to,
@@ -413,6 +420,7 @@ fn implements_edge(from: NodeId, to: NodeId, scope: &Scope, version: Snapshot) -
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         version: SnapshotWindow::open(version),
+        axes,
         // A span places a piece inside the bytes it tiles; implementing is not
         // containment.
         span: None,

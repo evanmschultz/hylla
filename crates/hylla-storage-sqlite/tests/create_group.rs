@@ -43,6 +43,7 @@ fn node(segment: &str, content: &str, band: i64) -> Node {
             split_label: None,
             structural_only: false,
         },
+        axes: hylla_test_support::fixtures::fixture_axes(),
         version: at(band),
         enrichment: None,
     }
@@ -60,6 +61,7 @@ fn link(from: &str, to: &str, band: i64) -> Edge {
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
         span: None,
+        axes: hylla_test_support::fixtures::fixture_axes(),
         version: at(band),
     }
 }
@@ -100,6 +102,13 @@ fn refers(from: &str, to: &str, band: i64) -> Edge {
 /// `edge` as its open row, closed at `band`.
 fn closed_at(edge: Edge, band: i64) -> Edge {
     Edge {
+        axes: edge
+            .axes
+            .close(
+                hylla_test_support::fixtures::fixture_publication_position(),
+                true,
+            )
+            .expect("retired ingest axes"),
         version: edge
             .version
             .close(Snapshot::committed(band).expect("committed"))
@@ -144,6 +153,7 @@ fn open_rows(path: &std::path::Path, segment: &str) -> i64 {
 
 fn batch(nodes: Vec<Node>, edges: Vec<Edge>) -> ChangeSet {
     ChangeSet {
+        position: hylla_test_support::fixtures::fixture_position(),
         scope: Scope::Corpus,
         evict_file_paths: Vec::new(),
         nodes,

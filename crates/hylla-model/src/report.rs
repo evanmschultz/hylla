@@ -39,7 +39,7 @@ impl ApplyReport {
     /// observes at write time (this constructor cannot know that; it is
     /// derived from the adapter's actual upsert behavior, not from the
     /// batch alone).
-    pub fn for_changeset(cs: &ChangeSet) -> Self {
+    pub fn for_changeset<P>(cs: &ChangeSet<P>) -> Self {
         Self {
             nodes_written: cs.nodes.len() as u64,
             edges_written: cs.edges.len() as u64,
@@ -62,6 +62,18 @@ mod tests {
     use crate::scope::Scope;
     use crate::snapshot::{Snapshot, SnapshotWindow};
 
+    fn position() -> crate::IngestPosition {
+        crate::IngestPosition {
+            release: crate::ReleasePosition {
+                scheme: crate::ReleaseAxisScheme::SemverBitpack,
+                value: 4 << 42,
+                draft: false,
+            },
+            git: Some(103),
+            snapshot: crate::IngestCount::try_from(8).unwrap(),
+        }
+    }
+
     fn node(name: &str) -> Node {
         let artifact = ArtifactRef::new("github.com/me/foo", "main").unwrap();
         Node {
@@ -79,6 +91,7 @@ mod tests {
                 structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
+            axes: crate::AxisWindows::open(position()).unwrap(),
             enrichment: None,
         }
     }
@@ -96,6 +109,7 @@ mod tests {
     fn for_changeset_reports_real_non_zero_counts() {
         let cs = ChangeSet {
             scope: Scope::Artifact(ArtifactRef::new("github.com/me/foo", "main").unwrap()),
+            position: position(),
             evict_file_paths: vec![Utf8PathBuf::from("src/old.rs")],
             nodes: vec![node("a"), node("b")],
             edges: Vec::new(),

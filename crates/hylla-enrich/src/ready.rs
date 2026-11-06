@@ -288,6 +288,7 @@ mod durable_completion_survives_restart {
                 split_label: None,
                 structural_only: false,
             },
+            axes: hylla_test_support::fixtures::fixture_axes(),
             version: SnapshotWindow::open(Snapshot::committed(PIN).unwrap()),
             enrichment: None,
         }
@@ -305,6 +306,7 @@ mod durable_completion_survives_restart {
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
             span: None,
+            axes: hylla_test_support::fixtures::fixture_axes(),
             version: SnapshotWindow::open(Snapshot::committed(PIN).unwrap()),
         }
     }
@@ -321,6 +323,7 @@ mod durable_completion_survives_restart {
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
             span: None,
+            axes: hylla_test_support::fixtures::fixture_axes(),
             version: SnapshotWindow::open(Snapshot::committed(PIN).unwrap()),
         }
     }
@@ -371,6 +374,7 @@ mod durable_completion_survives_restart {
             storage
                 .apply(ChangeSet {
                     scope: scope.clone(),
+                    position: hylla_test_support::fixtures::fixture_position(),
                     evict_file_paths: Vec::new(),
                     nodes: vec![file.clone(), a.clone(), b.clone()],
                     edges: vec![
@@ -389,6 +393,7 @@ mod durable_completion_survives_restart {
             storage
                 .apply(ChangeSet {
                     scope: scope.clone(),
+                    position: hylla_test_support::fixtures::fixture_position(),
                     evict_file_paths: Vec::new(),
                     nodes: vec![summarized(&a)],
                     edges: Vec::new(),
@@ -429,6 +434,7 @@ mod durable_completion_survives_restart {
             storage
                 .apply(ChangeSet {
                     scope: scope.clone(),
+                    position: hylla_test_support::fixtures::fixture_position(),
                     evict_file_paths: Vec::new(),
                     nodes: vec![a.clone(), b.clone()],
                     edges: vec![imports(&artifact, "a", "b"), imports(&artifact, "b", "a")],
@@ -444,6 +450,7 @@ mod durable_completion_survives_restart {
             storage
                 .apply(ChangeSet {
                     scope: scope.clone(),
+                    position: hylla_test_support::fixtures::fixture_position(),
                     evict_file_paths: Vec::new(),
                     nodes: vec![summarized(&a)],
                     edges: Vec::new(),

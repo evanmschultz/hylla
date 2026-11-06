@@ -34,6 +34,10 @@ pub enum ChangeSetError {
     /// carry the fault.
     #[error("changeset scope invalid: {0}")]
     InvalidScope(ModelError),
+    #[error(transparent)]
+    Temporal(#[from] crate::TemporalError),
+    #[error("a committed edit window and its ingest axes disagree on whether the row is open")]
+    CommittedLifecycleMismatch,
 }
 
 /// One atomic write batch: the ONLY unit `Storage::apply` accepts.
@@ -46,9 +50,11 @@ pub enum ChangeSetError {
 /// cross-checks an item's scope against `scope`, so a mixed batch surfaces as
 /// an item fault, not a batch one.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ChangeSet {
+pub struct ChangeSet<P = crate::IngestPosition> {
     /// The scope this batch writes into.
     pub scope: Scope,
+    /// Explicit operation context; corpus callers retain the ingest-position API.
+    pub position: P,
     /// File paths whose previously-ingested nodes this same atomic write
     /// evicts (closes out) — e.g. a file deleted or fully re-parsed since the
     /// last ingest. Eviction closes the open NODE windows under each path and
@@ -66,7 +72,17 @@ pub struct ChangeSet {
     pub edges: Vec<Edge>,
 }
 
-impl ChangeSet {
+impl<P: Copy + Into<crate::OperationPosition>> ChangeSet<P> {
+    pub fn into_operation(self) -> ChangeSet<crate::OperationPosition> {
+        ChangeSet {
+            scope: self.scope,
+            position: self.position.into(),
+            evict_file_paths: self.evict_file_paths,
+            nodes: self.nodes,
+            edges: self.edges,
+        }
+    }
+
     /// Validates the batch scope, then every node and edge, stopping at the
     /// first failure.
     ///
@@ -85,11 +101,126 @@ impl ChangeSet {
     /// Returns the first [`ChangeSetError`] encountered: scope, then nodes,
     /// then edges.
     pub fn validate(&self) -> Result<(), ChangeSetError> {
+        self.validate_payload(false)
+    }
+
+    /// Enrichment retains an existing row's identity and clocks. The CAS adapter
+    /// must also verify that the payload matches the persisted target in place.
+    pub fn validate_enrichment_payload(&self) -> Result<(), ChangeSetError> {
+        self.validate_payload(true)
+    }
+
+    fn validate_payload(&self, retain_starts: bool) -> Result<(), ChangeSetError> {
         if let Scope::Artifact(a) = &self.scope {
             a.validate().map_err(ChangeSetError::InvalidScope)?;
         }
+        let position = self.position.into();
+        position.validate()?;
         validate_all(self.nodes.iter())?;
         validate_all(self.edges.iter())?;
+        if let crate::OperationPosition::WorkEdit(at) = position {
+            if !matches!(self.scope, Scope::Artifact(_))
+                || !self.evict_file_paths.is_empty()
+                || self
+                    .nodes
+                    .iter()
+                    .any(|node| !node.core.kind.starts_with("work."))
+            {
+                return Err(crate::TemporalError::BatchPositionMismatch.into());
+            }
+            for (edit, axes) in self
+                .nodes
+                .iter()
+                .map(|node| (node.version, node.axes))
+                .chain(self.edges.iter().map(|edge| (edge.version, edge.axes)))
+            {
+                if axes != crate::WorkEditPosition::windows(edit)?
+                    || edit.version_end.unwrap_or(edit.version_start) != at.edit
+                {
+                    return Err(crate::TemporalError::BatchPositionMismatch.into());
+                }
+            }
+            return Ok(());
+        }
+        if self
+            .nodes
+            .iter()
+            .any(|node| node.core.kind.starts_with("work."))
+        {
+            return Err(crate::TemporalError::BatchPositionMismatch.into());
+        }
+        let (version_start, git_start, snapshot_start) = position.starts()?;
+        let expected = crate::WindowEndpoints {
+            version_start,
+            git_start,
+            snapshot_start,
+            version_end: crate::OPEN_END,
+            git_end: crate::OPEN_END,
+            snapshot_end: crate::OPEN_END,
+        };
+        for (edit, window) in self
+            .nodes
+            .iter()
+            .map(|node| (node.version, node.axes))
+            .chain(self.edges.iter().map(|edge| (edge.version, edge.axes)))
+        {
+            // A working overlay may close only its edit clock. Committed retirement
+            // must carry explicit finite ingest endpoints, never inferred coordinates.
+            let working = |snapshot: crate::Snapshot| {
+                snapshot.value() >= crate::Snapshot::SCALE && snapshot.is_working()
+            };
+            if !working(edit.version_start)
+                && !edit.version_end.is_some_and(working)
+                && edit.version_end.is_none() != window.is_open()
+            {
+                return Err(ChangeSetError::CommittedLifecycleMismatch);
+            }
+            let actual = window.endpoints();
+            if retain_starts {
+                for (axis, start, at) in [
+                    (
+                        crate::TemporalAxis::Version,
+                        actual.version_start,
+                        expected.version_start,
+                    ),
+                    (
+                        crate::TemporalAxis::Git,
+                        actual.git_start,
+                        expected.git_start,
+                    ),
+                    (
+                        crate::TemporalAxis::Snapshot,
+                        actual.snapshot_start,
+                        expected.snapshot_start,
+                    ),
+                ] {
+                    if start > at {
+                        return Err(crate::TemporalError::Backward {
+                            axis,
+                            prior: start,
+                            next: at,
+                        }
+                        .into());
+                    }
+                }
+            }
+            if !retain_starts {
+                let coordinates = if !window.is_open() && edit.version_end.is_some() {
+                    // Retirement retains the row's birth coordinates; the operation owns its ends.
+                    (actual.version_end, actual.git_end, actual.snapshot_end)
+                } else {
+                    (
+                        actual.version_start,
+                        actual.git_start,
+                        actual.snapshot_start,
+                    )
+                };
+                let git = expected.git_start;
+                if coordinates != (expected.version_start, git, expected.snapshot_start) {
+                    return Err(crate::TemporalError::BatchPositionMismatch.into());
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -110,6 +241,18 @@ mod tests {
         ArtifactRef::new("github.com/me/foo", "main").unwrap()
     }
 
+    fn position() -> crate::IngestPosition {
+        crate::IngestPosition {
+            release: crate::ReleasePosition {
+                scheme: crate::ReleaseAxisScheme::SemverBitpack,
+                value: 1 << 42,
+                draft: false,
+            },
+            git: Some(45),
+            snapshot: crate::IngestCount::try_from(2).unwrap(),
+        }
+    }
+
     fn node(name: &str) -> Node {
         let artifact = artifact();
         Node {
@@ -127,6 +270,7 @@ mod tests {
                 structural_only: false,
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
+            axes: crate::AxisWindows::open(position()).unwrap(),
             enrichment: None,
         }
     }
@@ -134,6 +278,7 @@ mod tests {
     fn empty_changeset() -> ChangeSet {
         ChangeSet {
             scope: Scope::Artifact(artifact()),
+            position: position(),
             evict_file_paths: Vec::new(),
             nodes: Vec::new(),
             edges: Vec::new(),
@@ -184,6 +329,7 @@ mod tests {
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
             version: SnapshotWindow::open(Snapshot::new(1)),
+            axes: crate::AxisWindows::open(position()).unwrap(),
             span: None,
         });
 
@@ -204,11 +350,9 @@ mod tests {
     fn empty_batch_with_serde_control_char_scope_is_rejected() {
         // EMPTY nodes+edges is the point: item validation has nothing to walk,
         // so only a scope check can catch a hostile routing key.
-        let cs: ChangeSet = serde_json::from_str(
-            "{\"scope\":{\"Artifact\":{\"artifact_id\":\"a\\u0000b\",\"branch\":\"main\"}},\
-             \"evict_file_paths\":[],\"nodes\":[],\"edges\":[]}",
-        )
-        .expect("parses");
+        let mut wire = serde_json::to_value(empty_changeset()).unwrap();
+        wire["scope"]["Artifact"]["artifact_id"] = "a\u{0}b".into();
+        let cs: ChangeSet = serde_json::from_value(wire).expect("parses");
         assert!(cs.nodes.is_empty() && cs.edges.is_empty());
         assert_eq!(
             cs.validate().unwrap_err(),
@@ -277,6 +421,230 @@ mod tests {
             ChangeSetError::Node(NodeError::InvalidScope(ModelError::ControlCharacter {
                 field: "branch"
             }))
+        );
+    }
+
+    #[test]
+    fn every_row_start_must_match_the_independent_batch_position() {
+        let mut cs = empty_changeset();
+        cs.nodes.push(node("a"));
+        assert!(cs.validate().is_ok());
+        for axis in [
+            crate::TemporalAxis::Version,
+            crate::TemporalAxis::Git,
+            crate::TemporalAxis::Snapshot,
+        ] {
+            let mut mismatched = cs.clone();
+            let mut at = position();
+            match axis {
+                crate::TemporalAxis::Version => at.release.value += 1,
+                crate::TemporalAxis::Git => at.git = Some(46),
+                crate::TemporalAxis::Snapshot => at.snapshot = at.snapshot.next().unwrap(),
+            }
+            mismatched.nodes[0].axes = crate::AxisWindows::open(at).unwrap();
+            assert_eq!(
+                mismatched.validate(),
+                Err(ChangeSetError::Temporal(
+                    crate::TemporalError::BatchPositionMismatch
+                ))
+            );
+        }
+    }
+
+    #[test]
+    fn committed_lifecycle_requires_explicit_axes_but_working_closes_do_not_retire_ingest() {
+        let mut cs = empty_changeset();
+        let mut payload = node("a");
+        let first = crate::Snapshot::committed(1).unwrap();
+        let second = crate::Snapshot::committed(2).unwrap();
+        payload.version = crate::SnapshotWindow::open(first).close(second).unwrap();
+        cs.nodes.push(payload);
+        assert_eq!(
+            cs.validate(),
+            Err(ChangeSetError::CommittedLifecycleMismatch)
+        );
+
+        let mut retirement = position();
+        retirement.snapshot = retirement.snapshot.next().unwrap();
+        retirement.git = Some(46);
+        cs.nodes[0].axes = crate::AxisWindows::open(position())
+            .unwrap()
+            .close(retirement, true)
+            .unwrap();
+        cs.position = retirement;
+        assert!(cs.validate().is_ok());
+        assert_eq!(
+            cs.nodes[0].axes.endpoints().snapshot_start,
+            position().snapshot.value()
+        );
+        let mut wrong_operation = cs.clone();
+        wrong_operation.position.git = Some(47);
+        assert_eq!(
+            wrong_operation.validate(),
+            Err(ChangeSetError::Temporal(
+                crate::TemporalError::BatchPositionMismatch
+            ))
+        );
+        cs.nodes[0].version = crate::SnapshotWindow::open(first);
+        assert_eq!(
+            cs.validate(),
+            Err(ChangeSetError::CommittedLifecycleMismatch)
+        );
+
+        cs.position = position();
+        cs.nodes[0].axes = crate::AxisWindows::open(position()).unwrap();
+        let working = crate::Snapshot::working(1, 1).unwrap();
+        cs.nodes[0].version = crate::SnapshotWindow::open(first).close(working).unwrap();
+        assert!(
+            cs.validate().is_ok(),
+            "working close does not retire a full ingest"
+        );
+        cs.nodes[0].version = crate::SnapshotWindow::open(working)
+            .close(crate::Snapshot::working(1, 2).unwrap())
+            .unwrap();
+        assert!(
+            cs.validate().is_ok(),
+            "working history retains its ingest coordinates"
+        );
+    }
+
+    #[test]
+    fn retirement_preserves_mixed_age_starts_at_one_operation_position() {
+        let mut cs = empty_changeset();
+        let first = position();
+        let mut second = first;
+        second.release.value += 1;
+        second.git = Some(46);
+        second.snapshot = second.snapshot.next().unwrap();
+        let mut operation = second;
+        operation.release.value += 1;
+        operation.git = Some(47);
+        operation.snapshot = crate::IngestCount::try_from(9).unwrap();
+        cs.position = operation;
+        for (name, birth) in [("first", first), ("second", second)] {
+            let mut row = node(name);
+            row.axes = crate::AxisWindows::open(birth)
+                .unwrap()
+                .close(operation, true)
+                .unwrap();
+            row.version = crate::SnapshotWindow::open(crate::Snapshot::committed(1).unwrap())
+                .close(crate::Snapshot::committed(3).unwrap())
+                .unwrap();
+            cs.nodes.push(row);
+        }
+        assert!(cs.validate().is_ok());
+        assert_eq!(
+            cs.nodes[0].axes.endpoints().snapshot_start,
+            first.snapshot.value()
+        );
+        assert_eq!(
+            cs.nodes[1].axes.endpoints().snapshot_start,
+            second.snapshot.value()
+        );
+        assert_eq!(cs.position, operation);
+    }
+
+    #[test]
+    fn enrichment_retains_old_axes_without_weakening_ingest_validation() {
+        let mut cs = empty_changeset();
+        cs.nodes.push(node("old"));
+        cs.position.snapshot = cs.position.snapshot.next().unwrap();
+        cs.position.git = Some(46);
+        cs.position.release.value += 1;
+        let retained = cs.nodes[0].axes;
+        assert_eq!(
+            cs.validate(),
+            Err(ChangeSetError::Temporal(
+                crate::TemporalError::BatchPositionMismatch
+            ))
+        );
+        assert!(cs.validate_enrichment_payload().is_ok());
+        assert_eq!(cs.nodes[0].axes, retained);
+        assert_eq!(cs.position.snapshot.value(), 3);
+        cs.nodes[0].version.version_end = Some(crate::Snapshot::committed(2).unwrap());
+        assert_eq!(
+            cs.validate_enrichment_payload(),
+            Err(ChangeSetError::CommittedLifecycleMismatch)
+        );
+        cs.nodes[0].version.version_end = None;
+        cs.position.git = Some(crate::OPEN_END);
+        assert!(matches!(
+            cs.validate_enrichment_payload(),
+            Err(ChangeSetError::Temporal(
+                crate::TemporalError::InvalidPosition { .. }
+            ))
+        ));
+    }
+
+    #[test]
+    fn empty_batch_still_rejects_an_invalid_position() {
+        let mut cs = empty_changeset();
+        cs.position.git = Some(crate::OPEN_END);
+        assert_eq!(
+            cs.validate(),
+            Err(ChangeSetError::Temporal(
+                crate::TemporalError::InvalidPosition {
+                    axis: crate::TemporalAxis::Git,
+                    value: crate::OPEN_END,
+                }
+            ))
+        );
+    }
+
+    #[test]
+    fn work_changeset_wire_contract_is_typed_or_explicitly_domain_tagged() {
+        let edit = Snapshot::committed(3).unwrap();
+        let window = SnapshotWindow::open(edit);
+        let mut row = node("work-row");
+        row.core.kind = "work.comment".into();
+        row.version = window;
+        row.axes = crate::WorkEditPosition::windows(window).unwrap();
+        let work = ChangeSet {
+            scope: Scope::Artifact(artifact()),
+            position: crate::WorkEditPosition { edit },
+            evict_file_paths: Vec::new(),
+            nodes: vec![row],
+            edges: Vec::new(),
+        };
+        work.validate().unwrap();
+        let typed = serde_json::to_value(&work).unwrap();
+        assert_eq!(typed["position"], serde_json::json!({"edit": edit}));
+        assert_eq!(
+            serde_json::from_value::<ChangeSet<crate::WorkEditPosition>>(typed.clone()).unwrap(),
+            work
+        );
+        assert!(serde_json::from_value::<ChangeSet>(typed.clone()).is_err());
+        assert!(
+            serde_json::from_value::<ChangeSet<crate::OperationPosition>>(typed.clone()).is_err()
+        );
+        let mut missing_edit = typed;
+        missing_edit["position"]
+            .as_object_mut()
+            .unwrap()
+            .remove("edit");
+        assert!(
+            serde_json::from_value::<ChangeSet<crate::WorkEditPosition>>(missing_edit).is_err()
+        );
+
+        let operation = work.into_operation();
+        let tagged = serde_json::to_value(&operation).unwrap();
+        assert_eq!(tagged["position"]["domain"], "work_edit");
+        assert_eq!(
+            serde_json::from_value::<ChangeSet<crate::OperationPosition>>(tagged.clone()).unwrap(),
+            operation
+        );
+        let mut missing_tag = tagged.clone();
+        missing_tag["position"]
+            .as_object_mut()
+            .unwrap()
+            .remove("domain");
+        assert!(
+            serde_json::from_value::<ChangeSet<crate::OperationPosition>>(missing_tag).is_err()
+        );
+        let mut wrong_domain = tagged;
+        wrong_domain["position"]["domain"] = "corpus".into();
+        assert!(
+            serde_json::from_value::<ChangeSet<crate::OperationPosition>>(wrong_domain).is_err()
         );
     }
 

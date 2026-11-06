@@ -47,9 +47,9 @@ impl SqliteStorage {
             .with_read(move |conn| {
                 let (scope_kind, artifact_id, branch) = scope_columns(&scope);
                 let mut stmt = conn.prepare(
-                    "SELECT uuid, version_start, version_end FROM nodes
+                    "SELECT uuid, snapshot_start, NULLIF(snapshot_end, 9223372036854775807) FROM nodes
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-                     ORDER BY version_start",
+                     ORDER BY snapshot_start",
                 )?;
                 let mut rows = stmt.query((scope_kind, artifact_id, branch, id.as_str()))?;
                 let mut windows = Vec::new();
@@ -85,10 +85,10 @@ impl SqliteStorage {
             .with_read(move |conn| {
                 let (scope_kind, artifact_id, branch) = scope_columns(&scope);
                 let mut stmt = conn.prepare(
-                    "SELECT uuid, version_start, version_end FROM edges
+                    "SELECT uuid, snapshot_start, NULLIF(snapshot_end, 9223372036854775807) FROM edges
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                        AND from_id = ?4 AND to_id = ?5 AND edge_family = ?6 AND relation_kind = ?7
-                     ORDER BY version_start",
+                     ORDER BY snapshot_start",
                 )?;
                 let mut rows = stmt.query((
                     scope_kind,
@@ -139,10 +139,11 @@ impl SqliteStorage {
                     if !table_present(conn, table)? {
                         continue;
                     }
+                    let (start, end) = snapshot_columns(table);
                     let found = conn
                         .query_row(
                             &format!(
-                                "SELECT scope_kind, artifact_id, branch, version_start, version_end
+                                "SELECT scope_kind, artifact_id, branch, {start}, NULLIF({end}, 9223372036854775807)
                                  FROM {table} WHERE uuid = ?1"
                             ),
                             [uuid.as_str()],
@@ -166,6 +167,14 @@ impl SqliteStorage {
                 Ok(None)
             })
             .await
+    }
+}
+
+fn snapshot_columns(table: &str) -> (&'static str, &'static str) {
+    if table == "node_embeddings" {
+        ("version_start", "version_end")
+    } else {
+        ("snapshot_start", "snapshot_end")
     }
 }
 
@@ -203,7 +212,8 @@ pub(crate) fn forget_unnamed_working_snapshots(
         if !table_present(tx, table)? {
             continue;
         }
-        for column in ["version_start", "version_end"] {
+        let (start, end) = snapshot_columns(table);
+        for column in [start, end] {
             named.push(format!(
                 "SELECT {column} FROM {table}
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND {}",
@@ -295,11 +305,12 @@ pub(crate) async fn undated_window_ends(storage: &SqliteStorage) -> (Vec<(String
                 if !present {
                     continue;
                 }
+                let (start, end) = snapshot_columns(table);
                 let ends = format!(
-                    "SELECT scope_kind, artifact_id, branch, version_start AS s FROM {table}
+                    "SELECT scope_kind, artifact_id, branch, {start} AS s FROM {table}
                      UNION ALL
-                     SELECT scope_kind, artifact_id, branch, version_end FROM {table}
-                     WHERE version_end IS NOT NULL"
+                     SELECT scope_kind, artifact_id, branch, {end} FROM {table}
+                     WHERE {end} IS NOT NULL AND {end} < 9223372036854775807"
                 );
                 read += conn.query_row(&format!("SELECT count(*) FROM ({ends})"), (), |row| {
                     row.get::<_, i64>(0)
@@ -345,7 +356,10 @@ mod tests {
     fn pair_at(version: i64) -> ChangeSet {
         let artifact = test_artifact();
         let scope = Scope::Artifact(artifact.clone());
-        ChangeSet {
+        let mut position = hylla_test_support::fixtures::fixture_position();
+        position.snapshot = hylla_model::IngestCount::try_from(version).expect("test ingest count");
+        let mut changes = ChangeSet {
+            position,
             scope: scope.clone(),
             evict_file_paths: Vec::new(),
             nodes: vec![
@@ -364,8 +378,17 @@ mod tests {
                 veracity: None,
                 span: None,
                 version: SnapshotWindow::open(Snapshot::new(version)),
+                axes: hylla_test_support::fixtures::fixture_axes(),
             }],
+        };
+        let axes = hylla_model::AxisWindows::open(position).expect("test axes");
+        for node in &mut changes.nodes {
+            node.axes = axes;
         }
+        for edge in &mut changes.edges {
+            edge.axes = axes;
+        }
+        changes
     }
 
     async fn store() -> SqliteStorage {
@@ -379,7 +402,7 @@ mod tests {
         let mut rows = storage
             .conn
             .query(
-                &format!("SELECT uuid, version_start, version_end FROM {table} ORDER BY rowid"),
+                &format!("SELECT uuid, snapshot_start, NULLIF(snapshot_end, 9223372036854775807) FROM {table} ORDER BY rowid"),
                 (),
             )
             .await
@@ -494,6 +517,13 @@ mod tests {
         let mut cs = pair_at(c1);
         cs.edges.clear();
         cs.nodes = vec![make_node(&test_artifact(), "c", c1)];
+        cs.nodes[0].axes = hylla_model::AxisWindows::open(cs.position).expect("test axes");
+        let mut close_position = cs.position;
+        close_position.snapshot = hylla_model::IngestCount::try_from(c3).expect("close ingest");
+        cs.nodes[0].axes = cs.nodes[0]
+            .axes
+            .close(close_position, true)
+            .expect("close axes");
         cs.nodes[0].version = SnapshotWindow::open(Snapshot::new(c1))
             .close(Snapshot::new(c3))
             .expect("forward close");
@@ -527,6 +557,7 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         let mut later = pair_at(c1);
         later.nodes = vec![make_node(&test_artifact(), "c", c1)];
+        later.nodes[0].axes = hylla_model::AxisWindows::open(later.position).expect("test axes");
         later.edges.clear();
         storage
             .apply(later)
@@ -590,6 +621,45 @@ mod tests {
 
     /// A row whose window names a snapshot with no time is refused on read,
     /// never answered with a guessed time.
+    #[tokio::test]
+    async fn row_dates_use_ingest_counts_not_release_or_edit_positions() {
+        let storage = store().await;
+        let mut changes = pair_at(committed(1));
+        changes.position = hylla_test_support::fixtures::fixture_position();
+        let axes = hylla_model::AxisWindows::open(changes.position).expect("independent axes");
+        for node in &mut changes.nodes {
+            node.axes = axes;
+        }
+        for edge in &mut changes.edges {
+            edge.axes = axes;
+        }
+        let scope = changes.scope.clone();
+        let id = changes.nodes[0].core.id.clone();
+        storage
+            .apply(changes)
+            .await
+            .expect("write independent clocks");
+        let windows = storage.node_windows(&scope, &id).await.expect("dated rows");
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].start.snapshot.value(), 37);
+        assert_eq!(windows[0].end, None);
+        assert_eq!(
+            storage
+                .row_window_times(&windows[0].uuid)
+                .await
+                .expect("uuid lookup"),
+            Some(windows[0].clone())
+        );
+        assert!(
+            storage
+                .snapshot_time(&scope, Snapshot::new(committed(1)))
+                .await
+                .expect("edit clock is not an ingest count")
+                .is_none()
+        );
+        assert_every_window_is_dated(&storage).await;
+    }
+
     #[tokio::test]
     async fn a_window_with_an_undated_snapshot_fails_loud() {
         let storage = store().await;
