@@ -856,6 +856,98 @@ impl SqliteStorage {
         (sql, params)
     }
 
+    /// Backs [`hylla_storage::Storage::work_cards_files_latest`]: for each card, in
+    /// request order, the newest opening at `at` of a file edge into the card, into an
+    /// item `on` it, or into an answer to such an item. One statement, run once per card
+    /// on one read, so every card sees the same file state. Receipts are not read: a
+    /// receipt never marks a card touched.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub async fn work_cards_files_latest(
+        &self,
+        scope: &Scope,
+        cards: &[NodeId],
+        at: Snapshot,
+    ) -> Result<Vec<(NodeId, Option<Snapshot>)>, SqliteError> {
+        if cards.is_empty() {
+            return Ok(Vec::new());
+        }
+        let metadata = self
+            .work_projection_schema
+            .load(std::sync::atomic::Ordering::Acquire);
+        let (sql, params) = Self::work_cards_files_query(scope, at, metadata);
+        let cards = cards.to_vec();
+        self.conn
+            .with_read(move |conn| {
+                let mut statement = conn.prepare(&sql)?;
+                let mut latest = Vec::with_capacity(cards.len());
+                for card in &cards {
+                    let bound = params.iter().cloned().chain(std::iter::repeat_n(
+                        Value::Text(card.to_string()),
+                        FILES_CARD_BINDS,
+                    ));
+                    let newest = statement.query_row(rusqlite::params_from_iter(bound), |row| {
+                        let mut newest: Option<i64> = None;
+                        for column in 0..FILES_CARD_BINDS {
+                            newest = newest.max(row.get::<_, Option<i64>>(column)?);
+                        }
+                        Ok(newest)
+                    })?;
+                    latest.push((card.clone(), newest.map(Snapshot::new)));
+                }
+                Ok(latest)
+            })
+            .await
+    }
+
+    /// One statement holding no materialized relation, no automatic index and no sort,
+    /// for the reason [`Self::work_card_facts_query_with_metadata`] gives. Each relation
+    /// is its own seek on its own index, so a card costs its own thread's shape and the
+    /// files hung on it, and no other card's. A per-card scalar aggregate needs no
+    /// GROUP BY, so SQLite builds no temp B-tree. The card id is bound last,
+    /// [`FILES_CARD_BINDS`] times.
+    fn work_cards_files_query(scope: &Scope, at: Snapshot, metadata: bool) -> (String, Vec<Value>) {
+        let (edge_clauses, edge_params) = edge_predicates(&EdgeQuery {
+            scope: Some(scope.clone()),
+            snapshot: Some(SnapshotPredicate::At(at)),
+            ..EdgeQuery::default()
+        });
+        let live = Value::Integer(at.value());
+        let mut params = Vec::new();
+        for _relation in 0..3 {
+            params.extend(edge_params.clone());
+            params.push(live.clone());
+        }
+        // Without the work schema there is no partial index to name; the shared one
+        // still seeks each edge by its target.
+        let [on_index, answers_index, attached_index] = if metadata {
+            [
+                "idx_work_on_into",
+                "idx_work_answers_into",
+                "idx_work_attached_into",
+            ]
+        } else {
+            ["idx_edges_into"; 3]
+        };
+        let sql = format!(
+            "WITH e AS NOT MATERIALIZED (SELECT from_id, to_id
+                 FROM edges INDEXED BY {on_index} WHERE relation_kind = 'on' AND {edges} AND {WORK_LIVE_END} > ?),
+             answer_edge AS NOT MATERIALIZED (SELECT from_id, to_id
+                 FROM edges INDEXED BY {answers_index} WHERE relation_kind = 'answers' AND {edges} AND {WORK_LIVE_END} > ?),
+             attached AS NOT MATERIALIZED (SELECT to_id, version_start
+                 FROM edges INDEXED BY {attached_index} WHERE relation_kind = 'attached_to' AND {edges} AND {WORK_LIVE_END} > ?)
+             SELECT
+                 (SELECT MAX(attached.version_start) FROM attached WHERE attached.to_id = ?),
+                 (SELECT MAX(sat.version_start) FROM e CROSS JOIN attached sat ON sat.to_id = e.from_id
+                     WHERE e.to_id = ?),
+                 (SELECT MAX(sat.version_start) FROM e CROSS JOIN answer_edge answer ON answer.to_id = e.from_id
+                     CROSS JOIN attached sat ON sat.to_id = answer.from_id WHERE e.to_id = ?)",
+            edges = edge_clauses.join(" AND "),
+        );
+        (sql, params)
+    }
+
     /// Reads a single identity with the same temporal predicates as streamed reads.
     ///
     /// # Errors
@@ -1036,10 +1128,14 @@ impl SqliteStorage {
             return Box::pin(futures::stream::empty());
         }
         let read = bulk_edge_keyset_read(scope, ids, incoming, kinds, at);
+        let edge_rows = Arc::clone(&self.reader_edge_rows);
         Box::pin(row_stream(
             self.conn.clone(),
             read,
-            row_to_edge,
+            move |row| {
+                count_payload(&edge_rows);
+                row_to_edge(row)
+            },
             STREAM_CHUNK_ROWS,
         ))
     }
@@ -1056,10 +1152,14 @@ impl SqliteStorage {
             return Box::pin(futures::stream::empty());
         }
         let read = Self::work_receipt_edge_read(scope, ids, recipients, at);
+        let edge_rows = Arc::clone(&self.reader_edge_rows);
         Box::pin(row_stream(
             self.conn.clone(),
             read,
-            row_to_edge,
+            move |row| {
+                count_payload(&edge_rows);
+                row_to_edge(row)
+            },
             STREAM_CHUNK_ROWS,
         ))
     }
@@ -1215,7 +1315,16 @@ impl SqliteStorage {
         chunk_rows: NonZeroU32,
     ) -> BoxStream<'static, Result<Edge, SqliteError>> {
         let read = edge_keyset_read(&q);
-        Box::pin(row_stream(self.conn.clone(), read, row_to_edge, chunk_rows))
+        let edge_rows = Arc::clone(&self.reader_edge_rows);
+        Box::pin(row_stream(
+            self.conn.clone(),
+            read,
+            move |row| {
+                count_payload(&edge_rows);
+                row_to_edge(row)
+            },
+            chunk_rows,
+        ))
     }
 
     /// Reads one bounded page of edges matching `q` — see
@@ -1232,8 +1341,18 @@ impl SqliteStorage {
         after: Option<Cursor>,
     ) -> Result<Page<Edge>, SqliteError> {
         let read = edge_keyset_read(&q);
-        self.keyset_page(read, ResumeKind::Edge, row_to_edge, limit, after)
-            .await
+        let edge_rows = Arc::clone(&self.reader_edge_rows);
+        self.keyset_page(
+            read,
+            ResumeKind::Edge,
+            move |row| {
+                count_payload(&edge_rows);
+                row_to_edge(row)
+            },
+            limit,
+            after,
+        )
+        .await
     }
 }
 
@@ -2125,6 +2244,10 @@ enum CardFactsDriver {
 /// value: it is the far end of the snapshot range.
 const MISSING_THREAD_ENDPOINT: i64 = i64::MAX;
 
+/// The card-id placeholders, and so the result columns, of the files statement: files
+/// on the card, on its items and on their answers.
+const FILES_CARD_BINDS: usize = 3;
+
 /// Runs one facts statement. A failure says which row, wherever in the row the fault
 /// is, because the person finds the row from it; a driver failure says nothing of one.
 fn push_card_facts(
@@ -2603,6 +2726,91 @@ mod tests {
             assert_eq!(rows.len(), 1);
             assert_eq!(rows[0].version.version_start, expected);
         }
+    }
+
+    /// Every edge read counts each row it maps, once, across chunks and pages, so a
+    /// cost test sees an edge walk the payload counter cannot. Edge reads map no node.
+    #[tokio::test]
+    async fn edge_streams_count_each_mapped_row() {
+        use futures::TryStreamExt;
+
+        // Past one chunk, so a count lost or repeated at a chunk edge shows.
+        const IDENTITIES: usize = 300;
+        let storage = store().await;
+        storage
+            .ensure_work_receipt_schema()
+            .await
+            .expect("work schema");
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let at = Snapshot::committed(1).expect("pin");
+        let keys: Vec<_> = (0..IDENTITIES).map(|i| format!("k-{i:05}")).collect();
+        let (_source, ids) = seed_identities(&storage, &artifact, &keys, at).await;
+        let identities = u64::try_from(IDENTITIES).expect("count");
+        let payload_before = storage.reader_payload_row_count();
+
+        let before = storage.reader_edge_row_count();
+        let rows: Vec<_> = storage
+            .edges_by_ids_at(&scope, &ids, true, &[], at)
+            .try_collect()
+            .await
+            .expect("incoming");
+        assert_eq!(rows.len(), IDENTITIES);
+        assert_eq!(
+            storage.reader_edge_row_count() - before,
+            identities,
+            "edges_by_ids_at"
+        );
+
+        let before = storage.reader_edge_row_count();
+        let rows: Vec<_> = storage
+            .work_receipt_edges_at(&scope, &ids, &["reader".to_owned()], at)
+            .try_collect()
+            .await
+            .expect("receipts");
+        assert_eq!(rows.len(), IDENTITIES);
+        assert_eq!(
+            storage.reader_edge_row_count() - before,
+            identities,
+            "work_receipt_edges_at"
+        );
+
+        let every = EdgeQuery {
+            scope: Some(scope.clone()),
+            ..EdgeQuery::default()
+        };
+        let before = storage.reader_edge_row_count();
+        let rows: Vec<_> = storage
+            .edges(every.clone())
+            .try_collect()
+            .await
+            .expect("edges");
+        assert_eq!(rows.len(), 2 * IDENTITIES);
+        assert_eq!(
+            storage.reader_edge_row_count() - before,
+            2 * identities,
+            "edges"
+        );
+
+        let before = storage.reader_edge_row_count();
+        let page = storage
+            .edges_page(every, NonZeroU32::new(10).expect("limit"), None)
+            .await
+            .expect("page");
+        assert_eq!(page.items.len(), 10);
+        // A page maps one row past its limit, to learn it was cut.
+        assert_eq!(storage.reader_edge_row_count() - before, 11, "edges_page");
+
+        assert_eq!(
+            storage.reader_payload_row_count(),
+            payload_before,
+            "an edge read maps no node payload"
+        );
+        assert_eq!(
+            storage.clone().reader_edge_row_count(),
+            storage.reader_edge_row_count(),
+            "clones share the count"
+        );
     }
 
     /// Rows one stream statement fetches, and so the most identities it may bind.
@@ -4861,6 +5069,169 @@ mod tests {
         }
     }
 
+    /// Every relation of the files read is a seek on its own index, on the pins a poll
+    /// takes, with and without stats, and the statement holds no temp object. A file
+    /// with no work schema has no such index and still builds none.
+    #[tokio::test]
+    async fn cards_files_statement_seeks_every_step_and_holds_no_temp_object() {
+        let scope = Scope::Artifact(artifact());
+        let card = || std::iter::repeat_n(Value::Text("a-card".into()), FILES_CARD_BINDS);
+        for analyzed in [false, true] {
+            let storage = populated_facts_store(analyzed).await;
+            for at in [
+                Snapshot::committed(2).expect("pin"),
+                Snapshot::working(2, 1).expect("pin"),
+            ] {
+                let (sql, mut params) = SqliteStorage::work_cards_files_query(&scope, at, true);
+                params.extend(card());
+                let plan = plan_of(&storage, sql, params).await;
+                let what = format!("files at {at:?} analyzed={analyzed}");
+                assert_no_whole_table_or_temp_object(&plan, &what);
+                for index in [
+                    "idx_work_on_into",
+                    "idx_work_answers_into",
+                    "idx_work_attached_into",
+                ] {
+                    assert_plan_holds(&plan, &[index, "to_id=? AND <expr>>?"], &what);
+                }
+            }
+        }
+        let storage = store().await;
+        let (sql, mut params) = SqliteStorage::work_cards_files_query(
+            &scope,
+            Snapshot::committed(2).expect("pin"),
+            false,
+        );
+        params.extend(card());
+        let plan = plan_of(&storage, sql, params).await;
+        for temp in ["MATERIALIZE", "AUTOMATIC", "TEMP B-TREE", "CO-ROUTINE"] {
+            assert!(
+                !plan.iter().any(|step| step.contains(temp)),
+                "{temp} with no work schema: {plan:?}"
+            );
+        }
+        assert_plan_holds(&plan, &["idx_edges_into", "to_id=?"], "no work schema");
+    }
+
+    /// A card's file activity is the newest file hung on the card, on an item on it or on
+    /// an answer to one, open at the pin, and never another card's. A read receipt, on
+    /// the card, an item or an answer, never counts: reading a card does not touch it.
+    /// Each requested card gets one entry in request order, a missing one `None`, with
+    /// and without the work schema.
+    #[tokio::test]
+    async fn cards_files_latest_follows_files_on_the_card_its_items_and_answers_and_never_receipts()
+    {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let at = |n: i64| Snapshot::committed(n).expect("pin");
+        for work_schema in [false, true] {
+            let storage = store().await;
+            if work_schema {
+                storage
+                    .ensure_work_receipt_schema()
+                    .await
+                    .expect("work schema");
+            }
+            let card = fact_card(&artifact, "sat-card", at(1).value(), r#"{"column":"todo"}"#);
+            let card_id = card.core.id.clone();
+            let other = fact_card(
+                &artifact,
+                "sat-other",
+                at(1).value(),
+                r#"{"column":"todo"}"#,
+            );
+            let other_id = other.core.id.clone();
+            apply(&storage, make_changeset(scope.clone(), vec![card, other])).await;
+            for (pin, name, kind, to, relation_kind) in [
+                (2, "sat-question", "work.question", "sat-card", "on"),
+                (3, "sat-answer", "work.answer", "sat-question", "answers"),
+                (4, "sat-file", "work.attachment", "sat-card", "attached_to"),
+                (
+                    5,
+                    "sat-receipt-question",
+                    "work.receipt",
+                    "sat-question",
+                    "receipt_of",
+                ),
+                (
+                    6,
+                    "sat-receipt-answer",
+                    "work.receipt",
+                    "sat-answer",
+                    "receipt_of",
+                ),
+                (
+                    7,
+                    "sat-file-answer",
+                    "work.attachment",
+                    "sat-answer",
+                    "attached_to",
+                ),
+                (
+                    8,
+                    "sat-receipt-other",
+                    "work.receipt",
+                    "sat-other",
+                    "receipt_of",
+                ),
+                (
+                    9,
+                    "sat-receipt-card",
+                    "work.receipt",
+                    "sat-card",
+                    "receipt_of",
+                ),
+            ] {
+                let mut changes = make_changeset(
+                    scope.clone(),
+                    vec![thread_row(&artifact, name, kind, at(pin).value())],
+                );
+                changes.edges.push(relation(
+                    &artifact,
+                    name,
+                    to,
+                    relation_kind,
+                    at(pin).value(),
+                ));
+                apply(&storage, changes).await;
+            }
+            let missing = NodeIdBuilder::new(&artifact).segment("sat-missing").build();
+            let asked = [card_id.clone(), missing.clone(), other_id.clone()];
+            // Pins 5, 6, 8 and 9 each open a receipt edge; none moves either card.
+            for (pin, on_card, on_other) in [
+                (1, None, None),
+                (3, None, None),
+                (4, Some(4), None),
+                (5, Some(4), None),
+                (6, Some(4), None),
+                (7, Some(7), None),
+                (8, Some(7), None),
+                (9, Some(7), None),
+            ] {
+                let latest = storage
+                    .work_cards_files_latest(&scope, &asked, at(pin))
+                    .await
+                    .expect("files");
+                assert_eq!(
+                    latest,
+                    vec![
+                        (card_id.clone(), on_card.map(at)),
+                        (missing.clone(), None),
+                        (other_id.clone(), on_other.map(at)),
+                    ],
+                    "pin {pin} work_schema={work_schema}"
+                );
+            }
+            assert!(
+                storage
+                    .work_cards_files_latest(&scope, &[], at(9))
+                    .await
+                    .expect("no cards")
+                    .is_empty()
+            );
+        }
+    }
+
     /// The other reads a named card takes each stay on what they name: the settings
     /// requests alone, and the ids that share a start.
     #[tokio::test]
@@ -5803,6 +6174,7 @@ mod tests {
                  DROP INDEX idx_work_card_live;
                  DROP INDEX idx_work_on_into;
                  DROP INDEX idx_work_answers_into;
+                 DROP INDEX idx_work_attached_into;
                  DROP INDEX idx_work_requests;
                  CREATE INDEX idx_work_card_place ON nodes (node_id) WHERE kind='work.card';",
             )
@@ -5823,6 +6195,7 @@ mod tests {
             ("idx_work_card_live", true),
             ("idx_work_on_into", true),
             ("idx_work_answers_into", true),
+            ("idx_work_attached_into", true),
             ("idx_work_requests", true),
             ("idx_work_card_place", false),
         ] {

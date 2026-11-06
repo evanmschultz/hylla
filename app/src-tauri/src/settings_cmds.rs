@@ -532,6 +532,19 @@ pub async fn hylla_board_search(
     .await?)
 }
 
+/// The Tauri leg of the devserver's `GET /board_search_offer`: the modes a
+/// search would offer now, read from settings.db alone, so the finder can ask
+/// on every window focus without reading the board.
+#[tauri::command]
+pub async fn hylla_board_search_offer(
+    state: State<'_, HyllaState>,
+) -> Result<hylla_fe_api::board_search::BoardSearchOffer, BoardSearchRefusalWire> {
+    Ok(
+        hylla_fe_api::board_search::board_search_offer(state.settings(), Some(state.cascade()))
+            .await?,
+    )
+}
+
 /// The Tauri leg of the devserver's `POST /board_search_retry`: the person's
 /// "Try again" after meaning search failed to get ready. Returns at once; the
 /// index is tried in the background, and the next search says how it went.

@@ -582,9 +582,10 @@ impl WorkHead {
 
     /// The latest write that changed anything a board shows for card `id`:
     /// [`thread_latest`](Self::thread_latest), and also every file attached to
-    /// the card or to an entry of its thread, and every receipt on them. A
-    /// reader that holds what it saw at `s` has missed a change to this card
-    /// exactly when this is after `s`.
+    /// the card or to an entry of its thread. A read receipt never counts: it
+    /// records who read, and reading must not mark a card touched. A reader
+    /// that holds what it saw at `s` has missed a change to this card exactly
+    /// when this is after `s`.
     ///
     /// # Errors
     /// A missing or malformed row.
@@ -597,8 +598,8 @@ impl WorkHead {
     }
 
     /// The latest write that changed thread entry `item` as a board shows
-    /// it: the entry itself, its files and receipts, and for a question each
-    /// answer with its own files and receipts.
+    /// it: the entry itself, its files, and for a question each answer with its
+    /// own files. Receipts do not count.
     ///
     /// # Errors
     /// A missing or malformed row.
@@ -610,13 +611,12 @@ impl WorkHead {
         Ok(latest)
     }
 
-    /// `id`'s own version, and the files and receipts hung on it.
+    /// `id`'s own version, and the files hung on it. A receipt is not a change
+    /// to what it is on, so it never counts.
     fn own_touched(&self, id: &NodeId) -> Result<Snapshot, WorkError> {
         let mut latest = self.row(id)?.version.version_start;
-        for kind in [WorkEdgeKind::AttachedTo, WorkEdgeKind::ReceiptOf] {
-            for source in self.sources_into(id, kind) {
-                latest = latest.max(self.row(&source)?.version.version_start);
-            }
+        for source in self.sources_into(id, WorkEdgeKind::AttachedTo) {
+            latest = latest.max(self.row(&source)?.version.version_start);
         }
         Ok(latest)
     }
@@ -1257,9 +1257,9 @@ impl WorkGraph {
         Ok(self.orders_head(nodes, at))
     }
 
-    /// Each card's [`WorkHead::card_touched`] at the facts' pin, read from the
-    /// thread's edges alone: no row of a thread is read, so a reader checking
-    /// every card for change pays for the thread's shape, not its text.
+    /// Each card's [`WorkHead::card_touched`] at the facts' pin, as numbers alone: no
+    /// row or edge of a thread is mapped, so a reader checking every card for change
+    /// pays one aggregate per card, not the board's edges.
     ///
     /// # Errors
     /// Storage failure.
@@ -1273,59 +1273,24 @@ impl WorkGraph {
             .iter()
             .map(|fact| (fact.id.clone(), fact.thread_latest))
             .collect();
-        let mut owner: HashMap<NodeId, NodeId> = facts
-            .iter()
-            .map(|fact| (fact.id.clone(), fact.id.clone()))
-            .collect();
         let cards: Vec<NodeId> = touched.keys().cloned().collect();
-        let mut items = Vec::new();
-        for edge in self.incoming_at(&cards, &[WorkEdgeKind::On], at).await? {
-            owner.entry(edge.from.clone()).or_insert(edge.to);
-            items.push(edge.from);
-        }
-        let mut answers = Vec::new();
-        for edge in self
-            .incoming_at(&items, &[WorkEdgeKind::Answers], at)
-            .await?
-        {
-            if let Some(card) = owner.get(&edge.to).cloned() {
-                owner.entry(edge.from.clone()).or_insert(card);
-                answers.push(edge.from);
-            }
-        }
-        let hung_on: Vec<NodeId> = cards.into_iter().chain(items).chain(answers).collect();
-        // A file or a receipt is never revised: each is written once with its
-        // edge, so the edge opens when the row does. An edge reopened by a write
-        // to what it hangs on opens at that write, which the facts already count.
-        for edge in self
-            .incoming_at(
-                &hung_on,
-                &[WorkEdgeKind::AttachedTo, WorkEdgeKind::ReceiptOf],
-                at,
-            )
-            .await?
-        {
-            if let Some(card) = owner.get(&edge.to)
-                && let Some(latest) = touched.get_mut(card)
+        // Files only: a receipt records who read, and reading never touches a
+        // card. A file is never revised: it is written once with its edge, so
+        // the edge opens when the row does. An edge reopened by a write to what
+        // it hangs on opens at that write, which the facts already count. An
+        // item `on` two cards would credit both; the write path never makes one.
+        let hung = self
+            .storage
+            .work_cards_files_latest(&self.scope, &cards, at)
+            .await?;
+        for (card, newest) in hung {
+            if let Some(newest) = newest
+                && let Some(latest) = touched.get_mut(&card)
             {
-                *latest = (*latest).max(edge.version.version_start);
+                *latest = (*latest).max(newest);
             }
         }
         Ok(touched)
-    }
-
-    async fn incoming_at(
-        &self,
-        to: &[NodeId],
-        kinds: &[WorkEdgeKind],
-        at: Snapshot,
-    ) -> Result<Vec<Edge>, WorkError> {
-        let kinds: Vec<String> = kinds.iter().map(|kind| kind.as_str().to_owned()).collect();
-        Ok(self
-            .storage
-            .edges_by_ids_at(&self.scope, to, true, &kinds, at)
-            .try_collect()
-            .await?)
     }
 
     /// Only addressed entries and their rendering context belong in a channel read.

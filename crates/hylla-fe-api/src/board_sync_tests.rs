@@ -222,11 +222,40 @@ async fn sync(reader: &mut Reader, work: &WorkGraph, settings: &SettingsDb) -> K
         .expect("changes");
     assert!(reader.apply(changes.clone()), "the digests agree");
     assert_eq!(
-        reader.board(),
-        whole_now(work, settings).await,
+        without_receipts(reader.board()),
+        without_receipts(whole_now(work, settings).await),
         "the board built from changes is the board now"
     );
     changes
+}
+
+/// Receipts are left out of the comparison because a receipt never touches a
+/// card, so a receipt alone sends nothing; receipts reach a reader by their
+/// own route (card receipts-notices-out-of-graph-2026-11-05).
+fn without_receipts(mut board: KanbanBoard) -> KanbanBoard {
+    fn entries(entries: &mut [crate::dto::KanbanEntry]) {
+        for entry in entries {
+            entry.receipts.clear();
+        }
+    }
+    fn questions(questions: &mut [crate::dto::KanbanQuestion]) {
+        for question in questions {
+            question.receipts.clear();
+            entries(&mut question.answers);
+        }
+    }
+    for card in &mut board.free_cards {
+        card.receipts.clear();
+        entries(&mut card.comments);
+        entries(&mut card.outcomes);
+        questions(&mut card.questions);
+    }
+    for card in &mut board.cards {
+        entries(&mut card.comments);
+        entries(&mut card.outcomes);
+        questions(&mut card.questions);
+    }
+    board
 }
 
 fn ids(cards: &[KanbanFreeCard]) -> Vec<&str> {
@@ -435,7 +464,8 @@ async fn only_what_changed_since_arrives_and_rebuilds_the_board() {
     );
     assert!(moved.columns.is_none(), "a move never resends the columns");
 
-    // A comment, then a receipt on it: the card each time, nothing else.
+    // A comment sends its card; a receipt on it sends nothing, because reading
+    // a card never touches it.
     work.create(
         comment("c-2", "more words"),
         &[(WorkEdgeKind::On, c.id.clone())],
@@ -448,10 +478,10 @@ async fn only_what_changed_since_arrives_and_rebuilds_the_board() {
         .await
         .unwrap();
     let received = sync(&mut reader, &work, &settings).await;
-    assert_eq!(ids(&received.free_cards), [c.id.as_str()]);
     assert!(
-        received.free_cards[0].touched_seq > received.free_cards[0].updated_seq,
-        "a receipt touches the card without changing its thread"
+        received.free_cards.is_empty(),
+        "a receipt never touches a card: {:?}",
+        ids(&received.free_cards)
     );
 
     // Archive, then restore: off the board by id, back whole.

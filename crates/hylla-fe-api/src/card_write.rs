@@ -403,9 +403,10 @@ async fn resolve_item_links(
         None => Vec::new(),
     };
     // Every target passes the one access check, keyed on the person writing,
-    // before it is resolved (DL-691 item 3).
+    // before it is resolved (DL-691 item 3). Each check reads only its own
+    // target's card, at one pin, so a send costs the same on any board.
     let sight = Sight::of(Reader::Person, &hylla_work::board_columns(settings).await?);
-    let head = work.head().await?;
+    let at = work.high_water().await?;
     let mut made = Vec::new();
     for LinkRequest { key, target } in links {
         let bad = |reason: String| CardWriteError::BadLink {
@@ -417,26 +418,29 @@ async fn resolve_item_links(
         };
         // Said as an id that names nothing, so a refusal shows nothing of
         // what the writer may not see.
-        let seen = |subject: Subject<'_>, id: &str| -> Result<(), CardWriteError> {
-            if sight.sees(&head, None, subject)? {
-                Ok(())
-            } else {
-                Err(bad(format!("nothing on the board has the id {id:?}")))
-            }
-        };
+        let unseen = |id: &str| bad(format!("nothing on the board has the id {id:?}"));
         let target = match target {
             LinkRequestTarget::Card { id } => {
                 let card = node(&id)?;
-                seen(Subject::Card(&card), &id)?;
+                if !sight.sees_at(work, at, None, Subject::Card(&card)).await? {
+                    return Err(unseen(&id));
+                }
                 NewLinkTarget::Card(card)
             }
             LinkRequestTarget::Comment { id } => {
                 let entry = node(&id)?;
-                seen(Subject::Entry(&entry), &id)?;
+                if !sight
+                    .sees_at(work, at, None, Subject::Entry(&entry))
+                    .await?
+                {
+                    return Err(unseen(&id));
+                }
                 NewLinkTarget::Comment(entry)
             }
             LinkRequestTarget::Person { name, id } => {
-                seen(Subject::Person, &name)?;
+                if !sight.sees_at(work, at, None, Subject::Person).await? {
+                    return Err(unseen(&name));
+                }
                 let found = hylla_work::mention_id(settings, &names, &name)
                     .await?
                     .ok_or_else(|| bad(format!("no one on this board is called {name:?}")))?;
@@ -457,7 +461,9 @@ async fn resolve_item_links(
                 lines,
                 branch,
             } => {
-                seen(Subject::ProjectFile, &path)?;
+                if !sight.sees_at(work, at, None, Subject::ProjectFile).await? {
+                    return Err(unseen(&path));
+                }
                 let lines = lines
                     .map(|l| LineRange::new(l.start, l.end))
                     .transpose()
@@ -1080,6 +1086,135 @@ mod tests {
                 (picked, unpicked),
                 "beside {unrelated} other cards a send read (picked, unpicked) = ({p}, {u}) \
                  rows; beside none it read ({picked}, {unpicked}): {measured:?}"
+            );
+        }
+    }
+
+    /// A comment carrying a card link, a comment link and a mention checks
+    /// each target where it lives and reads no row of any other card, so a
+    /// send with links costs the same on a board of any size. Each size links
+    /// to a fresh card and comment of the same shape, so the targets weigh the
+    /// same at every size.
+    #[tokio::test]
+    async fn a_comment_send_with_links_reads_no_row_of_another_card() {
+        use hylla_config::{
+            Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML,
+        };
+        let dir = tempfile::tempdir().expect("owned work database");
+        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("path");
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("write policy"));
+        cascade.push(Layer::defaults(WORK_LIMITS_DEFAULTS_TOML).expect("limits"));
+        let work = WorkGraph::open_at(&path, &cascade)
+            .await
+            .expect("file work graph");
+        let settings = settings().await;
+        let column = a_column(&settings).await;
+        // (other cards, rows the send read)
+        let mut measured: Vec<(usize, u64)> = Vec::new();
+        let mut created = 0;
+        for unrelated in [0, 16, 64] {
+            for index in created..unrelated {
+                let other = card_create(
+                    &work,
+                    &settings,
+                    &person(),
+                    create(&format!("other-{index}"), "Other", &column, vec![]),
+                )
+                .await
+                .expect("other card");
+                let other_id = crate::parse_node_id(&other.card_id).expect("other id");
+                for entry in 0..2 {
+                    work.create(
+                        NewWorkNode {
+                            kind: WorkNodeKind::Comment,
+                            key: format!("other-thread-{index}-{entry}"),
+                            author: Author::new(format!("writer-{index}")).expect("writer"),
+                            body: "Another card's thread. ".repeat(32),
+                            to: vec![DEFAULT.to_owned()],
+                        },
+                        &[(WorkEdgeKind::On, other_id.clone())],
+                    )
+                    .await
+                    .expect("other thread entry");
+                }
+            }
+            created = unrelated;
+            let target = card_create(
+                &work,
+                &settings,
+                &person(),
+                create(&format!("linked-{unrelated}"), "Linked", &column, vec![]),
+            )
+            .await
+            .expect("linked card");
+            let target_id = crate::parse_node_id(&target.card_id).expect("linked id");
+            let said = work
+                .create(
+                    NewWorkNode {
+                        kind: WorkNodeKind::Comment,
+                        key: format!("linked-said-{unrelated}"),
+                        author: person(),
+                        body: "The comment a link names.".to_owned(),
+                        to: vec![DEFAULT.to_owned()],
+                    },
+                    &[(WorkEdgeKind::On, target_id)],
+                )
+                .await
+                .expect("linked comment");
+            let made = card_create(
+                &work,
+                &settings,
+                &person(),
+                create(&format!("sent-on-{unrelated}"), "Sent on", &column, vec![]),
+            )
+            .await
+            .expect("card sent on");
+            let key = format!("send-{unrelated}");
+            let mut request = comment_to(&made.card_id, &key, &[DEFAULT]);
+            request.links = vec![
+                LinkRequest {
+                    key: "c".to_owned(),
+                    target: LinkRequestTarget::Card {
+                        id: target.card_id.clone(),
+                    },
+                },
+                LinkRequest {
+                    key: "m".to_owned(),
+                    target: LinkRequestTarget::Comment {
+                        id: said.id.as_str().to_owned(),
+                    },
+                },
+                LinkRequest {
+                    key: "p".to_owned(),
+                    target: LinkRequestTarget::Person {
+                        name: DEFAULT.to_owned(),
+                        id: None,
+                    },
+                },
+            ];
+            let before = work
+                .reader_payload_row_count()
+                .expect("real adapter observer");
+            let outcome = card_comment(&work, &settings, &person(), request)
+                .await
+                .expect("comment with links committed");
+            measured.push((
+                unrelated,
+                work.reader_payload_row_count().expect("rows") - before,
+            ));
+            let persisted = work
+                .node(&crate::parse_node_id(&outcome.node_id).expect("id"))
+                .await
+                .expect("independent persisted read");
+            assert_eq!(persisted.body, format!("comment {key}"));
+        }
+        let (_, alone) = measured[0];
+        for &(unrelated, rows) in &measured {
+            assert_eq!(
+                rows, alone,
+                "beside {unrelated} other cards a send with links read {rows} rows; \
+                 beside none it read {alone}: {measured:?}"
             );
         }
     }

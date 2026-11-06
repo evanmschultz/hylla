@@ -23,8 +23,9 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { desktop } from "./desktop.test-support";
 import KanbanPage from "./KanbanPage";
-import { GETTING_READY_RETRY_MS } from "./useBoardSearch";
+import { GETTING_READY_RETRY_MS, SEARCH_PAUSE_MS } from "./useBoardSearch";
 
 // The page, its finder and Hylla's own client and board reader run for real.
 // Only the desktop answers, through Tauri's own IPC mock, at the true
@@ -51,6 +52,11 @@ let answer: (
  * again each poll; held still, nothing the board does asks a search again.
  */
 let markMoves: boolean;
+/**
+ * How many times the page asked the desktop what it offers. The offer is the
+ * `modes` a search answers with now, read without searching.
+ */
+let offersRead: number;
 /** How many times the page asked the desktop to try meaning search again. */
 let retries: number;
 /** What the desktop refuses a Try again with, or `null` when it takes it. */
@@ -59,6 +65,7 @@ beforeEach(() => {
   stubDraftStorage();
   board = five();
   asked = [];
+  offersRead = 0;
   retries = 0;
   retryRefusal = null;
   markMoves = true;
@@ -86,6 +93,11 @@ beforeEach(() => {
         asked.push(request);
         return answer(request);
       }
+      case "hylla_board_search_offer":
+        offersRead += 1;
+        return Promise.resolve()
+          .then(() => answer({}))
+          .then((a) => ({ modes: a.modes }));
       case "hylla_board_search_retry":
         retries += 1;
         if (retryRefusal !== null) throw retryRefusal;
@@ -384,12 +396,12 @@ describe("the search box asks the one board search (DL-531)", () => {
     });
     page();
     const box = await searchBox();
-    await waitFor(() => expect(asked).toHaveLength(1));
+    await waitFor(() => expect(offersRead).toBeGreaterThan(0));
     fireEvent.change(box, { target: { value: "her" } });
     // At once, before the desktop is asked: the card whose title begins
     // with the word being typed.
     expect(shownIds()).toEqual(["a"]);
-    expect(asked).toHaveLength(1);
+    expect(asked).toHaveLength(0);
     expect(screen.getByTestId("kanban-shown").textContent).toBe(
       "1 of 5 cards. Searching more…",
     );
@@ -618,6 +630,42 @@ describe("the search box asks the one board search (DL-531)", () => {
       "Search by: Words",
     );
     expect(notice.textContent).toBe("");
+  }, 60_000);
+
+  it("asks what is offered on every focus, and never searches the board for it", async () => {
+    page();
+    await searchBox();
+    await waitFor(() => expect(offersRead).toBeGreaterThan(0));
+    const before = offersRead;
+    for (let i = 0; i < 3; i += 1) fireEvent.focus(window);
+    await waitFor(() => expect(offersRead).toBe(before + 3));
+    await new Promise((r) => setTimeout(r, 50));
+    // A board search reads the whole board on the desktop; what is offered
+    // is a settings read, and costs none.
+    expect(asked).toEqual([]);
+  }, 60_000);
+
+  it("opening a card while words are in the box asks no new search", async () => {
+    // A desktop whose mark moves only on a write: opening a card reads its
+    // thread, which writes nothing.
+    const d = desktop({ hylla_kanban_board: () => board });
+    render(<KanbanPage client={d.client} />);
+    const worded = (a: Record<string, unknown>) =>
+      (a.request as BoardSearchRequest).query !== undefined;
+    const searches = () => d.calls("hylla_board_search").filter(worded).length;
+    fireEvent.change(await searchBox(), { target: { value: "card" } });
+    await waitFor(() => expect(searches()).toBe(1));
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: /^Open Card a/ }),
+    );
+    await screen.findByTestId("kanban-card-detail");
+    await waitFor(() =>
+      expect(d.calls("hylla_kanban_card").length).toBeGreaterThan(0),
+    );
+    // Well past the pause after the thread lands.
+    await new Promise((r) => setTimeout(r, SEARCH_PAUSE_MS * 3));
+    expect(searches()).toBe(1);
   }, 60_000);
 
   it("says meaning is getting ready last in the finder, as a passing state, and the words go by themselves once it is ready", async () => {

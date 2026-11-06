@@ -1098,9 +1098,10 @@ pub struct KanbanFreeCard {
     /// Off the board, in the Archived lane.
     #[serde(default)]
     pub archived: bool,
-    /// The latest `work.db` write to anything this card shows, files and
-    /// receipts included: a reader holding the card as of a write has missed
-    /// a change to it exactly when this is later.
+    /// The latest `work.db` write that changed this card, its files included:
+    /// a reader holding the card as of a write has missed a change to it
+    /// exactly when this is later. A read receipt is not a change, so it never
+    /// moves this; receipts reach a reader by their own route.
     #[serde(default)]
     pub touched_seq: i64,
     /// `false` when this read left the texts of the thread out: every entry

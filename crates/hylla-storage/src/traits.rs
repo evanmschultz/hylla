@@ -2807,6 +2807,23 @@ pub trait Storage: Send + Sync {
         Err(StorageError::WorkBoardReadUnsupported)
     }
 
+    /// The newest opening, at one pin, of a file edge hung on each card, on an entry of
+    /// its thread or on an answer to one of its questions: one number per card, so a
+    /// poll learns what changed without mapping any edge. `None` when none hangs there.
+    /// One entry per requested card, in request order. A read receipt is not counted: it
+    /// records who read, not a change to the card.
+    ///
+    /// # Errors
+    /// Storage failure or an adapter without the work board read.
+    async fn work_cards_files_latest(
+        &self,
+        _scope: &Scope,
+        _cards: &[NodeId],
+        _at: Snapshot,
+    ) -> Result<Vec<(NodeId, Option<Snapshot>)>, StorageError> {
+        Err(StorageError::WorkBoardReadUnsupported)
+    }
+
     /// Reads one identity at a temporal pin without hydrating unrelated payloads.
     ///
     /// # Errors

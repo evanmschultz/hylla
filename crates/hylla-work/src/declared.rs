@@ -281,6 +281,30 @@ pub async fn board_search_setting(
     }
 }
 
+/// The modes a search would offer now, read from settings.db alone: a screen
+/// asks this to draw its mode picker, and must not pay a whole board read for
+/// it. Equal to a search's own `modes`, because both come from
+/// [`offered_modes`] over the same setting.
+///
+/// # Errors
+/// A settings.db failure. An unreadable `board.search` row is not one: it
+/// offers keyword alone, as a keyword search reads past it (DL-627).
+pub async fn board_search_offer(
+    settings: Option<&SettingsDb>,
+    cascade: Option<&Cascade>,
+) -> Result<Vec<SearchMode>, BoardSearchRefusal> {
+    let setting = match board_search_setting(settings).await {
+        Ok(setting) => setting,
+        Err(BoardSearchRefusal::Settings(e))
+            if matches!(*e, SettingsError::UnreadableBoardSearch { .. }) =>
+        {
+            None
+        }
+        Err(e) => return Err(e),
+    };
+    Ok(offered_modes(setting.as_ref(), cascade))
+}
+
 /// The board's vector side for a `mode` search. The declaration is checked
 /// first, so a model that cannot be used is named as such; then an index
 /// not made yet is said plainly and never made here: a search is a read,

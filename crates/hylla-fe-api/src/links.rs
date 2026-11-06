@@ -5,8 +5,11 @@
 //! how many candidates match in all, and where the next page starts, so a
 //! page that holds fewer than match is never mistaken for all of them.
 
+use hylla_model::{NodeId, Snapshot};
 use hylla_settings::{FileTrust, SettingsDb, SettingsError};
-use hylla_work::{Changed, Sight, Subject, WorkError, WorkGraph, WorkHead};
+use hylla_work::{
+    Changed, Sight, Subject, WorkEdgeKind, WorkError, WorkGraph, WorkHead, WorkNode, WorkNodeKind,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::dto::{KanbanEntry, KanbanFreeCard};
@@ -228,11 +231,17 @@ pub async fn link_candidates(
             .or(request.column.as_deref()),
         &columns,
     );
-    let head = work.head().await?;
+    // One pin for every read of this page, so each mode reads one board and
+    // only the rows its own candidates need.
+    let at = work.high_water().await?;
 
     let (all, project) = match request.mode {
-        LinkMode::File => file_candidates(work, settings, &head, &sight, &query).await?,
-        LinkMode::Card => (card_candidates(&head, &sight, &query, here.as_ref())?, None),
+        LinkMode::File => file_candidates(work, settings, at, &sight, &query).await?,
+        LinkMode::Card => {
+            let declared: Vec<String> = columns.list().iter().map(|c| c.name.clone()).collect();
+            let open = sight.open_cards_at(work, &declared, at).await?;
+            (card_candidates(open, &query, here.as_ref()), None)
+        }
         LinkMode::Comment => {
             let in_card = request.in_card.as_deref().ok_or(LinksError::NoCardChosen)?;
             // Said as a card that is not there, so the refusal shows nothing
@@ -241,7 +250,7 @@ pub async fn link_candidates(
                 card_id: in_card.to_owned(),
             };
             let id = crate::parse_node_id(in_card).map_err(|_| not_there())?;
-            if !sight.sees(&head, None, Subject::Card(&id))? {
+            if !sight.sees_at(work, at, None, Subject::Card(&id)).await? {
                 return Err(not_there());
             }
             let card = match &here {
@@ -309,12 +318,12 @@ async fn free_card(work: &WorkGraph, card_id: &str) -> Result<KanbanFreeCard, Li
 /// The open project's files that match `query`, best first, and the
 /// project; none when no project is open. A file in an attachments folder is
 /// offered like any other, though git or a dot name leaves its folder out of
-/// the project walk. Only files `sight` sees are offered, each asked before
-/// it is listed.
+/// the project walk. Only files `sight` sees are offered: every project file
+/// lives in one place, so the check is asked once, before any is listed.
 async fn file_candidates(
     work: &WorkGraph,
     settings: &SettingsDb,
-    head: &WorkHead,
+    at: Snapshot,
     sight: &Sight,
     query: &str,
 ) -> Result<(Vec<LinkCandidate>, Option<String>), LinksError> {
@@ -326,7 +335,8 @@ async fn file_candidates(
         })?
         .project;
     let mut files = Vec::new();
-    if let Some(project) = &project {
+    let seen = sight.sees_at(work, at, None, Subject::ProjectFile).await?;
+    if let Some(project) = project.as_ref().filter(|_| seen) {
         let folders = hylla_work::new_file::declared_attachment_folders(settings, project).await?;
         let folders = folders
             .inside()
@@ -361,9 +371,6 @@ async fn file_candidates(
                 continue;
             };
             let path = camino::Utf8Path::new(project).join(&rel);
-            if !sight.sees(head, None, Subject::ProjectFile)? {
-                continue;
-            }
             group.push((
                 at,
                 LinkCandidate::File {
@@ -377,38 +384,31 @@ async fn file_candidates(
     Ok((files, project))
 }
 
-/// The board's open cards that match `query`, best first, never `here`, the
-/// card being written on, and only those `sight` sees, each asked before its
-/// title is read.
+/// The open cards that match `query`, best first, never `here`, the card
+/// being written on. `open` holds only the cards the reader sees
+/// ([`Sight::open_cards_at`]), each asked before its title was read.
 fn card_candidates(
-    head: &WorkHead,
-    sight: &Sight,
+    open: Vec<WorkNode>,
     query: &str,
     here: Option<&KanbanFreeCard>,
-) -> Result<Vec<LinkCandidate>, LinksError> {
+) -> Vec<LinkCandidate> {
     let mut cards: Vec<(u8, String, String, String)> = Vec::new();
-    for id in head.ids_of(hylla_work::WorkNodeKind::Card) {
+    for c in open {
         // A link from a card to itself goes nowhere it is not already.
-        if here.is_some_and(|h| h.id == id.as_str())
-            || !sight.sees(head, None, Subject::Card(&id))?
-        {
-            continue;
-        }
-        let c = head.node(&id)?;
-        if c.archived {
+        if here.is_some_and(|h| h.id == c.id.as_str()) || c.archived {
             continue;
         }
         let Some(column) = c.column else { continue };
         let title = c.title.unwrap_or_default();
         if let Some(at) = rank(query, &title, "") {
-            cards.push((at, title, id.as_str().to_owned(), column));
+            cards.push((at, title, c.id.as_str().to_owned(), column));
         }
     }
     cards.sort();
-    Ok(cards
+    cards
         .into_iter()
         .map(|(_, title, id, column)| LinkCandidate::Card { id, title, column })
-        .collect())
+        .collect()
 }
 
 /// The entries on `card` that match `query`, best first: its comments, each
@@ -520,17 +520,17 @@ pub async fn link_status(
         card_id: card_id.to_owned(),
     };
     let id = crate::parse_node_id(card_id).map_err(|_| not_a_card())?;
-    match work.node(&id).await {
-        Ok(node) if node.kind == hylla_work::WorkNodeKind::Card => {}
-        Ok(_) | Err(WorkError::Storage(hylla_storage::StorageError::NodeNotFound { .. })) => {
-            return Err(not_a_card());
-        }
-        Err(other) => return Err(other.into()),
+    // The card's own thread, read together at one pin: no other card's row,
+    // and no round trip per entry.
+    let at = work.high_water().await?;
+    if work.card_at(&id, at).await?.is_none() {
+        return Err(not_a_card());
     }
+    let head = work.card_thread_head_at(&id, at).await?;
     let mut ids = Vec::new();
     let mut trusted = Vec::new();
     let mut files = Vec::new();
-    for node in work.card_files(&id).await? {
+    for node in thread_files(&head, &id)? {
         let file = file_of(&node)?;
         if file.pinned().is_none() {
             continue;
@@ -568,6 +568,280 @@ pub async fn link_status(
     })
 }
 
+/// The files on `card` and on each entry of its thread, in thread order: the
+/// card's own, then each entry's, an answer's before its question's.
+fn thread_files(head: &WorkHead, card: &NodeId) -> Result<Vec<WorkNode>, WorkError> {
+    let mut thread = vec![card.clone()];
+    for entry in head.sources_into(card, WorkEdgeKind::On) {
+        if WorkNodeKind::of_id(&entry) == Some(WorkNodeKind::Question) {
+            thread.extend(head.sources_into(&entry, WorkEdgeKind::Answers));
+        }
+        thread.push(entry);
+    }
+    let mut files = Vec::new();
+    for on in &thread {
+        files.extend(head.attachments_of(on)?);
+    }
+    Ok(files)
+}
+
 #[cfg(test)]
 #[path = "links_tests.rs"]
 mod tests;
+
+/// What the picker and a card's link status read, counted on a real
+/// `work.db` file beside a growing board.
+#[cfg(test)]
+mod read_cost_tests {
+    use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
+    use hylla_ingest::testing::git_repo::GitRepo;
+    use hylla_work::{Author, NewWorkNode};
+
+    use super::*;
+    use crate::card_write::{card_comment, card_create};
+    use crate::dto::{
+        CardCommentRequest, CardCreateRequest, LinkLines, LinkRequest, LinkRequestTarget,
+    };
+
+    struct World {
+        _data: tempfile::TempDir,
+        _project: tempfile::TempDir,
+        repo: GitRepo,
+        work: WorkGraph,
+        settings: SettingsDb,
+        made: usize,
+    }
+
+    /// A file-backed board, so its reads are counted, and an open project
+    /// apart from Hylla's own data folder.
+    async fn world() -> World {
+        let data = tempfile::tempdir().expect("data folder");
+        let project = tempfile::tempdir().expect("project folder");
+        let root = std::fs::canonicalize(project.path())
+            .expect("canonical")
+            .join("project");
+        std::fs::create_dir(&root).expect("project");
+        let repo = GitRepo::init(&root);
+        let files: [(&str, &[u8]); 2] = [
+            ("src/lib.rs", b"line 1\nline 2\nline 3\n"),
+            ("README.md", b"# Read\n"),
+        ];
+        repo.commit("main", None, &files);
+        repo.checkout("main", &files);
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("write policy"));
+        cascade.push(Layer::defaults(WORK_LIMITS_DEFAULTS_TOML).expect("limits"));
+        let path =
+            camino::Utf8PathBuf::from_path_buf(data.path().join("work.db")).expect("utf8 path");
+        let work = WorkGraph::open_at(&path, &cascade)
+            .await
+            .expect("file work graph");
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_attachment_limits()
+            .await
+            .expect("limits");
+        settings
+            .seed_default_attachment_folder()
+            .await
+            .expect("folder");
+        settings
+            .board_recipients_set(&hylla_settings::BoardRecipients {
+                default: vec!["planner".to_owned()],
+            })
+            .await
+            .expect("recipients");
+        settings
+            .vocab_column_declare("todo", 1000)
+            .await
+            .expect("todo");
+        settings
+            .open_project_set(Some(root.to_str().expect("utf8")))
+            .await
+            .expect("open project");
+        World {
+            _data: data,
+            _project: project,
+            repo,
+            work,
+            settings,
+            made: 0,
+        }
+    }
+
+    fn person() -> Author {
+        Author::new("developer").expect("author")
+    }
+
+    impl World {
+        async fn card(&self, key: &str) -> String {
+            card_create(
+                &self.work,
+                &self.settings,
+                &person(),
+                CardCreateRequest {
+                    key: key.to_owned(),
+                    title: format!("Card {key}"),
+                    body: String::new(),
+                    column: "todo".to_owned(),
+                    to: Some(vec!["planner".to_owned()]),
+                    attachments: Vec::new(),
+                    links: Vec::new(),
+                },
+            )
+            .await
+            .expect("card")
+            .card_id
+        }
+
+        /// Other cards, each with a thread, until there are `upto`.
+        async fn others(&mut self, upto: usize) {
+            for index in self.made..upto {
+                let other = self.card(&format!("other-{index}")).await;
+                let other = crate::parse_node_id(&other).expect("other id");
+                for entry in 0..2 {
+                    self.work
+                        .create(
+                            NewWorkNode {
+                                kind: WorkNodeKind::Comment,
+                                key: format!("other-thread-{index}-{entry}"),
+                                author: Author::new(format!("writer-{index}")).expect("writer"),
+                                body: "Another card's thread. ".repeat(32),
+                                to: vec!["planner".to_owned()],
+                            },
+                            &[(WorkEdgeKind::On, other.clone())],
+                        )
+                        .await
+                        .expect("other thread entry");
+                }
+            }
+            self.made = self.made.max(upto);
+        }
+
+        fn rows(&self) -> u64 {
+            self.work
+                .reader_payload_row_count()
+                .expect("real adapter observer")
+        }
+
+        async fn pick(&self, mode: LinkMode, here: &str) -> LinkCandidates {
+            link_candidates(
+                &self.work,
+                &self.settings,
+                LinkCandidatesRequest {
+                    mode,
+                    in_card: Some(here.to_owned()),
+                    card_id: Some(here.to_owned()),
+                    column: None,
+                    query: String::new(),
+                    cursor: None,
+                    limit: 50,
+                },
+            )
+            .await
+            .expect("a page")
+        }
+    }
+
+    /// Asserts every measured row count equals the one beside no other card.
+    fn flat(what: &str, measured: &[(usize, u64)]) {
+        let (_, alone) = measured[0];
+        for &(unrelated, rows) in measured {
+            assert_eq!(
+                rows, alone,
+                "beside {unrelated} other cards {what} read {rows} rows; \
+                 beside none it read {alone}: {measured:?}"
+            );
+        }
+    }
+
+    /// A file pick and a comment pick read only the card being written on,
+    /// never another card's row, so each keystroke costs the same on a board
+    /// of any size.
+    #[tokio::test]
+    async fn a_file_or_comment_pick_reads_no_row_of_another_card() {
+        let mut w = world().await;
+        let here = w.card("here").await;
+        card_comment(
+            &w.work,
+            &w.settings,
+            &person(),
+            CardCommentRequest {
+                card_id: here.clone(),
+                key: "said".to_owned(),
+                text: "Something to link to.".to_owned(),
+                to: Some(vec!["planner".to_owned()]),
+                attachments: Vec::new(),
+                markups: Vec::new(),
+                label: None,
+                links: Vec::new(),
+            },
+        )
+        .await
+        .expect("comment");
+        let mut files = Vec::new();
+        let mut comments = Vec::new();
+        for unrelated in [0, 16, 64] {
+            w.others(unrelated).await;
+            let before = w.rows();
+            let page = w.pick(LinkMode::File, &here).await;
+            files.push((unrelated, w.rows() - before));
+            assert!(!page.items.is_empty(), "the project's files are offered");
+            let before = w.rows();
+            let page = w.pick(LinkMode::Comment, &here).await;
+            comments.push((unrelated, w.rows() - before));
+            assert_eq!(page.items.len(), 1, "the one comment: {page:?}");
+        }
+        flat("a file pick", &files);
+        flat("a comment pick", &comments);
+    }
+
+    /// A card's link status reads its own thread and files, and no row of
+    /// another card, however many there are.
+    #[tokio::test]
+    async fn a_cards_link_status_reads_no_row_of_another_card() {
+        let mut w = world().await;
+        let card = w.card("status").await;
+        card_comment(
+            &w.work,
+            &w.settings,
+            &person(),
+            CardCommentRequest {
+                card_id: card.clone(),
+                key: "linked".to_owned(),
+                text: "[lines](./ref/r1)".to_owned(),
+                to: Some(vec!["planner".to_owned()]),
+                attachments: Vec::new(),
+                markups: Vec::new(),
+                label: None,
+                links: vec![LinkRequest {
+                    key: "r1".to_owned(),
+                    target: LinkRequestTarget::File {
+                        path: w
+                            .repo
+                            .root()
+                            .join("src/lib.rs")
+                            .to_str()
+                            .expect("utf8")
+                            .to_owned(),
+                        lines: Some(LinkLines { start: 1, end: 2 }),
+                        branch: None,
+                    },
+                }],
+            },
+        )
+        .await
+        .expect("comment with a file link");
+        let mut measured = Vec::new();
+        for unrelated in [0, 16, 64] {
+            w.others(unrelated).await;
+            let before = w.rows();
+            let status = link_status(&w.work, &w.settings, &card)
+                .await
+                .expect("status");
+            measured.push((unrelated, w.rows() - before));
+            assert_eq!(status.files.len(), 1, "the one linked file: {status:?}");
+        }
+        flat("a card's link status", &measured);
+    }
+}

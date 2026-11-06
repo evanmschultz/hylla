@@ -1007,9 +1007,13 @@ pub async fn link_read(
     let id = attachment_node_id(attachment_id)?;
     // A link opens only what its reader may see, asked of the one access
     // check before the file is read (DL-691 item 3); one it may not is
-    // said as no attachment at all.
-    let head = work.head().await?;
-    if !Sight::person().sees(&head, None, Subject::Attachment(&id))? {
+    // said as no attachment at all. The check reads only where the file
+    // lives, so opening a link costs the same on any board.
+    let at = work.high_water().await?;
+    if !Sight::person()
+        .sees_at(work, at, None, Subject::Attachment(&id))
+        .await?
+    {
         return Err(KanbanBoardError::Work(WorkError::UnknownAttachment {
             id: attachment_id.to_owned(),
         }));
@@ -5152,6 +5156,103 @@ mod tests {
         let gone = work.create_card(free_card("gone"), &cols).await.unwrap();
         work.delete_card(&gone).await.unwrap();
         assert_eq!(referrer_name(&work, &gone.id).await.unwrap(), None);
+    }
+
+    /// Opening a link checks where its file lives, on its comment's card, and
+    /// reads no row of any other card, so it costs the same on a board of any
+    /// size. The file is untrusted, so the open answers the trust question.
+    #[tokio::test]
+    async fn opening_a_link_reads_no_row_of_another_card() {
+        use hylla_config::{
+            Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML,
+        };
+        let data = tempfile::tempdir().expect("owned work database");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(data.path().join("work.db")).expect("utf8 path");
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("write policy"));
+        cascade.push(Layer::defaults(WORK_LIMITS_DEFAULTS_TOML).expect("limits"));
+        let work = WorkGraph::open_at(&path, &cascade)
+            .await
+            .expect("file work graph");
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_attachment_limits()
+            .await
+            .expect("limits");
+        let cols = hylla_work::DeclaredColumns::new(["todo"]).expect("columns");
+        let card = work
+            .create_card(free_card("linked"), &cols)
+            .await
+            .expect("card");
+        let comment = work
+            .create(
+                node(WorkNodeKind::Comment, "c", "see"),
+                &[(WorkEdgeKind::On, card.id.clone())],
+            )
+            .await
+            .expect("comment");
+        let dir = tempfile::tempdir().expect("file folder");
+        let pdf = dir.path().join("paper.pdf");
+        std::fs::write(&pdf, b"%PDF-1.7\nfirst").expect("file");
+        let policy = hylla_work::AttachPolicy::new(
+            hylla_settings::shipped_attachment_limits()
+                .expect("shipped limits")
+                .max_bytes,
+        );
+        let attached = work
+            .attach(
+                &comment.id,
+                Author::new("research-agent").expect("author"),
+                hylla_work::AttachmentFile::probe(&pdf, None, &policy).expect("probe"),
+            )
+            .await
+            .expect("attached");
+        let id = attached.id.as_str().to_owned();
+        // (other cards, rows the open read)
+        let mut measured: Vec<(usize, u64)> = Vec::new();
+        let mut created = 0;
+        for unrelated in [0, 16, 64] {
+            for index in created..unrelated {
+                let other = work
+                    .create_card(free_card(&format!("other-{index}")), &cols)
+                    .await
+                    .expect("other card");
+                for entry in 0..2 {
+                    work.create(
+                        node(
+                            WorkNodeKind::Comment,
+                            &format!("other-thread-{index}-{entry}"),
+                            &"Another card's thread. ".repeat(32),
+                        ),
+                        &[(WorkEdgeKind::On, other.id.clone())],
+                    )
+                    .await
+                    .expect("other thread entry");
+                }
+            }
+            created = unrelated;
+            let before = work
+                .reader_payload_row_count()
+                .expect("real adapter observer");
+            let read = link_read(&work, &settings, &id).await.expect("opened");
+            measured.push((
+                unrelated,
+                work.reader_payload_row_count().expect("rows") - before,
+            ));
+            assert!(
+                matches!(read, LinkRead::TrustRequired { .. }),
+                "an untrusted file asks first: {read:?}"
+            );
+        }
+        let (_, alone) = measured[0];
+        for &(unrelated, rows) in &measured {
+            assert_eq!(
+                rows, alone,
+                "beside {unrelated} other cards opening a link read {rows} rows; \
+                 beside none it read {alone}: {measured:?}"
+            );
+        }
     }
 
     #[test]

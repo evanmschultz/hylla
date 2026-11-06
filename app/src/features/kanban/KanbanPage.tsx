@@ -521,7 +521,7 @@ export default function KanbanPage({
   const [sort, setSort] = useBoardSort();
   const [filter, setFilter] = useState<BoardFilter>(NO_FILTER);
   const [searchMode, setSearchMode] = useState<BoardSearchMode>("keyword");
-  const search = useBoardSearch(seam, filter.text, searchMode, board);
+  const search = useBoardSearch(seam, filter.text, searchMode, reads);
   // Said when a mode the person chose stops being offered.
   const [modeNotice, setModeNotice] = useState<string | null>(null);
   // The person chose to search by meaning, so the finder keeps a line for

@@ -210,6 +210,9 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         settings_cmds::hylla_kanban_archived("request"),
         settings_cmds::hylla_board_sync_settings(),
         settings_cmds::hylla_board_search("request"),
+        // What a search would offer, read from settings alone: the finder
+        // asks it on every focus, and no board read may ride on that.
+        settings_cmds::hylla_board_search_offer(),
         settings_cmds::hylla_board_search_retry(),
         settings_cmds::hylla_board_delivery_settings_get(),
         settings_cmds::hylla_board_delivery_settings_set("settings"),
@@ -1597,6 +1600,15 @@ mod tests {
             "vector is refused naming the setting: {refused}"
         );
         pairs.push(("hylla_board_search(vector)", r, d));
+        // The finder's mode picker asks what is offered on every focus; the
+        // phone reads the desktop's answer, equal to a search's own `modes`.
+        let r = p.call("hylla_board_search_offer", json!({})).await;
+        let d = seen_typed(settings_cmds::hylla_board_search_offer(st()).await);
+        assert!(
+            matches!(&r, Ok(v) if *v == json!({"modes": ["keyword"]})),
+            "{r:?}"
+        );
+        pairs.push(("hylla_board_search_offer", r, d));
         // "Try again" for meaning search reaches the desktop's runner from
         // the phone as from the desktop.
         let r = p.call("hylla_board_search_retry", json!({})).await;

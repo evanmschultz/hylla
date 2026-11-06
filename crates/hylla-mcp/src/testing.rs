@@ -643,6 +643,15 @@ impl Storage for Faulty {
         facts
     }
 
+    async fn work_cards_files_latest(
+        &self,
+        scope: &Scope,
+        cards: &[NodeId],
+        at: Snapshot,
+    ) -> Result<Vec<(NodeId, Option<Snapshot>)>, StorageError> {
+        self.inner.work_cards_files_latest(scope, cards, at).await
+    }
+
     fn work_addressed_ids(
         &self,
         scope: Scope,

@@ -845,14 +845,20 @@ pub async fn finish_decided(
     settings: &SettingsDb,
     developer: &Author,
 ) -> Result<Vec<NodeId>, WorkError> {
-    let head = work.head().await?;
+    // It runs after every decision and answer, so it reads only the pending
+    // requests' ids and settings.db; a request's own row is read only once a
+    // decision is found on it. The pending-id read already leaves out every
+    // answered request at the pin, so a head holding no answer edge is enough.
+    let at = work.high_water().await?;
+    let head = work.recipient_items_head_at(Vec::new(), at).await?;
     let ahead = DecisionsAhead::read(work, &head, settings).await?;
     if ahead.is_empty() {
         return Ok(Vec::new());
     }
     let mut unfinished = Vec::new();
     for (id, decided) in ahead.by_question {
-        unfinished.push((head.node(&id)?, decided.decision, decided.to));
+        let question = crate::decode(&work.storage.get_node_at(&work.scope, &id, at).await?)?;
+        unfinished.push((question, decided.decision, decided.to));
     }
     let columns = crate::board_columns(settings)
         .await

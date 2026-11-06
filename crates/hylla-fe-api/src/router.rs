@@ -317,6 +317,7 @@ pub fn router(state: RouterState) -> Router {
         .route("/kanban_archived", post(kanban_archived_route))
         .route("/board_sync_settings", get(board_sync_settings_route))
         .route("/board_search", post(board_search_route))
+        .route("/board_search_offer", get(board_search_offer_route))
         .route("/board_search_retry", post(board_search_retry_route))
         .route(
             "/board_delivery_settings",
@@ -897,6 +898,17 @@ async fn board_search_route(
             crate::board_search::board_search(&state.work, &state.settings, cascade, req).await?
         }
     }))
+}
+
+/// `GET /board_search_offer`: `{ "modes": [ … ] }`, the modes a search would
+/// offer now, read from settings.db alone.
+async fn board_search_offer_route(
+    State(state): State<RouterState>,
+) -> Result<Json<crate::board_search::BoardSearchOffer>, BoardSearchHttpError> {
+    Ok(Json(
+        crate::board_search::board_search_offer(&state.settings, state.board_cascade.as_deref())
+            .await?,
+    ))
 }
 
 /// `POST /board_search_retry`: the person's "Try again" after meaning search
@@ -4493,6 +4505,9 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{found}");
         assert_eq!(found["cards"][0]["key"], "h");
         assert_eq!(found["modes"], serde_json::json!(["keyword"]));
+        let (status, offer) = call("GET", "/board_search_offer", "").await;
+        assert_eq!(status, StatusCode::OK, "{offer}");
+        assert_eq!(offer, serde_json::json!({ "modes": found["modes"] }));
 
         let (status, refused) = call(
             "POST",

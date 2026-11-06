@@ -718,6 +718,15 @@ impl Storage for StorageAdapter {
         self.0.work_card_facts_of(scope, cards, at).await
     }
 
+    async fn work_cards_files_latest(
+        &self,
+        scope: &Scope,
+        cards: &[NodeId],
+        at: hylla_model::Snapshot,
+    ) -> Result<Vec<(NodeId, Option<hylla_model::Snapshot>)>, StorageError> {
+        self.0.work_cards_files_latest(scope, cards, at).await
+    }
+
     fn work_addressed_ids(
         &self,
         scope: Scope,

@@ -115,8 +115,9 @@ async fn node_version_at_keeps_identity_and_history_at_each_pin_after_reopen() {
 
 /// The board sync's change check reads `cards_touched_at` for every card, and the
 /// card it sends carries `card_touched` from its thread: if the two ever differ, a
-/// reader's digest misses or a change never travels. Files and receipts on the
-/// card, on an entry and on an answer each move it; a deleted card leaves it.
+/// reader's digest misses or a change never travels. Files on the card, on an
+/// entry and on an answer each move it; a receipt on an entry or an answer moves
+/// neither, because reading never touches a card; a deleted card leaves it.
 #[tokio::test]
 async fn cards_touched_matches_each_cards_thread_at_every_pin() {
     use hylla_work::{AttachPolicy, AttachmentFile, ReceiptStage};
@@ -184,15 +185,19 @@ async fn cards_touched_matches_each_cards_thread_at_every_pin() {
         .await
         .unwrap();
     pins.push(work.high_water().await.unwrap());
-    // Each satellite lands after the thread's last entry, so only it can move the seq.
+    // Each receipt and file lands after the thread's last entry, so only it could
+    // move the seq. The receipts land before any file, so at their pins no card
+    // may be moved past its thread.
+    let mut receipt_pins = Vec::new();
     work.record_receipt(&comment.id, &who("reader"), ReceiptStage::Received)
         .await
         .unwrap();
-    pins.push(work.high_water().await.unwrap());
+    receipt_pins.push(work.high_water().await.unwrap());
     work.record_receipt(&answer.id, &who("writer"), ReceiptStage::Delivered)
         .await
         .unwrap();
-    pins.push(work.high_water().await.unwrap());
+    receipt_pins.push(work.high_water().await.unwrap());
+    pins.extend(receipt_pins.iter().copied());
     work.attach(&comment.id, who("writer"), file())
         .await
         .unwrap();
@@ -212,7 +217,7 @@ async fn cards_touched_matches_each_cards_thread_at_every_pin() {
     work.delete_card(&gone).await.unwrap();
     pins.push(work.high_water().await.unwrap());
 
-    let mut moved_by_satellite = 0;
+    let mut moved_by_file = 0;
     for pin in pins {
         let facts = every_card(&work, pin).await.unwrap();
         let touched = work.cards_touched_at(&facts, pin).await.unwrap();
@@ -227,13 +232,24 @@ async fn cards_touched_matches_each_cards_thread_at_every_pin() {
         for id in cards {
             let expected = head.card_touched(&id).unwrap();
             assert_eq!(touched[&id], expected, "{id} at {pin:?}");
-            if expected > head.thread_latest(&id).unwrap() {
-                moved_by_satellite += 1;
+            let thread = head.thread_latest(&id).unwrap();
+            if receipt_pins.contains(&pin) {
+                assert_eq!(expected, thread, "a receipt touched {id} at {pin:?}");
+            }
+            if expected > thread {
+                moved_by_file += 1;
             }
         }
+        if receipt_pins.contains(&pin) {
+            // The receipt is really there, so the check above saw one.
+            assert!(
+                !head.receipts_of(&comment.id).unwrap().is_empty(),
+                "no receipt at {pin:?}"
+            );
+        }
     }
-    // Positive control: the satellites really did move seqs past the facts' own.
-    assert!(moved_by_satellite >= 4, "{moved_by_satellite}");
+    // Positive control: the files really did move seqs past the facts' own.
+    assert!(moved_by_file >= 4, "{moved_by_file}");
 }
 
 #[tokio::test]

@@ -77,6 +77,12 @@ export type ComposerLinking = {
 const PAGE_LIMIT = 50;
 
 /**
+ * How long, in ms, the query must rest before it is asked: a burst of keys
+ * asks once, for the words it ends on, and a person reads no lag.
+ */
+export const QUERY_REST_MS = 160;
+
+/**
  * Whether going from `prev` to `next` was one `[` typed right after
  * another, the caret now after both.
  */
@@ -542,20 +548,32 @@ export function LinkPicker({
   const page = shown !== null && shown.k === listKey ? shown.page : null;
   // Only the newest ask's answer is shown.
   const asked = useRef(0);
+  // The list the last ask was of: a new list is asked at once, and only
+  // typing in the same list waits for the query to rest.
+  const askedOf = useRef<typeof ask | null>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: `listKey` changes with `ask`.
   useEffect(() => {
-    const n = ++asked.current;
-    ask(query).then(
-      (p) => {
-        if (n !== asked.current) return;
-        setPage({ n, q: query, k: listKey, page: p });
-        setFailed(null);
-      },
-      (e: unknown) => {
-        if (n !== asked.current) return;
-        setFailed(wordsOf(e));
-      },
-    );
+    const send = (): void => {
+      const n = ++asked.current;
+      ask(query).then(
+        (p) => {
+          if (n !== asked.current) return;
+          setPage({ n, q: query, k: listKey, page: p });
+          setFailed(null);
+        },
+        (e: unknown) => {
+          if (n !== asked.current) return;
+          setFailed(wordsOf(e));
+        },
+      );
+    };
+    if (askedOf.current !== ask) {
+      askedOf.current = ask;
+      send();
+      return;
+    }
+    const rest = setTimeout(send, QUERY_REST_MS);
+    return () => clearTimeout(rest);
   }, [ask, query]);
   const [loadingMore, setLoadingMore] = useState(false);
   const showMore = (): void => {

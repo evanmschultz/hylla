@@ -33,7 +33,7 @@ pub use board::{
     check_entry_label, taken_off,
 };
 pub use declared::{
-    BoardSearchAnswer, BoardSearchRefusal, BoardSearchRequest, IndexFailCause,
+    BoardSearchAnswer, BoardSearchRefusal, BoardSearchRequest, IndexFailCause, board_search_offer,
     board_search_setting, check_board_search, declare_board_search, declare_board_search_unready,
     offered_modes, ready_board_search, ready_declared_board_search, search_board_as_declared,
     search_board_withholding,
@@ -2607,6 +2607,15 @@ impl WorkGraph {
         self.file
             .as_ref()
             .map(|store| store.reader_payload_row_count())
+    }
+
+    /// Edge rows mapped by the owned adapter, including buffered rows.
+    /// `None` means supplied storage has no observer here.
+    #[must_use]
+    pub fn reader_edge_row_count(&self) -> Option<u64> {
+        self.file
+            .as_ref()
+            .map(|store| store.reader_edge_row_count())
     }
 
     /// Successful CAS transactions observed by the owned adapter.

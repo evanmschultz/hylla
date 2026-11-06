@@ -1,7 +1,8 @@
 //! Selected-card hydration on the shared desktop and phone fe-api path.
 //!
 //! Direct fe-api calls do not prove IPC, phone transport or latency. The real
-//! adapter counts payload rows, not compact facts, edges, SQLite VM work or settings.
+//! adapter counts payload rows and mapped edge rows, not compact facts, SQLite VM
+//! work or settings.
 
 #![cfg(feature = "work-board")]
 
@@ -10,6 +11,8 @@ mod big_board;
 
 use hylla_fe_api::board_sync::kanban_board_since;
 use hylla_fe_api::work_board::{kanban_card, kanban_card_now};
+use hylla_fe_api::{KanbanBoardChanges, KanbanBoardSinceRequest};
+use hylla_model::NodeId;
 use hylla_settings::SettingsDb;
 use hylla_work::{Author, NewWorkNode, WorkEdgeKind, WorkGraph, WorkNodeKind};
 
@@ -18,13 +21,13 @@ fn rows(work: &WorkGraph) -> u64 {
         .expect("real SQLite payload observer")
 }
 
-/// Every board view on the desktop and the phone keeps up through this read
-/// after each write. One comment on a large board must cost about one card
-/// open, never the board: no other card's thread and no card's history.
-#[tokio::test]
-async fn a_poll_after_one_comment_reads_only_the_changed_cards_thread() {
-    let fixture = big_board::settled_board().await;
-    let work = &fixture.work;
+fn edges(work: &WorkGraph) -> u64 {
+    work.reader_edge_row_count()
+        .expect("real SQLite edge observer")
+}
+
+/// Every column the fixture spreads its cards over, declared as the app holds them.
+async fn board_settings() -> SettingsDb {
     let settings = SettingsDb::open_in_memory().await.expect("settings");
     for column in big_board::SPREAD_COLUMNS
         .into_iter()
@@ -35,16 +38,20 @@ async fn a_poll_after_one_comment_reads_only_the_changed_cards_thread() {
             .await
             .expect("column");
     }
-    let first = kanban_board_since(
-        work,
-        &settings,
-        None,
-        &hylla_fe_api::KanbanBoardSinceRequest::default(),
-    )
-    .await
-    .expect("whole answer");
+    settings
+}
+
+/// A whole answer, then one comment on `target`: the whole answer, and the request
+/// of the poll that follows it.
+async fn one_comment_after_a_whole_answer(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    target: &NodeId,
+) -> (KanbanBoardChanges, KanbanBoardSinceRequest) {
+    let first = kanban_board_since(work, settings, None, &KanbanBoardSinceRequest::default())
+        .await
+        .expect("whole answer");
     assert_eq!(first.since, 0);
-    let target = fixture.seeded.newer.clone();
     work.create(
         NewWorkNode {
             kind: WorkNodeKind::Comment,
@@ -57,11 +64,24 @@ async fn a_poll_after_one_comment_reads_only_the_changed_cards_thread() {
     )
     .await
     .expect("comment");
-    let ask = hylla_fe_api::KanbanBoardSinceRequest {
+    let ask = KanbanBoardSinceRequest {
         since: first.at,
         store_id: Some(first.store_id.clone()),
         held: first.held.clone(),
     };
+    (first, ask)
+}
+
+/// Every board view on the desktop and the phone keeps up through this read
+/// after each write. One comment on a large board must cost about one card
+/// open, never the board: no other card's thread and no card's history.
+#[tokio::test]
+async fn a_poll_after_one_comment_reads_only_the_changed_cards_thread() {
+    let fixture = big_board::settled_board().await;
+    let work = &fixture.work;
+    let settings = board_settings().await;
+    let target = fixture.seeded.newer.clone();
+    let (first, ask) = one_comment_after_a_whole_answer(work, &settings, &target).await;
     let before = rows(work);
     let changes = kanban_board_since(work, &settings, None, &ask)
         .await
@@ -100,20 +120,57 @@ async fn a_poll_after_one_comment_reads_only_the_changed_cards_thread() {
     );
 }
 
+/// Finding which cards changed must not walk the board's edges: a poll after one
+/// comment maps about the edges one card open maps, never every card's files and
+/// receipts.
+#[tokio::test]
+async fn a_poll_after_one_comment_maps_no_board_wide_edges() {
+    let fixture = big_board::settled_board().await;
+    let work = &fixture.work;
+    let settings = board_settings().await;
+    let target = fixture.seeded.newer.clone();
+    let (_first, ask) = one_comment_after_a_whole_answer(work, &settings, &target).await;
+
+    let before = edges(work);
+    let changes = kanban_board_since(work, &settings, None, &ask)
+        .await
+        .expect("changes");
+    let poll_edges = edges(work) - before;
+    assert_eq!(
+        changes
+            .free_cards
+            .iter()
+            .map(|card| card.id.as_str())
+            .collect::<Vec<_>>(),
+        [target.as_str()],
+        "the poll still finds the changed card"
+    );
+
+    let before = edges(work);
+    kanban_card(work, target.as_str()).await.expect("card open");
+    let open_edges = edges(work) - before;
+    let before = edges(work);
+    work.head().await.expect("broad-read positive control");
+    let broad_edges = edges(work) - before;
+    // The poll's own pending-request and decision reads, which a card open does not
+    // make. An oracle for board-wide walks, never a capacity limit.
+    let budget = open_edges + 16;
+    eprintln!("poll edge rows: poll={poll_edges} card_open={open_edges} broad={broad_edges}");
+    assert!(
+        broad_edges > big_board::RECEIPTS as u64,
+        "observer must detect a broad edge read"
+    );
+    assert!(
+        poll_edges <= budget,
+        "a poll after one comment mapped {poll_edges} edges; budget={budget}"
+    );
+}
+
 #[tokio::test]
 async fn desktop_and_phone_card_open_reads_only_the_selected_thread() {
     let fixture = big_board::settled_board().await;
     let work = &fixture.work;
-    let settings = SettingsDb::open_in_memory().await.expect("settings");
-    for column in big_board::SPREAD_COLUMNS
-        .into_iter()
-        .chain([big_board::MOVE_COLUMN])
-    {
-        settings
-            .vocab_column_declare(column, 1000)
-            .await
-            .expect("column");
-    }
+    let settings = board_settings().await;
     let target = fixture.seeded.newer.to_string();
     let before = rows(work);
     let projected = kanban_card_now(work, &settings, &target)

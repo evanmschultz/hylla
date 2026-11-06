@@ -2224,6 +2224,10 @@ mod tests {
             Inherited::Refuses("work-board-read-unsupported"),
         ),
         (
+            "work_cards_files_latest",
+            Inherited::Refuses("work-board-read-unsupported"),
+        ),
+        (
             "work_pending_request_ids",
             Inherited::Refuses("work-board-read-unsupported"),
         ),
@@ -2648,6 +2652,13 @@ mod tests {
                         band,
                     )
                     .await,
+                ),
+                "work-board-read-unsupported",
+            ),
+            (
+                door(
+                    "work_cards_files_latest",
+                    view.work_cards_files_latest(&scope, &[], band).await,
                 ),
                 "work-board-read-unsupported",
             ),

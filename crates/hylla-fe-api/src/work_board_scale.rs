@@ -268,6 +268,15 @@ impl Storage for CallCount {
         self.call();
         self.inner.work_card_facts_of(scope, cards, at).await
     }
+    async fn work_cards_files_latest(
+        &self,
+        scope: &Scope,
+        cards: &[NodeId],
+        at: Snapshot,
+    ) -> Result<Vec<(NodeId, Option<Snapshot>)>, StorageError> {
+        self.call();
+        self.inner.work_cards_files_latest(scope, cards, at).await
+    }
     fn work_pending_request_ids(
         &self,
         scope: Scope,
