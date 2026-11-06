@@ -121,6 +121,10 @@ async fn seeded_settings(dir: &tempfile::TempDir) -> SettingsDb {
         .await
         .expect("shape");
     settings
+        .seed_default_board_delivery()
+        .await
+        .expect("delivery policy");
+    settings
         .board_recipients_set(&BoardRecipients { default: to_me() })
         .await
         .expect("recipients");
