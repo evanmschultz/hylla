@@ -1278,6 +1278,7 @@ function linkOpener(
       }
       // A person is not a link; what the reader may not see opens nothing.
       case "person":
+      case "missing":
       case "unseen":
         return null;
     }

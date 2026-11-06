@@ -2131,6 +2131,11 @@ pub enum KanbanLinkTarget {
         /// The card's work-graph id.
         id: String,
     },
+    /// A deleted card whose stored link must remain visible.
+    Missing {
+        /// The stored target work-graph id.
+        id: String,
+    },
     /// A comment, question, answer or outcome, and the card it is on.
     Comment {
         /// The entry's work-graph id.
