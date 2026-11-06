@@ -21686,7 +21686,7 @@ failed tier; a merge lands with hosted CI red.
 Broken if: a rare edge case holds a merge; a slow, unsafe or core-breaking change merges; a ready
 piece waits for a big batch; an edge case is turned off with no card or no code comment.
 
-## DL-767 · HYLLA.MD, SPEC.MD AND DOCS/CONSTITUTION ARE DELETED; THE BOARD CONSTITUTIONS AND SKILLS ARE THE RULE HOME (dev-ruled 2026-11-05, card delete-hylla-spec-md-research-2026-11-05; carries out DL-755 item 1 and DL-731)
+## DL-767 · HYLLA.MD, SPEC.MD AND DOCS/CONSTITUTION ARE DELETED; THE BOARD CONSTITUTIONS AND SKILLS ARE THE RULE HOME (developer ruled the delete 2026-11-05 on card delete-hylla-spec-md-research-2026-11-05 and its clean-up questions; items 3 and 5 are orch's implementation rulings; carries out DL-755 item 1 and DL-731)
 
 1. **`HYLLA.md`, `SPEC.md` and every file under `docs/constitution/` are deleted.** Git history is
    their archive (DL-540). Nothing recreates them, and no other parallel instruction file replaces
@@ -21701,7 +21701,12 @@ piece waits for a big batch; an edge case is turned off with no card or no code 
 5. **The gate recipe is code**: `.claude/tools/gate.sh`, run from the checkout root. `cargo xtask
    doc-foundation` checks the founding-model clauses in this log and the execution plan only;
    `cargo xtask doc-counts` is retired with the crate table it checked.
+6. **Memories are board cards in the Memory column, only for short-term things** that belong in no
+   constitution or skill (developer, 2026-11-05). They are found by vector search, kept current, and
+   archived the moment their reason is gone. One memory card may serve several agents. How
+   constitutions, skills and memories load into each agent is designed on card
+   board-native-rules-memories-design-2026-11-05.
 
-Broken if: a deleted file comes back, or a new file takes its place as a rule home; a rule exists
+Broken if: a memory file holds a rule; a deleted file comes back, or a new file takes its place as a rule home; a rule exists
 only in memory or a prose file and not on a board card; a still-binding SPEC requirement has no line
 on the requirements card; a tool or test reads one of the deleted files.
