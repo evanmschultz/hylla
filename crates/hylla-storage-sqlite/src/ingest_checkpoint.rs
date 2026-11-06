@@ -1490,7 +1490,7 @@ fn corrupt(artifact: &ArtifactRef, detail: impl Into<String>) -> SqliteError {
 mod tests {
     use std::num::NonZeroU32;
 
-    use hylla_model::{ConfidenceTier, Edge, EdgeFamily, Node, SnapshotWindow};
+    use hylla_model::{ConfidenceTier, Edge, EdgeFamily, IngestCount, Node, SnapshotWindow};
     use hylla_storage::{
         ArtifactMeta, EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite, IngestCandidateApply,
         IngestFinalize, Storage, StorageError,
@@ -4577,6 +4577,451 @@ mod tests {
             table_rows(&after, "snapshots"),
             table_rows(&before, "snapshots"),
             "abandon must remove the unpublished ingest-count date and preserve all prior dates"
+        );
+    }
+
+    async fn seed_unreferenced_date(storage: &SqliteStorage, target: &ArtifactRef, date: i64) {
+        storage
+            .conn
+            .execute(
+                "INSERT INTO snapshots
+                    (scope_kind, artifact_id, branch, snapshot, created_at, backfilled)
+                 VALUES ('artifact', ?1, ?2, ?3, '2001-02-03T04:05:06.007Z', 1)",
+                (target.artifact_id.as_str(), target.branch.as_str(), date),
+            )
+            .await
+            .expect("preexisting date with distinguishable metadata");
+    }
+
+    async fn date_ownership_fixture(storage: &SqliteStorage) -> IngestCandidateApply {
+        let base = Snapshot::committed(7).unwrap();
+        let candidate = Snapshot::committed(9).unwrap();
+        for target in [artifact(), bystander()] {
+            let node = hylla_test_support::fixtures::make_node(&target, "retained", base.value());
+            publish_round(
+                storage,
+                &target,
+                None,
+                base,
+                vec![node],
+                Vec::new(),
+                Vec::new(),
+                'a',
+            )
+            .await;
+        }
+        let request = resolve_candidate(
+            storage,
+            request_for(
+                &artifact(),
+                Some(base),
+                epoch_of(storage, &artifact()).await,
+                candidate,
+                vec![eligible_node("new", candidate)],
+                Vec::new(),
+                Vec::new(),
+                digest('d'),
+            ),
+        )
+        .await;
+        assert_eq!(
+            request.changes.position.snapshot,
+            IngestCount::try_from(2).unwrap()
+        );
+        assert_eq!(request.candidate, candidate);
+        assert_eq!(
+            request.candidate.value(),
+            Snapshot::committed(9).unwrap().value()
+        );
+        assert_ne!(
+            request.candidate.value(),
+            request.changes.position.snapshot.value()
+        );
+        request
+    }
+
+    async fn assert_abandon_preserves_preexisting_date(date: i64) {
+        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        let request = date_ownership_fixture(&storage).await;
+        for target in [artifact(), bystander()] {
+            seed_unreferenced_date(&storage, &target, date).await;
+        }
+        let before = database_dump(&storage).await;
+        let epoch = epoch_of(&storage, &artifact()).await;
+        let bystander_epoch = epoch_of(&storage, &bystander()).await;
+        let producer = storage.ingest_producer_state(&artifact()).await.unwrap();
+        let applied = Storage::apply_ingest_candidate(&storage, request.clone())
+            .await
+            .expect("preexisting date does not prevent accepted apply");
+        assert!(applied.newly_applied);
+        assert_eq!(
+            applied.checkpoint.provenance.position,
+            request.changes.position
+        );
+        Storage::abandon_ingest_candidate(&storage, &artifact(), request.candidate)
+            .await
+            .expect("modern candidate abandon");
+        let after = database_dump(&storage).await;
+        assert_eq!(
+            table_rows(&after, "snapshots"),
+            table_rows(&before, "snapshots"),
+            "preserve preexisting date UUID, timestamp and backfilled flag; remove only candidate-owned dates"
+        );
+        assert_eq!(
+            without_table(&after, "ingest_checkpoints"),
+            without_table(&before, "ingest_checkpoints")
+        );
+        let bystander_receipt: Vec<_> = table_rows(&before, "ingest_checkpoints")
+            .iter()
+            .filter(|row| row[0].contains("bystander"))
+            .cloned()
+            .collect();
+        assert_eq!(table_rows(&after, "ingest_checkpoints"), bystander_receipt);
+        assert_eq!(epoch_of(&storage, &artifact()).await, epoch + 2);
+        assert_eq!(epoch_of(&storage, &bystander()).await, bystander_epoch);
+        assert_eq!(
+            storage.ingest_producer_state(&artifact()).await.unwrap(),
+            producer
+        );
+    }
+
+    #[tokio::test]
+    async fn abandon_preserves_preexisting_unreferenced_edit_date_exactly() {
+        assert_abandon_preserves_preexisting_date(Snapshot::committed(9).unwrap().value()).await;
+    }
+
+    #[tokio::test]
+    async fn abandon_preserves_preexisting_unreferenced_count_date_exactly() {
+        assert_abandon_preserves_preexisting_date(IngestCount::try_from(2).unwrap().value()).await;
+    }
+
+    #[tokio::test]
+    async fn abandon_preserves_count_date_still_referenced_by_retained_edit() {
+        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        let first = Snapshot::committed(2).unwrap();
+        publish_round(
+            &storage,
+            &artifact(),
+            None,
+            first,
+            vec![eligible_node("first", first)],
+            Vec::new(),
+            Vec::new(),
+            'a',
+        )
+        .await;
+        let base = Snapshot::committed(7).unwrap();
+        let retained = eligible_node("retained", base);
+        publish_round(
+            &storage,
+            &artifact(),
+            Some(first),
+            base,
+            vec![retained.clone()],
+            Vec::new(),
+            Vec::new(),
+            'b',
+        )
+        .await;
+        let persisted = storage
+            .get_node(&Scope::Artifact(artifact()), &retained.core.id)
+            .await
+            .unwrap();
+        assert_eq!(persisted.version.version_start, base);
+        let retained_count = IngestCount::try_from(2).unwrap();
+        assert_eq!(
+            persisted.axes.endpoints().snapshot_start,
+            retained_count.value()
+        );
+        storage
+            .conn
+            .with_conn(move |conn| {
+                let date: i64 = conn.query_row(
+                    "SELECT snapshot FROM snapshots WHERE scope_kind='artifact' \
+                 AND artifact_id=?1 AND branch=?2 AND snapshot=?3",
+                    (
+                        artifact().artifact_id.as_str(),
+                        artifact().branch.as_str(),
+                        retained_count.value(),
+                    ),
+                    |row| row.get(0),
+                )?;
+                assert_eq!(
+                    date,
+                    retained_count.value(),
+                    "retained node's real ingest-axis date exists before apply"
+                );
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let before = database_dump(&storage).await;
+        let epoch = epoch_of(&storage, &artifact()).await;
+        let producer = storage.ingest_producer_state(&artifact()).await.unwrap();
+        let candidate = Snapshot::committed(9).unwrap();
+        let request = resolve_candidate(
+            &storage,
+            request_for(
+                &artifact(),
+                Some(base),
+                epoch,
+                candidate,
+                vec![eligible_node("new", candidate)],
+                Vec::new(),
+                Vec::new(),
+                digest('d'),
+            ),
+        )
+        .await;
+        let candidate_count = IngestCount::try_from(3).unwrap();
+        assert_eq!(request.changes.position.snapshot, candidate_count);
+        assert_eq!(request.candidate, candidate);
+        assert_ne!(request.candidate.value(), candidate_count.value());
+        assert_ne!(request.changes.position.snapshot, retained_count);
+        let applied = Storage::apply_ingest_candidate(&storage, request)
+            .await
+            .unwrap();
+        assert!(applied.newly_applied);
+        Storage::abandon_ingest_candidate(&storage, &artifact(), candidate)
+            .await
+            .unwrap();
+        let after = database_dump(&storage).await;
+        assert_eq!(table_rows(&after, "nodes"), table_rows(&before, "nodes"));
+        assert_eq!(
+            table_rows(&after, "snapshots"),
+            table_rows(&before, "snapshots")
+        );
+        assert_eq!(
+            without_table(&after, "ingest_checkpoints"),
+            without_table(&before, "ingest_checkpoints")
+        );
+        assert_eq!(epoch_of(&storage, &artifact()).await, epoch + 2);
+        assert_eq!(
+            storage.ingest_producer_state(&artifact()).await.unwrap(),
+            producer
+        );
+    }
+
+    #[tokio::test]
+    async fn apply_checkpoint_failure_rolls_back_dates_and_provenance_exactly() {
+        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        let request = date_ownership_fixture(&storage).await;
+        seed_unreferenced_date(&storage, &artifact(), request.candidate.value()).await;
+        storage
+            .conn
+            .execute_batch(
+                "CREATE TRIGGER refuse_date_checkpoint BEFORE INSERT ON ingest_checkpoints
+             WHEN NEW.artifact_id = 'github.com/hylla-io/checkpoint' AND NEW.branch = 'main'
+             BEGIN SELECT RAISE(ABORT, 'date checkpoint rollback control'); END;",
+            )
+            .await
+            .unwrap();
+        let before = database_dump(&storage).await;
+        let epoch = epoch_of(&storage, &artifact()).await;
+        let bystander_epoch = epoch_of(&storage, &bystander()).await;
+        let producer = storage.ingest_producer_state(&artifact()).await.unwrap();
+        let error = Storage::apply_ingest_candidate(&storage, request.clone())
+            .await
+            .expect_err("checkpoint persistence fails after candidate writes");
+        assert!(
+            error
+                .to_string()
+                .contains("date checkpoint rollback control"),
+            "{error}"
+        );
+        assert_eq!(database_dump(&storage).await, before);
+        assert_eq!(epoch_of(&storage, &artifact()).await, epoch);
+        assert_eq!(epoch_of(&storage, &bystander()).await, bystander_epoch);
+        assert_eq!(
+            storage.ingest_producer_state(&artifact()).await.unwrap(),
+            producer
+        );
+        storage
+            .conn
+            .execute_batch("DROP TRIGGER refuse_date_checkpoint;")
+            .await
+            .unwrap();
+        let accepted = Storage::apply_ingest_candidate(&storage, request)
+            .await
+            .unwrap();
+        assert!(accepted.newly_applied);
+        assert_eq!(epoch_of(&storage, &artifact()).await, epoch + 1);
+    }
+
+    #[tokio::test]
+    async fn opaque_receipt_seed_replay_baseline_pending_ownership_discriminator() {
+        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        let request = date_ownership_fixture(&storage).await;
+        let applied = Storage::apply_ingest_candidate(&storage, request.clone())
+            .await
+            .unwrap();
+        assert!(applied.newly_applied);
+        // Opaque caller receipt bytes cannot distinguish modern ownership from legacy state.
+        assert_eq!(applied.checkpoint.receipt_seed, request.receipt_seed);
+        let before = database_dump(&storage).await;
+        let epoch = epoch_of(&storage, &artifact()).await;
+        let bystander_epoch = epoch_of(&storage, &bystander()).await;
+        let producer = storage.ingest_producer_state(&artifact()).await.unwrap();
+        let replay = Storage::apply_ingest_candidate(&storage, request)
+            .await
+            .unwrap();
+        assert!(!replay.newly_applied);
+        assert_eq!(replay.checkpoint, applied.checkpoint);
+        assert_eq!(database_dump(&storage).await, before);
+        assert_eq!(epoch_of(&storage, &artifact()).await, epoch);
+        assert_eq!(epoch_of(&storage, &bystander()).await, bystander_epoch);
+        assert_eq!(
+            storage.ingest_producer_state(&artifact()).await.unwrap(),
+            producer
+        );
+    }
+
+    #[tokio::test]
+    async fn abandon_date_cleanup_failure_rolls_back_candidate_and_checkpoint_exactly() {
+        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        storage
+            .configure_embedding_dim(NonZeroU32::new(3).unwrap())
+            .unwrap();
+        storage.ensure_schema().await.unwrap();
+        let base = Snapshot::committed(1).unwrap();
+        for target in [artifact(), bystander()] {
+            let node = hylla_test_support::fixtures::make_node(&target, "retained", base.value());
+            publish_round(
+                &storage,
+                &target,
+                None,
+                base,
+                vec![node],
+                Vec::new(),
+                Vec::new(),
+                'a',
+            )
+            .await;
+        }
+        for target in [artifact(), bystander()] {
+            seed_unreferenced_date(&storage, &target, base.value()).await;
+        }
+        let candidate = Snapshot::committed(2).unwrap();
+        let new_node = eligible_node("new", candidate);
+        let request = resolve_candidate(
+            &storage,
+            request_for(
+                &artifact(),
+                Some(base),
+                epoch_of(&storage, &artifact()).await,
+                candidate,
+                vec![new_node.clone()],
+                Vec::new(),
+                vec![embedding_write(&new_node, vec![1.0, 0.0, 0.0])],
+                digest('d'),
+            ),
+        )
+        .await;
+        assert_eq!(
+            request.changes.position.snapshot,
+            IngestCount::try_from(2).unwrap()
+        );
+        assert_eq!(request.candidate, candidate);
+        assert_ne!(request.changes.position.snapshot.value(), candidate.value());
+        let prior = database_dump(&storage).await;
+        let applied = Storage::apply_ingest_candidate(&storage, request.clone())
+            .await
+            .unwrap();
+        assert!(applied.newly_applied);
+        assert_ne!(
+            table_rows(&database_dump(&storage).await, "snapshots"),
+            table_rows(&prior, "snapshots")
+        );
+        storage
+            .conn
+            .with_conn(move |conn| {
+                let date: i64 = conn.query_row(
+                    "SELECT snapshot FROM snapshots WHERE scope_kind='artifact' \
+                 AND artifact_id=?1 AND branch=?2 AND snapshot=?3",
+                    (
+                        artifact().artifact_id.as_str(),
+                        artifact().branch.as_str(),
+                        candidate.value(),
+                    ),
+                    |row| row.get(0),
+                )?;
+                assert_eq!(
+                    date,
+                    candidate.value(),
+                    "candidate vector creates the actual cleanup key"
+                );
+                Ok(())
+            })
+            .await
+            .unwrap();
+        storage
+            .conn
+            .execute_batch(&format!(
+                "CREATE TRIGGER refuse_owned_date_delete BEFORE DELETE ON snapshots
+             WHEN OLD.scope_kind = 'artifact'
+                  AND OLD.artifact_id = 'github.com/hylla-io/checkpoint' AND OLD.branch = 'main'
+                  AND OLD.snapshot = {}
+             BEGIN SELECT RAISE(ABORT, 'owned date rollback control'); END;",
+                candidate.value(),
+            ))
+            .await
+            .unwrap();
+        let before = database_dump(&storage).await;
+        let epoch = epoch_of(&storage, &artifact()).await;
+        let bystander_epoch = epoch_of(&storage, &bystander()).await;
+        let producer = storage.ingest_producer_state(&artifact()).await.unwrap();
+        let error = Storage::abandon_ingest_candidate(&storage, &artifact(), request.candidate)
+            .await
+            .expect_err("injected date cleanup failure");
+        assert!(
+            error.to_string().contains("owned date rollback control"),
+            "{error}"
+        );
+        assert_eq!(database_dump(&storage).await, before);
+        assert_eq!(epoch_of(&storage, &artifact()).await, epoch);
+        assert_eq!(epoch_of(&storage, &bystander()).await, bystander_epoch);
+        assert_eq!(
+            storage.ingest_producer_state(&artifact()).await.unwrap(),
+            producer
+        );
+        assert_eq!(
+            Storage::ingest_checkpoint(&storage, &artifact())
+                .await
+                .unwrap(),
+            Some(applied.checkpoint)
+        );
+        storage
+            .conn
+            .execute_batch("DROP TRIGGER refuse_owned_date_delete;")
+            .await
+            .unwrap();
+        Storage::abandon_ingest_candidate(&storage, &artifact(), request.candidate)
+            .await
+            .expect("accepted abandon after removing the injected failure");
+        assert_eq!(epoch_of(&storage, &artifact()).await, epoch + 1);
+        let after = database_dump(&storage).await;
+        assert_eq!(
+            table_rows(&after, "snapshots"),
+            table_rows(&prior, "snapshots")
+        );
+        assert_eq!(
+            without_table(&after, "ingest_checkpoints"),
+            without_table(&prior, "ingest_checkpoints")
+        );
+        assert!(
+            Storage::ingest_checkpoint(&storage, &artifact())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(epoch_of(&storage, &bystander()).await, bystander_epoch);
+        assert_eq!(
+            storage.ingest_producer_state(&artifact()).await.unwrap(),
+            producer
         );
     }
 
