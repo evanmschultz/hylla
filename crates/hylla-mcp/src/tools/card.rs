@@ -4165,7 +4165,10 @@ async fn card_view(
                 // A question is written once, so the window it opened is when
                 // it was asked; the id breaks ties within one band.
                 let asked = read.window.version_start;
-                let (title, body) = head.card_question_words(&node, &card.id).await?;
+                // The card's current words, never the answer-time ones: the
+                // reader's sight was checked on the current column only (card
+                // srcauth-merge-question-words-leak-2026-11-05).
+                let (title, body) = head.card_question_words_now(&node, &card.id)?;
                 questions.push((
                     asked,
                     QuestionDto {
@@ -4618,9 +4621,9 @@ impl HyllaServer {
                 let refs = node.refs.iter().map(CorpusRefWire::of).collect();
                 let mut node = node;
                 if is_question {
+                    // Current words only; see `card_view`.
                     (node.title, node.body) = head
-                        .card_question_words(&node, &card_id)
-                        .await
+                        .card_question_words_now(&node, &card_id)
                         .map_err(work_err)?;
                 }
                 let title = node.title.clone();
@@ -5025,7 +5028,7 @@ impl HyllaServer {
         }
         // The whole board is read at one write: a card deleted, or a thread
         // written, while this runs is either all there or not there.
-        let mut head = work.head().await.map_err(work_err)?;
+        let head = work.head().await.map_err(work_err)?;
         // Read after the view, so every card in it has its first version here.
         let created = work
             .first_versions(WorkNodeKind::Card)
@@ -5077,18 +5080,6 @@ impl HyllaServer {
         // The cap applies to what passed the filters, so a card left out never
         // spends it.
         let limit = params.limit.map(|l| l as usize);
-        let reached: Vec<_> = shown
-            .iter()
-            .take(
-                limit
-                    .filter(|_| params.changed_since.is_none())
-                    .unwrap_or(usize::MAX),
-            )
-            .map(|(_, card)| card.id.clone())
-            .collect();
-        head.prepare_card_question_words(&reached)
-            .await
-            .map_err(work_err)?;
         let mut cards = Vec::with_capacity(shown.len());
         let shows = shows_in(&head, &ahead, &sight);
         for (key, card) in shown {
@@ -14198,8 +14189,12 @@ mod tests {
         WorkGraph::open_at(&path, &cascade).await.expect("reopen")
     }
 
+    /// An agent reads an automatic question in the card's current words, open
+    /// or answered: its sight was checked on the current column only. The
+    /// answer-time words return to agents with the sight check owed on card
+    /// srcauth-merge-question-words-leak-2026-11-05; the person's route keeps them.
     #[tokio::test]
-    async fn card_get_refreshes_only_open_automatic_question_words() {
+    async fn card_get_shows_agents_current_automatic_question_words() {
         let dir = tempfile::tempdir().unwrap();
         let orch = board_server(&dir).await;
         orch_card(&orch, "edited-question", "Original choice").await;
@@ -14264,19 +14259,16 @@ mod tests {
             })
             .await
             .unwrap();
-        assert_eq!(
-            answered.questions[0].title.as_deref(),
-            Some("Current choice")
-        );
-        assert_eq!(answered.questions[0].body, "Current choice");
+        assert_eq!(answered.questions[0].title.as_deref(), Some("Later choice"));
+        assert_eq!(answered.questions[0].body, "Later text");
         let entry = orch
             .run_board_entry_get(BoardEntryGetParams {
                 entry_id: question.id.to_string(),
             })
             .await
             .unwrap();
-        assert_eq!(entry.entry.title.as_deref(), Some("Current choice"));
-        assert_eq!(entry.entry.entry.body, "Current choice");
+        assert_eq!(entry.entry.title.as_deref(), Some("Later choice"));
+        assert_eq!(entry.entry.entry.body, "Later text");
     }
 
     /// A card read lists its comments, outcomes and a question's answers in
@@ -15125,6 +15117,127 @@ mod tests {
                 .iter()
                 .any(|t| t.name.as_ref() == "hylla_board_column_change"),
             "the tool is served"
+        );
+    }
+
+    /// An agent must not read, in an answered automatic question's words, card
+    /// text the person wrote while the card was in the person's own column
+    /// (DL-574 item 3): the words the person sent are the current ones, and
+    /// the reply for the card must be the one an id that never existed gets.
+    #[tokio::test]
+    async fn card_get_after_an_answer_names_no_text_written_while_the_card_was_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let orch = board_server(&dir).await;
+        orch_card(&orch, "qwords-private", "Original choice").await;
+        let work = work_graph_reopen(&dir).await;
+        let id = work.id_for(WorkNodeKind::Card, "qwords-private").unwrap();
+        let card = work.node(&id).await.unwrap();
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML).unwrap());
+        let limits = WorkLimits::resolve(&cascade).unwrap();
+        let question = work
+            .ask_about_card(&card, Author::new("orchestrator").unwrap(), &limits, None)
+            .await
+            .unwrap();
+        let settings = {
+            let db = hylla_settings::SettingsDb::open_in_memory()
+                .await
+                .expect("settings");
+            db.seed_default_board_delivery().await.expect("delivery");
+            db
+        };
+        let board = hylla_work::Board::new(&work, &settings);
+        let private_card = board
+            .place(
+                &card,
+                &Author::new("orchestrator").unwrap(),
+                "backlog",
+                None,
+            )
+            .await
+            .expect("placed in its own column");
+        // The person's column goes private BEFORE the pre-answer text is
+        // written, so that text was never sent.
+        settings
+            .board_column_set_private("backlog", true)
+            .await
+            .expect("private");
+        let edited_in_private = {
+            let board = hylla_work::Board::new(&work, &settings);
+            board
+                .edit(
+                    &private_card,
+                    &Author::new("orchestrator").unwrap(),
+                    Some("Drafts-only title".into()),
+                    Some("Drafts-only words".into()),
+                    &limits,
+                )
+                .await
+                .expect("edited while private")
+        };
+        work.answer(&question, Author::new("reviewer").unwrap(), "yes")
+            .await
+            .expect("answer");
+        let replaced = {
+            let board = hylla_work::Board::new(&work, &settings);
+            board
+                .edit(
+                    &edited_in_private,
+                    &Author::new("orchestrator").unwrap(),
+                    Some("Sent title".into()),
+                    Some("Sent words".into()),
+                    &limits,
+                )
+                .await
+                .expect("replaced while private")
+        };
+        settings
+            .board_column_set_private("backlog", false)
+            .await
+            .expect("public again");
+        let board = hylla_work::Board::new(&work, &settings);
+        let _sent = board
+            .place(
+                &replaced,
+                &Author::new("orchestrator").unwrap(),
+                "backlog",
+                None,
+            )
+            .await
+            .expect("moved back out");
+
+        // The person's route keeps the answer-time words; its test lives
+        // beside that route in hylla-fe-api.
+
+        let read = orch
+            .run_card_get(CardGetParams {
+                card_id: "qwords-private".into(),
+                include_threads: None,
+            })
+            .await
+            .expect("read");
+        let titles: Vec<Option<&str>> = read.questions.iter().map(|q| q.title.as_deref()).collect();
+        let bodies: Vec<&str> = read.questions.iter().map(|q| q.body.as_str()).collect();
+        assert!(
+            titles.iter().all(|t| *t != Some("Drafts-only title")),
+            "pre-answer title written while the card was private reached an agent: {titles:?}"
+        );
+        assert!(
+            bodies.iter().all(|b| !b.contains("Drafts-only words")),
+            "pre-answer text written while the card was private reached an agent: {bodies:?}"
+        );
+        let entry = orch
+            .run_board_entry_get(BoardEntryGetParams {
+                entry_id: question.id.to_string(),
+            })
+            .await
+            .expect("entry read");
+        let entry_json = serde_json::to_value(&entry).expect("entry json");
+        let entry_text = entry_json.to_string();
+        assert!(
+            !entry_text.contains("Drafts-only"),
+            "pre-answer words written while the card was private reached an agent through the \
+             entry read: {entry_text}"
         );
     }
 }

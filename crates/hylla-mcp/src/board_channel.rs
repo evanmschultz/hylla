@@ -380,8 +380,7 @@ pub(crate) async fn due_events(
     private: &BTreeSet<String>,
     decided: &DecisionsAhead,
 ) -> Result<Vec<ChannelEvent>, WorkError> {
-    let (pending, pairs) = due_items(head, channel, names, sent, private, decided)?;
-    head.prepare_question_words(&pairs).await?;
+    let pending = due_items(head, channel, names, sent, private, decided)?;
     let mut events = Vec::new();
     for due in pending {
         events.push(
@@ -403,9 +402,6 @@ pub(crate) async fn due_events(
     Ok(events)
 }
 
-/// Each question a due line shows, with the card it is shown on.
-type QuestionCards = Vec<(NodeId, NodeId)>;
-
 /// One item [`due_events`] sends, with what its line is made from.
 struct DueItem {
     item: WorkNode,
@@ -418,9 +414,8 @@ struct DueItem {
     adder: Option<String>,
 }
 
-/// Which items are due, by the rule [`due_events`] sends by, and each question and card
-/// pair whose words their lines need. It reads no storage, so a read that needs only
-/// which items are due asks this and renders no line.
+/// Which items are due, by the rule [`due_events`] sends by. It reads no storage, so a
+/// read that needs only which items are due asks this and renders no line.
 fn due_items(
     head: &WorkHead,
     channel: &BoardChannel,
@@ -428,10 +423,9 @@ fn due_items(
     sent: &HashSet<NodeId>,
     private: &BTreeSet<String>,
     decided: &DecisionsAhead,
-) -> Result<(Vec<DueItem>, QuestionCards), WorkError> {
+) -> Result<Vec<DueItem>, WorkError> {
     let me = |name: &str| names.iter().any(|n| n == name);
     let mut pending = Vec::new();
-    let mut pairs = Vec::new();
     let hidden_in = |card: &NodeId, holds: Option<&str>| {
         decided
             .column_of(card, holds)
@@ -481,19 +475,6 @@ fn due_items(
             WorkNodeKind::Card => added_by(head, &card_id, &me)?,
             _ => None,
         };
-        match item.kind {
-            WorkNodeKind::Answer => {
-                if let Some(question) = edge_to(head, &item.id, WorkEdgeKind::Answers)? {
-                    pairs.push((question, card.id.clone()));
-                }
-            }
-            WorkNodeKind::Question => {
-                let question =
-                    followed(head, &item.id)?.map_or_else(|| item.id.clone(), |prior| prior.id);
-                pairs.push((question, card.id.clone()));
-            }
-            _ => {}
-        }
         pending.push(DueItem {
             item: item.clone(),
             said,
@@ -505,7 +486,7 @@ fn due_items(
             adder,
         });
     }
-    Ok((pending, pairs))
+    Ok(pending)
 }
 
 /// Shared eligibility for live delivery and pending reads. Suppression writes no receipt.
@@ -677,7 +658,7 @@ pub(crate) fn unreceived_items(
 ) -> Result<hylla_work::Observed<Vec<hylla_work::UnreceivedItem>>, WorkError> {
     let channel = BoardChannel::new(Duration::ZERO, who.clone(), None);
     let mut items = Vec::new();
-    let (mut due, _) = due_items(
+    let mut due = due_items(
         head,
         &channel,
         names,
@@ -866,7 +847,10 @@ async fn event(
             let question_id = edge_to(head, &item.id, WorkEdgeKind::Answers)?
                 .ok_or_else(|| corrupt(item, "an answer answers no question"))?;
             let mut question = head.node(&question_id)?;
-            (question.title, question.body) = head.card_question_words(&question, &card.id).await?;
+            // The card's current words, never the answer-time ones: the reader's
+            // sight was checked on the current column only (card
+            // srcauth-merge-question-words-leak-2026-11-05).
+            (question.title, question.body) = head.card_question_words_now(&question, &card.id)?;
             meta.insert("question_id", question_id.to_string());
             meta.insert("answer_id", item.id.to_string());
             (
@@ -878,7 +862,7 @@ async fn event(
         WorkNodeKind::Question => match followed(head, &item.id)? {
             Some(mut original) => {
                 (original.title, original.body) =
-                    head.card_question_words(&original, &card.id).await?;
+                    head.card_question_words_now(&original, &card.id)?;
                 meta.insert("question_id", original.id.to_string());
                 meta.insert("follow_up_id", item.id.to_string());
                 (
@@ -890,7 +874,7 @@ async fn event(
             None => {
                 let mut question = item.clone();
                 (question.title, question.body) =
-                    head.card_question_words(&question, &card.id).await?;
+                    head.card_question_words_now(&question, &card.id)?;
                 meta.insert("question_id", item.id.to_string());
                 (
                     "question",
@@ -2896,6 +2880,8 @@ mod tests {
         }
     }
 
+    // Agents read current words until the sight check on answer-time words
+    // lands, so this also waits on card srcauth-merge-question-words-leak-2026-11-05.
     #[tokio::test]
     #[ignore = "turn back on and fix once the feature is built; card cardtwice-channel-missing-answer-pin-2026-11-04"]
     async fn recipient_replay_keeps_automatic_question_words_before_an_unaddressed_answer() {
@@ -2978,8 +2964,12 @@ mod tests {
         );
     }
 
+    /// An agent reads an answered automatic question in the card's current
+    /// words, since its sight was checked on the current column only; the
+    /// answer-time words return to agents with the sight check owed on card
+    /// srcauth-merge-question-words-leak-2026-11-05.
     #[tokio::test]
-    async fn automatic_question_events_use_current_and_answer_time_words() {
+    async fn automatic_question_events_use_current_words_even_once_answered() {
         let dir = tempfile::tempdir().unwrap();
         let work = work(&dir).await;
         let on = card(&work, "automatic-words", "orchestrator", &[]).await;
@@ -3047,7 +3037,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(shown.content, "reviewer answered: Current choice\nyes");
+        assert_eq!(shown.content, "reviewer answered: Later choice\nyes");
     }
 
     /// An answer goes to its asker by default, so it reaches the asker as an
@@ -5182,5 +5172,118 @@ mod tests {
             other.to_string(),
             format!("board channel could not send an event: Unexpected response type{hint}")
         );
+    }
+
+    /// An agent must not read, in an answered automatic question's words, card
+    /// text the person replaced while the card was in the person's own column
+    /// (DL-574 item 3): the words the person sent are the current ones, and
+    /// the reply must be the one an id that never existed gets.
+    #[tokio::test]
+    async fn an_answered_questions_words_name_no_text_written_while_the_card_was_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = work(&dir).await;
+        let settings = polling_settings(&dir).await;
+        let on = card(&work, "qwords-leak", "orchestrator", &[]).await;
+        let limits = WorkLimits::resolve(&cascade()).unwrap();
+        let question = work
+            .ask_about_card(&on, author("orchestrator"), &limits, None)
+            .await
+            .unwrap();
+        // The person moves the card into their own column and edits its text
+        // there, answers the question, replaces the text again, then moves the
+        // card back out. The pre-answer text was written while the card was
+        // theirs alone, so an agent must not read it.
+        let private_card = {
+            let board = hylla_work::Board::new(&work, &settings);
+            board
+                .place(&on, &author("orchestrator"), "todo", None)
+                .await
+                .unwrap()
+        };
+        settings
+            .board_column_set_private("todo", true)
+            .await
+            .expect("private");
+        let edited_in_private = {
+            let board = hylla_work::Board::new(&work, &settings);
+            board
+                .edit(
+                    &private_card,
+                    &author("orchestrator"),
+                    Some("Drafts-only title".into()),
+                    Some("Drafts-only words".into()),
+                    &limits,
+                )
+                .await
+                .unwrap()
+        };
+        let _answer = work
+            .answer(&question, author("reviewer"), "yes")
+            .await
+            .unwrap();
+        let replaced = {
+            let board = hylla_work::Board::new(&work, &settings);
+            board
+                .edit(
+                    &edited_in_private,
+                    &author("orchestrator"),
+                    Some("Sent title".into()),
+                    Some("Sent words".into()),
+                    &limits,
+                )
+                .await
+                .unwrap()
+        };
+        settings
+            .board_column_set_private("todo", false)
+            .await
+            .expect("public again");
+        let board = hylla_work::Board::new(&work, &settings);
+        let _sent = board
+            .place(&replaced, &author("orchestrator"), "todo", None)
+            .await
+            .unwrap();
+        settings
+            .board_column_set_private("todo", false)
+            .await
+            .expect("still public");
+
+        let mut head = work.head().await.unwrap();
+        let mut cards = std::collections::BTreeSet::new();
+        cards.insert(on.id.clone());
+        let decided = DecisionsAhead::read_on_cards(&work, &head, &settings, &cards)
+            .await
+            .unwrap();
+        let private_columns = hylla_work::board_columns(&settings)
+            .await
+            .expect("columns")
+            .private();
+        // The answer goes to its asker, so the asker is the reader; the
+        // answer's own author never receives it.
+        let events = due_events(
+            &mut head,
+            &channel(None),
+            &["orchestrator".to_owned()],
+            &Default::default(),
+            &private_columns,
+            &decided,
+        )
+        .await
+        .expect("events");
+        let answer_events: Vec<&ChannelEvent> = events
+            .iter()
+            .filter(|event| event.content.starts_with("reviewer answered"))
+            .collect();
+        assert!(
+            !answer_events.is_empty(),
+            "the answer must reach the asker: {events:?}"
+        );
+        for event in answer_events {
+            assert!(
+                !event.content.contains("Drafts-only"),
+                "pre-answer text written while the card was private reached an agent: {}",
+                event.content
+            );
+        }
     }
 }
