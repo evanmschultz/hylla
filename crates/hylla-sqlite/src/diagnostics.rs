@@ -573,7 +573,7 @@ mod tests {
 
     fn report_line(report: &mut std::fs::File, id: &'static str) {
         // Only fixed fixture identifiers may cross the result channel.
-        assert!(report.metadata().unwrap().len() + id.len() as u64 + 1 <= REPORT_LIMIT);
+        assert!(report.metadata().unwrap().len() + (id.len() as u64) < REPORT_LIMIT);
         writeln!(report, "{id}").unwrap();
         report.flush().unwrap();
     }
