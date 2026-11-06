@@ -15,6 +15,7 @@ use hylla_fe_api::{KanbanBoardChanges, KanbanBoardSinceRequest};
 use hylla_model::NodeId;
 use hylla_settings::SettingsDb;
 use hylla_work::{Author, NewWorkNode, WorkEdgeKind, WorkGraph, WorkNodeKind};
+use std::time::Instant;
 
 fn rows(work: &WorkGraph) -> u64 {
     work.reader_payload_row_count()
@@ -48,10 +49,13 @@ async fn one_comment_after_a_whole_answer(
     settings: &SettingsDb,
     target: &NodeId,
 ) -> (KanbanBoardChanges, KanbanBoardSinceRequest) {
+    let baseline_started = Instant::now();
     let first = kanban_board_since(work, settings, None, &KanbanBoardSinceRequest::default())
         .await
         .expect("whole answer");
+    eprintln!("poll preparation: baseline={:?}", baseline_started.elapsed());
     assert_eq!(first.since, 0);
+    let write_started = Instant::now();
     work.create(
         NewWorkNode {
             kind: WorkNodeKind::Comment,
@@ -64,6 +68,7 @@ async fn one_comment_after_a_whole_answer(
     )
     .await
     .expect("comment");
+    eprintln!("poll preparation: comment_write={:?}", write_started.elapsed());
     let ask = KanbanBoardSinceRequest {
         since: first.at,
         store_id: Some(first.store_id.clone()),
@@ -77,16 +82,27 @@ async fn one_comment_after_a_whole_answer(
 /// open, never the board: no other card's thread and no card's history.
 #[tokio::test]
 async fn a_poll_after_one_comment_reads_only_the_changed_cards_thread() {
+    let total_started = Instant::now();
+    let fixture_started = Instant::now();
     let fixture = big_board::settled_board().await;
+    eprintln!("poll payload timing: fixture={:?}", fixture_started.elapsed());
+    let preparation_started = Instant::now();
     let work = &fixture.work;
     let settings = board_settings().await;
     let target = fixture.seeded.newer.clone();
     let (first, ask) = one_comment_after_a_whole_answer(work, &settings, &target).await;
+    eprintln!(
+        "poll payload timing: preparation={:?}",
+        preparation_started.elapsed()
+    );
     let before = rows(work);
+    let poll_started = Instant::now();
     let changes = kanban_board_since(work, &settings, None, &ask)
         .await
         .expect("changes");
+    let poll_elapsed = poll_started.elapsed();
     let poll_rows = rows(work) - before;
+    eprintln!("poll payload timing: kanban_board_since={poll_elapsed:?}");
     assert_eq!(changes.since, first.at, "answered from the reader's copy");
     assert_eq!(changes.store_id, first.store_id);
     assert_eq!(
@@ -100,12 +116,17 @@ async fn a_poll_after_one_comment_reads_only_the_changed_cards_thread() {
     assert!(changes.cards.is_empty() && changes.removed.is_empty());
     assert_eq!(changes.open_count, first.open_count);
 
+    let controls_started = Instant::now();
     let before = rows(work);
     kanban_card(work, target.as_str()).await.expect("card open");
     let open_rows = rows(work) - before;
     let before = rows(work);
     work.head().await.expect("broad-read positive control");
     let broad_rows = rows(work) - before;
+    eprintln!(
+        "poll payload timing: control_reads={:?}",
+        controls_started.elapsed()
+    );
     // The store id and the card's first version are the only reads a card
     // open does not make. An oracle for unrelated hydration, never a capacity limit.
     let budget = open_rows + 4;
@@ -118,6 +139,7 @@ async fn a_poll_after_one_comment_reads_only_the_changed_cards_thread() {
         poll_rows <= budget,
         "a poll after one comment hydrated {poll_rows} rows; budget={budget}"
     );
+    eprintln!("poll payload timing: total={:?}", total_started.elapsed());
 }
 
 /// Finding which cards changed must not walk the board's edges: a poll after one
@@ -125,17 +147,28 @@ async fn a_poll_after_one_comment_reads_only_the_changed_cards_thread() {
 /// receipts.
 #[tokio::test]
 async fn a_poll_after_one_comment_maps_no_board_wide_edges() {
+    let total_started = Instant::now();
+    let fixture_started = Instant::now();
     let fixture = big_board::settled_board().await;
+    eprintln!("poll edge timing: fixture={:?}", fixture_started.elapsed());
+    let preparation_started = Instant::now();
     let work = &fixture.work;
     let settings = board_settings().await;
     let target = fixture.seeded.newer.clone();
     let (_first, ask) = one_comment_after_a_whole_answer(work, &settings, &target).await;
+    eprintln!(
+        "poll edge timing: preparation={:?}",
+        preparation_started.elapsed()
+    );
 
     let before = edges(work);
+    let poll_started = Instant::now();
     let changes = kanban_board_since(work, &settings, None, &ask)
         .await
         .expect("changes");
+    let poll_elapsed = poll_started.elapsed();
     let poll_edges = edges(work) - before;
+    eprintln!("poll edge timing: kanban_board_since={poll_elapsed:?}");
     assert_eq!(
         changes
             .free_cards
@@ -146,12 +179,17 @@ async fn a_poll_after_one_comment_maps_no_board_wide_edges() {
         "the poll still finds the changed card"
     );
 
+    let controls_started = Instant::now();
     let before = edges(work);
     kanban_card(work, target.as_str()).await.expect("card open");
     let open_edges = edges(work) - before;
     let before = edges(work);
     work.head().await.expect("broad-read positive control");
     let broad_edges = edges(work) - before;
+    eprintln!(
+        "poll edge timing: control_reads={:?}",
+        controls_started.elapsed()
+    );
     // The poll's own pending-request and decision reads, which a card open does not
     // make. An oracle for board-wide walks, never a capacity limit.
     let budget = open_edges + 16;
@@ -164,6 +202,7 @@ async fn a_poll_after_one_comment_maps_no_board_wide_edges() {
         poll_edges <= budget,
         "a poll after one comment mapped {poll_edges} edges; budget={budget}"
     );
+    eprintln!("poll edge timing: total={:?}", total_started.elapsed());
 }
 
 #[tokio::test]

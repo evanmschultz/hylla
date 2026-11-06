@@ -2396,6 +2396,53 @@ pub async fn kanban_card_delete(
     card_version: &str,
     thread: &[String],
 ) -> Result<CardDeleteOutcome, CardDeleteError> {
+    let deleted = shown_card_deleted(work, card_id, card_version, thread).await?;
+    Ok(delete_outcome(&deleted, None))
+}
+
+/// [`kanban_card_delete`] as a host runs it: what the delete stopped is settled
+/// on the queue too, and a failure of that is said, with the delete standing.
+///
+/// # Errors
+/// As [`kanban_card_delete`].
+pub async fn kanban_card_delete_settled(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    card_id: &str,
+    card_version: &str,
+    thread: &[String],
+) -> Result<CardDeleteOutcome, CardDeleteError> {
+    let deleted = shown_card_deleted(work, card_id, card_version, thread).await?;
+    let failed = hylla_work::Board::new(work, settings)
+        .release_deleted(&deleted)
+        .await
+        .err()
+        .map(|e| e.to_string());
+    Ok(delete_outcome(&deleted, failed))
+}
+
+fn delete_outcome(
+    deleted: &hylla_work::CardDeletion,
+    queue_push_failed: Option<String>,
+) -> CardDeleteOutcome {
+    CardDeleteOutcome {
+        card_id: deleted.card.as_str().to_owned(),
+        nodes_closed: deleted.nodes.len(),
+        assignments_left: deleted
+            .assignments_left
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
+        queue_push_failed,
+    }
+}
+
+async fn shown_card_deleted(
+    work: &WorkGraph,
+    card_id: &str,
+    card_version: &str,
+    thread: &[String],
+) -> Result<hylla_work::CardDeletion, CardDeleteError> {
     let unknown = || CardDeleteError::UnknownCard {
         card_id: card_id.to_owned(),
     };
@@ -2428,13 +2475,11 @@ pub async fn kanban_card_delete(
             return Err(drift("the thread given names one entry twice"));
         }
     }
-    let deleted = match work.delete_card_seen(&card, &shown).await {
-        Ok(deleted) => deleted,
-        Err(WorkError::NotABoardCard { .. }) => {
-            return Err(CardDeleteError::NotABoardCard {
-                card_id: card_id.to_owned(),
-            });
-        }
+    match work.delete_card_seen(&card, &shown).await {
+        Ok(deleted) => Ok(deleted),
+        Err(WorkError::NotABoardCard { .. }) => Err(CardDeleteError::NotABoardCard {
+            card_id: card_id.to_owned(),
+        }),
         Err(WorkError::StillReferenced { node, by }) => {
             let mut names = Vec::with_capacity(by.len());
             for id in &by {
@@ -2443,19 +2488,15 @@ pub async fn kanban_card_delete(
                     drift(&format!("{id} stopped pointing at it while it was read"))
                 })?);
             }
-            return Err(CardDeleteError::StillReferenced {
+            Err(CardDeleteError::StillReferenced {
                 node: node.as_str().to_owned(),
                 by: by.iter().map(|b| b.as_str().to_owned()).collect(),
                 names,
-            });
+            })
         }
-        Err(WorkError::Drift { what, .. }) => return Err(drift(&what)),
-        Err(other) => return Err(CardDeleteError::Work(other)),
-    };
-    Ok(CardDeleteOutcome {
-        card_id: deleted.card.as_str().to_owned(),
-        nodes_closed: deleted.nodes.len(),
-    })
+        Err(WorkError::Drift { what, .. }) => Err(drift(&what)),
+        Err(other) => Err(CardDeleteError::Work(other)),
+    }
 }
 
 /// Why a move or an archive was refused. Each names what it refused; none
@@ -2694,6 +2735,7 @@ pub(crate) fn changed(card: &WorkNode) -> CardChangeOutcome {
         title: card.title.clone(),
         kind: card.card_kind.clone(),
         colour: card.colour.clone(),
+        queue_push_failed: None,
     }
 }
 
@@ -2729,7 +2771,10 @@ pub async fn kanban_card_move(
         .await
         .map_err(|e| CardChangeError::of(card_id, e))?;
     Ok(CardMoveOutcome {
-        card: changed(&moved.card),
+        card: CardChangeOutcome {
+            queue_push_failed: moved.queue_push_failed,
+            ..changed(&moved.card)
+        },
         actor: moved.actor.as_str().to_owned(),
         changed: moved.changed,
     })
@@ -2753,10 +2798,13 @@ pub async fn kanban_card_archive(
 ) -> Result<CardChangeOutcome, CardChangeError> {
     let card = shown_card(work, card_id, card_version).await?;
     let written = hylla_work::Board::new(work, settings)
-        .archive(&card, &by, archived)
+        .archive_outcome(&card, &by, archived)
         .await
         .map_err(|e| CardChangeError::of(card_id, e))?;
-    Ok(changed(&written))
+    Ok(CardChangeOutcome {
+        queue_push_failed: written.queue_push_failed,
+        ..changed(&written.card)
+    })
 }
 
 /// How a refusal names a node that points at a card, so a person can find it:
@@ -4452,6 +4500,8 @@ mod tests {
             CardDeleteOutcome {
                 card_id: gone.id.as_str().to_owned(),
                 nodes_closed: 2,
+                assignments_left: Vec::new(),
+                queue_push_failed: None,
             }
         );
         let board = kanban_board(&work, &settings, None).await.expect("board");
