@@ -154,6 +154,8 @@ claude mcp add --scope local hylla_board -e HYLLA_DATA_DIR="$HOME/Library/Applic
 - These do not wake it: its own writes, and items sent with `notify: false`.
 - A card in a private column, such as Drafts, sends only the one line that says it went in.
 - One live session holds a name. A second serve with that name is refused.
+- The queue's holder must run bound like this. A write as `holds_by` from any other serve is
+  refused as `holder-not-bound`.
 - Claude calls `hylla_card_ack` after reading each one, so you see "Received" on the card.
 - `--config` is refused. Every setting is a `settings.db` row.
 - `HYLLA_BOARD__CHANNEL__ENABLED` or `HYLLA_BOARD__CHANNEL__AUTHOR` is refused when `hylla serve` starts.
