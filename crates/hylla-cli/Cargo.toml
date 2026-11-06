@@ -16,6 +16,9 @@ path = "src/main.rs"
 hylla-model = { path = "../hylla-model" }
 hylla-storage = { path = "../hylla-storage" }
 hylla-storage-sqlite = { path = "../hylla-storage-sqlite" }
+# The data-root admission locks every store open takes: a copy of the root must
+# meet the shared active-lock a live CLI process holds.
+hylla-sqlite = { path = "../hylla-sqlite" }
 hylla-blob-fs = { path = "../hylla-blob-fs" }
 hylla-doc = { path = "../hylla-doc" }
 camino = { workspace = true }
