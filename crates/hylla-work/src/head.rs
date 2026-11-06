@@ -172,6 +172,12 @@ impl WorkHead {
         self.row(id)
     }
 
+    /// Whether `id` has a row open here.
+    #[must_use]
+    pub fn ids_contains(&self, id: &NodeId) -> bool {
+        self.rows.contains_key(id)
+    }
+
     /// How many rows are open here, of every kind.
     pub(crate) fn row_count(&self) -> usize {
         self.rows.len()
@@ -311,9 +317,8 @@ impl WorkHead {
     /// Automatic questions use current card words while open and answer-time words once answered.
     ///
     /// Explicit questions preserve their own words. A reader may not see a
-    /// card version written while its column was the person's alone
-    /// (DL-574 item 3), so one answered in such a version shows the words the
-    /// card holds now, which the reader sees.
+    /// card version written while its column was the person's alone, so one
+    /// answered in such a version shows the card's current visible words.
     ///
     /// # Errors
     /// A missing or malformed question, card or edge.
@@ -443,11 +448,12 @@ impl WorkHead {
         Ok(title.is_some_and(|(_, marked)| marked) || body.is_some_and(|(_, marked)| marked))
     }
 
-    fn question_word_source(
+    /// A question's own words, or `None` when its causing card supplies them.
+    fn explicit_question_words(
         &self,
         question: &NodeId,
         card: &NodeId,
-    ) -> Result<QuestionWords, WorkError> {
+    ) -> Result<Option<(Option<String>, String)>, WorkError> {
         let node = self.node(question)?;
         let edges = self.edges_from(question)?;
         let causes: Vec<_> = edges
@@ -461,7 +467,7 @@ impl WorkHead {
             });
         }
         if !causes.first().is_some_and(|cause| cause.to == *card) {
-            return Ok(QuestionWords::Ready((node.title, node.body)));
+            return Ok(Some((node.title, node.body)));
         }
         if !edges
             .iter()
@@ -471,6 +477,17 @@ impl WorkHead {
                 id: question.clone(),
                 reason: "automatic question is not on its causing card".into(),
             });
+        }
+        Ok(None)
+    }
+
+    fn question_word_source(
+        &self,
+        question: &NodeId,
+        card: &NodeId,
+    ) -> Result<QuestionWords, WorkError> {
+        if let Some(words) = self.explicit_question_words(question, card)? {
+            return Ok(QuestionWords::Ready(words));
         }
         let current = self.version(card)?;
         let mut answered = None;
@@ -1332,6 +1349,64 @@ impl WorkGraph {
             .await
     }
 
+    /// Who has written on `card` at one pin: the card, the entries on it and the
+    /// answers to them, and nothing hanging off those. A bad receipt, file or link
+    /// target says nothing of who wrote, so it cannot fail a read of this. `None` when
+    /// no row holds `card` at the pin. An edge from a node with no open row stays in
+    /// the view, so whoever reads that node fails loud.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub async fn card_writers_head_at(
+        &self,
+        card: &NodeId,
+        at: Snapshot,
+    ) -> Result<Option<WorkHead>, WorkError> {
+        let mut rows: Vec<Node> = self
+            .storage
+            .nodes_by_ids_at(&self.scope, std::slice::from_ref(card), at)
+            .try_collect()
+            .await?;
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        let entries: Vec<Edge> = self
+            .storage
+            .edges_by_ids_at(
+                &self.scope,
+                std::slice::from_ref(card),
+                true,
+                &[WorkEdgeKind::On.as_str().to_owned()],
+                at,
+            )
+            .try_collect()
+            .await?;
+        let mut ids: Vec<NodeId> = entries.iter().map(|edge| edge.from.clone()).collect();
+        let answers: Vec<Edge> = self
+            .storage
+            .edges_by_ids_at(
+                &self.scope,
+                &ids,
+                true,
+                &[WorkEdgeKind::Answers.as_str().to_owned()],
+                at,
+            )
+            .try_collect()
+            .await?;
+        ids.extend(answers.iter().map(|edge| edge.from.clone()));
+        let written: Vec<Node> = self
+            .storage
+            .nodes_by_ids_at(&self.scope, &ids, at)
+            .try_collect()
+            .await?;
+        rows.extend(written);
+        Ok(Some(self.view_of(
+            rows.into_iter(),
+            entries.into_iter().chain(answers),
+            at,
+        )))
+    }
+
     /// Only addressed entries and their rendering context belong in a channel read.
     ///
     /// # Errors
@@ -1809,6 +1884,110 @@ impl WorkGraph {
             storage: Arc::clone(&self.storage),
             question_words: HashMap::new(),
         })
+    }
+
+    /// A view at `at` holding only `rows`, the rows `ids` name, what those rows point
+    /// at by edge, who answers them, and the card each named question stands on, for a
+    /// rule that reads just these on a board it must not pay for. It is exactly the
+    /// board at `at` for these rows only when the caller read `rows` at that mark.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub(crate) async fn narrow_head(
+        &self,
+        rows: Vec<Node>,
+        ids: Vec<NodeId>,
+        at: Snapshot,
+    ) -> Result<WorkHead, WorkError> {
+        let mut named: Vec<Node> = self
+            .storage
+            .nodes_by_ids_at(&self.scope, &ids, at)
+            .try_collect()
+            .await?;
+        let found: Vec<NodeId> = named.iter().map(|row| row.core.id.clone()).collect();
+        let mut outgoing: Vec<Edge> = self
+            .storage
+            .edges_by_ids_at(&self.scope, &found, false, &[], at)
+            .try_collect()
+            .await?;
+        // A question is seen through its card, which no row need name, and a view
+        // without that card would read a private question as public.
+        let question_cards: Vec<NodeId> = outgoing
+            .iter()
+            .filter(|edge| {
+                WorkNodeKind::of_id(&edge.from) == Some(WorkNodeKind::Question)
+                    && edge.relation_kind.as_deref() == Some(WorkEdgeKind::On.as_str())
+                    && !found.contains(&edge.to)
+            })
+            .map(|edge| edge.to.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let cards: Vec<Node> = self
+            .storage
+            .nodes_by_ids_at(&self.scope, &question_cards, at)
+            .try_collect()
+            .await?;
+        let card_edges: Vec<Edge> = self
+            .storage
+            .edges_by_ids_at(&self.scope, &question_cards, false, &[], at)
+            .try_collect()
+            .await?;
+        named.extend(cards);
+        outgoing.extend(card_edges);
+        let answers: Vec<Edge> = self
+            .storage
+            .edges_by_ids_at(
+                &self.scope,
+                &found,
+                true,
+                &[WorkEdgeKind::Answers.as_str().to_owned()],
+                at,
+            )
+            .try_collect()
+            .await?;
+        Ok(self.view_of(
+            rows.into_iter().chain(named),
+            outgoing.into_iter().chain(answers),
+            at,
+        ))
+    }
+
+    /// A view at `at` holding only these rows and edges.
+    fn view_of(
+        &self,
+        rows: impl Iterator<Item = Node>,
+        edges: impl Iterator<Item = Edge>,
+        at: Snapshot,
+    ) -> WorkHead {
+        let rows: HashMap<NodeId, Arc<Node>> = rows
+            .map(|row| (row.core.id.clone(), Arc::new(row)))
+            .collect();
+        let decoded = rows
+            .keys()
+            .map(|id| (id.clone(), Arc::new(std::sync::OnceLock::new())))
+            .collect();
+        let mut from: HashMap<NodeId, Vec<Arc<Edge>>> = HashMap::new();
+        let mut into: HashMap<NodeId, Vec<Arc<Edge>>> = HashMap::new();
+        for edge in edges {
+            let edge = Arc::new(edge);
+            into.entry(edge.to.clone())
+                .or_default()
+                .push(Arc::clone(&edge));
+            from.entry(edge.from.clone()).or_default().push(edge);
+        }
+        WorkHead {
+            at,
+            scope: self.scope.clone(),
+            rows,
+            from,
+            into,
+            decoded,
+            delivery_candidates: None,
+            decode_calls: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            storage: Arc::clone(&self.storage),
+            question_words: HashMap::new(),
+        }
     }
 
     /// Every work row at an already captured write mark.

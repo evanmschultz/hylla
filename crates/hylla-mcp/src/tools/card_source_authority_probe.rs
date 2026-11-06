@@ -3258,7 +3258,11 @@ async fn private_era_taken_off_default_stays_off_an_unpicked_settings_decision()
     )
     .await
     .expect("finish");
-    assert_eq!(finished.len(), 2, "the two left for the pinned read");
+    assert_eq!(
+        finished.answered.len(),
+        2,
+        "the two left for the pinned read"
+    );
     for (key, answer, wanted) in recorded {
         assert_eq!(
             rig.witness.node(&answer).await.expect("the answer").to,
@@ -3332,6 +3336,23 @@ const NO_LINE_ROUTES: [&str; 22] = [
     "hylla_question_ask",
 ];
 
+/// Queue replies carry assignment records, not card or thread text.
+/// `BoardNextOutput` serves next and available: scope and note come from the
+/// assignment, and `QueueOfferDto` carries only a handover's ids and metadata.
+/// Available can write a handover line, but does not return its words.
+/// `BoardHolesOutput` carries findings and source ids, never source text; hidden
+/// deleted rows carry only a close handle, kind and observation time.
+/// `BoardQueueOutput` carries assignment fields and a card's key/version, not
+/// its title, body or thread. Its note is the assignment's, not a comment.
+/// `queue_tools_hide_private_assignments_beside_visible_controls` exercises all
+/// four handlers on real files; the thread-line walk is not their output oracle.
+const QUEUE_NO_LINE_ROUTES: [&str; 4] = [
+    "hylla_board_available",
+    "hylla_board_holes",
+    "hylla_board_next",
+    "hylla_board_queue",
+];
+
 /// A board tool nobody has sorted is a route the walk below may be missing.
 #[test]
 fn private_era_every_board_tool_is_sorted_for_the_route_walk() {
@@ -3343,7 +3364,11 @@ fn private_era_every_board_tool_is_sorted_for_the_route_walk() {
         })
         .collect();
     registered.sort_unstable();
-    let mut sorted: Vec<&str> = LINE_ROUTES.into_iter().chain(NO_LINE_ROUTES).collect();
+    let mut sorted: Vec<&str> = LINE_ROUTES
+        .into_iter()
+        .chain(NO_LINE_ROUTES)
+        .chain(QUEUE_NO_LINE_ROUTES)
+        .collect();
     sorted.sort_unstable();
     assert_eq!(registered, sorted);
 }

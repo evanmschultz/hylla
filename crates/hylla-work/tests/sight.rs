@@ -164,6 +164,44 @@ async fn the_check_sees_by_reader_and_by_where_the_target_lives() {
     assert!(agent.sees_place(Place::Card { column: None }));
 }
 
+/// A card no longer on the board is seen only through a column declared now and not
+/// private: a name since removed may have been private, and nothing says it was not.
+#[tokio::test]
+async fn a_gone_card_is_seen_only_through_a_column_declared_now() {
+    let s = stores().await;
+    let columns = board_columns(&s.settings).await.expect("columns");
+    let public = columns
+        .list()
+        .iter()
+        .find(|column| !column.private)
+        .expect("a public column")
+        .name
+        .clone();
+    let private = columns
+        .list()
+        .iter()
+        .find(|column| column.private)
+        .expect("a private column")
+        .name
+        .clone();
+    let agent = Sight::of(Reader::Agent, &columns);
+    let gone = |column| Place::GoneCard { column };
+    assert!(agent.sees_place(gone(Some(public.as_str()))), "the control");
+    assert!(!agent.sees_place(gone(Some(private.as_str()))));
+    assert!(!agent.sees_place(gone(Some("removed-since"))));
+    assert!(!agent.sees_place(gone(None)));
+    assert!(
+        agent.sees_place(Place::Card {
+            column: Some("removed-since")
+        }),
+        "a card on the board goes by its column as before"
+    );
+    let person = Sight::of(Reader::Person, &columns);
+    assert!(person.sees_place(gone(Some("removed-since"))));
+    let no_list = Sight::new(Reader::Agent, std::collections::BTreeSet::new());
+    assert!(no_list.sees_place(gone(Some("removed-since"))));
+}
+
 /// A file attached to a card, or to a comment on it, lives where that card
 /// lives: an agent sees it only when it sees the card.
 #[tokio::test]

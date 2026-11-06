@@ -37,6 +37,132 @@ fn orchestrator_card_history_description_equals_its_registry_summary() {
     );
 }
 
+/// An override replaces all a session reads of a tool's text, so a route it leaves out
+/// is one that session never learns of. Ranges over every shipped ceiling, so a new one
+/// overriding these tools is held to the same words.
+#[test]
+fn every_override_of_the_queue_writes_names_their_routes() {
+    let mut overriding = Vec::new();
+    for ceiling in hylla_settings::shipped_lagom_policies().expect("the shipped ceilings parse") {
+        let doc = serde_json::to_value(&ceiling.policy).expect("a policy serializes");
+        for (tool, words) in [
+            (
+                "hylla_assignment_set",
+                &["close_handle", "repair_row", "no tool restores them"][..],
+            ),
+            (
+                "hylla_board_holes",
+                &["hidden_rows", "close_handle", "hidden_rows_withheld"][..],
+            ),
+        ] {
+            let Some(text) = doc["tools"][tool]["description"]["override"].as_str() else {
+                continue;
+            };
+            overriding.push((ceiling.name.clone(), tool));
+            for word in words {
+                assert!(
+                    names_whole(text, word),
+                    "`{}` overrides `{tool}` without naming `{word}`: {text}",
+                    ceiling.name
+                );
+            }
+        }
+    }
+    assert_eq!(
+        overriding,
+        [
+            ("orchestrator".to_owned(), "hylla_assignment_set"),
+            ("orchestrator".to_owned(), "hylla_board_holes"),
+        ],
+        "the population, so a range that matched nothing cannot pass"
+    );
+}
+
+/// Whether `text` holds `words` with no word character on either side, so a name is
+/// not found inside a longer one: `hidden_rows_withheld` is another field.
+fn names_whole(text: &str, words: &str) -> bool {
+    let in_a_word = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices(words).any(|(at, _)| {
+        !text[..at].chars().next_back().is_some_and(in_a_word)
+            && !text[at + words.len()..]
+                .chars()
+                .next()
+                .is_some_and(in_a_word)
+    })
+}
+
+#[test]
+fn a_name_inside_a_longer_name_is_not_named() {
+    assert!(!names_whole(
+        "with hidden_rows_withheld true",
+        "hidden_rows"
+    ));
+    assert!(!names_whole("not_hidden_rows here", "hidden_rows"));
+    assert!(names_whole("the hidden_rows, then", "hidden_rows"));
+    assert!(names_whole("hidden_rows", "hidden_rows"));
+    assert!(names_whole(
+        "and no tool restores them.",
+        "no tool restores them"
+    ));
+}
+
+/// A client before Claude Code 2.1.296 cut a tool's description at this many characters.
+/// `every_tool_text_fits_what_an_older_client_keeps` holds the registry to the same
+/// figure, from a test module this file cannot reach.
+const OLDER_CLIENT_DESCRIPTION_CHARS: usize = 2_048;
+
+/// Each `override` under `value` with where it stands, wherever a policy declares one.
+fn overrides_in<'a>(value: &'a serde_json::Value, path: &str, found: &mut Vec<(String, &'a str)>) {
+    match value {
+        serde_json::Value::Object(fields) => {
+            for (name, field) in fields {
+                let here = format!("{path}.{name}");
+                match field.as_str() {
+                    Some(text) if name == "override" => found.push((here, text)),
+                    _ => overrides_in(field, &here, found),
+                }
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for (index, item) in items.iter().enumerate() {
+                overrides_in(item, &format!("{path}[{index}]"), found);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// An override is all a session reads of a tool, so what lies past the limit reaches no
+/// agent on an older client. An offender is named with its length, and the fix is shorter
+/// text, never a higher limit.
+#[test]
+fn every_shipped_override_fits_what_an_older_client_keeps() {
+    let mut measured = Vec::new();
+    let mut over = Vec::new();
+    for ceiling in hylla_settings::shipped_lagom_policies().expect("the shipped ceilings parse") {
+        let doc = serde_json::to_value(&ceiling.policy).expect("a policy serializes");
+        let mut found = Vec::new();
+        overrides_in(&doc, &ceiling.name, &mut found);
+        for (place, text) in found {
+            let length = text.chars().count();
+            if length > OLDER_CLIENT_DESCRIPTION_CHARS {
+                over.push((place.clone(), length));
+            }
+            measured.push(place);
+        }
+    }
+    for needed in [
+        "orchestrator.tools.hylla_assignment_set.description.override",
+        "orchestrator.tools.hylla_board_holes.description.override",
+    ] {
+        assert!(
+            measured.iter().any(|place| place == needed),
+            "the range must reach {needed}: {measured:?}"
+        );
+    }
+    assert_eq!(over, Vec::new(), "past what an older client keeps");
+}
+
 /// No shipped ceiling keeps an orchestrator-only settings tool: every ceiling
 /// drops what it does not name, so a spawned agent can reach none of them.
 #[test]

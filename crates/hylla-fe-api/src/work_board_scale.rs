@@ -288,6 +288,16 @@ impl Storage for CallCount {
         self.streams.fetch_add(1, Ordering::SeqCst);
         self.inner.nodes_by_ids_at(scope, ids, at)
     }
+    fn node_versions_by_ids_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        self.call();
+        self.streams.fetch_add(1, Ordering::SeqCst);
+        self.inner.node_versions_by_ids_at(scope, ids, at)
+    }
     fn edges_by_ids_at(
         &self,
         scope: &Scope,
