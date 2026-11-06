@@ -914,19 +914,30 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
         form,
       ),
     );
-    const answer = await wd.until("the person's saved answer", async () => {
-      const card = workWrite("hylla_card_get", { card_id: key }) as {
-        questions: {
-          node_id: string;
-          answers: { node_id: string; body: string }[];
-        }[];
-      };
-      return (
-        card.questions
-          .find((q) => q.node_id === question.node_id)
-          ?.answers.find((a) => a.body === "Yes")?.node_id ?? null
-      );
-    });
+    const answer = await wd
+      .until("the person's saved answer", async () => {
+        const card = workWrite("hylla_card_get", { card_id: key }) as {
+          questions: {
+            node_id: string;
+            answers: { node_id: string; body: string }[];
+          }[];
+        };
+        return (
+          card.questions
+            .find((q) => q.node_id === question.node_id)
+            ?.answers.find((a) => a.body === "Yes")?.node_id ?? null
+        );
+      })
+      .catch(async (e: unknown) => {
+        const state = await wd.run<unknown>(
+          `const form = document.querySelector(arguments[0]);
+         return { box: form?.querySelector('textarea')?.value ?? null, alerts: [...document.querySelectorAll('[role="alert"],[data-tone="error"]')].map((a) => a.textContent), active: document.activeElement?.tagName, forms: document.querySelectorAll(arguments[0]).length };`,
+          form,
+        );
+        throw new Error(
+          `${String(e)}: ${JSON.stringify(state)}; card ${JSON.stringify(workWrite("hylla_card_get", { card_id: key }))}`,
+        );
+      });
     workWrite("hylla_board_column_change", {
       change: { action: "rename", name: "backlog", label: "Later" },
       approved_by: answer,

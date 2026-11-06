@@ -43,8 +43,8 @@ import {
   KanbanCardDetail,
   keptOn,
   lostThread,
-  refusalReason,
   questionShown,
+  refusalReason,
   threadIds,
   threadSummary,
 } from "./KanbanCardDetail";
@@ -2377,10 +2377,24 @@ describe("opening a card on the phone build", () => {
     const view = render(<KanbanCardDetail {...props} />);
     const before = document.querySelector('[data-entry-id="a9"]');
     expect(before?.closest("[hidden]")).not.toBeNull();
+    // A browser does not focus what a hidden fold holds, though jsdom does:
+    // the answer must already show when focus is sent to it.
+    const hiddenWhenFocused: boolean[] = [];
+    const realFocus = HTMLElement.prototype.focus;
+    const focus = vi
+      .spyOn(HTMLElement.prototype, "focus")
+      .mockImplementation(function (this: HTMLElement, options) {
+        if (this === before)
+          hiddenWhenFocused.push(this.closest("[hidden]") !== null);
+        realFocus.call(this, options);
+      });
     view.rerender(<KanbanCardDetail {...props} focusQuestionId="a9" />);
     const answer = document.querySelector('[data-entry-id="a9"]');
     expect(answer).not.toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(answer));
+    focus.mockRestore();
+    expect(hiddenWhenFocused).toContain(false);
+    expect(hiddenWhenFocused).not.toContain(true);
     expect(
       within(answer as HTMLElement)
         .getByText("yes")

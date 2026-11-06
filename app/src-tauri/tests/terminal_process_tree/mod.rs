@@ -257,32 +257,90 @@ async fn new_terminal(app: &RealApp) -> TerminalTarget {
     }
 }
 
+/// The daemon shell behind a tab, named by the pid that tab's own shell
+/// writes. Opening the panel can start a terminal of its own at any moment, so
+/// a count of the sessions that appeared cannot tell which one is the tab's.
+async fn shell_of(app: &RealApp, target: &TerminalTarget, root: &Path, socket: &Path) -> i32 {
+    let nonce = uuid::Uuid::new_v4().to_string();
+    let file = root.join(format!("{nonce}-shell"));
+    let line = format!("printf '%s %s\\n' '{nonce}' \"$$\" > {}", quote(&file));
+    let deadline = Instant::now() + WAIT;
+    let pid = 'typed: loop {
+        // A line typed before the shell is up can be lost; typing it again
+        // only writes the same words to the same file.
+        type_line(app, target, &line).await;
+        let retry = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < retry {
+            if let Ok(text) = std::fs::read_to_string(&file) {
+                let words: Vec<_> = text.split_whitespace().collect();
+                if words.len() == 2 && words[0] == nonce {
+                    if let Ok(pid) = words[1].parse::<i32>() {
+                        assert!(pid > 1);
+                        break 'typed pid;
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(Instant::now() < deadline, "the tab's shell wrote no pid");
+    };
+    assert!(
+        hylla_sessions::list(socket, ASK)
+            .expect("sessions")
+            .iter()
+            .any(|s| s.pid == pid as u32
+                && s.session.starts_with("desktop-")
+                && s.exited.is_none()),
+        "the tab's shell {pid} is a live daemon session"
+    );
+    pid
+}
+
+/// The terminal's own number, the last word of its tab's label.
+async fn tab_number(app: &RealApp, tab: &str) -> String {
+    let answer = app
+        .run_async_with(
+            "const done = arguments[arguments.length - 1];
+         const tab = [...document.querySelectorAll('[data-tab-activation]')].find(t=>t.dataset.tabActivation===arguments[0]);
+         const words = (tab?.getAttribute('title') ?? '').trim().split(/\\s+/);
+         const n = words[words.length - 1];
+         done({ok: /^[0-9]+$/.test(n ?? ''), n: n ?? null, title: tab?.getAttribute('title') ?? null});",
+            serde_json::json!([tab]),
+        )
+        .await;
+    assert_eq!(answer["ok"], true, "a numbered terminal tab: {answer}");
+    answer["n"].as_str().expect("tab number").to_owned()
+}
+
+/// The tab whose label ends in the terminal's number `n`, once one shows.
+async fn tab_numbered(app: &RealApp, n: &str) -> String {
+    let state = app
+        .until_ok(
+            "restored terminal tab by its number",
+            WAIT,
+            &format!(
+                "const done = arguments[arguments.length - 1];
+         const found = [...document.querySelectorAll('[data-tab-activation]')].filter(t => {{
+           const words = (t.getAttribute('title') ?? '').trim().split(/\\s+/);
+           return words[words.length - 1] === {};
+         }});
+         done({{ok: found.length === 1, id: found[0]?.dataset.tabActivation ?? null,
+           titles: [...document.querySelectorAll('[data-tab-activation]')].map(t => t.getAttribute('title'))}});",
+                serde_json::to_string(n).unwrap()
+            ),
+        )
+        .await;
+    state["id"].as_str().expect("tab id").to_owned()
+}
+
 async fn fixture(app: &RealApp, root: &Path, socket: &Path) -> (Tree, String) {
-    let before_sessions = hylla_sessions::list(socket, ASK).expect("sessions before new tab");
     let target = new_terminal(app).await;
+    let shell_pid = shell_of(app, &target, root, socket).await;
     let nonce = uuid::Uuid::new_v4().to_string();
     let folder = root.join(&nonce);
     std::fs::create_dir(&folder).expect("owned fixture folder");
     let script = folder.join("tree.sh");
     std::fs::write(&script, "trap '' HUP\nfolder=$1\nnonce=$2\nprintf '%s %s\\n' \"$nonce\" \"$$\" > \"$folder/child\"\n/bin/sleep 600 &\nprintf '%s %s\\n' \"$nonce\" \"$!\" > \"$folder/grandchild\"\nwait\n").expect("fixture script");
-    let deadline = Instant::now() + WAIT;
-    let shell_pid = loop {
-        let sessions = hylla_sessions::list(socket, ASK).expect("new tab sessions");
-        let added: Vec<_> = sessions
-            .iter()
-            .filter(|s| {
-                s.session.starts_with("desktop-")
-                    && s.exited.is_none()
-                    && !before_sessions.iter().any(|old| old.session == s.session)
-            })
-            .collect();
-        assert!(added.len() <= 1, "more than one new daemon session");
-        if let Some(shell) = added.first() {
-            break shell.pid as i32;
-        }
-        assert!(Instant::now() < deadline, "new tab shell did not start");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    };
     let mut tree = Tree {
         processes: vec![Watched::new(shell_pid)],
     };
@@ -372,7 +430,8 @@ async fn click_x(app: &RealApp, tab: &str) {
     app.until_ok("running process close confirmation", WAIT,
         "const done = arguments[arguments.length - 1];
          const d = document.querySelector('[role=\"alertdialog\"]');
-         done({ok: !!d && d.textContent.includes('Close Terminal?') && d.textContent.includes('Close Anyway')});").await;
+         const tabs = [...document.querySelectorAll('[data-tab-activation]')].map(t=>({id:t.dataset.tabActivation, pressed:t.getAttribute('aria-pressed')}));
+         done({ok: !!d && d.textContent.includes('Close Terminal?') && d.textContent.includes('Close Anyway'), dialog:d?.textContent ?? null, tabs});").await;
 }
 
 async fn dialog_button(app: &RealApp, label: &str) {
@@ -399,6 +458,7 @@ async fn close_tree(
     shots: &Path,
     name: &str,
 ) {
+    shot(app, shots, &format!("{name}-before")).await;
     click_x(app, tab).await;
     shot(app, shots, &format!("{name}-confirm")).await;
     dialog_button(app, "Cancel").await;
@@ -434,27 +494,10 @@ pub async fn check() {
     let home = tempfile::tempdir().expect("private HOME");
     let socket = data.path().join(hylla_config::TERMINAL_SESSIONS_SOCKET);
     let app = RealApp::launch_in_home(&bin, data.path(), home.path()).await;
-    let before_sibling = hylla_sessions::list(&socket, ASK).expect("sessions before sibling tab");
-    let sibling = new_terminal(&app).await.tab;
-    let deadline = Instant::now() + WAIT;
-    let sibling_pid = loop {
-        let listed = hylla_sessions::list(&socket, ASK).expect("sibling sessions");
-        let added: Vec<_> = listed
-            .iter()
-            .filter(|s| {
-                s.session.starts_with("desktop-")
-                    && s.exited.is_none()
-                    && !before_sibling.iter().any(|old| old.session == s.session)
-            })
-            .collect();
-        assert!(added.len() <= 1, "more than one new sibling session");
-        if let Some(shell) = added.first() {
-            break shell.pid;
-        }
-        assert!(Instant::now() < deadline, "sibling shell did not start");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    };
-    let mut sibling_process = Watched::new(sibling_pid as i32);
+    let target = new_terminal(&app).await;
+    let sibling_pid = shell_of(&app, &target, home.path(), &socket).await;
+    let sibling = target.tab;
+    let mut sibling_process = Watched::new(sibling_pid);
     let (mut fresh, fresh_tab) = fixture(&app, home.path(), &socket).await;
     close_tree(&app, &mut fresh, &fresh_tab, &sibling, &shots, "fresh").await;
     sibling_process.preserved();
@@ -466,6 +509,9 @@ pub async fn check() {
         .find(|s| s.pid == shell.pid as u32)
         .expect("owned daemon session")
         .session;
+    // A relaunch numbers its tabs afresh; a terminal keeps its own number.
+    let kept_number = tab_number(&app, &kept_tab).await;
+    let sibling_number = tab_number(&app, &sibling).await;
     let mut app_exit = Watched::new(app.app.pid.expect("app pid") as i32);
     app.until_ok("quit guard armed", WAIT,
         "const done = arguments[arguments.length - 1]; done({ok:document.documentElement.dataset.quitGuard==='armed'});").await;
@@ -503,9 +549,29 @@ pub async fn check() {
         .expect("sessions after relaunch")
         .iter()
         .any(|s| s.session == session && s.pid == shell.pid as u32 && s.exited.is_none()));
-    again.until_ok("restored owned terminal tab", WAIT, &format!(
-        "const done = arguments[arguments.length - 1]; done({{ok:[...document.querySelectorAll('[data-tab-activation]')].some(t=>t.dataset.tabActivation==={})}});",
-        serde_json::to_string(&kept_tab).unwrap())).await;
+    let kept_tab = tab_numbered(&again, &kept_number).await;
+    let sibling = tab_numbered(&again, &sibling_number).await;
+    // The relaunched app opens on a terminal of its own; the person picks the
+    // kept tab and closes it once its terminal shows.
+    again
+        .until_ok(
+            "restored terminal shown",
+            WAIT,
+            &format!(
+                "const done = arguments[arguments.length - 1];
+         const kept = [...document.querySelectorAll('[data-tab-activation]')].find(t => t.dataset.tabActivation === {0});
+         if (kept && kept.getAttribute('aria-pressed') !== 'true') kept.click();
+         const active = document.querySelector('[data-tab-activation][aria-pressed=\"true\"]');
+         const inputs = [...document.querySelectorAll('[data-pane-leaf]')]
+           .filter(p => !p.closest('[aria-hidden=\"true\"]') && p.offsetParent !== null)
+           .flatMap(p => [...p.querySelectorAll('.xterm-helper-textarea')])
+           .filter(t => t.closest('.xterm')?.offsetParent !== null);
+         done({{ok: active?.dataset.tabActivation === {0} && inputs.length === 1,
+           active: active?.dataset.tabActivation ?? null, inputs: inputs.length}});",
+                serde_json::to_string(&kept_tab).unwrap()
+            ),
+        )
+        .await;
     close_tree(&again, &mut kept, &kept_tab, &sibling, &shots, "relaunched").await;
     sibling_process.preserved();
 }
