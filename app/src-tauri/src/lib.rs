@@ -2871,6 +2871,8 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         settings_cmds::hylla_board_search_retry,
         settings_cmds::hylla_board_search_settings_get,
         settings_cmds::hylla_board_search_settings_set,
+        settings_cmds::hylla_board_delivery_settings_get,
+        settings_cmds::hylla_board_delivery_settings_set,
         attachments::hylla_attachment_read,
         attachments::hylla_link_read,
         attachments::hylla_link_probe,

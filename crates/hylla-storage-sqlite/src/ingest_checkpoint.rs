@@ -2539,6 +2539,18 @@ mod tests {
         );
         assert_eq!(database_dump(&storage).await, before_submit);
         storage
+            .conn
+            .execute_batch(
+                "CREATE TEMP TRIGGER reopen_replacement_predecessor AFTER INSERT ON node_embeddings \
+                 WHEN NEW.facet='summary' BEGIN \
+                 UPDATE node_embeddings SET version_end=NULL \
+                 WHERE scope_kind=NEW.scope_kind AND artifact_id=NEW.artifact_id \
+                 AND branch=NEW.branch AND node_id=NEW.node_id AND facet=NEW.facet \
+                 AND version_start<NEW.version_start; END;",
+            )
+            .await
+            .unwrap();
+        storage
             .apply_enrichment_submit(
                 hylla_model::ChangeSet {
                     scope: scope.clone(),
@@ -2561,6 +2573,26 @@ mod tests {
             )
             .await
             .expect("replacement accepts the current placement anchor");
+        let submitted_id = node.core.id.clone();
+        storage
+            .conn
+            .with_conn(move |conn| {
+                let windows = conn
+                    .prepare("SELECT version_start, version_end FROM node_embeddings WHERE node_id=?1 AND facet='summary' ORDER BY version_start")?
+                    .query_map([submitted_id.as_str()], |row| {
+                        Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?))
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+                assert_eq!(
+                    windows,
+                    vec![(c1.value(), Some(c3.value())), (c3.value(), None)],
+                    "the replacement transaction must retire the reopened predecessor before the open-time sweep"
+                );
+                conn.execute_batch("DROP TRIGGER reopen_replacement_predecessor")?;
+                Ok(())
+            })
+            .await
+            .unwrap();
         replacement.version = SnapshotWindow::open(c3);
         drop(storage);
         let storage = SqliteStorage::open_local(&path).await.unwrap();
@@ -4721,6 +4753,65 @@ mod tests {
                 "{table}: closed at the candidate"
             );
         }
+    }
+
+    /// The candidate route's re-version close: a candidate restating a node
+    /// with new content closes its prior window, and the candidate's sweep
+    /// closes that window's vector at the candidate. No eviction plan covers
+    /// this close, so only the sweep can retire the vector.
+    #[tokio::test]
+    async fn a_reversioning_candidate_closes_the_prior_generation_vector() {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        storage
+            .configure_embedding_dim(NonZeroU32::new(2).expect("dim"))
+            .expect("configure");
+        storage.ensure_schema().await.expect("schema");
+        let c1 = Snapshot::committed(1).expect("c1");
+        let c2 = Snapshot::committed(2).expect("c2");
+        let prior = eligible_node("changed", c1);
+        let first = digest('a');
+        storage
+            .apply_ingest_candidate(candidate_request(
+                None,
+                c1,
+                vec![prior.clone()],
+                vec![embedding_write(&prior, vec![1.0, 0.0])],
+                first.clone(),
+                digest('b'),
+            ))
+            .await
+            .expect("apply c1");
+        storage
+            .finalize_ingest_candidate(finalize_request(c1, first, vec![1]))
+            .await
+            .expect("publish c1");
+
+        let mut next = eligible_node("changed", c2);
+        next.core.content = Some("changed content for c2".into());
+        storage
+            .apply_ingest_candidate(at_epoch(
+                candidate_request(
+                    Some(c1),
+                    c2,
+                    vec![next],
+                    Vec::new(),
+                    digest('c'),
+                    digest('d'),
+                ),
+                2,
+            ))
+            .await
+            .expect("a re-versioning candidate applies");
+        assert_eq!(
+            node_windows(&storage, "nodes", prior.core.id.as_str()).await,
+            vec![(c1.value(), Some(c2.value())), (c2.value(), None)],
+            "nodes: the candidate re-versioned the node"
+        );
+        assert_eq!(
+            node_windows(&storage, "node_embeddings", prior.core.id.as_str()).await,
+            vec![(c1.value(), Some(c2.value()))],
+            "node_embeddings: the candidate that closed the window closed its vector"
+        );
     }
 
     #[tokio::test]

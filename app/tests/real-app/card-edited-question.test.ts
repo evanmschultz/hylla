@@ -232,13 +232,24 @@ for (const blank of [false, true]) {
             }
           }
         };
+        // Folded, the bar is one line (DL-607 item 1), and the title takes all
+        // the room back and the controls leave; on a wide bar, at least 12rem.
         const titleRoom = await wd.run<{
           width: number;
+          room: number;
+          oneRow: boolean;
           available: number;
           rem: number;
         }>(`const title = document.querySelector('[data-slot="card-title"]');
           const bar = document.querySelector('[data-testid="kanban-card-bar"]');
-          return { width: title.getBoundingClientRect().width, available: bar.getBoundingClientRect().width, rem: parseFloat(getComputedStyle(document.documentElement).fontSize) };`);
+          const back = bar.firstElementChild.getBoundingClientRect();
+          const t = title.getBoundingClientRect();
+          const end = title.nextElementSibling.getBoundingClientRect();
+          const gap = parseFloat(getComputedStyle(bar).columnGap) || 0;
+          const mid = (r) => r.top + r.height / 2;
+          return { width: t.width, room: end.left - back.right - 2 * gap,
+            oneRow: Math.abs(mid(back) - mid(t)) < 1 && Math.abs(mid(end) - mid(t)) < 1,
+            available: bar.getBoundingClientRect().width, rem: parseFloat(getComputedStyle(document.documentElement).fontSize) };`);
         // Checked after the answered metadata so both layout regressions have a native oracle.
         await capture("open");
         workWrite("hylla_question_answer", {
@@ -328,12 +339,12 @@ for (const blank of [false, true]) {
         expect(metadata.width).toBeGreaterThanOrEqual(
           Math.min(12 * metadata.rem, metadata.available) - 1,
         );
-        expect(titleRoom.width).toBeGreaterThanOrEqual(
-          Math.min(
-            12 * titleRoom.rem,
-            titleRoom.available - 3.5 * titleRoom.rem,
-          ) - 1,
-        );
+        expect(titleRoom.oneRow, JSON.stringify(titleRoom)).toBe(true);
+        expect(titleRoom.width).toBeGreaterThanOrEqual(titleRoom.room - 1);
+        if (titleRoom.available >= 40 * titleRoom.rem)
+          expect(titleRoom.width).toBeGreaterThanOrEqual(
+            12 * titleRoom.rem - 1,
+          );
         await wd.run(
           `const q = document.querySelector(arguments[0]);
           const reply = [...q.querySelectorAll('[data-entry-id]')].find(e => e.innerText.includes('Yes to the original choice.'));

@@ -54,10 +54,11 @@ pub(crate) struct RetiredNodeEmbeddingWindow {
 struct BatchWriteOutcome {
     windows_closed: u64,
     retired_embedding_windows: Vec<RetiredNodeEmbeddingWindow>,
-    /// The committed-band snapshot of every node window this batch ACTUALLY
-    /// closed — the per-node fact a summary over the batch's inputs cannot
-    /// express, since a working-band sibling out-ranks a committed close.
-    committed_node_closes: Vec<Snapshot>,
+    /// The identity of every node window this batch ACTUALLY closed in the
+    /// committed band — the per-node fact a summary over the batch's inputs
+    /// cannot express, since a working-band sibling out-ranks a committed
+    /// close. The embedding sweep reads exactly these identities.
+    committed_node_closes: Vec<NodeId>,
 }
 
 /// Renders a [`ConfidenceTier`] as the string stored in the `edges.
@@ -635,7 +636,7 @@ impl SqliteStorage {
 
         let mut report = ApplyReport::default();
         let mut versions = versioned.iter();
-        let mut swept_corpus = false;
+        let mut corpus_closes: Vec<NodeId> = Vec::new();
 
         if let Some(corpus) = &write.corpus {
             let batch_version = *versions.next().expect("one version per batch");
@@ -645,7 +646,7 @@ impl SqliteStorage {
             report.nodes_written += attempt.nodes.len() as u64;
             report.edges_written += attempt.edges.len() as u64;
             report.windows_closed += outcome.windows_closed;
-            swept_corpus = !outcome.committed_node_closes.is_empty();
+            corpus_closes = outcome.committed_node_closes;
         }
 
         for batch in &write.memberships {
@@ -672,9 +673,7 @@ impl SqliteStorage {
         // had any member at all.
         gate_retirements_have_no_members(&tx, &write.retirements)?;
 
-        if swept_corpus {
-            crate::vector::sweep_orphan_embedding_windows(&tx, "corpus", "", "")?;
-        }
+        crate::vector::sweep_orphan_embedding_windows(&tx, "corpus", "", "", &corpus_closes)?;
         for batch in &write.memberships {
             if let Scope::Artifact(artifact) = &batch.scope {
                 bump_mutation_epoch(&tx, artifact)?;
@@ -1120,6 +1119,7 @@ impl SqliteStorage {
                     scope_kind,
                     artifact_id,
                     branch,
+                    std::slice::from_ref(&expect.node_id),
                 )?;
                 bump_mutation_epoch(&tx, artifact)?;
                 tx.commit()?;
@@ -1196,9 +1196,16 @@ impl SqliteStorage {
                 Some(mint.node.version.version_start),
                 true,
             )?;
-            if !mint_outcome.committed_node_closes.is_empty() {
-                crate::vector::sweep_orphan_embedding_windows(&tx, "corpus", "", "")?;
-            }
+            // The gates admit only an open mint at its own start, so this list
+            // is empty today and the sweep reads nothing. Kept so a change
+            // that lets this leg close a node window still retires its vector.
+            crate::vector::sweep_orphan_embedding_windows(
+                &tx,
+                "corpus",
+                "",
+                "",
+                &mint_outcome.committed_node_closes,
+            )?;
         }
 
         let write_outcome = write_batch(
@@ -1258,12 +1265,16 @@ impl SqliteStorage {
         // over what it was HANDED: a Structural batch may legitimately mix a
         // committed close with a working-band mint, and any aggregate over
         // the input ranks the working sibling highest, hiding the close.
-        // Whether to sweep is all this decides — each orphan's ENDPOINT is
-        // its own node's close, read by the sweep itself, because one batch
-        // may close many identities at many snapshots.
-        if !write_outcome.committed_node_closes.is_empty() {
-            crate::vector::sweep_orphan_embedding_windows(&tx, scope_kind, artifact_id, branch)?;
-        }
+        // Which identities to sweep is all this decides — each orphan's
+        // ENDPOINT is its own node's close, read by the sweep itself, because
+        // one batch may close many identities at many snapshots.
+        crate::vector::sweep_orphan_embedding_windows(
+            &tx,
+            scope_kind,
+            artifact_id,
+            branch,
+            &write_outcome.committed_node_closes,
+        )?;
 
         let mut report = ApplyReport::for_changeset(&cs_attempt);
         report.windows_closed = write_outcome.windows_closed;
@@ -2423,12 +2434,17 @@ pub(crate) fn write_prevalidated_retained_batch(
     )?;
     // Retirement is an invariant of this transaction, not of the eviction
     // route: any other way a node window closes here would otherwise leave the
-    // embedding row open, and `top_k` filters the EMBEDDING window. Gated on
-    // what this batch actually CLOSED; the endpoint is per node and belongs to
-    // the sweep, so the batch version stays out of the retirement decision.
-    if !outcome.committed_node_closes.is_empty() {
-        crate::vector::sweep_orphan_embedding_windows(tx, scope_kind, artifact_id, branch)?;
-    }
+    // embedding row open, and `top_k` filters the EMBEDDING window. Reads only
+    // the identities this batch actually CLOSED; the endpoint is per node and
+    // belongs to the sweep, so the batch version stays out of the retirement
+    // decision.
+    crate::vector::sweep_orphan_embedding_windows(
+        tx,
+        scope_kind,
+        artifact_id,
+        branch,
+        &outcome.committed_node_closes,
+    )?;
     let mut report = ApplyReport::for_changeset(cs);
     report.windows_closed = outcome.windows_closed;
     Ok(report)
@@ -2503,8 +2519,8 @@ fn write_batch_retained(
             eviction
                 .retired_embedding_windows
                 .iter()
-                .map(|retired| retired.close_at)
-                .filter(|close_at| !is_gdd_working_band(*close_at)),
+                .filter(|retired| !is_gdd_working_band(retired.close_at))
+                .map(|retired| retired.node_id.clone()),
         );
         outcome
             .retired_embedding_windows
@@ -2539,7 +2555,7 @@ fn write_batch_retained(
                 .version_end
                 .unwrap_or(node.version.version_start);
             if !is_gdd_working_band(close_at) {
-                outcome.committed_node_closes.push(close_at);
+                outcome.committed_node_closes.push(node.core.id.clone());
             }
         }
     }
@@ -2604,10 +2620,12 @@ impl ProbePlan {
     }
 }
 
-/// Distinct statement texts this module prepares through the connection's
-/// statement cache. The cache is sized to hold every one at once, so a large
-/// batch never re-prepares a statement the cache evicted between rows.
-pub(crate) const APPLY_STATEMENTS: usize = 28;
+/// Distinct statement texts a write prepares through the connection's
+/// statement cache: this module's, plus the embedding sweep's two
+/// per-identity reads (`crate::vector`). The cache is sized to hold every one
+/// at once, so a large batch never re-prepares a statement the cache evicted
+/// between rows.
+pub(crate) const APPLY_STATEMENTS: usize = 30;
 
 /// Closes the version windows an eviction retires (AF7(a)/(b)/(e), WG1): the
 /// still-open NODE windows under each evicted `file_path` AND the incident EDGE
@@ -3214,6 +3232,13 @@ fn close_incident_edges(tx: &Connection, ctx: IncidentCloseCtx<'_>) -> Result<u6
     Ok(windows_closed)
 }
 
+/// The open-row read [`graft_open_carryforward`] makes for every intent but
+/// `EnrichmentSubmit`, once per batch node.
+pub(crate) const GRAFT_CARRYFORWARD_SQL: &str =
+    "SELECT enrichment_json, veracity, embedding_rejected, structural_only FROM nodes
+                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
+                   AND version_end IS NULL";
+
 /// For every intent except [`CasIntent::EnrichmentSubmit`], replaces every batch
 /// node's `enrichment` (and, under [`CasIntent::Structural`], its `veracity`)
 /// with its identity's CURRENTLY open-row values, read inside the caller's
@@ -3315,11 +3340,7 @@ fn graft_open_carryforward(
         return Ok(());
     }
 
-    let mut stmt = tx.prepare_cached(
-        "SELECT enrichment_json, veracity, embedding_rejected, structural_only FROM nodes
-                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-                   AND version_end IS NULL",
-    )?;
+    let mut stmt = tx.prepare_cached(GRAFT_CARRYFORWARD_SQL)?;
     for node in nodes {
         // The nodes whose caller-supplied veracity is authoritative under
         // VeracityWrite: EVERY id keyed in the anchor map (the gated root AND
@@ -4925,28 +4946,12 @@ impl OpenCasRow {
     }
 }
 
-/// Reads the SINGLE currently-open row for `node_id` inside the caller's
-/// `IMMEDIATE` transaction — the shared read every [`cas_gate`] anchor check is
-/// grounded in. A missing open row (evicted / never ingested) OR a duplicated
-/// one (corrupt version lineage) is a LOUD [`SqliteError::CasDrift`], never a
-/// silent CAS against an arbitrary row.
+/// The open-row read every [`open_cas_row`] anchor check makes.
 ///
-/// # Errors
-/// [`SqliteError::CasDrift`] on a missing/duplicate open row;
-/// [`SqliteError::Backend`] on a SQLite read failure.
-fn open_cas_row(
-    tx: &Connection,
-    scope_kind: &str,
-    artifact_id: &str,
-    branch: &str,
-    node_id: &NodeId,
-) -> Result<OpenCasRow, SqliteError> {
-    let mut stmt = tx.prepare_cached(
-        // Every raw-text column the anchors cover casts to BLOB so they see
-        // the bytes that were written: `kind`, `name` (a tier-2 node's is its
-        // whole source expression) and `content` may each legally contain
-        // U+0000 (`crate::text`).
-        "SELECT version_start, locator_json,
+/// Every raw-text column the anchors cover casts to BLOB so they see the bytes
+/// that were written: `kind`, `name` (a tier-2 node's is its whole source
+/// expression) and `content` may each legally contain U+0000 (`crate::text`).
+pub(crate) const OPEN_CAS_ROW_SQL: &str = "SELECT version_start, locator_json,
                     CAST(kind AS BLOB) AS kind,
                     CAST(name AS BLOB) AS name,
                     CAST(CASE WHEN nodes.content_source_version IS NULL THEN nodes.content ELSE
@@ -4963,8 +4968,25 @@ fn open_cas_row(
                               AND owner.content_source_version IS NULL)))
              FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-               AND version_end IS NULL",
-    )?;
+               AND version_end IS NULL";
+
+/// Reads the SINGLE currently-open row for `node_id` inside the caller's
+/// `IMMEDIATE` transaction — the shared read every [`cas_gate`] anchor check is
+/// grounded in. A missing open row (evicted / never ingested) OR a duplicated
+/// one (corrupt version lineage) is a LOUD [`SqliteError::CasDrift`], never a
+/// silent CAS against an arbitrary row.
+///
+/// # Errors
+/// [`SqliteError::CasDrift`] on a missing/duplicate open row;
+/// [`SqliteError::Backend`] on a SQLite read failure.
+fn open_cas_row(
+    tx: &Connection,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+    node_id: &NodeId,
+) -> Result<OpenCasRow, SqliteError> {
+    let mut stmt = tx.prepare_cached(OPEN_CAS_ROW_SQL)?;
     let mut rows = stmt.query((scope_kind, artifact_id, branch, node_id.as_str()))?;
 
     let Some(row) = rows.next()? else {
@@ -5021,6 +5043,16 @@ fn describe_window(start: i64, end: Option<i64>) -> String {
     )
 }
 
+/// The closed-history read [`reject_closed_window_overlap`] makes.
+pub(crate) const CLOSED_WINDOW_OVERLAP_SQL: &str = "SELECT version_start, version_end FROM nodes
+             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
+               AND version_end IS NOT NULL
+               AND version_start <> ?5
+               AND ?5 < version_end
+               AND (?6 IS NULL OR version_start < ?6)
+             ORDER BY version_start
+             LIMIT 1";
+
 /// Refuses an incoming node window that INTERSECTS an already-CLOSED window of
 /// the same identity.
 ///
@@ -5048,16 +5080,7 @@ fn reject_closed_window_overlap(
     new_start: i64,
     new_end: Option<i64>,
 ) -> Result<(), SqliteError> {
-    let mut stmt = tx.prepare_cached(
-        "SELECT version_start, version_end FROM nodes
-             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-               AND version_end IS NOT NULL
-               AND version_start <> ?5
-               AND ?5 < version_end
-               AND (?6 IS NULL OR version_start < ?6)
-             ORDER BY version_start
-             LIMIT 1",
-    )?;
+    let mut stmt = tx.prepare_cached(CLOSED_WINDOW_OVERLAP_SQL)?;
     let mut rows = stmt.query((
         scope_kind,
         artifact_id,
@@ -5139,7 +5162,7 @@ const EDGE_UPSERT_SQL: &str = "INSERT INTO edges
             span_end = excluded.span_end";
 
 /// The open-window read every node row of a scope holding rows makes first.
-const OPEN_NODE_WINDOW_SQL: &str = "SELECT version_start FROM nodes
+pub(crate) const OPEN_NODE_WINDOW_SQL: &str = "SELECT version_start FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                AND version_end IS NULL";
 
@@ -5784,6 +5807,87 @@ mod tests {
         assert_eq!(
             end, None,
             "a mint closing no node must not sweep unrelated corpus history"
+        );
+    }
+
+    /// The refine route's corpus batch closes a concept's node window (a
+    /// prune), and the same write closes the concept's open vector at that
+    /// close. Nothing else on this route retires a corpus vector, so the
+    /// batch's own closed ids are the only thing that can.
+    #[tokio::test]
+    async fn a_refine_prune_closes_the_concept_vector_in_the_same_write() {
+        use hylla_storage::traits::ConceptMutationAnchor;
+
+        let storage = vector_store().await;
+        let live = Snapshot::committed(1).expect("c1");
+        let close_at = Snapshot::committed(2).expect("c2");
+        let concept = race_concept(live);
+        let concept_id = concept.core.id.clone();
+        storage
+            .apply(ChangeSet {
+                scope: Scope::Corpus,
+                evict_file_paths: Vec::new(),
+                nodes: vec![concept.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("seed the live concept");
+        let stored_id = concept_id.clone();
+        storage
+            .conn
+            .with_conn(move |conn| {
+                conn.execute(
+                    "INSERT INTO node_embeddings (scope_kind,artifact_id,branch,node_id,facet,embedding,version_start) VALUES ('corpus','','',?,'content',zeroblob(32),?)",
+                    (stored_id.as_str(), live.value()),
+                )?;
+                Ok(())
+            })
+            .await
+            .expect("the concept's open vector");
+
+        let mut retired = concept;
+        retired.version = SnapshotWindow::open(live)
+            .close(close_at)
+            .expect("close concept");
+        storage
+            .apply_concept_refine(ConceptRefineWrite {
+                corpus: Some(ChangeSet {
+                    scope: Scope::Corpus,
+                    evict_file_paths: Vec::new(),
+                    nodes: vec![retired],
+                    edges: Vec::new(),
+                }),
+                memberships: Vec::new(),
+                anchors: BTreeMap::from([(
+                    concept_id.clone(),
+                    ConceptMutationAnchor {
+                        expected_version_start: live,
+                        expected_aliases: BTreeSet::new(),
+                    },
+                )]),
+                retirements: BTreeSet::from([concept_id.clone()]),
+                gated: concept_id.clone(),
+            })
+            .await
+            .expect("the prune lands");
+
+        let read_id = concept_id.clone();
+        let end: Option<i64> = storage
+            .conn
+            .with_read(move |conn| {
+                conn.query_row(
+                    "SELECT version_end FROM node_embeddings WHERE scope_kind='corpus' AND node_id=?",
+                    [read_id.as_str()],
+                    |row| row.get(0),
+                )
+                .map_err(SqliteError::from)
+            })
+            .await
+            .expect("embedding window");
+        assert_eq!(
+            end,
+            Some(close_at.value()),
+            "the write that closed the concept closed its vector at the same close"
         );
     }
 
