@@ -1819,16 +1819,7 @@ impl BoardView {
         // Read after the view, so every card in it has its first version here.
         let created = work.first_versions(WorkNodeKind::Card).await?;
         let order = head.board_order(&created)?;
-        let mut runs = BTreeMap::new();
-        for id in head.ids_of(WorkNodeKind::Run) {
-            let key = head.key(&id)?.to_owned();
-            let run = KanbanRun {
-                id: id.as_str().to_owned(),
-                run_id: unescape(&id, &key)?,
-                workflow: head.node(&id)?.body,
-            };
-            runs.insert(id, (key, run));
-        }
+        let runs = runs_in(&head)?;
         Ok(Self {
             head,
             runs,
@@ -1842,14 +1833,136 @@ impl BoardView {
         &self,
         card: &NodeId,
     ) -> Result<Option<BoardEntry>, KanbanBoardError> {
-        let mut entry =
-            board_entry(&self.head, card, &self.runs, &self.created, &self.order).await?;
-        if let Some(entry) = entry.as_mut()
-            && !self.ahead.is_empty()
-        {
-            lay_decisions(&self.ahead, &self.order, entry)?;
+        view_entry(
+            &self.head,
+            card,
+            &self.runs,
+            &self.created,
+            &self.order,
+            &self.ahead,
+        )
+        .await
+    }
+}
+
+/// Every run `head` holds, by node id, with its escaped key.
+fn runs_in(head: &WorkHead) -> Result<BTreeMap<NodeId, (String, KanbanRun)>, KanbanBoardError> {
+    let mut runs = BTreeMap::new();
+    for id in head.ids_of(WorkNodeKind::Run) {
+        let key = head.key(&id)?.to_owned();
+        let run = KanbanRun {
+            id: id.as_str().to_owned(),
+            run_id: unescape(&id, &key)?,
+            workflow: head.node(&id)?.body,
+        };
+        runs.insert(id, (key, run));
+    }
+    Ok(runs)
+}
+
+/// Card `card` as the board shows it, with each decision ahead laid over it.
+async fn view_entry(
+    head: &WorkHead,
+    card: &NodeId,
+    runs: &BTreeMap<NodeId, (String, KanbanRun)>,
+    created: &BTreeMap<NodeId, WorkNodeVersion>,
+    order: &BoardOrder,
+    ahead: &DecisionsAhead,
+) -> Result<Option<BoardEntry>, KanbanBoardError> {
+    let mut entry = board_entry(head, card, runs, created, order).await?;
+    if let Some(entry) = entry.as_mut()
+        && !ahead.is_empty()
+    {
+        lay_decisions(ahead, order, entry)?;
+    }
+    Ok(entry)
+}
+
+/// The board at one write without any card's thread: every card's compact
+/// facts, "Your order" with each decision ahead laid over it, and every run.
+/// A reader that shows a few cards reads only their threads
+/// ([`Self::entries`]), so a board nobody changed costs no discussion text.
+pub(crate) struct BoardFacts {
+    pub(crate) at: Snapshot,
+    /// Every card at `at`, archived ones included, in id order.
+    pub(crate) facts: Vec<hylla_storage::WorkCardFacts>,
+    pub(crate) order: BoardOrder,
+    pub(crate) ahead: DecisionsAhead,
+    pub(crate) runs: BTreeMap<NodeId, (String, KanbanRun)>,
+}
+
+impl BoardFacts {
+    /// As [`BoardView::read_now`] lays decisions over the board, without
+    /// reading any thread.
+    pub(crate) async fn read_now(
+        work: &WorkGraph,
+        settings: &SettingsDb,
+    ) -> Result<Self, KanbanBoardError> {
+        let at = work.high_water().await?;
+        // An empty key prefix selects every card.
+        let facts = work.card_facts_starting_at("", at).await?;
+        // Reading the decisions asks only the pin.
+        let pin = work.recipient_items_head_at(Vec::new(), at).await?;
+        let ahead = DecisionsAhead::read(work, &pin, settings).await?;
+        let mut order = work.board_order_from_facts_at(&facts, at).await?;
+        ahead.reorder_from_facts(&facts, &mut order)?;
+        let runs = runs_in(&work.runs_head_at(at).await?)?;
+        Ok(Self {
+            at,
+            facts,
+            order,
+            ahead,
+            runs,
+        })
+    }
+
+    /// Each of `cards` as the board shows it, in the order given, reading
+    /// these cards' threads alone, together, at this read's write.
+    pub(crate) async fn entries(
+        &self,
+        work: &WorkGraph,
+        cards: &[&hylla_storage::WorkCardFacts],
+    ) -> Result<Vec<Option<BoardEntry>>, KanbanBoardError> {
+        if cards.is_empty() {
+            return Ok(Vec::new());
         }
-        Ok(entry)
+        let ids: Vec<NodeId> = cards.iter().map(|fact| fact.id.clone()).collect();
+        let mut head = work.cards_thread_head_at(&ids, self.at).await?;
+        head.prepare_card_question_words(&ids).await?;
+        let firsts: Vec<(NodeId, Snapshot)> = cards
+            .iter()
+            .map(|fact| (fact.id.clone(), fact.first_start))
+            .collect();
+        let created: BTreeMap<NodeId, WorkNodeVersion> = ids
+            .iter()
+            .cloned()
+            .zip(work.node_versions_at(&firsts).await?)
+            .collect();
+        let mut entries = Vec::with_capacity(ids.len());
+        for id in &ids {
+            entries
+                .push(view_entry(&head, id, &self.runs, &created, &self.order, &self.ahead).await?);
+        }
+        Ok(entries)
+    }
+
+    /// Which `work.db` this is: the first version id of the earliest card it
+    /// holds. Another store (a new data dir) has another. Empty while it holds
+    /// no card.
+    pub(crate) async fn store_id(&self, work: &WorkGraph) -> Result<String, KanbanBoardError> {
+        let Some(first) = self
+            .facts
+            .iter()
+            .min_by(|a, b| (a.first_start, a.id.as_str()).cmp(&(b.first_start, b.id.as_str())))
+        else {
+            return Ok(String::new());
+        };
+        Ok(work
+            .node_version_at(&first.id, first.first_start)
+            .await?
+            .node
+            .uuid
+            .to_string())
     }
 }
 

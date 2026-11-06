@@ -41,6 +41,11 @@ const MMAP_BYTES: i64 = 1 << 30;
 /// Private page cache per connection, in KiB. It grows only as pages are read.
 const CACHE_KIB: i64 = 64 * 1024;
 
+/// Bytes the write-ahead log file keeps after a checkpoint resets it. Without
+/// a limit SQLite reuses the file but never shrinks it, so one burst of writes
+/// leaves every process mapping a log of its largest size for good.
+const WAL_KEEP_BYTES: i64 = 64 << 20;
+
 impl SqliteCode {
     /// The code SQLite attached to `error`, if any.
     ///
@@ -348,9 +353,12 @@ impl Conn {
         // connection, so the reader takes them too. They wait for the log
         // mode: run at open, the pragmas load the schema early, and a reader
         // under the rollback journal then misses a rival's lock.
+        // The log's size limit is per connection too, and whichever connection
+        // resets the log after a checkpoint is the one that truncates it.
         let map = |conn: &mut Connection| {
             conn.execute_batch(&format!(
-                "PRAGMA mmap_size = {MMAP_BYTES}; PRAGMA cache_size = -{CACHE_KIB}"
+                "PRAGMA mmap_size = {MMAP_BYTES}; PRAGMA cache_size = -{CACHE_KIB}; \
+                 PRAGMA journal_size_limit = {WAL_KEEP_BYTES}"
             ))?;
             Ok(())
         };
@@ -948,12 +956,16 @@ mod tests {
             .declare_contention(WriteContention::from_millis(0, 3, 0, 0).unwrap())
             .await
             .unwrap();
-        fn tuning(conn: &mut Connection) -> Result<(i64, i64), SqliteError> {
+        fn tuning(conn: &mut Connection) -> Result<(i64, i64, i64, i64), SqliteError> {
             let mapped = conn.pragma_query_value(None, "mmap_size", |row| row.get(0))?;
             let cache = conn.pragma_query_value(None, "cache_size", |row| row.get(0))?;
-            Ok((mapped, cache))
+            let kept = conn.pragma_query_value(None, "journal_size_limit", |row| row.get(0))?;
+            let checkpoint =
+                conn.pragma_query_value(None, "wal_autocheckpoint", |row| row.get(0))?;
+            Ok((mapped, cache, kept, checkpoint))
         }
-        let want = (MMAP_BYTES, -CACHE_KIB);
+        // The automatic checkpoint stays on at SQLite's own interval.
+        let want = (MMAP_BYTES, -CACHE_KIB, WAL_KEEP_BYTES, 1000);
         assert_eq!(store.with_conn(tuning).await.unwrap(), want);
         assert!(
             store.reads_apart.get().is_some(),

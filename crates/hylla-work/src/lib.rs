@@ -4223,9 +4223,16 @@ impl WorkGraph {
         next.body = settle.body;
         next.uuid = Uuid::new_v4();
         revisions.push((card.clone(), next));
-        let head = self.head().await?;
-        if moving
-            && let Some(list) = head.order_node(&from)?
+        // Only the column the card leaves: an answer never reads the board.
+        let left = if moving {
+            let at = self.high_water().await?;
+            self.column_orders_head_at(std::slice::from_ref(&from), at)
+                .await?
+                .order_node(&from)?
+        } else {
+            None
+        };
+        if let Some(list) = left
             && let Some(cards) = list.order.clone()
             && cards.contains(&card.id)
         {

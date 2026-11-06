@@ -113,6 +113,169 @@ async fn node_version_at_keeps_identity_and_history_at_each_pin_after_reopen() {
     }
 }
 
+/// The board sync's change check reads `cards_touched_at` for every card, and the
+/// card it sends carries `card_touched` from its thread: if the two ever differ, a
+/// reader's digest misses or a change never travels. Files and receipts on the
+/// card, on an entry and on an answer each move it; a deleted card leaves it.
+#[tokio::test]
+async fn cards_touched_matches_each_cards_thread_at_every_pin() {
+    use hylla_work::{AttachPolicy, AttachmentFile, ReceiptStage};
+
+    let dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let shot = outside.path().join("shot.png");
+    std::fs::write(&shot, b"\x89PNG\r\n\x1a\ntouched-payload").unwrap();
+    let file = || {
+        AttachmentFile::probe(
+            &shot,
+            None,
+            &AttachPolicy::new(std::num::NonZeroU64::new(1024 * 1024).unwrap()),
+        )
+        .unwrap()
+    };
+    let work = open(&dir).await;
+    let mut pins = Vec::new();
+    let commented = work
+        .create_card(card("touched-comment"), &columns())
+        .await
+        .unwrap();
+    let asked = work
+        .create_card(card("touched-question"), &columns())
+        .await
+        .unwrap();
+    let plain = work
+        .create_card(card("touched-plain"), &columns())
+        .await
+        .unwrap();
+    let gone = work
+        .create_card(card("touched-gone"), &columns())
+        .await
+        .unwrap();
+    pins.push(work.high_water().await.unwrap());
+    let comment = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: "touched-comment-1".into(),
+                author: who("writer"),
+                body: "a comment".into(),
+                to: vec!["reader".into()],
+            },
+            &[(WorkEdgeKind::On, commented.id.clone())],
+        )
+        .await
+        .unwrap();
+    let question = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Question,
+                key: "touched-question-1".into(),
+                author: who("writer"),
+                body: "a question".into(),
+                to: vec!["reader".into()],
+            },
+            &[(WorkEdgeKind::On, asked.id.clone())],
+        )
+        .await
+        .unwrap();
+    pins.push(work.high_water().await.unwrap());
+    let answer = work
+        .answer(&question, who("reader"), "an answer")
+        .await
+        .unwrap();
+    pins.push(work.high_water().await.unwrap());
+    // Each satellite lands after the thread's last entry, so only it can move the seq.
+    work.record_receipt(&comment.id, &who("reader"), ReceiptStage::Received)
+        .await
+        .unwrap();
+    pins.push(work.high_water().await.unwrap());
+    work.record_receipt(&answer.id, &who("writer"), ReceiptStage::Delivered)
+        .await
+        .unwrap();
+    pins.push(work.high_water().await.unwrap());
+    work.attach(&comment.id, who("writer"), file())
+        .await
+        .unwrap();
+    pins.push(work.high_water().await.unwrap());
+    work.attach(&answer.id, who("reader"), file())
+        .await
+        .unwrap();
+    pins.push(work.high_water().await.unwrap());
+    work.attach(&plain.id, who("writer"), file()).await.unwrap();
+    pins.push(work.high_water().await.unwrap());
+    work.revise(&plain, who("editor"), "edited").await.unwrap();
+    let archived = work
+        .archive_card(&work.node(&asked.id).await.unwrap(), who("orch"))
+        .await
+        .unwrap();
+    assert!(archived.archived);
+    work.delete_card(&gone).await.unwrap();
+    pins.push(work.high_water().await.unwrap());
+
+    let mut moved_by_satellite = 0;
+    for pin in pins {
+        let facts = every_card(&work, pin).await.unwrap();
+        let touched = work.cards_touched_at(&facts, pin).await.unwrap();
+        let head = work.head_at(pin).await.unwrap();
+        let mut cards = head.ids_of(WorkNodeKind::Card);
+        cards.sort();
+        assert_eq!(
+            touched.keys().cloned().collect::<Vec<_>>(),
+            cards,
+            "every card at {pin:?} and no other"
+        );
+        for id in cards {
+            let expected = head.card_touched(&id).unwrap();
+            assert_eq!(touched[&id], expected, "{id} at {pin:?}");
+            if expected > head.thread_latest(&id).unwrap() {
+                moved_by_satellite += 1;
+            }
+        }
+    }
+    // Positive control: the satellites really did move seqs past the facts' own.
+    assert!(moved_by_satellite >= 4, "{moved_by_satellite}");
+}
+
+#[tokio::test]
+async fn cards_thread_head_holds_each_named_thread_and_no_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = open(&dir).await;
+    let mut cards = Vec::new();
+    for key in ["batched-a", "batched-b", "batched-other"] {
+        let made = work.create_card(card(key), &columns()).await.unwrap();
+        work.create(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: format!("{key}-comment"),
+                author: who("writer"),
+                body: "thread text".into(),
+                to: Vec::new(),
+            },
+            &[(WorkEdgeKind::On, made.id.clone())],
+        )
+        .await
+        .unwrap();
+        cards.push(made.id);
+    }
+    let at = work.high_water().await.unwrap();
+    let batched = work.cards_thread_head_at(&cards[..2], at).await.unwrap();
+    for id in &cards[..2] {
+        let alone = work.card_thread_head_at(id, at).await.unwrap();
+        assert_eq!(
+            batched.sources_into(id, WorkEdgeKind::On),
+            alone.sources_into(id, WorkEdgeKind::On)
+        );
+        assert_eq!(
+            batched.card_touched(id).unwrap(),
+            alone.card_touched(id).unwrap()
+        );
+    }
+    assert!(
+        batched.sources_into(&cards[2], WorkEdgeKind::On).is_empty(),
+        "an unnamed card's discussion is never read"
+    );
+}
+
 #[tokio::test]
 async fn automatic_question_words_follow_only_the_open_question_at_the_snapshot() {
     let dir = tempfile::tempdir().unwrap();
