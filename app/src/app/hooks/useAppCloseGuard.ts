@@ -1,8 +1,9 @@
+import type { UnsavedDraft } from "@/features/kanban/boardDraft";
 import {
-  flushBoardDrafts,
-  type UnsavedDraft,
-  unsavedBoardDrafts,
-} from "@/features/kanban/boardDraft";
+  draftSaveFailure,
+  flushDrafts,
+  unsavedDrafts,
+} from "@/lib/flushDrafts";
 import type { Tab } from "@/modules/tabs";
 import { flushWorkbench } from "@/modules/workbench/store";
 import { invoke } from "@tauri-apps/api/core";
@@ -68,11 +69,10 @@ export interface QuitClient {
   /** Saves the window layout now. */
   flushLayout(): Promise<void>;
   /**
-   * Saves now what every open draft owes the board, then names each draft
-   * the board still does not hold.
+   * Saves board copies, then device copies, and names every unsuccessful copy.
    */
   flushDrafts(): Promise<UnsavedDraft[]>;
-  /** Each draft the board does not hold now, read at once. */
+  /** Unsuccessful board and device copies, including pending writes. */
   unsavedDrafts(): UnsavedDraft[];
   /** How long a quit waits for the layout and the drafts. */
   saveWithinMs: number;
@@ -132,7 +132,7 @@ export async function saveBeforeQuit(
       Promise.race([
         client.flushDrafts().catch((e: unknown) => {
           console.error("quit: the drafts' save failed:", e);
-          return client.unsavedDrafts();
+          return draftSaveFailure(client.unsavedDrafts(), e);
         }),
         passed.then(() => client.unsavedDrafts()),
       ]),
@@ -145,8 +145,8 @@ export async function saveBeforeQuit(
 
 export const tauriQuitClient: QuitClient = {
   flushLayout: () => flushWorkbench({ reportError: "caller" }),
-  flushDrafts: flushBoardDrafts,
-  unsavedDrafts: unsavedBoardDrafts,
+  flushDrafts,
+  unsavedDrafts,
   saveWithinMs: SAVE_WITHIN_MS,
   onCloseRequested: (ask) =>
     getCurrentWindow().onCloseRequested((event) => {

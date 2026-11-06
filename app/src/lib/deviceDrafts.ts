@@ -91,6 +91,7 @@ export class DeviceDrafts {
   private seq = 0;
   private loadState: "loading" | "loaded" | { failed: string } = "loading";
   private loading: Promise<void> | null = null;
+  private unnamedUnreadable = false;
 
   constructor(private readonly store: RecoveryStore) {}
 
@@ -148,6 +149,7 @@ export class DeviceDrafts {
           queued: false,
         });
       }
+      this.unnamedUnreadable = loaded.unreadable.some((u) => u.key === null);
       for (const u of loaded.unreadable) {
         // A file whose box cannot be named is said by the page's notice, by file.
         if (u.key === null) continue;
@@ -285,6 +287,7 @@ export class DeviceDrafts {
    * names each box whose words are not on disk.
    */
   async flush(): Promise<string[]> {
+    await this.load();
     for (;;) {
       const waiting = [...this.boxes.values()]
         .map((b) => b.inFlight)
@@ -292,9 +295,17 @@ export class DeviceDrafts {
       if (waiting.length === 0) break;
       await Promise.all(waiting);
     }
-    return [...this.boxes.entries()]
+    return this.unsuccessfulKeys();
+  }
+
+  /** A deadline must include writes still pending, not only refused writes. */
+  unsuccessfulKeys(): string[] {
+    if (this.loadState !== "loaded") return ["(recovery store)"];
+    const keys = [...this.boxes.entries()]
       .filter(([, b]) => b.state.kind !== "kept" && b.state.kind !== "empty")
       .map(([key]) => key);
+    if (this.unnamedUnreadable) keys.push("(unreadable recovery file)");
+    return keys;
   }
 
   /** Calls `listener` whenever the box under `key` changes, or a load ends. */

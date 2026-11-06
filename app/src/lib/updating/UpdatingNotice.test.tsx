@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 
 import type { UnsavedDraft } from "@/features/kanban/boardDraft";
+import { DeviceDrafts, type StoreRecord } from "@/lib/deviceDrafts";
+import { installDeviceDrafts, writeParts } from "@/lib/fieldDraft";
+import { createHyllaClient } from "@/lib/hylla";
 import {
   layoutRowIpc,
   deferredLayoutWrite as layoutWriteGate,
@@ -25,7 +28,11 @@ import {
 import { Profiler } from "react";
 import { toast } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { type UpdatingClient, UpdatingNotice } from "./UpdatingNotice";
+import {
+  tauriUpdatingClient,
+  type UpdatingClient,
+  UpdatingNotice,
+} from "./UpdatingNotice";
 
 const pendingWrites = new Set<ReturnType<typeof layoutWriteGate>>();
 
@@ -49,6 +56,7 @@ async function unmountAll() {
     });
   } finally {
     pendingWrites.clear();
+    installDeviceDrafts(null);
     vi.restoreAllMocks();
     clearMocks();
   }
@@ -60,6 +68,9 @@ type Asked = { cmd: string; args: unknown }[];
 
 /** The desktop as the webview reaches it, recording each update answer. */
 function desktop(asked: Asked) {
+  installDeviceDrafts(
+    DeviceDrafts.loaded(createHyllaClient({ transport: { kind: "tauri" } }), 1),
+  );
   mockIPC(
     (cmd, args) => {
       if (cmd === "app_update_answer") {
@@ -148,6 +159,187 @@ const LEFT: UnsavedDraft = {
 };
 
 describe("an update's drafts", () => {
+  // Core data-loss guard: update-exit-loses-unsaved-draft-2026-11-05.
+  it.each(
+    (["unreadable", "rejected", "pending"] as const).flatMap((outcome) =>
+      (["Continue", "Not now"] as const).map((decision) => ({
+        outcome,
+        decision,
+      })),
+    ),
+  )("holds a $outcome device save until the person chooses $decision", async ({
+    outcome,
+    decision,
+  }) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await initWorkbench({ persist: false });
+    const gate = deferredLayoutWrite();
+    const asked: Asked = [];
+    const writes: StoreRecord[] = [];
+    mockIPC(
+      async (command, args) => {
+        if (command === "hylla_recovery_load") {
+          return { epoch: 23, records: [], unreadable: [] };
+        }
+        if (command === "hylla_recovery_write") {
+          writes.push(
+            structuredClone((args as { record: StoreRecord }).record),
+          );
+          if (outcome === "rejected") return Promise.reject("disk refused");
+          if (outcome === "unreadable")
+            return { kind: "unreadable", why: "record cannot be read" };
+          await gate.promise;
+          return { kind: "written" };
+        }
+        if (command === "app_update_answer") {
+          asked.push({ cmd: command, args });
+          return null;
+        }
+        throw new Error(`unanswered command: ${command}`);
+      },
+      { shouldMockEvents: true },
+    );
+    const drafts = new DeviceDrafts(
+      createHyllaClient({ transport: { kind: "tauri" } }),
+    );
+    installDeviceDrafts(drafts);
+    await drafts.load();
+    const frames: FrameRequestCallback[] = [];
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+      frames.push(callback);
+      return frames.length;
+    });
+    const paint = async () => {
+      expect(frames).toHaveLength(1);
+      await act(async () => {
+        frames.shift()!(0);
+        frames.shift()!(0);
+      });
+    };
+    const body = { title: "Keep my title", details: "Keep my unsent details" };
+    try {
+      writeParts("new-card", Object.entries(body));
+      render(
+        <UpdatingNotice
+          client={{ ...tauriUpdatingClient, saveWithinMs: 10 }}
+        />,
+      );
+      await act(async () => {
+        await emit("hylla:updating", "installer");
+      });
+      await paint();
+      const warning = await screen.findByTestId("update-drafts-not-saved");
+      expect(warning.getAttribute("role")).toBe("alert");
+      expect(warning.textContent).toContain("new-card");
+      expect(warning.textContent).toContain(
+        outcome === "rejected"
+          ? "disk refused"
+          : outcome === "unreadable"
+            ? "record cannot be read"
+            : "pending",
+      );
+      expect(writes).toEqual([
+        { key: "new-card", generation: { epoch: 23, seq: 1 }, body },
+      ]);
+      expect(drafts.unsuccessfulKeys()).toEqual(["new-card"]);
+      await waitFor(() =>
+        expect(answers(asked)).toEqual([{ answer: "held", unsaved: 1 }]),
+      );
+      await act(async () => {
+        frames.shift()?.(0);
+        frames.shift()?.(0);
+      });
+      expect(answers(asked)).toEqual([{ answer: "held", unsaved: 1 }]);
+      const choice = screen.getByRole("button", { name: decision });
+      await act(() => {
+        choice.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+        choice.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+      if (decision === "Continue") await paint();
+      await waitFor(() =>
+        expect(answers(asked)).toEqual([
+          { answer: "held", unsaved: 1 },
+          { answer: decision === "Continue" ? "shown" : "declined" },
+        ]),
+      );
+    } finally {
+      cleanup();
+      gate.resolve();
+      await drafts.flush();
+    }
+  });
+
+  it("drains the final device generation before acknowledging update", async () => {
+    await initWorkbench({ persist: false });
+    const first = deferredLayoutWrite();
+    const final = deferredLayoutWrite();
+    const attempted: StoreRecord[] = [];
+    let kept: StoreRecord | undefined;
+    const acknowledged: (StoreRecord | undefined)[] = [];
+    mockIPC(async (command, args) => {
+      if (command === "hylla_recovery_load") {
+        return { epoch: 23, records: [], unreadable: [] };
+      }
+      if (command === "hylla_recovery_write") {
+        const record = structuredClone(
+          (args as { record: StoreRecord }).record,
+        );
+        attempted.push(record);
+        await (attempted.length === 1 ? first.promise : final.promise);
+        kept = record;
+        return { kind: "written" };
+      }
+      if (command === "app_update_answer") {
+        acknowledged.push(structuredClone(kept));
+        return null;
+      }
+      throw new Error(`unanswered command: ${command}`);
+    });
+    const drafts = new DeviceDrafts(
+      createHyllaClient({ transport: { kind: "tauri" } }),
+    );
+    installDeviceDrafts(drafts);
+    await drafts.load();
+    const app = updateBoundary();
+    app.client.flushDrafts = tauriUpdatingClient.flushDrafts;
+    app.client.unsavedDrafts = tauriUpdatingClient.unsavedDrafts;
+    app.client.shown = tauriUpdatingClient.shown;
+    const body = {
+      title: "Final update title",
+      details: "Final update words [Plan][plan]",
+      to: JSON.stringify({ names: ["orch"], seen: null }),
+      links: JSON.stringify([
+        {
+          key: "plan",
+          target: { kind: "card", id: "hylla.work@main/card/plan" },
+        },
+      ]),
+    };
+    try {
+      writeParts("new-card", [["title", "earlier title"]]);
+      writeParts("new-card", Object.entries(body));
+      render(<UpdatingNotice client={app.client} />);
+      await act(() => app.ask());
+      await app.paint();
+      expect(acknowledged).toEqual([]);
+      await act(async () => first.resolve());
+      expect(attempted).toHaveLength(2);
+      expect(kept?.generation.seq).toBe(1);
+      expect(acknowledged).toEqual([]);
+      await act(async () => final.resolve());
+      await waitFor(() =>
+        expect(acknowledged).toEqual([
+          { key: "new-card", generation: { epoch: 23, seq: 2 }, body },
+        ]),
+      );
+    } finally {
+      cleanup();
+      first.resolve();
+      final.resolve();
+      await drafts.flush();
+      installDeviceDrafts(null);
+    }
+  });
   it("saves every draft owed to the board before it says shown", async () => {
     await savedLayout(false);
     const app = updateBoundary();
@@ -168,7 +360,7 @@ describe("an update's drafts", () => {
     expect(screen.queryByTestId("update-drafts-not-saved")).toBeNull();
   });
 
-  it("past the bound, says which drafts the board does not hold, then goes on", async () => {
+  it("past the bound, holds until the person accepts the draft loss", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     await savedLayout(false);
     const app = updateBoundary();
@@ -185,9 +377,12 @@ describe("an update's drafts", () => {
     expect(told.textContent).toContain(
       "Your comment on “Plan”. The board had not answered its save.",
     );
-    expect(told.textContent).toContain("cannot promise");
-    // Painted before the update is told to go on.
+    expect(told.textContent).toContain("may be lost");
+    expect(app.client.hold).toHaveBeenCalledWith(1);
     expect(app.client.shown).not.toHaveBeenCalled();
+    await app.paint();
+    expect(app.client.shown).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     await app.paint();
     await waitFor(() => expect(app.client.shown).toHaveBeenCalledOnce());
     expect(app.client.flushDrafts).toHaveBeenCalledOnce();
@@ -195,6 +390,57 @@ describe("an update's drafts", () => {
 });
 
 describe("an update's drafts, the edges", () => {
+  it("does not let Continue bypass an editor dirtied while saving drafts", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await savedLayout(false);
+    const app = updateBoundary();
+    vi.mocked(app.client.flushDrafts).mockResolvedValueOnce([LEFT]);
+    const view = render(<UpdatingNotice client={app.client} />);
+    await act(app.ask);
+    await app.paint();
+    await screen.findByRole("button", { name: "Continue" });
+    view.rerender(<UpdatingNotice client={app.client} dirtyEditors={1} />);
+    const proceed = screen.getByRole("button", { name: "Continue" });
+    expect(proceed.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(proceed);
+    await app.paint();
+    expect(app.client.shown).not.toHaveBeenCalled();
+    view.rerender(<UpdatingNotice client={app.client} dirtyEditors={0} />);
+    await app.paint();
+    expect(app.client.shown).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    // A new dirty editor before the continuation paints still holds the update.
+    view.rerender(<UpdatingNotice client={app.client} dirtyEditors={2} />);
+    await app.paint();
+    expect(app.client.hold).toHaveBeenLastCalledWith(2);
+    expect(app.client.shown).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "Not now",
+    "called off",
+    "unmount",
+  ] as const)("ignores Continue's pending paint after %s", async (stop) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await savedLayout(false);
+    const app = updateBoundary();
+    vi.mocked(app.client.flushDrafts).mockResolvedValueOnce([LEFT]);
+    const view = render(<UpdatingNotice client={app.client} />);
+    await act(app.ask);
+    await app.paint();
+    fireEvent.click(await screen.findByRole("button", { name: "Continue" }));
+    await act(() => {
+      if (stop === "unmount") view.unmount();
+      else if (stop === "called off") app.off();
+      else fireEvent.click(screen.getByRole("button", { name: "Not now" }));
+    });
+    await app.paint();
+    expect(app.client.shown).not.toHaveBeenCalled();
+    expect(app.client.decline).toHaveBeenCalledTimes(
+      stop === "Not now" ? 1 : 0,
+    );
+  });
+
   it("Not now while the unsaved drafts are said sends no shown", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     await savedLayout(false);
@@ -211,7 +457,7 @@ describe("an update's drafts, the edges", () => {
     expect(app.client.shown).not.toHaveBeenCalled();
   });
 
-  it("a drafts' flush that throws still says what the boxes hold, and goes on", async () => {
+  it("a drafts' flush that throws waits for Continue after naming the loss", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     await savedLayout(false);
     const app = updateBoundary();
@@ -220,7 +466,13 @@ describe("an update's drafts, the edges", () => {
     render(<UpdatingNotice client={app.client} />);
     await act(() => app.ask());
     await app.paint();
-    await screen.findByTestId("update-drafts-not-saved");
+    const warning = await screen.findByTestId("update-drafts-not-saved");
+    expect(warning.textContent).toContain("boom");
+    expect(warning.textContent).toContain(LEFT.what);
+    expect(app.client.hold).toHaveBeenCalledWith(2);
+    await app.paint();
+    expect(app.client.shown).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     await app.paint();
     await waitFor(() => expect(app.client.shown).toHaveBeenCalledOnce());
   });

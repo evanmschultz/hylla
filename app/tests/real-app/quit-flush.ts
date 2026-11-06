@@ -36,9 +36,10 @@ import type { WebDriver } from "./webdriver";
  *   lost      the save reaches the board, which takes it, and its answer
  *             never comes back to the page
  *   newer     another device saved newer words first: they must stay
- *   readonly  the data folder is moved away while the app runs, as on the
- *             developer's own machine, so every write to its databases
- *             fails; moved back before "Quit anyway"
+ *   readonly  the data folder moves away while the app runs: recovery and
+ *             layout writes fail, but open board handles may still write.
+ *             Cancel rejects the loss; after the folder returns, both draft
+ *             copies must drain before a new answered quit.
  */
 
 export const PHASE = process.env.HYLLA_REALAPP_QUIT_FLUSH;
@@ -100,8 +101,17 @@ export type Made =
   | { mode: "burst"; prefix: string; count: number; quitAt: number }
   | {
       mode: DraftMode;
-      /** Each box: its card, the words it shows, the link it shows. */
-      boxes: { host: string; text: string; link: string }[];
+      /** Independent durable Markdown, projected words and keyed link identity. */
+      boxes: {
+        host: string;
+        storedText: string;
+        shownText: string;
+        link: {
+          key: string;
+          title: string;
+          target: { kind: "card"; id: string };
+        };
+      }[];
       /** Whether the page said each box was kept before the app ended. */
       waitedForKept: boolean;
       /** When the last box was done, in ms since the epoch. */
@@ -118,6 +128,8 @@ export type Made =
       other?: string;
       /** What "Quit Hylla?" said it did not save. */
       said?: string;
+      /** A cancelled quit followed by a proven save after the directory returned. */
+      restoredDrain?: boolean;
       quitAt: number;
     };
 
@@ -285,15 +297,61 @@ export async function boardDraft(
   return read.ok as { text: string; at: string; version: string } | null;
 }
 
-/** This device's own copy of `host`'s comment text, or `null`. */
-export function deviceDraft(
+/** Read durable recovery bytes before a mounted box can save over a loss. */
+export async function deviceDraft(
   wd: WebDriver,
   host: string,
-): Promise<string | null> {
-  return wd.run<string | null>(
-    "return localStorage.getItem(arguments[0]);",
-    `hylla:field-draft:board-comment:${encodeURIComponent(host)}`,
-  );
+): Promise<string> {
+  return (await deviceDraftBody(wd, host)).text;
+}
+
+export async function deviceDraftBody(
+  wd: WebDriver,
+  host: string,
+): Promise<{ text: string; links?: unknown }> {
+  const key = `comment/${encodeURIComponent(host)}`;
+  const read = await wd.invoke("hylla_recovery_load");
+  if (!("ok" in read)) {
+    throw new Error(`recovery_load ${key}: ${JSON.stringify(read)}`);
+  }
+  const loaded = read.ok as {
+    records?: { key: string; body?: { text?: unknown; links?: unknown } }[];
+    unreadable?: { key: string | null; why: string }[];
+  } | null;
+  if (
+    !loaded ||
+    !Array.isArray(loaded.records) ||
+    !Array.isArray(loaded.unreadable)
+  ) {
+    throw new Error(
+      `malformed recovery_load ${key}: ${JSON.stringify(read.ok)}`,
+    );
+  }
+  if (loaded.unreadable.length > 0) {
+    throw new Error(
+      `unreadable recovery_load ${key}: ${JSON.stringify(loaded.unreadable)}`,
+    );
+  }
+  if (
+    loaded.records.some((record) => !record || typeof record.key !== "string")
+  ) {
+    throw new Error(
+      `malformed recovery records ${key}: ${JSON.stringify(loaded.records)}`,
+    );
+  }
+  const records = loaded.records.filter((record) => record.key === key);
+  if (records.length !== 1) {
+    throw new Error(
+      `missing or duplicate recovery record ${key}: found ${records.length}`,
+    );
+  }
+  const text = records[0].body?.text;
+  if (typeof text !== "string") {
+    throw new Error(
+      `malformed recovery text ${key}: ${JSON.stringify(records[0])}`,
+    );
+  }
+  return { text, links: records[0].body?.links };
 }
 
 /** A screenshot of the app, for a person to read, when shots are asked for. */

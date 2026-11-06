@@ -20,6 +20,7 @@ import {
   boardDraft,
   breakDraftSaves,
   declaredFor,
+  deviceDraft,
   FILE,
   type Made,
   MODE,
@@ -174,10 +175,44 @@ describe.skipIf(!declaredFor("before"))("before an answered quit", () => {
         await answerQuit(wd, WAIT_MS, edit);
       }
       if (mode === "board") return;
-      said = await refusedQuit(mode, stamp);
+      said = await refusedQuit(mode, stamp, host.node_id);
     } finally {
       // Never left moved: the relaunch and the harness's cleanup need it.
       if (away) renameSync(moved, DATA as string);
+    }
+    if (mode === "readonly") {
+      // Cancel rejects the warned loss; a new edit must prove both stores work again.
+      await wd.run(`
+        const cancel = [...document.querySelectorAll('[role="alertdialog"] button')]
+          .find((button) => button.textContent.trim() === "Cancel");
+        if (!cancel) throw new Error("the loss warning has no Cancel choice");
+        cancel.click();
+        return true;
+      `);
+      await wd.until("the warned quit cancelled", async () =>
+        (await wd.find('[role="alertdialog"]')) === null ? true : null,
+      );
+      made.last += " after the directory returned";
+      await wd.run(
+        `${appendToBox(BOX, " after the directory returned")} return true;`,
+      );
+      await wd.until(
+        "both copies drained after restoring the directory",
+        async () => {
+          const board = await boardDraft(wd, host.node_id);
+          const device = await deviceDraft(wd, host.node_id);
+          return board?.text === made.last && device === made.last
+            ? true
+            : null;
+        },
+        30_000,
+      );
+      made.restoredDrain = true;
+      made.quitAt = Date.now() + WAIT_MS;
+      writeFileSync(FILE as string, JSON.stringify({ ...made, said }));
+      await askToQuit(wd);
+      await answerQuit(wd, WAIT_MS);
+      return;
     }
     writeFileSync(FILE as string, JSON.stringify({ ...made, said }));
     await quitAnyway(wd);
@@ -189,18 +224,18 @@ describe.skipIf(!declaredFor("before"))("before an answered quit", () => {
    * this device's copy can hold them. Then the app ends as `mode` says.
    */
   async function draftBoxes(mode: DraftMode, stamp: string): Promise<void> {
-    const boxes: { host: string; text: string; link: string }[] = [];
+    const boxes: Extract<Made, { mode: DraftMode }>["boxes"] = [];
     await breakDraftSaves(wd, "offline");
     let waitedForKept = false;
     for (let i = 0; i < DRAFT_BOXES; i++) {
       const link = `Draft link ${stamp} ${i}`;
-      workWrite("hylla_card_create", {
+      const target = workWrite("hylla_card_create", {
         card_id: `realapp-draft-link-${stamp}-${i}`,
         author: ORCH,
         column: "backlog",
         title: link,
         body: "Picked into a draft box.",
-      });
+      }) as { node_id: string };
       const host = workWrite("hylla_card_create", {
         card_id: `realapp-draft-box-${stamp}-${i}`,
         author: ORCH,
@@ -238,7 +273,16 @@ describe.skipIf(!declaredFor("before"))("before an answered quit", () => {
             : null,
         );
       }
-      boxes.push({ host: host.node_id, text, link });
+      boxes.push({
+        host: host.node_id,
+        storedText: `${words}[${link}](./ref/r1)`,
+        shownText: text,
+        link: {
+          key: "r1",
+          title: link,
+          target: { kind: "card", id: target.node_id },
+        },
+      });
     }
     const rounds = BUSY_ROUNDS[mode];
     const busy =
@@ -251,7 +295,10 @@ describe.skipIf(!declaredFor("before"))("before an answered quit", () => {
     const typeLast = mode.startsWith("drafts-last");
     const quits = mode !== "drafts-kill" && mode !== "drafts-last-kill";
     const last = ` and the last ones ${stamp}`;
-    if (typeLast) boxes[boxes.length - 1].text += last;
+    if (typeLast) {
+      boxes[boxes.length - 1].storedText += last;
+      boxes[boxes.length - 1].shownText += last;
+    }
     const report = (typedAt: number) => {
       const made: Made = { mode, boxes, waitedForKept, typedAt, busy };
       writeFileSync(FILE as string, JSON.stringify(made));
@@ -261,9 +308,9 @@ describe.skipIf(!declaredFor("before"))("before an answered quit", () => {
       `QUIT_FLUSH_DRAFTS mode=${mode} boxes=${boxes.length} waited_for_kept=${waitedForKept} busy_rounds=${rounds} quits=${quits}`,
     );
     if (mode === "drafts-kill") return; // the harness kills the app
-    await wd
-      .runAsync(
-        `const done = arguments[arguments.length - 1];
+    if (quits) await askToQuit(wd);
+    await wd.runAsync(
+      `const done = arguments[arguments.length - 1];
          const [prefix, count, rounds, typeLast, quits] = arguments;
          for (let round = 0; round < rounds; round++) {
            for (let i = 0; i < count; i++) {
@@ -271,40 +318,62 @@ describe.skipIf(!declaredFor("before"))("before an answered quit", () => {
            }
          }
          if (typeLast) { ${appendToBox(BOX, last)} }
-         if (quits) window.__TAURI_INTERNALS__.invoke("app_quit");
+         if (quits) {
+           const quit = [...document.querySelectorAll('[role="alertdialog"] button')]
+             .find((button) => button.textContent.trim() === "Quit");
+           if (!quit) throw new Error("the native quit question has no Quit button");
+           quit.click();
+         }
          done(true);`,
-        busy?.prefix ?? "",
-        BURST,
-        rounds,
-        typeLast,
-        quits,
-      )
-      .catch(() => null);
+      busy?.prefix ?? "",
+      BURST,
+      rounds,
+      typeLast,
+      quits,
+    );
+    // Offline board copies need a loss decision; device copies must drain first.
+    if (quits) {
+      const said = await notSavedSaid(wd);
+      expect(said).toContain("only on this device");
+      expect(said).not.toContain("This device's draft (");
+      await quitShot(wd, "not-saved");
+      await quitAnyway(wd);
+    }
     // The kill's gap is counted from the last write, not from the boxes.
     if (!quits) report(Date.now());
   }
 
   /** What "Quit Hylla?" says it did not save, checked against `mode`. */
-  async function refusedQuit(mode: Refused, stamp: string): Promise<string> {
+  async function refusedQuit(
+    mode: Refused,
+    stamp: string,
+    host: string,
+  ): Promise<string> {
     // The board could not take the last words: the question says so, and
     // the app is still open, until the person quits anyway.
     const said = await notSavedSaid(wd);
     await quitShot(wd, "not-saved");
     console.log(`QUIT_FLUSH_SAID mode=${mode} said=${JSON.stringify(said)}`);
-    expect(said).toContain(
-      `Your comment on “Host of a draft typed just before a quit ${stamp}”.`,
-    );
-    expect(said).toContain(
-      {
-        offline: "The board did not take it: the board cannot be reached",
-        lost: "The board had not answered its save.",
-        newer:
-          "It changed on another device. The board keeps the other device's text; yours was not written over it.",
-        readonly: "The board did not take it:",
-      }[mode],
-    );
-    // The window layout lives in settings.db, in the moved folder too.
-    if (mode === "readonly") expect(said).toContain("The window layout.");
+    if (mode === "readonly") {
+      // Open database handles can still accept board writes while recovery paths fail.
+      expect(said).toContain("The window layout.");
+      expect(said).toContain(
+        `This device's draft (comment/${encodeURIComponent(host)}).`,
+      );
+      expect(said).toContain("Copy it before leaving to keep it.");
+    } else {
+      expect(said).toContain(
+        `Your comment on “Host of a draft typed just before a quit ${stamp}”.`,
+      );
+      expect(said).toContain(
+        {
+          offline: "The board did not take it: the board cannot be reached",
+          lost: "The board had not answered its save.",
+          newer:
+            "It changed on another device. The board keeps the other device's text; yours was not written over it.",
+        }[mode],
+      );
+    }
     expect(said).toContain("only on this device");
     expect(REFUSED).toContain(mode);
     return said;

@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
 
 import type { UnsavedDraft } from "@/features/kanban/boardDraft";
+import { DeviceDrafts, type StoreRecord } from "@/lib/deviceDrafts";
+import { installDeviceDrafts, writeParts } from "@/lib/fieldDraft";
+import { createHyllaClient } from "@/lib/hylla";
+import { mockIPC } from "@tauri-apps/api/mocks";
 import type { Tab } from "@/modules/tabs";
 import {
   clearLayoutRowIpc,
@@ -21,6 +25,7 @@ import {
   type QuitClient,
   type QuitReason,
   quitReasonOf,
+  tauriQuitClient,
   useAppCloseGuard,
 } from "./useAppCloseGuard";
 
@@ -116,6 +121,115 @@ async function settle() {
 }
 
 describe("useAppCloseGuard", () => {
+  it("drains the final device generation before acknowledging quit", async () => {
+    await initWorkbench({ persist: false });
+    const first = deferredLayoutWrite();
+    const final = deferredLayoutWrite();
+    const attempted: StoreRecord[] = [];
+    const persisted = new Map<string, StoreRecord>();
+    const acknowledged: (StoreRecord | undefined)[] = [];
+    const key = "comment/quit-drain";
+    // Only native transport is replaced: the client, device queue, field writes
+    // and quit's production flush remain real. Disk durability needs a native tier.
+    mockIPC(async (command, args) => {
+      if (command === "hylla_recovery_load") {
+        return { epoch: 17, records: [], unreadable: [] };
+      }
+      if (command === "hylla_recovery_write") {
+        const record = structuredClone(
+          (args as { record: StoreRecord }).record,
+        );
+        attempted.push(record);
+        await (attempted.length === 1 ? first.promise : final.promise);
+        persisted.set(record.key, structuredClone(record));
+        return { kind: "written" };
+      }
+      if (command === "app_quit") {
+        acknowledged.push(structuredClone(persisted.get(key)));
+        return null;
+      }
+      throw new Error(`unanswered command: ${command}`);
+    });
+    const drafts = new DeviceDrafts(
+      createHyllaClient({ transport: { kind: "tauri" } }),
+    );
+    installDeviceDrafts(drafts);
+    await drafts.load();
+    const { client, asks } = desktop(async () => 0);
+    client.flushDrafts = tauriQuitClient.flushDrafts;
+    client.unsavedDrafts = tauriQuitClient.unsavedDrafts;
+    client.quit = tauriQuitClient.quit;
+    const { result, unmount } = renderHook(() =>
+      useAppCloseGuard({ current: [] }, { client }),
+    );
+    const body = {
+      text: "Final words with [Plan](./ref/plan)",
+      to: JSON.stringify({ names: ["orch", "builder"], seen: null }),
+      links: JSON.stringify([
+        {
+          key: "plan",
+          target: { kind: "card", id: "hylla.work@main/card/plan" },
+        },
+      ]),
+    };
+    const expected: StoreRecord = {
+      key,
+      generation: { epoch: 17, seq: 2 },
+      body,
+    };
+    try {
+      writeParts(key, [["text", "earlier words"]]);
+      writeParts(key, Object.entries(body));
+      expect(attempted).toEqual([
+        {
+          key,
+          generation: { epoch: 17, seq: 1 },
+          body: { text: "earlier words" },
+        },
+      ]);
+      expect(drafts.read(key)).toEqual(body);
+      await settle();
+      await act(async () => asks.quit());
+      let done!: Promise<void>;
+      act(() => {
+        done = result.current.confirmAppClose();
+      });
+      await settle();
+      expect.soft(acknowledged).toEqual([]);
+      expect.soft(result.current.appCloseSaving).toBe(true);
+      await act(async () => first.resolve());
+      await settle();
+      expect(attempted).toEqual([
+        {
+          key,
+          generation: { epoch: 17, seq: 1 },
+          body: { text: "earlier words" },
+        },
+        expected,
+      ]);
+      expect(persisted.get(key)?.generation.seq).toBe(1);
+      expect.soft(acknowledged).toEqual([]);
+      await act(async () => {
+        final.resolve();
+        await drafts.flush();
+        await done;
+      });
+      expect(persisted.get(key)).toEqual(expected);
+      expect(drafts.state(key)).toEqual({
+        kind: "kept",
+        generation: expected.generation,
+      });
+      expect(acknowledged).toEqual([expected]);
+      expect(result.current.pendingAppClose).toBeNull();
+    } finally {
+      unmount();
+      first.resolve();
+      final.resolve();
+      await drafts.flush();
+      installDeviceDrafts(null);
+    }
+  });
+
   it("counts only dirty editors among supported tab kinds", async () => {
     const { client, asks } = desktop(async () => 2);
     const clean: Tab = {
@@ -655,7 +769,10 @@ describe("useAppCloseGuard", () => {
     await act(async () => asks.quit());
     await act(async () => result.current.confirmAppClose());
     expect(result.current.appCloseError).toBeNull();
-    expect(result.current.appCloseNotSaved?.drafts).toEqual([LEFT]);
+    expect(result.current.appCloseNotSaved?.drafts).toEqual([
+      LEFT,
+      { id: "draft/save", what: "The drafts' save", why: "boom" },
+    ]);
   });
 
   it("shows a native quit failure and clears it for a new question", async () => {

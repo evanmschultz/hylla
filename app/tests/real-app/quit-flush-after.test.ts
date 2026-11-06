@@ -5,6 +5,7 @@ import {
   boardDraft,
   declaredFor,
   deviceDraft,
+  deviceDraftBody,
   FILE,
   type Made,
   quitShot,
@@ -63,6 +64,12 @@ describe.skipIf(!declaredFor("after"))("after the app relaunched", () => {
       // bring them back: checked before any box opens and saves its own.
       for (const box of made.boxes) {
         expect(await boardDraft(wd, box.host)).toBeNull();
+        const body = await deviceDraftBody(wd, box.host);
+        expect(body.text).toBe(box.storedText);
+        expect(typeof body.links).toBe("string");
+        expect(JSON.parse(body.links as string)).toEqual([
+          { key: box.link.key, target: box.link.target },
+        ]);
       }
       // How much of the page's own burst came back, read before any box opens:
       // a loss there with every box whole says where the loss falls.
@@ -100,19 +107,20 @@ describe.skipIf(!declaredFor("after"))("after the app relaunched", () => {
       }
       const whole = made.boxes.filter(
         (b, i) =>
-          found[i].text === b.text &&
+          found[i].text === b.shownText &&
           found[i].links.length === 1 &&
-          found[i].links[0] === b.link,
+          found[i].links[0] === b.link.title,
       ).length;
       console.log(
         `QUIT_FLUSH_RESULT mode=${made.mode} boxes=${made.boxes.length} whole=${whole} waited_for_kept=${made.waitedForKept} found=${JSON.stringify(found)}`,
       );
       await quitShot(wd, "reopened");
       expect(found).toEqual(
-        made.boxes.map((b) => ({ text: b.text, links: [b.link] })),
+        made.boxes.map((b) => ({ text: b.shownText, links: [b.link.title] })),
       );
       return;
     }
+    if (made.mode === "readonly") expect(made.restoredDrain).toBe(true);
     // Read before the box opens: an open box saves its own copy to the board.
     const board = await boardDraft(wd, made.host);
     const device = await deviceDraft(wd, made.host);
@@ -128,7 +136,7 @@ describe.skipIf(!declaredFor("after"))("after the app relaunched", () => {
         // The board took the save; only its answer never came back.
         lost: made.last,
         offline: made.first,
-        readonly: made.first,
+        readonly: made.last,
         newer: made.other,
       }[made.mode],
       device: made.last,

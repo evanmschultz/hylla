@@ -1,10 +1,11 @@
 import { SAVE_WITHIN_MS } from "@/app/hooks/useAppCloseGuard";
 import { Button } from "@/components/ui/button";
+import type { UnsavedDraft } from "@/features/kanban/boardDraft";
 import {
-  flushBoardDrafts,
-  type UnsavedDraft,
-  unsavedBoardDrafts,
-} from "@/features/kanban/boardDraft";
+  draftSaveFailure,
+  flushDrafts,
+  unsavedDrafts,
+} from "@/lib/flushDrafts";
 import { flushWorkbench } from "@/modules/workbench/store";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -28,20 +29,18 @@ export interface UpdatingClient {
   /** The person said not now: the update is called off. */
   decline(): Promise<void>;
   /**
-   * Saves now what every open draft owes the board, then names each draft
-   * the board still does not hold.
+   * Saves board copies, then device copies, and names every unsuccessful copy.
    */
   flushDrafts(): Promise<UnsavedDraft[]>;
-  /** Each draft the board does not hold now, read at once. */
+  /** Unsuccessful board and device copies, including pending writes. */
   unsavedDrafts(): UnsavedDraft[];
   /** How long the update waits for `flushDrafts`. */
   saveWithinMs: number;
 }
 
 /**
- * Every draft's board copy saved, or what is not once the bound passes. An
- * update quits as an answered Quit does, so a save still waiting for typing
- * to rest would never run. Never throws: the words stay on this device.
+ * Board and device copies must finish before an update ends the page.
+ * The deadline reports pending copies without promising device recovery.
  */
 async function draftsLeft(client: UpdatingClient): Promise<UnsavedDraft[]> {
   let bound: ReturnType<typeof setTimeout> | undefined;
@@ -55,7 +54,7 @@ async function draftsLeft(client: UpdatingClient): Promise<UnsavedDraft[]> {
     return await Promise.race([
       client.flushDrafts().catch((e: unknown) => {
         console.error("update: the drafts' save failed:", e);
-        return client.unsavedDrafts();
+        return draftSaveFailure(client.unsavedDrafts(), e);
       }),
       passed,
     ]);
@@ -75,8 +74,8 @@ export const tauriUpdatingClient: UpdatingClient = {
   shown: () => answer({ answer: "shown" }),
   hold: (unsaved) => answer({ answer: "held", unsaved }),
   decline: () => answer({ answer: "declined" }),
-  flushDrafts: flushBoardDrafts,
-  unsavedDrafts: unsavedBoardDrafts,
+  flushDrafts,
+  unsavedDrafts,
   saveWithinMs: SAVE_WITHIN_MS,
 };
 
@@ -89,7 +88,7 @@ function afterPaint(): Promise<void> {
 
 type Update = {
   requester: string;
-  phase: "waiting" | "updating" | "failed";
+  phase: "waiting" | "updating" | "confirming" | "continuing" | "failed";
   error?: string;
 };
 
@@ -160,30 +159,37 @@ export function UpdatingNotice({
   // Every file saved: the update goes on.
   useEffect(() => {
     if (update?.phase === "waiting" && dirtyEditors === 0) {
-      setUpdate({ ...update, phase: "updating" });
+      const next: Update = { ...update, phase: "updating" };
+      live.current = next;
+      setUpdate(next);
     }
   }, [update, dirtyEditors]);
 
   useEffect(() => {
-    if (update?.phase !== "updating") return;
+    if (update?.phase !== "updating" && update?.phase !== "continuing") return;
     let cancelled = false;
     const current = update;
     void (async () => {
       try {
         await afterPaint();
         if (cancelled || live.current !== current) return;
-        const [, left] = await Promise.all([
-          flushWorkbench({ reportError: "caller" }),
-          draftsLeft(client),
-        ]);
-        if (cancelled || live.current !== current) return;
-        if (left.length > 0) {
-          // The update goes on: the words stay on this device, and their box
-          // sends them when it next opens. Said first, never silently.
-          console.error("update: drafts not on the board:", left);
-          setNotSaved(left);
-          await afterPaint();
+        if (current.phase === "updating") {
+          const [, left] = await Promise.all([
+            flushWorkbench({ reportError: "caller" }),
+            draftsLeft(client),
+          ]);
           if (cancelled || live.current !== current) return;
+          if (left.length > 0) {
+            // An update must wait for a loss decision, not just a warning paint.
+            console.error("update: drafts not saved:", left);
+            setNotSaved(left);
+            await client.hold(left.length + dirty.current);
+            if (cancelled || live.current !== current) return;
+            const next: Update = { ...current, phase: "confirming" };
+            live.current = next;
+            setUpdate(next);
+            return;
+          }
         }
         const unsaved = dirty.current;
         if (unsaved > 0) {
@@ -199,7 +205,9 @@ export function UpdatingNotice({
       } catch (e) {
         if (cancelled || live.current !== current) return;
         console.error("the update could not proceed:", e);
-        setUpdate({ ...current, phase: "failed", error: String(e) });
+        const next: Update = { ...current, phase: "failed", error: String(e) };
+        live.current = next;
+        setUpdate(next);
       }
     })();
     return () => {
@@ -221,7 +229,7 @@ export function UpdatingNotice({
 
   if (update === null) return null;
   const askedBy = `Asked by ${update.requester}.`;
-  if (update.phase !== "updating") {
+  if (update.phase === "waiting" || update.phase === "failed") {
     return (
       <section
         data-testid="update-waiting"
@@ -298,7 +306,7 @@ export function UpdatingNotice({
             data-testid="update-drafts-not-saved"
             className="mt-3 flex flex-col gap-1 break-words text-body"
           >
-            <p>Not saved to the board:</p>
+            <p>Not saved:</p>
             <ul className="list-disc pl-5">
               {notSaved.map((d) => (
                 <li key={d.id}>
@@ -307,13 +315,29 @@ export function UpdatingNotice({
               ))}
             </ul>
             <p>
-              These words are only on this device, and Hylla cannot promise they
-              are still here after the update. Open the card again after it to
-              send them to the board.
+              These words may be lost if you continue. Choose Not now to stay
+              here and copy them before updating.
             </p>
+            {dirtyEditors > 0 && (
+              <p>{unsavedLine(dirtyEditors)} Save them before you continue.</p>
+            )}
           </div>
         )}
-        <div className="mt-3 flex justify-end">
+        <div className="mt-3 flex justify-end gap-2">
+          {update.phase === "confirming" && (
+            <Button
+              type="button"
+              disabled={dirtyEditors > 0}
+              onClick={() => {
+                if (live.current !== update || dirty.current > 0) return;
+                const next: Update = { ...update, phase: "continuing" };
+                live.current = next;
+                setUpdate(next);
+              }}
+            >
+              Continue
+            </Button>
+          )}
           <Button type="button" variant="outline" onClick={decline}>
             Not now
           </Button>
