@@ -1161,6 +1161,20 @@ mod tests {
             .expect("served");
         let schema = serde_json::to_value(&*tool.input_schema).expect("schema");
         assert_eq!(schema_modes(&schema["properties"]["mode"]), ["keyword"]);
+        // Control: a serve with no settings to check a filter against is the host's
+        // fault, never the caller's.
+        let unwired = rmcp::ErrorData::from(BoardSearchToolError::Search(
+            BoardSearchRefusal::SettingsNotWired,
+        ));
+        assert_eq!(
+            unwired.code,
+            rmcp::model::ErrorCode::INTERNAL_ERROR,
+            "{unwired:?}"
+        );
+        assert_eq!(
+            unwired.data.expect("data")["hylla_error"],
+            "settings-not-configured"
+        );
     }
 
     /// Turning embeddings on checks the named model first; one that does not

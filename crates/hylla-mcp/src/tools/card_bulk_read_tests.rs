@@ -3058,6 +3058,137 @@ async fn a_bad_row_in_an_unnamed_cards_thread_stops_no_named_read() {
     assert_eq!(shown["cards"][0]["card_id"], "other", "{shown}");
 }
 
+impl Rig {
+    /// The board's shipped card kinds, so a kind filter and a kind are accepted.
+    async fn declare_kinds(&self) {
+        self.settings()
+            .seed_board_card_kinds_report()
+            .await
+            .expect("card kinds");
+    }
+
+    async fn give_kind(&self, key: &str, kind: &str) {
+        self.server
+            .run_card_style(CardStyleParams {
+                card_key: key.into(),
+                author: ORCH.into(),
+                kind: Some(kind.into()),
+                colour: None,
+            })
+            .await
+            .unwrap_or_else(|e| panic!("kind of {key}: {e:?}"));
+    }
+
+    /// Counts from now every read of the row `id` names.
+    fn count_reads_of(&self, id: &str) {
+        let id = super::super::search::parse_node_id(id.to_owned());
+        *self.faulty.tracked_node_reads.lock().expect("counter") = Some((id, 0));
+    }
+
+    fn reads_counted(&self) -> usize {
+        self.faulty
+            .tracked_node_reads
+            .lock()
+            .expect("counter")
+            .as_ref()
+            .expect("armed counter")
+            .1
+    }
+}
+
+fn named_of_kind(keys: &[&str], kind: &str) -> BoardGetParams {
+    BoardGetParams {
+        kinds: Some(vec![kind.into()]),
+        ..named(keys)
+    }
+}
+
+fn shown_keys(board: &BoardOutput) -> Vec<&str> {
+    board.cards.iter().map(|c| c.card_id.as_str()).collect()
+}
+
+/// A kind lives on the card row, so learning it reads that row and no thread: a card
+/// the filter leaves out costs no thread read.
+#[tokio::test]
+async fn a_kind_filter_reads_no_thread_of_a_named_card_it_leaves_out() {
+    let rig = Rig::new().await;
+    rig.declare_kinds().await;
+    rig.give_kind("other", "note").await;
+    rig.count_reads_of(&rig.comment);
+    let read = rig
+        .server
+        .run_board_get(BoardGetParams {
+            include_threads: Some(false),
+            ..named_of_kind(&["parent", "other"], "note")
+        })
+        .await
+        .expect("named kinds read");
+    assert_eq!(shown_keys(&read), ["other"]);
+    assert_eq!(read.filtered.not_in_kinds, 1);
+    assert_eq!(
+        rig.reads_counted(),
+        0,
+        "the excluded card's thread was read to learn its kind"
+    );
+    // Control: the counter sees this comment when its card's thread is read.
+    rig.count_reads_of(&rig.comment);
+    rig.board_json(named(&["parent"])).await;
+    assert!(rig.reads_counted() >= 1, "the counter sees a thread read");
+}
+
+/// The cap applies before any thread is read: a card of the kind that the limit cuts
+/// costs no thread read.
+#[tokio::test]
+async fn a_named_card_the_limit_cuts_reads_no_thread_under_a_kind_filter() {
+    let rig = Rig::new().await;
+    rig.declare_kinds().await;
+    let other_comment = rig.note_on("other", "a note on other", Vec::new()).await;
+    for key in ["parent", "other"] {
+        rig.give_kind(key, "note").await;
+    }
+    // The named read orders by card id, so the card sorted second is the one cut.
+    let (kept, cut_comment) = if rig.id_of("parent") < rig.id_of("other") {
+        ("parent", other_comment)
+    } else {
+        ("other", rig.comment.clone())
+    };
+    rig.count_reads_of(&cut_comment);
+    let read = rig
+        .server
+        .run_board_get(BoardGetParams {
+            limit: Some(1),
+            ..named_of_kind(&["parent", "other"], "note")
+        })
+        .await
+        .expect("named kinds read");
+    assert_eq!(shown_keys(&read), [kept]);
+    assert_eq!(read.filtered.cut_by_limit, 1);
+    assert!(read.truncated);
+    assert_eq!(
+        rig.reads_counted(),
+        0,
+        "the thread of a card the limit cut was read"
+    );
+}
+
+/// Only returned cards' threads are read, so a bad row in the thread of a card the kind
+/// filter leaves out does not fail the read.
+#[tokio::test]
+async fn a_bad_row_in_an_excluded_kinds_thread_stops_no_named_read() {
+    let rig = Rig::new().await;
+    rig.declare_kinds().await;
+    rig.give_kind("other", "note").await;
+    let bad = rig.second_comment().await;
+    rig.corrupt(&bad).await;
+    let read = rig
+        .server
+        .run_board_get(named_of_kind(&["parent", "other"], "note"))
+        .await
+        .unwrap_or_else(|e| panic!("a bad row the read never returns failed it: {e:?}"));
+    assert_eq!(shown_keys(&read), ["other"]);
+    assert_eq!(read.filtered.not_in_kinds, 1);
+}
+
 /// One pin across the read: a write landing meanwhile is all there or not there.
 #[tokio::test]
 async fn a_named_read_holds_one_pin_against_a_write_landing_during_it() {

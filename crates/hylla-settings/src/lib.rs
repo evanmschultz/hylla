@@ -41,6 +41,7 @@ mod board_embedding;
 mod board_kinds;
 pub use board_kinds::BoardKindSeedReport;
 mod board_names;
+mod board_queue;
 mod board_recipients;
 mod board_search;
 pub use board_embedding::{BoardEmbeddingIdentity, BoardEmbeddingPublicationError};
@@ -121,6 +122,9 @@ pub use board_delivery::{
 pub use board_names::{
     BOARD_ALIASES_KEY, BOARD_AUTHOR_KEY_PREFIX, BOARD_IDENTITY_KEY_PREFIX, BoardAliases,
     BoardIdentity, BoardNames, shipped_board_aliases,
+};
+pub use board_queue::{
+    BOARD_QUEUE_KEY, BoardQueue, QueueState, QueueStateMeans, QueueTrigger, shipped_board_queue,
 };
 pub use board_recipients::{BOARD_RECIPIENTS_KEY, BoardRecipients, shipped_board_recipients};
 pub use board_search::{BOARD_SEARCH_KEY, BoardSearchSettings, shipped_board_search};

@@ -1,7 +1,7 @@
-import { expect, test } from "@playwright/test";
 import { AxeBuilder } from "./a11y-scan";
 import { ORCH, ownCard } from "./board-own-card";
 import { collectBrowserErrors } from "./console-collectors";
+import { expect, test } from "./strict-page";
 import { workWrite } from "./work-writes";
 
 for (const [kind, label] of [

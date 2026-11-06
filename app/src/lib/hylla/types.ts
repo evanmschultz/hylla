@@ -1461,6 +1461,8 @@ export interface CardAnswerOutcome {
   step_key: string | null;
   /** `completed`, `failed`, `cancelled` or `suspended`. */
   run_status: string | null;
+  /** Why what the answer released was not pushed to the agents it held. */
+  queue_push_failed?: string;
 }
 
 /**
@@ -1526,6 +1528,8 @@ export interface CardChangeOutcome {
   kind?: string | null;
   /** Its colour now. */
   colour?: string | null;
+  /** Why what a move, an archive or a restore released was not pushed to the agents it held. */
+  queue_push_failed?: string;
 }
 
 /** A move preserves the card fields even when no new version is written. */
@@ -1551,6 +1555,10 @@ export interface CardDeleteOutcome {
   card_id: string;
   /** The card and every node of its thread. */
   nodes_closed: number;
+  /** Each duty left naming the card, which a delete does not close. */
+  assignments_left?: string[];
+  /** Why what the delete stopped could not be settled on the queue. */
+  queue_push_failed?: string;
 }
 
 /**

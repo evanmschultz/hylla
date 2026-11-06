@@ -244,10 +244,15 @@ impl BoardSearchRefusal {
                     | WorkError::QueryTooLong { .. }
             ),
             // An unreadable stored setting is the declaration's to fix, as an
-            // unusable board model is, never a host fault.
+            // unusable board model is, never a host fault. A filter naming a kind
+            // or column the board does not declare is the caller's to correct.
             Self::Settings(e) => {
                 e.is_declaration_refusal()
-                    || matches!(**e, SettingsError::UnreadableBoardSearch { .. })
+                    || matches!(
+                        **e,
+                        SettingsError::UnreadableBoardSearch { .. }
+                            | SettingsError::UnknownBoardDeclaration { .. }
+                    )
             }
             Self::ModelsNotWired
             | Self::SettingsNotWired
