@@ -440,6 +440,110 @@ describe("BoardReader", () => {
     w.stop();
   });
 
+  // The stub isolates scheduling; the paired Rust measurement owns adapter evidence.
+  it("rereads both held warnings on the next revision-only cadence, then polls marks only", async () => {
+    const b = backend();
+    b.world.cards.set(ID("m"), light("m", "Second", 1));
+    const calls: string[] = [];
+    let revision = "failure-b";
+    const warning = (key: string) => ({
+      node_id: ID(key),
+      version: 1,
+      failure: { kind: "declaration", reason: "Missing model declaration" },
+    });
+    for (let turn = 0; turn < 6; turn += 1) {
+      b.nextAnswer("hylla_kanban_board_mark", () => {
+        calls.push("mark");
+        return { mark: b.world.mark, embedding_revision: revision };
+      });
+    }
+    b.world.mark = `1:${revision}`;
+    const catchups: KanbanBoardChanges[] = [];
+    for (let read = 0; read < 2; read += 1) {
+      b.nextAnswer("hylla_kanban_board_since", (args) => {
+        calls.push("catchup");
+        const reply = b.answer(args.request as KanbanBoardSinceRequest);
+        catchups.push(reply);
+        return reply;
+      });
+    }
+    for (let read = 0; read < 4; read += 1) {
+      b.nextAnswer("hylla_kanban_card", (args) => {
+        const id = String(args.cardId);
+        const card = b.world.cards.get(id);
+        if (!card) throw new Error("missing held fixture card");
+        calls.push(`detail:${id}`);
+        if (id === ID("k")) {
+          revision = "failure-a-and-b";
+          b.world.mark = `1:${revision}`;
+        }
+        return {
+          card: null,
+          free_card: { ...card, thread_held: true },
+          embedding_warnings: [warning(id === ID("k") ? "k" : "m")],
+        };
+      });
+    }
+    const reader = new BoardReader(b.client);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    const baseline = catchups[0];
+    expect(calls).toEqual(["mark", "catchup"]);
+    const releaseA = reader.hold(ID("k"));
+    const releaseB = reader.hold(ID("m"));
+    await vi.advanceTimersByTimeAsync(0);
+    const heldBefore = w.last().board?.free_cards;
+    expect(heldBefore?.map((card) => card.embedding_warnings)).toEqual([
+      [warning("k")],
+      [warning("m")],
+    ]);
+    expect(b.world.at).toBe(1);
+    expect([b.marks(), b.asks(), b.cardReads()]).toEqual([1, [0], 2]);
+    expect(calls).toEqual([
+      "mark",
+      "catchup",
+      `detail:${ID("k")}`,
+      `detail:${ID("m")}`,
+    ]);
+
+    // No write, refresh or link event drives this read: only the next timer does.
+    await vi.advanceTimersByTimeAsync(POLL - 1);
+    expect([b.marks(), b.asks(), b.cardReads()]).toEqual([1, [0], 2]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect([b.marks(), b.asks(), b.cardReads()]).toEqual([2, [0, 1], 4]);
+    expect(calls.slice(4)).toEqual([
+      "mark",
+      "catchup",
+      `detail:${ID("k")}`,
+      `detail:${ID("m")}`,
+    ]);
+    expect(catchups[1]).toMatchObject({
+      at: baseline.at,
+      since: baseline.at,
+      store_id: baseline.store_id,
+      ids_digest: baseline.ids_digest,
+      cards: [],
+      free_cards: [],
+      removed: [],
+      archived: [],
+    });
+    expect(w.last().board?.free_cards).toEqual(heldBefore);
+    expect(w.last().board?.free_cards.map((card) => card.version)).toEqual([
+      "v1",
+      "v1",
+    ]);
+    expect(w.last().stale).toBe(false);
+    expect(w.last().error).toBeNull();
+
+    await vi.advanceTimersByTimeAsync(POLL * 4);
+    expect([b.marks(), b.asks(), b.cardReads()]).toEqual([6, [0, 1], 4]);
+    expect(calls.slice(8)).toEqual(["mark", "mark", "mark", "mark"]);
+    expect(w.last().board?.free_cards).toEqual(heldBefore);
+    releaseA();
+    releaseB();
+    w.stop();
+  });
+
   it("a released pending read cannot publish into a reopened hold", async () => {
     const b = backend();
     const reader = new BoardReader(b.client);

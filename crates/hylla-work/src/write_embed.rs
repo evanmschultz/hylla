@@ -417,7 +417,24 @@ impl WriteEmbeddings {
                         .work_embedding_coverage(&fence, &key, now_ms()?)
                         .await
                         .map_err(|e| e.to_string())?;
-                    if !receipt {
+                    if receipt {
+                        let node = crate::decode(&row).map_err(|e| e.to_string())?;
+                        let saved = self.outcome(&node).await.map_err(|e| e.to_string())?;
+                        if saved.as_ref().is_some_and(|report| {
+                            matches!(
+                                report.failure,
+                                Some(BoardWriteEmbedFailure::Declaration { .. })
+                            )
+                        }) {
+                            self.record(
+                                std::slice::from_ref(&row),
+                                row.core
+                                    .embedding_rejected
+                                    .then_some(BoardWriteEmbedFailure::OverCap),
+                            )
+                            .await?;
+                        }
+                    } else {
                         rows.push(row);
                     }
                 }
@@ -573,34 +590,69 @@ impl WriteEmbeddings {
         }
     }
 
+    pub(crate) async fn outcome(
+        &self,
+        node: &crate::WorkNode,
+    ) -> Result<Option<BoardWriteEmbedding>, crate::WorkError> {
+        self.settings
+            .setting_get(&format!("board.write_embedding.{}", node.uuid))
+            .await
+            .map_err(|source| crate::WorkError::BoardEmbeddingStatus(Box::new(source)))?
+            .map(|entry| {
+                serde_json::from_value(entry.value).map_err(|error| crate::WorkError::Corrupt {
+                    id: node.id.clone(),
+                    reason: format!("unreadable embedding outcome: {error}"),
+                })
+            })
+            .transpose()
+    }
+
+    pub(crate) async fn settle(
+        &self,
+        node: &crate::WorkNode,
+        saved: Option<&BoardWriteEmbedding>,
+        report: Option<&BoardWriteEmbedding>,
+    ) -> Result<(), crate::WorkError> {
+        if saved == report {
+            return Ok(());
+        }
+        let key = format!("board.write_embedding.{}", node.uuid);
+        let mut values = vec![(
+            "board.write_embedding_revision".to_owned(),
+            serde_json::json!(uuid::Uuid::new_v4().to_string()),
+        )];
+        let result = if let Some(report) = report {
+            values.push((
+                key,
+                serde_json::to_value(report).expect("status serializes"),
+            ));
+            self.settings.setting_set_all(&values).await
+        } else {
+            self.settings
+                .setting_delete_and_set_all(&key, &values)
+                .await
+        };
+        result.map_err(|source| crate::WorkError::BoardEmbeddingStatus(Box::new(source)))
+    }
+
     async fn record(
         &self,
         rows: &[Node],
         failure: Option<BoardWriteEmbedFailure>,
     ) -> Result<(), String> {
-        let mut values = Vec::new();
         for row in rows {
+            let node = crate::decode(row).map_err(|e| e.to_string())?;
+            let saved = self.outcome(&node).await.map_err(|e| e.to_string())?;
             let report = BoardWriteEmbedding {
                 node_id: row.core.id.clone(),
                 version: Some(row.version.version_start.value()),
                 failure: failure.clone(),
             };
-            values.push((
-                format!(
-                    "board.write_embedding.{}",
-                    crate::decode(row).expect("eligible row").uuid
-                ),
-                serde_json::to_value(report).expect("status serializes"),
-            ));
+            self.settle(&node, saved.as_ref(), Some(&report))
+                .await
+                .map_err(|e| e.to_string())?;
         }
-        values.push((
-            "board.write_embedding_revision".to_owned(),
-            serde_json::json!(uuid::Uuid::new_v4().to_string()),
-        ));
-        self.settings
-            .setting_set_all(&values)
-            .await
-            .map_err(|e| e.to_string())
+        Ok(())
     }
 }
 
@@ -650,6 +702,106 @@ async fn with_live_lease<T>(
             result = &mut operation => return Ok(result),
             () = tokio::time::sleep(Duration::from_millis(tick_ms)) => renew(store, fence, lease_ms).await?,
         }
+    }
+}
+
+fn now_ms() -> Result<i64, String> {
+    let elapsed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?;
+    i64::try_from(elapsed.as_millis()).map_err(|e| e.to_string())
+}
+
+impl WorkGraph {
+    /// Stops the shared consumer after its current batch reaches durable publication and ownership release.
+    /// Remaining intent and accepted results stay available to a newly attached consumer.
+    ///
+    /// # Errors
+    /// A worker, join or durable ownership release failure. All clones share this stop state.
+    pub async fn stop_board_write_embeddings(&self) -> Result<(), BoardWriteEmbedFailure> {
+        let Some(runtime) = &self.write_embeddings else {
+            return Ok(());
+        };
+        runtime
+            .stop()
+            .await
+            .map_err(|reason| BoardWriteEmbedFailure::Failed { reason })
+    }
+
+    /// Drains one durable board embedding turn through the same worker used by attached hosts.
+    ///
+    /// # Errors
+    /// A declaration, provider, ownership or anchored publication failure; saved items are unchanged.
+    pub async fn prepare_board_embeddings(&self) -> Result<(), BoardWriteEmbedFailure> {
+        let Some(runtime) = &self.write_embeddings else {
+            return Ok(());
+        };
+        let result = runtime.consume(self).await;
+        *runtime.failure.lock().expect("embedding failure lock") = result.as_ref().err().cloned();
+        result.map_err(|reason| BoardWriteEmbedFailure::Failed { reason })
+    }
+
+    pub(crate) async fn current_board_embedding_nodes(
+        &self,
+    ) -> Result<std::collections::HashSet<NodeId>, crate::WorkError> {
+        self.current_board_embedding_nodes_filtered(None).await
+    }
+
+    pub(crate) async fn current_board_embedding_node(
+        &self,
+        node: &NodeId,
+    ) -> Result<bool, crate::WorkError> {
+        Ok(self
+            .current_board_embedding_nodes_filtered(Some(node))
+            .await?
+            .contains(node))
+    }
+
+    async fn current_board_embedding_nodes_filtered(
+        &self,
+        node: Option<&NodeId>,
+    ) -> Result<std::collections::HashSet<NodeId>, crate::WorkError> {
+        let Some(runtime) = &self.write_embeddings else {
+            return Ok(Default::default());
+        };
+        let Some(declaration) = runtime.declaration().await? else {
+            return Ok(Default::default());
+        };
+        let authoritative =
+            runtime
+                .settings
+                .board_embedding_identity()
+                .await
+                .map_err(|source| match source {
+                    source @ (hylla_settings::BoardEmbeddingPublicationError::Connection(_)
+                    | hylla_settings::BoardEmbeddingPublicationError::Storage(_)) => {
+                        crate::WorkError::Storage(hylla_storage::StorageError::Backend(Box::new(
+                            source,
+                        )))
+                    }
+                    source => crate::WorkError::BoardEmbeddingIdentity(Box::new(source)),
+                })?;
+        if authoritative.declaration_digest() != declaration.as_str() {
+            return Ok(Default::default());
+        }
+        let Some(store) = &self.file else {
+            return Ok(Default::default());
+        };
+        if let Some(node) = node {
+            let covered = store
+                .current_work_embedding_node(&self.artifact, &declaration, node)
+                .await
+                .map_err(|error| crate::WorkError::Storage(error.into()))?;
+            return Ok(if covered {
+                std::collections::HashSet::from([node.clone()])
+            } else {
+                Default::default()
+            });
+        }
+        store
+            .current_work_embedding_nodes(&self.artifact, &declaration)
+            .await
+            .map_err(|error| crate::WorkError::Storage(error.into()))
     }
 }
 
@@ -874,77 +1026,5 @@ mod tests {
             .release_work_embedding_job(&released, now)
             .await
             .unwrap();
-    }
-}
-
-fn now_ms() -> Result<i64, String> {
-    let elapsed = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|e| e.to_string())?;
-    i64::try_from(elapsed.as_millis()).map_err(|e| e.to_string())
-}
-
-impl WorkGraph {
-    /// Stops the shared consumer after its current batch reaches durable publication and ownership release.
-    /// Remaining intent and accepted results stay available to a newly attached consumer.
-    ///
-    /// # Errors
-    /// A worker, join or durable ownership release failure. All clones share this stop state.
-    pub async fn stop_board_write_embeddings(&self) -> Result<(), BoardWriteEmbedFailure> {
-        let Some(runtime) = &self.write_embeddings else {
-            return Ok(());
-        };
-        runtime
-            .stop()
-            .await
-            .map_err(|reason| BoardWriteEmbedFailure::Failed { reason })
-    }
-
-    /// Drains one durable board embedding turn through the same worker used by attached hosts.
-    ///
-    /// # Errors
-    /// A declaration, provider, ownership or anchored publication failure; saved items are unchanged.
-    pub async fn prepare_board_embeddings(&self) -> Result<(), BoardWriteEmbedFailure> {
-        let Some(runtime) = &self.write_embeddings else {
-            return Ok(());
-        };
-        let result = runtime.consume(self).await;
-        *runtime.failure.lock().expect("embedding failure lock") = result.as_ref().err().cloned();
-        result.map_err(|reason| BoardWriteEmbedFailure::Failed { reason })
-    }
-
-    pub(crate) async fn current_board_embedding_nodes(
-        &self,
-    ) -> Result<std::collections::HashSet<NodeId>, crate::WorkError> {
-        let Some(runtime) = &self.write_embeddings else {
-            return Ok(Default::default());
-        };
-        let Some(declaration) = runtime.declaration().await? else {
-            return Ok(Default::default());
-        };
-        let authoritative =
-            runtime
-                .settings
-                .board_embedding_identity()
-                .await
-                .map_err(|source| match source {
-                    source @ (hylla_settings::BoardEmbeddingPublicationError::Connection(_)
-                    | hylla_settings::BoardEmbeddingPublicationError::Storage(_)) => {
-                        crate::WorkError::Storage(hylla_storage::StorageError::Backend(Box::new(
-                            source,
-                        )))
-                    }
-                    source => crate::WorkError::BoardEmbeddingIdentity(Box::new(source)),
-                })?;
-        if authoritative.declaration_digest() != declaration.as_str() {
-            return Ok(Default::default());
-        }
-        let Some(store) = &self.file else {
-            return Ok(Default::default());
-        };
-        store
-            .current_work_embedding_nodes(&self.artifact, &declaration)
-            .await
-            .map_err(|error| crate::WorkError::Storage(error.into()))
     }
 }

@@ -86,10 +86,10 @@ fn concurrent_provider() -> (Arc<BagOfWordsServer>, Arc<ProviderHold>) {
                     if line == "\r\n" {
                         break;
                     }
-                    if let Some((name, value)) = line.split_once(':') {
-                        if name.eq_ignore_ascii_case("content-length") {
-                            length = Some(value.trim().parse::<usize>().expect("body length"));
-                        }
+                    if let Some((name, value)) = line.split_once(':')
+                        && name.eq_ignore_ascii_case("content-length")
+                    {
+                        length = Some(value.trim().parse::<usize>().expect("body length"));
                     }
                 }
                 let mut body = vec![0; length.expect("Content-Length")];

@@ -149,10 +149,10 @@ impl RouterState {
         &self,
     ) -> Result<(), Vec<hylla_work::BoardWriteEmbedFailure>> {
         let mut failures = Vec::new();
-        if let CardAnswerHost::Hosted(runner) = &self.card_answer {
-            if let Err(error) = runner.stop_board_write_embeddings().await {
-                failures.push(error);
-            }
+        if let CardAnswerHost::Hosted(runner) = &self.card_answer
+            && let Err(error) = runner.stop_board_write_embeddings().await
+        {
+            failures.push(error);
         }
         if let Err(error) = self.work.stop_board_write_embeddings().await {
             failures.push(error);

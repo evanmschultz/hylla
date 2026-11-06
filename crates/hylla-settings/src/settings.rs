@@ -137,6 +137,39 @@ impl SettingsDb {
             .await
     }
 
+    /// Removes a setting and upserts related values atomically.
+    ///
+    /// # Errors
+    /// Serialization, timestamp, contention or driver failures leave all values unchanged.
+    pub async fn setting_delete_and_set_all(
+        &self,
+        key: &str,
+        rows: &[(String, Json)],
+    ) -> Result<(), SettingsError> {
+        let key = key.to_owned();
+        let now = util::now_rfc3339()?;
+        let rows = rows
+            .iter()
+            .map(|(key, value)| Ok((key.clone(), serde_json::to_string(value)?)))
+            .collect::<Result<Vec<_>, SettingsError>>()?;
+        self.conn()
+            .with_conn(move |conn| {
+                let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
+                tx.execute("DELETE FROM settings WHERE key = ?1", [Value::Text(key)])
+                    .seal()?;
+                for (key, value) in rows {
+                    tx.execute(
+                        "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+                         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                        [Value::Text(key), Value::Text(value), Value::Text(now.clone())],
+                    )
+                    .seal()?;
+                }
+                commit_with_lock_retry(tx)
+            })
+            .await
+    }
+
     /// Fetches one setting; a miss is `Ok(None)` (not an error — settings are
     /// optional, callers layer defaults elsewhere).
     ///

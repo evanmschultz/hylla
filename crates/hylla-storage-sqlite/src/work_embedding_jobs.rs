@@ -551,16 +551,42 @@ impl SqliteStorage {
         scope: &ArtifactRef,
         declaration: &WorkEmbeddingDeclarationId,
     ) -> Result<std::collections::HashSet<hylla_model::NodeId>, SqliteError> {
+        self.current_work_embedding_nodes_filtered(scope, declaration, None)
+            .await
+    }
+
+    /// Exact-node readiness must not hydrate unrelated board content.
+    pub async fn current_work_embedding_node(
+        &self,
+        scope: &ArtifactRef,
+        declaration: &WorkEmbeddingDeclarationId,
+        node: &hylla_model::NodeId,
+    ) -> Result<bool, SqliteError> {
+        Ok(self
+            .current_work_embedding_nodes_filtered(scope, declaration, Some(node))
+            .await?
+            .contains(node))
+    }
+
+    async fn current_work_embedding_nodes_filtered(
+        &self,
+        scope: &ArtifactRef,
+        declaration: &WorkEmbeddingDeclarationId,
+        node: Option<&hylla_model::NodeId>,
+    ) -> Result<std::collections::HashSet<hylla_model::NodeId>, SqliteError> {
         self.require_work_embedding_schema()?;
         let scope = scope.clone();
         let declaration = declaration.clone();
+        let node = node.cloned();
+        let payload_rows = std::sync::Arc::clone(&self.reader_payload_rows);
+        let coverage_payload_rows = std::sync::Arc::clone(&self.reader_coverage_payload_rows);
         self.conn.with_read(move |conn| {
             let has_vectors: bool = conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='node_embeddings')",
                 [], |row| row.get(0),
             )?;
             if !has_vectors { return Ok(std::collections::HashSet::new()); }
-            let mut statement = conn.prepare(
+            let mut sql = String::from(
                 "SELECT c.node_id, c.content_fingerprint, n.locator_json,
                     CAST(n.kind AS BLOB), CAST(n.name AS BLOB), CAST(n.content AS BLOB)
                  FROM work_embedding_coverage c
@@ -573,12 +599,20 @@ impl SqliteStorage {
                     AND EXISTS(SELECT 1 FROM node_embeddings e WHERE e.scope_kind='artifact'
                         AND e.artifact_id=c.artifact_id AND e.branch=c.branch AND e.node_id=c.node_id
                         AND e.facet='content' AND e.version_end IS NULL)",
-            )?;
-            let mut rows = statement.query(rusqlite::params![
+            );
+            let mut params = vec![
                 scope.artifact_id.as_str(), scope.branch.as_str(), declaration.as_str()
-            ])?;
+            ];
+            if let Some(node) = &node {
+                sql.push_str(" AND c.node_id=?4");
+                params.push(node.as_str());
+            }
+            let mut statement = conn.prepare(&sql)?;
+            let mut rows = statement.query(rusqlite::params_from_iter(params))?;
             let mut covered = std::collections::HashSet::new();
             while let Some(row) = rows.next()? {
+                crate::reads::count_payload(&payload_rows);
+                crate::reads::count_payload(&coverage_payload_rows);
                 let id: String = row.get(0)?;
                 let fingerprint: String = row.get(1)?;
                 let locator = row.get::<_, Option<String>>(2)?

@@ -2625,20 +2625,7 @@ impl WorkGraph {
         let Some(runtime) = &self.write_embeddings else {
             return Ok(None);
         };
-        let key = format!("board.write_embedding.{}", node.uuid);
-        let entry = runtime
-            .settings
-            .setting_get(&key)
-            .await
-            .map_err(|source| WorkError::BoardEmbeddingStatus(Box::new(source)))?;
-        if let Some(entry) = entry {
-            return serde_json::from_value(entry.value)
-                .map(Some)
-                .map_err(|error| WorkError::Corrupt {
-                    id: node.id.clone(),
-                    reason: format!("unreadable embedding outcome: {error}"),
-                });
-        }
+        let saved = runtime.outcome(node).await?;
         let eligible = match node.kind {
             WorkNodeKind::Card => node.column.is_some(),
             WorkNodeKind::Comment
@@ -2647,49 +2634,69 @@ impl WorkGraph {
             | WorkNodeKind::Outcome => true,
             _ => false,
         };
-        let declaration = if eligible {
-            match runtime.declaration().await {
-                Ok(declaration) => declaration,
-                Err(error) if write_embed::declaration_failure(&error) => {
-                    let report = BoardWriteEmbedding {
-                        node_id: node.id.clone(),
-                        version: Some(
-                            self.node_version(&node.id)
-                                .await?
-                                .window
-                                .version_start
-                                .value(),
-                        ),
-                        failure: Some(BoardWriteEmbedFailure::Declaration {
-                            reason: error.to_string(),
-                        }),
-                    };
-                    runtime
-                        .settings
-                        .setting_set_all(&[
-                            (
-                                key,
-                                serde_json::to_value(&report).expect("status serializes"),
-                            ),
-                            (
-                                "board.write_embedding_revision".to_owned(),
-                                serde_json::json!(uuid::Uuid::new_v4().to_string()),
-                            ),
-                        ])
-                        .await
-                        .map_err(|source| WorkError::BoardEmbeddingStatus(Box::new(source)))?;
-                    return Ok(Some(report));
+        if !eligible {
+            return Ok(saved);
+        }
+        let obsolete_declaration = saved.as_ref().is_some_and(|report| {
+            matches!(
+                report.failure,
+                Some(BoardWriteEmbedFailure::Declaration { .. })
+            )
+        });
+        match runtime.declaration().await {
+            Err(error) if write_embed::declaration_failure(&error) => {
+                if saved.as_ref().is_some_and(|report| {
+                    matches!(
+                        report.failure,
+                        Some(
+                            BoardWriteEmbedFailure::Timeout { .. }
+                                | BoardWriteEmbedFailure::Failed { .. }
+                                | BoardWriteEmbedFailure::OverCap
+                                | BoardWriteEmbedFailure::Status { .. }
+                        )
+                    )
+                }) {
+                    return Ok(saved);
                 }
-                Err(error) => return Err(error),
+                let (version, _) = self.embedding_node_version(node).await?;
+                let report = BoardWriteEmbedding {
+                    node_id: node.id.clone(),
+                    version: Some(version),
+                    failure: Some(BoardWriteEmbedFailure::Declaration {
+                        reason: error.to_string(),
+                    }),
+                };
+                runtime.settle(node, saved.as_ref(), Some(&report)).await?;
+                Ok(Some(report))
             }
-        } else {
-            None
-        };
-        if declaration.is_some() {
-            return Ok(Some(BoardWriteEmbedding {
-                node_id: node.id.clone(),
-                version: None,
-                failure: Some(
+            Err(error) => Err(error),
+            Ok(None) => {
+                runtime.settle(node, saved.as_ref(), None).await?;
+                Ok(None)
+            }
+            Ok(Some(_)) => {
+                // A current receipt cannot establish readiness for a captured older UUID.
+                if saved
+                    .as_ref()
+                    .is_some_and(|report| report.failure.is_some())
+                {
+                    let (version, current) = self.embedding_node_version(node).await?;
+                    if current && self.current_board_embedding_node(&node.id).await? {
+                        let report = BoardWriteEmbedding {
+                            node_id: node.id.clone(),
+                            version: Some(version),
+                            failure: None,
+                        };
+                        runtime.settle(node, saved.as_ref(), Some(&report)).await?;
+                        return Ok(Some(report));
+                    }
+                }
+                if saved.is_some() && !obsolete_declaration {
+                    return Ok(saved);
+                }
+                let failure = if obsolete_declaration {
+                    BoardWriteEmbedFailure::Pending
+                } else {
                     match runtime
                         .failure
                         .lock()
@@ -2698,11 +2705,36 @@ impl WorkGraph {
                     {
                         Some(reason) => BoardWriteEmbedFailure::Failed { reason },
                         None => BoardWriteEmbedFailure::Pending,
-                    },
-                ),
-            }));
+                    }
+                };
+                let report = BoardWriteEmbedding {
+                    node_id: node.id.clone(),
+                    version: None,
+                    failure: Some(failure),
+                };
+                if obsolete_declaration {
+                    runtime.settle(node, saved.as_ref(), Some(&report)).await?;
+                }
+                Ok(Some(report))
+            }
         }
-        Ok(None)
+    }
+
+    async fn embedding_node_version(&self, node: &WorkNode) -> Result<(i64, bool), WorkError> {
+        let head = self.node_version(&node.id).await?;
+        if head.node.uuid == node.uuid {
+            return Ok((head.window.version_start.value(), true));
+        }
+        let captured = self
+            .history(&node.id)
+            .await?
+            .into_iter()
+            .find(|version| version.node.uuid == node.uuid)
+            .ok_or_else(|| WorkError::Corrupt {
+                id: node.id.clone(),
+                reason: format!("committed work UUID {} was not found", node.uuid),
+            })?;
+        Ok((captured.window.version_start.value(), false))
     }
 
     /// Starts or drains adapter reader intervals for an owned measurement.
@@ -2729,6 +2761,15 @@ impl WorkGraph {
         self.file
             .as_ref()
             .map(|store| store.reader_payload_row_count())
+    }
+
+    /// Current-coverage fingerprint payload rows, excluding board hydration.
+    /// `None` means supplied storage has no observer here.
+    #[must_use]
+    pub fn reader_coverage_payload_row_count(&self) -> Option<u64> {
+        self.file
+            .as_ref()
+            .map(|store| store.reader_coverage_payload_row_count())
     }
 
     /// Successful CAS transactions observed by the owned adapter.

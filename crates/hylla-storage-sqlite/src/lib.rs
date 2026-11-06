@@ -1322,6 +1322,7 @@ pub struct SqliteStorage {
     /// Reader high-water aggregates only, not all SQL or write-side checks.
     reader_high_water_queries: Arc<AtomicU64>,
     reader_payload_rows: Arc<AtomicU64>,
+    reader_coverage_payload_rows: Arc<AtomicU64>,
     cas_commits: Arc<AtomicU64>,
     work_projection_schema: Arc<AtomicBool>,
     /// The CONFIGURED vector width (components per embedding), or
@@ -1384,6 +1385,7 @@ impl SqliteStorage {
             embedding_dim: Arc::new(OnceLock::new()),
             reader_high_water_queries: Arc::new(AtomicU64::new(0)),
             reader_payload_rows: Arc::new(AtomicU64::new(0)),
+            reader_coverage_payload_rows: Arc::new(AtomicU64::new(0)),
             cas_commits: Arc::new(AtomicU64::new(0)),
             work_projection_schema: Arc::new(AtomicBool::new(false)),
             embedding_sweep_warning: Arc::new(std::sync::Mutex::new(None)),
@@ -1407,6 +1409,7 @@ impl SqliteStorage {
             embedding_dim: Arc::new(OnceLock::new()),
             reader_high_water_queries: Arc::new(AtomicU64::new(0)),
             reader_payload_rows: Arc::new(AtomicU64::new(0)),
+            reader_coverage_payload_rows: Arc::new(AtomicU64::new(0)),
             cas_commits: Arc::new(AtomicU64::new(0)),
             work_projection_schema: Arc::new(AtomicBool::new(false)),
             embedding_sweep_warning: Arc::new(std::sync::Mutex::new(None)),
@@ -1424,6 +1427,7 @@ impl SqliteStorage {
             embedding_dim: Arc::new(OnceLock::new()),
             reader_high_water_queries: Arc::new(AtomicU64::new(0)),
             reader_payload_rows: Arc::new(AtomicU64::new(0)),
+            reader_coverage_payload_rows: Arc::new(AtomicU64::new(0)),
             cas_commits: Arc::new(AtomicU64::new(0)),
             work_projection_schema: Arc::new(AtomicBool::new(false)),
             embedding_sweep_warning: Arc::new(std::sync::Mutex::new(None)),
@@ -1488,12 +1492,19 @@ impl SqliteStorage {
         self.conn.lock_retry_snapshot()
     }
 
-    /// Full node payload rows mapped by identity, stream and page reads.
+    /// Node payload rows mapped by identity, stream, page and current coverage reads.
     /// Includes buffered and page-lookahead rows; excludes id-only projections.
     /// Clones share a saturating count; independent opens do not.
     #[must_use]
     pub fn reader_payload_row_count(&self) -> u64 {
         self.reader_payload_rows.load(Ordering::Relaxed)
+    }
+
+    /// Current-coverage payload rows checked for content fingerprints.
+    /// Excludes ordinary board hydration; clones share a saturating count.
+    #[must_use]
+    pub fn reader_coverage_payload_row_count(&self) -> u64 {
+        self.reader_coverage_payload_rows.load(Ordering::Relaxed)
     }
 
     /// Successful CAS transactions on this handle and its clones.
