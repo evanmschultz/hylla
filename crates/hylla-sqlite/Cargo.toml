@@ -12,6 +12,8 @@ authors.workspace = true
 # WHY a feature: a test arranges and inspects a store with single raw statements that skip the
 # turn's transaction check. A shipped build has no caller for that door, so it does not exist there.
 raw = []
+# WHY: native head timings must correlate across the blocking worker without corpus data.
+graph-diagnostics = []
 
 [dependencies]
 rusqlite = { workspace = true }

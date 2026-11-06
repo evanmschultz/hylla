@@ -466,17 +466,54 @@ impl SqliteStorage {
         // One operation over both aggregates: a write committing between them
         // would pair one table's pre-write count with the other's post-write
         // count.
-        self.conn
+        #[cfg(feature = "graph-diagnostics")]
+        let request = hylla_sqlite::graph_diagnostics::Request::current();
+        #[cfg(feature = "graph-diagnostics")]
+        let invoked = std::time::Instant::now();
+        let result = self
+            .conn
             .with_read(move |conn| {
-                let (node_count, node_max) = head_count_max(conn, "nodes", scope.as_ref())?;
-                let (edge_count, edge_max) = head_count_max(conn, "edges", scope.as_ref())?;
-                Ok(GraphHead {
-                    node_count,
-                    edge_count,
-                    max_snapshot: node_max.max(edge_max),
-                })
+                #[cfg(feature = "graph-diagnostics")]
+                let callback_started = std::time::Instant::now();
+                #[cfg(feature = "graph-diagnostics")]
+                if let Some(request) = request {
+                    request.record("storage_callback_entry", invoked);
+                }
+                let result = (|| {
+                    #[cfg(feature = "graph-diagnostics")]
+                    let started = std::time::Instant::now();
+                    let nodes = head_count_max(conn, "nodes", scope.as_ref());
+                    #[cfg(feature = "graph-diagnostics")]
+                    if let Some(request) = request {
+                        request.record("nodes_sql", started);
+                    }
+                    let (node_count, node_max) = nodes?;
+                    #[cfg(feature = "graph-diagnostics")]
+                    let started = std::time::Instant::now();
+                    let edges = head_count_max(conn, "edges", scope.as_ref());
+                    #[cfg(feature = "graph-diagnostics")]
+                    if let Some(request) = request {
+                        request.record("edges_sql", started);
+                    }
+                    let (edge_count, edge_max) = edges?;
+                    Ok(GraphHead {
+                        node_count,
+                        edge_count,
+                        max_snapshot: node_max.max(edge_max),
+                    })
+                })();
+                #[cfg(feature = "graph-diagnostics")]
+                if let Some(request) = request {
+                    request.record("storage_callback_end", callback_started);
+                }
+                result
             })
-            .await
+            .await;
+        #[cfg(feature = "graph-diagnostics")]
+        if let Some(request) = request {
+            request.record("storage_return", invoked);
+        }
+        result
     }
 
     /// Backs [`hylla_storage::Storage::high_water`]: one aggregate per table
@@ -2400,6 +2437,210 @@ mod tests {
         let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
+    }
+
+    /// VM instructions distinguish a bounded lookup from an index range walk,
+    /// even when both return one row and report no full-table scan.
+    #[tokio::test]
+    async fn graph_head_steady_read_work_is_bounded_as_open_graph_grows() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let mut previous = 0;
+        let mut costs = Vec::new();
+        for count in [16, 256, 4096] {
+            let nodes = (previous..count)
+                .map(|index| make_node(&artifact, &format!("head-{index:05}"), 1))
+                .collect();
+            let edges = (previous..count)
+                .map(|index| {
+                    edge_between(
+                        &artifact,
+                        &format!("head-{index:05}"),
+                        &format!("head-{:05}", if index == 0 { 1 } else { 0 }),
+                        1,
+                    )
+                })
+                .collect();
+            storage
+                .apply(ChangeSet {
+                    scope: scope.clone(),
+                    evict_file_paths: Vec::new(),
+                    nodes,
+                    edges,
+                })
+                .await
+                .expect("real open graph fixture");
+            let head = storage.graph_head(Some(scope.clone())).await.expect("head");
+            assert_eq!(
+                (head.node_count, head.edge_count, head.max_snapshot),
+                (count, count, 1)
+            );
+            let measured_scope = scope.clone();
+            let measured = storage
+                .conn
+                .with_read(move |conn| {
+                    let mut measured = Vec::new();
+                    for selected in [Some(&measured_scope), None] {
+                        for table in ["nodes", "edges"] {
+                            // Warm the same production helper before measuring its next call.
+                            assert_eq!(head_count_max(conn, table, selected)?, (count, 1));
+                            let instructions = Arc::new(AtomicU64::new(0));
+                            let captured = Arc::clone(&instructions);
+                            conn.progress_handler(
+                                1,
+                                Some(move || {
+                                    captured.fetch_add(1, Ordering::Relaxed);
+                                    false
+                                }),
+                            )?;
+                            let result = head_count_max(conn, table, selected);
+                            conn.progress_handler(0, None::<fn() -> bool>)?;
+                            assert_eq!(result?, (count, 1), "measurement must read the exact head");
+                            let steps = instructions.load(Ordering::Relaxed);
+                            assert!(steps > 0, "progress callback must observe real SQLite work");
+                            measured.push(steps);
+                        }
+                    }
+                    Ok(measured)
+                })
+                .await
+                .expect("measure production head helpers");
+            costs.push(measured);
+            previous = count;
+        }
+        for (index, label) in [
+            "scoped nodes",
+            "scoped edges",
+            "global nodes",
+            "global edges",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let small = costs[0][index];
+            for large in [&costs[1], &costs[2]] {
+                assert!(
+                    large[index] <= small + small / 10 + 128,
+                    "{label}: steady head read must not walk open rows; VM instructions by graph size: {costs:?}"
+                );
+            }
+        }
+    }
+
+    /// A maximum can decrease when its last open row closes or disappears.
+    /// A monotonic high-water mark cannot substitute for this live marker.
+    #[tokio::test]
+    async fn graph_head_max_removal_branch_move_and_rollback_keep_exact_open_marker() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let mut changes = make_changeset(
+            scope.clone(),
+            vec![
+                make_node(&artifact, "head-a", 3),
+                make_node(&artifact, "head-b", 3),
+            ],
+        );
+        changes
+            .edges
+            .push(edge_between(&artifact, "head-a", "head-b", 3));
+        storage.apply(changes).await.expect("initial graph");
+        let mut changes = make_changeset(scope.clone(), Vec::new());
+        changes
+            .edges
+            .push(edge_between(&artifact, "head-a", "head-b", 7));
+        storage.apply(changes).await.expect("edge owns maximum");
+        let head = storage.graph_head(Some(scope.clone())).await.expect("head");
+        assert_eq!(
+            (head.node_count, head.edge_count, head.max_snapshot),
+            (2, 1, 7)
+        );
+        let selected = scope.clone();
+        storage.conn.with_conn(move |conn| {
+            let (kind, artifact, branch) = scope_columns(&selected);
+            let transaction = conn.transaction()?;
+            transaction.execute(
+                "UPDATE edges SET version_end=8 WHERE scope_kind=? AND artifact_id=? AND branch=? AND version_end IS NULL",
+                (kind, artifact, branch),
+            )?;
+            assert_eq!(head_count_max(&transaction, "edges", Some(&selected))?, (0, 0));
+            transaction.rollback()?;
+            Ok(())
+        }).await.expect("rolled-back close");
+        let head = storage
+            .graph_head(Some(scope.clone()))
+            .await
+            .expect("unchanged after rollback");
+        assert_eq!(
+            (head.node_count, head.edge_count, head.max_snapshot),
+            (2, 1, 7)
+        );
+        let selected = scope.clone();
+        storage.conn.with_conn(move |conn| {
+            let (kind, artifact, branch) = scope_columns(&selected);
+            conn.execute(
+                "UPDATE edges SET version_end=8 WHERE scope_kind=? AND artifact_id=? AND branch=? AND version_end IS NULL",
+                (kind, artifact, branch),
+            )?;
+            Ok(())
+        }).await.expect("committed close of maximum edge");
+        let head = storage
+            .graph_head(Some(scope.clone()))
+            .await
+            .expect("node maximum remains");
+        assert_eq!(
+            (head.node_count, head.edge_count, head.max_snapshot),
+            (2, 0, 3)
+        );
+        let selected = scope.clone();
+        storage.conn.with_conn(move |conn| {
+            let (kind, artifact, branch) = scope_columns(&selected);
+            conn.execute(
+                "UPDATE nodes SET branch='head-other' WHERE scope_kind=? AND artifact_id=? AND branch=?",
+                (kind, artifact, branch),
+            )?;
+            Ok(())
+        }).await.expect("move open rows to another scope");
+        let head = storage
+            .graph_head(Some(scope.clone()))
+            .await
+            .expect("empty original scope");
+        assert_eq!(
+            (head.node_count, head.edge_count, head.max_snapshot),
+            (0, 0, 0)
+        );
+        let other = Scope::Artifact(
+            ArtifactRef::new(artifact.artifact_id.as_str(), "head-other").expect("other branch"),
+        );
+        let head = storage
+            .graph_head(Some(other.clone()))
+            .await
+            .expect("destination scope");
+        assert_eq!(
+            (head.node_count, head.edge_count, head.max_snapshot),
+            (2, 0, 3)
+        );
+        storage
+            .conn
+            .with_conn(move |conn| {
+                let (kind, artifact, branch) = scope_columns(&other);
+                conn.execute(
+                    "DELETE FROM nodes WHERE scope_kind=? AND artifact_id=? AND branch=?",
+                    (kind, artifact, branch),
+                )?;
+                Ok(())
+            })
+            .await
+            .expect("remove final open rows");
+        let head = storage
+            .graph_head(None)
+            .await
+            .expect("closed edge cannot keep a head alive");
+        assert_eq!(
+            (head.node_count, head.edge_count, head.max_snapshot),
+            (0, 0, 0)
+        );
     }
 
     #[tokio::test]

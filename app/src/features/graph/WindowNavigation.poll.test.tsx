@@ -269,7 +269,7 @@ describe("WindowNavigation pending intent versus healthy polling", () => {
         target: { value: ID },
       });
     }
-    fireEvent.click(screen.getByRole("button", { name: action, exact: true }));
+    fireEvent.click(screen.getByRole("button", { name: action }));
     await advance();
     const ids = d
       .calls("hylla_graph_view_register")
@@ -394,9 +394,7 @@ describe("WindowNavigation pending intent versus healthy polling", () => {
               target: { value: ID },
             });
           }
-          fireEvent.click(
-            screen.getByRole("button", { name: action, exact: true }),
-          );
+          fireEvent.click(screen.getByRole("button", { name: action }));
           await advance();
           expect(d.pending).toBe(1);
           expect(d.settled).toBe(1);

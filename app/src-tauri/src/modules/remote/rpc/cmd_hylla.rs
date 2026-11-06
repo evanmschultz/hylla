@@ -154,7 +154,13 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
     // The authenticated connection supplies ownership, never the caller's args.
     // Disconnect currently leaves unstarted entries to their declared lease;
     // started work needs explicit cancellation or its actual caller future to end.
-    for command in ["hylla_graph_view_register", "hylla_graph_view_cancel", "hylla_graph_view", "hylla_graph_view_compact", "hylla_graph_window"] {
+    for command in [
+        "hylla_graph_view_register",
+        "hylla_graph_view_cancel",
+        "hylla_graph_view",
+        "hylla_graph_view_compact",
+        "hylla_graph_window",
+    ] {
         let app = app.clone();
         table.add(command, move |args: Args, out| {
             let app = app.clone();
@@ -163,11 +169,34 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
                 let id: String = arg(command, "requestId", &args)?;
                 let owner = hylla::GraphReadOwner::Remote(out.connection);
                 match command {
-                    "hylla_graph_view_register" => answer(hylla::register_graph_read(&state, id, owner).await),
-                    "hylla_graph_view_cancel" => answer(hylla::cancel_graph_read(&state, &id, &owner)),
-                    "hylla_graph_window" => answer(hylla::owned_graph_window(&state, arg(command, "query", &args)?, id, &owner).await),
-                    "hylla_graph_view_compact" => answer(hylla::owned_graph_view_compact(&state, arg(command, "query", &args)?, id, &owner).await),
-                    _ => answer(hylla::owned_graph_view(&state, arg(command, "query", &args)?, id, &owner).await),
+                    "hylla_graph_view_register" => {
+                        answer(hylla::register_graph_read(&state, id, owner).await)
+                    }
+                    "hylla_graph_view_cancel" => {
+                        answer(hylla::cancel_graph_read(&state, &id, &owner))
+                    }
+                    "hylla_graph_window" => answer(
+                        hylla::owned_graph_window(
+                            &state,
+                            arg(command, "query", &args)?,
+                            id,
+                            &owner,
+                        )
+                        .await,
+                    ),
+                    "hylla_graph_view_compact" => answer(
+                        hylla::owned_graph_view_compact(
+                            &state,
+                            arg(command, "query", &args)?,
+                            id,
+                            &owner,
+                        )
+                        .await,
+                    ),
+                    _ => answer(
+                        hylla::owned_graph_view(&state, arg(command, "query", &args)?, id, &owner)
+                            .await,
+                    ),
                 }
             }
         });
@@ -877,7 +906,10 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn c_group_over_rpc_equals_the_direct_call() {
-        eprintln!("parity wrapper entered; body future bytes: {}", std::mem::size_of_val(&c_group_parity_body()));
+        eprintln!(
+            "parity wrapper entered; body future bytes: {}",
+            std::mem::size_of_val(&c_group_parity_body())
+        );
         Box::pin(c_group_parity_body()).await;
     }
 
@@ -962,45 +994,119 @@ mod tests {
         // whole `query` opaquely, so a `false` here would leave the one flag the
         // pane depends on unexercised on the phone leg.
         let view = json!({"scope": scope_a, "kinds": [], "include_concept_groups": true});
-        st().settings().seed_default_graph_reads().await.expect("lease seed");
+        st().settings()
+            .seed_default_graph_reads()
+            .await
+            .expect("lease seed");
         let r = p.call("hylla_graph_reads_settings", json!({})).await;
         let d = seen(hylla::hylla_graph_reads_settings(st()).await);
-        assert_eq!(r.as_ref().expect("declared policy")["registration_max_inflight"], json!(2));
+        assert_eq!(
+            r.as_ref().expect("declared policy")["registration_max_inflight"],
+            json!(2)
+        );
         pairs.push(("hylla_graph_reads_settings", r, d));
-        let r = p.call("hylla_graph_view_register", json!({"requestId": "remote-view"})).await;
-        let d = seen(hylla::register_graph_read(&st(), "direct-view".into(), hylla::GraphReadOwner::Test).await);
+        let r = p
+            .call(
+                "hylla_graph_view_register",
+                json!({"requestId": "remote-view"}),
+            )
+            .await;
+        let d = seen(
+            hylla::register_graph_read(&st(), "direct-view".into(), hylla::GraphReadOwner::Test)
+                .await,
+        );
         r.as_ref().expect("remote registration");
         d.as_ref().expect("direct registration");
         pairs.push(("hylla_graph_view_register", r, d));
-        let r = p.call("hylla_graph_view", json!({"query": view, "requestId": "remote-view"})).await;
-        let d = seen(hylla::owned_graph_view(&st(), from(&view), "direct-view".into(), &hylla::GraphReadOwner::Test).await);
+        let r = p
+            .call(
+                "hylla_graph_view",
+                json!({"query": view, "requestId": "remote-view"}),
+            )
+            .await;
+        let d = seen(
+            hylla::owned_graph_view(
+                &st(),
+                from(&view),
+                "direct-view".into(),
+                &hylla::GraphReadOwner::Test,
+            )
+            .await,
+        );
         let node_id = r.as_ref().expect("a graph view")["nodes"][0]["id"].clone();
         pairs.push(("hylla_graph_view", r, d));
-        p.call("hylla_graph_view_register", json!({"requestId": "remote-compact"})).await.expect("compact registration");
-        hylla::register_graph_read(&st(), "direct-compact".into(), hylla::GraphReadOwner::Test).await.expect("direct compact registration");
-        let r = p.call("hylla_graph_view_compact", json!({"query": view, "requestId": "remote-compact"})).await;
+        p.call(
+            "hylla_graph_view_register",
+            json!({"requestId": "remote-compact"}),
+        )
+        .await
+        .expect("compact registration");
+        hylla::register_graph_read(&st(), "direct-compact".into(), hylla::GraphReadOwner::Test)
+            .await
+            .expect("direct compact registration");
+        let r = p
+            .call(
+                "hylla_graph_view_compact",
+                json!({"query": view, "requestId": "remote-compact"}),
+            )
+            .await;
         let direct_compact_state = st();
         let direct_compact_owner = hylla::GraphReadOwner::Test;
         let direct_compact = hylla::owned_graph_view_compact(
-            &direct_compact_state, from(&view), "direct-compact".into(), &direct_compact_owner,
+            &direct_compact_state,
+            from(&view),
+            "direct-compact".into(),
+            &direct_compact_owner,
         );
-        eprintln!("direct compact future bytes: {}", std::mem::size_of_val(&direct_compact));
+        eprintln!(
+            "direct compact future bytes: {}",
+            std::mem::size_of_val(&direct_compact)
+        );
         let direct_compact_reply = Box::pin(direct_compact).await;
         eprintln!("direct compact await returned");
         let d = seen(direct_compact_reply);
         eprintln!("direct compact serialization returned");
         assert!(r.as_ref().expect("compact view")["nodes"][0].is_array());
         pairs.push(("hylla_graph_view_compact", r, d));
-        p.call("hylla_graph_view_register", json!({"requestId": "remote-window"})).await.expect("window registration");
-        hylla::register_graph_read(&st(), "direct-window".into(), hylla::GraphReadOwner::Test).await.expect("direct window registration");
+        p.call(
+            "hylla_graph_view_register",
+            json!({"requestId": "remote-window"}),
+        )
+        .await
+        .expect("window registration");
+        hylla::register_graph_read(&st(), "direct-window".into(), hylla::GraphReadOwner::Test)
+            .await
+            .expect("direct window registration");
         let window_query = json!({"scope": scope_a, "kinds": [], "position": "first", "edge_after": null, "edge_class": "drawn"});
-        let r = p.call("hylla_graph_window", json!({"query": window_query, "requestId": "remote-window"})).await;
-        let d = seen(Box::pin(hylla::owned_graph_window(&st(), from(&window_query), "direct-window".into(), &hylla::GraphReadOwner::Test)).await);
+        let r = p
+            .call(
+                "hylla_graph_window",
+                json!({"query": window_query, "requestId": "remote-window"}),
+            )
+            .await;
+        let d = seen(
+            Box::pin(hylla::owned_graph_window(
+                &st(),
+                from(&window_query),
+                "direct-window".into(),
+                &hylla::GraphReadOwner::Test,
+            ))
+            .await,
+        );
         r.as_ref().expect("window reply");
         d.as_ref().expect("direct window reply");
         pairs.push(("hylla_graph_window", r, d));
-        let r = p.call("hylla_graph_view_cancel", json!({"requestId": "remote-view"})).await;
-        let d = seen(hylla::cancel_graph_read(&st(), "direct-view", &hylla::GraphReadOwner::Test));
+        let r = p
+            .call(
+                "hylla_graph_view_cancel",
+                json!({"requestId": "remote-view"}),
+            )
+            .await;
+        let d = seen(hylla::cancel_graph_read(
+            &st(),
+            "direct-view",
+            &hylla::GraphReadOwner::Test,
+        ));
         pairs.push(("hylla_graph_view_cancel", r, d));
         eprintln!("parity checkpoint: graph cancel complete");
 
@@ -1058,8 +1164,11 @@ mod tests {
                 direct_answer_handle.state::<HyllaState>(),
                 direct_answer_handle.state::<WorkspaceRegistry>(),
                 direct_answer_request,
-            ).await
-        }).await.expect("direct card answer task must complete");
+            )
+            .await
+        })
+        .await
+        .expect("direct card answer task must complete");
         eprintln!("parity checkpoint: direct card answer returned");
         let d = seen(direct_answer_reply);
         assert!(r.is_err(), "an unknown card is refused: {r:?}");

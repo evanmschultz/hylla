@@ -107,7 +107,7 @@ tauri-plugin-wdio-webdriver = { version = "=1.4.0", optional = true }
 [features]
 # The real-app test tier: a WebDriver server inside the running app, which is the
 # only way to reach a real WKWebView on macOS. NEVER enable for a release build.
-wdio = ["dep:tauri-plugin-wdio-webdriver", "hylla-fe-api/graph-diagnostics"]
+wdio = ["dep:tauri-plugin-wdio-webdriver", "hylla-fe-api/graph-diagnostics", "hylla-storage-sqlite/graph-diagnostics"]
 
 [dev-dependencies]
 # WHY: request admission is observed before SQLite's own serial connection gate.

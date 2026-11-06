@@ -29,6 +29,8 @@
 
 pub mod admission;
 pub mod contention;
+#[cfg(feature = "graph-diagnostics")]
+pub mod graph_diagnostics;
 pub mod utc;
 
 pub use contention::{InvalidLockPolicy, LockPolicy};
@@ -296,6 +298,8 @@ impl Conn {
         T: Send + 'static,
         E: From<Fault> + Send + 'static,
     {
+        #[cfg(feature = "graph-diagnostics")]
+        let head_request = graph_diagnostics::Request::current();
         let started = std::time::Instant::now();
         let admission = Arc::clone(&self.gate).lock_owned();
         let mut conn = if let Some(context) = &context {
@@ -310,9 +314,17 @@ impl Conn {
         self.timing
             .gate_ns
             .fetch_add(elapsed_ns(started), Ordering::Relaxed);
+        #[cfg(feature = "graph-diagnostics")]
+        if let Some(request) = head_request {
+            request.record("connection_gate", started);
+        }
         let queued = std::time::Instant::now();
         let timing = Arc::clone(&self.timing);
         join(tokio::task::spawn_blocking(move || {
+            #[cfg(feature = "graph-diagnostics")]
+            if let Some(request) = head_request {
+                request.record("blocking_queue", queued);
+            }
             timing
                 .queue_ns
                 .fetch_add(elapsed_ns(queued), Ordering::Relaxed);

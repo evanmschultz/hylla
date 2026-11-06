@@ -83,7 +83,7 @@ export function WindowNavigation(): React.ReactElement | null {
           type="button"
           disabled={busy || history.length === 0}
           onClick={() => {
-            const previous = history.at(-1)!;
+            const previous = history[history.length - 1];
             setHistory(history.slice(0, -1));
             void load({ window: previous });
           }}

@@ -9,6 +9,54 @@ afterEach(() => {
   delete (globalThis as Record<string, unknown>).__TAURI_INTERNALS__;
 });
 
+it.each([
+  { label: "missing", fields: {} },
+  { label: "null", fields: { navigation: null } },
+  { label: "malformed", fields: { navigation: {} } },
+])("rejects $label graph-window navigation", async ({ fields }) => {
+  mockIPC((command) => {
+    if (command === "hylla_graph_reads_settings")
+      return { registration_lease_ms: 1000, registration_max_inflight: 2 };
+    if (command === "hylla_graph_view_register") return null;
+    expect(command).toBe("hylla_graph_window");
+    return {
+      graph: {
+        ids: [],
+        relations: [],
+        nodes: [],
+        edges: [],
+        node_total: 0,
+        edge_total: 0,
+        truncated: false,
+        concept_groups: [],
+        excluded: {
+          nodes: 0,
+          nodes_by_kind: {},
+          edges_dangling_filtered: 0,
+          edges_dangling_unresolved: 0,
+        },
+      },
+      ...fields,
+    };
+  });
+  const request = createHyllaClient({ transport: { kind: "tauri" } })
+    .graphWindowRequest!({
+    scope: "Corpus",
+    kinds: [],
+    position: "first",
+    edge_after: null,
+    edge_class: "drawn",
+  });
+  await Promise.all(
+    [request.display, request.completion].map((result) =>
+      expect(result).rejects.toMatchObject({
+        kind: "decode",
+        message: "Invalid graph-window navigation",
+      }),
+    ),
+  );
+});
+
 it("registers the real client window request and keeps crossing identities out of drawn edges", async () => {
   const calls: string[] = [];
   const query: GraphWindowQuery = {

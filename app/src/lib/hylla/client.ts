@@ -1391,7 +1391,7 @@ class HyllaTransportClient implements HyllaClient {
             ...Object.values(nav.counts.excluded_by_kind),
           ].every((n) => Number.isSafeInteger(n) && n >= 0)
         )
-          invalid();
+          return invalid();
         if (
           nav.window_size !== "whole_corpus" &&
           (!nav.window_size ||

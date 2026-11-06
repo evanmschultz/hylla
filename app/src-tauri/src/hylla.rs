@@ -275,8 +275,10 @@ where
     #[cfg(feature = "wdio")]
     {
         let (result, phases) = hylla_fe_api::graph_diagnostics::collect_route(
-            route.diagnostic_label(), picker_read_inner(state, read),
-        ).await;
+            route.diagnostic_label(),
+            picker_read_inner(state, read),
+        )
+        .await;
         hylla_fe_api::graph_diagnostics::append_collected(phases);
         result
     }
@@ -319,7 +321,8 @@ where
             let _permit = permit;
             #[cfg(feature = "wdio")]
             {
-                hylla_fe_api::graph_diagnostics::collect_context(diagnostic_context, read(api)).await
+                hylla_fe_api::graph_diagnostics::collect_context(diagnostic_context, read(api))
+                    .await
             }
             #[cfg(not(feature = "wdio"))]
             {
@@ -361,14 +364,24 @@ struct GraphRequest {
 }
 
 impl GraphRequests {
-    fn register_owned(&self, id: String, owner: GraphReadOwner, lease: std::time::Duration) -> Result<(), String> {
+    fn register_owned(
+        &self,
+        id: String,
+        owner: GraphReadOwner,
+        lease: std::time::Duration,
+    ) -> Result<(), String> {
         if id.trim().is_empty() {
             return Err("Graph request id must not be empty".into());
         }
         let now = std::time::Instant::now();
-        let deadline = now.checked_add(lease).filter(|_| !lease.is_zero())
+        let deadline = now
+            .checked_add(lease)
+            .filter(|_| !lease.is_zero())
             .ok_or("Graph registration lease must be positive and representable")?;
-        let mut requests = self.0.lock().map_err(|_| "Graph request registry poisoned")?;
+        let mut requests = self
+            .0
+            .lock()
+            .map_err(|_| "Graph request registry poisoned")?;
         if let Some(request) = requests.get(&id) {
             if request.owner != owner {
                 return Err("Graph request belongs to another caller".into());
@@ -380,13 +393,16 @@ impl GraphRequests {
             requests.remove(&id);
         }
         let (timer_done, mut done) = tokio::sync::watch::channel(false);
-        requests.insert(id.clone(), GraphRequest {
-            context: hylla_storage::ReadContext::default(),
-            owner,
-            deadline,
-            timer_done,
-            started: false,
-        });
+        requests.insert(
+            id.clone(),
+            GraphRequest {
+                context: hylla_storage::ReadContext::default(),
+                owner,
+                deadline,
+                timer_done,
+                started: false,
+            },
+        );
         let registry = Arc::downgrade(&self.0);
         // There is one timer per unstarted entry. Start/removal ends it immediately.
         tokio::spawn(async move {
@@ -410,7 +426,10 @@ impl GraphRequests {
     }
 
     fn cancel_owned(&self, id: &str, owner: &GraphReadOwner) -> Result<(), String> {
-        let mut requests = self.0.lock().map_err(|_| "Graph request registry poisoned")?;
+        let mut requests = self
+            .0
+            .lock()
+            .map_err(|_| "Graph request registry poisoned")?;
         if let Some(request) = requests.get(id) {
             if &request.owner != owner {
                 return Err("Graph request belongs to another caller".into());
@@ -424,20 +443,34 @@ impl GraphRequests {
     }
 
     fn release_owner(&self, owner: &GraphReadOwner) -> Result<(), String> {
-        let mut requests = self.0.lock().map_err(|_| "Graph request registry poisoned")?;
+        let mut requests = self
+            .0
+            .lock()
+            .map_err(|_| "Graph request registry poisoned")?;
         requests.retain(|_, request| {
             if &request.owner == owner {
                 request.context.cancel();
                 // A started worker owns its entry and permit until it actually stops.
                 request.started
-            } else { true }
+            } else {
+                true
+            }
         });
         Ok(())
     }
 
-    fn start_owned(&self, id: String, owner: &GraphReadOwner) -> Result<Arc<RegisteredGraphRead>, String> {
-        let mut requests = self.0.lock().map_err(|_| "Graph request registry poisoned")?;
-        let request = requests.get(&id).ok_or_else(|| format!("Unknown graph request id: {id}"))?;
+    fn start_owned(
+        &self,
+        id: String,
+        owner: &GraphReadOwner,
+    ) -> Result<Arc<RegisteredGraphRead>, String> {
+        let mut requests = self
+            .0
+            .lock()
+            .map_err(|_| "Graph request registry poisoned")?;
+        let request = requests
+            .get(&id)
+            .ok_or_else(|| format!("Unknown graph request id: {id}"))?;
         if &request.owner != owner {
             return Err("Graph request belongs to another caller".into());
         }
@@ -484,48 +517,99 @@ impl Drop for RegisteredGraphRead {
     fn drop(&mut self) {
         // The last owner is the worker when a response disappears during a read.
         match self.registry.0.lock() {
-            Ok(mut requests) => { requests.remove(&self.id); }
+            Ok(mut requests) => {
+                requests.remove(&self.id);
+            }
             Err(error) => log::error!("Graph request cleanup failed: {error}"),
         }
     }
 }
 
-pub(crate) async fn register_graph_read(state: &HyllaState, request_id: String, owner: GraphReadOwner) -> Result<(), String> {
-    let lease = state.settings.graph_reads().await.map_err(|e| e.to_string())?
-        .lease().map_err(|e| e.to_string())?;
-    state.graph_requests.register_owned(request_id, owner, lease)
+pub(crate) async fn register_graph_read(
+    state: &HyllaState,
+    request_id: String,
+    owner: GraphReadOwner,
+) -> Result<(), String> {
+    let lease = state
+        .settings
+        .graph_reads()
+        .await
+        .map_err(|e| e.to_string())?
+        .lease()
+        .map_err(|e| e.to_string())?;
+    state
+        .graph_requests
+        .register_owned(request_id, owner, lease)
 }
 
-pub(crate) fn cancel_graph_read(state: &HyllaState, request_id: &str, owner: &GraphReadOwner) -> Result<(), String> {
+pub(crate) fn cancel_graph_read(
+    state: &HyllaState,
+    request_id: &str,
+    owner: &GraphReadOwner,
+) -> Result<(), String> {
     state.graph_requests.cancel_owned(request_id, owner)
 }
 
 pub(crate) fn release_graph_window(state: &HyllaState, label: &str) -> Result<(), String> {
-    state.graph_requests.release_owner(&GraphReadOwner::Window(label.into()))
+    state
+        .graph_requests
+        .release_owner(&GraphReadOwner::Window(label.into()))
 }
 
 /// The webview must use the same declaration as native registration.
 #[tauri::command]
-pub async fn hylla_graph_reads_settings(state: State<'_, HyllaState>) -> Result<hylla_settings::GraphReads, String> {
-    state.settings.graph_reads().await.map_err(|error| error.to_string())
+pub async fn hylla_graph_reads_settings(
+    state: State<'_, HyllaState>,
+) -> Result<hylla_settings::GraphReads, String> {
+    state
+        .settings
+        .graph_reads()
+        .await
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
-pub async fn hylla_graph_view_register<R: tauri::Runtime>(window: tauri::Window<R>, state: State<'_, HyllaState>, request_id: String) -> Result<(), String> {
-    register_graph_read(&state, request_id, GraphReadOwner::Window(window.label().into())).await
+pub async fn hylla_graph_view_register<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    state: State<'_, HyllaState>,
+    request_id: String,
+) -> Result<(), String> {
+    register_graph_read(
+        &state,
+        request_id,
+        GraphReadOwner::Window(window.label().into()),
+    )
+    .await
 }
 
 #[tauri::command]
-pub async fn hylla_graph_view_cancel<R: tauri::Runtime>(window: tauri::Window<R>, state: State<'_, HyllaState>, request_id: String) -> Result<(), String> {
-    cancel_graph_read(&state, &request_id, &GraphReadOwner::Window(window.label().into()))
+pub async fn hylla_graph_view_cancel<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    state: State<'_, HyllaState>,
+    request_id: String,
+) -> Result<(), String> {
+    cancel_graph_read(
+        &state,
+        &request_id,
+        &GraphReadOwner::Window(window.label().into()),
+    )
 }
 
 #[cfg(test)]
-async fn registered_graph_view_impl(state: &HyllaState, query: GraphViewQuery, request_id: String) -> Result<GraphView, String> {
+async fn registered_graph_view_impl(
+    state: &HyllaState,
+    query: GraphViewQuery,
+    request_id: String,
+) -> Result<GraphView, String> {
     owned_graph_view(state, query, request_id, &GraphReadOwner::Test).await
 }
 
-pub(crate) async fn owned_graph_view(state: &HyllaState, query: GraphViewQuery, request_id: String, owner: &GraphReadOwner) -> Result<GraphView, String> {
+pub(crate) async fn owned_graph_view(
+    state: &HyllaState,
+    query: GraphViewQuery,
+    request_id: String,
+    owner: &GraphReadOwner,
+) -> Result<GraphView, String> {
     let request = state.graph_requests.start_owned(request_id, owner)?;
     let context = request.context.clone();
     let _owner = CancelGraphReadOnDrop(context.clone());
@@ -541,12 +625,21 @@ pub(crate) async fn owned_graph_view(state: &HyllaState, query: GraphViewQuery, 
     }
 }
 
-pub(crate) async fn owned_graph_window(state: &HyllaState, query: hylla_fe_api::graph_window::Query, request_id: String, owner: &GraphReadOwner) -> Result<hylla_fe_api::graph_window::Reply, String> {
+pub(crate) async fn owned_graph_window(
+    state: &HyllaState,
+    query: hylla_fe_api::graph_window::Query,
+    request_id: String,
+    owner: &GraphReadOwner,
+) -> Result<hylla_fe_api::graph_window::Reply, String> {
     let request = state.graph_requests.start_owned(request_id, owner)?;
     let context = request.context.clone();
     let _owner = CancelGraphReadOnDrop(context.clone());
     let mut cancelled = context.cancellation_signal().subscribe();
-    let policy = state.settings.graph_reads().await.map_err(|error| error.to_string())?;
+    let policy = state
+        .settings
+        .graph_reads()
+        .await
+        .map_err(|error| error.to_string())?;
     let read = picker_read(state, PickerRead::Graph, move |api| async move {
         let _request = request;
         api.graph_window_with_context(query, policy, context).await
@@ -559,8 +652,19 @@ pub(crate) async fn owned_graph_window(state: &HyllaState, query: hylla_fe_api::
 }
 
 #[tauri::command]
-pub async fn hylla_graph_window<R: tauri::Runtime>(window: tauri::Window<R>, state: State<'_, HyllaState>, query: hylla_fe_api::graph_window::Query, request_id: String) -> Result<hylla_fe_api::graph_window::Reply, String> {
-    owned_graph_window(&state, query, request_id, &GraphReadOwner::Window(window.label().into())).await
+pub async fn hylla_graph_window<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    state: State<'_, HyllaState>,
+    query: hylla_fe_api::graph_window::Query,
+    request_id: String,
+) -> Result<hylla_fe_api::graph_window::Reply, String> {
+    owned_graph_window(
+        &state,
+        query,
+        request_id,
+        &GraphReadOwner::Window(window.label().into()),
+    )
+    .await
 }
 
 struct CancelGraphReadOnDrop(hylla_storage::ReadContext);
@@ -576,11 +680,19 @@ async fn graph_view_impl(state: &HyllaState, query: GraphViewQuery) -> Result<Gr
     let _owner = CancelGraphReadOnDrop(context.clone());
     picker_read(state, PickerRead::Graph, move |api| async move {
         api.graph_view_with_context(query, context).await
-    }).await
+    })
+    .await
 }
 
-pub(crate) async fn owned_graph_view_compact(state: &HyllaState, query: GraphViewQuery, request_id: String, owner: &GraphReadOwner) -> Result<hylla_fe_api::compact_graph::CompactGraphView, String> {
-    owned_graph_view(state, query, request_id, owner).await.map(hylla_fe_api::compact_graph::CompactGraphView)
+pub(crate) async fn owned_graph_view_compact(
+    state: &HyllaState,
+    query: GraphViewQuery,
+    request_id: String,
+    owner: &GraphReadOwner,
+) -> Result<hylla_fe_api::compact_graph::CompactGraphView, String> {
+    owned_graph_view(state, query, request_id, owner)
+        .await
+        .map(hylla_fe_api::compact_graph::CompactGraphView)
 }
 
 #[tauri::command]
@@ -590,7 +702,13 @@ pub async fn hylla_graph_view_compact<R: tauri::Runtime>(
     query: GraphViewQuery,
     request_id: String,
 ) -> Result<hylla_fe_api::compact_graph::CompactGraphView, String> {
-    owned_graph_view_compact(&state, query, request_id, &GraphReadOwner::Window(window.label().into())).await
+    owned_graph_view_compact(
+        &state,
+        query,
+        request_id,
+        &GraphReadOwner::Window(window.label().into()),
+    )
+    .await
 }
 
 /// A filtered, decl-level-by-default graph view for the FE's graph canvas.
@@ -601,7 +719,13 @@ pub async fn hylla_graph_view<R: tauri::Runtime>(
     query: GraphViewQuery,
     request_id: String,
 ) -> Result<GraphView, String> {
-    owned_graph_view(&state, query, request_id, &GraphReadOwner::Window(window.label().into())).await
+    owned_graph_view(
+        &state,
+        query,
+        request_id,
+        &GraphReadOwner::Window(window.label().into()),
+    )
+    .await
 }
 
 #[cfg(feature = "wdio")]
@@ -673,11 +797,9 @@ pub async fn hylla_node_detail(
 async fn graph_stats_impl(state: &HyllaState, scope: Option<Scope>) -> Result<GraphStats, String> {
     let context = hylla_storage::ReadContext::default();
     let _owner = CancelGraphReadOnDrop(context.clone());
-    picker_read(
-        state,
-        PickerRead::Stats,
-        move |api| async move { api.graph_stats_with_context(scope, context).await },
-    )
+    picker_read(state, PickerRead::Stats, move |api| async move {
+        api.graph_stats_with_context(scope, context).await
+    })
     .await
 }
 
@@ -691,7 +813,10 @@ pub async fn hylla_graph_stats(
 }
 
 async fn graph_head_impl(state: &HyllaState, scope: Option<Scope>) -> Result<GraphHead, String> {
-    state.api.graph_head(scope).await.map_err(to_wire_err)
+    let request = async { state.api.graph_head(scope).await.map_err(to_wire_err) };
+    #[cfg(feature = "wdio")]
+    let request = hylla_storage_sqlite::graph_diagnostics::native_head(request);
+    request.await
 }
 
 /// O(1) live-growth poll marker (open node/edge counts + max open snapshot)
@@ -1544,7 +1669,7 @@ pub(crate) async fn test_state(root: &std::path::Path) -> (HyllaState, Arc<Sqlit
         HyllaState {
             api,
             picker_reads: Arc::new(tokio::sync::Semaphore::new(1)),
-        graph_requests: GraphRequests::default(),
+            graph_requests: GraphRequests::default(),
             picker_workers_created: std::sync::atomic::AtomicUsize::new(0),
             settings,
             harness_ts_donor,
@@ -1652,9 +1777,9 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "requires reviewed clone identity receipt; startup writes only to the owned clone"]
     async fn native_clone_picker_diagnostic() {
-        use std::{io::Read, os::unix::fs::MetadataExt, path::Path};
-        use sha2::{Digest, Sha256};
         use hylla_fe_api::graph_diagnostics::{collect_route, record, record_elapsed};
+        use sha2::{Digest, Sha256};
+        use std::{io::Read, os::unix::fs::MetadataExt, path::Path};
 
         const ROOT: &str = "/Volumes/HyllaBuild/hylla-lanetest-dogfoodview/data";
         #[derive(serde::Deserialize)]
@@ -1678,32 +1803,52 @@ mod tests {
         let receipt: Receipt = serde_json::from_str(
             &std::env::var("HYLLA_NATIVE_DIAGNOSTIC_IDENTITY_RECEIPT")
                 .expect("caller-provided reviewed identity receipt JSON required"),
-        ).expect("identity receipt JSON");
+        )
+        .expect("identity receipt JSON");
         assert!(receipt.reviewed, "receipt must be reviewed before this run");
         assert_eq!(receipt.root, ROOT, "only the exact owned clone is allowed");
         let root = Path::new(ROOT);
         assert_eq!(std::fs::canonicalize(root).expect("clone root"), root);
-        assert!(std::fs::symlink_metadata(root).expect("root metadata").is_dir());
+        assert!(std::fs::symlink_metadata(root)
+            .expect("root metadata")
+            .is_dir());
         let mut expected = std::collections::BTreeSet::new();
         for name in ["hylla.db", "settings.db", "work.db", "audit.db"] {
             for suffix in ["", "-wal", "-shm", "-journal"] {
                 let path = root.join(format!("{name}{suffix}"));
                 let text = path.to_str().expect("UTF-8 path").to_owned();
                 assert!(expected.insert(text.clone()));
-                let identities: Vec<_> = receipt.files.iter().filter(|file| file.path == text).collect();
+                let identities: Vec<_> = receipt
+                    .files
+                    .iter()
+                    .filter(|file| file.path == text)
+                    .collect();
                 let absent = receipt.absent.iter().filter(|file| **file == text).count();
-                assert_eq!(identities.len() + absent, 1, "each DB and sidecar needs one receipt entry");
+                assert_eq!(
+                    identities.len() + absent,
+                    1,
+                    "each DB and sidecar needs one receipt entry"
+                );
                 if absent == 1 {
                     assert!(!suffix.is_empty(), "all four databases must already exist");
-                    assert_eq!(std::fs::symlink_metadata(&path).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+                    assert_eq!(
+                        std::fs::symlink_metadata(&path).unwrap_err().kind(),
+                        std::io::ErrorKind::NotFound
+                    );
                     continue;
                 }
                 let identity = identities[0];
                 let before = std::fs::symlink_metadata(&path).expect("file metadata");
-                assert!(before.is_file(), "database or sidecar must be a regular file");
+                assert!(
+                    before.is_file(),
+                    "database or sidecar must be a regular file"
+                );
                 assert_eq!(std::fs::canonicalize(&path).expect("canonical file"), path);
-                assert_eq!((before.dev(), before.ino(), before.nlink(), before.len()),
-                    (identity.dev, identity.ino, identity.nlink, identity.size), "reviewed identity changed");
+                assert_eq!(
+                    (before.dev(), before.ino(), before.nlink(), before.len()),
+                    (identity.dev, identity.ino, identity.nlink, identity.size),
+                    "reviewed identity changed"
+                );
                 assert_eq!(before.nlink(), 1, "refuse hard-linked database state");
                 let mut file = std::fs::File::open(&path).expect("identity hash input");
                 let opened = file.metadata().expect("opened metadata");
@@ -1712,60 +1857,126 @@ mod tests {
                 let mut buffer = [0u8; 65536];
                 loop {
                     let count = file.read(&mut buffer).expect("identity bytes");
-                    if count == 0 { break; }
+                    if count == 0 {
+                        break;
+                    }
                     hash.update(&buffer[..count]);
                 }
-                let digest = hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+                let digest = hash
+                    .finalize()
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<String>();
                 assert_eq!(digest, identity.sha256, "reviewed hash changed");
                 let after = std::fs::symlink_metadata(&path).expect("identity after hashing");
-                assert_eq!((after.dev(), after.ino(), after.len(), after.mtime(), after.mtime_nsec()),
-                    (before.dev(), before.ino(), before.len(), before.mtime(), before.mtime_nsec()), "state changed during preflight");
+                assert_eq!(
+                    (
+                        after.dev(),
+                        after.ino(),
+                        after.len(),
+                        after.mtime(),
+                        after.mtime_nsec()
+                    ),
+                    (
+                        before.dev(),
+                        before.ino(),
+                        before.len(),
+                        before.mtime(),
+                        before.mtime_nsec()
+                    ),
+                    "state changed during preflight"
+                );
             }
         }
-        assert_eq!(receipt.files.len() + receipt.absent.len(), expected.len(), "unexpected receipt entries");
+        assert_eq!(
+            receipt.files.len() + receipt.absent.len(),
+            expected.len(),
+            "unexpected receipt entries"
+        );
         let query: GraphViewQuery = serde_json::from_str(
             &std::env::var("HYLLA_GRAPH_DIAGNOSTIC_QUERY").expect("explicit query JSON required"),
-        ).expect("graph query");
-        let Scope::Artifact(artifact) = &query.scope else { panic!("artifact scope required") };
+        )
+        .expect("graph query");
+        let Scope::Artifact(artifact) = &query.scope else {
+            panic!("artifact scope required")
+        };
         let artifact = artifact.clone();
         let mut cascade = Cascade::new();
         for definition in hylla_config::SHIPPED_DEFAULTS_TOML {
             cascade.push(Layer::defaults(definition).expect("shipped definition"));
         }
         // No environment or user-config layer can redirect the four stores.
-        cascade.push(Layer::defaults(&format!("data_dir = {ROOT:?}\n")).expect("clone root declaration"));
+        cascade.push(
+            Layer::defaults(&format!("data_dir = {ROOT:?}\n")).expect("clone root declaration"),
+        );
         let dirs = resolve_data_dirs(&cascade, None).expect("clone paths");
         assert_eq!(dirs.root.path.as_str(), ROOT);
-        assert_eq!(dirs.corpus_db.path, Utf8PathBuf::from(ROOT).join("hylla.db"));
+        assert_eq!(
+            dirs.corpus_db.path,
+            Utf8PathBuf::from(ROOT).join("hylla.db")
+        );
         let (state, _) = collect_route("startup", async {
             record_elapsed("startup_begin", 0, 0, 0, 0);
             let started = std::time::Instant::now();
             let rows = open_settings(&cascade, &dirs.settings_db.path)
-                .await.expect("reviewed clone settings")
-                .declared_layer().await.expect("clone declarations");
+                .await
+                .expect("reviewed clone settings")
+                .declared_layer()
+                .await
+                .expect("clone declarations");
             cascade.push(rows);
             let declared_dirs = resolve_data_dirs(&cascade, None).expect("declared clone paths");
-            assert_eq!(declared_dirs.root.path, dirs.root.path, "settings redirect root");
-            assert_eq!(declared_dirs.corpus_db.path, dirs.corpus_db.path, "settings redirect corpus");
-            assert_eq!(declared_dirs.settings_db.path, dirs.settings_db.path, "settings redirect settings");
-            assert_eq!(declared_dirs.work_db(), dirs.work_db(), "settings redirect work");
-            assert_eq!(declared_dirs.audit_db(), dirs.audit_db(), "settings redirect audit");
-            let state = build_state_from(cascade, None).await.expect("actual desktop startup");
+            assert_eq!(
+                declared_dirs.root.path, dirs.root.path,
+                "settings redirect root"
+            );
+            assert_eq!(
+                declared_dirs.corpus_db.path, dirs.corpus_db.path,
+                "settings redirect corpus"
+            );
+            assert_eq!(
+                declared_dirs.settings_db.path, dirs.settings_db.path,
+                "settings redirect settings"
+            );
+            assert_eq!(
+                declared_dirs.work_db(),
+                dirs.work_db(),
+                "settings redirect work"
+            );
+            assert_eq!(
+                declared_dirs.audit_db(),
+                dirs.audit_db(),
+                "settings redirect audit"
+            );
+            let state = build_state_from(cascade, None)
+                .await
+                .expect("actual desktop startup");
             record("startup_return", started, 0, 0, 0);
             state
-        }).await;
-        for route in [PickerRead::Coverage, PickerRead::Stats, PickerRead::Graph,
-                      PickerRead::Graph, PickerRead::Stats, PickerRead::Coverage] {
+        })
+        .await;
+        for route in [
+            PickerRead::Coverage,
+            PickerRead::Stats,
+            PickerRead::Graph,
+            PickerRead::Graph,
+            PickerRead::Stats,
+            PickerRead::Coverage,
+        ] {
             let (_, phases) = collect_route(route.diagnostic_label(), async {
                 record_elapsed("native_call_begin", 0, 0, 0, 0);
                 let started = std::time::Instant::now();
                 let (nodes, edges) = match route {
                     PickerRead::Coverage => {
-                        let value = enrichment_coverage_impl(&state, artifact.clone()).await.expect("coverage");
+                        let value = enrichment_coverage_impl(&state, artifact.clone())
+                            .await
+                            .expect("coverage");
                         (value.total_nodes as usize, 0)
                     }
                     PickerRead::Stats => {
-                        let value = graph_stats_impl(&state, Some(query.scope.clone())).await.expect("stats");
+                        let value = graph_stats_impl(&state, Some(query.scope.clone()))
+                            .await
+                            .expect("stats");
                         (value.node_count as usize, value.edge_count as usize)
                     }
                     PickerRead::Graph => {
@@ -1776,10 +1987,13 @@ mod tests {
                     }
                 };
                 record("native_call_return", started, nodes, edges, 0);
-            }).await;
+            })
+            .await;
             assert!(!phases.is_empty());
-            assert!(phases.iter().all(|phase| phase.collection_id == phases[0].collection_id
-                && phase.route == route.diagnostic_label()));
+            assert!(phases
+                .iter()
+                .all(|phase| phase.collection_id == phases[0].collection_id
+                    && phase.route == route.diagnostic_label()));
         }
     }
 
@@ -2032,7 +2246,9 @@ mod tests {
 
     fn registered_query() -> GraphViewQuery {
         GraphViewQuery {
-            scope: Scope::Artifact(ArtifactRef::new("native/picker-admission", "main").expect("artifact")),
+            scope: Scope::Artifact(
+                ArtifactRef::new("native/picker-admission", "main").expect("artifact"),
+            ),
             kinds: Vec::new(),
             include_concept_groups: false,
         }
@@ -2042,21 +2258,48 @@ mod tests {
     async fn graph_registration_lease_retry_and_window_cleanup() {
         use std::time::Duration;
         let (state, _storage, _dir) = state().await;
-        state.settings.seed_default_graph_reads().await.expect("seed lease");
+        state
+            .settings
+            .seed_default_graph_reads()
+            .await
+            .expect("seed lease");
         let window = GraphReadOwner::Window("graph-test".into());
         let other = GraphReadOwner::Window("other-test".into());
-        register_graph_read(&state, "retry".into(), window.clone()).await.expect("register");
+        register_graph_read(&state, "retry".into(), window.clone())
+            .await
+            .expect("register");
         let (deadline, signal) = {
             let requests = state.graph_requests.0.lock().expect("registry");
             let request = requests.get("retry").expect("entry");
-            (request.deadline, request.context.cancellation_signal().subscribe())
+            (
+                request.deadline,
+                request.context.cancellation_signal().subscribe(),
+            )
         };
-        register_graph_read(&state, "retry".into(), window.clone()).await.expect("retry ack");
-        assert_eq!(state.graph_requests.0.lock().expect("registry")["retry"].deadline, deadline);
-        assert!(state.graph_requests.register_owned("retry".into(), other.clone(), Duration::from_millis(1)).is_err());
-        assert!(state.graph_requests.register_owned("retry".into(), GraphReadOwner::Remote(7), Duration::from_millis(1)).is_err());
+        register_graph_read(&state, "retry".into(), window.clone())
+            .await
+            .expect("retry ack");
+        assert_eq!(
+            state.graph_requests.0.lock().expect("registry")["retry"].deadline,
+            deadline
+        );
+        assert!(state
+            .graph_requests
+            .register_owned("retry".into(), other.clone(), Duration::from_millis(1))
+            .is_err());
+        assert!(state
+            .graph_requests
+            .register_owned(
+                "retry".into(),
+                GraphReadOwner::Remote(7),
+                Duration::from_millis(1)
+            )
+            .is_err());
         assert!(cancel_graph_read(&state, "retry", &other).is_err());
-        assert!(state.graph_requests.start_owned("retry".into(), &other).is_err());
+        assert!(state
+            .graph_requests
+            .start_owned("retry".into(), &other)
+            .is_err());
         release_graph_window(&state, "other-test").expect("unrelated window");
         assert!(!*signal.borrow());
         release_graph_window(&state, "graph-test").expect("destroyed window");
@@ -2065,19 +2308,57 @@ mod tests {
         cancel_graph_read(&state, "retry", &window).expect("repeat cancel");
 
         // Test-declared short lease, not a product timeout or cap.
-        state.graph_requests.register_owned("expires".into(), window.clone(), Duration::from_millis(5)).expect("short lease");
+        state
+            .graph_requests
+            .register_owned("expires".into(), window.clone(), Duration::from_millis(5))
+            .expect("short lease");
         tokio::time::timeout(Duration::from_secs(2), async {
             loop {
-                if !state.graph_requests.0.lock().expect("registry").contains_key("expires") { break; }
+                if !state
+                    .graph_requests
+                    .0
+                    .lock()
+                    .expect("registry")
+                    .contains_key("expires")
+                {
+                    break;
+                }
                 tokio::task::yield_now().await;
             }
-        }).await.expect("unstarted lease cleanup");
-        assert!(state.graph_requests.start_owned("expires".into(), &window).is_err());
-        assert_eq!(state.picker_workers_created.load(std::sync::atomic::Ordering::SeqCst), 0);
-        state.settings.setting_delete(hylla_settings::GRAPH_READS_KEY).await.expect("remove policy");
-        assert!(register_graph_read(&state, "missing".into(), window.clone()).await.is_err());
-        state.settings.setting_set(hylla_settings::GRAPH_READS_KEY, &serde_json::json!({"registration_lease_ms":0})).await.expect("bad policy");
-        assert!(register_graph_read(&state, "corrupt".into(), window).await.is_err());
+        })
+        .await
+        .expect("unstarted lease cleanup");
+        assert!(state
+            .graph_requests
+            .start_owned("expires".into(), &window)
+            .is_err());
+        assert_eq!(
+            state
+                .picker_workers_created
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+        state
+            .settings
+            .setting_delete(hylla_settings::GRAPH_READS_KEY)
+            .await
+            .expect("remove policy");
+        assert!(
+            register_graph_read(&state, "missing".into(), window.clone())
+                .await
+                .is_err()
+        );
+        state
+            .settings
+            .setting_set(
+                hylla_settings::GRAPH_READS_KEY,
+                &serde_json::json!({"registration_lease_ms":0}),
+            )
+            .await
+            .expect("bad policy");
+        assert!(register_graph_read(&state, "corrupt".into(), window)
+            .await
+            .is_err());
         assert!(state.graph_requests.0.lock().expect("registry").is_empty());
     }
 
@@ -2085,22 +2366,46 @@ mod tests {
     async fn graph_page_reload_cleanup_helper_removes_unstarted_registration() {
         use std::sync::atomic::Ordering;
         let (state, _storage, _dir) = state().await;
-        state.settings.seed_default_graph_reads().await.expect("seed lease");
+        state
+            .settings
+            .seed_default_graph_reads()
+            .await
+            .expect("seed lease");
         let owner = GraphReadOwner::Window("reload-graph".into());
-        register_graph_read(&state, "reload".into(), owner.clone()).await.expect("register");
+        register_graph_read(&state, "reload".into(), owner.clone())
+            .await
+            .expect("register");
         let signal = state.graph_requests.0.lock().expect("registry")["reload"]
-            .context.cancellation_signal().subscribe();
+            .context
+            .cancellation_signal()
+            .subscribe();
         release_graph_window(&state, "other-page").expect("unrelated page cleanup");
         assert!(!*signal.borrow());
-        assert!(state.graph_requests.0.lock().expect("registry").contains_key("reload"));
+        assert!(state
+            .graph_requests
+            .0
+            .lock()
+            .expect("registry")
+            .contains_key("reload"));
         release_graph_window(&state, "reload-graph").expect("page cleanup helper");
-        assert!(*signal.borrow(), "page cleanup must cancel the original context");
+        assert!(
+            *signal.borrow(),
+            "page cleanup must cancel the original context"
+        );
         assert!(state.graph_requests.0.lock().expect("registry").is_empty());
-        assert!(owned_graph_view(&state, registered_query(), "reload".into(), &owner).await.is_err());
+        assert!(
+            owned_graph_view(&state, registered_query(), "reload".into(), &owner)
+                .await
+                .is_err()
+        );
         assert_eq!(state.picker_workers_created.load(Ordering::SeqCst), 0);
         release_graph_window(&state, "reload-graph").expect("repeat page cleanup");
-        register_graph_read(&state, "reload-control".into(), owner.clone()).await.expect("new page registration");
-        owned_graph_view(&state, registered_query(), "reload-control".into(), &owner).await.expect("real SQLite control");
+        register_graph_read(&state, "reload-control".into(), owner.clone())
+            .await
+            .expect("new page registration");
+        owned_graph_view(&state, registered_query(), "reload-control".into(), &owner)
+            .await
+            .expect("real SQLite control");
         assert!(state.graph_requests.0.lock().expect("registry").is_empty());
         assert_eq!(state.picker_workers_created.load(Ordering::SeqCst), 1);
     }
@@ -2110,38 +2415,105 @@ mod tests {
         use std::time::Duration;
         let (state, _storage, _dir) = state().await;
         let window = GraphReadOwner::Window("waiting-graph".into());
-        let turn = Arc::clone(&state.picker_reads).acquire_owned().await.expect("hold admission");
-        state.graph_requests.register_owned("waiting".into(), window.clone(), Duration::from_millis(5)).expect("lease");
-        let mut read = Box::pin(owned_graph_view(&state, registered_query(), "waiting".into(), &window));
-        assert!(tokio::time::timeout(Duration::from_millis(20), &mut read).await.is_err());
+        let turn = Arc::clone(&state.picker_reads)
+            .acquire_owned()
+            .await
+            .expect("hold admission");
+        state
+            .graph_requests
+            .register_owned("waiting".into(), window.clone(), Duration::from_millis(5))
+            .expect("lease");
+        let mut read = Box::pin(owned_graph_view(
+            &state,
+            registered_query(),
+            "waiting".into(),
+            &window,
+        ));
+        assert!(tokio::time::timeout(Duration::from_millis(20), &mut read)
+            .await
+            .is_err());
         assert!(state.graph_requests.0.lock().expect("registry")["waiting"].started);
-        state.graph_requests.register_owned("waiting".into(), window.clone(), Duration::from_millis(5)).expect("started retry ack");
-        assert!(state.graph_requests.start_owned("waiting".into(), &window).is_err());
+        state
+            .graph_requests
+            .register_owned("waiting".into(), window.clone(), Duration::from_millis(5))
+            .expect("started retry ack");
+        assert!(state
+            .graph_requests
+            .start_owned("waiting".into(), &window)
+            .is_err());
         release_graph_window(&state, "waiting-graph").expect("destroy window");
-        assert!(tokio::time::timeout(Duration::from_secs(2), read).await.expect("cancel bound").is_err());
-        assert_eq!(state.picker_reads.available_permits(), 0, "owner cleanup cannot release another permit");
+        assert!(tokio::time::timeout(Duration::from_secs(2), read)
+            .await
+            .expect("cancel bound")
+            .is_err());
+        assert_eq!(
+            state.picker_reads.available_permits(),
+            0,
+            "owner cleanup cannot release another permit"
+        );
         assert!(state.graph_requests.0.lock().expect("registry").is_empty());
-        assert_eq!(state.picker_workers_created.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(
+            state
+                .picker_workers_created
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
         drop(turn);
-        state.graph_requests.register("control".into()).expect("control");
-        registered_graph_view_impl(&state, registered_query(), "control".into()).await.expect("real SQLite control");
+        state
+            .graph_requests
+            .register("control".into())
+            .expect("control");
+        registered_graph_view_impl(&state, registered_query(), "control".into())
+            .await
+            .expect("real SQLite control");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn graph_registration_cancel_before_read_removes_entry_without_worker() {
         let (state, _storage, _dir) = state().await;
-        state.graph_requests.register("before-read".into()).expect("register");
-        state.graph_requests.register("before-read".into()).expect("idempotent registration");
+        state
+            .graph_requests
+            .register("before-read".into())
+            .expect("register");
+        state
+            .graph_requests
+            .register("before-read".into())
+            .expect("idempotent registration");
         assert!(state.graph_requests.register(" ".into()).is_err());
-        state.graph_requests.cancel("before-read").expect("cancel registered read");
-        state.graph_requests.cancel("before-read").expect("idempotent cancel");
-        assert!(registered_graph_view_impl(&state, registered_query(), "before-read".into()).await.is_err());
+        state
+            .graph_requests
+            .cancel("before-read")
+            .expect("cancel registered read");
+        state
+            .graph_requests
+            .cancel("before-read")
+            .expect("idempotent cancel");
+        assert!(
+            registered_graph_view_impl(&state, registered_query(), "before-read".into())
+                .await
+                .is_err()
+        );
         assert!(state.graph_requests.0.lock().expect("registry").is_empty());
-        assert_eq!(state.picker_workers_created.load(std::sync::atomic::Ordering::SeqCst), 0);
-        state.graph_requests.register("control".into()).expect("register control");
-        registered_graph_view_impl(&state, registered_query(), "control".into()).await.expect("real SQLite control");
+        assert_eq!(
+            state
+                .picker_workers_created
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+        state
+            .graph_requests
+            .register("control".into())
+            .expect("register control");
+        registered_graph_view_impl(&state, registered_query(), "control".into())
+            .await
+            .expect("real SQLite control");
         assert!(state.graph_requests.0.lock().expect("registry").is_empty());
-        assert_eq!(state.picker_workers_created.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            state
+                .picker_workers_created
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2150,18 +2522,41 @@ mod tests {
         use std::time::Duration;
         let (state, _storage, _dir) = state().await;
         let state = Arc::new(state);
-        let turn = Arc::clone(&state.picker_reads).acquire_owned().await.expect("hold admission");
-        state.graph_requests.register("queued".into()).expect("register");
-        let mut read = Box::pin(registered_graph_view_impl(&state, registered_query(), "queued".into()));
-        assert!(tokio::time::timeout(Duration::from_millis(30), &mut read).await.is_err());
+        let turn = Arc::clone(&state.picker_reads)
+            .acquire_owned()
+            .await
+            .expect("hold admission");
+        state
+            .graph_requests
+            .register("queued".into())
+            .expect("register");
+        let mut read = Box::pin(registered_graph_view_impl(
+            &state,
+            registered_query(),
+            "queued".into(),
+        ));
+        assert!(tokio::time::timeout(Duration::from_millis(30), &mut read)
+            .await
+            .is_err());
         assert!(state.graph_requests.start("queued".into()).is_err());
-        state.graph_requests.cancel("queued").expect("explicit cancel");
-        assert!(tokio::time::timeout(Duration::from_secs(2), read).await.expect("cancel bound").is_err());
+        state
+            .graph_requests
+            .cancel("queued")
+            .expect("explicit cancel");
+        assert!(tokio::time::timeout(Duration::from_secs(2), read)
+            .await
+            .expect("cancel bound")
+            .is_err());
         assert!(state.graph_requests.0.lock().expect("registry").is_empty());
         assert_eq!(state.picker_workers_created.load(Ordering::SeqCst), 0);
         drop(turn);
-        state.graph_requests.register("control".into()).expect("register control");
-        registered_graph_view_impl(&state, registered_query(), "control".into()).await.expect("real SQLite control");
+        state
+            .graph_requests
+            .register("control".into())
+            .expect("register control");
+        registered_graph_view_impl(&state, registered_query(), "control".into())
+            .await
+            .expect("real SQLite control");
         assert_eq!(state.picker_workers_created.load(Ordering::SeqCst), 1);
         assert!(state.graph_requests.0.lock().expect("registry").is_empty());
     }
@@ -2189,8 +2584,16 @@ mod tests {
         let (state, storage, _dir) = state().await;
         let state = Arc::new(state);
         let artifact = ArtifactRef::new("native/picker-admission", "main").expect("artifact");
-        storage.apply(make_changeset(Scope::Artifact(artifact.clone()), make_many_nodes(&artifact, 257, 1))).await.expect("SQLite fixture");
-        picker_read_control(&state, PickerRead::Graph).await.expect("accepted identities control");
+        storage
+            .apply(make_changeset(
+                Scope::Artifact(artifact.clone()),
+                make_many_nodes(&artifact, 257, 1),
+            ))
+            .await
+            .expect("SQLite fixture");
+        picker_read_control(&state, PickerRead::Graph)
+            .await
+            .expect("accepted identities control");
         let requests = Arc::new(AtomicUsize::new(0));
         let operations = Arc::new(AtomicUsize::new(0));
         let (entered_tx, entered_rx) = mpsc::channel();
@@ -2200,46 +2603,92 @@ mod tests {
             let requests = Arc::clone(&requests);
             let operations = Arc::clone(&operations);
             move |inside| {
-                if !inside { requests.fetch_add(1, Ordering::SeqCst); }
-                else if operations.fetch_add(1, Ordering::SeqCst) == 0 {
+                if !inside {
+                    requests.fetch_add(1, Ordering::SeqCst);
+                } else if operations.fetch_add(1, Ordering::SeqCst) == 0 {
                     let _receiver_gone = entered_tx.send(());
-                    release_rx.lock().expect("release receiver").recv_timeout(Duration::from_secs(5)).expect("release held SQLite chunk");
+                    release_rx
+                        .lock()
+                        .expect("release receiver")
+                        .recv_timeout(Duration::from_secs(5))
+                        .expect("release held SQLite chunk");
                 }
             }
         })));
         let owner = GraphReadOwner::Window("held-graph".into());
-        state.graph_requests.register_owned("running".into(), owner.clone(), Duration::from_secs(30)).expect("register");
+        state
+            .graph_requests
+            .register_owned("running".into(), owner.clone(), Duration::from_secs(30))
+            .expect("register");
         let signal = state.graph_requests.0.lock().expect("registry")["running"]
-            .context.cancellation_signal().subscribe();
+            .context
+            .cancellation_signal()
+            .subscribe();
         let owner_state = Arc::clone(&state);
-        let read = tokio::spawn(async move { owned_graph_view(&owner_state, registered_query(), "running".into(), &owner).await });
+        let read = tokio::spawn(async move {
+            owned_graph_view(&owner_state, registered_query(), "running".into(), &owner).await
+        });
         let entered = entered_rx.recv_timeout(Duration::from_secs(2));
         if window_destroyed {
             release_graph_window(&state, "held-graph").expect("destroyed window cleanup");
         } else {
-            state.graph_requests.cancel_owned("running", &GraphReadOwner::Window("held-graph".into())).expect("explicit running cancel");
+            state
+                .graph_requests
+                .cancel_owned("running", &GraphReadOwner::Window("held-graph".into()))
+                .expect("explicit running cancel");
         }
         let context_cancelled = *signal.borrow();
         let cancelled = tokio::time::timeout(Duration::from_secs(2), read).await;
         let retained_turn = state.picker_reads.available_permits() == 0;
-        let retained_entry = state.graph_requests.0.lock().expect("registry").contains_key("running");
+        let retained_entry = state
+            .graph_requests
+            .0
+            .lock()
+            .expect("registry")
+            .contains_key("running");
         let release = release_tx.send(());
-        let turn = tokio::time::timeout(Duration::from_secs(2), Arc::clone(&state.picker_reads).acquire_owned()).await;
-        let drained = tokio::time::timeout(Duration::from_secs(2), storage.graph_head(Some(Scope::Artifact(artifact)))).await;
-        let counts = (requests.load(Ordering::SeqCst), operations.load(Ordering::SeqCst));
+        let turn = tokio::time::timeout(
+            Duration::from_secs(2),
+            Arc::clone(&state.picker_reads).acquire_owned(),
+        )
+        .await;
+        let drained = tokio::time::timeout(
+            Duration::from_secs(2),
+            storage.graph_head(Some(Scope::Artifact(artifact))),
+        )
+        .await;
+        let counts = (
+            requests.load(Ordering::SeqCst),
+            operations.load(Ordering::SeqCst),
+        );
         storage.set_read_test_hook(None);
         assert!(entered.is_ok(), "chunk never entered: {entered:?}");
-        assert!(context_cancelled, "cleanup did not cancel the original read context");
-        assert!(matches!(cancelled, Ok(Ok(Err(_)))), "cancel did not settle: {cancelled:?}");
-        assert!(retained_turn, "cancel freed admission before SQLite drained");
+        assert!(
+            context_cancelled,
+            "cleanup did not cancel the original read context"
+        );
+        assert!(
+            matches!(cancelled, Ok(Ok(Err(_)))),
+            "cancel did not settle: {cancelled:?}"
+        );
+        assert!(
+            retained_turn,
+            "cancel freed admission before SQLite drained"
+        );
         assert!(retained_entry, "registry forgot a still-running worker");
         assert!(release.is_ok());
         assert!(matches!(turn, Ok(Ok(_))));
         assert!(matches!(drained, Ok(Ok(_))));
         assert!(state.graph_requests.0.lock().expect("registry").is_empty());
-        assert_eq!(counts, (2, 2), "cancelled graph read beyond held chunk and cleanup");
+        assert_eq!(
+            counts,
+            (2, 2),
+            "cancelled graph read beyond held chunk and cleanup"
+        );
         drop(turn);
-        picker_read_control(&state, PickerRead::Graph).await.expect("post-cancel identities control");
+        picker_read_control(&state, PickerRead::Graph)
+            .await
+            .expect("post-cancel identities control");
     }
 
     /// Abandoning an admitted graph must stop its remaining adapter reads, not

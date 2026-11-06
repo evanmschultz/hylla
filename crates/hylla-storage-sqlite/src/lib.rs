@@ -65,6 +65,8 @@ use crate::conn::Conn;
 pub use contention::WriteContention;
 pub use distance::vector_score;
 pub use hylla_sqlite::contention::RetrySnapshot;
+#[cfg(feature = "graph-diagnostics")]
+pub use hylla_sqlite::graph_diagnostics;
 
 /// What kind of fault the database file itself has, read from SQLite's
 /// result code, so a person can be told in plain words what is wrong without
