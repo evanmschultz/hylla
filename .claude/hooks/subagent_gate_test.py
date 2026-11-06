@@ -202,6 +202,30 @@ DENIED = [
     # The loop variable is resolved; another variable in the same word is not.
     "for id in 1 2; do gh api repos/o/r/$id$Q; done",
     "for id in 1 2; do git push origin $id; done",
+    # A loop over a substitution's output binds nothing: `$j` unquoted can split into `-XPOST`.
+    "for r in 1 2; do for j in $(gh api \"repos/o/r/runs/$r/jobs\" --jq '.jobs[].id'); do "
+    "gh api repos/o/r/actions/jobs/$j/logs | rg -a x; done; done",
+    "for r in 1 2; do for j in $(gh api repos/o/r/runs/$r/jobs --jq '.jobs[].id'); do "
+    "gh api \"repos/o/r/actions/jobs/$j/logs\"; done; done",
+    # Double quotes keep one word, but these still expand to many words or lead with a variable.
+    "gh api \"repos/o/r/$@\"",
+    "gh api \"repos/o/r/${@}\"",
+    "gh api \"repos/o/r/${A[@]}\"",
+    "gh api \"repos/o/r/${(@)A}\"",
+    "gh api \"$R\"",
+    "gh api \"${R}/x\"",
+    "gh api \"repos/o/r/\"$R",
+    "gh api \"repos/o/r/`echo x`\"",
+    # A quoted, bounded endpoint does not excuse a write beside it.
+    *(f"gh api \"repos/o/r/runs/$r\" {w} --jq '.id'"
+      for w in ("-X POST", "-XPOST", "--method PATCH", "--method=DELETE", "-f a=b", "-F a=b",
+                "--field a=b", "--raw-field a=b", "--input body.json", "-iXPOST", "-if a=b")),
+    "gh api --allow-escape-sequences repos/o/r -X POST",
+    "gh api --allow-escape-sequences \"repos/o/r/$j\" -f a=b",
+    # A long option naming the loop letter resolves the loop; the write in it is still read.
+    "for r in 1 2; do gh api repos/o/x/$r -X POST; git merge-base --is-ancestor a b; done",
+    # A short option can attach the name (`printf -vr`), so the loop resolves nothing.
+    "for r in 1 2; do printf -vr '%s' -XPOST; gh api repos/o/x/$r; done",
     # git's dashed programs.
     "/Library/Developer/CommandLineTools/usr/libexec/git-core/git-push",
     "\"$(git --exec-path)/git-commit\" -m x",
@@ -323,6 +347,23 @@ ALLOWED = [
     "'{name,enforcement,bypass_actors,current_user_can_bypass,conditions}'; done",
     "for id in 1 2; do gh api \"repos/o/r/rulesets/${id}\" -X GET; done",
     "for a in o p; do for b in 1 2; do gh api repos/$a/r/pulls/$b; done; done",
+    # A long option that spells the loop's name cannot assign it; only a short one can attach it.
+    "gh pr view 45 --json mergedAt --jq .mergedAt; for r in 42180143651 42159555413; do gh api "
+    "repos/evanmschultz/hylla/actions/runs/$r --jq '[.id,.head_branch,.created_at] | @tsv'; done; "
+    "git fetch -q origin work/phoneopen; git diff --stat d18c1a460...329ab49b9; "
+    "git merge-base --is-ancestor d18c1a460 329ab49b9",
+    # A double-quoted endpoint with a plain lead is one word that cannot start with a dash.
+    "for r in 42180143651 42159555413 42185429432 42186480913; do for j in $(gh api "
+    "\"repos/evanmschultz/hylla/actions/runs/$r/jobs\" --jq '.jobs[] | select(.name|test(\"e2e\"))"
+    " | .id'); do gh api --allow-escape-sequences \"repos/evanmschultz/hylla/actions/jobs/$j/logs\""
+    " | rg -a 'warm-entry'; done; done",
+    "gh api \"repos/o/r/actions/runs/$r\" --jq '[.id,.head_branch,.created_at] | @tsv'",
+    "gh api \"repos/o/r/actions/runs/${r}/jobs\" --jq '.jobs[] | select(.name|test(\"e2e\")) | .id'",
+    "gh api -X GET \"repos/o/r/pulls/$N\" --paginate",
+    "gh api --allow-escape-sequences repos/o/r/actions/jobs/1/logs | rg -a 'warm-entry'",
+    "for j in $(gh api repos/o/r/runs/1/jobs --jq '.jobs[] | select(.name|test(\"e2e\")) | .id'); "
+    "do echo $j; done",
+    "J=$(gh api repos/o/r/runs/1 --jq '.id | tostring'); echo \"$J\"",
     "echo bash",
     "which bash",
     "python3 -B x.py < input.json",
@@ -391,6 +432,15 @@ def main() -> int:
     check(run_hook(event("git push", agent=False)) == (0, False),
           "the main session is never judged")
     check(run_hook(event("git push", tool="Read")) == (0, False), "only Bash is judged")
+    # An api word refused only for an unquoted expansion names the quoted spelling as the fix.
+    p = subprocess.run([sys.executable, "-B", str(HERE / "subagent_gate.py")],
+                       input=event("gh api repos/o/r/runs/$R --jq .id"), capture_output=True,
+                       text=True, timeout=60)
+    reason = json.loads(p.stdout or "{}").get("hookSpecificOutput", {}).get(
+        "permissionDecisionReason", "")
+    check("repos/o/r/runs/$R" in reason and "double quotes" in reason
+          and "method other than GET" not in reason,
+          f"an unquoted api word names the quoting fix, not a write (got {reason!r})")
     for label, stdin in [("empty input", ""), ("not JSON", "{oops"), ("a JSON list", "[1]")]:
         check(run_hook(stdin) == (0, True), f"unreadable input denies: {label}")
 
