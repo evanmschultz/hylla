@@ -510,6 +510,11 @@ The task list is that usage string; what each task does is the header comment of
 set -o pipefail
 GATE_DONE=0
 trap '[ "$GATE_DONE" = 1 ] || { echo "GATE_RESULT: FAIL (the recipe ended before its verdict)"; exit 1; }' EXIT
+# The queue owns parallelism; a missing budget must not start heavy work.
+if [[ ! "${NEXTEST_TEST_THREADS:-}" =~ ^[0-9]+$ || ! "${NEXTEST_TEST_THREADS:-}" =~ [1-9] ]]; then
+  printf 'GATE_RESULT: FAIL (NEXTEST_TEST_THREADS must be a positive integer from the run queue)\n' >&2
+  exit 1
+fi
 export PATH="$HOME/.cargo/bin:$PATH"
 # The declared, initialised scratch root (DL-350 item 1); refuses loudly when undeclared.
 GATE_ROOT="$(python3 -B .claude/tools/reap.py root)" || exit 1
@@ -596,7 +601,7 @@ if runs tests; then
   for N in $(seq 1 "$GATE_PARTITIONS"); do
     step "partition $N/$GATE_PARTITIONS" env CARGO_TARGET_DIR="$GATE_TARGET" cargo nextest run \
       "${GATE_TEST_SCOPE[@]}" --all-features --partition "count:$N/$GATE_PARTITIONS" \
-      --test-threads=8 --no-fail-fast
+      --test-threads="$NEXTEST_TEST_THREADS" --no-fail-fast
   done
 fi
 # xtask's suite holds the gate's own configuration to every package's source; `tests` runs it with
