@@ -895,6 +895,52 @@ impl SqliteStorage {
             .await
     }
 
+    /// Backs [`hylla_storage::Storage::first_opened_node_at`]. `idx_nodes_opened`
+    /// yields the scope's rows in open order, so the read seeks to the scope and
+    /// stops at the first committed row of `kind`, once the ties at its open
+    /// snapshot are read. It passes only rows of other kinds opened before that
+    /// one, a count fixed once that row exists, and never any node's later
+    /// versions. The index is named because without it the planner may drive
+    /// from a partial index over every version of `kind` and sort them.
+    ///
+    /// # Errors
+    /// A malformed row or a storage failure.
+    pub async fn first_opened_node_at(
+        &self,
+        scope: &Scope,
+        kind: &str,
+        at: Snapshot,
+    ) -> Result<Option<Node>, SqliteError> {
+        let sql = format!(
+            "SELECT {NODE_COLUMNS} FROM nodes INDEXED BY idx_nodes_opened \
+             WHERE scope_kind = ? AND artifact_id = ? AND branch = ? \
+             AND version_start <= ? AND version_start % ? = 0 AND nodes.kind = ? \
+             ORDER BY version_start, node_id LIMIT 1"
+        );
+        let scope = scope.clone();
+        let kind = kind.to_owned();
+        let payload_rows = Arc::clone(&self.reader_payload_rows);
+        self.conn
+            .with_read(move |conn| {
+                let (scope_kind, artifact, branch) = scope_columns(&scope);
+                let mut statement = conn.prepare(&sql)?;
+                let mut rows = statement.query(rusqlite::params![
+                    scope_kind,
+                    artifact,
+                    branch,
+                    at.value(),
+                    Snapshot::SCALE,
+                    kind
+                ])?;
+                let Some(row) = rows.next()? else {
+                    return Ok(None);
+                };
+                count_payload(&payload_rows);
+                row_to_node(row).map(Some)
+            })
+            .await
+    }
+
     /// A JSON request table avoids SQL variable limits without dropping or chunking pairs.
     pub async fn get_node_pairs(
         &self,

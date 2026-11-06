@@ -1961,6 +1961,17 @@ impl Storage for SqliteStorage {
             .map_err(StorageError::from)
     }
 
+    async fn first_opened_node_at(
+        &self,
+        scope: &Scope,
+        kind: &str,
+        at: Snapshot,
+    ) -> Result<Option<Node>, StorageError> {
+        SqliteStorage::first_opened_node_at(self, scope, kind, at)
+            .await
+            .map_err(StorageError::from)
+    }
+
     async fn get_node_pairs(
         &self,
         scope: &Scope,

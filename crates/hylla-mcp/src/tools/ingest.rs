@@ -692,6 +692,15 @@ impl Storage for StorageAdapter {
         self.0.get_node_at(scope, id, at).await
     }
 
+    async fn first_opened_node_at(
+        &self,
+        scope: &Scope,
+        kind: &str,
+        at: hylla_model::Snapshot,
+    ) -> Result<Option<Node>, StorageError> {
+        self.0.first_opened_node_at(scope, kind, at).await
+    }
+
     async fn get_node_pairs(
         &self,
         scope: &Scope,
