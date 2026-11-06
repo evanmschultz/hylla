@@ -117,6 +117,44 @@ fn cloned_row(
     row
 }
 
+/// Logical population, including the rows created through the template APIs and
+/// the final unaddressed comment. Tenfold means generated data, not a private board.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Population {
+    pub cards: usize,
+    pub questions: usize,
+    pub answers: usize,
+    pub comments: usize,
+    pub receipts: usize,
+    pub addressed_to_reader: usize,
+    pub receipts_for_reader: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Scale {
+    Base,
+    Tenfold,
+}
+
+impl Scale {
+    pub const fn population(self) -> Population {
+        let factor = match self {
+            Self::Base => 1,
+            Self::Tenfold => 10,
+        };
+        Population {
+            cards: CARDS * factor,
+            questions: (QUESTIONS + 1) * factor,
+            answers: (QUESTIONS + 1) * factor,
+            comments: (COMMENTS + 2) * factor,
+            receipts: (RECEIPTS + 2) * factor,
+            addressed_to_reader: ADDRESSED_TO_READER * factor,
+            receipts_for_reader: (RECEIPTS_FOR_READER + 2) * factor,
+        }
+    }
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Seeded {
     pub expected: Vec<NodeId>,
     /// Holds half the comments; on top of its column once the board settles.
@@ -132,7 +170,18 @@ pub struct Seeded {
 /// suite's per-test timeout. The window and the edges match what `WorkGraph` writes,
 /// so the projections validate them for real.
 #[allow(clippy::too_many_lines)]
-async fn seed(work: &WorkGraph, limits: &WorkLimits) -> Seeded {
+async fn seed(
+    work: &WorkGraph,
+    limits: &WorkLimits,
+    population: Population,
+    deadline: &PreparationDeadline,
+) -> Seeded {
+    deadline.check("template writes");
+    // Template rows and the settling comment belong to the declared population.
+    let comments = population.comments - 2;
+    let receipts_total = population.receipts - 2;
+    let reader_receipts = population.receipts_for_reader - 2;
+    let addressed = population.addressed_to_reader;
     let writer = Author::new("writer").expect("author");
     let reader = Author::new(READER).expect("author");
     let declared = DeclaredColumns::new([COLUMN, MOVE_COLUMN]).expect("columns");
@@ -248,8 +297,8 @@ async fn seed(work: &WorkGraph, limits: &WorkLimits) -> Seeded {
         span: None,
     };
 
-    let mut rows = Vec::with_capacity(COMMENTS + RECEIPTS + CARDS + 2 * QUESTIONS);
-    let mut edges = Vec::with_capacity(COMMENTS + RECEIPTS + 2 * QUESTIONS);
+    let mut rows = Vec::new();
+    let mut edges = Vec::new();
     let mut serial = 0_u64;
     let mut uuid = move || {
         serial += 1;
@@ -258,7 +307,8 @@ async fn seed(work: &WorkGraph, limits: &WorkLimits) -> Seeded {
 
     // The three cards written above count among the board's.
     let mut cards = vec![card.id.clone(), older.id.clone(), newer.id.clone()];
-    for index in cards.len()..CARDS {
+    for index in cards.len()..population.cards {
+        deadline.check("card generation");
         let mut row = cloned_row(
             &card_row,
             &artifact,
@@ -275,7 +325,8 @@ async fn seed(work: &WorkGraph, limits: &WorkLimits) -> Seeded {
         cards.push(row.core.id.clone());
         rows.push(row);
     }
-    for index in 0..QUESTIONS {
+    for index in 0..population.questions - 1 {
+        deadline.check("question generation");
         let question = cloned_row(
             &question_row,
             &artifact,
@@ -316,6 +367,7 @@ async fn seed(work: &WorkGraph, limits: &WorkLimits) -> Seeded {
                            index: usize,
                            owner: &str,
                            received: bool| {
+        deadline.check("receipt generation");
         let template = if received {
             &received_row
         } else {
@@ -344,8 +396,9 @@ async fn seed(work: &WorkGraph, limits: &WorkLimits) -> Seeded {
         receipts += 1;
     };
 
-    let mut items = Vec::with_capacity(COMMENTS);
-    for index in 0..COMMENTS {
+    let mut items = Vec::with_capacity(comments);
+    for index in 0..comments {
+        deadline.check("comment generation");
         let mut row = comment_row.clone();
         row.core.id = NodeIdBuilder::new(&artifact)
             .segment("comment")
@@ -357,11 +410,7 @@ async fn seed(work: &WorkGraph, limits: &WorkLimits) -> Seeded {
             .build();
         assert_eq!(row.core.id.as_str().len(), COMMENT_ID_WIDTH);
         row.version = SnapshotWindow::open(at);
-        let to = if index < ADDRESSED_TO_READER {
-            READER
-        } else {
-            "builder"
-        };
+        let to = if index < addressed { READER } else { "builder" };
         let mut payload: serde_json::Value =
             serde_json::from_str(row.core.content.as_deref().expect("comment")).expect("json");
         payload["uuid"] = serde_json::json!(uuid());
@@ -380,8 +429,8 @@ async fn seed(work: &WorkGraph, limits: &WorkLimits) -> Seeded {
     // Every addressed item carries a receipt, and all but the pending few are Received.
     // Extra Delivered receipts then bring the reader's count up to the real one.
     let mut expected = Vec::new();
-    let mut extra = RECEIPTS_FOR_READER - ADDRESSED_TO_READER;
-    for (index, item) in items.iter().enumerate().take(ADDRESSED_TO_READER) {
+    let mut extra = reader_receipts - addressed;
+    for (index, item) in items.iter().enumerate().take(addressed) {
         let pending = index % PENDING_EVERY == 0;
         if pending {
             expected.push(item.clone());
@@ -395,9 +444,9 @@ async fn seed(work: &WorkGraph, limits: &WorkLimits) -> Seeded {
 
     // Everyone else's receipts, on the items not addressed to the reader, so the
     // total matches the board and the reader's filter has something to skip.
-    let mut other = RECEIPTS - RECEIPTS_FOR_READER;
+    let mut other = receipts_total - reader_receipts;
     'others: for owner in ["builder", "planner"] {
-        for (index, item) in items.iter().enumerate().skip(ADDRESSED_TO_READER) {
+        for (index, item) in items.iter().enumerate().skip(addressed) {
             if other == 0 {
                 break 'others;
             }
@@ -406,8 +455,9 @@ async fn seed(work: &WorkGraph, limits: &WorkLimits) -> Seeded {
         }
     }
     assert_eq!(other, 0, "the other items could not hold every receipt");
-    assert_eq!(receipts, RECEIPTS);
+    assert_eq!(receipts, receipts_total);
 
+    deadline.phase("generated rows");
     work.storage()
         .apply(ChangeSet {
             scope: scope.clone(),
@@ -426,6 +476,272 @@ async fn seed(work: &WorkGraph, limits: &WorkLimits) -> Seeded {
     }
 }
 
+pub const WRAPPER_INVOCATION: &str = "cargo xtask board-prepared --scales base,tenfold --prepare-seconds 1200 -- cargo nextest run --locked -p hylla-work -p hylla-mcp --all-features";
+
+impl Scale {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Base => "base",
+            Self::Tenfold => "tenfold",
+        }
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SeedMetadata {
+    seeded: Seeded,
+    names: Vec<String>,
+    pin: Snapshot,
+    population: Population,
+    sha256: String,
+}
+
+/// A cooperative bound keeps ownership intact while a SQLite operation finishes.
+/// Blocking calls can exceed it; the next boundary refuses to release consumers.
+pub struct PreparationDeadline {
+    start: std::time::Instant,
+    limit: std::time::Duration,
+    phase: std::cell::Cell<std::time::Instant>,
+}
+
+impl PreparationDeadline {
+    pub fn new(seconds: u64) -> Self {
+        assert!(
+            seconds > 0,
+            "preparation deadline must be finite and positive"
+        );
+        let start = std::time::Instant::now();
+        Self {
+            start,
+            limit: std::time::Duration::from_secs(seconds),
+            phase: std::cell::Cell::new(start),
+        }
+    }
+
+    pub fn check(&self, phase: &str) {
+        assert!(
+            self.start.elapsed() < self.limit,
+            "preparation deadline exceeded at {phase}: elapsed={:?} declared={:?}",
+            self.start.elapsed(),
+            self.limit
+        );
+    }
+
+    pub fn phase(&self, phase: &str) {
+        let now = std::time::Instant::now();
+        eprintln!(
+            "BOARD_PREPARATION phase={phase:?} phase_elapsed={:?} total={:?} deadline={:?}",
+            now.duration_since(self.phase.replace(now)),
+            self.start.elapsed(),
+            self.limit
+        );
+        self.check(phase);
+    }
+}
+
+/// A run-owned seed. Only preparation can construct it; consumers copy a closed,
+/// checkpointed file, never a live WAL or another consumer's writable database.
+pub struct PreparedBoard {
+    dir: Option<tempfile::TempDir>,
+    path: Utf8PathBuf,
+    seeded: Seeded,
+    names: Vec<String>,
+    pin: Snapshot,
+    population: Population,
+}
+
+impl PreparedBoard {
+    pub fn publish(&self, root: &std::path::Path, scale: Scale) {
+        use sha2::Digest;
+        let metadata = SeedMetadata {
+            seeded: self.seeded.clone(),
+            names: self.names.clone(),
+            pin: self.pin,
+            population: self.population,
+            sha256: format!(
+                "{:x}",
+                sha2::Sha256::digest(std::fs::read(&self.path).expect("seed bytes"))
+            ),
+        };
+        let target = root.join(scale.name());
+        std::fs::create_dir(&target).expect("scale directory");
+        std::fs::copy(&self.path, target.join("work.db")).expect("publish closed seed");
+        std::fs::write(
+            target.join("seed.json"),
+            serde_json::to_vec(&metadata).expect("metadata"),
+        )
+        .expect("publish metadata");
+    }
+
+    pub fn from_run(scale: Scale) -> Self {
+        use sha2::Digest;
+        let root = std::env::var_os("HYLLA_PREPARED_BOARD_RUN").unwrap_or_else(|| {
+            panic!("missing run-owned board preparation; run: {WRAPPER_INVOCATION}")
+        });
+        let root = std::path::PathBuf::from(root).join(scale.name());
+        let metadata: SeedMetadata = serde_json::from_slice(
+            &std::fs::read(root.join("seed.json")).unwrap_or_else(|error| {
+                panic!(
+                    "missing prepared {} seed: {error}; run: {WRAPPER_INVOCATION}",
+                    scale.name()
+                )
+            }),
+        )
+        .expect("prepared seed metadata");
+        assert_eq!(
+            metadata.population,
+            scale.population(),
+            "declared seed population"
+        );
+        let path = Utf8PathBuf::from_path_buf(root.join("work.db")).expect("seed path");
+        let hash = format!(
+            "{:x}",
+            sha2::Sha256::digest(std::fs::read(&path).expect("seed bytes"))
+        );
+        assert_eq!(hash, metadata.sha256, "prepared seed hash");
+        Self {
+            dir: None,
+            path,
+            seeded: metadata.seeded,
+            names: metadata.names,
+            pin: metadata.pin,
+            population: metadata.population,
+        }
+    }
+
+    pub async fn prepare(scale: Scale, deadline: &PreparationDeadline) -> Self {
+        let SettledBoard {
+            dir,
+            path,
+            work,
+            seeded,
+            names,
+            pin,
+        } = settled_board_at_scale(scale, deadline).await;
+        deadline.phase("settled projections");
+        validate_population(&path, scale.population());
+        deadline.phase("validated population");
+        drop(work);
+        let connection = rusqlite::Connection::open(&path).expect("checkpoint connection");
+        let checkpoint: (i64, i64, i64) = connection
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .expect("checkpoint seed");
+        assert_eq!(checkpoint, (0, 0, 0), "seed checkpoint must finish");
+        connection.close().expect("close checkpoint connection");
+        let prepared = Self {
+            dir: Some(dir),
+            path,
+            seeded,
+            names,
+            pin,
+            population: scale.population(),
+        };
+        // This validates persisted routing on a reopened copy without reopening or
+        // changing the seed itself. Failed preparation cannot release consumers.
+        deadline.phase("checkpointed seed");
+        let control = prepared.writable_copy().await;
+        drop(control);
+        deadline.phase("reopened control");
+        prepared
+    }
+
+    pub fn seed_path(&self) -> &camino::Utf8Path {
+        &self.path
+    }
+
+    pub async fn writable_copy(&self) -> SettledBoard {
+        // Keep ownership of the seed directory until every copy is complete.
+        assert!(
+            self.path.parent().expect("seed directory").is_dir(),
+            "run-owned seed directory"
+        );
+        let dir = tempfile::tempdir().expect("consumer directory");
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8 path");
+        std::fs::copy(&self.path, &path).expect("copy closed seed");
+        validate_population(&path, self.population);
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("storage definition"));
+        cascade.push(Layer::defaults(WORK_LIMITS_DEFAULTS_TOML).expect("limits definition"));
+        let work = WorkGraph::open_at(&path, &cascade)
+            .await
+            .expect("open consumer");
+        assert!(
+            work.receipt_projection_status()
+                .await
+                .expect("persisted routing")
+        );
+        assert_eq!(work.high_water().await.expect("copied pin"), self.pin);
+        let mut ids = work
+            .recipient_ids_at(&self.names, self.pin)
+            .await
+            .expect("copied selection");
+        ids.sort();
+        assert_eq!(ids, self.seeded.expected, "persisted selection");
+        SettledBoard {
+            dir,
+            path,
+            work,
+            seeded: self.seeded.clone(),
+            names: self.names.clone(),
+            pin: self.pin,
+        }
+    }
+}
+
+/// Population is checked independently of the generator's loop counters. SQL here
+/// validates fixture identity; measured work still goes through production APIs.
+pub fn validate_population(path: &camino::Utf8Path, population: Population) {
+    let connection =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .expect("population connection");
+    for (kind, expected) in [
+        ("work.card", population.cards),
+        ("work.question", population.questions),
+        ("work.answer", population.answers),
+        ("work.comment", population.comments),
+        ("work.receipt", population.receipts),
+    ] {
+        let actual: i64 = connection
+            .query_row(
+                "SELECT count(*) FROM nodes WHERE kind = ?1 AND version_end IS NULL",
+                [kind],
+                |row| row.get(0),
+            )
+            .expect("logical population");
+        let actual = usize::try_from(actual).unwrap_or_else(|error| {
+            panic!("logical population for {kind}: count {actual} cannot fit usize: {error}")
+        });
+        assert_eq!(actual, expected, "logical population for {kind}");
+    }
+    let (addressed, receipts): (i64, i64) = connection
+        .query_row(
+            "SELECT
+          (SELECT count(*) FROM nodes n WHERE n.kind = 'work.comment' AND n.version_end IS NULL
+           AND EXISTS (SELECT 1 FROM json_each(n.content, '$.to') WHERE value = ?1)),
+          (SELECT count(*) FROM nodes WHERE kind = 'work.receipt' AND version_end IS NULL
+           AND json_extract(content, '$.receipt.to') = ?1)",
+            [READER],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("recipient population");
+    let addressed = usize::try_from(addressed).unwrap_or_else(|error| {
+        panic!("addressed population: count {addressed} cannot fit usize: {error}")
+    });
+    let receipts = usize::try_from(receipts).unwrap_or_else(|error| {
+        panic!("reader receipt population: count {receipts} cannot fit usize: {error}")
+    });
+    assert_eq!(
+        addressed, population.addressed_to_reader,
+        "addressed population"
+    );
+    assert_eq!(
+        receipts, population.receipts_for_reader,
+        "reader receipt population"
+    );
+}
+
 pub struct SettledBoard {
     pub dir: tempfile::TempDir,
     pub path: Utf8PathBuf,
@@ -438,6 +754,11 @@ pub struct SettledBoard {
 /// The board as production reads it: both projections backfilled and still ready
 /// after the latest write, and that write above every seeded row.
 pub async fn settled_board() -> SettledBoard {
+    PreparedBoard::from_run(Scale::Base).writable_copy().await
+}
+
+async fn settled_board_at_scale(scale: Scale, deadline: &PreparationDeadline) -> SettledBoard {
+    let population = scale.population();
     let dir = tempfile::tempdir().expect("tempdir");
     let mut cascade = Cascade::new();
     cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("storage definition"));
@@ -447,13 +768,11 @@ pub async fn settled_board() -> SettledBoard {
         .await
         .expect("open work graph");
     let limits = WorkLimits::resolve(&cascade).expect("limits");
-    let seeded = seed(&work, &limits).await;
+    deadline.phase("opened seed");
+    let seeded = seed(&work, &limits, population, deadline).await;
+    deadline.phase("applied rows");
     eprintln!(
-        "selection fixture cards={CARDS} card_id_width={CARD_ID_WIDTH} questions={QUESTIONS} \
-         comments={COMMENTS} comment_id_width={COMMENT_ID_WIDTH} \
-         receipts={RECEIPTS} receipt_id_width={RECEIPT_ID_WIDTH} \
-         addressed_to_reader={ADDRESSED_TO_READER} receipts_for_reader={RECEIPTS_FOR_READER} \
-         expected={}",
+        "generated selection fixture {population:?} expected={}",
         seeded.expected.len()
     );
     let names = vec![READER.to_owned()];
@@ -466,6 +785,7 @@ pub async fn settled_board() -> SettledBoard {
         .expect("settling selection");
     settled.sort();
     assert_eq!(settled, seeded.expected, "settling selection");
+    deadline.phase("backfilled projections");
 
     work.create(
         NewWorkNode {

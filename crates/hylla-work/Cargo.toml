@@ -48,5 +48,9 @@ hylla-ingest = { path = "../hylla-ingest", features = ["test-doubles"] }
 # A plain connection reads the journal mode the file itself carries.
 rusqlite = { workspace = true }
 
+[[example]]
+name = "board-prepare"
+path = "tests/support/board_prepare.rs"
+
 [lints]
 workspace = true

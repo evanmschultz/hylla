@@ -1697,6 +1697,15 @@ fn run_step(root: &Path, step: &Step) -> Result<()> {
                 println!("  CARGO_TARGET_DIR={}", dir.display());
                 c.env("CARGO_TARGET_DIR", dir);
             }
+            let borrowed: Vec<&str> = args.iter().map(String::as_str).collect();
+            if crate::board_prepared::required(program.to_str().unwrap_or(""), &borrowed) {
+                return crate::board_prepared::run(
+                    root,
+                    "base,tenfold",
+                    crate::board_prepared::PREPARE_SECONDS,
+                    &mut c,
+                );
+            }
             let status = c
                 .status()
                 .with_context(|| format!("failed to spawn `{}`", step.label))?;

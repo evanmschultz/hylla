@@ -74,6 +74,9 @@ hylla-workflow = { path = "../hylla-workflow" }
 # Dev-only gate on `hylla_ingest::testing`: the link suite commits real git
 # repositories through its `GitRepo`, so a link's pinned commit is checked.
 hylla-ingest = { path = "../hylla-ingest", features = ["test-doubles"] }
+# Shared board fixture validates closed SQLite seeds and their immutable bytes.
+rusqlite = { workspace = true }
+sha2 = { workspace = true }
 tempfile = { workspace = true }
 pretty_assertions = { workspace = true }
 

@@ -93,6 +93,7 @@ mod act;
 mod action_pins;
 mod advisory_ignores;
 mod bench;
+mod board_prepared;
 mod cargo_delta;
 mod case_guard;
 mod ci_job;
@@ -137,6 +138,10 @@ fn main() -> Result<()> {
     let task = std::env::args().nth(1);
     match task.as_deref() {
         Some("ci") => ci(),
+        Some("board-prepared") => board_prepared::cli(
+            &workspace_root()?,
+            &std::env::args().skip(2).collect::<Vec<_>>(),
+        ),
         Some("fmt") => fmt(),
         Some("fmt-manifest") => {
             let args: Vec<String> = std::env::args().skip(2).collect();
@@ -422,6 +427,17 @@ fn step(label: &str, f: impl FnOnce() -> Result<()>) -> Result<()> {
 
 /// Run a command, inheriting stdio, and fail if it exits non-zero.
 fn run(program: &str, args: &[&str]) -> Result<()> {
+    if board_prepared::required(program, args) {
+        let root = workspace_root()?;
+        let mut consumer = Command::new(program);
+        consumer.args(args).current_dir(&root);
+        return board_prepared::run(
+            &root,
+            "base,tenfold",
+            board_prepared::PREPARE_SECONDS,
+            &mut consumer,
+        );
+    }
     let status = Command::new(program)
         .args(args)
         .status()
