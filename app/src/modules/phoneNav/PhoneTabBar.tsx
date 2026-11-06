@@ -1,7 +1,7 @@
-import { NewDot, newWord } from "@/components/ui/new-dot";
+import { NewDot } from "@/components/ui/new-dot";
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useLayoutEffect, useState } from "react";
+import { useId, useLayoutEffect, useState } from "react";
 import type { PhoneBarItem } from "./bar";
 import type { PhoneBarState } from "./route";
 
@@ -59,6 +59,7 @@ function useSaysItsHeight(): (el: HTMLElement | null) => void {
  */
 export function PhoneTabBar({ items, onTap }: Props) {
   const ref = useSaysItsHeight();
+  const newsId = useId();
   return (
     <nav
       ref={ref}
@@ -92,7 +93,8 @@ export function PhoneTabBar({ items, onTap }: Props) {
             // says open or shut instead.
             aria-current={state.current ? "page" : undefined}
             aria-expanded={state.expanded}
-            aria-label={`${item.label}${newWord(news)}`}
+            aria-label={item.label}
+            aria-describedby={news ? newsId : undefined}
             data-bar-item={item.id}
             className={cn(
               // 49 pt is the iPhone tab bar; 44 pt is the smallest target a
@@ -116,6 +118,9 @@ export function PhoneTabBar({ items, onTap }: Props) {
           </button>
         );
       })}
+      <span id={newsId} hidden>
+        New updates
+      </span>
     </nav>
   );
 }

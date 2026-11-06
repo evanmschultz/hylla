@@ -20,6 +20,7 @@
                              [--app-memory-limit-bytes N]
                                                        the run guards, any time; a first
                                                        declaration needs all four
+    python3 -B lanes.py queue --sim-boot-load1-limit N  the load1 a simulator boot holds at, any time
     python3 -B lanes.py reseed <job> [--set S]... [--base main]
                                                        swap a moved lane's build dirs for the
                                                        current seed's (the hooks run it)
@@ -115,8 +116,9 @@ omitted runtime is the newest available iOS one; an omitted device type is that 
 iPhone; a given one must be one the runtime supports, or `sim` refuses before creating anything and
 names the types that would work. `sim-pick` prints the pair, for scripts that create their own.
 
-ONE SIMULATOR BOOTS AT A TIME ON THIS HOST, under the load limit (`sim_boot_slot`): two booting at
-once took the load to ~700. A boot waits, reported and bounded, then refuses with nothing created;
+ONE SIMULATOR BOOTS AT A TIME ON THIS HOST, under its own declared load1 limit and the run guards
+(`sim_boot_slot`): two booting at once took the load to ~700. A boot waits, reported and bounded,
+then refuses with nothing created;
 a job with a booted simulator is refused a second one until `release` deletes it.
 
 SETS are the three package sets, each its own cargo resolve and so its own target dir:
@@ -372,11 +374,6 @@ OWNER_COMM = "claude"
 # lags it.
 FOREIGN_BASE = "origin/main"
 MINT_PREFIX = ".hylla-mint-"
-# A simulator boot is the heaviest start a lane makes: two at once took the load to ~700. The
-# developer's ruling on board card c7effde4 ("one simulator at a time, booted only under the load
-# limit") governs this. No ruling names the figure: three per core of 1-minute load (36 on a 12-core
-# host) borrows DL-600 item 1's number, which rules the 5-minute load for starting a lane, not a boot.
-LOAD_PER_CORE = 3
 # The machine's one simulator boot slot, under the scratch root. A dot name, so no sweep prefix
 # (`hylla-`, `cas-`) ever matches it.
 SIM_BOOT_LOCK = ".hylla-sim-boot.lock"
@@ -431,17 +428,14 @@ STEPS = {
         ("check", ["cargo", "check", "--locked", "--all-targets"]),
         ("doc", ["cargo", "doc", "--locked", "--no-deps"]),
     ],
-    # `ios-sim` is mobile/package.json's `ios:build:sim:dev`, unsigned: signing is Xcode's step, and
-    # switching the identity (dev to `ios:build:sim`'s) was measured to rebuild hylla-mobile alone,
-    # so it warms every simulator build a lane makes. It rewrites the tracked gen/apple project,
-    # which in a seed's throwaway checkout is nobody's.
+    # The unsigned simulator seed keeps the tracked production identity so its materialized
+    # inputs stay valid for publication. Lane builds apply their own identity.
     "mobile": [
         ("tests", ["cargo", "nextest", "run", "--locked", "--no-run"]),
         ("check", ["cargo", "check", "--locked", "--all-targets"]),
         ("doc", ["cargo", "doc", "--locked", "--no-deps"]),
         ("ios-sim", ["pnpm", "tauri", "ios", "build", "--debug", "--target", "aarch64-sim",
-                     "--no-sign", "--config", "src-tauri/tauri.dev.conf.json", "--config",
-                     "{override}"]),
+                     "--no-sign", "--config", "{override}"]),
     ],
 }
 
@@ -970,6 +964,9 @@ def _refresh_one(root, src, set_name, commit, steps, pid, log):
         inputs = materialized_inputs(src)
         _placeholder_frontend(src, set_name)
         env = cargo_env(build)
+        if set_name == "mobile":
+            # Unsigned seeds must not bake a caller's signing team into tracked Xcode inputs.
+            env.pop("APPLE_DEVELOPMENT_TEAM", None)
         override = os.path.join(src, f".seed-override-{set_name}.json")
         with open(override, "w", encoding="utf-8") as fh:
             json.dump(SEED_OVERRIDES.get(set_name, {}), fh)
@@ -1839,17 +1836,19 @@ def build_graph(lane, job):
 
 def env_lines(job, root=None, repo=None, foreign=False):
     root = reap._root(root)
-    shared = " ".join(f"{k}={v}" for k, v in lane_env().items())
+    shared = " ".join(f"{k}={v}" for k, v in PROFILE_ENV.items())
     if foreign:
         return [f"export PATH={CARGO_BIN}:$PATH CARGO_TARGET_DIR={foreign_target(root, job, repo)} "
                 f"{shared}",
-                "# cold build: no seed for another repository; the job bound keeps it a share",
+                "# cold build: no seed for another repository; lanes.py run sets the job budget",
                 "# " + lanegraph.query_line(_lane_path(repo, job))]
     def pairs(set_name):
-        return " ".join(f"{k}={v}" for k, v in lane_vars(job, set_name, root, repo).items())
+        return " ".join(f"{k}={v}" for k, v in
+                        lane_vars(job, set_name, root, repo, jobs=False).items())
     lines = [f"export PATH={CARGO_BIN}:$PATH {pairs('workspace')}"]
     for s in ("tauri", "mobile"):
         lines.append(f"# {s}: {pairs(s)}")
+    lines.append("# lanes.py run sets the job budget at admission")
     lines.append(f"# test data: HYLLA_DATA_DIR={os.path.join(lanetest.testdir(job, root), lanetest.DATA)}")
     lines.append("# " + lanegraph.query_line(_lane_path(repo or reap.REPO, job)))
     lines.append("# merging main into this lane reseeds its build dirs by itself (the after-merge "
@@ -2641,10 +2640,16 @@ def _run_capture(argv, runner=None):
     return p.returncode, p.stdout, p.stderr
 
 
-def sim_boot_load_limit(cores=None, root=None):
-    """Share queue admission's declared limit, while booting still measures 1-minute load."""
-    with queue_state(reap._root(root)) as state:
-        return state["settings"]["load_limit"]
+def sim_boot_look(root, load1):
+    """(may a boot start, the words for it): the queue's memory guards and the boot's own load1
+    limit, read on every look so a declaration made during a wait counts. What cannot be read means
+    no boot on that look, and says so."""
+    _levels, clear, said, _trouble = memory_look(root, load1)
+    try:
+        limit = lanetest.read_sim_boot_limit(root)
+    except (lanetest.LaneTestError, reap.ReapError) as e:
+        return False, f"load1 {load1:.1f}, boot limit unreadable, so no boot: {e}; {said}"
+    return clear and load1 < limit, f"load1 {load1:.1f}, boot limit {limit:g}; {said}"
 
 
 @contextlib.contextmanager
@@ -2687,17 +2692,14 @@ def sim_boot_slot(job, root=None, load=os.getloadavg, wait_s=SIM_BOOT_WAIT_S,
         fh.flush()
         next_note = 0.0
         while True:
-            limit = sim_boot_load_limit(root=root)
-            now = load()[0]
-            if now < limit:
+            clear, said = sim_boot_look(root, load()[0])
+            if clear:
                 break
             if clock() >= deadline:
-                raise LaneError(f"no simulator boot after waiting {wait_s:g}s: the 1-minute load "
-                                f"is {now:.1f}, at or over the limit {limit:g} "
-                                "declared by the run queue; retry when the machine is quieter")
+                raise LaneError(f"no simulator boot after waiting {wait_s:g}s: {said}; retry when "
+                                "the machine is quieter")
             if clock() >= next_note:
-                print(f"sim: waiting for the 1-minute load {now:.1f} to drop under {limit:g}; "
-                      f"up to {wait_s:g}s in all", flush=True)
+                print(f"sim: waiting to boot: {said}; up to {wait_s:g}s in all", flush=True)
                 next_note = clock() + 60
             sleep(poll_s)
         yield
@@ -3022,6 +3024,16 @@ class WebDriver:
             self.call("DELETE", f"/session/{self.sid}")
             self.sid = None
 
+    def window_label(self):
+        value = self.call("POST", f"/session/{self.sid}/execute/async", {
+            "script": "const done=arguments[arguments.length-1];"
+                      "done(window.__TAURI_INTERNALS__?.metadata?.currentWindow?.label);",
+            "args": ["__lane_window_label", {}],
+        })
+        if not isinstance(value, str) or not value:
+            raise LaneError("the desktop did not identify the invoking window")
+        return value
+
     def invoke(self, cmd, args=None):
         """The command's answer; a rejection raises naming it."""
         value = self.call("POST", f"/session/{self.sid}/execute/async",
@@ -3191,12 +3203,10 @@ LABEL_STEP_PX = 12
 # `tap` reads web content off a walk of the whole frame instead, since a control may sit anywhere:
 # a point every GRID_STEP_X_PX across, half Apple's 44-point minimum hit target, so a control that
 # wide is met at least twice; and every LABEL_STEP_PX down, as the centre column steps, since a
-# line of text is shorter than that target. GRID_WORKERS describe-points run at once. A point
-# inside an element already met that is smaller than SKIP_AREA of the frame is not read: that
-# element is known, and a big one (the web view itself) may hide smaller ones inside it.
+# line of text is shorter than that target. GRID_WORKERS describe-points run at once.
+# A previously met frame can contain a different element at any later grid point.
 GRID_STEP_X_PX = 22
 GRID_WORKERS = 8
-SKIP_AREA = 0.25
 # The prompt needs a moment after Unlock before a match answers it; the terminal one to attach.
 UNLOCK_SETTLE_S = 2
 SHOT_SETTLE_S = 6
@@ -3275,12 +3285,15 @@ def _centre(el):
 
 
 def _holds(listed, met):
-    """Whether `met`, an element the walk met, is `listed`, one describe-all lists: the same
-    label, and `met`'s centre inside `listed`'s frame (the two frames need not agree)."""
+    """Whether a listed element holds a hit of the same label and kind.
+
+    Frames can differ, but a same-label child of another kind is a distinct element.
+    """
     box = _box(listed)
     if box is None or listed.get("AXLabel") != met.get("AXLabel") or not met.get("frame"):
         return False
-    return _inside(_centre(met), box)
+    kind = listed.get("type") or listed.get("role") or listed.get("role_description")
+    return bool(kind and _is_role(met, kind)) and _inside(_centre(met), box)
 
 
 def _inside(point, box):
@@ -3442,7 +3455,9 @@ class Phone:
             else:
                 source = "native"
             if el["AXLabel"] == label and (role is None or _is_role(el, role)):
-                found.setdefault(_frame_key(el), {**el, "source": source})
+                kind = tuple(str(el.get(k) or "").strip().lower()
+                             for k in ("type", "role", "role_description"))
+                found.setdefault((_frame_key(el), kind), {**el, "source": source})
         # For a refusal to name what is there instead.
         self.last_seen = sorted(seen)
         return list(found.values())
@@ -3496,20 +3511,17 @@ class Phone:
 
     def _grid(self, listed=None):
         """Each element describe-point names at a point every GRID_STEP_X_PX across and
-        LABEL_STEP_PX down the whole frame, read GRID_WORKERS at a time, row by row. A point inside an element already
-        met that is smaller than SKIP_AREA of the frame is not read again: that element is
-        already known. The frame is corrected once when idb proves it wrong, as `_column` does.
+        LABEL_STEP_PX down the whole frame, read GRID_WORKERS at a time, row by row.
+        Every grid point matters: even a small frame can contain a different child element.
+        The frame is corrected once when idb proves it wrong, as `_column` does.
         Once walked, `last_walk` says the frame, the step and how many points were read."""
         w, h = self.frame(listed)
         wrong = None
         while True:
-            met, refused, read, skipped = [], None, 0, 0
-            covered = []
+            met, refused, read = [], None, 0
             with concurrent.futures.ThreadPoolExecutor(GRID_WORKERS) as pool:
                 for y in range(0, h, LABEL_STEP_PX):
-                    row = [x for x in range(0, w, GRID_STEP_X_PX)
-                           if not any(f[0] <= x < f[2] and f[1] <= y < f[3] for f in covered)]
-                    skipped += len(range(0, w, GRID_STEP_X_PX)) - len(row)
+                    row = range(0, w, GRID_STEP_X_PX)
                     got = list(pool.map(lambda x, y=y: self._point(x, y), row))
                     read += len(row)
                     refused = next((g for g in got if isinstance(g, str)), None)
@@ -3519,9 +3531,6 @@ class Phone:
                         if el is None:
                             continue
                         met.append(el)
-                        box = _box(el)
-                        if box and (box[2] - box[0]) * (box[3] - box[1]) < SKIP_AREA * w * h:
-                            covered.append(box)
             if refused is None:
                 break
             bounds = _point_bounds(refused)
@@ -3536,8 +3545,7 @@ class Phone:
                                      else "swapped, as its refusal names none") + ")")
         self.last_walk = (f"frame {w}x{h}" + (f" (corrected from {wrong})" if wrong else "")
                           + f", every {GRID_STEP_X_PX}px across and {LABEL_STEP_PX}px down: "
-                          f"{read} points read, "
-                          f"{skipped} inside elements already met")
+                          f"{read} points read")
         return met
 
     def hinge(self):
@@ -3905,28 +3913,37 @@ def pair(checkout, job, port, declare_list=None, udid=None, shot=None, root=None
     accepted = lane_identities(job, root, pid, PairRefused)
     ident = accepted[0]
     declared = None
-    if declare_list is not None:
-        # Before the link admits the phone: an unlocked phone starts its first terminal at once,
-        # and a list saved after that is too late for it. `declare` proves the desktop again on
-        # its own session, which ends before pairing opens one.
-        declared = declare(checkout, job, declare_list, port, root)
     wd = lane_session(port, accepted, PairRefused)
     out(f"ok desktop {ident} (pid {pid}, {data}); simulator {sim['udid']} ({sim['name']})")
-    if declared is not None:
-        out(f"declared {declare_list} on {declared['identifier']}: "
-            f"{len(declared['commands'])} commands")
     phone = Phone(sim["udid"], sleep=sleep)
     link = None
     # Whether the desktop was told a code is shown and not yet told it stopped: left set, it
     # listens on the pairing networks for as long as the app runs.
     offered = False
+    prior_offering = False
+    prior = None
+    changed = False
     try:
         view = wd.invoke("remote_link_settings_show")
-        base = (view.get("settings") or view.get("shipped")) if isinstance(view, dict) else None
-        if not isinstance(base, dict):
-            raise LaneError(f"the desktop shows no phone link row to turn on: {view!r}")
+        prior = view.get("settings") if isinstance(view, dict) else None
+        if not isinstance(prior, dict) or view.get("unreadable"):
+            raise PairRefused(
+                "a restorable phone-link declaration is required; create it with "
+                f"python3 -B {checkout}/.claude/tools/lanes.py declare {job} full-app "
+                f"--port {port} --lane {checkout}")
+        window_label = wd.window_label()
+        # Opening the paste form proves pairing is available before any desktop write.
+        for label in PAIR_LABELS:
+            phone.wait_tap(label)
+        if declare_list is not None:
+            changed = True
+            declared = declare(checkout, job, declare_list, port, root)
+            out(f"declared {declare_list} on {declared['identifier']}: "
+                f"{len(declared['commands'])} commands")
+        base = {**prior, **({"commands": declared["commands"]} if declared else {})}
         link_port = _free_port()
         listen = f"127.0.0.1:{link_port}"
+        changed = True
         saved = wd.invoke("remote_link_settings_save",
                           {"settings": {**base, "enabled": True, "listen": listen}})
         row = saved.get("settings") if isinstance(saved, dict) else None
@@ -3949,12 +3966,17 @@ def pair(checkout, job, port, declare_list=None, udid=None, shot=None, root=None
         out(f"ok pairing link minted (fingerprint {shown.get('fingerprint')})")
         # The desktop listens on the next pairing's networks only while a code is on screen, as
         # the Pairing panel says once it draws one; nothing else opens them.
+        try:
+            prior_offering = wd.invoke("remote_pairing_offering", {"shown": True})
+            if not isinstance(prior_offering, bool):
+                raise LaneError("the desktop returned no boolean prior state")
+        except LaneError as offering_error:
+            raise LaneError(
+                f"unresolved cleanup: offering state for window `{window_label}` unknown; "
+                f"it may still be on: {offering_error}") from None
         offered = True
-        wd.invoke("remote_pairing_offering", {"shown": True})
         out("ok the code counts as shown: the desktop listens for the phone")
 
-        for label in PAIR_LABELS:
-            phone.wait_tap(label)
         # The field masks the link and it is a one-time secret, so nothing else on the phone holds
         # it, and nothing here prints it.
         phone.text(link)
@@ -3978,10 +4000,10 @@ def pair(checkout, job, port, declare_list=None, udid=None, shot=None, root=None
                        lambda: wd.invoke("remote_pairing_show"),
                        lambda v: isinstance(v, dict) and bool(_device_ids(v) - before), sleep)
         out(f"ok paired: {len(_device_ids(paired) - before)} new device(s) on the desktop")
-        # Paired, the panel stops showing the code; the phone keeps its own networks.
-        wd.invoke("remote_pairing_offering", {"shown": False})
+        # Another pairing panel's listener lifetime must survive this helper.
+        wd.invoke("remote_pairing_offering", {"shown": prior_offering})
         offered = False
-        out("ok the code no longer counts as shown")
+        out("ok the prior pairing-offering state is restored")
 
         phone.notify("-s", FACEID_ENROLLED, "1")
         phone.notify("-p", FACEID_ENROLLED)
@@ -3999,12 +4021,29 @@ def pair(checkout, job, port, declare_list=None, udid=None, shot=None, root=None
             how = phone.screenshot(shot, sim.get("type"))
             out(f"READ THIS SCREENSHOT: {shot}" + (f" ({how})" if how else ""))
     except LaneError as e:
-        raise LaneError(_redact(str(e), link) if link else str(e)) from None
+        reason = _redact(str(e), link) if link else str(e)
+        if changed:
+            cleanup = []
+            if offered:
+                try:
+                    wd.invoke("remote_pairing_offering", {"shown": prior_offering})
+                    offered = False
+                except LaneError as clear_error:
+                    cleanup.append(f"clearing the shown code failed: {clear_error}")
+            try:
+                restored = wd.invoke("remote_link_settings_save", {"settings": prior})
+                if not isinstance(restored, dict) or restored.get("settings") != prior:
+                    raise LaneError("the restore did not return the prior declaration")
+                cleanup.append("prior phone-link declaration restored")
+            except LaneError as restore_error:
+                cleanup.append(f"restoring the prior phone-link declaration failed: {restore_error}")
+            reason = reason + "; " + "; ".join(cleanup)
+        raise LaneError(_redact(reason, link) if link else reason) from None
     finally:
         try:
             if offered:
                 try:
-                    wd.invoke("remote_pairing_offering", {"shown": False})
+                    wd.invoke("remote_pairing_offering", {"shown": prior_offering})
                 except LaneError as e:
                     print(f"lanes: WARN the desktop on port {port} may still listen for a "
                           f"pairing: clearing the shown code failed: {e}", file=sys.stderr)
@@ -4415,6 +4454,18 @@ def memory_look(root, load1, memory=None):
     return levels, clear, (f"load1 limit {guards['load1_limit']:g}, pressure {pressure:g} (maximum "
                            f"{guards['pressure_max']:g}), free memory {free:g}% (minimum "
                            f"{guards['free_memory_min_pct']:g}%), {swap}"), False
+
+
+def write_sim_boot_limit(root, limit):
+    """Declare the load1 a boot holds at; its reader takes it on the next look."""
+    problem = lanetest.guard_problem(lanetest.SIM_BOOT_KEY, limit)
+    if problem:
+        raise LaneError(f"{lanetest.SIM_BOOT_FLAG}: {problem}")
+    with tempfile.NamedTemporaryFile(mode="w", dir=root, prefix=".sim-boot-guard-",
+                                     delete=False) as target:
+        json.dump({lanetest.SIM_BOOT_KEY: limit}, target)
+        temporary = target.name
+    os.replace(temporary, os.path.join(root, lanetest.SIM_BOOT_FILE))
 
 
 def write_run_guards(root, guards):
@@ -5691,10 +5742,11 @@ def queue_order(state, policy=None):
     return sorted(state["waiters"], key=lambda w: -priorities.get(w["job"], 0))
 
 
-def show_queue(root=None, changes=None, out=_say, guards=None):
-    """Apply `changes` to the queue's settings and policy, and `guards` to the run guards, then
-    print the queue. Guards are checked before anything is touched and written last, so a refused
-    flag beside them leaves every file as it was.
+def show_queue(root=None, changes=None, out=_say, guards=None, sim_boot_limit=None, cores=None):
+    """Apply `changes` to the queue's settings and policy, `guards` to the run guards and
+    `sim_boot_limit` to a boot's load1 limit, then print the queue. Guards and the limit are checked
+    before anything is touched and written last, so a refused flag beside them leaves every file as
+    it was.
 
     WHY every line is printed only after the state is saved: a reader that closes stdout early
     (`| head`) makes the next print raise, and a raise inside `queue_state` skips its write, so
@@ -5704,6 +5756,10 @@ def show_queue(root=None, changes=None, out=_say, guards=None):
     root = reap._root(root)
     lines = []
     lanetest.check_guard_changes(guards or {})
+    if sim_boot_limit is not None:
+        problem = lanetest.guard_problem(lanetest.SIM_BOOT_KEY, sim_boot_limit)
+        if problem:
+            raise LaneError(f"{lanetest.SIM_BOOT_FLAG}: {problem}")
     with queue_state(root) as state:
         queue_prune(state, root)
         declared = lanetest.merged_guards(root, guards) if guards else None
@@ -5722,6 +5778,10 @@ def show_queue(root=None, changes=None, out=_say, guards=None):
         capacity_change = "budget_capacity" in changes
         capacity = (_positive_capacity(changes.pop("budget_capacity")) if capacity_change else
                     budget_capacity(root))
+        all_cores = cores or os.cpu_count() or 1
+        if capacity_change and capacity > all_cores:
+            raise LaneError(f"budget_capacity {capacity} is more than this host's {all_cores} "
+                            f"cores; declare 1 to {all_cores}")
         if capacity_change and (state["holders"] or state["waiters"] or state.get("simulators")):
             raise LaneError("budget_capacity can change only while the queue is idle")
         no_deadline = changes.get("wait_s", False) is None
@@ -5729,6 +5789,12 @@ def show_queue(root=None, changes=None, out=_say, guards=None):
             changes.pop("wait_s")
         settings = {**state["settings"], **changes}
         queue_settings(settings)
+        if capacity_change or "slots" in changes:
+            max_slots = min(all_cores, capacity) // 3
+            if settings["slots"] > max_slots:
+                raise LaneError(f"slots {settings['slots']} exceed {max_slots} for "
+                                f"{all_cores} cores and budget_capacity {capacity}; "
+                                "each slot requires at least 3 cores")
         if (no_deadline or set(changes) - {"slots", "load_limit"}) and (state["holders"] or state["waiters"]):
             raise LaneError("only slots and load_limit can change while jobs hold or wait for slots")
         policy = queue_policy(root)
@@ -5743,6 +5809,8 @@ def show_queue(root=None, changes=None, out=_say, guards=None):
             os.replace(temporary, os.path.join(root, QUEUE_BUDGET))
         if declared:
             write_run_guards(root, declared)
+        if sim_boot_limit is not None:
+            write_sim_boot_limit(root, sim_boot_limit)
         state["settings"] = settings
         lines.append("queue budget: " + json.dumps({"budget_capacity": capacity}))
         lines.append("Old runners ignore budget capacity and keep their cores-based budgets.")
@@ -5758,6 +5826,10 @@ def show_queue(root=None, changes=None, out=_say, guards=None):
         except lanetest.LaneTestError as e:
             lines.append(f"queue guards: none in force: {e}; run and app refuse until "
                          f"{lanetest.GUARDS_COMMAND}")
+        try:
+            lines.append(f"queue sim boot: load1 limit {lanetest.read_sim_boot_limit(root):g}")
+        except lanetest.LaneTestError as e:
+            lines.append(f"queue sim boot: none in force, so no boot: {e}")
         lines.extend(stop_lines(root))
         for kind in ("holders", "waiters"):
             entries = queue_order(state, policy) if kind == "waiters" else state[kind]
@@ -6064,7 +6136,9 @@ def launch_slot_child(argv, **kwargs):
     with _queue_held(root) as state:
         holder = lanetest.bound_run(state, job, slot, token)
         command = lanetest.read_bound_command(root, holder)
-        if command["pid"] != os.getpid() or tuple(command["identity"]) != lanetest.identity(os.getpid()):
+        # The start alone, as in `_gone`: the record may hold the name from before a re-exec.
+        if command["pid"] != os.getpid() or \
+                command["identity"][0] != (lanetest.identity(os.getpid()) or (None,))[0]:
             raise LaneError("external child: only the recorded queued command may launch it")
         if type(fd) is not int:
             raise LaneError("external child: malformed slot descriptor")
@@ -6090,7 +6164,9 @@ def launch_slot_child(argv, **kwargs):
 
 def _gone(pid, identity):
     """Whether the process recorded as `pid` with `identity` has ended. A process that exists but
-    cannot be read counts as running: a wrong "gone" would end a live run's processes."""
+    cannot be read counts as running: a wrong "gone" would end a live run's processes. The start
+    alone decides, since exec keeps it and changes the name: an interpreter that re-execs itself
+    at start can be recorded under the name it had before."""
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -6098,7 +6174,7 @@ def _gone(pid, identity):
     except PermissionError:
         return False
     now = lanetest.identity(pid)
-    return now is not None and now != tuple(identity)
+    return now is not None and now[0] != identity[0]
 
 
 def _run_gone(root, holder):
@@ -6407,6 +6483,9 @@ def main(argv):
                        help="admit only with at least this percent of memory free; over 0, to 100")
     queue.add_argument("--app-memory-limit-bytes", type=int,
                        help="stop a test app whose footprint goes over this")
+    queue.add_argument("--sim-boot-load1-limit", type=float,
+                       help="boot a simulator only with load1 under this; any time, read on every "
+                            "look")
     queue.add_argument("--history", type=int, nargs="?", const=20, metavar="N",
                        help="show the last N runs (default 20, 0 for every kept row): job, "
                             "admission load, memory pressure, free memory and block time, budget, "
@@ -6594,7 +6673,7 @@ def main(argv):
             changes["wait_s"] = None
         guards = {key: getattr(args, key) for key in lanetest.GUARD_FLAGS
                   if getattr(args, key) is not None}
-        show_queue(changes=changes, guards=guards)
+        show_queue(changes=changes, guards=guards, sim_boot_limit=args.sim_boot_load1_limit)
         if args.history is not None:
             if args.history < 0:
                 queue.error("--history takes 0 or more")

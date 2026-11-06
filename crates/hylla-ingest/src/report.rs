@@ -1352,6 +1352,9 @@ pub struct ReExportGap {
 /// ingest history.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct IngestReport {
+    /// This call's durable LSP trace destination; absent means tracing was disabled.
+    #[serde(default)]
+    pub request_trace_path: Option<camino::Utf8PathBuf>,
     /// Total files the repo walk yielded, before routing/skip decisions.
     pub files_walked: u64,
     /// Files actually built into nodes/edges and applied to storage.
@@ -2039,6 +2042,7 @@ mod tests {
     #[test]
     fn ingest_report_serde_round_trips_with_skips() {
         let report = IngestReport {
+            request_trace_path: Some("declared-requests.jsonl".into()),
             files_walked: 3,
             files_ingested: 2,
             files_skipped: 1,

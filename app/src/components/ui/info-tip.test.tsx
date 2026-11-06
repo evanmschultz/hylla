@@ -9,11 +9,13 @@ import {
   screen,
 } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { InfoTip } from "./info-tip";
+import { InfoTip, readingAreaPlacement } from "./info-tip";
 
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 let design: Awaited<ReturnType<typeof loadAppDesign>>;
@@ -183,6 +185,260 @@ async function placedNote(): Promise<{
     throw new Error(`the note was never placed: ${wrapper.style.transform}`);
   return { x: Number(at[1]), y: Number(at[2]), el: wrapper };
 }
+
+function readingLayout(withViewport = true) {
+  const viewport = Object.assign(new EventTarget(), {
+    offsetTop: 30,
+    offsetLeft: 40,
+    width: 1000,
+    height: 700,
+  });
+  const windowAdded = vi.spyOn(window, "addEventListener");
+  const windowRemoved = vi.spyOn(window, "removeEventListener");
+  const viewportAdded = vi.spyOn(viewport, "addEventListener");
+  const viewportRemoved = vi.spyOn(viewport, "removeEventListener");
+  vi.stubGlobal("visualViewport", withViewport ? viewport : undefined);
+  vi.stubGlobal("innerWidth", WINDOW.width);
+  vi.stubGlobal("innerHeight", WINDOW.height);
+  const observers: BrowserResizeObserver[] = [];
+  class BrowserResizeObserver {
+    readonly targets = new Set<Element>();
+    readonly disconnect = vi.fn(() => this.targets.clear());
+    constructor(readonly callback: ResizeObserverCallback) {
+      observers.push(this);
+    }
+    observe(target: Element) {
+      this.targets.add(target);
+    }
+    unobserve(target: Element) {
+      this.targets.delete(target);
+    }
+    resize() {
+      this.callback([], this as unknown as ResizeObserver);
+    }
+  }
+  vi.stubGlobal("ResizeObserver", BrowserResizeObserver);
+  const view = render(
+    <section data-testid="reading-area">
+      <div data-testid="scroll-child" />
+      <InfoTip
+        label="About fonts"
+        getCollisionBoundary={(trigger) => trigger.closest("section")}
+      >
+        {NOTE}
+      </InfoTip>
+    </section>,
+  );
+  const boundary = screen.getByTestId("reading-area");
+  const boundaryRect = vi.spyOn(boundary, "getBoundingClientRect");
+  return {
+    ...view,
+    boundary,
+    boundaryRect,
+    viewport,
+    observers,
+    expectReleased(observer: BrowserResizeObserver) {
+      // Radix also subscribes; match the callback that observes this boundary.
+      for (const [added, removed, type, capture] of [
+        [windowAdded, windowRemoved, "resize", undefined],
+        [windowAdded, windowRemoved, "scroll", true],
+        [viewportAdded, viewportRemoved, "resize", undefined],
+        [viewportAdded, viewportRemoved, "scroll", undefined],
+      ] as const) {
+        const subscription =
+          capture === undefined
+            ? [type, observer.callback]
+            : [type, observer.callback, capture];
+        expect(added.mock.calls).toContainEqual(subscription);
+        expect(removed.mock.calls).toContainEqual(subscription);
+      }
+      expect(observer.disconnect).toHaveBeenCalledTimes(1);
+    },
+    trigger: screen.getByRole("button", { name: "About fonts" }),
+  };
+}
+
+describe("reading-area placement arithmetic", () => {
+  it.each([
+    [
+      "panned viewport",
+      { top: 150, left: 180, right: 800 },
+      { top: 30, left: 40, width: 1000 },
+      424,
+      4,
+      { top: 128, right: 248, bottom: 8, left: 148 },
+    ],
+    [
+      "viewport bounds dominate",
+      { top: 0, left: 0, right: 1400 },
+      { top: 30, left: 40, width: 1000 },
+      424,
+      4,
+      { top: 8, right: 8, bottom: 8, left: 8 },
+    ],
+    [
+      "area above and beside viewport",
+      { top: -20, left: 1100, right: 1200 },
+      { top: 30, left: 40, width: 1000 },
+      424,
+      4,
+      { top: 8, right: 8, bottom: 8, left: 1068 },
+    ],
+    [
+      "trigger above panned viewport",
+      { top: 0, left: 0, right: 1400 },
+      { top: 30, left: 40, width: 1000 },
+      10,
+      28,
+      { top: 8, right: 8, bottom: 8, left: 8 },
+    ],
+    [
+      "trigger above header",
+      { top: 150, left: 180, right: 800 },
+      { top: 30, left: 40, width: 1000 },
+      140,
+      18,
+      { top: 128, right: 248, bottom: 8, left: 148 },
+    ],
+    [
+      "layout viewport",
+      { top: 150, left: 180, right: 800 },
+      { top: 0, left: 0, width: 1280 },
+      424,
+      4,
+      { top: 158, right: 488, bottom: 8, left: 188 },
+    ],
+    [
+      "zero trigger bottom",
+      { top: 150, left: 180, right: 800 },
+      { top: 30, left: 40, width: 1000 },
+      0,
+      158,
+      { top: 128, right: 248, bottom: 8, left: 148 },
+    ],
+    [
+      "missing trigger",
+      { top: 150, left: 180, right: 800 },
+      { top: 30, left: 40, width: 1000 },
+      null,
+      4,
+      { top: 128, right: 248, bottom: 8, left: 148 },
+    ],
+  ] as const)("%s", (_name, area, viewport, bottom, sideOffset, collisionPadding) => {
+    expect(readingAreaPlacement(area, viewport, bottom)).toEqual({
+      sideOffset,
+      collisionPadding,
+    });
+  });
+});
+
+describe("the info note inside a reading area", () => {
+  it.each([
+    true,
+    false,
+  ])("measures its resolved boundary (visual viewport: %s)", (withViewport) => {
+    const layout = readingLayout(withViewport);
+    expect(layout.boundaryRect).not.toHaveBeenCalled();
+    fireEvent.click(layout.trigger);
+    expect(layout.boundaryRect).toHaveBeenCalled();
+    const content = screen.getByRole("dialog");
+    expect(content.style.minWidth).toBe("0px");
+    expect(content.style.maxWidth).toBe(
+      "min(var(--radix-popover-content-available-width), calc(100vw - 2rem))",
+    );
+  });
+
+  it.each([
+    "observer",
+    "window resize",
+    "descendant scroll",
+    "viewport resize",
+    "viewport scroll",
+  ])("remeasures on %s and removes its subscriptions when closed", (event) => {
+    const layout = readingLayout();
+    fireEvent.click(layout.trigger);
+    const observer = layout.observers.find((candidate) =>
+      candidate.targets.has(layout.boundary),
+    );
+    if (!observer) throw new Error("the reading area was not observed");
+    const send = () => {
+      if (event === "observer") {
+        if (observer.targets.has(layout.boundary)) observer.resize();
+      } else if (event === "window resize") {
+        window.dispatchEvent(new Event("resize"));
+      } else if (event === "descendant scroll") {
+        screen
+          .getByTestId("scroll-child")
+          .dispatchEvent(new Event("scroll", { bubbles: false }));
+      } else {
+        layout.viewport.dispatchEvent(
+          new Event(event === "viewport resize" ? "resize" : "scroll"),
+        );
+      }
+    };
+    layout.boundaryRect.mockClear();
+    act(send);
+    expect(layout.boundaryRect).toHaveBeenCalled();
+    fireEvent.click(layout.trigger);
+    layout.expectReleased(observer);
+    layout.boundaryRect.mockClear();
+    act(send);
+    expect(layout.boundaryRect).not.toHaveBeenCalled();
+    fireEvent.click(layout.trigger);
+    expect(layout.boundaryRect).toHaveBeenCalled();
+    const reopenedObserver = layout.observers.find((candidate) =>
+      candidate.targets.has(layout.boundary),
+    );
+    if (!reopenedObserver)
+      throw new Error("the reopened note was not observed");
+    layout.unmount();
+    layout.expectReleased(reopenedObserver);
+    layout.boundaryRect.mockClear();
+    act(() => {
+      window.dispatchEvent(new Event("resize"));
+      window.dispatchEvent(new Event("scroll"));
+      layout.viewport.dispatchEvent(new Event("resize"));
+      layout.viewport.dispatchEvent(new Event("scroll"));
+    });
+    expect(layout.boundaryRect).not.toHaveBeenCalled();
+  });
+
+  it("switches to a new resolver while open and releases the old reading area", () => {
+    const layout = readingLayout();
+    fireEvent.click(layout.trigger);
+    const oldObserver = layout.observers.find((candidate) =>
+      candidate.targets.has(layout.boundary),
+    );
+    const replacement = document.createElement("section");
+    const replacementRect = vi.spyOn(replacement, "getBoundingClientRect");
+    layout.rerender(
+      <section data-testid="reading-area">
+        <div />
+        <InfoTip label="About fonts" getCollisionBoundary={() => replacement}>
+          {NOTE}
+        </InfoTip>
+      </section>,
+    );
+    if (!oldObserver) throw new Error("the old reading area was not observed");
+    layout.expectReleased(oldObserver);
+    expect(replacementRect).toHaveBeenCalled();
+    layout.boundaryRect.mockClear();
+    replacementRect.mockClear();
+    fireEvent(window, new Event("resize"));
+    expect(layout.boundaryRect).not.toHaveBeenCalled();
+    expect(replacementRect).toHaveBeenCalled();
+    layout.rerender(
+      <section data-testid="reading-area">
+        <div />
+        <InfoTip label="About fonts" getCollisionBoundary={() => null}>
+          {NOTE}
+        </InfoTip>
+      </section>,
+    );
+    expect(screen.getByRole("dialog").style.minWidth).toBe("");
+    expect(screen.getByRole("dialog").style.maxWidth).toBe("");
+  });
+});
 
 // Seen in the real app: a note by the window's right edge had its border cut
 // off, and a note taller than a short window ran out of it.

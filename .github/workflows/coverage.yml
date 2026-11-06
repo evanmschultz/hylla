@@ -109,6 +109,16 @@ jobs:
             - name: Language servers
               uses: ./.github/actions/language-servers
 
+            - name: Install pnpm
+              uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+              with:
+                  package_json_file: app/package.json
+
+            # The workspace suites load Playwright from the app's locked dependencies.
+            - name: Install app dependencies
+              working-directory: app
+              run: pnpm install --frozen-lockfile
+
             # Same pinned, checksummed library as ci.yml's `test` job.
             - name: pdfium
               uses: ./.github/actions/pdfium
