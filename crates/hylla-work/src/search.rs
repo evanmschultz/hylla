@@ -319,6 +319,14 @@ pub struct BoardSearchPage {
 }
 
 /// One absolute budget shared by setup, ranking and publication admission.
+///
+/// The timer can cut only an await, so every CPU loop of the search also asks
+/// [`within`] as it goes; without that a board-wide pass runs to its end past
+/// the budget.
+///
+/// Card 4ffff96f (G2: search deadline lives in hylla-work, so one budget
+/// cannot cover both paths): this budget is this crate's own type and
+/// `hylla_search::hybrid` takes none, so corpus search has no budget.
 #[derive(Clone, Copy)]
 pub(crate) struct SearchDeadline {
     start: std::time::Instant,
@@ -377,25 +385,55 @@ impl SearchDeadline {
     }
 }
 
+/// Fails once `deadline` has passed. Called inside every CPU loop, because the
+/// timer around the search can only cut it at an await.
+fn within(deadline: Option<SearchDeadline>) -> Result<(), WorkError> {
+    match deadline {
+        Some(deadline) if deadline.expired() => Err(deadline.error()),
+        _ => Ok(()),
+    }
+}
+
 const CURSOR_PREFIX: &str = "board-search";
 
-/// Keyword hits read per index page. The drain reads every page, and each page
-/// re-runs the whole match, so a small page makes the drain quadratic.
-const KEYWORD_DRAIN_PAGE_ROWS: NonZeroU32 = NonZeroU32::new(4096).expect("4096 is not zero");
+/// The kinds of row that hold card text: the only rows a keyword hit can be a
+/// piece of. The index also holds receipts and every other work row, and its
+/// text includes each row's stored JSON, so a word such as a payload key
+/// matches them all; filtered in the index, they never reach the drain or its
+/// counts.
+const CARD_TEXT_KINDS: [WorkNodeKind; 6] = [
+    WorkNodeKind::Card,
+    WorkNodeKind::Comment,
+    WorkNodeKind::Question,
+    WorkNodeKind::Answer,
+    WorkNodeKind::Outcome,
+    WorkNodeKind::Attachment,
+];
 
-/// One page of the keyword drain, at the pinned write.
+/// Rows the keyword drain asks for in one statement: one more than every row
+/// open at the pin, which no match can exceed, so the whole match is read by
+/// one statement. Each further page would re-run the whole match. A board too
+/// large for the bound still drains, page by page, never cut.
+fn keyword_drain_rows(open_rows: usize) -> NonZeroU32 {
+    let rows = u32::try_from(open_rows.saturating_add(1)).unwrap_or(u32::MAX);
+    NonZeroU32::new(rows).unwrap_or(NonZeroU32::MIN)
+}
+
+/// One page of the keyword drain, at the pinned write, over card text alone.
 fn keyword_drain_query(
     sent: &str,
     scope: &Scope,
     at: Snapshot,
+    page_rows: NonZeroU32,
     after: Option<Cursor>,
 ) -> SearchQuery {
     SearchQuery {
         query: sent.to_owned(),
+        kinds: CARD_TEXT_KINDS.iter().map(|k| k.as_str().into()).collect(),
         scope: Some(scope.clone()),
         snapshot: Some(SnapshotPredicate::At(at)),
         after,
-        page_rows: Some(KEYWORD_DRAIN_PAGE_ROWS),
+        page_rows: Some(page_rows),
         ..SearchQuery::default()
     }
 }
@@ -503,11 +541,16 @@ impl Asked {
     /// matches whole words only, so the board's own words are what a
     /// beginning can stand for; the last word goes too, so a hit on it in
     /// stored metadata alone is still counted.
-    fn sought(&self, board: &Board) -> BTreeSet<String> {
+    fn sought(
+        &self,
+        board: &Board,
+        deadline: Option<SearchDeadline>,
+    ) -> Result<BTreeSet<String>, WorkError> {
         let mut sought = self.whole.clone();
         if let Some(prefix) = &self.prefix {
             sought.insert(prefix.clone());
             for piece in board.pieces.values() {
+                within(deadline)?;
                 for (_, text) in &piece.fields {
                     sought.extend(
                         words(text)
@@ -517,7 +560,7 @@ impl Asked {
                 }
             }
         }
-        sought
+        Ok(sought)
     }
 
     /// Whether `held`, the words found on one card, answer every part asked.
@@ -604,6 +647,7 @@ impl Board {
         req: &BoardSearch,
         ahead: &DecisionsAhead,
         report: &mut BoardSearchReport,
+        deadline: Option<SearchDeadline>,
     ) -> Result<Self, WorkError> {
         let mut board = Self {
             cards: Vec::new(),
@@ -611,6 +655,7 @@ impl Board {
             hidden: HashSet::new(),
         };
         for id in head.ids_of(WorkNodeKind::Card) {
+            within(deadline)?;
             let node = head.node(&id)?;
             let step = head
                 .edges_from(&id)?
@@ -626,7 +671,7 @@ impl Board {
             };
             if column.as_ref().is_some_and(|c| req.withheld.contains(c)) {
                 if req.agent {
-                    board.hide_thread(head, &id)?;
+                    board.hide_thread(head, &id, deadline)?;
                 }
                 continue;
             }
@@ -653,6 +698,8 @@ impl Board {
             let mut thread = vec![(id.clone(), own)];
             let mut holders = vec![id.clone()];
             for from in head.sources_into(&id, WorkEdgeKind::On) {
+                // One card's thread can hold most of the board.
+                within(deadline)?;
                 let on = head.node(&from)?;
                 let field = match on.kind {
                     WorkNodeKind::Comment => MatchField::Comment,
@@ -686,6 +733,7 @@ impl Board {
                 thread.push((from, text_piece(idx, field, &on)));
             }
             for holder in holders {
+                within(deadline)?;
                 for file in head.attachments_of(&holder)? {
                     thread.push((
                         file.id.clone(),
@@ -743,9 +791,15 @@ impl Board {
     /// Hides a withheld card and every row of its thread, so an agent's
     /// search neither matches nor counts what is not theirs to see. Card
     /// search-question-text-from-private-ask-2026-11-06.
-    fn hide_thread(&mut self, head: &WorkHead, card: &NodeId) -> Result<(), WorkError> {
+    fn hide_thread(
+        &mut self,
+        head: &WorkHead,
+        card: &NodeId,
+        deadline: Option<SearchDeadline>,
+    ) -> Result<(), WorkError> {
         let mut holders = vec![card.clone()];
         for from in head.sources_into(card, WorkEdgeKind::On) {
+            within(deadline)?;
             if WorkNodeKind::of_id(&from) == Some(WorkNodeKind::Question) {
                 holders.extend(head.sources_into(&from, WorkEdgeKind::Answers));
             }
@@ -787,7 +841,12 @@ impl Ranked {
     }
 
     /// Cards best first, the id breaking a tie.
-    fn order(&self, board: &Board) -> Vec<usize> {
+    fn order(
+        &self,
+        board: &Board,
+        deadline: Option<SearchDeadline>,
+    ) -> Result<Vec<usize>, WorkError> {
+        within(deadline)?;
         let mut cards: Vec<usize> = self.by_card.keys().copied().collect();
         cards.sort_by(|a, b| {
             self.by_card[b]
@@ -795,7 +854,7 @@ impl Ranked {
                 .total_cmp(&self.by_card[a].0)
                 .then_with(|| board.cards[*a].id.as_str().cmp(board.cards[*b].id.as_str()))
         });
-        cards
+        Ok(cards)
     }
 }
 
@@ -844,7 +903,7 @@ impl WorkGraph {
         settings: Option<&SettingsDb>,
         deadline: Option<SearchDeadline>,
     ) -> Result<BoardSearchPage, WorkError> {
-        let staged = self.stage_search_board(req, vectors, settings);
+        let staged = self.stage_search_board(req, vectors, settings, deadline);
         let (mut page, writes) = match deadline {
             Some(deadline) => deadline.run(staged).await?,
             None => staged.await?,
@@ -874,6 +933,7 @@ impl WorkGraph {
         req: &BoardSearch,
         vectors: Option<&BoardVectors>,
         settings: Option<&SettingsDb>,
+        deadline: Option<SearchDeadline>,
     ) -> Result<(BoardSearchPage, Vec<EmbeddingWrite>), WorkError> {
         let mut writes = Vec::new();
         let offset = match &req.after {
@@ -907,25 +967,42 @@ impl WorkGraph {
             Some(settings) => DecisionsAhead::read(self, &head, settings).await?,
             None => DecisionsAhead::default(),
         };
-        let board = Board::read(&head, req, &ahead, &mut report)?;
+        let board = Board::read(&head, req, &ahead, &mut report, deadline)?;
 
         let ranked: Option<Ranked> = match (&req.query, vectors) {
             (None, _) => None,
             (Some(BoardQuery::Keyword(text)), _) => Some(
-                self.keyword(&head, &board, text, req.every_word, &mut report)
+                self.keyword(&head, &board, text, req.every_word, &mut report, deadline)
                     .await?,
             ),
             (Some(BoardQuery::Vector(text)), Some(vectors)) => Some(
-                self.vector(&head, &board, vectors, text, &mut report, &mut writes)
-                    .await?,
+                self.vector(
+                    &head,
+                    &board,
+                    vectors,
+                    text,
+                    &mut report,
+                    &mut writes,
+                    deadline,
+                )
+                .await?,
             ),
             (Some(BoardQuery::Mixed { text, weights }), Some(vectors)) => {
                 let keyword = self
-                    .keyword(&head, &board, text, req.every_word, &mut report)
+                    .keyword(&head, &board, text, req.every_word, &mut report, deadline)
                     .await?;
                 let vector = self
-                    .vector(&head, &board, vectors, text, &mut report, &mut writes)
+                    .vector(
+                        &head,
+                        &board,
+                        vectors,
+                        text,
+                        &mut report,
+                        &mut writes,
+                        deadline,
+                    )
                     .await?;
+                within(deadline)?;
                 Some(fuse(&board, keyword, vector, weights)?)
             }
             (Some(_), None) => return Err(WorkError::VectorSearchUnavailable),
@@ -940,23 +1017,23 @@ impl WorkGraph {
                 .map(|c| hit(c, None, Vec::new()))
                 .collect(),
             Some(mut ranked) => {
-                let order = ranked.order(&board);
+                let order = ranked.order(&board, deadline)?;
                 not_matched = board.cards.iter().filter(|c| c.kept).count() - order.len();
-                order
-                    .into_iter()
-                    .map(|idx| {
-                        let (score, mut reasons) = ranked
-                            .by_card
-                            .remove(&idx)
-                            .unwrap_or((f64::NEG_INFINITY, Vec::new()));
-                        reasons.sort_by(|a, b| {
-                            b.score
-                                .total_cmp(&a.score)
-                                .then_with(|| a.node.as_str().cmp(b.node.as_str()))
-                        });
-                        hit(&board.cards[idx], Some(score), reasons)
-                    })
-                    .collect()
+                let mut hits = Vec::with_capacity(order.len());
+                for idx in order {
+                    within(deadline)?;
+                    let (score, mut reasons) = ranked
+                        .by_card
+                        .remove(&idx)
+                        .unwrap_or((f64::NEG_INFINITY, Vec::new()));
+                    reasons.sort_by(|a, b| {
+                        b.score
+                            .total_cmp(&a.score)
+                            .then_with(|| a.node.as_str().cmp(b.node.as_str()))
+                    });
+                    hits.push(hit(&board.cards[idx], Some(score), reasons));
+                }
+                hits
             }
         };
         report.not_matched = not_matched;
@@ -984,9 +1061,10 @@ impl WorkGraph {
         ))
     }
 
-    /// Keyword ranking: every corpus keyword hit in this board's scope at the
-    /// pinned write, drained page by page, kept only where a sought word is in
-    /// the text, and with `every_word` only on cards holding every part asked.
+    /// Keyword ranking: every corpus keyword hit on card text in this board's
+    /// scope at the pinned write, drained to the end, kept only where a sought
+    /// word is in the text, and with `every_word` only on cards holding every
+    /// part asked.
     async fn keyword(
         &self,
         head: &WorkHead,
@@ -994,9 +1072,10 @@ impl WorkGraph {
         text: &str,
         every_word: bool,
         report: &mut BoardSearchReport,
+        deadline: Option<SearchDeadline>,
     ) -> Result<Ranked, WorkError> {
         let asked = Asked::of(text);
-        let sought = asked.sought(board);
+        let sought = asked.sought(board, deadline)?;
         let mut ranked = Ranked::default();
         // Words only, so no mark in the text is read as a qualified name and
         // narrowed away before the index sees it.
@@ -1005,14 +1084,29 @@ impl WorkGraph {
             .map(String::as_str)
             .collect::<Vec<_>>()
             .join(" ");
+        let page_rows = keyword_drain_rows(head.row_count());
         let mut after = None;
         loop {
             let page = hylla_search::search(
                 self.storage.as_ref(),
-                keyword_drain_query(&sent, &self.scope, head.at(), after),
+                keyword_drain_query(&sent, &self.scope, head.at(), page_rows, after),
             )
             .await?;
+            // Card 2a593f37 (G1: keyword drain loop written three times, and
+            // only one copy guards zero progress): an empty page with a cursor
+            // would be asked again forever. The corpus drain in hylla-search
+            // has no such guard; one shared drain should own it.
+            let next = match page.next_cursor {
+                Some(cursor) if page.items.is_empty() => {
+                    return Err(WorkError::KeywordPageStalled {
+                        query: sent,
+                        cursor: cursor.as_str().to_owned(),
+                    });
+                }
+                next => next,
+            };
             for found in page.items {
+                within(deadline)?;
                 // A hidden row is skipped before any count, so not even the
                 // number of its hits reaches the reader. Card
                 // search-question-text-from-private-ask-2026-11-06.
@@ -1049,7 +1143,7 @@ impl WorkGraph {
                     report.metadata_only_hits += 1;
                 }
             }
-            match page.next_cursor {
+            match next {
                 Some(next) => after = Some(next),
                 None => break,
             }
@@ -1075,6 +1169,9 @@ impl WorkGraph {
 
     /// Vector ranking: embeds what is missing, then scores every vector in
     /// this board's scope exactly, through the corpus vector search.
+    // Each argument is a distinct part of one search's state; bundling them
+    // would only rename the list.
+    #[allow(clippy::too_many_arguments)]
     async fn vector(
         &self,
         head: &WorkHead,
@@ -1083,6 +1180,7 @@ impl WorkGraph {
         text: &str,
         report: &mut BoardSearchReport,
         writes: &mut Vec<EmbeddingWrite>,
+        deadline: Option<SearchDeadline>,
     ) -> Result<Ranked, WorkError> {
         let store = vectors.graph().storage().as_ref();
         let query = match vectors.embedder().embed(&[text]).await?.pop() {
@@ -1122,6 +1220,7 @@ impl WorkGraph {
         let have: HashSet<&NodeId> = hits.iter().map(|h| &h.id).collect();
         let mut missing: Vec<(&NodeId, &str)> = Vec::new();
         for (id, piece) in &board.pieces {
+            within(deadline)?;
             let Some(text) = piece.embed.as_deref() else {
                 continue;
             };
@@ -1166,6 +1265,7 @@ impl WorkGraph {
         let mut ranked = Ranked::default();
         let mut embedded: HashSet<NodeId> = HashSet::new();
         for (id, score) in scored {
+            within(deadline)?;
             if board.hidden.contains(&id) {
                 continue;
             }
@@ -1337,20 +1437,48 @@ mod tests {
         assert_eq!(words(&repeated), words("board fixture CAFÉ content"));
     }
 
-    /// Each keyword page re-runs the whole match, so a 20-row default page
-    /// makes the drain quadratic; the drain must ask for its wide page.
+    /// Each keyword page re-runs the whole match, so the drain asks for more
+    /// rows than the pin holds, over card text alone, at the pinned write.
     #[test]
-    fn the_keyword_drain_asks_for_its_wide_page_at_the_pinned_write() {
+    fn the_keyword_drain_asks_for_the_whole_match_of_card_text_at_the_pinned_write() {
         let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("artifact"));
         let at = Snapshot::new(7);
-        let query = keyword_drain_query("board", &scope, at, None);
-        assert_eq!(query.page_rows, Some(KEYWORD_DRAIN_PAGE_ROWS));
-        assert!(
-            KEYWORD_DRAIN_PAGE_ROWS.get() >= 1024,
-            "the page must stay wide"
+        let rows = keyword_drain_rows(70_000);
+        let query = keyword_drain_query("board", &scope, at, rows, None);
+        assert_eq!(query.page_rows.map(NonZeroU32::get), Some(70_001));
+        assert_eq!(keyword_drain_rows(0).get(), 1);
+        assert_eq!(keyword_drain_rows(usize::MAX).get(), u32::MAX);
+        let kinds: Vec<&str> = query.kinds.iter().map(|k| k.as_str()).collect();
+        assert_eq!(
+            kinds,
+            [
+                "work.card",
+                "work.comment",
+                "work.question",
+                "work.answer",
+                "work.outcome",
+                "work.attachment"
+            ]
         );
+        assert_eq!(query.kind, None);
         assert_eq!(query.snapshot, Some(SnapshotPredicate::At(at)));
         assert_eq!(query.scope, Some(scope));
+    }
+
+    #[test]
+    fn an_expired_deadline_stops_a_cpu_loop_and_a_live_one_does_not() {
+        let start = std::time::Instant::now();
+        assert!(within(None).is_ok());
+        let live = SearchDeadline::new(start, 60_000).expect("deadline");
+        assert!(within(Some(live)).is_ok());
+        let past = start
+            .checked_sub(std::time::Duration::from_millis(10))
+            .expect("a past instant");
+        let spent = SearchDeadline::new(past, 1).expect("deadline");
+        assert!(matches!(
+            within(Some(spent)),
+            Err(WorkError::SearchDeadlineExceeded { budget_ms: 1, .. })
+        ));
     }
 
     fn scanned(artifact: &ArtifactRef, n: usize) -> Vec<SearchHit> {

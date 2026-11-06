@@ -54,6 +54,13 @@ pub struct SearchQuery {
     /// Strict structural-kind filter (exact match, e.g. `code.struct_item`);
     /// `None` means every kind is a candidate.
     pub kind: Option<SmolStr>,
+    /// Strict filter to any of these structural kinds, applied as `kind` is;
+    /// empty means every kind is a candidate. A caller whose text lives in a
+    /// few kinds sets it, so rows of other kinds that share a stored word
+    /// never reach it or its counts. With `kind` also set, a hit must pass
+    /// both.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kinds: Vec<SmolStr>,
     /// Restrict to one scope, or `None` for no scope filter.
     pub scope: Option<Scope>,
     /// Temporal comparator over the SNAPSHOT axis (time-travel), or `None` for
@@ -399,6 +406,7 @@ mod tests {
         assert_eq!(q.imports, None);
         assert_eq!(q.language, None);
         assert_eq!(q.kind, None);
+        assert!(q.kinds.is_empty());
         assert_eq!(q.snapshot, None);
         assert_eq!(q.after, None);
     }
@@ -411,6 +419,7 @@ mod tests {
             imports: Some(SmolStr::from("github.com/charmbracelet/glamour")),
             language: Some(SmolStr::from("go")),
             kind: Some(SmolStr::from("code.struct_item")),
+            kinds: Vec::new(),
             scope: None,
             snapshot: None,
             after: None,
@@ -433,6 +442,7 @@ mod tests {
             imports: None,
             language: Some(SmolStr::from("rust")),
             kind: Some(SmolStr::from("code.struct_item")),
+            kinds: vec![SmolStr::from("work.card"), SmolStr::from("work.comment")],
             scope: None,
             snapshot: None,
             after: None,
@@ -451,6 +461,7 @@ mod tests {
             imports: None,
             language: None,
             kind: None,
+            kinds: Vec::new(),
             scope: None,
             snapshot: None,
             after: Some(crate::Cursor::new("search-offset:20")),

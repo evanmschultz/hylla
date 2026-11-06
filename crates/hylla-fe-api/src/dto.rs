@@ -568,6 +568,7 @@ impl SearchRequest {
             imports: self.imports.map(Into::into),
             language: self.language.map(Into::into),
             kind: self.kind.map(Into::into),
+            kinds: Vec::new(),
             scope: self.scope,
             snapshot: self.snapshot,
             after: self.after,

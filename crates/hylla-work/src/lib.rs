@@ -1861,6 +1861,19 @@ pub enum WorkError {
         /// The write the board is at now.
         board_at: i64,
     },
+    /// The keyword index answered a page with no rows and a cursor saying
+    /// more follow. Asking again from that cursor would get the same answer
+    /// forever, and stopping quietly could leave matches out, so the search
+    /// fails.
+    #[error(
+        "the keyword index returned an empty page that says more rows follow (query {query:?}, cursor {cursor:?}); the board search stopped instead of asking again"
+    )]
+    KeywordPageStalled {
+        /// The words sent to the keyword index.
+        query: String,
+        /// The cursor the empty page returned.
+        cursor: String,
+    },
     /// A search query longer than the embedding model's declared input cap.
     #[error("the search text is over the embedding model's input cap of {cap} tokens{}", tokens.map(|t| format!(" ({t} tokens)")).unwrap_or_default())]
     QueryTooLong {

@@ -672,6 +672,7 @@ impl HyllaServer {
                     imports: params.imports.map(Into::into),
                     language: params.language.map(Into::into),
                     kind: params.kind.map(Into::into),
+                    kinds: Vec::new(),
                     scope: Some(artifact_scope),
                     snapshot: Some(bounded.at),
                     after: params.cursor.map(hylla_model::Cursor::new),
