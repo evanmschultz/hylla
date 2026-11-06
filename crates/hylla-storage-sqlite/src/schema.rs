@@ -771,12 +771,23 @@ CREATE INDEX IF NOT EXISTS idx_nodes_opened
     ON nodes (scope_kind, artifact_id, branch, edit_start);
 CREATE INDEX IF NOT EXISTS idx_edges_opened
     ON edges (scope_kind, artifact_id, branch, edit_start);
-CREATE INDEX IF NOT EXISTS idx_edges_into
-    ON edges (scope_kind, artifact_id, branch, to_id, version_start);
-CREATE INDEX IF NOT EXISTS idx_nodes_closed
-    ON nodes (scope_kind, artifact_id, branch, version_end) WHERE version_end IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_edges_closed
-    ON edges (scope_kind, artifact_id, branch, version_end) WHERE version_end IS NOT NULL;
+"#;
+
+const SUPERSEDED_EDIT_INDEX_DROP_SQL: &str = r#"
+DROP INDEX IF EXISTS idx_edges_into;
+DROP INDEX IF EXISTS idx_nodes_closed;
+DROP INDEX IF EXISTS idx_edges_closed;
+DROP INDEX IF EXISTS idx_nodes_closed_edit_v2;
+DROP INDEX IF EXISTS idx_edges_closed_edit_v2;
+"#;
+
+const EDIT_READ_INDEX_SQL: &str = r#"
+CREATE INDEX IF NOT EXISTS idx_edges_into_edit_v2
+    ON edges (scope_kind, artifact_id, branch, to_id, from_id, edge_family, relation_kind, edit_start);
+CREATE INDEX IF NOT EXISTS idx_nodes_closed_edit_v3
+    ON nodes (scope_kind, artifact_id, branch, edit_end, node_id, edit_start) WHERE edit_end IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_edges_closed_edit_v3
+    ON edges (scope_kind, artifact_id, branch, edit_end, from_id, to_id, edge_family, relation_kind, edit_start) WHERE edit_end IS NOT NULL;
 "#;
 
 /// One entry per open node window, so a read of an identity's open row seeks
@@ -823,6 +834,17 @@ impl SqliteStorage {
     /// graph tables cannot represent the independent temporal axes.
     /// Returns [`SqliteError::Backend`] if a schema statement fails.
     pub async fn ensure_schema(&self) -> Result<(), SqliteError> {
+        self.ensure_schema_inner(
+            #[cfg(test)]
+            false,
+        )
+        .await
+    }
+
+    async fn ensure_schema_inner(
+        &self,
+        #[cfg(test)] fail_after_index_drops: bool,
+    ) -> Result<(), SqliteError> {
         let this = self.clone();
         self.conn
             .with_conn(move |conn| {
@@ -830,7 +852,6 @@ impl SqliteStorage {
                 read_schema_version(conn)?;
                 require_temporal_shape(conn)?;
                 conn.execute_batch(SCHEMA_SQL)?;
-                crate::temporal::ensure_indexes(conn)?;
                 ensure_enrichment_columns(conn)?;
                 ensure_snapshot_version_scheme_column(conn)?;
                 ensure_ingest_checkpoint_publication_columns(conn)?;
@@ -845,10 +866,21 @@ impl SqliteStorage {
                 ensure_nodes_uuid(conn)?;
                 ensure_edge_span_check(conn)?;
                 ensure_external_facts_time(conn)?;
-                // Rebuilds replace the graph tables, so create their seek indexes after them.
-                conn.execute_batch(HIGH_WATER_INDEX_SQL)?;
-                conn.execute_batch(OPEN_NODE_INDEX_SQL)?;
-                conn.execute_batch(ENRICHMENT_INDEX_SQL)?;
+                // A refused rebuild must retain the indexes it can retry with.
+                // Replace owned indexes atomically only after every rebuild commits.
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                crate::temporal::ensure_indexes(&tx)?;
+                tx.execute_batch(HIGH_WATER_INDEX_SQL)?;
+                tx.execute_batch(SUPERSEDED_EDIT_INDEX_DROP_SQL)?;
+                #[cfg(test)]
+                if fail_after_index_drops {
+                    // Invocation-local failure keeps parallel migrations independent.
+                    tx.execute_batch("SELECT hylla_test_index_replacement_fault();")?;
+                }
+                tx.execute_batch(EDIT_READ_INDEX_SQL)?;
+                tx.execute_batch(OPEN_NODE_INDEX_SQL)?;
+                tx.execute_batch(ENRICHMENT_INDEX_SQL)?;
+                tx.commit()?;
                 Self::ensure_search_schema_ungated(conn)?;
                 this.ensure_vector_schema_ungated(conn)?;
                 for table in ["nodes", "edges"] {
@@ -915,7 +947,7 @@ pub(crate) const WORK_QUESTION_IS_REQUEST: &str = "CASE WHEN json_valid(content)
 /// answers and the settings requests with no read of any other card, closed version,
 /// receipt or ordinary question. SQLite maintains these in the same write as the row, so
 /// they have no ready state that could go stale. The edge indexes stay out of the corpus
-/// schema: `idx_edges_into` is shared with every corpus edge write, and only the work
+/// schema: `idx_edges_into_edit_v2` is shared with every corpus edge write, and only the work
 /// graph asks these.
 fn ensure_work_board_read_indexes(conn: &Connection) -> Result<(), SqliteError> {
     conn.execute_batch(&format!(
@@ -1831,13 +1863,334 @@ mod tests {
                     )?;
                     assert_eq!(
                         ddl,
-                        format!("CREATE INDEX {index}\n    ON {table} (scope_kind, artifact_id, branch, COALESCE(version_end, version_start))")
+                        format!("CREATE INDEX {index}\n    ON {table} (scope_kind, artifact_id, branch, COALESCE(edit_end, edit_start))")
                     );
                 }
                 Ok(())
             })
             .await
             .expect("high-water expression indexes");
+    }
+
+    #[tokio::test]
+    async fn edit_read_indexes_match_their_seek_and_order_columns() {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        assert_edit_read_indexes(&storage).await;
+    }
+
+    async fn assert_edit_read_indexes(storage: &SqliteStorage) {
+        storage
+            .conn
+            .with_read(|conn| {
+                for (index, expected) in [
+                    (
+                        "idx_edges_into_edit_v2",
+                        "CREATE INDEX idx_edges_into_edit_v2\n    ON edges (scope_kind, artifact_id, branch, to_id, from_id, edge_family, relation_kind, edit_start)",
+                    ),
+                    (
+                        "idx_nodes_closed_edit_v3",
+                        "CREATE INDEX idx_nodes_closed_edit_v3\n    ON nodes (scope_kind, artifact_id, branch, edit_end, node_id, edit_start) WHERE edit_end IS NOT NULL",
+                    ),
+                    (
+                        "idx_edges_closed_edit_v3",
+                        "CREATE INDEX idx_edges_closed_edit_v3\n    ON edges (scope_kind, artifact_id, branch, edit_end, from_id, to_id, edge_family, relation_kind, edit_start) WHERE edit_end IS NOT NULL",
+                    ),
+                ] {
+                    let ddl: String = conn.query_row(
+                        "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?1",
+                        [index],
+                        |row| row.get(0),
+                    )?;
+                    assert_eq!(ddl, expected, "{index}");
+                }
+                Ok(())
+            })
+            .await
+            .expect("edit read indexes");
+    }
+
+    const SUPERSEDED_EDIT_INDEX_SQL: &str = r#"
+        DROP INDEX IF EXISTS idx_edges_into_edit_v2;
+        DROP INDEX IF EXISTS idx_nodes_closed_edit_v3;
+        DROP INDEX IF EXISTS idx_edges_closed_edit_v3;
+        CREATE INDEX idx_edges_into
+            ON edges (scope_kind, artifact_id, branch, to_id, version_start);
+        CREATE INDEX idx_nodes_closed
+            ON nodes (scope_kind, artifact_id, branch, version_end) WHERE version_end IS NOT NULL;
+        CREATE INDEX idx_edges_closed
+            ON edges (scope_kind, artifact_id, branch, version_end) WHERE version_end IS NOT NULL;
+    "#;
+
+    async fn edit_index_schema(storage: &SqliteStorage) -> Vec<(String, String)> {
+        storage
+            .conn
+            .with_read(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT name, sql FROM sqlite_master WHERE type = 'index'
+                     AND name IN ('idx_edges_into', 'idx_nodes_closed', 'idx_edges_closed',
+                         'idx_nodes_closed_edit_v2', 'idx_edges_closed_edit_v2',
+                         'idx_edges_into_edit_v2', 'idx_nodes_closed_edit_v3', 'idx_edges_closed_edit_v3')
+                     ORDER BY name",
+                )?;
+                let rows = stmt.query_map((), |row| Ok((row.get(0)?, row.get(1)?)))?;
+                Ok(rows.collect::<Result<Vec<_>, _>>()?)
+            })
+            .await
+            .expect("edit index schema")
+    }
+
+    #[tokio::test]
+    async fn ensure_schema_replaces_superseded_edit_indexes_on_existing_database() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("hylla.db");
+        let storage = SqliteStorage::open_local(&path).await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        storage
+            .conn
+            .execute_batch(SUPERSEDED_EDIT_INDEX_SQL)
+            .await
+            .expect("old indexes");
+        let old = edit_index_schema(&storage).await;
+        assert_eq!(old.len(), 3);
+        drop(storage);
+
+        let storage = SqliteStorage::open_local(&path).await.expect("reopen");
+        storage.ensure_schema().await.expect("repair indexes");
+        assert_edit_read_indexes(&storage).await;
+        let repaired = edit_index_schema(&storage).await;
+        assert_eq!(
+            repaired
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "idx_edges_closed_edit_v3",
+                "idx_edges_into_edit_v2",
+                "idx_nodes_closed_edit_v3"
+            ],
+            "only repaired physical definitions remain",
+        );
+        storage.ensure_schema().await.expect("idempotent repair");
+        assert_eq!(edit_index_schema(&storage).await, repaired);
+    }
+
+    async fn assert_populated_old_edit_indexes(storage: &SqliteStorage) {
+        storage.conn.with_read(|conn| {
+            // A finite-end comparison remains a predicate even on NOT NULL axes.
+            for sql in [
+                "SELECT COUNT(*) FROM nodes INDEXED BY idx_nodes_closed WHERE scope_kind='artifact' AND artifact_id='rollback' AND branch='main' AND version_end < 9223372036854775807",
+                "SELECT COUNT(*) FROM edges INDEXED BY idx_edges_closed WHERE scope_kind='artifact' AND artifact_id='rollback' AND branch='main' AND version_end < 9223372036854775807",
+                "SELECT COUNT(*) FROM edges INDEXED BY idx_edges_into WHERE scope_kind='artifact' AND artifact_id='rollback' AND branch='main' AND to_id='b'",
+            ] {
+                assert_eq!(conn.query_row(sql, (), |row| row.get::<_, i64>(0))?, 1);
+            }
+            Ok(())
+        }).await.expect("old indexes serve populated queries");
+    }
+
+    #[tokio::test]
+    async fn index_replacement_failure_restores_old_ddl_after_reopen() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("hylla.db");
+        let storage = SqliteStorage::open_local(&path).await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        storage
+            .conn
+            .execute_batch(SUPERSEDED_EDIT_INDEX_SQL)
+            .await
+            .expect("old indexes");
+        storage
+            .conn
+            .execute_batch(
+                "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name,
+                 version_start, version_end, git_start, git_end, snapshot_start, snapshot_end,
+                 edit_start, edit_end)
+             VALUES ('artifact', 'rollback', 'main', 'a', 'code.Function', 'a',
+                 1, 2, 1, 2, 1, 2, 1000000, 2000000);
+             INSERT INTO edges (scope_kind, artifact_id, branch, from_id, to_id,
+                 edge_family, algo_provenance, confidence, confidence_tier,
+                 version_start, version_end, git_start, git_end, snapshot_start, snapshot_end,
+                 edit_start, edit_end)
+             VALUES ('artifact', 'rollback', 'main', 'a', 'b', 'depends_on', 'test', 1,
+                 'extracted', 1, 2, 1, 2, 1, 2, 1000000, 2000000);",
+            )
+            .await
+            .expect("populated old-index queries");
+        assert_populated_old_edit_indexes(&storage).await;
+        let before = edit_index_schema(&storage).await;
+        assert_eq!(before.len(), 3);
+        let error = storage
+            .ensure_schema_inner(true)
+            .await
+            .expect_err("failure after drops");
+        assert!(
+            error
+                .to_string()
+                .contains("hylla_test_index_replacement_fault"),
+            "{error}"
+        );
+        drop(storage);
+
+        let storage = SqliteStorage::open_local(&path)
+            .await
+            .expect("reopen after rollback");
+        assert_eq!(
+            edit_index_schema(&storage).await,
+            before,
+            "exact old DDL restored"
+        );
+        assert_populated_old_edit_indexes(&storage).await;
+        storage.ensure_schema().await.expect("success control");
+        assert_edit_read_indexes(&storage).await;
+        assert_eq!(
+            edit_index_schema(&storage)
+                .await
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "idx_edges_closed_edit_v3",
+                "idx_edges_into_edit_v2",
+                "idx_nodes_closed_edit_v3"
+            ],
+        );
+    }
+
+    #[tokio::test]
+    async fn closed_keyset_upgrade_replaces_v2_indexes_atomically() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("hylla.db");
+        let storage = SqliteStorage::open_local(&path).await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        storage
+            .conn
+            .execute_batch(
+                "DROP INDEX idx_nodes_closed_edit_v3;
+             DROP INDEX idx_edges_closed_edit_v3;
+             CREATE INDEX idx_nodes_closed_edit_v2
+                 ON nodes (scope_kind, artifact_id, branch, edit_end) WHERE edit_end IS NOT NULL;
+             CREATE INDEX idx_edges_closed_edit_v2
+                 ON edges (scope_kind, artifact_id, branch, edit_end) WHERE edit_end IS NOT NULL;",
+            )
+            .await
+            .expect("v2 indexes");
+        let before = edit_index_schema(&storage).await;
+        assert_eq!(before.len(), 3);
+        let error = storage
+            .ensure_schema_inner(true)
+            .await
+            .expect_err("failure after v2 drops");
+        assert!(
+            error
+                .to_string()
+                .contains("hylla_test_index_replacement_fault"),
+            "{error}"
+        );
+        drop(storage);
+
+        let storage = SqliteStorage::open_local(&path).await.expect("reopen");
+        assert_eq!(
+            edit_index_schema(&storage).await,
+            before,
+            "exact v2 DDL restored"
+        );
+        storage.ensure_schema().await.expect("upgrade v2");
+        assert_edit_read_indexes(&storage).await;
+        assert_eq!(
+            edit_index_schema(&storage)
+                .await
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "idx_edges_closed_edit_v3",
+                "idx_edges_into_edit_v2",
+                "idx_nodes_closed_edit_v3"
+            ],
+            "no competing v2 closed indexes remain",
+        );
+    }
+
+    #[tokio::test]
+    async fn span_rebuild_failure_preserves_superseded_edit_indexes() {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        storage
+            .conn
+            .execute_batch("DROP TABLE edges;")
+            .await
+            .expect("replace edges fixture");
+        seed_legacy_edge(&storage, true).await;
+        storage
+            .conn
+            .execute_batch(SUPERSEDED_EDIT_INDEX_SQL)
+            .await
+            .expect("old indexes");
+        storage
+            .conn
+            .execute_batch(
+                "CREATE VIEW rebuild_fault AS SELECT * FROM no_such_table;
+             CREATE TABLE fault_probe (x);
+             DROP TABLE fault_probe;
+             CREATE TABLE fault_probe (x);",
+            )
+            .await
+            .expect("DROP is allowed by the injected fault");
+        let rename = storage
+            .conn
+            .execute("ALTER TABLE fault_probe RENAME TO fault_probe2", ())
+            .await
+            .expect_err("fault blocks RENAME after DROP");
+        assert!(rename.to_string().contains("rebuild_fault"), "{rename}");
+        storage
+            .conn
+            .execute_batch("DROP TABLE fault_probe;")
+            .await
+            .expect("remove probe");
+        let before = edit_index_schema(&storage).await;
+        let before_table = edges_table_sql(&storage).await;
+        assert_eq!(before.len(), 3, "all superseded definitions exist");
+
+        let error = storage
+            .ensure_schema()
+            .await
+            .expect_err("span rebuild must fail");
+        assert!(error.to_string().contains("rebuild_fault"), "{error}");
+        assert_eq!(
+            edit_index_schema(&storage).await,
+            before,
+            "exact old DDL, no new index"
+        );
+        assert_eq!(
+            edges_table_sql(&storage).await,
+            before_table,
+            "table rebuild rolls back"
+        );
+        storage
+            .conn
+            .with_read(|conn| {
+                assert!(
+                    !conn.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = ?1)",
+                        [EDGE_REBUILD_TABLE],
+                        |row| row.get::<_, bool>(0),
+                    )?,
+                    "no scratch table survives rollback"
+                );
+                Ok(())
+            })
+            .await
+            .expect("rollback schema");
+
+        storage
+            .conn
+            .execute_batch("DROP VIEW rebuild_fault;")
+            .await
+            .expect("remove fault");
+        storage.ensure_schema().await.expect("retry succeeds");
+        assert_edit_read_indexes(&storage).await;
+        assert_eq!(edit_index_schema(&storage).await.len(), 3);
     }
 
     #[tokio::test]
@@ -3213,9 +3566,15 @@ mod tests {
         assert_eq!(
             edge_index_names(&storage).await,
             [
-                "idx_edges_closed",
+                "idx_edges_axis_git_end",
+                "idx_edges_axis_git_start",
+                "idx_edges_axis_snapshot_end",
+                "idx_edges_axis_snapshot_start",
+                "idx_edges_axis_version_end",
+                "idx_edges_axis_version_start",
+                "idx_edges_closed_edit_v3",
                 "idx_edges_high_water",
-                "idx_edges_into",
+                "idx_edges_into_edit_v2",
                 "idx_edges_open_by_to",
                 "idx_edges_opened"
             ],

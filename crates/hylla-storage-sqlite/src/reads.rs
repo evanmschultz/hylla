@@ -517,7 +517,7 @@ impl SqliteStorage {
         });
         clauses.push("to_id = nodes.node_id".into());
         read.clauses.push(format!(
-            "NOT EXISTS (SELECT 1 FROM edges WHERE {})",
+            "NOT EXISTS (SELECT 1 FROM edges INDEXED BY idx_edges_into_edit_v2 WHERE {})",
             clauses.join(" AND ")
         ));
         read.params.extend(params);
@@ -789,7 +789,7 @@ impl SqliteStorage {
         let (on_index, answers_index) = if metadata {
             ("idx_work_on_into", "idx_work_answers_into")
         } else {
-            ("idx_edges_into", "idx_edges_into")
+            ("idx_edges_into_edit_v2", "idx_edges_into_edit_v2")
         };
         // A row's own bad JSON reaches the caller as a named refusal, not a driver error.
         let raw_column =
@@ -1355,6 +1355,8 @@ impl BulkIdentities {
     }
 }
 
+const CLOSED_AFTER_CLAUSE: &str = "edit_end IS NOT NULL AND edit_end > ? AND edit_end % ? = 0";
+
 impl KeysetRead {
     /// Restricts the read to `ids` on its first key, which is what lets a window
     /// follow the cursor. The clause text stays one `json_each` subquery whatever
@@ -1385,6 +1387,17 @@ impl KeysetRead {
             );
         }
         if let Some(after) = after {
+            if self.keys.first() == Some(&"edit_end") {
+                // The scalar bound must remain a filter, not displace the full
+                // resume tuple as the index seek. Both operands are integers;
+                // removing column affinity here does not change comparison.
+                for clause in &mut clauses {
+                    if clause == CLOSED_AFTER_CLAUSE {
+                        *clause = "edit_end IS NOT NULL AND +edit_end > ? AND edit_end % ? = 0"
+                            .to_owned();
+                    }
+                }
+            }
             let marks = vec!["?"; after.len()].join(", ");
             clauses.push(format!("({keys}) > ({marks})"));
             params.extend(after.iter().cloned());
@@ -1889,7 +1902,7 @@ fn push_snapshot_predicate(
         Some(SnapshotPredicate::ClosedAfter(v)) => {
             // Only a COMMITTED close counts: a working end-stamp is an
             // in-flight GDD edit that may yet be abandoned.
-            clauses.push("edit_end IS NOT NULL AND edit_end > ? AND edit_end % ? = 0".to_string());
+            clauses.push(CLOSED_AFTER_CLAUSE.to_owned());
             params.push(Value::Integer(v.value()));
             params.push(Value::Integer(Snapshot::SCALE));
             push_committed_only(clauses, params);
@@ -1943,15 +1956,17 @@ fn where_clause(clauses: &[String]) -> String {
 /// The row stream and the id stream both come from here with only the
 /// projection differing, so the two can only ever select the same rows.
 ///
-/// The keys run in the primary key's order — scope, identity, then
-/// `version_start` — so every chunk, scoped or not, seeks that index to its
-/// resume point. Keyed any other way, an unscoped chunk scans and sorts the
-/// whole table, and a drain costs the square of the table.
+/// Ordinary reads follow the primary key. Closed deltas follow the close
+/// index, including identity and opening stamp to distinguish tied closes.
+/// Matching the seek and sort keys avoids revisiting earlier result pages.
 fn node_keyset_read(q: &NodeQuery, projection: &'static str) -> KeysetRead {
     let (clauses, params) = node_predicates(q);
     let mut keys = Vec::new();
     if q.scope.is_none() {
         keys.extend(["scope_kind", "artifact_id", "branch"]);
+    }
+    if q.scope.is_some() && matches!(q.snapshot, Some(SnapshotPredicate::ClosedAfter(_))) {
+        keys.push("edit_end");
     }
     keys.push("node_id");
     if selects_several_windows(q.snapshot) {
@@ -1959,7 +1974,12 @@ fn node_keyset_read(q: &NodeQuery, projection: &'static str) -> KeysetRead {
     }
     KeysetRead {
         projection,
-        table: "nodes",
+        table: if q.scope.is_some() && matches!(q.snapshot, Some(SnapshotPredicate::ClosedAfter(_)))
+        {
+            "nodes INDEXED BY idx_nodes_closed_edit_v3"
+        } else {
+            "nodes"
+        },
         clauses,
         params,
         keys,
@@ -1974,13 +1994,24 @@ fn edge_keyset_read(q: &EdgeQuery) -> KeysetRead {
     if q.scope.is_none() {
         keys.extend(["scope_kind", "artifact_id", "branch"]);
     }
+    if q.scope.is_some() && matches!(q.snapshot, Some(SnapshotPredicate::ClosedAfter(_))) {
+        keys.push("edit_end");
+    }
     keys.extend(["from_id", "to_id", "edge_family", "relation_kind"]);
     if selects_several_windows(q.snapshot) {
         keys.push("edit_start");
     }
     KeysetRead {
         projection: EDGE_COLUMNS,
-        table: "edges",
+        // Closed deltas seek their close stamp even when an endpoint is filtered.
+        table: if q.scope.is_some() && matches!(q.snapshot, Some(SnapshotPredicate::ClosedAfter(_)))
+        {
+            "edges INDEXED BY idx_edges_closed_edit_v3"
+        } else if q.scope.is_some() && q.to.is_some() {
+            "edges INDEXED BY idx_edges_into_edit_v2"
+        } else {
+            "edges"
+        },
         clauses,
         params,
         keys,
@@ -2003,7 +2034,7 @@ fn bulk_edge_keyset_read(
     });
     // Target-first pagination avoids sorting every matching target again per chunk.
     if incoming {
-        read.table = "edges INDEXED BY idx_edges_into";
+        read.table = "edges INDEXED BY idx_edges_into_edit_v2";
         read.keys = vec!["to_id", "from_id", "edge_family", "relation_kind"];
     }
     read.restrict_to_identities(ids);
@@ -4440,9 +4471,10 @@ mod tests {
             .expect("plan");
         assert!(
             plan.iter()
-                .any(|step| step.contains("idx_edges_into") && step.contains("to_id=?")),
+                .any(|step| step.contains("idx_edges_into_edit_v2") && step.contains("to_id=?")),
             "pinned target must seek incoming history index: {plan:?}"
         );
+        assert_no_whole_table_or_temp_object(&plan, "pinned incoming target");
         let targets = ["target-a", "target-b"]
             .map(|key| NodeIdBuilder::new(&artifact()).segment(key).build());
         let read = bulk_edge_keyset_read(
@@ -4466,7 +4498,8 @@ mod tests {
             .await
             .expect("bulk plan");
         assert!(
-            plan.iter().any(|step| step.contains("idx_edges_into")),
+            plan.iter()
+                .any(|step| step.contains("idx_edges_into_edit_v2")),
             "bulk incoming plan: {plan:?}"
         );
     }
@@ -4538,6 +4571,8 @@ mod tests {
             ));
         }
         let closed = Snapshot::committed(2).expect("close");
+        let retirement = hylla_test_support::fixtures::fixture_publication_position();
+        let mut retired_edges = Vec::new();
         for n in 0..8192 {
             let key = format!("history-{n:05}");
             nodes.push(make_node(&artifact, &key, at.value()));
@@ -4547,12 +4582,24 @@ mod tests {
                 &format!("history-{:05}", (n + 1) % 8192),
                 at.value(),
             );
+            edges.push(edge.clone());
             edge.version = edge.version.close(closed).expect("closed history");
-            edges.push(edge);
+            edge.axes = edge
+                .axes
+                .close(retirement, true)
+                .expect("retired ingest axes");
+            retired_edges.push(edge);
         }
         let mut changes = make_changeset(scope.clone(), nodes);
         changes.edges = edges;
-        storage.apply(changes).await.expect("fixture");
+        storage.apply(changes).await.expect("birth fixture");
+        let mut changes = make_changeset(scope.clone(), Vec::new());
+        changes.position = retirement;
+        changes.edges = retired_edges;
+        storage
+            .apply(changes)
+            .await
+            .expect("retire history at explicit ingest position");
         let read = bulk_edge_keyset_read(
             &scope,
             &targets,
@@ -5968,12 +6015,23 @@ mod tests {
                     let plan = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?
                         .query_map(rusqlite::params_from_iter(params.iter()), |row| row.get::<_, String>(3))?
                         .collect::<Result<Vec<_>, _>>()?;
+                    if matches!(pred, SnapshotPredicate::ClosedAfter(_)) {
+                        let expected = match table {
+                            "nodes" => "idx_nodes_closed_edit_v3",
+                            "edges" => "idx_edges_closed_edit_v3",
+                            _ => unreachable!("graph tables only"),
+                        };
+                        assert!(plan.iter().any(|step| step.contains(expected)),
+                            "closed delta must use {expected}: {plan:?}");
+                    }
                     let mut statement = conn.prepare(&sql)?;
                     let mut count = 0;
                     {
                         let mut rows = statement.query(rusqlite::params_from_iter(params.iter()))?;
                         while rows.next()?.is_some() { count += 1; }
                     }
+                    assert_eq!(count, if matches!(pred, SnapshotPredicate::After(_)) { 1 } else { 0 },
+                        "delta membership: {table} {pred:?}");
                     let steps = statement.get_status(rusqlite::StatementStatus::VmStep);
                     eprintln!("DELTA_PLAN table={table} predicate={pred:?} rows={count} vm_steps={steps} fullscan_steps={} plan={plan:?} sql={sql}",
                         statement.get_status(rusqlite::StatementStatus::FullscanStep));
@@ -5983,6 +6041,156 @@ mod tests {
             }
             Ok(())
         }).await.expect("measure production delta SQL");
+    }
+
+    #[tokio::test]
+    async fn closed_delta_pages_have_exact_membership_and_history_independent_work() {
+        let storage = store().await;
+        storage.conn.with_conn(|conn| {
+            const PAGE: usize = 256;
+            const MATCHES: usize = 769;
+            fn seed(conn: &Connection, prefix: &str, count: usize, end: i64) -> Result<(), SqliteError> {
+                let artifact = ArtifactRef::new("closed-pages", "main").expect("fixture artifact");
+                let identity_pattern = NodeIdBuilder::new(&artifact)
+                    .segment(format!("{prefix}-%05d"))
+                    .build();
+                let root = NodeIdBuilder::new(&artifact).segment("root").build();
+                conn.execute_batch(&format!(
+                    "WITH RECURSIVE seq(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM seq WHERE n+1 < {count})
+                     INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name,
+                         version_start, version_end, git_start, git_end, snapshot_start, snapshot_end, edit_start, edit_end)
+                     SELECT 'artifact', 'closed-pages', 'main', printf('{identity_pattern}', n), 'code.Function', 'n',
+                         4398046511104, 4398046511105, 17, 18, 37, 38, 1000000, {end} FROM seq;
+                     WITH RECURSIVE seq(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM seq WHERE n+1 < {count})
+                     INSERT INTO edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind, algo_provenance,
+                         confidence, confidence_tier, version_start, version_end, git_start, git_end,
+                         snapshot_start, snapshot_end, edit_start, edit_end)
+                     SELECT 'artifact', 'closed-pages', 'main', printf('{identity_pattern}', n), '{root}', 'depends_on', 'imports', 'test',
+                         1, 'EXTRACTED', 4398046511104, 4398046511105, 17, 18, 37, 38, 1000000, {end} FROM seq;"
+                ))?;
+                Ok(())
+            }
+            fn drain(conn: &Connection, read: &KeysetRead, identity_column: &str) -> Result<Vec<(usize, i32)>, SqliteError> {
+                let mut after = None;
+                let mut actual = Vec::new();
+                let mut costs = Vec::new();
+                loop {
+                    let (sql, params) = read.chunk_sql(after.as_deref(), i64::try_from(PAGE).expect("page limit fits i64"))?;
+                    if after.is_some() {
+                        let tuple = format!("({}) > ({})", read.keys.join(", "), vec!["?"; read.keys.len()].join(", "));
+                        assert!(sql.contains(&tuple), "full resume tuple missing: {sql}");
+                        assert!(sql.contains("+edit_end > ?"), "scalar close bound competes with resume seek: {sql}");
+                    }
+                    let plan = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?
+                        .query_map(rusqlite::params_from_iter(params.iter()), |row| row.get::<_, String>(3))?
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let resume = after.clone();
+                    let mut statement = conn.prepare(&sql)?;
+                    let mut count: usize = 0;
+                    {
+                        let mut rows = statement.query(rusqlite::params_from_iter(params.iter()))?;
+                        while let Some(row) = rows.next()? {
+                            actual.push(row.get::<_, String>(identity_column)?);
+                            after = Some(chunk_row_key(row, &read.keys, read.keys.len())?);
+                            count += 1;
+                        }
+                    }
+                    let steps = statement.get_status(rusqlite::StatementStatus::VmStep);
+                    eprintln!("CLOSED_PAGE table={} resume={resume:?} rows={count} vm_steps={steps} plan={plan:?} params={params:?} sql={sql}", read.table);
+                    assert_eq!(statement.get_status(rusqlite::StatementStatus::FullscanStep), 0);
+                    assert!(steps < 70_000, "closed page rows={count} VM steps={steps} plan={plan:?} sql={sql}");
+                    // A short or exhausted page must not revisit earlier result pages.
+                    let own_rows_budget = 2_048 + 128 * i32::try_from(count).expect("page count");
+                    assert!(steps <= own_rows_budget,
+                        "closed page rows={count} VM steps={steps} exceeds own-row budget={own_rows_budget}");
+                    costs.push((count, steps));
+                    if count == 0 { break; }
+                }
+                let artifact = ArtifactRef::new("closed-pages", "main").expect("fixture artifact");
+                let mut expected: Vec<_> = (0..MATCHES)
+                    .map(|n| NodeIdBuilder::new(&artifact).segment(format!("selected-{n:05}")).build().to_string())
+                    .collect();
+                actual.sort();
+                expected.sort();
+                assert_eq!(actual, expected, "independent membership includes every identity exactly once");
+                assert_eq!(costs.iter().map(|(rows, _)| *rows).collect::<Vec<usize>>(), [PAGE, PAGE, PAGE, 1, 0]);
+                Ok(costs)
+            }
+            seed(conn, "selected", MATCHES, 3000000)?;
+            let scope = Scope::Artifact(ArtifactRef::new("closed-pages", "main").expect("scope"));
+            let pred = SnapshotPredicate::ClosedAfter(Snapshot::committed(2).expect("pin"));
+            let reads = [
+                (node_keyset_read(&NodeQuery { scope: Some(scope.clone()), snapshot: Some(pred), ..Default::default() }, NODE_COLUMNS), "node_id"),
+                (edge_keyset_read(&EdgeQuery { scope: Some(scope), snapshot: Some(pred), ..Default::default() }), "from_id"),
+            ];
+            let baseline = reads.iter().map(|(read, column)| drain(conn, read, column)).collect::<Result<Vec<_>, _>>()?;
+            seed(conn, "unrelated", 70_000, 2000000)?;
+            for ((read, column), baseline) in reads.iter().zip(baseline) {
+                let retained = drain(conn, read, column)?;
+                for (page, ((rows, steps), (base_rows, base_steps))) in retained.iter().zip(baseline).enumerate() {
+                    assert_eq!(*rows, base_rows);
+                    assert!(*steps <= base_steps + 128,
+                        "{column} page={page} rows={rows}: history changed VM work from {base_steps} to {steps}");
+                }
+            }
+            Ok(())
+        }).await.expect("populated production closed-delta pages");
+        let scope = Scope::Artifact(ArtifactRef::new("closed-pages", "main").expect("scope"));
+        let pred = SnapshotPredicate::ClosedAfter(Snapshot::committed(2).expect("pin"));
+        let limit = NonZeroU32::new(256).expect("page size");
+        let mut nodes = Vec::new();
+        let mut after = None;
+        loop {
+            let page = storage
+                .nodes_page(
+                    NodeQuery {
+                        scope: Some(scope.clone()),
+                        snapshot: Some(pred),
+                        ..Default::default()
+                    },
+                    limit,
+                    after,
+                )
+                .await
+                .expect("node delta cursor");
+            nodes.extend(page.items.into_iter().map(|node| node.core.id.to_string()));
+            after = page.next_cursor;
+            if after.is_none() {
+                break;
+            }
+        }
+        let mut edges = Vec::new();
+        let mut after = None;
+        loop {
+            let page = storage
+                .edges_page(
+                    EdgeQuery {
+                        scope: Some(scope.clone()),
+                        snapshot: Some(pred),
+                        ..Default::default()
+                    },
+                    limit,
+                    after,
+                )
+                .await
+                .expect("edge delta cursor");
+            edges.extend(page.items.into_iter().map(|edge| edge.from.to_string()));
+            after = page.next_cursor;
+            if after.is_none() {
+                break;
+            }
+        }
+        let artifact = ArtifactRef::new("closed-pages", "main").expect("fixture artifact");
+        let expected: Vec<_> = (0..769)
+            .map(|n| {
+                NodeIdBuilder::new(&artifact)
+                    .segment(format!("selected-{n:05}"))
+                    .build()
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(nodes, expected);
+        assert_eq!(edges, expected);
     }
 
     /// Execute the production aggregates, not an equivalent benchmark query.

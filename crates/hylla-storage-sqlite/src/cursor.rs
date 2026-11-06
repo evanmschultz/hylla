@@ -129,7 +129,7 @@ impl ResumeKey {
         }
         let fits = values.len() == keys.len()
             && values.iter().zip(keys).all(|(value, key)| {
-                if matches!(*key, "version_start" | "edit_start") {
+                if matches!(*key, "version_start" | "edit_start" | "edit_end") {
                     matches!(value, Value::Integer(_))
                 } else {
                     matches!(value, Value::Text(_))
@@ -202,6 +202,55 @@ mod tests {
             *invalid.last_mut().unwrap() = text("2000000");
             let cursor = ResumeKey::new(kind, invalid).unwrap().into_cursor();
             assert!(ResumeKey::decode(&cursor, kind, keys).is_err());
+        }
+    }
+
+    #[test]
+    fn closed_delta_cursors_keep_both_integer_edit_stamps() {
+        for (kind, keys, old_keys) in [
+            (
+                ResumeKind::Node,
+                &["edit_end", "node_id", "edit_start"][..],
+                &["node_id", "edit_start"][..],
+            ),
+            (
+                ResumeKind::Edge,
+                &[
+                    "edit_end",
+                    "from_id",
+                    "to_id",
+                    "edge_family",
+                    "relation_kind",
+                    "edit_start",
+                ][..],
+                &[
+                    "from_id",
+                    "to_id",
+                    "edge_family",
+                    "relation_kind",
+                    "edit_start",
+                ][..],
+            ),
+        ] {
+            let mut values = vec![Value::Integer(3_000_000)];
+            values.extend((1..keys.len() - 1).map(|_| text("identity")));
+            values.push(Value::Integer(1_000_000));
+            let cursor = ResumeKey::new(kind, values.clone()).unwrap().into_cursor();
+            assert_eq!(
+                ResumeKey::decode(&cursor, kind, keys).unwrap().values(),
+                values
+            );
+            assert!(ResumeKey::decode(&cursor, kind, old_keys).is_err());
+            let old = ResumeKey::new(kind, values[1..].to_vec())
+                .unwrap()
+                .into_cursor();
+            assert!(ResumeKey::decode(&old, kind, keys).is_err());
+            for position in [0, values.len() - 1] {
+                let mut invalid = values.clone();
+                invalid[position] = text("3000000");
+                let invalid = ResumeKey::new(kind, invalid).unwrap().into_cursor();
+                assert!(ResumeKey::decode(&invalid, kind, keys).is_err());
+            }
         }
     }
 
