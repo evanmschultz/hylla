@@ -266,6 +266,14 @@ pub const REGISTRY: &[ToolSpec] = &[
         authority: AuthorityClass::O,
         planned: false,
     },
+    ToolSpec {
+        wire_name: "hylla_audit_query_workflow_run",
+        summary: "Reads one workflow run's audit from audit.db: its recorded end-of-run report, or null before the run ends, and the agent runs it spawned, oldest first. limit bounds the agent runs; the reply names the limit applied and truncated reports a cut.",
+        category: ToolCategory::Read,
+        mutating: false,
+        authority: AuthorityClass::O,
+        planned: false,
+    },
     // Orch-only settings-admin family (EM4B/DL-89): per-algo model tiering.
     // Grouped under its OWN `Settings` doc heading (doc-grouping only, no gating
     // semantics — `hylla-mcp/src/view.rs` renders a fixed category set); the
@@ -1031,6 +1039,16 @@ pub const REGISTRY: &[ToolSpec] = &[
         authority: AuthorityClass::Sm,
         planned: false,
     },
+    // `Sm` though read-only: the event log holds every run's step payloads, so only the
+    // orchestrator's unpinned serve reads it.
+    ToolSpec {
+        wire_name: "hylla_workflow_status",
+        summary: "Orch-only, read-only: one page of a workflow run's event log after a cursor, with the run's state: running, completed, failed, cancelled, or suspended at an open human gate. Poll with the reply's next_after. limit bounds the page and truncated reports a cut. A run id with no logged start is refused.",
+        category: ToolCategory::Work,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
     ToolSpec {
         wire_name: "hylla_enrichment_context",
         summary: "Returns a node's immediate CONTAINMENT children AND its direct dependencies, with their summaries, as grounding.",
@@ -1617,6 +1635,7 @@ mod tests {
             "hylla_question_answer",
             "hylla_workflow_run",
             "hylla_workflow_resume",
+            "hylla_workflow_status",
         ]
         .into_iter()
         .collect();
@@ -1718,6 +1737,7 @@ mod tests {
             ("hylla_audit_query_workflow", O),
             ("hylla_audit_query_agent", O),
             ("hylla_audit_query_run", O),
+            ("hylla_audit_query_workflow_run", O),
             ("hylla_settings_model_set", Sm),
             ("hylla_settings_model_get", Sm),
             ("hylla_settings_model_list", Sm),
@@ -1802,6 +1822,7 @@ mod tests {
             ("hylla_question_answer", Sm),
             ("hylla_workflow_run", Sm),
             ("hylla_workflow_resume", Sm),
+            ("hylla_workflow_status", Sm),
             ("hylla_enrichment_context", R),
             ("hylla_submit_summary", Wm),
             ("hylla_enrichment_ready", R),

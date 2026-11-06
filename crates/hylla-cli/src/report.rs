@@ -730,6 +730,7 @@ mod tests {
             schema_version: 1,
             run_id: "wf1".to_string(),
             status: RunStatus::Completed,
+            output: Some(serde_json::json!({ "a": 1 })),
             error: None,
             suspended: None,
         });
@@ -741,9 +742,10 @@ mod tests {
         assert_eq!(v["schema_version"], 1);
         assert_eq!(v["run_id"], "wf1");
         assert_eq!(v["status"], "completed");
+        assert_eq!(v["output"], serde_json::json!({ "a": 1 }));
         assert_eq!(
             v.as_object().unwrap().len(),
-            8,
+            9,
             "identity + run + tag only, no extra fields: {json}"
         );
         assert_eq!(
@@ -763,6 +765,7 @@ mod tests {
             schema_version: 1,
             run_id: "wf1".to_string(),
             status: RunStatus::Failed,
+            output: None,
             error: Some("step a failed: no route for enrichment".to_string()),
             suspended: None,
         });
@@ -798,6 +801,7 @@ mod tests {
                 schema_version: 1,
                 run_id: "wf1".to_string(),
                 status,
+                output: None,
                 error: None,
                 suspended: None,
             });

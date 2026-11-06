@@ -209,6 +209,42 @@ impl SettingsDb {
         }
     }
 
+    /// Every event of `run_id` whose name is one of `names`, in id (== emission) order, drained
+    /// whole. No names reads nothing.
+    ///
+    /// A run's state lives in a few of its events; reading only those keeps a status poll from
+    /// decoding every step and agent event of a long run.
+    ///
+    /// # Errors
+    /// [`SettingsError::LockRetryExhausted`] when contention outlasts the budget,
+    /// reconstruction, or driver failures.
+    pub async fn run_events_named(
+        &self,
+        run_id: &str,
+        names: &[&str],
+    ) -> Result<Vec<EventRow>, SettingsError> {
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut params = vec![Value::Text(run_id.to_string())];
+        let mut slots = Vec::with_capacity(names.len());
+        for name in names {
+            params.push(Value::Text((*name).to_string()));
+            slots.push(format!("?{}", params.len()));
+        }
+        let sql = format!(
+            "SELECT {EVENT_COLUMNS} FROM workflow_events WHERE run_id = ?1 AND name IN ({}) \
+             ORDER BY id",
+            slots.join(", ")
+        );
+        let rows = query_rows_with_lock_retry(
+            || self.conn().query(&sql, params.clone()),
+            |_| std::future::ready(()),
+        )
+        .await?;
+        rows.map(|row| row_to_event(&row)).collect()
+    }
+
     /// Every event whose recorded cause is `cause`, in id (== emission) order,
     /// drained whole. Answers from the `caused_by` column only: an event that
     /// merely followed `cause` in the log is not returned, because ordering is
@@ -578,6 +614,41 @@ mod tests {
             .expect("first");
         let err = db.event_append(&row("x", "r", "step_started")).await;
         assert!(matches!(err, Err(SettingsError::Backend(_))));
+    }
+
+    /// A named read returns only that run's rows carrying one of the names, in id order, and
+    /// no names reads nothing: a poll learns a run's state without decoding its whole log.
+    #[tokio::test]
+    async fn run_events_named_returns_only_the_named_rows_of_the_run() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        for (id, run, name) in [
+            ("a", "r1", "run_started"),
+            ("b", "r1", "step_started"),
+            ("c", "r2", "run_failed"),
+            ("d", "r1", "human_gate_waiting"),
+            ("e", "r1", "step_completed"),
+            ("f", "r1", "run_failed"),
+        ] {
+            db.event_append(&row(id, run, name)).await.expect("append");
+        }
+        let named = db
+            .run_events_named("r1", &["run_started", "run_failed", "human_gate_waiting"])
+            .await
+            .expect("named read");
+        let ids: Vec<_> = named.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["a", "d", "f"]);
+        assert!(
+            db.run_events_named("r1", &[])
+                .await
+                .expect("empty read")
+                .is_empty()
+        );
+        assert!(
+            db.run_events_named("no-such-run", &["run_started"])
+                .await
+                .expect("unknown run")
+                .is_empty()
+        );
     }
 
     /// Run filter isolates one run's stream; limit reports truncation.
