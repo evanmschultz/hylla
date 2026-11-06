@@ -1246,7 +1246,7 @@ async fn card_thread(head: &WorkHead, card: &NodeId) -> Result<CardThread, Kanba
                         answers.push(entry(head, head.node(&answer)?)?);
                     }
                     let caused_by = followed_up(head, &node.id)?;
-                    let (title, body) = head.card_question_words(sight, &node, card).await?;
+                    let (title, body) = head.card_question_words(&sight, &node, card).await?;
                     Ok((answers, caused_by, title, body))
                 }
                 .await;

@@ -4495,6 +4495,7 @@ mod tests {
                 "the answer must reach its addressed reader: {events:?}"
             );
             for event in answer_events {
+                assert_eq!(event.meta["answer_id"], answer.id.to_string());
                 let expected = if private_answer {
                     "Sent words"
                 } else {
