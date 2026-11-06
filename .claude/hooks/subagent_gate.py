@@ -1,6 +1,6 @@
 """subagent_gate.py — PreToolUse, Bash: a subagent may not run a git or gh WRITE verb.
 
-The orchestrator is the only actor that changes git history or the remote (HYLLA §6). A subagent's
+The orchestrator is the only actor that changes git history or the remote (shared constitution, read-only git). A subagent's
 tool call carries `agent_id` (or `agent_type`) in the hook input; for one, a command that runs a
 listed write is denied and every other command passes. The main session is never judged.
 
@@ -31,7 +31,7 @@ What is denied, and nothing more:
 
 A convenience, not a boundary (DL-288, DL-543): it reads a command string, so an alias already in a
 git or gh config, a script file or a program that runs git itself is invisible to it. The boundary
-is the effect-level compare after each dispatch (HYLLA §6).
+is the effect-level compare after each dispatch (orch constitution, effect compare).
 
 Every `git` or `gh` word in a segment is judged, not only the command word, so a launcher
 (`sudo`, `timeout`, `find -exec`) does not hide one. Payloads handed to another shell (`sh -c`,
@@ -583,7 +583,7 @@ def main() -> int:
     if not found:
         return 0
     return deny(f"`{found}` is refused for subagents: only the orchestrator changes git history "
-                "or the remote (HYLLA §6). Report what you need committed, merged or pushed to "
+                "or the remote (shared rule: non-orch agents use read-only git). Report what you need committed, merged or pushed to "
                 "the orchestrator; do not re-spell the command to get past this.")
 
 
