@@ -169,6 +169,126 @@ async fn real_app_board_specs_pass_against_the_real_desktop() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_addressed_bodies_record_received_without_graph_writes() {
+    use hylla_work::{
+        Author, DeclaredColumns, NewCard, NewQuestion, NewWorkNode, ReceiptStage, WorkEdgeKind,
+        WorkGraph, WorkLimits, WorkNodeKind,
+    };
+
+    let data = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("owned data");
+    let mut cascade = hylla_config::Cascade::new();
+    hylla_config::push_shipped_defaults(&mut cascade).expect("definitions");
+    let path = camino::Utf8PathBuf::from_path_buf(data.path().join("work.db")).expect("path");
+    let graph = WorkGraph::open_at(&path, &cascade)
+        .await
+        .expect("owned graph");
+    let card = graph
+        .create_card(
+            NewCard {
+                key: "realapp-received".into(),
+                author: Author::new("orch").expect("sender"),
+                title: "Receipt exposure".into(),
+                body: "Shared addressed details.".into(),
+                column: "backlog".into(),
+                to: vec!["developer".into()],
+            },
+            &DeclaredColumns::new(["backlog"]).expect("columns"),
+        )
+        .await
+        .expect("card");
+    let question = graph
+        .ask(
+            &card.id,
+            NewQuestion {
+                key: "realapp-received-question".into(),
+                author: Author::new("orch").expect("sender"),
+                title: "Receipt exposure".into(),
+                body: "Shared addressed details.".into(),
+                refs: Vec::new(),
+                to: vec!["developer".into()],
+                terminal: None,
+            },
+            &WorkLimits::resolve(&cascade).expect("limits"),
+            &[],
+        )
+        .await
+        .expect("question");
+    let comment = graph
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: "realapp-received-comment".into(),
+                author: Author::new("orch").expect("sender"),
+                body: "Visible but addressed to orch only.".into(),
+                to: vec!["orch".into()],
+            },
+            &[(WorkEdgeKind::On, card.id.clone())],
+        )
+        .await
+        .expect("comment");
+    let mark = graph.high_water().await.expect("before graph clock");
+    let mut sent_times = Vec::new();
+    for id in [&card.id, &question.id, &comment.id] {
+        let node = graph.node(id).await.expect("before receipt metadata");
+        sent_times.push((id.clone(), node.sent_at));
+    }
+    real_app::run_specs_on(
+        "real_app_addressed_bodies_record_received_without_graph_writes",
+        &["tests/real-app/board-received.test.ts"],
+        data.path(),
+        &[
+            (
+                "HYLLA_RECEIVED_CARD",
+                std::path::Path::new(card.id.as_str()),
+            ),
+            (
+                "HYLLA_RECEIVED_QUESTION",
+                std::path::Path::new(question.id.as_str()),
+            ),
+        ],
+    )
+    .await;
+    let reopened = WorkGraph::open_at(&path, &cascade)
+        .await
+        .expect("reopened graph");
+    assert_eq!(
+        reopened.high_water().await.expect("after graph clock"),
+        mark
+    );
+    for (id, sent_at) in sent_times {
+        assert_eq!(
+            reopened.node(&id).await.expect("durable item").sent_at,
+            sent_at,
+            "receipt metadata must not restamp {id}"
+        );
+    }
+    let receipts = reopened
+        .receipts_of(&[card.id.clone(), question.id.clone(), comment.id.clone()])
+        .await
+        .expect("durable receipt rows");
+    for id in [&card.id, &question.id] {
+        let rows = &receipts[id];
+        assert_eq!(
+            rows.len(),
+            1,
+            "one durable metadata receipt for {id}: {rows:?}"
+        );
+        assert_eq!(rows[0].stage, ReceiptStage::Received);
+        assert_eq!(rows[0].to.as_str(), "developer");
+    }
+    assert!(
+        receipts[&comment.id].is_empty(),
+        "foreign recipient is not acknowledged"
+    );
+    assert!(reopened
+        .nodes_of(WorkNodeKind::Receipt)
+        .await
+        .expect("graph receipts")
+        .is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_board_delivery_settings() {
     real_app::run_specs_as(
         "real_app_board_delivery_settings",

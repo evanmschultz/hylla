@@ -1422,7 +1422,10 @@ pub(crate) fn scope_high_water(
     branch: &str,
     reader_queries: Option<&AtomicU64>,
 ) -> Result<Snapshot, SqliteError> {
-    let mut high = 0_i64;
+    let mut high: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(floor),0) FROM graph_high_water_floors WHERE scope_kind=? AND artifact_id=? AND branch=?",
+        (scope_kind, artifact_id, branch), |row| row.get(0),
+    )?;
     for sql in HIGH_WATER_SQL {
         let mut stmt = conn.prepare_cached(sql)?;
         if let Some(counter) = reader_queries {
@@ -4881,7 +4884,9 @@ mod tests {
             );
         }
         assert!(
-            !plan.iter().any(|step| step.starts_with("SCAN ")),
+            !plan
+                .iter()
+                .any(|step| step.starts_with("SCAN ") && step != "SCAN CONSTANT ROW"),
             "a scan in {what}: {plan:?}"
         );
     }

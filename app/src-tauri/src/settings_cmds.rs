@@ -599,6 +599,22 @@ pub async fn hylla_kanban_card(
         .map_err(|e| e.to_string())
 }
 
+/// Records only bodies exposed in the person's open card.
+#[tauri::command]
+pub async fn hylla_card_viewed(
+    state: State<'_, HyllaState>,
+    request: hylla_fe_api::work_board::CardViewedRequest,
+) -> Result<hylla_fe_api::work_board::CardViewedOutcome, String> {
+    hylla_fe_api::work_board::kanban_card_viewed_now(
+        state.work(),
+        state.settings(),
+        &request,
+        &board_person()?,
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
 /// The Tauri leg of the devserver's `POST /card_delete`: deletes a board card
 /// with its thread.
 #[tauri::command]

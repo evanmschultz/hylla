@@ -259,6 +259,21 @@ impl Storage for CallCount {
         self.history_pairs.fetch_add(pairs.len(), Ordering::SeqCst);
         self.inner.get_node_pairs(scope, pairs).await
     }
+    async fn work_receipts_metadata(
+        &self,
+        scope: &Scope,
+        items: &[NodeId],
+        recipients: &[String],
+    ) -> Result<Vec<hylla_storage::WorkReceiptMetadata>, StorageError> {
+        self.call();
+        self.inner
+            .work_receipts_metadata(scope, items, recipients)
+            .await
+    }
+    async fn work_metadata_revision(&self, scope: &Scope) -> Result<i64, StorageError> {
+        self.call();
+        self.inner.work_metadata_revision(scope).await
+    }
     async fn work_recipient_removals(
         &self,
         scope: &Scope,
@@ -999,6 +1014,28 @@ async fn a_delete_between_the_node_and_edge_reads_is_not_half_seen() {
         thread(&during),
         Some((2, 1)),
         "the read pinned before the delete shows the card whole"
+    );
+    let historical = during
+        .free_cards
+        .iter()
+        .find(|card| card.id == target.as_str())
+        .unwrap();
+    assert!(historical.receipts_unavailable);
+    assert!(
+        historical.receipts.is_empty(),
+        "old graph content never receives current delivery state"
+    );
+    assert!(
+        historical
+            .comments
+            .iter()
+            .all(|entry| entry.receipts_unavailable && entry.receipts.is_empty())
+    );
+    assert!(
+        historical
+            .questions
+            .iter()
+            .all(|question| question.receipts_unavailable && question.receipts.is_empty())
     );
     let after = kanban_board(&work, &settings, None).await.unwrap();
     assert_eq!(thread(&after), None, "the next read shows it gone");

@@ -57,6 +57,16 @@ function When({ at }: { at: string }): ReactElement {
 export function DeliveryLine({ item }: { item: Sent }): ReactElement | null {
   const summaryId = useId();
   const { aliases } = useBoardNames();
+  if (item.delivery_metadata === "unavailable") {
+    return (
+      <p
+        data-testid="delivery-unavailable"
+        className="text-small text-muted-foreground"
+      >
+        Delivery metadata is unavailable for this graph version.
+      </p>
+    );
+  }
   const groups = deliveryGroups(item, aliases);
   if (groups.length === 0) return null;
   return (

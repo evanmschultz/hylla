@@ -15,6 +15,11 @@ pub mod blob;
 pub mod error;
 pub mod traits;
 mod work_embedding_job;
+mod work_metadata;
+pub use work_metadata::{
+    WorkCurrentMetadata, WorkNoticeMetadata, WorkNoticeMutation, WorkReceiptMetadata,
+    WorkReceiptMetadataWrite, WorkReceiptStage,
+};
 
 pub use work_embedding_job::{
     WorkEmbeddingAcceptedBatch, WorkEmbeddingCoverageKey, WorkEmbeddingDeclarationId,

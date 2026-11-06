@@ -37,6 +37,7 @@ pub mod vector;
 mod work_embedding_jobs;
 pub use board_embedding_settings::{BoardEmbeddingPublicationError, BoardEmbeddingSettings};
 pub use work_embedding_jobs::BoardEmbeddingPublication;
+mod work_metadata;
 mod work_receipts;
 #[cfg(test)]
 mod write_cost_tests;
@@ -2127,6 +2128,73 @@ impl Storage for SqliteStorage {
         now_ms: i64,
     ) -> Result<Option<hylla_storage::WorkEmbeddingJobResult>, StorageError> {
         SqliteStorage::work_embedding_result(self, fence, attempt_uuid, now_ms)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn work_notices_metadata(
+        &self,
+        scope: &Scope,
+    ) -> Result<Vec<hylla_storage::WorkNoticeMetadata>, StorageError> {
+        SqliteStorage::work_notices_metadata(self, scope)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn work_metadata_revision(&self, scope: &Scope) -> Result<i64, StorageError> {
+        SqliteStorage::work_metadata_revision(self, scope)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn work_receipts_metadata(
+        &self,
+        scope: &Scope,
+        items: &[NodeId],
+        recipients: &[String],
+    ) -> Result<Vec<hylla_storage::WorkReceiptMetadata>, StorageError> {
+        SqliteStorage::work_receipts_metadata(self, scope, items, recipients)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn work_current_metadata(
+        &self,
+        scope: &Scope,
+    ) -> Result<hylla_storage::WorkCurrentMetadata, StorageError> {
+        SqliteStorage::work_current_metadata(self, scope)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn write_work_receipt_metadata(
+        &self,
+        scope: &Scope,
+        rows: &[hylla_storage::WorkReceiptMetadata],
+    ) -> Result<Vec<hylla_storage::WorkReceiptMetadataWrite>, StorageError> {
+        SqliteStorage::write_work_receipt_metadata(self, scope, rows)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn write_work_viewed_receipts(
+        &self,
+        scope: &Scope,
+        card: &NodeId,
+        rows: &[hylla_storage::WorkReceiptMetadata],
+        accepted: &[String],
+    ) -> Result<Vec<hylla_storage::WorkReceiptMetadataWrite>, StorageError> {
+        SqliteStorage::write_work_viewed_receipts(self, scope, card, rows, accepted)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn mutate_work_notice_metadata(
+        &self,
+        scope: &Scope,
+        mutation: hylla_storage::WorkNoticeMutation,
+    ) -> Result<usize, StorageError> {
+        SqliteStorage::mutate_work_notice_metadata(self, scope, mutation)
             .await
             .map_err(StorageError::from)
     }

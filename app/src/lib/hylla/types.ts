@@ -1931,6 +1931,8 @@ export interface KanbanTag {
 
 /** One stored version of a card — mirror of `hylla_fe_api::KanbanCardVersion`. */
 export interface KanbanCardVersion {
+  /** Delivery metadata is current only, never inferred from a graph version. */
+  delivery_metadata?: "unavailable";
   version: string;
   author: string;
   title: string | null;

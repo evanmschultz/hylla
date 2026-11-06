@@ -224,6 +224,7 @@ async fn recovery_control_unchanged_committed_band() {
 async fn recovery_control_fixture_notice_creation_and_retirement() {
     let f = fixture().await;
     let first = band(&f.graph).await;
+    let baseline = recovery_oracle::metadata_checkpoint(&f.graph).await;
     let input = notice(f.comment.id.as_str());
     let key = input.key;
     f.graph
@@ -231,21 +232,12 @@ async fn recovery_control_fixture_notice_creation_and_retirement() {
         .await
         .expect("fixture Notice creation");
     let added = band(&f.graph).await;
-    assert_eq!(added, first + 1, "ORACLE_SETUP: Notice creation band");
-    let head = f
-        .graph
-        .head_at(Snapshot::committed(added).expect("added band"))
-        .await
-        .expect("Notice head");
-    let ids = head.ids_of(WorkNodeKind::Notice);
-    assert_eq!(ids.len(), 1, "ORACLE_SETUP: one Notice");
-    let row = head.node(&ids[0]).expect("Notice row");
+    assert_eq!(added, first, "ORACLE_SETUP: Notice preserves graph band");
+    let created = recovery_oracle::metadata_checkpoint(&f.graph).await;
+    assert_eq!(created.revision, baseline.revision + 1);
+    assert_eq!(created.notices.len(), 1, "ORACLE_SETUP: one Notice");
     assert_eq!(
-        row.notice
-            .as_ref()
-            .expect("Notice payload")
-            .question_id
-            .as_deref(),
+        created.notices[0].record.question_id.as_deref(),
         Some(f.comment.id.as_str()),
         "ORACLE_SETUP: fixture Notice target"
     );
@@ -254,20 +246,27 @@ async fn recovery_control_fixture_notice_creation_and_retirement() {
         .await
         .expect("fixture Notice retirement");
     let last = band(&f.graph).await;
-    assert_eq!(last, added + 1, "ORACLE_SETUP: Notice retirement band");
-    expect_band(&f, first, &[], &[on(&f)]).await;
-    expect_band(&f, added, &[row], &[on(&f)]).await;
-    expect_band(&f, last, &[], &[on(&f)]).await;
-    assert!(
-        check(&f, first, last).await.is_ok(),
-        "ORACLE_CONTROL: fixture Notice lifecycle rejected"
+    assert_eq!(
+        last, added,
+        "ORACLE_SETUP: Notice retirement preserves graph band"
     );
+    let retired = recovery_oracle::metadata_checkpoint(&f.graph).await;
+    assert_eq!(retired.revision, created.revision + 1);
+    assert!(retired.notices.is_empty());
+    expect_band(&f, first, &[], &[on(&f)]).await;
+    recovery_oracle::check_recovery_with_checkpoints(
+        &f.graph,
+        &evidence(first, last, &f),
+        &[baseline, created, retired],
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn recovery_control_rejects_transient_forbidden_row_between_equal_endpoints() {
     let f = fixture().await;
     let first = band(&f.graph).await;
+    let baseline = recovery_oracle::metadata_checkpoint(&f.graph).await;
     let input = notice("hylla.work@main/comment/not-the-fixture");
     let key = input.key;
     f.graph
@@ -275,27 +274,42 @@ async fn recovery_control_rejects_transient_forbidden_row_between_equal_endpoint
         .await
         .expect("foreign Notice creation");
     let middle = band(&f.graph).await;
-    assert_eq!(middle, first + 1, "ORACLE_SETUP: transient creation band");
-    let head = f
-        .graph
-        .head_at(Snapshot::committed(middle).expect("middle band"))
-        .await
-        .expect("transient head");
-    let ids = head.ids_of(WorkNodeKind::Notice);
-    assert_eq!(ids.len(), 1, "ORACLE_SETUP: one transient Notice");
-    let row = head.node(&ids[0]).expect("foreign Notice row");
+    assert_eq!(
+        middle, first,
+        "ORACLE_SETUP: transient notice preserves graph band"
+    );
+    let created = recovery_oracle::metadata_checkpoint(&f.graph).await;
+    assert_eq!(created.revision, baseline.revision + 1);
+    assert_eq!(
+        created.notices.len(),
+        1,
+        "ORACLE_SETUP: one transient Notice"
+    );
+    assert_eq!(created.notices[0].key, key);
     f.graph
         .notices_clear(&[key])
         .await
         .expect("foreign Notice retirement");
     let last = band(&f.graph).await;
-    assert_eq!(last, middle + 1, "ORACLE_SETUP: transient retirement band");
+    assert_eq!(
+        last, middle,
+        "ORACLE_SETUP: transient retirement preserves graph band"
+    );
+    let retired = recovery_oracle::metadata_checkpoint(&f.graph).await;
+    assert_eq!(retired.revision, created.revision + 1);
+    assert_eq!(
+        baseline.notices, retired.notices,
+        "equal endpoints must not hide transient state"
+    );
     expect_band(&f, first, &[], &[on(&f)]).await;
-    expect_band(&f, middle, &[row], &[on(&f)]).await;
-    expect_band(&f, last, &[], &[on(&f)]).await;
-    let panic = check(&f, first, last)
-        .await
-        .expect_err("ORACLE_CONTROL: transient forbidden row accepted");
+    let panic = AssertUnwindSafe(recovery_oracle::check_recovery_with_checkpoints(
+        &f.graph,
+        &evidence(first, last, &f),
+        &[baseline, created, retired],
+    ))
+    .catch_unwind()
+    .await
+    .expect_err("ORACLE_CONTROL: transient forbidden row accepted");
     let message = panic
         .downcast_ref::<String>()
         .map(String::as_str)

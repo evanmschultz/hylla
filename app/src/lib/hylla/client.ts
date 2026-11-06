@@ -917,6 +917,10 @@ export interface HyllaClient {
    * board. The id of anything that is not a card is refused.
    */
   kanbanCard(cardId: string): Promise<KanbanCardRead>;
+  kanbanCardViewed(request: {
+    card_id: string;
+    item_ids: string[];
+  }): Promise<{ received: string[] }>;
   /**
    * What changed on the board after the reader's `since`: the light list
    * (threads' texts left for {@link kanbanCard}), then only changes. An
@@ -1825,6 +1829,16 @@ class HyllaTransportClient implements HyllaClient {
     return t.kind === "tauri"
       ? tauriInvoke("hylla_kanban_card", { cardId })
       : httpRequest(t.baseUrl, "/kanban_card", { query: { id: cardId } });
+  }
+
+  async kanbanCardViewed(request: {
+    card_id: string;
+    item_ids: string[];
+  }): Promise<{ received: string[] }> {
+    const t = this.transport;
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_card_viewed", { request })
+      : httpRequest(t.baseUrl, "/card_viewed", { body: request });
   }
 
   async kanbanBoardSince(

@@ -824,6 +824,65 @@ impl Storage for Faulty {
         self.inner.ensure_work_receipt_schema().await
     }
 
+    async fn work_receipts_metadata(
+        &self,
+        scope: &Scope,
+        items: &[NodeId],
+        recipients: &[String],
+    ) -> Result<Vec<hylla_storage::WorkReceiptMetadata>, StorageError> {
+        self.inner
+            .work_receipts_metadata(scope, items, recipients)
+            .await
+    }
+
+    async fn work_notices_metadata(
+        &self,
+        scope: &Scope,
+    ) -> Result<Vec<hylla_storage::WorkNoticeMetadata>, StorageError> {
+        self.inner.work_notices_metadata(scope).await
+    }
+
+    async fn work_metadata_revision(&self, scope: &Scope) -> Result<i64, StorageError> {
+        self.inner.work_metadata_revision(scope).await
+    }
+
+    async fn work_current_metadata(
+        &self,
+        scope: &Scope,
+    ) -> Result<hylla_storage::WorkCurrentMetadata, StorageError> {
+        self.inner.work_current_metadata(scope).await
+    }
+
+    async fn write_work_receipt_metadata(
+        &self,
+        scope: &Scope,
+        rows: &[hylla_storage::WorkReceiptMetadata],
+    ) -> Result<Vec<hylla_storage::WorkReceiptMetadataWrite>, StorageError> {
+        self.inner.write_work_receipt_metadata(scope, rows).await
+    }
+
+    async fn write_work_viewed_receipts(
+        &self,
+        scope: &Scope,
+        card: &NodeId,
+        rows: &[hylla_storage::WorkReceiptMetadata],
+        accepted: &[String],
+    ) -> Result<Vec<hylla_storage::WorkReceiptMetadataWrite>, StorageError> {
+        self.inner
+            .write_work_viewed_receipts(scope, card, rows, accepted)
+            .await
+    }
+
+    async fn mutate_work_notice_metadata(
+        &self,
+        scope: &Scope,
+        mutation: hylla_storage::WorkNoticeMutation,
+    ) -> Result<usize, StorageError> {
+        self.inner
+            .mutate_work_notice_metadata(scope, mutation)
+            .await
+    }
+
     async fn work_receipt_projection_state(
         &self,
         scope: &Scope,
@@ -1089,6 +1148,90 @@ mod tests {
             futures::TryStreamExt::try_collect(faulty.nodes(NodeQuery::default())).await;
         assert!(matches!(
             rows,
+            Err(StorageError::ReadOnlyView { method: "nodes" })
+        ));
+    }
+
+    #[tokio::test]
+    async fn the_fault_wrapper_forwards_current_metadata_with_a_row_fault_armed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("work.db")).unwrap();
+        let mut cascade = hylla_config::Cascade::new();
+        cascade.push(
+            hylla_config::Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML).unwrap(),
+        );
+        let storage = hylla_work::open_sqlite_at(&path, &cascade).await.unwrap();
+        let faulty = Arc::new(Faulty::over(Arc::new(storage)));
+        let work = hylla_work::WorkGraph::from_storage(Arc::clone(&faulty) as Arc<dyn Storage>)
+            .await
+            .unwrap();
+        let item = work
+            .create(
+                hylla_work::NewWorkNode {
+                    kind: hylla_work::WorkNodeKind::Card,
+                    key: "metadata-forwarding".into(),
+                    author: hylla_work::Author::new("writer").unwrap(),
+                    body: "real metadata forwarding".into(),
+                    to: vec!["reader".into()],
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        work.record_receipt(
+            &item.id,
+            &hylla_work::Author::new("reader").unwrap(),
+            hylla_work::ReceiptStage::Received,
+        )
+        .await
+        .unwrap();
+        drop(work);
+        let mut faulty = Arc::try_unwrap(faulty).ok().expect("owned wrapper");
+        faulty.nodes = Some(RowFault::Refuse("nodes"));
+        let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").unwrap());
+        let revision = faulty.work_metadata_revision(&scope).await.unwrap();
+        let rows = faulty
+            .work_receipts_metadata(&scope, std::slice::from_ref(&item.id), &["reader".into()])
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        let current = faulty.work_current_metadata(&scope).await.unwrap();
+        assert_eq!(current.revision, revision);
+        assert_eq!(current.receipts, rows);
+        assert!(
+            faulty
+                .work_notices_metadata(&scope)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let writes = faulty
+            .write_work_receipt_metadata(&scope, &rows)
+            .await
+            .unwrap();
+        assert_eq!(writes.len(), 1);
+        assert!(!writes[0].written);
+        assert_eq!(writes[0].receipt, rows[0]);
+        assert_eq!(
+            faulty
+                .mutate_work_notice_metadata(
+                    &scope,
+                    hylla_storage::WorkNoticeMutation::Clear(vec![
+                        "11111111-1111-4111-8111-111111111111".into()
+                    ])
+                )
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            faulty.work_metadata_revision(&scope).await.unwrap(),
+            revision
+        );
+        let read: Result<Vec<_>, _> =
+            futures::TryStreamExt::try_collect(faulty.nodes(NodeQuery::default())).await;
+        assert!(matches!(
+            read,
             Err(StorageError::ReadOnlyView { method: "nodes" })
         ));
     }

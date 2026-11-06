@@ -1082,6 +1082,10 @@ pub struct KanbanFreeCard {
     /// How far the card has got with each recipient, in the order recorded.
     #[serde(default)]
     pub receipts: Vec<KanbanReceipt>,
+    /// True when this graph version has no captured current delivery state.
+    /// Empty receipts then mean unavailable, not unread.
+    #[serde(default)]
+    pub receipts_unavailable: bool,
     /// Pinned to the top of its column in every sort.
     #[serde(default)]
     pub pinned: bool,
@@ -1307,6 +1311,10 @@ pub struct KanbanEntry {
     /// How far it has got with each recipient, in the order recorded.
     #[serde(default)]
     pub receipts: Vec<KanbanReceipt>,
+    /// True when this graph version has no captured current delivery state.
+    /// Empty receipts then mean unavailable, not unread.
+    #[serde(default)]
+    pub receipts_unavailable: bool,
     /// On the answer to a settings request, the person's decision.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings_decision: Option<KanbanSettingsDecision>,
@@ -1424,6 +1432,10 @@ pub struct KanbanQuestion {
     /// As [`KanbanEntry::receipts`].
     #[serde(default)]
     pub receipts: Vec<KanbanReceipt>,
+    /// True when this graph version has no captured current delivery state.
+    /// Empty receipts then mean unavailable, not unread.
+    #[serde(default)]
+    pub receipts_unavailable: bool,
     /// The settings change this question asks the person to approve; `None`
     /// on every other question. Such a question is answered only by
     /// [`CardAnswerRequest::decision`].
@@ -1799,6 +1811,8 @@ pub struct CardReparentRequest {
 /// One stored version of a card.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KanbanCardVersion {
+    /// Delivery metadata has no history and is unavailable on stored graph versions.
+    pub delivery_metadata: String,
     /// The version's id.
     pub version: String,
     /// Who wrote it.

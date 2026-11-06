@@ -34,6 +34,8 @@ async fn receipt_batches_are_atomic_idempotent_and_converge_when_overlapping() {
     let c = comment(&work, &on, "c", "developer", &["orchestrator"]).await;
     let recipient = who("orchestrator");
     let before = work.cas_commit_count().expect("owned adapter");
+    let mark = work.high_water().await.expect("graph mark");
+    let revision = work.metadata_revision().await.expect("metadata revision");
     let first = work
         .record_receipts(
             &[a.id.clone(), b.id.clone()],
@@ -43,7 +45,12 @@ async fn receipt_batches_are_atomic_idempotent_and_converge_when_overlapping() {
         .await
         .expect("batch");
     assert!(first.iter().all(|receipt| receipt.written));
-    assert_eq!(work.cas_commit_count().expect("owned adapter") - before, 1);
+    assert_eq!(work.cas_commit_count().expect("owned adapter"), before);
+    assert_eq!(work.high_water().await.expect("graph unchanged"), mark);
+    assert_eq!(
+        work.metadata_revision().await.expect("metadata revision"),
+        revision + 1
+    );
     let repeated = work
         .record_receipts(
             &[a.id.clone(), b.id.clone()],
@@ -54,7 +61,12 @@ async fn receipt_batches_are_atomic_idempotent_and_converge_when_overlapping() {
         .expect("repeat");
     assert!(repeated.iter().all(|receipt| !receipt.written));
     assert_eq!(first[0].node, repeated[0].node);
-    assert_eq!(work.cas_commit_count().expect("owned adapter") - before, 1);
+    assert_eq!(work.cas_commit_count().expect("owned adapter"), before);
+    assert_eq!(work.high_water().await.expect("graph unchanged"), mark);
+    assert_eq!(
+        work.metadata_revision().await.expect("metadata revision"),
+        revision + 1
+    );
     let rival = open(&dir).await;
     let left_ids = [a.id.clone(), c.id.clone()];
     let right_ids = [b.id.clone(), c.id.clone()];
@@ -64,14 +76,44 @@ async fn receipt_batches_are_atomic_idempotent_and_converge_when_overlapping() {
     );
     assert_eq!(left.expect("left").len(), 2);
     assert_eq!(right.expect("right").len(), 2);
+    assert_eq!(
+        work.metadata_revision().await.expect("overlapping batches"),
+        revision + 3
+    );
+    assert_eq!(work.high_water().await.expect("graph unchanged"), mark);
+    assert_eq!(work.cas_commit_count().expect("owned adapter"), before);
+    let delivered = work
+        .receipts_of(&[a.id.clone(), b.id.clone(), c.id.clone()])
+        .await
+        .expect("converged receipts");
+    for id in [&a.id, &b.id, &c.id] {
+        assert_eq!(
+            delivered[id]
+                .iter()
+                .filter(|row| row.stage == ReceiptStage::Delivered)
+                .count(),
+            1
+        );
+    }
     let invalid = work.id_for(WorkNodeKind::Comment, "missing").expect("id");
     let before = work.cas_commit_count().expect("owned adapter");
+    let revision = work
+        .metadata_revision()
+        .await
+        .expect("before invalid batch");
     assert!(
         work.record_receipts(&[c.id.clone(), invalid], &recipient, ReceiptStage::Received)
             .await
             .is_err()
     );
     assert_eq!(work.cas_commit_count().expect("owned adapter"), before);
+    assert_eq!(
+        work.metadata_revision()
+            .await
+            .expect("rejected batch revision"),
+        revision
+    );
+    assert_eq!(work.high_water().await.expect("graph unchanged"), mark);
     assert!(
         work.receipts_of(std::slice::from_ref(&c.id))
             .await
@@ -277,9 +319,8 @@ async fn an_answer_and_a_follow_up_go_to_the_asker_by_default() {
     assert_eq!(followed.to, names(&["orchestrator"]));
 }
 
-/// Each (item, recipient, stage) is one receipt node, written once: a second
-/// write returns the first and writes nothing, and the two stages are two
-/// nodes so the history of both is kept.
+/// Each literal item/recipient/stage key keeps its first acknowledgment.
+/// Distinct stages remain distinct current metadata records.
 #[tokio::test]
 async fn a_receipt_is_written_once_per_item_recipient_and_stage() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -416,9 +457,20 @@ async fn a_card_delete_takes_its_receipts_and_does_not_ask_to_have_seen_them() {
         .await
         .expect("the thread the person saw is the items, not their receipts");
     for id in &receipts {
-        assert!(deleted.nodes.contains(id), "{id} closes with the card");
+        assert!(
+            !deleted.nodes.contains(id),
+            "{id} is metadata, not a retired graph node"
+        );
         assert!(work.node(id).await.is_err());
     }
+    let current = work
+        .receipts_of(&[on.id.clone(), said.id.clone()])
+        .await
+        .expect("current receipts");
+    assert!(
+        current.values().all(Vec::is_empty),
+        "deletion removes current metadata atomically"
+    );
     let open_edges: Vec<_> = work
         .storage()
         .edges(EdgeQuery::default())

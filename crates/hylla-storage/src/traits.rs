@@ -2981,6 +2981,66 @@ pub trait Storage: Send + Sync {
         Err(StorageError::WorkEmbeddingJobUnsupported)
     }
 
+    /// Narrow delivery state for selected items and literal recipient names.
+    async fn work_receipts_metadata(
+        &self,
+        _scope: &Scope,
+        _items: &[NodeId],
+        _recipients: &[String],
+    ) -> Result<Vec<crate::WorkReceiptMetadata>, StorageError> {
+        Err(StorageError::WorkReceiptProjectionUnsupported)
+    }
+
+    /// Bell state without unrelated delivery receipts.
+    async fn work_notices_metadata(
+        &self,
+        _scope: &Scope,
+    ) -> Result<Vec<crate::WorkNoticeMetadata>, StorageError> {
+        Err(StorageError::WorkReceiptProjectionUnsupported)
+    }
+
+    /// Cheap invalidation token for delivery queues; never a graph snapshot.
+    async fn work_metadata_revision(&self, _scope: &Scope) -> Result<i64, StorageError> {
+        Err(StorageError::WorkReceiptProjectionUnsupported)
+    }
+
+    /// Current Work state, read atomically and never interpreted at a graph pin.
+    async fn work_current_metadata(
+        &self,
+        _scope: &Scope,
+    ) -> Result<crate::WorkCurrentMetadata, StorageError> {
+        Err(StorageError::WorkReceiptProjectionUnsupported)
+    }
+
+    /// Validates all receipt targets before an atomic first-write-wins batch.
+    async fn write_work_receipt_metadata(
+        &self,
+        _scope: &Scope,
+        _rows: &[crate::WorkReceiptMetadata],
+    ) -> Result<Vec<crate::WorkReceiptMetadataWrite>, StorageError> {
+        Err(StorageError::WorkReceiptProjectionUnsupported)
+    }
+
+    /// Person-view receipts: membership and trusted recipient names are checked in the write transaction.
+    async fn write_work_viewed_receipts(
+        &self,
+        _scope: &Scope,
+        _card: &NodeId,
+        _rows: &[crate::WorkReceiptMetadata],
+        _accepted: &[String],
+    ) -> Result<Vec<crate::WorkReceiptMetadataWrite>, StorageError> {
+        Err(StorageError::WorkReceiptProjectionUnsupported)
+    }
+
+    /// Mutates only current bell state, without a graph write or snapshot change.
+    async fn mutate_work_notice_metadata(
+        &self,
+        _scope: &Scope,
+        _mutation: crate::WorkNoticeMutation,
+    ) -> Result<usize, StorageError> {
+        Err(StorageError::WorkReceiptProjectionUnsupported)
+    }
+
     /// Initializes derived receipt storage only for a Work store.
     async fn ensure_work_receipt_schema(&self) -> Result<(), StorageError> {
         Err(StorageError::WorkReceiptProjectionUnsupported)

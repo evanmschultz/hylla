@@ -66,6 +66,173 @@ fn new_card(key: &str) -> hylla_work::NewCard {
     }
 }
 
+#[tokio::test]
+async fn fetching_a_card_never_acknowledges_the_persons_items() {
+    let dir = tempfile::tempdir().expect("owned work fixture");
+    let work = work_on_disk(dir.path()).await;
+    let settings = settings().await;
+    let mut declared = new_card("prefetch-is-not-viewed");
+    declared.to = vec!["developer".to_owned()];
+    let card = work
+        .create_card(
+            declared,
+            &hylla_work::DeclaredColumns::new(["todo"]).unwrap(),
+        )
+        .await
+        .expect("card");
+    let mut addressed = comment("unviewed-comment", "Not shown to the person yet");
+    addressed.to = vec!["developer".to_owned()];
+    let entry = work
+        .create(addressed, &[(WorkEdgeKind::On, card.id.clone())])
+        .await
+        .expect("comment");
+    let items = [card.id.clone(), entry.id.clone()];
+    let mark = work.high_water().await.expect("graph mark");
+    let revision = work.metadata_revision().await.expect("metadata revision");
+    for _ in 0..2 {
+        crate::work_board::kanban_card_now(&work, &settings, card.id.as_str())
+            .await
+            .expect("whole card prefetch");
+        kanban_card(&work, card.id.as_str())
+            .await
+            .expect("card read");
+    }
+    assert_eq!(work.high_water().await.expect("unchanged mark"), mark);
+    assert_eq!(
+        work.metadata_revision().await.expect("unchanged metadata"),
+        revision
+    );
+    let receipts = work
+        .receipts_of(&items)
+        .await
+        .expect("actual metadata rows");
+    assert!(
+        receipts.values().all(Vec::is_empty),
+        "a fetch is not a view: {receipts:?}"
+    );
+}
+
+#[tokio::test]
+async fn viewed_items_are_atomic_addressed_current_metadata() {
+    use crate::work_board::{CardViewedRequest, kanban_card_viewed};
+    let dir = tempfile::tempdir().expect("owned fixture");
+    let work = work_on_disk(dir.path()).await;
+    let columns = hylla_work::DeclaredColumns::new(["todo"]).unwrap();
+    let card = work.create_card(new_card("shown"), &columns).await.unwrap();
+    let other = work
+        .create_card(new_card("foreign"), &columns)
+        .await
+        .unwrap();
+    let person = Author::new("developer").unwrap();
+    let mut addressed = comment("shown-item", "exposed body");
+    addressed.to = vec!["developer".into()];
+    let item = work
+        .create(addressed.clone(), &[(WorkEdgeKind::On, card.id.clone())])
+        .await
+        .unwrap();
+    addressed.key = "foreign-item".into();
+    let foreign = work
+        .create(addressed, &[(WorkEdgeKind::On, other.id.clone())])
+        .await
+        .unwrap();
+    let agent = work
+        .create(
+            comment("agent-only", "not addressed"),
+            &[(WorkEdgeKind::On, card.id.clone())],
+        )
+        .await
+        .unwrap();
+    let mark = work.high_water().await.unwrap();
+    let revision = work.metadata_revision().await.unwrap();
+    let request = |ids: Vec<String>| CardViewedRequest {
+        card_id: card.id.to_string(),
+        item_ids: ids,
+    };
+    let mut errors = Vec::new();
+    for offender in [
+        foreign.id.to_string(),
+        agent.id.to_string(),
+        "hylla.work@main/comment/missing".into(),
+        "another.artifact@main/comment/foreign".into(),
+    ] {
+        errors.push(
+            kanban_card_viewed(
+                &work,
+                &request(vec![item.id.to_string(), offender]),
+                &person,
+            )
+            .await
+            .unwrap_err()
+            .to_string(),
+        );
+        assert_eq!(work.metadata_revision().await.unwrap(), revision);
+        assert!(
+            work.receipts_of(std::slice::from_ref(&item.id))
+                .await
+                .unwrap()[&item.id]
+                .is_empty()
+        );
+    }
+    assert!(
+        errors.windows(2).all(|pair| pair[0] == pair[1]),
+        "sealed refusal: {errors:?}"
+    );
+    let wrong_card = CardViewedRequest {
+        card_id: other.id.to_string(),
+        item_ids: vec![item.id.to_string()],
+    };
+    assert!(
+        kanban_card_viewed(&work, &wrong_card, &person)
+            .await
+            .is_err()
+    );
+    assert_eq!(work.metadata_revision().await.unwrap(), revision);
+    let read = kanban_card_viewed(
+        &work,
+        &request(vec![item.id.to_string(), item.id.to_string()]),
+        &person,
+    )
+    .await
+    .unwrap();
+    assert_eq!(read.received, vec![item.id.to_string()]);
+    let first = work
+        .receipts_of(std::slice::from_ref(&item.id))
+        .await
+        .unwrap()[&item.id][0]
+        .clone();
+    kanban_card_viewed(&work, &request(vec![item.id.to_string()]), &person)
+        .await
+        .unwrap();
+    let second = work
+        .receipts_of(std::slice::from_ref(&item.id))
+        .await
+        .unwrap()[&item.id][0]
+        .clone();
+    assert_eq!(first.at, second.at);
+    assert_eq!(first.to, "developer");
+    assert_eq!(first.stage, ReceiptStage::Received);
+    assert_eq!(work.metadata_revision().await.unwrap(), revision + 1);
+    assert_eq!(work.high_water().await.unwrap(), mark);
+    let private_columns = hylla_work::DeclaredColumns::new(["drafts"]).unwrap();
+    let mut private = new_card("person-private");
+    private.column = "drafts".into();
+    private.to = vec!["developer".into()];
+    let private = work.create_card(private, &private_columns).await.unwrap();
+    let own_private = CardViewedRequest {
+        card_id: private.id.to_string(),
+        item_ids: vec![private.id.to_string()],
+    };
+    kanban_card_viewed(&work, &own_private, &person)
+        .await
+        .expect("the trusted person sees private columns");
+    assert!(
+        serde_json::from_value::<CardViewedRequest>(serde_json::json!({
+            "card_id": card.id, "item_ids": [item.id], "recipient": "orch", "stage": "delivered"
+        }))
+        .is_err()
+    );
+}
+
 fn comment(key: &str, body: &str) -> NewWorkNode {
     NewWorkNode {
         kind: WorkNodeKind::Comment,

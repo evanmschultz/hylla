@@ -194,8 +194,21 @@ async fn every_kind_of_item_stores_its_writers_id() {
         .await
         .expect("receipts")[&said.id][0]
         .clone();
-    let row = head_node(&files, &receipt.id).await;
-    assert_eq!(row.author.id(), Some(person.as_str()));
+    let reader = files.reader().await;
+    let scope = hylla_model::Scope::Artifact(
+        hylla_model::ArtifactRef::new("hylla.work", "main").expect("work scope"),
+    );
+    let metadata = reader
+        .storage()
+        .work_current_metadata(&scope)
+        .await
+        .expect("metadata");
+    let row = metadata
+        .receipts
+        .iter()
+        .find(|row| row.id == receipt.id)
+        .expect("receipt metadata");
+    assert_eq!(row.author_id.as_deref(), Some(person.as_str()));
 }
 
 /// The kept id row of a writer that never bound a session, as stored.

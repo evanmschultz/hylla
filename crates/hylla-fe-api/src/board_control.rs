@@ -222,6 +222,7 @@ pub async fn kanban_card_history(
         .map_err(CardChangeError::Work)?
         .into_iter()
         .map(|v| KanbanCardVersion {
+            delivery_metadata: "unavailable".to_owned(),
             version: v.node.uuid.to_string(),
             author: v.node.author.as_str().to_owned(),
             title: v.node.title,

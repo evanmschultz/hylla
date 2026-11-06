@@ -6173,7 +6173,7 @@ impl HyllaServer {
             selected_count += batch.len();
             let selected: std::collections::HashSet<_> = batch.iter().cloned().collect();
             let mut head = work
-                .recipient_items_head_at(batch, at)
+                .recipient_items_head_for_at(batch, &names, at)
                 .await
                 .map_err(|source| CardToolError::work(TOOL, source))?;
             let settings_before = match &self.settings {
@@ -8063,8 +8063,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pending_reports_corrupt_projection_without_hiding_unrelated_items() {
-        use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
+    async fn pending_refuses_selected_corrupt_metadata_without_reading_foreign_receipts() {
+        use hylla_model::{ArtifactRef, Scope};
         use hylla_work::ReceiptStage;
 
         let dir = tempfile::tempdir().expect("fixture");
@@ -8105,27 +8105,49 @@ mod tests {
             .await
             .expect("receipt");
         let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
-        let mut row = work
-            .storage()
-            .get_node(&scope, &receipt.node.id)
-            .await
-            .expect("row");
-        row.core.content = Some("{".into());
-        row.version = SnapshotWindow::open(
-            Snapshot::committed(
-                work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1,
-            )
-            .expect("next"),
+        let pin = work.high_water().await.expect("graph pin");
+        assert_eq!(
+            work.storage()
+                .work_current_metadata(&scope)
+                .await
+                .expect("valid metadata control")
+                .receipts
+                .len(),
+            1
         );
-        work.storage()
-            .apply(ChangeSet {
-                scope,
-                nodes: vec![row],
-                edges: vec![],
-                evict_file_paths: vec![],
-            })
-            .await
-            .expect("corrupt legacy receipt");
+        assert_eq!(
+            hylla_test_support::sqlite_fault::damage_with(
+                &dir.path().join("work.db"),
+                "INSERT INTO work_current_receipts(scope_kind,artifact_id,branch,id,uuid,item,recipient,stage,author_id,at) SELECT scope_kind,artifact_id,'foreign',id,uuid,item,recipient,stage,author_id,'not-a-time' FROM work_current_receipts",
+            ),
+            1
+        );
+        assert_eq!(
+            work.storage()
+                .work_current_metadata(&scope)
+                .await
+                .expect("foreign-scope corruption is excluded")
+                .receipts
+                .len(),
+            1
+        );
+        assert_eq!(
+            hylla_test_support::sqlite_fault::damage_with(
+                &dir.path().join("work.db"),
+                "UPDATE work_current_receipts SET at='not-a-time' WHERE branch='main' AND recipient='someone-else'",
+            ),
+            1,
+        );
+        assert!(
+            work.storage().work_current_metadata(&scope).await.is_err(),
+            "an explicit full metadata read must detect the corrupt foreign receipt"
+        );
+        assert_eq!(
+            work.high_water()
+                .await
+                .expect("metadata has no graph clock"),
+            pin
+        );
         let bound = server(Some(work), None).await.with_board_channel(
             crate::board_channel::BoardChannel::new(
                 std::time::Duration::from_millis(1),
@@ -8148,19 +8170,15 @@ mod tests {
                 .any(|entry| entry.item_id == item.id.as_str())
         );
         let lines = logged.0.lock().expect("log").clone();
-        super::bulk_read_tests::assert_logged(&lines, receipt.node.id.as_str());
-        let warning = output.receipt_projection_warning.expect("visible warning");
         assert!(
-            warning.contains("receipt projection not ready"),
-            "{warning}"
+            lines
+                .iter()
+                .all(|line| !line.contains(receipt.node.id.as_str())),
+            "a scoped read must not disclose a foreign receipt"
         );
-        // A session reads this in a successful reply, and the row may be on a
-        // card it has no access to.
-        assert!(!warning.contains(receipt.node.id.as_str()), "{warning}");
-        assert_eq!(
-            warning,
-            "receipt projection not ready: board data failed a check; the server log has the detail",
-            "a fixed warning holds no reason"
+        assert!(
+            output.receipt_projection_warning.is_none(),
+            "foreign receipt payloads are outside this recipient's metadata read"
         );
         let work = bound.work_for("hylla_board_pending").expect("work");
         let before = work.reader_payload_row_count().expect("counter");
@@ -8169,10 +8187,7 @@ mod tests {
                 .run_board_pending(BoardPendingParams::default())
                 .await
                 .expect("repeat pending");
-            assert_eq!(
-                repeated.receipt_projection_warning.as_deref(),
-                Some(warning.as_str())
-            );
+            assert!(repeated.receipt_projection_warning.is_none());
             assert!(
                 repeated
                     .items
@@ -8184,6 +8199,50 @@ mod tests {
         assert!(
             read <= 6,
             "repeated pending must not scan corrupt receipt history: {read}"
+        );
+        work.record_receipt(
+            &item.id,
+            &Author::new("orchestrator").expect("author"),
+            ReceiptStage::Delivered,
+        )
+        .await
+        .expect("selected receipt control");
+        assert!(
+            bound
+                .run_board_pending(BoardPendingParams::default())
+                .await
+                .expect("valid selected receipt")
+                .items
+                .iter()
+                .any(|entry| entry.item_id == item.id.as_str())
+        );
+        assert_eq!(
+            hylla_test_support::sqlite_fault::damage_with(
+                &dir.path().join("work.db"),
+                "UPDATE work_current_receipts SET at='not-a-time' WHERE recipient='orchestrator'",
+            ),
+            1
+        );
+        let error = bound
+            .run_board_pending(BoardPendingParams::default())
+            .await
+            .expect_err("selected receipt corruption must refuse the read");
+        assert!(
+            matches!(&error, CardToolError::ReadCannotComplete { .. }),
+            "{error:?}"
+        );
+        let public = error.to_string();
+        assert_eq!(
+            public,
+            "`hylla_board_pending` cannot complete: board data failed a check; the server log has the detail"
+        );
+        assert!(!public.contains(receipt.node.id.as_str()), "{public}");
+        assert!(!public.contains("not-a-time"), "{public}");
+        assert_eq!(
+            work.high_water()
+                .await
+                .expect("corruption leaves graph clock"),
+            pin
         );
     }
 
@@ -8218,6 +8277,7 @@ mod tests {
         );
         let work = bound.work_for("test").expect("work");
         let before = work.high_water().await.expect("before");
+        let revision = work.metadata_revision().await.expect("metadata revision");
         let first = bound
             .run_board_pending(BoardPendingParams {
                 limit: Some(2),
@@ -8254,6 +8314,17 @@ mod tests {
             .await;
         assert!(invalid.is_err());
         assert_eq!(work.high_water().await.expect("after refusal"), before);
+        assert_eq!(
+            work.metadata_revision().await.expect("refused revision"),
+            revision
+        );
+        assert!(
+            work.receipts_of(&ids)
+                .await
+                .expect("no partial acknowledgment")
+                .values()
+                .all(Vec::is_empty)
+        );
         let commits = work.cas_commit_count().expect("counter");
         let acked = bound
             .run_card_ack_batch(CardAckBatchParams {
@@ -8268,7 +8339,47 @@ mod tests {
             .await
             .expect("batch ack");
         assert_eq!(acked.len(), 3);
-        assert_eq!(work.cas_commit_count().expect("counter") - commits, 1);
+        assert_eq!(work.cas_commit_count().expect("counter"), commits);
+        assert_eq!(work.high_water().await.expect("ack graph clock"), before);
+        assert_eq!(
+            work.metadata_revision().await.expect("batch revision"),
+            revision + 1
+        );
+        let receipts = work
+            .receipts_of(&ids)
+            .await
+            .expect("persisted acknowledgments");
+        for id in &ids {
+            assert_eq!(receipts[id].len(), 1);
+            assert_eq!(receipts[id][0].stage, hylla_work::ReceiptStage::Received);
+            assert_eq!(receipts[id][0].to, "orchestrator");
+        }
+        bound
+            .run_card_ack_batch(CardAckBatchParams {
+                items: ids
+                    .iter()
+                    .map(|id| CardAckParams {
+                        card_key: CARD.into(),
+                        item_id: id.to_string(),
+                    })
+                    .collect(),
+            })
+            .await
+            .expect("duplicate batch");
+        assert_eq!(
+            work.metadata_revision().await.expect("duplicate revision"),
+            revision + 1
+        );
+        assert_eq!(
+            work.high_water().await.expect("duplicate graph clock"),
+            before
+        );
+        assert_eq!(
+            work.receipts_of(&ids)
+                .await
+                .expect("first receipts retained"),
+            receipts
+        );
         assert!(
             bound
                 .run_board_pending(BoardPendingParams::default())

@@ -86,6 +86,7 @@ async fn entry(work: &WorkGraph, node: WorkNode) -> Result<KanbanEntry, KanbanBo
     Ok(KanbanEntry {
         attachments: attachments(work, &node.id).await?,
         receipts: receipts(work, &node.id).await?,
+        receipts_unavailable: false,
         id: node.id.as_str().to_owned(),
         kind: entry_kind(&node).to_owned(),
         label: node.label,
@@ -221,6 +222,7 @@ async fn card_thread(
                     ),
                     attachments: attachments(work, &node.id).await?,
                     receipts: receipts(work, &node.id).await?,
+                    receipts_unavailable: false,
                     id: node.id.as_str().to_owned(),
                     author: node.author.as_str().to_owned(),
                     title,
@@ -367,6 +369,7 @@ async fn read_board_entry(
                 archived,
                 attachments: attachments(work, &id).await?,
                 receipts: receipts(work, &id).await?,
+                receipts_unavailable: false,
                 writers: card_writers(
                     &author,
                     &thread.comments,

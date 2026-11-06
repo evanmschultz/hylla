@@ -490,6 +490,13 @@ CREATE TABLE IF NOT EXISTS artifact_mutation_epochs "#,
     artifact_mutation_epochs_columns!(),
     r#";
 
+CREATE TABLE IF NOT EXISTS graph_high_water_floors (
+    uuid TEXT NOT NULL DEFAULT (lower(hex(randomblob(16)))),
+    scope_kind TEXT NOT NULL, artifact_id TEXT NOT NULL, branch TEXT NOT NULL,
+    floor INTEGER NOT NULL CHECK(floor >= 0),
+    PRIMARY KEY(scope_kind,artifact_id,branch)
+);
+
 CREATE TABLE IF NOT EXISTS nodes "#,
     nodes_columns!(),
     r#";
@@ -771,7 +778,8 @@ impl SqliteStorage {
         self.conn
             .with_conn(|conn| {
                 ensure_work_receipt_projection(conn)?;
-                crate::work_embedding_jobs::ensure_schema(conn)
+                crate::work_embedding_jobs::ensure_schema(conn)?;
+                crate::work_metadata::ensure_schema(conn)
             })
             .await?;
         self.work_projection_schema

@@ -204,6 +204,7 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         settings_cmds::hylla_kanban_board(),
         settings_cmds::hylla_kanban_board_mark(),
         settings_cmds::hylla_kanban_card("cardId"),
+        settings_cmds::hylla_card_viewed("request"),
         // The lazy board: the light list then only changes, the Archived lane
         // when it is opened, and how often to ask. Nothing heavier crosses.
         settings_cmds::hylla_kanban_board_since("request"),
@@ -3964,6 +3965,65 @@ mod tests {
                 .editors
                 .is_empty());
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn viewed_receipts_use_the_same_trusted_person_on_phone_and_desktop() {
+        let _fresh = testing::fresh();
+        let root = tempfile::tempdir().expect("owned fixture");
+        let app = tauri::test::mock_app();
+        let (state, _storage) = hylla::test_state(root.path()).await;
+        app.manage(state);
+        app.manage(WorkspaceRegistry::default());
+        let handle = app.handle().clone();
+        let st = || handle.state::<HyllaState>();
+        let work = hylla::test_runner_work(root.path()).await;
+        let server = testing::serve(&declaration("hylla_card_viewed"), &handle)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut p = Phone {
+            ws: phone(&server).await,
+            next_id: 0,
+        };
+        let card = work
+            .create_card(
+                hylla_fe_api::NewCard {
+                    key: "viewed".into(),
+                    author: hylla_fe_api::Author::new("orch").unwrap(),
+                    title: "Shown".into(),
+                    column: "ready".into(),
+                    body: "Actual body".into(),
+                    to: vec![hylla::DEVELOPER.into()],
+                },
+                &hylla_fe_api::DeclaredColumns::new(["ready"]).unwrap(),
+            )
+            .await
+            .unwrap();
+        let request = json!({"card_id": card.id, "item_ids": [card.id]});
+        let mark = work.high_water().await.unwrap();
+        let r = p
+            .call("hylla_card_viewed", json!({"request": request}))
+            .await;
+        let d = seen(settings_cmds::hylla_card_viewed(st(), from(&request)).await);
+        assert_eq!(r, d);
+        assert_eq!(r.unwrap()["received"], json!([card.id]));
+        let receipts = work
+            .receipts_of(std::slice::from_ref(&card.id))
+            .await
+            .unwrap();
+        assert_eq!(receipts[&card.id].len(), 1);
+        assert_eq!(receipts[&card.id][0].to, hylla::DEVELOPER);
+        assert_eq!(
+            receipts[&card.id][0].stage,
+            hylla_work::ReceiptStage::Received
+        );
+        assert_eq!(work.high_water().await.unwrap(), mark);
+        let bad = json!({"card_id": card.id, "item_ids": ["hylla.work@main/comment/foreign"]});
+        let r = p.call("hylla_card_viewed", json!({"request": bad})).await;
+        let d = seen(settings_cmds::hylla_card_viewed(st(), from(&bad)).await);
+        assert!(r.is_err());
+        assert_eq!(r, d);
     }
 
     /// A comment draft the desktop saved with no one picked opens on the

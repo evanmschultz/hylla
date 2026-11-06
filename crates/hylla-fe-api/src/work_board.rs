@@ -370,6 +370,7 @@ fn entry(head: &WorkHead, node: WorkNode) -> Result<KanbanEntry, KanbanBoardErro
     Ok(KanbanEntry {
         attachments: attachments(head, &node.id)?,
         receipts: receipts(head, &node.id)?,
+        receipts_unavailable: !head.current_metadata_available(),
         id: node.id.as_str().to_owned(),
         kind: entry_kind(&node).to_owned(),
         label: node.label,
@@ -527,8 +528,12 @@ pub async fn kanban_card_now(
 
 /// How far `item` has got with each of its recipients, in the order recorded.
 fn receipts(head: &WorkHead, item: &NodeId) -> Result<Vec<KanbanReceipt>, KanbanBoardError> {
-    Ok(head
-        .receipts_of(item)?
+    let rows = match head.receipts_of(item) {
+        Ok(rows) => rows,
+        Err(WorkError::CurrentMetadataUnavailable { .. }) => Vec::new(),
+        Err(other) => return Err(other.into()),
+    };
+    Ok(rows
         .into_iter()
         .map(|r| KanbanReceipt {
             to: r.to,
@@ -1279,6 +1284,7 @@ async fn card_thread(head: &WorkHead, card: &NodeId) -> Result<CardThread, Kanba
                     settings_request,
                     attachments: attachments(head, &node.id)?,
                     receipts: receipts(head, &node.id)?,
+                    receipts_unavailable: !head.current_metadata_available(),
                     id: node.id.as_str().to_owned(),
                     author: node.author.as_str().to_owned(),
                     title,
@@ -1424,6 +1430,7 @@ async fn board_entry(
             let free = KanbanFreeCard {
                 attachments: attachments(head, &id)?,
                 receipts: receipts(head, &id)?,
+                receipts_unavailable: !head.current_metadata_available(),
                 writers: card_writers(
                     &author,
                     &thread.comments,
@@ -2024,6 +2031,7 @@ fn decided_answer(decided: &DecidedAhead) -> KanbanEntry {
         to: decided.to.clone(),
         sent_at: Some(decided.decision.decided_at.clone()),
         receipts: Vec::new(),
+        receipts_unavailable: false,
         settings_decision: Some(crate::dto::KanbanSettingsDecision {
             approved: decided.decision.approved,
             comment: decided.decision.comment.clone(),
@@ -2141,6 +2149,82 @@ pub async fn kanban_board_mark(
             names_fingerprint(&aliases),
             looks_fingerprint(&looks)
         ),
+    })
+}
+
+/// The caller can name only exposed items, never a recipient or receipt stage.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardViewedRequest {
+    /// The open card.
+    pub card_id: String,
+    /// Items whose bodies were exposed.
+    pub item_ids: Vec<String>,
+}
+
+/// Items acknowledged for the trusted person.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct CardViewedOutcome {
+    /// Includes already received items; their first timestamp is unchanged.
+    pub received: Vec<String>,
+}
+
+/// Records a human view without changing the board's graph clock.
+///
+/// # Errors
+/// Invalid batches are refused as a whole without disclosing foreign item details.
+pub async fn kanban_card_viewed(
+    work: &WorkGraph,
+    request: &CardViewedRequest,
+    person: &Author,
+) -> Result<CardViewedOutcome, KanbanBoardError> {
+    let refused = || KanbanBoardError::Corrupt {
+        id: String::new(),
+        reason: "Those items cannot be marked received.".into(),
+    };
+    let card = crate::parse_node_id(&request.card_id).map_err(|_| refused())?;
+    let items = request
+        .item_ids
+        .iter()
+        .map(|id| crate::parse_node_id(id).map_err(|_| refused()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let received = work.record_person_viewed(&card, &items, person).await?;
+    Ok(CardViewedOutcome {
+        received: received.into_iter().map(|id| id.to_string()).collect(),
+    })
+}
+
+/// Resolves addressing from trusted settings, never from the view request.
+///
+/// # Errors
+/// Invalid settings or batches fail before any receipt is written.
+pub async fn kanban_card_viewed_now(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    request: &CardViewedRequest,
+    person: &Author,
+) -> Result<CardViewedOutcome, KanbanBoardError> {
+    let names = settings.board_names().await?;
+    let accepted = names.all_names_of(person.as_str());
+    let mut current = Author::new(names.current(person.as_str()))?;
+    if let Some(id) = names.id_of(person.as_str()).or_else(|| person.id()) {
+        current = current.with_id(id);
+    }
+    let refused = || KanbanBoardError::Corrupt {
+        id: String::new(),
+        reason: "Those items cannot be marked received.".into(),
+    };
+    let card = crate::parse_node_id(&request.card_id).map_err(|_| refused())?;
+    let items = request
+        .item_ids
+        .iter()
+        .map(|id| crate::parse_node_id(id).map_err(|_| refused()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let received = work
+        .record_person_viewed_as(&card, &items, &current, &accepted)
+        .await?;
+    Ok(CardViewedOutcome {
+        received: received.into_iter().map(|id| id.to_string()).collect(),
     })
 }
 
@@ -3409,6 +3493,7 @@ mod tests {
             to: Vec::new(),
             sent_at: sent(id),
             receipts: Vec::new(),
+            receipts_unavailable: false,
             settings_decision: None,
             links: Vec::new(),
         };
@@ -3426,6 +3511,7 @@ mod tests {
             to: Vec::new(),
             sent_at: sent(id),
             receipts: Vec::new(),
+            receipts_unavailable: false,
             settings_request: None,
             links: Vec::new(),
         };
@@ -3647,6 +3733,7 @@ mod tests {
                         to: vec!["board-test".into()],
                         sent_at: a.sent_at.clone(),
                         receipts: Vec::new(),
+                        receipts_unavailable: false,
                         settings_decision: None,
                         links: Vec::new(),
                     }],
@@ -3654,6 +3741,7 @@ mod tests {
                     to: Vec::new(),
                     sent_at: q.sent_at.clone(),
                     receipts: Vec::new(),
+                    receipts_unavailable: false,
                     settings_request: None,
                     links: Vec::new(),
                 }],
@@ -3662,6 +3750,7 @@ mod tests {
                 to: Vec::new(),
                 sent_at: free.sent_at.clone(),
                 receipts: Vec::new(),
+                receipts_unavailable: false,
                 pinned: false,
                 kind: None,
                 colour: None,

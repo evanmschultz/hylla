@@ -313,6 +313,7 @@ pub fn router(state: RouterState) -> Router {
         .route("/kanban_board", get(kanban_board_route))
         .route("/kanban_board_mark", get(kanban_board_mark_route))
         .route("/kanban_card", get(kanban_card_route))
+        .route("/card_viewed", post(card_viewed_route))
         .route("/kanban_board_since", post(kanban_board_since_route))
         .route("/kanban_archived", post(kanban_archived_route))
         .route("/board_sync_settings", get(board_sync_settings_route))
@@ -1115,6 +1116,18 @@ async fn board_sessions_set(
     let _write = state.settings_write.lock().await;
     Ok(Json(
         crate::board_control::board_sessions_set(&state.settings, &req).await?,
+    ))
+}
+
+/// Receipt identity comes from this host, never request data.
+async fn card_viewed_route(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<crate::work_board::CardViewedRequest>,
+) -> Result<Json<crate::work_board::CardViewedOutcome>, SettingsHttpError> {
+    let person = board_person(&state)?;
+    Ok(Json(
+        crate::work_board::kanban_card_viewed_now(&state.work, &state.settings, &req, &person)
+            .await?,
     ))
 }
 
@@ -3526,6 +3539,214 @@ mod tests {
     use hylla_storage_sqlite::SqliteStorage;
 
     use crate::LiveFeApi;
+
+    #[tokio::test]
+    async fn card_viewed_http_uses_host_person_and_rejects_forged_identity() {
+        let store = Arc::new(SqliteStorage::open_in_memory().await.unwrap());
+        let work = WorkGraph::from_storage(store).await.unwrap();
+        let card = work
+            .create_card(
+                hylla_work::NewCard {
+                    key: "http-viewed".into(),
+                    author: hylla_work::Author::new("orch").unwrap(),
+                    title: "Visible".into(),
+                    column: "todo".into(),
+                    body: "body".into(),
+                    to: vec!["developer".into()],
+                },
+                &hylla_work::DeclaredColumns::new(["todo"]).unwrap(),
+            )
+            .await
+            .unwrap();
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            SqliteStorage::open_in_memory().await.unwrap(),
+        )));
+        let settings = SettingsDb::open_in_memory().await.unwrap();
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed harness profiles");
+        let state = RouterState::new(api, settings, work)
+            .await
+            .unwrap()
+            .with_board_person(hylla_work::Author::new("developer").unwrap());
+        let work = Arc::clone(&state.work);
+        let app = router(state);
+        let call = |body: serde_json::Value| {
+            let app = app.clone();
+            async move {
+                oneshot(
+                    app,
+                    axum::http::Request::post("/card_viewed")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(body.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+            }
+        };
+        let revision = work.metadata_revision().await.unwrap();
+        let mark = work.high_water().await.unwrap();
+        let forged = call(
+            serde_json::json!({"card_id": card.id, "item_ids": [card.id], "recipient": "orch"}),
+        )
+        .await;
+        assert_eq!(forged.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(work.metadata_revision().await.unwrap(), revision);
+        for _ in 0..2 {
+            let response =
+                call(serde_json::json!({"card_id": card.id, "item_ids": [card.id]})).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["received"], serde_json::json!([card.id]));
+        }
+        let receipts = work
+            .receipts_of(std::slice::from_ref(&card.id))
+            .await
+            .unwrap();
+        assert_eq!(receipts[&card.id].len(), 1);
+        assert_eq!(receipts[&card.id][0].to, "developer");
+        assert_eq!(work.metadata_revision().await.unwrap(), revision + 1);
+        assert_eq!(work.high_water().await.unwrap(), mark);
+    }
+
+    #[tokio::test]
+    async fn card_viewed_http_resolves_declared_person_alias_in_atomic_batch() {
+        let dir = tempfile::tempdir().expect("owned alias fixture");
+        let work = WorkGraph::from_storage(Arc::new(
+            SqliteStorage::open_local(dir.path().join("work.db"))
+                .await
+                .unwrap(),
+        ))
+        .await
+        .unwrap();
+        let settings = SettingsDb::open_in_memory().await.unwrap();
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed harness profiles");
+        settings
+            .board_aliases_set(&hylla_settings::BoardAliases {
+                aliases: std::collections::BTreeMap::from([(
+                    "person-old".into(),
+                    "developer".into(),
+                )]),
+            })
+            .await
+            .unwrap();
+        let card = work
+            .create_card(
+                hylla_work::NewCard {
+                    key: "alias-batch".into(),
+                    author: hylla_work::Author::new("orch").unwrap(),
+                    title: "Alias and literal".into(),
+                    column: "todo".into(),
+                    body: "Visible card".into(),
+                    to: vec!["developer".into()],
+                },
+                &hylla_work::DeclaredColumns::new(["todo"]).unwrap(),
+            )
+            .await
+            .unwrap();
+        let alias = hylla_work::NewWorkNode {
+            kind: hylla_work::WorkNodeKind::Comment,
+            key: "alias-item".into(),
+            author: hylla_work::Author::new("orch").unwrap(),
+            body: "Visible alias body".into(),
+            to: vec!["person-old".into()],
+        };
+        let alias_item = work
+            .create(alias, &[(hylla_work::WorkEdgeKind::On, card.id.clone())])
+            .await
+            .unwrap();
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            SqliteStorage::open_in_memory().await.unwrap(),
+        )));
+        let state = RouterState::new(api, settings, work)
+            .await
+            .unwrap()
+            .with_board_person(hylla_work::Author::new("developer").unwrap());
+        let work = Arc::clone(&state.work);
+        let app = router(state);
+        let call = |body: serde_json::Value| {
+            let app = app.clone();
+            async move {
+                oneshot(
+                    app,
+                    axum::http::Request::post("/card_viewed")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(body.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+            }
+        };
+        let mark = work.high_water().await.unwrap();
+        let revision = work.metadata_revision().await.unwrap();
+        let ids = [card.id.clone(), alias_item.id.clone()];
+        for field in ["aliases", "recipient", "person"] {
+            let mut forged = serde_json::json!({"card_id": card.id, "item_ids": ids});
+            forged[field] = if field == "aliases" {
+                serde_json::json!({"person-old": "developer", "orch": "developer"})
+            } else {
+                serde_json::json!("orch")
+            };
+            assert_eq!(call(forged).await.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(work.metadata_revision().await.unwrap(), revision);
+            assert!(
+                work.receipts_of(&ids)
+                    .await
+                    .unwrap()
+                    .values()
+                    .all(Vec::is_empty)
+            );
+        }
+        // The literal-only control separates alias rejection from a broken route.
+        assert_eq!(
+            call(serde_json::json!({"card_id": card.id, "item_ids": [card.id]}))
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        let mut first_receipts = None;
+        let mut first_revision = None;
+        for _ in 0..2 {
+            let response = call(serde_json::json!({"card_id": card.id, "item_ids": ids})).await;
+            assert_eq!(
+                response.status(),
+                StatusCode::OK,
+                "a declared alias must not poison its literal-addressed batch mate"
+            );
+            let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            let received: std::collections::BTreeSet<String> =
+                serde_json::from_value(body["received"].clone()).unwrap();
+            assert_eq!(received, ids.iter().map(ToString::to_string).collect());
+            let receipts = work.receipts_of(&ids).await.unwrap();
+            for id in &ids {
+                assert_eq!(receipts[id].len(), 1);
+                assert_eq!(receipts[id][0].to, "developer");
+                assert_eq!(receipts[id][0].stage, hylla_work::ReceiptStage::Received);
+            }
+            let now_revision = work.metadata_revision().await.unwrap();
+            if let Some(first) = &first_receipts {
+                assert_eq!(&receipts, first, "repeat views preserve receipt timestamps");
+                assert_eq!(Some(now_revision), first_revision);
+            } else {
+                assert!(now_revision > revision);
+                first_receipts = Some(receipts);
+                first_revision = Some(now_revision);
+            }
+            assert_eq!(work.high_water().await.unwrap(), mark);
+        }
+    }
 
     async fn empty_work() -> WorkGraph {
         WorkGraph::from_storage(Arc::new(

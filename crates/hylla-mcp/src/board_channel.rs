@@ -795,6 +795,7 @@ pub(crate) struct Watcher {
     columns_completed: Option<hylla_settings::SettingsChangeToken>,
     eligibility_completed: Option<hylla_settings::SettingsChangeToken>,
     work_completed: Option<i64>,
+    metadata_completed: Option<i64>,
     #[cfg(test)]
     read_calls: ReadCalls,
 }
@@ -831,6 +832,7 @@ impl Watcher {
             columns_completed: None,
             eligibility_completed: None,
             work_completed: None,
+            metadata_completed: None,
             #[cfg(test)]
             read_calls: ReadCalls::default(),
         }
@@ -906,10 +908,13 @@ impl Watcher {
             None => None,
         };
         let work_token = self.work.data_version().await?;
+        let metadata_token = self.work.metadata_revision().await?;
         after_sample().await;
         let settings_same = settings_token == self.eligibility_completed;
+        let metadata_same = Some(metadata_token) == self.metadata_completed;
         if self.last.is_some()
             && settings_same
+            && metadata_same
             && work_token.is_some()
             && work_token == self.work_completed
         {
@@ -922,7 +927,7 @@ impl Watcher {
         let poll_started = std::time::Instant::now();
         let written = self.work.high_water().await?;
         let high_water_us = poll_started.elapsed().as_micros();
-        if self.last == Some(written) && settings_same {
+        if self.last == Some(written) && settings_same && metadata_same {
             self.work_completed = work_token;
             return Ok(Vec::new());
         }
@@ -1014,6 +1019,7 @@ impl Watcher {
         self.view = Some(head);
         self.work_completed = work_token;
         self.eligibility_completed = settings_token;
+        self.metadata_completed = Some(metadata_token);
         Ok(events)
     }
 
@@ -1042,10 +1048,17 @@ impl Watcher {
         before: (
             Option<Snapshot>,
             Option<hylla_settings::SettingsChangeToken>,
+            Option<i64>,
         ),
         fresh: Vec<ChannelEvent>,
     ) {
-        if (self.last, self.eligibility_completed) != before || !fresh.is_empty() {
+        if (
+            self.last,
+            self.eligibility_completed,
+            self.metadata_completed,
+        ) != before
+            || !fresh.is_empty()
+        {
             *pending = fresh;
         }
     }
@@ -1069,7 +1082,11 @@ impl Watcher {
                     Err(other) => return Err(BoardChannelError::Send(other)),
                 }
             }
-            let before = (self.last, self.eligibility_completed);
+            let before = (
+                self.last,
+                self.eligibility_completed,
+                self.metadata_completed,
+            );
             let fresh = self.poll().await?;
             self.replace_pending(&mut pending, before, fresh);
             let mut handed = Vec::new();
@@ -1250,6 +1267,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn external_ack_clears_retained_queue_without_a_graph_write() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let on = card(&work, "external-ack", "writer", &[]).await;
+        let said = comment(&work, &on, "queued", "writer", &["orchestrator"]).await;
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+        let mut pending = watcher.poll().await.expect("queued");
+        assert_eq!(
+            pending.iter().map(|event| &event.item).collect::<Vec<_>>(),
+            vec![&said.id]
+        );
+        let graph_mark = work.high_water().await.expect("graph mark");
+        let metadata_mark = work.metadata_revision().await.expect("metadata mark");
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8");
+        let other = WorkGraph::open_at(&path, &cascade())
+            .await
+            .expect("second real connection");
+        other
+            .record_receipt(&said.id, &author("orchestrator"), ReceiptStage::Received)
+            .await
+            .expect("external ack");
+        assert_eq!(
+            work.high_water().await.expect("unchanged graph"),
+            graph_mark
+        );
+        assert!(work.metadata_revision().await.expect("changed metadata") > metadata_mark);
+        let before = (
+            watcher.last,
+            watcher.eligibility_completed,
+            watcher.metadata_completed,
+        );
+        let fresh = watcher.poll().await.expect("receipt-only recompute");
+        assert!(fresh.is_empty(), "{fresh:?}");
+        watcher.replace_pending(&mut pending, before, fresh);
+        assert!(
+            pending.is_empty(),
+            "acked item must leave the transport queue"
+        );
+    }
+
+    #[tokio::test]
     async fn retained_replay_is_removed_when_its_column_becomes_private() {
         let dir = tempfile::tempdir().expect("owned fixture");
         let work = work(&dir).await;
@@ -1262,7 +1320,11 @@ mod tests {
             .board_column_set_private("todo", true)
             .await
             .expect("private");
-        let before = (watcher.last, watcher.eligibility_completed);
+        let before = (
+            watcher.last,
+            watcher.eligibility_completed,
+            watcher.metadata_completed,
+        );
         let fresh = watcher.poll().await.expect("private poll");
         assert!(fresh.is_empty());
         watcher.replace_pending(&mut pending, before, fresh);
@@ -1292,21 +1354,42 @@ mod tests {
         assert_eq!(events.len(), 3);
         let before = work.high_water().await.expect("before");
         let commits = work.cas_commit_count().expect("owned adapter");
+        let revision = work.metadata_revision().await.expect("metadata revision");
         watcher
             .delivered_batch(&events)
             .await
             .expect("delivered batch");
         let after = work.high_water().await.expect("after");
+        assert_eq!(work.cas_commit_count().expect("owned adapter"), commits);
+        assert_eq!(after, before, "delivery must not advance the graph clock");
         assert_eq!(
-            work.cas_commit_count().expect("owned adapter") - commits,
-            1,
-            "a delivered batch must commit one real CAS transaction"
+            work.metadata_revision().await.expect("metadata revision"),
+            revision + 1
+        );
+        let ids: Vec<_> = events.iter().map(|event| event.item.clone()).collect();
+        let receipts = work.receipts_of(&ids).await.expect("persisted deliveries");
+        for id in &ids {
+            assert_eq!(receipts[id].len(), 1);
+            assert_eq!(receipts[id][0].stage, ReceiptStage::Delivered);
+            assert_eq!(receipts[id][0].to, "orchestrator");
+        }
+        watcher
+            .delivered_batch(&events)
+            .await
+            .expect("duplicate delivery");
+        assert_eq!(
+            work.metadata_revision().await.expect("idempotent revision"),
+            revision + 1
         );
         assert_eq!(
-            after.value() - before.value(),
-            Snapshot::SCALE,
-            "a delivered batch must commit once, not once per item"
+            work.high_water().await.expect("duplicate graph clock"),
+            before
         );
+        let repeated = work.receipts_of(&ids).await.expect("retained deliveries");
+        for id in &ids {
+            assert_eq!(repeated[id][0].id, receipts[id][0].id);
+            assert_eq!(repeated[id][0].at, receipts[id][0].at);
+        }
     }
 
     #[tokio::test]
@@ -3250,7 +3333,11 @@ mod tests {
             .expect("record only");
         assert_eq!(work.high_water().await.expect("after"), written);
 
-        let before = (watcher.last, watcher.eligibility_completed);
+        let before = (
+            watcher.last,
+            watcher.eligibility_completed,
+            watcher.metadata_completed,
+        );
         let fresh = watcher.poll().await.expect("the decision is seen");
         assert!(fresh.iter().all(|e| e.item != said.id), "{fresh:?}");
         watcher.replace_pending(&mut pending, before, fresh);
@@ -3632,10 +3719,18 @@ mod tests {
         );
         let initial = work
             .storage()
-            .work_receipt_projection_state(&scope)
+            .work_metadata_revision(&scope)
             .await
-            .expect("ready state");
-        assert!(initial.ready);
+            .expect("metadata revision");
+        assert_eq!(
+            work.storage()
+                .work_current_metadata(&scope)
+                .await
+                .expect("current receipts")
+                .receipts
+                .len(),
+            100
+        );
         for index in 0..16 {
             comment(
                 &work,
@@ -3647,7 +3742,7 @@ mod tests {
             .await;
             let state = work
                 .storage()
-                .work_receipt_projection_state(&scope)
+                .work_metadata_revision(&scope)
                 .await
                 .expect("ordinary write state");
             assert_eq!(state, initial, "ordinary comment must not require refresh");
@@ -3671,17 +3766,25 @@ mod tests {
         let work = work(&dir).await;
         let on = card(&work, "receipt-routing", "developer", &["orchestrator"]).await;
         let before = work.high_water().await.expect("before");
+        let aliases = names(&["orchestrator", "old-reader"]);
+        assert_eq!(
+            work.recipient_ids_at(&aliases, before)
+                .await
+                .expect("before receipt"),
+            std::slice::from_ref(&on.id)
+        );
         let written = work
             .record_receipt(&on.id, &author("old-reader"), ReceiptStage::Received)
             .await
             .expect("alias receipt");
         let after = work.high_water().await.expect("after");
         let aliases = names(&["orchestrator", "old-reader"]);
-        assert_eq!(
+        assert_eq!(before, after, "receipt state has no graph clock");
+        assert!(
             work.recipient_ids_at(&aliases, before)
                 .await
-                .expect("old pin"),
-            std::slice::from_ref(&on.id)
+                .expect("unchanged graph pin uses current receipts")
+                .is_empty()
         );
         assert!(
             work.recipient_ids_at(&aliases, after)
@@ -3694,75 +3797,53 @@ mod tests {
         );
         let original = work
             .storage()
-            .get_node(&scope, &written.node.id)
+            .work_current_metadata(&scope)
             .await
-            .expect("receipt row");
-        let raw = original.core.content.as_deref().expect("payload");
+            .expect("current metadata")
+            .receipts
+            .into_iter()
+            .find(|row| row.id == written.node.id)
+            .expect("receipt");
+        let revision = work.metadata_revision().await.expect("revision");
         let mut cases = Vec::new();
-        for routing in [
-            serde_json::json!(42),
-            serde_json::json!(null),
-            serde_json::json!("foreign"),
-        ] {
-            let mut payload: serde_json::Value = serde_json::from_str(raw).expect("json");
-            payload["receipt"]["to"] = routing;
-            cases.push(payload.to_string());
-        }
-        let foreign = raw.replace("old-reader", "foreign");
-        cases.push("{".to_owned());
-        for (field, value) in [
-            ("stage", serde_json::json!("unknown")),
-            ("at", serde_json::json!("not-a-time")),
-            ("unexpected", serde_json::json!(true)),
-        ] {
-            let mut payload: serde_json::Value =
-                serde_json::from_str(&foreign).expect("foreign json");
-            payload["receipt"][field] = value;
-            cases.push(payload.to_string());
-        }
-        for author in ["", " foreign"] {
-            let mut payload: serde_json::Value =
-                serde_json::from_str(&foreign).expect("foreign json");
-            payload["author"] = serde_json::json!(author);
-            payload["receipt"]["to"] = serde_json::json!(author);
-            cases.push(payload.to_string());
-        }
-        let record =
-            serde_json::from_str::<serde_json::Value>(&foreign).expect("foreign json")["receipt"]
-                .to_string();
-        cases.push(format!(
-            "{},\"receipt\":{record}}}",
-            &foreign[..foreign.len() - 1]
-        ));
-        cases.push(format!(
-            "{},\"author\":\"orchestrator\"}}",
-            &foreign[..foreign.len() - 1]
-        ));
-        cases.push(foreign.replace(
-            "\"to\":\"foreign\"",
-            "\"to\":\"foreign\",\"to\":\"orchestrator\"",
-        ));
-        for (case, content) in cases.into_iter().enumerate() {
+        for recipient in ["", " foreign", "foreign"] {
             let mut row = original.clone();
-            row.core.content = Some(content);
-            let at = Snapshot::committed(
-                work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1,
-            )
-            .expect("next");
-            row.version = hylla_model::SnapshotWindow::open(at);
-            work.storage()
-                .apply(hylla_model::ChangeSet {
-                    scope: scope.clone(),
-                    nodes: vec![row],
-                    edges: Vec::new(),
-                    evict_file_paths: Vec::new(),
-                })
-                .await
-                .expect("corrupt routing");
-            let result = work.recipient_ids_at(&aliases, at).await;
+            row.recipient = recipient.to_owned();
+            cases.push(row);
+        }
+        let mut row = original.clone();
+        row.at = "not-a-time".to_owned();
+        cases.push(row);
+        let mut row = original.clone();
+        row.uuid = "not-a-uuid".to_owned();
+        cases.push(row);
+        let mut row = original.clone();
+        row.stage = ReceiptStage::Delivered;
+        cases.push(row);
+        for (case, row) in cases.into_iter().enumerate() {
             assert!(
-                matches!(&result, Err(WorkError::Corrupt { id, .. }) if id == &written.node.id),
-                "case {case}: {result:?}"
+                work.storage()
+                    .write_work_receipt_metadata(&scope, &[row])
+                    .await
+                    .is_err(),
+                "case {case} must refuse malformed current metadata"
+            );
+            assert_eq!(
+                work.metadata_revision().await.expect("unchanged revision"),
+                revision
+            );
+            assert!(
+                work.recipient_ids_at(&aliases, after)
+                    .await
+                    .expect("original receipt survives refusal")
+                    .is_empty()
+            );
+            assert_eq!(
+                work.receipts_of(std::slice::from_ref(&on.id))
+                    .await
+                    .expect("receipt retained")[&on.id]
+                    .len(),
+                1
             );
         }
     }

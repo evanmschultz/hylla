@@ -181,6 +181,7 @@ import {
 import { CopyText } from "./CopyText";
 import { everyFile, filesAsListed } from "./cardFiles";
 import { DeliveryLine } from "./Delivery";
+import { useViewedReceipts } from "./useViewedReceipts";
 import { EntryDetails } from "./EntryDetails";
 import { detailsWhat } from "./itemDetails";
 import { useKeptLinks } from "./keptLinks";
@@ -447,6 +448,7 @@ function Entry({
       <div
         id={bodyId}
         hidden={folded}
+        data-receipt-body={entry.id}
         className="flex flex-col gap-1.5 pr-2 pb-1.5"
       >
         <CardText
@@ -1610,7 +1612,13 @@ function QuestionItem({
       {headline !== null && !question.error ? (
         // A heading of the card's own, as its sections' are: the questions
         // lead the card, under no section of their own.
-        <h3 id={headingId} className="text-section break-words">
+        <h3
+          id={headingId}
+          data-receipt-body={
+            !folded && detail === null ? question.id : undefined
+          }
+          className="text-section break-words"
+        >
           <CardText
             inline
             text={headline}
@@ -1669,7 +1677,10 @@ function QuestionItem({
         )}
         {detail !== null && (
           <More title="Full question" ofId={headingId}>
-            <div className="flex flex-col gap-1.5">
+            <div
+              data-receipt-body={question.id}
+              className="flex flex-col gap-1.5"
+            >
               <CardText
                 text={detail}
                 shownAs={shownAs}
@@ -3901,6 +3912,28 @@ export function KanbanCardDetail({
     }
   });
   const [cardBody, setCardBody] = useState<HTMLDivElement | null>(null);
+  const [receivedError, setReceivedError] = useState<{
+    cardId: string;
+    text: string;
+  } | null>(null);
+  useViewedReceipts(
+    card,
+    cardBody,
+    client,
+    person,
+    aliases,
+    shown &&
+      !gone &&
+      writesOff === null &&
+      boardError === null &&
+      loadFailed === null &&
+      feedFailed === null &&
+      card?.thread_held !== false &&
+      card?.thread_stale !== true,
+    (text) => {
+      if (card !== null) setReceivedError({ cardId: card.id, text });
+    },
+  );
   // Said on the card's status line, as its other news is.
   const arriving = useArrivingComments(card, cardBody, (cardId, text) =>
     setSaved({ cardId, text }),
@@ -4458,7 +4491,25 @@ export function KanbanCardDetail({
                 testId="kanban-card-details"
                 startsOpen={!startsFolded(openOn, "details")}
               >
-                <CardBody text={card.body} links={card.links} />
+                <div data-receipt-body={card.id}>
+                  {card.questions
+                    .filter((question) => {
+                      const shared = questionShown(question, cardWords);
+                      return (
+                        !question.error &&
+                        shared.headline === null &&
+                        shared.detail === null
+                      );
+                    })
+                    .reduce<ReactNode>(
+                      (body, question) => (
+                        <div key={question.id} data-receipt-body={question.id}>
+                          {body}
+                        </div>
+                      ),
+                      <CardBody text={card.body} links={card.links} />,
+                    )}
+                </div>
               </More>
             )}
             {shownCard !== null && isBoardCard(shownCard) && (
@@ -4474,6 +4525,13 @@ export function KanbanCardDetail({
               testId="kanban-card-load-error"
               title={BOARD_DOWN}
               error={loadFailed}
+            />
+            <LoadError
+              testId="kanban-card-received-error"
+              title="Received was not saved"
+              error={
+                receivedError?.cardId === card.id ? receivedError.text : null
+              }
             />
             <LoadError
               testId="kanban-card-feed-error"

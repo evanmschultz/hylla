@@ -16,7 +16,7 @@ use hylla_storage::{StorageError, WorkCardSelection};
 
 use super::{
     Receipt, WorkEdge, WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind, WorkNodeVersion,
-    decode, receipt_from,
+    decode, receipt_metadata_value,
 };
 
 type QuestionWordResult = Result<(Option<String>, String), Arc<WorkError>>;
@@ -28,6 +28,7 @@ type QuestionWordResult = Result<(Option<String>, String), Arc<WorkError>>;
 #[derive(Clone)]
 pub struct WorkHead {
     at: Snapshot,
+    metadata: Result<Option<hylla_storage::WorkCurrentMetadata>, Arc<WorkError>>,
     scope: Scope,
     rows: HashMap<NodeId, Arc<Node>>,
     from: HashMap<NodeId, Vec<Arc<Edge>>>,
@@ -51,11 +52,15 @@ impl WorkHead {
     /// Storage failure. The view stays unchanged if any read fails.
     pub async fn refresh(&mut self, work: &WorkGraph, at: Snapshot) -> Result<usize, WorkError> {
         let since = self.at;
-        if at <= since {
-            return Ok(0);
-        }
         if self.delivery_candidates.is_some() {
             return Err(WorkError::RecipientViewRefreshUnsupported);
+        }
+        if at <= since {
+            self.metadata = work
+                .metadata_at_current_pin(since, self.rows.keys().cloned().collect(), &[])
+                .await
+                .map_err(Arc::new);
+            return Ok(0);
         }
         let mut opened_nodes: Vec<Node> = work
             .storage
@@ -95,6 +100,17 @@ impl WorkHead {
             .await?;
         let read =
             opened_nodes.len() + closed_nodes.len() + opened_edges.len() + closed_edges.len();
+        // Complete every fallible read before changing the retained view.
+        let items = self
+            .rows
+            .keys()
+            .cloned()
+            .chain(opened_nodes.iter().map(|row| row.core.id.clone()))
+            .collect();
+        let metadata = work
+            .metadata_at_current_pin(at, items, &[])
+            .await
+            .map_err(Arc::new);
         for row in closed_nodes
             .into_iter()
             .filter(|row| row.version.version_end.is_some_and(|end| end <= at))
@@ -110,7 +126,9 @@ impl WorkHead {
         }
         opened_nodes.sort_by_key(|row| row.version.version_start);
         for row in opened_nodes.into_iter().filter(|row| {
-            row.version.version_start <= at && row.version.version_end.is_none_or(|end| end > at)
+            !matches!(row.core.kind.as_str(), "work.receipt" | "work.notice")
+                && row.version.version_start <= at
+                && row.version.version_end.is_none_or(|end| end > at)
         }) {
             self.decoded
                 .insert(row.core.id.clone(), Arc::new(std::sync::OnceLock::new()));
@@ -137,7 +155,9 @@ impl WorkHead {
             }
         }
         for edge in opened_edges.into_iter().filter(|edge| {
-            edge.version.version_start <= at && edge.version.version_end.is_none_or(|end| end > at)
+            edge.relation_kind.as_deref() != Some("receipt_of")
+                && edge.version.version_start <= at
+                && edge.version.version_end.is_none_or(|end| end > at)
         }) {
             let edge = Arc::new(edge);
             self.into
@@ -148,6 +168,7 @@ impl WorkHead {
         }
         self.question_words.clear();
         self.at = at;
+        self.metadata = metadata;
         Ok(read)
     }
 
@@ -497,12 +518,29 @@ impl WorkHead {
     /// The receipts on `item`, in the order they were written.
     ///
     /// # Errors
-    /// A receipt edge from a node with no open row, or a malformed row.
+    /// [`WorkError::CurrentMetadataUnavailable`] without captured metadata, or
+    /// [`WorkError::MetadataRead`] when its captured read failed.
     pub fn receipts_of(&self, item: &NodeId) -> Result<Vec<Receipt>, WorkError> {
-        self.sources_into(item, WorkEdgeKind::ReceiptOf)
+        let metadata = self
+            .metadata
+            .as_ref()
+            .map_err(|source| WorkError::MetadataRead {
+                source: Arc::clone(source),
+            })?
+            .as_ref()
+            .ok_or(WorkError::CurrentMetadataUnavailable { at: self.at })?;
+        Ok(metadata
+            .receipts
             .iter()
-            .map(|id| receipt_from(item, self.node(id)?))
-            .collect()
+            .filter(|row| &row.item == item)
+            .map(receipt_metadata_value)
+            .collect())
+    }
+
+    /// Whether delivery state was captured while this graph pin was current.
+    #[must_use]
+    pub fn current_metadata_available(&self) -> bool {
+        matches!(&self.metadata, Ok(Some(_)))
     }
 
     /// How many rows the read behind this view returned, nodes and edges: what
@@ -1051,6 +1089,7 @@ impl WorkGraph {
             .collect();
         WorkHead {
             at,
+            metadata: Ok(None),
             scope: self.scope.clone(),
             rows: nodes
                 .into_iter()
@@ -1382,12 +1421,6 @@ impl WorkGraph {
         ),
         WorkError,
     > {
-        match self.refresh_receipt_projection().await {
-            Ok(_)
-            | Err(WorkError::Corrupt { .. })
-            | Err(WorkError::Storage(StorageError::WorkReceiptProjectionUnsupported)) => {}
-            Err(error) => return Err(error),
-        }
         match self.refresh_addressed_projection().await {
             Ok(_)
             | Err(WorkError::Corrupt { .. })
@@ -1451,42 +1484,28 @@ impl WorkGraph {
         receipt_rows: Option<&mut HashMap<NodeId, Node>>,
     ) -> Result<(Vec<NodeId>, [std::time::Duration; 3], [usize; 2]), WorkError> {
         let started = std::time::Instant::now();
-        let edges: Vec<Edge> = self
+        if at != self.high_water().await? {
+            return Err(WorkError::CurrentMetadataUnavailable { at });
+        }
+        let receipts = self
             .storage
-            .work_receipt_edges_at(&self.scope, &ids, recipients, at)
-            .try_collect()
+            .work_receipts_metadata(&self.scope, &ids, recipients)
             .await?;
+        if at != self.high_water().await? {
+            return Err(WorkError::CurrentMetadataUnavailable { at });
+        }
         let edge_time = started.elapsed();
+        let node_time = std::time::Duration::ZERO;
+        let counts = [0, 0];
+        let _unused_rows = receipt_rows;
         let started = std::time::Instant::now();
-        let receipt_ids: Vec<_> = edges.iter().map(|edge| edge.from.clone()).collect();
-        let rows: Vec<Node> = self
-            .storage
-            .nodes_by_ids_at(&self.scope, &receipt_ids, at)
-            .try_collect()
-            .await?;
-        let counts = [edges.len(), rows.len()];
-        let node_time = started.elapsed();
-        let started = std::time::Instant::now();
-        let receipts: HashMap<_, _> = rows
-            .iter()
-            .map(|row| Ok((row.core.id.clone(), decode(row)?)))
-            .collect::<Result<_, WorkError>>()?;
-        if let Some(receipt_rows) = receipt_rows {
-            receipt_rows.extend(rows.into_iter().map(|row| (row.core.id.clone(), row)));
-        }
-        let mut received = std::collections::HashSet::new();
-        for edge in edges {
-            let node = receipts
-                .get(&edge.from)
-                .ok_or_else(|| StorageError::NodeNotFound {
-                    scope: self.scope.clone(),
-                    id: edge.from.clone(),
-                })?;
-            let receipt = receipt_from(&edge.to, node.clone())?;
-            if receipt.stage == super::ReceiptStage::Received && recipients.contains(&receipt.to) {
-                received.insert(edge.to);
-            }
-        }
+        let mut received: std::collections::HashSet<NodeId> = receipts
+            .into_iter()
+            .filter(|row| {
+                row.stage == super::ReceiptStage::Received && recipients.contains(&row.recipient)
+            })
+            .map(|row| row.item)
+            .collect();
         // Recipient-add metadata was validated at this same pin before receipt filtering.
         received.retain(|id| !provenance_ids.contains(id));
         Ok((
@@ -1508,6 +1527,32 @@ impl WorkGraph {
         at: Snapshot,
     ) -> Result<WorkHead, WorkError> {
         self.support_head_at(ids, None, at, None).await
+    }
+
+    /// Captures current receipts only for the selected reader names and items.
+    ///
+    /// # Errors
+    /// Missing required context, an old graph pin, or storage failure.
+    pub async fn recipient_items_head_for_at(
+        &self,
+        ids: Vec<NodeId>,
+        recipients: &[String],
+        at: Snapshot,
+    ) -> Result<WorkHead, WorkError> {
+        if at != self.high_water().await? {
+            return Err(WorkError::CurrentMetadataUnavailable { at });
+        }
+        let metadata = self
+            .metadata_at_current_pin(at, ids.clone(), recipients)
+            .await
+            .map_err(Arc::new);
+        let mut head = self.recipient_items_head_at(ids, at).await?;
+        head.metadata = metadata;
+        // A graph write during hydration must not pair old content with current receipts.
+        if at != self.high_water().await? {
+            return Err(WorkError::CurrentMetadataUnavailable { at });
+        }
+        Ok(head)
     }
 
     /// Separates recipient selection from context hydration for read diagnostics.
@@ -1540,7 +1585,7 @@ impl WorkGraph {
         let projection = started.elapsed();
         let started = std::time::Instant::now();
         let head = self
-            .support_head_with_receipts_at(ids, None, at, previous, receipt_rows)
+            .support_head_with_receipts_at(ids, None, at, previous, receipt_rows, recipients)
             .await?;
         Ok((head, projection, started.elapsed()))
     }
@@ -1552,7 +1597,7 @@ impl WorkGraph {
         at: Snapshot,
         previous: Option<&WorkHead>,
     ) -> Result<WorkHead, WorkError> {
-        self.support_head_with_receipts_at(pending, threads, at, previous, HashMap::new())
+        self.support_head_with_receipts_at(pending, threads, at, previous, HashMap::new(), &[])
             .await
     }
 
@@ -1563,6 +1608,7 @@ impl WorkGraph {
         at: Snapshot,
         previous: Option<&WorkHead>,
         mut receipt_rows: HashMap<NodeId, Node>,
+        recipients: &[String],
     ) -> Result<WorkHead, WorkError> {
         let delivery_candidates = threads.is_none().then(|| pending.iter().cloned().collect());
         let in_thread = |id: &NodeId| threads.is_some_and(|threads| threads.contains(id));
@@ -1602,7 +1648,7 @@ impl WorkGraph {
                         .filter(|id| in_thread(id))
                         .cloned()
                         .collect::<Vec<_>>(),
-                    vec!["on".into(), "attached_to".into(), "receipt_of".into()],
+                    vec!["on".into(), "attached_to".into()],
                 ),
                 (
                     frontier
@@ -1614,7 +1660,7 @@ impl WorkGraph {
                         })
                         .cloned()
                         .collect(),
-                    vec!["answers".into(), "attached_to".into(), "receipt_of".into()],
+                    vec!["answers".into(), "attached_to".into()],
                 ),
                 (
                     frontier
@@ -1626,7 +1672,7 @@ impl WorkGraph {
                         })
                         .cloned()
                         .collect(),
-                    vec!["attached_to".into(), "receipt_of".into()],
+                    vec!["attached_to".into()],
                 ),
             ] {
                 let found: Vec<Edge> = self
@@ -1783,6 +1829,13 @@ impl WorkGraph {
         }
         Ok(WorkHead {
             at,
+            metadata: if delivery_candidates.is_some() && recipients.is_empty() {
+                Ok(None)
+            } else {
+                self.metadata_at_current_pin(at, rows.keys().cloned().collect(), recipients)
+                    .await
+                    .map_err(Arc::new)
+            },
             scope: self.scope.clone(),
             rows,
             from,
@@ -1793,6 +1846,36 @@ impl WorkGraph {
             storage: Arc::clone(&self.storage),
             question_words: HashMap::new(),
         })
+    }
+
+    async fn metadata_at_current_pin(
+        &self,
+        at: Snapshot,
+        items: Vec<NodeId>,
+        recipients: &[String],
+    ) -> Result<Option<hylla_storage::WorkCurrentMetadata>, WorkError> {
+        if at != self.high_water().await? {
+            return Ok(None);
+        }
+        let receipts = self
+            .storage
+            .work_receipts_metadata(&self.scope, &items, recipients)
+            .await?;
+        if at != self.high_water().await? {
+            return Ok(None);
+        }
+        Ok(Some(hylla_storage::WorkCurrentMetadata {
+            revision: 0,
+            receipts,
+            notices: Vec::new(),
+        }))
+    }
+
+    /// The current metadata revision is independent of the graph snapshot.
+    /// # Errors
+    /// Storage failure.
+    pub async fn metadata_revision(&self) -> Result<i64, WorkError> {
+        Ok(self.storage.work_metadata_revision(&self.scope).await?)
     }
 
     /// Every work row at an already captured write mark.
@@ -1808,6 +1891,12 @@ impl WorkGraph {
                 snapshot: pinned,
                 ..NodeQuery::default()
             })
+            .try_filter(|row| {
+                futures::future::ready(!matches!(
+                    row.core.kind.as_str(),
+                    "work.receipt" | "work.notice"
+                ))
+            })
             .try_collect()
             .await?;
         let edges: Vec<Edge> = self
@@ -1816,6 +1905,9 @@ impl WorkGraph {
                 scope: Some(self.scope.clone()),
                 snapshot: pinned,
                 ..EdgeQuery::default()
+            })
+            .try_filter(|edge| {
+                futures::future::ready(edge.relation_kind.as_deref() != Some("receipt_of"))
             })
             .try_collect()
             .await?;
@@ -1834,6 +1926,14 @@ impl WorkGraph {
             .collect();
         let head = WorkHead {
             at,
+            metadata: self
+                .metadata_at_current_pin(
+                    at,
+                    nodes.iter().map(|row| row.core.id.clone()).collect(),
+                    &[],
+                )
+                .await
+                .map_err(Arc::new),
             scope: self.scope.clone(),
             rows: nodes
                 .into_iter()

@@ -43,7 +43,9 @@ fn assert_default_connection_spills(path: &Utf8Path, pin: Snapshot) -> u64 {
         .query_row(
             "WITH e AS MATERIALIZED (SELECT from_id, to_id, relation_kind FROM edges
                  WHERE scope_kind = 'artifact' AND artifact_id = 'hylla.work' AND branch = 'main'
-                 AND version_start <= ?1 AND (version_end IS NULL OR version_end > ?1))
+                 AND version_start <= ?1 AND (version_end IS NULL OR version_end > ?1)
+                 UNION ALL SELECT id, item, 'receipt_of' FROM work_current_receipts
+                 WHERE scope_kind = 'artifact' AND artifact_id = 'hylla.work' AND branch = 'main')
              SELECT count(*), sum(length(from_id) + length(to_id) + length(relation_kind)) FROM e",
             [pin.value()],
             |row| Ok((row.get(0)?, row.get(1)?)),
@@ -73,12 +75,53 @@ async fn recipient_selection_after_an_unaddressed_comment_writes_nothing() {
     let _measuring = ONE_MEASURE_AT_A_TIME.lock().await;
     let SettledBoard {
         dir,
+        path,
         work,
         seeded,
         names,
         pin,
         ..
     } = settled_board().await;
+    let plain = rusqlite::Connection::open(&path).expect("owned metadata fixture");
+    let mut statement = plain
+        .prepare(
+            "SELECT count(*) FROM work_current_receipts WHERE scope_kind='artifact'
+         AND artifact_id='hylla.work' AND branch='main' AND recipient=?1",
+        )
+        .expect("literal recipient count");
+    let mut metadata_rows = 0_i64;
+    for name in &names {
+        metadata_rows += statement
+            .query_row([name], |row| row.get::<_, i64>(0))
+            .expect("current receipt fixture rows");
+    }
+    let template = work
+        .id_for(hylla_work::WorkNodeKind::Comment, "selection-template")
+        .expect("template comment id");
+    let template_stages: Vec<String> = plain
+        .prepare(
+            "SELECT stage FROM work_current_receipts WHERE scope_kind='artifact'
+             AND artifact_id='hylla.work' AND branch='main' AND item=?1 AND recipient=?2
+             ORDER BY stage",
+        )
+        .expect("template receipt query")
+        .query_map(
+            rusqlite::params![template.as_str(), big_board::READER],
+            |row| row.get(0),
+        )
+        .expect("template receipts")
+        .collect::<Result<_, _>>()
+        .expect("template receipt stages");
+    assert_eq!(
+        template_stages,
+        ["delivered", "received"],
+        "both real template receipts retained"
+    );
+    assert_eq!(
+        metadata_rows,
+        (RECEIPTS_FOR_READER + template_stages.len()) as i64,
+        "full receipt fixture and its two template receipts retained in current metadata"
+    );
     assert_counter_sees_writes(&dir);
 
     let before = logical_bytes_written();
@@ -86,12 +129,10 @@ async fn recipient_selection_after_an_unaddressed_comment_writes_nothing() {
     let written = logical_bytes_written() - before;
 
     let (mut ids, _, _, _, _, receipt_counts) = result.expect("measured selection");
-    // A fixture that stopped reaching the receipt read would pass the limit for the
-    // wrong reason.
     assert_eq!(
         receipt_counts,
-        [RECEIPTS_FOR_READER, RECEIPTS_FOR_READER],
-        "receipt edges and rows the selection read"
+        [0, 0],
+        "current metadata selection must not hydrate legacy receipt graph rows"
     );
     ids.sort();
     assert_eq!(ids, seeded.expected, "measured selection");

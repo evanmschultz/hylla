@@ -157,7 +157,7 @@ async fn a_poll_after_one_comment_maps_no_board_wide_edges() {
     let budget = open_edges + 16;
     eprintln!("poll edge rows: poll={poll_edges} card_open={open_edges} broad={broad_edges}");
     assert!(
-        broad_edges > big_board::RECEIPTS as u64,
+        broad_edges >= big_board::COMMENTS as u64,
         "observer must detect a broad edge read"
     );
     assert!(

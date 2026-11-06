@@ -2244,12 +2244,45 @@ mod tests {
             Inherited::Refuses("node-identity-read-unsupported"),
         ),
         (
+            "first_opened_node_at",
+            Inherited::Refuses("node-identity-read-unsupported"),
+        ),
+        (
             "edges_by_ids_at",
             Inherited::Refuses("work-board-read-unsupported"),
         ),
         (
             "work_receipt_edges_at",
             Inherited::Refuses("work-board-read-unsupported"),
+        ),
+        // Current metadata has no historical pin, and the view grants no writes.
+        (
+            "work_receipts_metadata",
+            Inherited::Refuses("validated work receipt projection is not supported"),
+        ),
+        (
+            "work_notices_metadata",
+            Inherited::Refuses("validated work receipt projection is not supported"),
+        ),
+        (
+            "work_metadata_revision",
+            Inherited::Refuses("validated work receipt projection is not supported"),
+        ),
+        (
+            "work_current_metadata",
+            Inherited::Refuses("validated work receipt projection is not supported"),
+        ),
+        (
+            "write_work_receipt_metadata",
+            Inherited::Refuses("validated work receipt projection is not supported"),
+        ),
+        (
+            "write_work_viewed_receipts",
+            Inherited::Refuses("validated work receipt projection is not supported"),
+        ),
+        (
+            "mutate_work_notice_metadata",
+            Inherited::Refuses("validated work receipt projection is not supported"),
         ),
         (
             "ensure_work_receipt_schema",
@@ -2429,10 +2462,117 @@ mod tests {
             .checkpoint_work_embedding_result(&fence, batch.clone(), 11)
             .await
             .expect("raw checkpoint control");
+        let metadata_before = work
+            .work_current_metadata(&work_scope)
+            .await
+            .expect("real current metadata control");
         let work_view = CommittedOnlyReads(&work, pin);
         let mut refused_batch = batch.clone();
         refused_batch.attempt_uuid = "44444444-4444-4444-8444-444444444444".into();
+        assert!(
+            work.first_opened_node_at(&work_scope, "work.Card", band)
+                .await
+                .expect("real first-opened control")
+                .is_some()
+        );
         let inherited = vec![
+            (
+                door(
+                    "first_opened_node_at",
+                    work_view
+                        .first_opened_node_at(&work_scope, "work.Card", band)
+                        .await,
+                ),
+                "node-identity-read-unsupported",
+            ),
+            (
+                door(
+                    "work_receipts_metadata",
+                    work_view
+                        .work_receipts_metadata(
+                            &work_scope,
+                            std::slice::from_ref(&work_node.core.id),
+                            &["reader".into()],
+                        )
+                        .await,
+                ),
+                "validated work receipt projection is not supported",
+            ),
+            (
+                door(
+                    "work_notices_metadata",
+                    work_view.work_notices_metadata(&work_scope).await,
+                ),
+                "validated work receipt projection is not supported",
+            ),
+            (
+                door(
+                    "work_metadata_revision",
+                    work_view.work_metadata_revision(&work_scope).await,
+                ),
+                "validated work receipt projection is not supported",
+            ),
+            (
+                door(
+                    "work_current_metadata",
+                    work_view.work_current_metadata(&work_scope).await,
+                ),
+                "validated work receipt projection is not supported",
+            ),
+            (
+                door(
+                    "write_work_receipt_metadata",
+                    work_view
+                        .write_work_receipt_metadata(
+                            &work_scope,
+                            &[hylla_storage::WorkReceiptMetadata {
+                                id: work_node.core.id.clone(),
+                                uuid: "55555555-5555-4555-8555-555555555555".into(),
+                                item: work_node.core.id.clone(),
+                                recipient: "reader".into(),
+                                stage: hylla_storage::WorkReceiptStage::Received,
+                                author_id: None,
+                                at: "2026-01-01T00:00:00Z".into(),
+                            }],
+                        )
+                        .await,
+                ),
+                "validated work receipt projection is not supported",
+            ),
+            (
+                door(
+                    "write_work_viewed_receipts",
+                    work_view
+                        .write_work_viewed_receipts(
+                            &work_scope,
+                            &work_node.core.id,
+                            &[hylla_storage::WorkReceiptMetadata {
+                                id: work_node.core.id.clone(),
+                                uuid: "66666666-6666-4666-8666-666666666666".into(),
+                                item: work_node.core.id.clone(),
+                                recipient: "reader".into(),
+                                stage: hylla_storage::WorkReceiptStage::Viewed,
+                                author_id: None,
+                                at: "2026-01-01T00:00:00Z".into(),
+                            }],
+                            &["reader".into()],
+                        )
+                        .await,
+                ),
+                "validated work receipt projection is not supported",
+            ),
+            (
+                door(
+                    "mutate_work_notice_metadata",
+                    work_view
+                        .mutate_work_notice_metadata(
+                            &work_scope,
+                            hylla_storage::WorkNoticeMutation::Clear(vec!["probe".into()]),
+                        )
+                        .await,
+                ),
+                "validated work receipt projection is not supported",
+            ),
             (
                 door(
                     "get_node_pairs",
@@ -2883,6 +3023,13 @@ mod tests {
             );
         }
 
+        let metadata_after = work
+            .work_current_metadata(&work_scope)
+            .await
+            .expect("metadata remains readable");
+        assert_eq!(metadata_after.revision, metadata_before.revision);
+        assert_eq!(metadata_after.receipts, metadata_before.receipts);
+        assert_eq!(metadata_after.notices, metadata_before.notices);
         assert!(
             work.work_embedding_result(&fence, &batch.attempt_uuid, 12)
                 .await

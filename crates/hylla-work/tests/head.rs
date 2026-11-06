@@ -4,7 +4,7 @@
 
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
-use hylla_storage::StorageError;
+use hylla_storage::{Storage as _, StorageError};
 use hylla_work::{
     Author, DeclaredColumns, NewCard, NewWorkNode, WorkEdgeKind, WorkError, WorkGraph, WorkNodeKind,
 };
@@ -301,12 +301,13 @@ async fn cards_touched_matches_each_cards_thread_at_every_pin() {
                 moved_by_file += 1;
             }
         }
-        if receipt_pins.contains(&pin) {
-            // The receipt is really there, so the check above saw one.
-            assert!(
-                !head.receipts_of(&comment.id).unwrap().is_empty(),
-                "no receipt at {pin:?}"
-            );
+        if pin != work.high_water().await.unwrap() {
+            assert!(matches!(
+                head.receipts_of(&comment.id),
+                Err(hylla_work::WorkError::CurrentMetadataUnavailable { .. })
+            ));
+        } else {
+            assert!(!head.receipts_of(&comment.id).unwrap().is_empty());
         }
     }
     // Positive control: the files really did move seqs past the facts' own.
@@ -780,9 +781,6 @@ async fn recipient_head_reuses_receipts_with_same_pin_parity() {
         .await
         .expect("foreign receipt");
     let pin = work.high_water().await.expect("pin");
-    work.record_receipt(&item.id, &who("reader"), ReceiptStage::Received)
-        .await
-        .expect("later received");
     let ids = work
         .recipient_ids_at(&["reader".into()], pin)
         .await
@@ -799,8 +797,8 @@ async fn recipient_head_reuses_receipts_with_same_pin_parity() {
         .expect("reused hydration");
     assert_eq!(
         work.reader_payload_row_count().expect("counter") - before,
-        4,
-        "one routed receipt, comment, other receipt and parent; no repeated routed receipt"
+        2,
+        "only the comment and parent are graph payload rows"
     );
     for kind in [
         WorkNodeKind::Card,
@@ -824,7 +822,26 @@ async fn recipient_head_reuses_receipts_with_same_pin_parity() {
         }
     }
     assert_eq!(reused.rows_read(), ordinary.rows_read());
-    assert_eq!(reused.receipts_of(&item.id).expect("receipts").len(), 2);
+    let scoped = reused
+        .receipts_of(&item.id)
+        .expect("reader-scoped receipts");
+    assert_eq!(scoped.len(), 1);
+    assert_eq!(scoped[0].to, "reader");
+    assert_eq!(scoped[0].stage, ReceiptStage::Delivered);
+    let full = work
+        .receipts_of(std::slice::from_ref(&item.id))
+        .await
+        .expect("explicit full receipt read");
+    assert_eq!(full[&item.id].len(), 2);
+    assert!(
+        full[&item.id]
+            .iter()
+            .any(|receipt| receipt.to == "other" && receipt.stage == ReceiptStage::Received)
+    );
+    work.record_receipt(&item.id, &who("reader"), ReceiptStage::Received)
+        .await
+        .expect("later received");
+    assert_eq!(work.high_water().await.expect("unchanged graph pin"), pin);
     assert!(
         work.recipient_ids_at(
             &["reader".into()],
@@ -855,6 +872,18 @@ async fn recipient_ids_keep_alias_pins_self_exclusion_and_receipt_stages() {
         items.push(work.create_card(input, &columns()).await.expect("card"));
     }
     let before = work.high_water().await.expect("before receipts");
+    let aliases = vec!["reader".into(), "old-reader".into()];
+    let mut old = work
+        .recipient_ids_at(&aliases, before)
+        .await
+        .expect("before acknowledgments");
+    let mut expected = items[1..]
+        .iter()
+        .map(|item| item.id.clone())
+        .collect::<Vec<_>>();
+    old.sort();
+    expected.sort();
+    assert_eq!(old, expected);
     work.record_receipt(&items[1].id, &who("foreign"), ReceiptStage::Received)
         .await
         .expect("foreign receipt");
@@ -868,18 +897,18 @@ async fn recipient_ids_keep_alias_pins_self_exclusion_and_receipt_stages() {
         .await
         .expect("received receipt");
     let after = work.high_water().await.expect("after receipts");
-    let aliases = vec!["reader".into(), "old-reader".into()];
-    let mut old = work
-        .recipient_ids_at(&aliases, before)
-        .await
-        .expect("old pin");
-    let mut expected = items[1..]
-        .iter()
-        .map(|item| item.id.clone())
-        .collect::<Vec<_>>();
-    old.sort();
-    expected.sort();
-    assert_eq!(old, expected);
+    assert_eq!(
+        before, after,
+        "acknowledgments do not advance the graph pin"
+    );
+    assert_eq!(
+        work.recipient_ids_at(&aliases, before)
+            .await
+            .expect("current metadata at unchanged pin"),
+        work.recipient_ids_at(&aliases, after)
+            .await
+            .expect("same pin")
+    );
     let mut current = work
         .recipient_ids_at(&aliases, after)
         .await
@@ -904,6 +933,18 @@ async fn malformed_json_reaches_work_decoding_with_ready_and_incomplete_projecti
 
     for ready in [false, true] {
         for receipt_source in [false, true] {
+            if receipt_source {
+                assert_legacy_receipt_refused(
+                    "malformed-json",
+                    "reader",
+                    |row| {
+                        row.core.content = Some("not a payload".into());
+                    },
+                    ready,
+                )
+                .await;
+                continue;
+            }
             let dir = tempfile::tempdir().expect("tempdir");
             let work = open(&dir).await;
             let mut input = card("malformed-json");
@@ -1343,82 +1384,80 @@ async fn ordinary_card_moves_preserve_receipt_projection_without_refresh_scans()
 
 #[tokio::test]
 async fn receipt_backfill_ignores_foreign_scope_but_rejects_local_misplaced_records() {
-    use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
+    use hylla_model::{ArtifactRef, ChangeSet, Scope};
+    use hylla_storage::Storage;
     use hylla_work::ReceiptStage;
 
-    let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
-    let item = work
-        .create_card(card("backfill-scope"), &columns())
-        .await
-        .expect("card");
-    let receipt = work
-        .record_receipt(&item.id, &who("reader"), ReceiptStage::Received)
-        .await
-        .expect("receipt");
-    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
-    let original = work
-        .storage()
-        .get_node(&scope, &receipt.node.id)
-        .await
-        .expect("receipt row");
-    let foreign_artifact = ArtifactRef::new("foreign", "main").expect("foreign");
-    let foreign_scope = Scope::Artifact(foreign_artifact.clone());
-    let mut foreign = original.clone();
-    foreign.core.id = hylla_model::NodeIdBuilder::new(&foreign_artifact)
-        .segment("bad-receipt")
-        .build();
-    foreign.core.scope = foreign_scope.clone();
-    foreign.core.content = Some("{".into());
-    work.storage()
-        .apply(ChangeSet {
-            scope: foreign_scope,
-            nodes: vec![foreign],
-            edges: vec![],
-            evict_file_paths: vec![],
-        })
-        .await
-        .expect("foreign corruption");
-    // A local receipt mutation forces a fresh scan instead of the ready fast path.
-    let mut local = original.clone();
-    let at =
-        Snapshot::committed(work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1)
-            .expect("next");
-    local.version = SnapshotWindow::open(at);
-    work.storage()
-        .apply(ChangeSet {
-            scope: scope.clone(),
-            nodes: vec![local],
-            edges: vec![],
-            evict_file_paths: vec![],
-        })
-        .await
-        .expect("invalidate local");
-    assert!(
-        work.refresh_receipt_projection()
+    for misplaced in [false, true] {
+        let (store, item, mut source, edge, _fixture_dir) =
+            legacy_receipt_fixture("backfill-scope", "reader", ReceiptStage::Received).await;
+        let scope = item.core.scope.clone();
+        let foreign_artifact = ArtifactRef::new("foreign", "main").expect("foreign");
+        let foreign_scope = Scope::Artifact(foreign_artifact.clone());
+        let mut foreign = source.clone();
+        foreign.core.id = hylla_model::NodeIdBuilder::new(&foreign_artifact)
+            .segment("bad-receipt")
+            .build();
+        foreign.core.scope = foreign_scope.clone();
+        foreign.core.content = Some("{".into());
+        store
+            .apply(ChangeSet {
+                scope: foreign_scope.clone(),
+                nodes: vec![foreign.clone()],
+                edges: vec![],
+                evict_file_paths: vec![],
+            })
             .await
-            .expect("foreign rows excluded")
-    );
-    let mut misplaced = original;
-    misplaced.core.kind = WorkNodeKind::Comment.as_str().into();
-    misplaced.version =
-        SnapshotWindow::open(Snapshot::committed(at.value() / Snapshot::SCALE + 1).expect("next"));
-    work.storage()
-        .apply(ChangeSet {
-            scope,
-            nodes: vec![misplaced],
-            edges: vec![],
-            evict_file_paths: vec![],
-        })
-        .await
-        .expect("misplaced record");
-    assert!(
-        matches!(work.refresh_receipt_projection().await, Err(WorkError::Corrupt { id, .. }) if id == receipt.node.id)
-    );
+            .expect("foreign corruption");
+        if misplaced {
+            source.core.kind = WorkNodeKind::Comment.as_str().into();
+        }
+        store
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                nodes: vec![item.clone(), source.clone()],
+                edges: vec![edge],
+                evict_file_paths: vec![],
+            })
+            .await
+            .expect("legacy local receipt");
+        for _ in 0..2 {
+            let result = WorkGraph::from_storage(store.clone()).await;
+            if misplaced {
+                assert!(
+                    result.is_err(),
+                    "misplaced local record must refuse migration"
+                );
+                assert!(store.work_metadata_revision(&scope).await.is_err());
+                assert_eq!(
+                    store
+                        .get_node(&scope, &source.core.id)
+                        .await
+                        .expect("retained local row"),
+                    source
+                );
+            } else {
+                let work = result.expect("foreign rows excluded from migration");
+                let receipts = work
+                    .receipts_of(std::slice::from_ref(&item.core.id))
+                    .await
+                    .expect("local receipt");
+                assert_eq!(receipts[&item.core.id].len(), 1);
+            }
+            assert_eq!(
+                store
+                    .get_node(&foreign_scope, &foreign.core.id)
+                    .await
+                    .expect("foreign corruption retained"),
+                foreign
+            );
+        }
+    }
 }
 
 #[tokio::test]
 async fn receipt_projection_backfill_reports_realistic_board_cost() {
+    use futures::TryStreamExt;
     use hylla_model::{
         ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, NodeIdBuilder, Scope, Snapshot,
         SnapshotWindow,
@@ -1430,31 +1469,21 @@ async fn receipt_projection_backfill_reports_realistic_board_cost() {
         "receipt backfill phase=fixture_construction event=start elapsed={:?}",
         phases_started.elapsed()
     );
-    let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
-    let item = work
-        .create_card(card("backfill-template"), &columns())
-        .await
-        .expect("card");
-    let receipt = work
-        .record_receipt(&item.id, &who("reader"), ReceiptStage::Received)
-        .await
-        .expect("receipt");
+    use hylla_storage::Storage;
+    let (store, card_row, receipt_row, template_edge, _fixture_dir) =
+        legacy_receipt_fixture("backfill-template", "reader", ReceiptStage::Received).await;
     let artifact = ArtifactRef::new("hylla.work", "main").expect("artifact");
     let scope = Scope::Artifact(artifact.clone());
-    let card_row = work
-        .storage()
-        .get_node(&scope, &item.id)
+    store
+        .apply(ChangeSet {
+            scope: scope.clone(),
+            nodes: vec![card_row.clone(), receipt_row.clone()],
+            edges: vec![template_edge],
+            evict_file_paths: vec![],
+        })
         .await
-        .expect("card row");
-    let receipt_row = work
-        .storage()
-        .get_node(&scope, &receipt.node.id)
-        .await
-        .expect("receipt row");
-    let at =
-        Snapshot::committed(work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1)
-            .expect("pin");
+        .expect("legacy template");
+    let at = Snapshot::committed(3).expect("pin");
     let mut rows = Vec::new();
     let mut edges = Vec::new();
     let edge = |from, to, relation: &str| Edge {
@@ -1475,10 +1504,26 @@ async fn receipt_projection_backfill_reports_realistic_board_cost() {
     for index in 0..2900 {
         for (kind, template) in [("card", &card_row), ("receipt", &receipt_row)] {
             let mut row = template.clone();
-            row.core.id = NodeIdBuilder::new(&artifact)
-                .segment(kind)
-                .segment(format!("backfill-{index}"))
-                .build();
+            row.core.id = if kind == "receipt" {
+                let target = NodeIdBuilder::new(&artifact)
+                    .segment("card")
+                    .segment(format!("backfill-{index}"))
+                    .build();
+                let part = |s: &str| {
+                    s.replace('%', "%25")
+                        .replace('/', "%2F")
+                        .replace('.', "%2E")
+                };
+                NodeIdBuilder::new(&artifact)
+                    .segment("receipt")
+                    .segment(format!("{}.reader.received", part(target.as_str())))
+                    .build()
+            } else {
+                NodeIdBuilder::new(&artifact)
+                    .segment(kind)
+                    .segment(format!("backfill-{index}"))
+                    .build()
+            };
             row.version = SnapshotWindow::open(at);
             let mut payload: serde_json::Value =
                 serde_json::from_str(row.core.content.as_deref().expect("payload")).expect("json");
@@ -1490,6 +1535,13 @@ async fn receipt_projection_backfill_reports_realistic_board_cost() {
                 payload["body"] = serde_json::json!("x".repeat(2048));
             }
             row.core.content = Some(payload.to_string());
+            if kind == "receipt" {
+                let target = NodeIdBuilder::new(&artifact)
+                    .segment("card")
+                    .segment(format!("backfill-{index}"))
+                    .build();
+                edges.push(edge(row.core.id.clone(), target, "receipt_of"));
+            }
             rows.push(row);
         }
         let card_id = NodeIdBuilder::new(&artifact)
@@ -1520,9 +1572,17 @@ async fn receipt_projection_backfill_reports_realistic_board_cost() {
             edges.push(edge(comment_id.clone(), card_id.clone(), "on"));
             for owner in 0..3 {
                 let mut receipt = receipt_row.clone();
+                let part = |s: &str| {
+                    s.replace('%', "%25")
+                        .replace('/', "%2F")
+                        .replace('.', "%2E")
+                };
                 receipt.core.id = NodeIdBuilder::new(&artifact)
                     .segment("receipt")
-                    .segment(format!("backfill-{index}-{comment}-{owner}"))
+                    .segment(format!(
+                        "{}.reader-{owner}.received",
+                        part(comment_id.as_str())
+                    ))
                     .build();
                 receipt.version = SnapshotWindow::open(at);
                 payload = serde_json::from_str(receipt.core.content.as_deref().expect("receipt"))
@@ -1551,7 +1611,7 @@ async fn receipt_projection_backfill_reports_realistic_board_cost() {
             "receipt backfill phase=history_apply index={index} event=start elapsed={:?}",
             phases_started.elapsed()
         );
-        work.storage()
+        store
             .apply(ChangeSet {
                 scope: scope.clone(),
                 nodes,
@@ -1569,7 +1629,7 @@ async fn receipt_projection_backfill_reports_realistic_board_cost() {
         "receipt backfill phase=board_apply event=start elapsed={:?}",
         phases_started.elapsed()
     );
-    work.storage()
+    store
         .apply(ChangeSet {
             scope: scope.clone(),
             nodes: rows,
@@ -1577,26 +1637,64 @@ async fn receipt_projection_backfill_reports_realistic_board_cost() {
             evict_file_paths: vec![],
         })
         .await
-        .expect("owned board fixture");
+        .expect("owned legacy board fixture");
     eprintln!(
         "receipt backfill phase=board_apply event=complete elapsed={:?}",
         phases_started.elapsed()
     );
-    let before = work.reader_payload_row_count().expect("counter");
+    let before = store.reader_payload_row_count();
+    let legacy_rows: Vec<_> = store
+        .nodes(hylla_model::NodeQuery {
+            scope: Some(scope.clone()),
+            snapshot: Some(hylla_model::SnapshotPredicate::AtOrBefore(at)),
+            ..Default::default()
+        })
+        .try_collect()
+        .await
+        .expect("legacy payload census");
+    assert_eq!(
+        legacy_rows.len(),
+        127602,
+        "all card history, comments and receipts are present"
+    );
+    let census_rows = store.reader_payload_row_count() - before;
+    assert_eq!(
+        census_rows, 127602,
+        "the cost oracle sees real payload rows"
+    );
     eprintln!(
         "receipt backfill phase=first_refresh event=start elapsed={:?}",
         phases_started.elapsed()
     );
+    let migration_before = store.reader_payload_row_count();
     let started = std::time::Instant::now();
-    assert!(work.refresh_receipt_projection().await.expect("backfill"));
+    let work = WorkGraph::from_storage(store.clone())
+        .await
+        .expect("legacy backfill migration");
     let elapsed = started.elapsed();
+    let migration_payload_rows = store.reader_payload_row_count() - migration_before;
+    assert!(
+        migration_payload_rows <= 127603,
+        "migration payload cost regressed: {migration_payload_rows}"
+    );
+    let current = store
+        .work_current_metadata(&scope)
+        .await
+        .expect("migrated receipts");
+    assert_eq!(current.receipts.len(), 89901);
+    assert!(
+        work.nodes_of(WorkNodeKind::Receipt)
+            .await
+            .expect("retired graph receipts")
+            .is_empty()
+    );
+    let before_repeat = store.reader_payload_row_count();
     eprintln!(
         "receipt backfill phase=first_refresh event=complete elapsed={:?}",
         phases_started.elapsed()
     );
-    let scanned = work.reader_payload_row_count().expect("counter") - before;
-    assert_eq!(scanned, 127603);
-    let before = work.reader_payload_row_count().expect("counter");
+    let scanned = census_rows;
+    let before = before_repeat;
     eprintln!(
         "receipt backfill phase=repeat_refresh event=start elapsed={:?}",
         phases_started.elapsed()
@@ -1606,15 +1704,15 @@ async fn receipt_projection_backfill_reports_realistic_board_cost() {
         "receipt backfill phase=repeat_refresh event=complete elapsed={:?}",
         phases_started.elapsed()
     );
-    assert_eq!(work.reader_payload_row_count().expect("counter"), before);
+    assert_eq!(store.reader_payload_row_count(), before);
     eprintln!(
-        "receipt backfill cards=2901 card_history_versions=5800 comments=29000 receipts=89901 generated_receipt_edges=87000 card_body_bytes=2048 payload_rows={scanned} elapsed={elapsed:?}; repeat_payload_rows=0"
+        "receipt backfill cards=2901 card_history_versions=5800 comments=29000 receipts=89901 generated_receipt_edges=89900 card_body_bytes=2048 payload_rows={scanned} elapsed={elapsed:?}; repeat_payload_rows=0"
     );
 }
 
 #[tokio::test]
-async fn receipt_projection_reopens_idempotently_and_corruption_keeps_cards_readable() {
-    use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
+async fn current_receipts_reopen_idempotently_and_legacy_corruption_refuses_cutover() {
+    use hylla_model::{ArtifactRef, Scope};
     use hylla_work::ReceiptStage;
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -1631,206 +1729,338 @@ async fn receipt_projection_reopens_idempotently_and_corruption_keeps_cards_read
         .await
         .expect("receipt");
     let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
-    assert!(
-        work.storage()
-            .work_receipt_projection_state(&scope)
-            .await
-            .expect("maintained")
-            .ready
-    );
+    let before_revision = work
+        .storage()
+        .work_metadata_revision(&scope)
+        .await
+        .expect("metadata revision");
+    let before_pin = work.high_water().await.expect("graph pin");
     drop(work);
     let work = open(&dir).await;
-    let before = work
-        .storage()
-        .work_receipt_projection_state(&scope)
-        .await
-        .expect("reopened");
-    assert!(before.ready);
-    assert!(work.refresh_receipt_projection().await.expect("idempotent"));
-    assert_eq!(
-        work.storage()
-            .work_receipt_projection_state(&scope)
-            .await
-            .expect("unchanged"),
-        before
-    );
-    let mut row = work
-        .storage()
-        .get_node(&scope, &receipt.node.id)
-        .await
-        .expect("receipt row");
-    let valid_content = row.core.content.clone();
-    row.core.content = Some("{".into());
-    row.version = SnapshotWindow::open(
-        Snapshot::committed(work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1)
-            .expect("next"),
-    );
-    work.storage()
-        .apply(ChangeSet {
-            scope: scope.clone(),
-            nodes: vec![row],
-            edges: vec![],
-            evict_file_paths: vec![],
-        })
-        .await
-        .expect("legacy corruption");
-    assert!(
-        matches!(work.refresh_receipt_projection().await, Err(WorkError::Corrupt { id, .. }) if id == receipt.node.id)
-    );
-    assert!(
-        !work
-            .storage()
-            .work_receipt_projection_state(&scope)
-            .await
-            .expect("not ready")
-            .ready
-    );
-    assert!(matches!(
-        work.receipt_projection_status().await,
-        Err(WorkError::Corrupt { id, .. }) if id == receipt.node.id
-    ));
-    let before = work.reader_payload_row_count().expect("counter");
     for _ in 0..3 {
-        assert!(matches!(
-            work.refresh_receipt_projection().await,
-            Err(WorkError::Corrupt { id, .. }) if id == receipt.node.id
-        ));
+        assert!(work.refresh_receipt_projection().await.expect("idempotent"));
+        assert_eq!(
+            work.storage()
+                .work_metadata_revision(&scope)
+                .await
+                .expect("revision"),
+            before_revision
+        );
+        assert_eq!(work.high_water().await.expect("pin"), before_pin);
+        let receipts = work
+            .receipts_of(std::slice::from_ref(&item.id))
+            .await
+            .expect("reopened receipt");
+        assert_eq!(receipts[&item.id].len(), 1);
+        assert_eq!(receipts[&item.id][0].id, receipt.node.id);
     }
     assert_eq!(
-        work.reader_payload_row_count().expect("counter"),
-        before,
-        "unchanged corrupt source must not be scanned again"
-    );
-    drop(work);
-    let work = open(&dir).await;
-    assert_eq!(
-        work.node(&item.id)
-            .await
-            .expect("unrelated card stays readable")
-            .id,
+        work.node(&item.id).await.expect("card stays readable").id,
         item.id
     );
-    assert!(matches!(
-        work.node(&receipt.node.id).await,
-        Err(WorkError::Corrupt { .. })
-    ));
-    let mut repaired = work
-        .storage()
-        .get_node(&scope, &receipt.node.id)
-        .await
-        .expect("corrupt row");
-    repaired.core.content = valid_content;
-    repaired.version = SnapshotWindow::open(
-        Snapshot::committed(work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1)
-            .expect("repair pin"),
-    );
-    work.storage()
-        .apply(ChangeSet {
-            scope,
-            nodes: vec![repaired],
-            edges: vec![],
-            evict_file_paths: vec![],
-        })
-        .await
-        .expect("repair source");
     assert!(
-        !work
-            .receipt_projection_status()
+        work.storage()
+            .get_node(&scope, &receipt.node.id)
             .await
-            .expect("new generation"),
-        "a cached error from an older source generation is not current status"
+            .is_err(),
+        "current receipts are not graph versions"
     );
-    let before = work.reader_payload_row_count().expect("counter");
-    assert!(
-        matches!(
-            work.refresh_receipt_projection().await,
-            Err(WorkError::Corrupt { .. })
-        ),
-        "historical corrupt receipt remains invalid after a newer version"
-    );
-    assert!(
-        work.reader_payload_row_count().expect("counter") > before,
-        "a changed source generation must retry validation"
-    );
+    for ready in [false, true] {
+        assert_legacy_receipt_refused(
+            "projection-corruption",
+            "reader",
+            |row| {
+                row.core.content = Some("{".into());
+            },
+            ready,
+        )
+        .await;
+    }
 }
 
 #[tokio::test]
-async fn receipt_edge_without_receipt_payload_fails_before_and_after_refresh() {
-    use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
+async fn receipt_edge_without_receipt_payload_refuses_migration_even_with_ready_routes() {
+    for ready in [false, true] {
+        assert_legacy_receipt_refused(
+            "receipt-edge-source",
+            "other",
+            |row| {
+                let mut payload: serde_json::Value =
+                    serde_json::from_str(row.core.content.as_deref().expect("content"))
+                        .expect("json");
+                payload["receipt"] = serde_json::Value::Null;
+                row.core.kind = WorkNodeKind::Comment.as_str().into();
+                row.core.content = Some(payload.to_string());
+            },
+            ready,
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn receipt_with_null_source_content_refuses_migration() {
+    for ready in [false, true] {
+        assert_legacy_receipt_refused(
+            "null-receipt-content",
+            "reader",
+            |row| {
+                row.core.content = None;
+            },
+            ready,
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn receipt_author_recipient_mismatch_refuses_migration() {
+    for ready in [false, true] {
+        assert_legacy_receipt_refused(
+            "receipt-author-mismatch",
+            "reader",
+            |row| {
+                let mut payload: serde_json::Value =
+                    serde_json::from_str(row.core.content.as_deref().expect("content"))
+                        .expect("json");
+                assert_eq!(
+                    payload["author"], payload["receipt"]["to"],
+                    "accepted control agrees"
+                );
+                payload["author"] = serde_json::json!("other");
+                row.core.content = Some(payload.to_string());
+            },
+            ready,
+        )
+        .await;
+    }
+}
+
+async fn assert_legacy_receipt_refused(
+    key: &str,
+    recipient: &str,
+    change: impl Fn(&mut hylla_model::Node),
+    ready: bool,
+) {
+    use hylla_model::ChangeSet;
     use hylla_work::ReceiptStage;
 
-    let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
-    let mut input = card("receipt-edge-source");
-    input.to = vec!["reader".into()];
-    let item = work.create_card(input, &columns()).await.expect("card");
-    let receipt = work
-        .record_receipt(&item.id, &who("other"), ReceiptStage::Received)
-        .await
-        .expect("valid receipt");
-    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
-    let mut row = work
-        .storage()
-        .get_node(&scope, &receipt.node.id)
-        .await
-        .expect("receipt source");
-    let mut payload: serde_json::Value =
-        serde_json::from_str(row.core.content.as_deref().expect("content")).expect("json");
-    payload["receipt"] = serde_json::Value::Null;
-    row.core.kind = WorkNodeKind::Comment.as_str().into();
-    row.core.content = Some(payload.to_string());
-    let pin =
-        Snapshot::committed(work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1)
-            .expect("next pin");
-    row.version = SnapshotWindow::open(pin);
-    work.storage()
-        .apply(ChangeSet {
-            scope,
-            nodes: vec![row],
-            edges: vec![],
-            evict_file_paths: vec![],
-        })
-        .await
-        .expect("source without receipt payload");
-    let unprojected = work.head_at(pin).await.expect("unprojected head");
-    let fallback = unprojected.receipts_of(&item.id);
-    assert!(
-        matches!(&fallback, Err(WorkError::Corrupt { id, .. }) if *id == receipt.node.id),
-        "unprojected receipt decoding must fail loudly: {fallback:?}"
-    );
-    let refresh = work.refresh_receipt_projection().await;
-    assert!(
-        matches!(&refresh, Err(WorkError::Corrupt { id, .. }) if *id == receipt.node.id),
-        "refresh must refuse corrupt receipt sources: {refresh:?}"
-    );
-    let state = work
-        .storage()
-        .work_receipt_projection_state(&Scope::Artifact(
-            ArtifactRef::new("hylla.work", "main").expect("scope"),
-        ))
-        .await
-        .expect("state");
-    assert!(!state.ready);
-    let routed = work.recipient_ids_at(&["reader".into()], pin).await;
-    assert!(
-        matches!(routed, Err(WorkError::Corrupt { id, .. }) if id == receipt.node.id),
-        "refresh must not turn corrupt receipt edges into silent omissions: {refresh:?}"
-    );
-    assert!(
-        work.storage()
-            .publish_work_receipt_routes(
-                &Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope")),
-                state.generation,
-                &[]
-            )
+    for rejected in [false, true] {
+        let (store, item, mut receipt, edge, _fixture_dir) =
+            legacy_receipt_fixture(key, recipient, ReceiptStage::Received).await;
+        let scope = item.core.scope.clone();
+        let item_id = item.core.id.clone();
+        let receipt_id = receipt.core.id.clone();
+        if rejected {
+            change(&mut receipt);
+        }
+        store
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                nodes: vec![item, receipt.clone()],
+                edges: vec![edge.clone()],
+                evict_file_paths: vec![],
+            })
             .await
-            .expect("force ready metadata without route")
+            .expect("premigration source");
+        let state = store
+            .work_receipt_projection_state(&scope)
+            .await
+            .expect("premigration state");
+        assert!(!state.ready, "legacy routes start incomplete");
+        if ready {
+            assert!(
+                store
+                    .publish_work_receipt_routes(&scope, state.generation, &[])
+                    .await
+                    .expect("ready routes")
+            );
+        }
+        assert_eq!(
+            store
+                .work_receipt_projection_state(&scope)
+                .await
+                .expect("fixture readiness")
+                .ready,
+            ready
+        );
+        let before = store.high_water(&scope).await.expect("premigration clock");
+        for _ in 0..2 {
+            let result = WorkGraph::from_storage(store.clone()).await;
+            if rejected {
+                assert!(
+                    matches!(result, Err(WorkError::Storage(StorageError::WorkNodeCorrupt { id, .. })) if id == receipt_id),
+                    "{key}: migration must name corrupt source, ready={ready}"
+                );
+                assert_eq!(
+                    store.high_water(&scope).await.expect("unchanged clock"),
+                    before,
+                    "refused migration must preserve high water"
+                );
+                assert_eq!(
+                    store
+                        .get_node(&scope, &receipt_id)
+                        .await
+                        .expect("source preserved"),
+                    receipt
+                );
+                assert!(
+                    store.get_node(&scope, &item_id).await.is_ok(),
+                    "failed migration preserves the readable card"
+                );
+                assert!(
+                    store.work_metadata_revision(&scope).await.is_err(),
+                    "failed migration cannot publish the format stamp"
+                );
+                use futures::TryStreamExt;
+                let edges: Vec<_> = store
+                    .edges(hylla_model::EdgeQuery {
+                        scope: Some(scope.clone()),
+                        from: Some(receipt_id.clone()),
+                        ..Default::default()
+                    })
+                    .try_collect()
+                    .await
+                    .expect("edges preserved");
+                assert_eq!(edges, vec![edge.clone()]);
+            } else {
+                let work = result.expect("accepted control");
+                assert_eq!(
+                    work.receipts_of(std::slice::from_ref(&item_id))
+                        .await
+                        .expect("full receipt read")[&item_id]
+                        .len(),
+                    1
+                );
+                assert!(
+                    work.refresh_receipt_projection()
+                        .await
+                        .expect("idempotent refresh")
+                );
+            }
+        }
+    }
+}
+
+/// Migration must see graph receipts before the current-metadata format is stamped.
+async fn legacy_receipt_fixture(
+    key: &str,
+    recipient: &str,
+    stage: hylla_work::ReceiptStage,
+) -> (
+    std::sync::Arc<hylla_storage_sqlite::SqliteStorage>,
+    hylla_model::Node,
+    hylla_model::Node,
+    hylla_model::Edge,
+    tempfile::TempDir,
+) {
+    use hylla_model::{ArtifactRef, ConfidenceTier, Edge, EdgeFamily, NodeIdBuilder};
+
+    let dir = tempfile::tempdir().expect("legacy fixture directory");
+    let path = dir.path().join("work.db");
+    let store = std::sync::Arc::new(
+        hylla_storage_sqlite::SqliteStorage::open_local(&path)
+            .await
+            .expect("legacy adapter"),
     );
-    let ready_read = work.recipient_ids_at(&["reader".into()], pin).await;
+    store.ensure_schema().await.expect("base schema only");
+    // A premigration file carries the old routing schema without a current-format stamp.
+    let conn = rusqlite::Connection::open(&path).expect("legacy fixture connection");
+    conn.execute_batch(
+        "CREATE TABLE work_receipt_projection_state (
+            uuid TEXT NOT NULL DEFAULT (lower(hex(randomblob(16)))),
+            scope_kind TEXT NOT NULL,
+            artifact_id TEXT NOT NULL,
+            branch TEXT NOT NULL,
+            generation INTEGER NOT NULL DEFAULT 0,
+            validated_generation INTEGER,
+            PRIMARY KEY (scope_kind, artifact_id, branch)
+        );
+        CREATE TABLE work_receipt_routes (
+            uuid TEXT NOT NULL DEFAULT (lower(hex(randomblob(16)))),
+            scope_kind TEXT NOT NULL,
+            artifact_id TEXT NOT NULL,
+            branch TEXT NOT NULL,
+            node_id TEXT NOT NULL,
+            version_start INTEGER NOT NULL,
+            recipient TEXT NOT NULL,
+            PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)
+        );
+        CREATE INDEX idx_work_receipt_recipient ON work_receipt_routes
+            (scope_kind, artifact_id, branch, recipient, node_id, version_start);
+        INSERT INTO work_receipt_projection_state (scope_kind, artifact_id, branch)
+            VALUES ('artifact', 'hylla.work', 'main');",
+    )
+    .expect("premigration receipt routing schema");
+    drop(conn);
+    let artifact = ArtifactRef::new("hylla.work", "main").expect("artifact");
+    let mut card = hylla_test_support::fixtures::make_node(&artifact, key, 0);
+    card.core.id = NodeIdBuilder::new(&artifact)
+        .segment("card")
+        .segment(key)
+        .build();
+    card.core.kind = WorkNodeKind::Card.as_str().into();
+    card.core.content = Some(
+        serde_json::json!({
+            "uuid": "00000000-0000-4000-8000-000000000001", "author": "orch",
+            "title": key, "column": "todo", "body": "body", "to": ["reader"]
+        })
+        .to_string(),
+    );
+    let part = |text: &str| {
+        text.replace('%', "%25")
+            .replace('/', "%2F")
+            .replace('.', "%2E")
+    };
+    let receipt_key = format!(
+        "{}.{}.{}",
+        part(card.core.id.as_str()),
+        part(recipient),
+        stage.as_str()
+    );
+    let mut receipt = card.clone();
+    receipt.core.id = NodeIdBuilder::new(&artifact)
+        .segment("receipt")
+        .segment(&receipt_key)
+        .build();
+    receipt.core.kind = WorkNodeKind::Receipt.as_str().into();
+    receipt.core.name = receipt_key.into();
+    receipt.core.content = Some(
+        serde_json::json!({
+            "uuid": "00000000-0000-4000-8000-000000000002", "author": recipient,
+            "body": stage.as_str(), "to": [],
+            "receipt": {"to": recipient, "stage": stage.as_str(), "at": "2026-11-05T00:00:00Z"}
+        })
+        .to_string(),
+    );
+    let edge = Edge {
+        from: receipt.core.id.clone(),
+        to: card.core.id.clone(),
+        edge_family: EdgeFamily::DependsOn,
+        relation_kind: Some("receipt_of".into()),
+        scope: card.core.scope.clone(),
+        algo_provenance: "fixture".into(),
+        confidence: 1.0,
+        confidence_tier: ConfidenceTier::Extracted,
+        veracity: None,
+        version: receipt.version,
+        span: None,
+    };
     assert!(
-        matches!(ready_read, Err(WorkError::Corrupt { id, .. }) if id == receipt.node.id),
-        "ready routing must retain malformed sources for typed validation"
+        !store
+            .work_receipt_projection_state(&card.core.scope)
+            .await
+            .expect("legacy state")
+            .ready
     );
+    assert!(
+        store
+            .work_metadata_revision(&card.core.scope)
+            .await
+            .is_err(),
+        "fixture must precede cutover"
+    );
+    (store, card, receipt, edge, dir)
 }
 
 async fn receipt_source_coverage_case(
@@ -1841,49 +2071,32 @@ async fn receipt_source_coverage_case(
     covered: bool,
 ) {
     use futures::TryStreamExt;
-    use hylla_model::{ArtifactRef, ChangeSet, EdgeQuery, Scope, Snapshot, SnapshotWindow};
+    use hylla_model::{ChangeSet, EdgeQuery, Snapshot, SnapshotWindow};
+    use hylla_storage::Storage;
     use hylla_work::ReceiptStage;
 
-    let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
-    let mut input = card(case);
-    input.to = vec!["reader".into()];
-    let item = work.create_card(input, &columns()).await.expect("card");
-    let template = work
-        .record_receipt(&item.id, &who("other"), ReceiptStage::Delivered)
-        .await
-        .expect("receipt template");
-    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
-    let original = work
-        .storage()
-        .get_node(&scope, &template.node.id)
-        .await
-        .expect("template source");
-    let mut edge = work
-        .storage()
-        .edges(EdgeQuery {
-            scope: Some(scope.clone()),
-            from: Some(template.node.id.clone()),
-            kinds: vec!["receipt_of".into()],
-            ..Default::default()
+    let (store, item, original, mut edge, _fixture_dir) =
+        legacy_receipt_fixture(case, "other", ReceiptStage::Delivered).await;
+    let scope = item.core.scope.clone();
+    let source_id = original.core.id.clone();
+    store
+        .apply(ChangeSet {
+            scope: scope.clone(),
+            nodes: vec![item.clone()],
+            edges: vec![],
+            evict_file_paths: vec![],
         })
-        .try_next()
         .await
-        .expect("edge query")
-        .expect("template edge");
-    let source_id = template.node.id.piece(99);
-    let base = work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1;
-    let pin = |offset| Snapshot::committed(base + offset).expect("pin");
+        .expect("legacy target");
+    let pin = |offset: i64| Snapshot::committed(1 + offset).expect("pin");
     let window = |start, end: Option<i64>| {
         let window = SnapshotWindow::open(pin(start));
         end.map_or(window, |end| window.close(pin(end)).expect("window"))
     };
-    // Adapter writes model already-corrupt history, not ordinary WorkGraph reachability.
     for &(start, end) in source_windows {
         let mut source = original.clone();
-        source.core.id = source_id.clone();
         source.version = window(start, end);
-        work.storage()
+        store
             .apply(ChangeSet {
                 scope: scope.clone(),
                 nodes: vec![source],
@@ -1893,10 +2106,9 @@ async fn receipt_source_coverage_case(
             .await
             .expect("source window fixture");
     }
-    edge.from = source_id.clone();
     for &(start, end) in edge_windows {
         edge.version = window(start, end);
-        work.storage()
+        store
             .apply(ChangeSet {
                 scope: scope.clone(),
                 nodes: vec![],
@@ -1906,103 +2118,77 @@ async fn receipt_source_coverage_case(
             .await
             .expect("receipt edge fixture");
     }
-    assert!(
-        !work
-            .storage()
-            .work_receipt_projection_state(&scope)
-            .await
-            .expect("dirty state")
-            .ready,
-        "fixture must exercise incomplete routing"
-    );
     let at = pin(query_offset);
-    let dirty_edges: Vec<_> = work
-        .storage()
-        .work_receipt_edges_at(
-            &scope,
-            std::slice::from_ref(&item.id),
-            &["other".into()],
-            at,
-        )
-        .try_collect()
+    let source_at = store
+        .work_validation_nodes_at(&scope, std::slice::from_ref(&source_id), at)
+        .try_collect::<Vec<_>>()
         .await
-        .expect("dirty edges");
-    assert!(dirty_edges.iter().any(|edge| edge.from == source_id));
-    let dirty = work
-        .head_at(at)
-        .await
-        .expect("dirty head")
-        .receipts_of(&item.id);
-    if covered {
-        assert!(
-            dirty
-                .as_ref()
-                .expect("covered source")
-                .iter()
-                .any(|receipt| receipt.id == source_id)
-        );
-    } else {
-        assert!(
-            matches!(&dirty, Err(WorkError::Storage(StorageError::NodeNotFound { id, .. })) if *id == source_id),
-            "dirty source must fail loudly: {dirty:?}"
-        );
-    }
-    let refresh = work.refresh_receipt_projection().await;
-    let state = work
-        .storage()
-        .work_receipt_projection_state(&scope)
-        .await
-        .expect("refreshed state");
-    let routed = work.recipient_ids_at(&["reader".into()], at).await;
-    let projected_edges: Vec<_> = work
-        .storage()
-        .work_receipt_edges_at(
-            &scope,
-            std::slice::from_ref(&item.id),
-            &["other".into()],
-            at,
-        )
-        .try_collect()
-        .await
-        .expect("projected edges");
-    eprintln!(
-        "{case}: dirty={dirty:?}; refresh={refresh:?}; ready={}; routed={routed:?}; source_edge_retained={}",
-        state.ready,
-        projected_edges.iter().any(|edge| edge.from == source_id)
+        .expect("source at query pin");
+    assert_eq!(
+        !source_at.is_empty(),
+        covered,
+        "{case}: query window control"
     );
-    if covered {
-        assert!(refresh.expect("covered refresh"));
-        assert!(state.ready);
-        assert!(projected_edges.iter().any(|edge| edge.from == source_id));
-        assert_eq!(routed.expect("covered routing"), vec![item.id]);
-    } else {
-        assert!(
-            matches!(&refresh, Err(WorkError::Corrupt { id, .. }) if *id == source_id),
-            "{case}: refresh must reject incomplete source coverage, got {refresh:?}; ready={}; routed={routed:?}",
-            state.ready
-        );
-        assert!(!state.ready, "failed validation must not publish readiness");
-        assert!(
-            matches!(routed, Err(WorkError::Storage(StorageError::NodeNotFound { id, .. })) if id == source_id),
-            "routing must preserve dirty Head failure"
-        );
-        assert!(projected_edges.iter().any(|edge| edge.from == source_id));
-        let before = work.reader_payload_row_count().expect("counter");
-        for _ in 0..3 {
-            assert!(matches!(
-                work.refresh_receipt_projection().await,
-                Err(WorkError::Corrupt { id, .. }) if id == source_id
-            ));
+    let before = store.high_water(&scope).await.expect("legacy clock");
+    let retained_edges: Vec<_> = store
+        .edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            snapshot: Some(hylla_model::SnapshotPredicate::At(at)),
+            ..Default::default()
+        })
+        .try_collect()
+        .await
+        .expect("legacy edges");
+    for attempt in 0..3 {
+        let result = WorkGraph::from_storage(store.clone()).await;
+        if covered {
+            let work =
+                result.unwrap_or_else(|error| panic!("{case}: migration {attempt}: {error:?}"));
+            assert_eq!(work.high_water().await.expect("preserved floor"), before);
+            assert_eq!(
+                work.recipient_ids_at(&["reader".into()], before)
+                    .await
+                    .expect("routing"),
+                vec![item.core.id.clone()]
+            );
+            assert!(
+                work.nodes_of(WorkNodeKind::Receipt)
+                    .await
+                    .expect("graph receipts removed")
+                    .is_empty()
+            );
+        } else {
+            assert!(
+                result.is_err(),
+                "{case}: incomplete source coverage must refuse cutover"
+            );
+            assert!(
+                store.work_metadata_revision(&scope).await.is_err(),
+                "no format stamp on failure"
+            );
+            assert_eq!(
+                store.high_water(&scope).await.expect("unchanged clock"),
+                before
+            );
+            let edges: Vec<_> = store
+                .edges(EdgeQuery {
+                    scope: Some(scope.clone()),
+                    snapshot: Some(hylla_model::SnapshotPredicate::At(at)),
+                    ..Default::default()
+                })
+                .try_collect()
+                .await
+                .expect("retained edges");
+            assert_eq!(
+                edges, retained_edges,
+                "failed migration retains receipt edges"
+            );
         }
-        assert_eq!(
-            work.reader_payload_row_count().expect("counter"),
-            before,
-            "unchanged coverage failure must not rescan payloads"
-        );
+    }
+    if !covered {
         let mut later = original;
-        later.core.id = source_id.clone();
         later.version = SnapshotWindow::open(pin(20));
-        work.storage()
+        store
             .apply(ChangeSet {
                 scope: scope.clone(),
                 nodes: vec![later],
@@ -2010,22 +2196,12 @@ async fn receipt_source_coverage_case(
                 evict_file_paths: vec![],
             })
             .await
-            .expect("new source generation");
-        let changed = work
-            .storage()
-            .work_receipt_projection_state(&scope)
-            .await
-            .expect("changed state");
-        assert_ne!(changed.generation, state.generation);
-        assert!(!changed.ready);
-        assert!(matches!(
-            work.refresh_receipt_projection().await,
-            Err(WorkError::Corrupt { id, .. }) if id == source_id
-        ));
+            .expect("later source cannot fill historical gap");
         assert!(
-            work.reader_payload_row_count().expect("counter") > before,
-            "changed generation must revalidate the historical gap"
+            WorkGraph::from_storage(store.clone()).await.is_err(),
+            "{case}: historical gap remains invalid"
         );
+        assert!(store.work_metadata_revision(&scope).await.is_err());
     }
 }
 
@@ -2097,48 +2273,29 @@ async fn receipt_source_coverage_accepts_gap_between_edges() {
 
 async fn receipt_source_coverage_recovery() {
     use futures::TryStreamExt;
-    use hylla_model::{ArtifactRef, ChangeSet, EdgeQuery, Scope, Snapshot, SnapshotWindow};
+    use hylla_model::{ChangeSet, Snapshot, SnapshotWindow};
+    use hylla_storage::Storage;
     use hylla_work::ReceiptStage;
 
-    let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
-    let mut input = card("coverage-recovery");
-    input.to = vec!["reader".into()];
-    let item = work.create_card(input, &columns()).await.expect("card");
-    let receipt = work
-        .record_receipt(&item.id, &who("other"), ReceiptStage::Delivered)
-        .await
-        .expect("receipt template");
-    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
-    let mut source = work
-        .storage()
-        .get_node(&scope, &receipt.node.id)
-        .await
-        .expect("template source");
-    let mut edge = work
-        .storage()
-        .edges(EdgeQuery {
-            scope: Some(scope.clone()),
-            from: Some(receipt.node.id.clone()),
-            kinds: vec!["receipt_of".into()],
-            ..Default::default()
+    let (store, item, mut source, mut edge, _fixture_dir) =
+        legacy_receipt_fixture("coverage-recovery", "other", ReceiptStage::Delivered).await;
+    let scope = item.core.scope.clone();
+    let source_id = source.core.id.clone();
+    let pin = |offset: i64| Snapshot::committed(1 + offset).expect("pin");
+    store
+        .apply(ChangeSet {
+            scope: scope.clone(),
+            nodes: vec![item.clone()],
+            edges: vec![],
+            evict_file_paths: vec![],
         })
-        .try_next()
         .await
-        .expect("edges")
-        .expect("template edge");
-    let source_id = receipt.node.id.piece(99);
-    source.core.id = source_id.clone();
-    let base = work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1;
-    let pin = |offset| Snapshot::committed(base + offset).expect("pin");
-    let windows = vec![(0, Some(2)), (4, Some(6))];
-    for (start, end) in windows {
-        source.core.scope = scope.clone();
-        source.version = SnapshotWindow::open(pin(start));
-        if let Some(end) = end {
-            source.version = source.version.close(pin(end)).expect("window");
-        }
-        work.storage()
+        .expect("legacy target");
+    for (start, end) in [(0, 2), (4, 6)] {
+        source.version = SnapshotWindow::open(pin(start))
+            .close(pin(end))
+            .expect("source window");
+        store
             .apply(ChangeSet {
                 scope: scope.clone(),
                 nodes: vec![source.clone()],
@@ -2148,11 +2305,10 @@ async fn receipt_source_coverage_recovery() {
             .await
             .expect("source fixture");
     }
-    edge.from = source_id.clone();
     edge.version = SnapshotWindow::open(pin(0))
         .close(pin(6))
         .expect("edge window");
-    work.storage()
+    store
         .apply(ChangeSet {
             scope: scope.clone(),
             nodes: vec![],
@@ -2160,45 +2316,32 @@ async fn receipt_source_coverage_recovery() {
             evict_file_paths: vec![],
         })
         .await
-        .expect("local edge");
-    assert!(
-        work.refresh_addressed_projection()
-            .await
-            .expect("addressed ready")
-    );
-    let failed = work.refresh_receipt_projection().await;
-    assert!(matches!(&failed, Err(WorkError::Corrupt { id, .. }) if *id == source_id));
-    let before = work.reader_payload_row_count().expect("counter");
-    assert!(matches!(
-        work.refresh_receipt_projection().await,
-        Err(WorkError::Corrupt { id, .. }) if id == source_id
-    ));
-    assert_eq!(work.reader_payload_row_count().expect("counter"), before);
-    assert!(matches!(
-        work.receipt_projection_status().await,
-        Err(WorkError::Corrupt { id, .. }) if id == source_id
-    ));
-    let failed_state = work
-        .storage()
-        .work_receipt_projection_state(&scope)
+        .expect("legacy edge");
+    let before = store.high_water(&scope).await.expect("legacy clock");
+    for _ in 0..3 {
+        assert!(
+            WorkGraph::from_storage(store.clone()).await.is_err(),
+            "the historical hole refuses migration"
+        );
+        assert!(
+            store.work_metadata_revision(&scope).await.is_err(),
+            "failed migration leaves no stamp"
+        );
+        assert_eq!(
+            store.high_water(&scope).await.expect("unchanged clock"),
+            before
+        );
+    }
+    let missing: Vec<_> = store
+        .work_validation_nodes_at(&scope, std::slice::from_ref(&source_id), pin(3))
+        .try_collect()
         .await
-        .expect("failed state");
-    assert!(!failed_state.ready);
-    let at = pin(3);
-    let dirty = work
-        .head_at(at)
-        .await
-        .expect("dirty head")
-        .receipts_of(&item.id);
-    assert!(
-        matches!(dirty, Err(WorkError::Storage(StorageError::NodeNotFound { id, .. })) if id == source_id)
-    );
-
-    source.core.scope = scope.clone();
+        .expect("gap control");
+    assert!(missing.is_empty());
     source.version = SnapshotWindow::open(pin(2))
         .close(pin(4))
         .expect("gap window");
-    work.storage()
+    store
         .apply(ChangeSet {
             scope: scope.clone(),
             nodes: vec![source],
@@ -2207,78 +2350,37 @@ async fn receipt_source_coverage_recovery() {
         })
         .await
         .expect("local covering source");
-    let repaired_state = work
-        .storage()
-        .work_receipt_projection_state(&scope)
+    let work = WorkGraph::from_storage(store.clone())
         .await
-        .expect("repaired state");
-    assert_ne!(repaired_state.generation, failed_state.generation);
-    assert!(!repaired_state.ready);
+        .expect("repaired migration");
+    assert_eq!(work.high_water().await.expect("preserved floor"), before);
     assert!(
-        work.refresh_addressed_projection()
+        work.nodes_of(WorkNodeKind::Receipt)
             .await
-            .expect("addressed readiness")
-    );
-    assert!(
-        !work
-            .receipt_projection_status()
-            .await
-            .expect("cached corruption cleared")
-    );
-    let before_refresh = work.reader_payload_row_count().expect("counter");
-    assert!(
-        work.refresh_receipt_projection()
-            .await
-            .expect("repaired refresh")
-    );
-    assert!(work.reader_payload_row_count().expect("counter") > before_refresh);
-    assert!(
-        work.storage()
-            .work_receipt_projection_state(&scope)
-            .await
-            .expect("ready state")
-            .ready
-    );
-    assert!(
-        work.receipt_projection_status()
-            .await
-            .expect("ready status")
-    );
-    let before_repeat = work.reader_payload_row_count().expect("counter");
-    assert!(
-        work.refresh_receipt_projection()
-            .await
-            .expect("repeat refresh")
+            .expect("no graph receipts")
+            .is_empty()
     );
     assert_eq!(
-        work.reader_payload_row_count().expect("counter"),
-        before_repeat
-    );
-    let head = work.head_at(at).await.expect("repaired head");
-    let receipts = head.receipts_of(&item.id).expect("repaired receipts");
-    assert!(receipts.iter().any(|receipt| receipt.id == source_id));
-    let edges: Vec<_> = work
-        .storage()
-        .work_receipt_edges_at(
-            &scope,
-            std::slice::from_ref(&item.id),
-            &["other".into()],
-            at,
-        )
-        .try_collect()
-        .await
-        .expect("projected edges");
-    assert!(edges.iter().any(|edge| edge.from == source_id));
-    assert_eq!(
-        work.recipient_ids_at(&["reader".into()], at)
+        work.recipient_ids_at(&["reader".into()], before)
             .await
             .expect("routing"),
-        vec![item.id]
+        vec![item.core.id]
     );
-    eprintln!(
-        "coverage recovery: generation {} -> {}; cached_rows={before}; validation_rows={before_refresh}->{before_repeat}; ready=true; routing/head agree",
-        failed_state.generation, repaired_state.generation
+    let revision = store
+        .work_metadata_revision(&scope)
+        .await
+        .expect("metadata revision");
+    let reopened = WorkGraph::from_storage(store.clone())
+        .await
+        .expect("repeat migration");
+    assert_eq!(
+        store
+            .work_metadata_revision(&scope)
+            .await
+            .expect("unchanged revision"),
+        revision
     );
+    assert_eq!(reopened.high_water().await.expect("reopen floor"), before);
 }
 
 #[tokio::test]
@@ -2288,243 +2390,190 @@ async fn receipt_source_coverage_repair_clears_cached_corruption() {
 
 #[tokio::test]
 async fn receipt_source_coverage_foreign_source_cannot_fill_local_gap() {
-    use futures::TryStreamExt;
-    use hylla_model::{
-        ArtifactRef, ChangeSet, EdgeQuery, NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
-    };
+    use hylla_model::{ArtifactRef, ChangeSet, NodeIdBuilder, Scope};
+    use hylla_storage::Storage;
     use hylla_work::ReceiptStage;
 
-    let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
-    let item = work
-        .create_card(card("foreign-source"), &columns())
-        .await
-        .expect("card");
-    let receipt = work
-        .record_receipt(&item.id, &who("other"), ReceiptStage::Delivered)
-        .await
-        .expect("receipt template");
-    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
+    let (store, item, mut source, mut edge, _fixture_dir) =
+        legacy_receipt_fixture("foreign-source", "other", ReceiptStage::Delivered).await;
+    let scope = item.core.scope.clone();
     let foreign_artifact = ArtifactRef::new("hylla.work", "foreign").expect("foreign scope");
     let foreign_scope = Scope::Artifact(foreign_artifact.clone());
-    let mut source = work
-        .storage()
-        .get_node(&scope, &receipt.node.id)
-        .await
-        .expect("source");
-    let mut edge = work
-        .storage()
-        .edges(EdgeQuery {
-            scope: Some(scope.clone()),
-            from: Some(receipt.node.id.clone()),
-            kinds: vec!["receipt_of".into()],
-            ..Default::default()
-        })
-        .try_next()
-        .await
-        .expect("edges")
-        .expect("receipt edge");
     let source_id = NodeIdBuilder::new(&foreign_artifact)
         .segment("foreign-receipt")
         .build();
-    let base = work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1;
-    let at = Snapshot::committed(base).expect("pin");
     source.core.id = source_id.clone();
     source.core.scope = foreign_scope.clone();
-    source.version = SnapshotWindow::open(at);
-    work.storage()
+    store
         .apply(ChangeSet {
             scope: foreign_scope.clone(),
-            nodes: vec![source],
+            nodes: vec![source.clone()],
             edges: vec![],
             evict_file_paths: vec![],
         })
         .await
         .expect("scope-valid foreign source");
-    assert!(
-        work.storage()
+    assert_eq!(
+        store
             .get_node(&foreign_scope, &source_id)
             .await
-            .is_ok()
+            .expect("foreign source"),
+        source
     );
     assert!(matches!(
-        work.storage().get_node(&scope, &source_id).await,
+        Storage::get_node(store.as_ref(), &scope, &source_id).await,
         Err(StorageError::NodeNotFound { .. })
     ));
     edge.from = source_id.clone();
-    edge.version = SnapshotWindow::open(at);
-    work.storage()
+    store
         .apply(ChangeSet {
             scope: scope.clone(),
-            nodes: vec![],
+            nodes: vec![item.clone()],
             edges: vec![edge],
             evict_file_paths: vec![],
         })
         .await
         .expect("local edge referencing a foreign source id");
-    assert!(matches!(work.refresh_receipt_projection().await,
-        Err(WorkError::Corrupt { id, .. }) if id == source_id));
-    assert!(
-        !work
-            .storage()
-            .work_receipt_projection_state(&scope)
-            .await
-            .expect("state")
-            .ready
-    );
-    assert!(matches!(work.receipt_projection_status().await,
-        Err(WorkError::Corrupt { id, .. }) if id == source_id));
+    for _ in 0..2 {
+        assert!(
+            WorkGraph::from_storage(store.clone()).await.is_err(),
+            "foreign source cannot supply local coverage"
+        );
+        assert!(
+            store.work_metadata_revision(&scope).await.is_err(),
+            "failed migration must not stamp readiness"
+        );
+        assert_eq!(
+            store
+                .get_node(&foreign_scope, &source_id)
+                .await
+                .expect("foreign source retained"),
+            source
+        );
+        assert_eq!(
+            store
+                .get_node(&scope, &item.core.id)
+                .await
+                .expect("local target retained"),
+            item
+        );
+    }
 
     // A separate local identity proves coverage can pass without violating node scope.
     receipt_source_coverage_case("local-source-control", &[(0, None)], &[(0, None)], 0, true).await;
 }
 
 #[tokio::test]
-async fn receipt_refresh_ignores_foreign_edges_with_local_source_ids() {
-    use futures::TryStreamExt;
-    use hylla_model::{ArtifactRef, ChangeSet, EdgeQuery, Scope, Snapshot, SnapshotWindow};
+async fn receipt_migration_ignores_foreign_edges_with_local_source_ids() {
+    use hylla_model::{ArtifactRef, ChangeSet, Scope};
     use hylla_work::ReceiptStage;
 
-    let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
-    let mut input = card("foreign-receipt-source");
-    input.to = vec!["reader".into()];
-    let item = work.create_card(input, &columns()).await.expect("card");
-    let receipt = work
-        .record_receipt(&item.id, &who("reader"), ReceiptStage::Delivered)
-        .await
-        .expect("receipt");
-    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
-    let before = work.high_water().await.expect("mark");
-    let expected = work
-        .recipient_ids_at(&["reader".into()], before)
-        .await
-        .expect("local routing");
-    assert_eq!(expected, vec![item.id.clone()]);
-    let mut edges = work.storage().edges(EdgeQuery {
-        scope: Some(scope.clone()),
-        from: Some(receipt.node.id.clone()),
-        kinds: vec!["receipt_of".into()],
-        ..Default::default()
-    });
-    let mut foreign_edge = edges
-        .try_next()
-        .await
-        .expect("edges")
-        .expect("receipt edge");
-    let foreign_scope = Scope::Artifact(ArtifactRef::new("hylla.work", "other").expect("scope"));
-    foreign_edge.scope = foreign_scope.clone();
-    foreign_edge.from = item.id.clone();
-    foreign_edge.to = receipt.node.id.clone();
-    work.storage()
+    let (store, item, receipt, edge, _fixture_dir) =
+        legacy_receipt_fixture("foreign-receipt-source", "reader", ReceiptStage::Delivered).await;
+    let scope = item.core.scope.clone();
+    let mut foreign = edge.clone();
+    foreign.scope = Scope::Artifact(ArtifactRef::new("hylla.work", "other").expect("scope"));
+    foreign.from = item.core.id.clone();
+    foreign.to = receipt.core.id.clone();
+    store
         .apply(ChangeSet {
-            scope: foreign_scope,
+            scope: foreign.scope.clone(),
             nodes: vec![],
-            edges: vec![foreign_edge],
+            edges: vec![foreign.clone()],
             evict_file_paths: vec![],
         })
         .await
-        .expect("foreign edge with local source id");
-    let pin = Snapshot::committed(before.value() / Snapshot::SCALE + 1).expect("next pin");
-    let mut local = work
-        .storage()
-        .get_node(&scope, &receipt.node.id)
-        .await
-        .expect("receipt row");
-    local.version = SnapshotWindow::open(pin);
-    work.storage()
+        .expect("foreign edge with local ids");
+    store
         .apply(ChangeSet {
             scope: scope.clone(),
-            nodes: vec![local],
-            edges: vec![],
+            nodes: vec![item.clone(), receipt],
+            edges: vec![edge],
             evict_file_paths: vec![],
         })
         .await
-        .expect("invalidate local projection");
-    assert!(
-        !work
-            .storage()
-            .work_receipt_projection_state(&scope)
-            .await
-            .expect("state")
-            .ready
-    );
-    assert!(
-        work.refresh_receipt_projection()
-            .await
-            .expect("foreign edges do not corrupt local sources")
-    );
+        .expect("local legacy source");
+    let work = WorkGraph::from_storage(store.clone())
+        .await
+        .expect("foreign edge does not poison migration");
+    let pin = work.high_water().await.expect("pin");
     assert_eq!(
         work.recipient_ids_at(&["reader".into()], pin)
             .await
-            .expect("unchanged local routing"),
-        expected
+            .expect("local routing"),
+        vec![item.core.id.clone()]
     );
+    assert!(work.refresh_receipt_projection().await.expect("idempotent"));
+    assert_eq!(
+        work.receipts_of(std::slice::from_ref(&item.core.id))
+            .await
+            .expect("local receipt")[&item.core.id]
+            .len(),
+        1
+    );
+    use futures::TryStreamExt;
+    let edges: Vec<_> = store
+        .edges(hylla_model::EdgeQuery {
+            scope: Some(foreign.scope.clone()),
+            ..Default::default()
+        })
+        .try_collect()
+        .await
+        .expect("foreign edges preserved");
+    assert_eq!(edges, vec![foreign]);
 }
 
 #[tokio::test]
 async fn receipt_refresh_checks_only_overlapping_source_windows() {
-    use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
+    use hylla_model::{ChangeSet, Snapshot, SnapshotWindow};
+    use hylla_storage::Storage;
     use hylla_work::ReceiptStage;
-    let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
-    let item = work
-        .create_card(card("receipt-window-target"), &columns())
-        .await
-        .expect("card");
-    let receipt = work
-        .record_receipt(&item.id, &who("reader"), ReceiptStage::Delivered)
-        .await
-        .expect("receipt");
-    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
-    let original = work
-        .storage()
-        .get_node(&scope, &receipt.node.id)
-        .await
-        .expect("source");
-    let close_at =
-        Snapshot::committed(work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1)
-            .expect("close pin");
-    let mut stored_edges = work.storage().edges(hylla_model::EdgeQuery {
-        scope: Some(scope.clone()),
-        from: Some(receipt.node.id.clone()),
-        ..Default::default()
-    });
-    use futures::TryStreamExt;
-    let mut closed = stored_edges
-        .try_next()
-        .await
-        .expect("edge query")
-        .expect("edge row");
-    assert_eq!(closed.to, item.id);
-    closed.version = closed.version.close(close_at).expect("close window");
-    let mut later = original;
+    let (store, item, mut original, mut edge, _fixture_dir) =
+        legacy_receipt_fixture("receipt-window-target", "reader", ReceiptStage::Delivered).await;
+    let scope = item.core.scope.clone();
+    let close_at = Snapshot::committed(2).expect("close pin");
+    original.version = original.version.close(close_at).expect("source window");
+    edge.version = edge.version.close(close_at).expect("edge window");
+    let mut later = original.clone();
     later.core.kind = WorkNodeKind::Comment.as_str().into();
     let mut content: serde_json::Value =
         serde_json::from_str(later.core.content.as_deref().expect("content")).expect("json");
     content["receipt"] = serde_json::Value::Null;
     later.core.content = Some(content.to_string());
     later.version = SnapshotWindow::open(close_at);
-    work.storage()
+    store
         .apply(ChangeSet {
-            scope,
-            nodes: vec![later],
-            edges: vec![closed],
+            scope: scope.clone(),
+            nodes: vec![item, original],
+            edges: vec![edge],
             evict_file_paths: vec![],
         })
         .await
-        .expect("close receipt edge and revise source");
-    assert!(
-        work.refresh_receipt_projection()
+        .expect("closed receipt history");
+    store
+        .apply(ChangeSet {
+            scope: scope.clone(),
+            nodes: vec![later.clone()],
+            edges: vec![],
+            evict_file_paths: vec![],
+        })
+        .await
+        .expect("nonoverlapping comment");
+    WorkGraph::from_storage(store.clone())
+        .await
+        .expect("non-overlapping comment is not a receipt source");
+    assert_eq!(
+        store
+            .get_node(&scope, &later.core.id)
             .await
-            .expect("non-overlapping comment is not a receipt source")
+            .expect("nonmetadata row retained"),
+        later
     );
 }
 
 #[tokio::test]
-async fn receipt_refresh_validates_historical_source_overlap_and_payload_kinds() {
-    use futures::TryStreamExt;
-    use hylla_model::{ArtifactRef, ChangeSet, EdgeQuery, Scope, Snapshot, SnapshotWindow};
+async fn receipt_migration_validates_historical_source_overlap_and_payload_kinds() {
+    use hylla_model::{ChangeSet, Snapshot, SnapshotWindow};
     use hylla_work::ReceiptStage;
     for (case, corrupt_start, corrupt_end, edge_start, edge_end, valid) in [
         ("before", 1, 2, 2, 4, true),
@@ -2532,44 +2581,24 @@ async fn receipt_refresh_validates_historical_source_overlap_and_payload_kinds()
         ("inside", 2, 3, 1, 4, false),
         ("closed-overlap", 1, 3, 2, 4, false),
     ] {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let work = open(&dir).await;
-        let item = work
-            .create_card(card(case), &columns())
-            .await
-            .expect("card");
-        let receipt = work
-            .record_receipt(&item.id, &who("reader"), ReceiptStage::Delivered)
-            .await
-            .expect("receipt");
-        let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
-        let original = work
-            .storage()
-            .get_node(&scope, &receipt.node.id)
-            .await
-            .expect("source");
-        let mut edges = work.storage().edges(EdgeQuery {
-            scope: Some(scope.clone()),
-            from: Some(receipt.node.id.clone()),
-            ..Default::default()
-        });
-        let mut edge = edges.try_next().await.expect("query").expect("edge");
-        let base = work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1;
-        let pin = |offset| Snapshot::committed(base + offset).expect("pin");
-        let mut original_edge = edge.clone();
-        original_edge.version = original_edge
-            .version
-            .close(pin(0))
-            .expect("original edge window");
-        work.storage()
+        let (store, item, original, mut edge, _fixture_dir) =
+            legacy_receipt_fixture(case, "reader", ReceiptStage::Delivered).await;
+        let scope = item.core.scope.clone();
+        let receipt_id = original.core.id.clone();
+        let pin = |offset| Snapshot::committed(offset).expect("pin");
+        let mut first = original.clone();
+        first.version = SnapshotWindow::open(pin(0))
+            .close(pin(corrupt_start))
+            .expect("first window");
+        store
             .apply(ChangeSet {
                 scope: scope.clone(),
-                nodes: vec![],
-                edges: vec![original_edge],
+                nodes: vec![item, first],
+                edges: vec![],
                 evict_file_paths: vec![],
             })
             .await
-            .expect("close original edge");
+            .expect("valid prefix");
         edge.version = SnapshotWindow::open(pin(edge_start))
             .close(pin(edge_end))
             .expect("window");
@@ -2583,7 +2612,7 @@ async fn receipt_refresh_validates_historical_source_overlap_and_payload_kinds()
         malformed.version = SnapshotWindow::open(pin(corrupt_start))
             .close(pin(corrupt_end))
             .expect("source window");
-        work.storage()
+        store
             .apply(ChangeSet {
                 scope: scope.clone(),
                 nodes: vec![malformed],
@@ -2594,7 +2623,10 @@ async fn receipt_refresh_validates_historical_source_overlap_and_payload_kinds()
             .expect("history");
         let mut restored = original;
         restored.version = SnapshotWindow::open(pin(corrupt_end));
-        work.storage()
+        restored.version = SnapshotWindow::open(pin(corrupt_end))
+            .close(pin(6))
+            .expect("closed restored source");
+        store
             .apply(ChangeSet {
                 scope,
                 nodes: vec![restored],
@@ -2602,99 +2634,95 @@ async fn receipt_refresh_validates_historical_source_overlap_and_payload_kinds()
                 evict_file_paths: vec![],
             })
             .await
-            .expect("restore current receipt");
-        let result = work.refresh_receipt_projection().await;
-        if valid {
-            assert!(result.expect(case), "{case}");
-        } else {
-            assert!(
-                matches!(result, Err(WorkError::Corrupt { id, .. }) if id == receipt.node.id),
-                "{case}"
-            );
+            .expect("restore historical receipt");
+        for _ in 0..2 {
+            let result = WorkGraph::from_storage(store.clone()).await;
+            if valid {
+                let work = result.expect(case);
+                assert!(
+                    work.refresh_receipt_projection()
+                        .await
+                        .expect("idempotent migration")
+                );
+                assert!(
+                    work.node(&receipt_id).await.is_err(),
+                    "historical metadata leaves the graph"
+                );
+            } else {
+                assert!(
+                    result.is_err(),
+                    "{case}: overlapping malformed source must refuse cutover"
+                );
+                use futures::TryStreamExt;
+                let history: Vec<_> = store
+                    .nodes(hylla_model::NodeQuery {
+                        scope: Some(work_scope()),
+                        snapshot: Some(hylla_model::SnapshotPredicate::AtOrBefore(pin(6))),
+                        ..Default::default()
+                    })
+                    .try_collect()
+                    .await
+                    .expect("history retained");
+                assert!(
+                    history.iter().any(|row| row.core.id == receipt_id),
+                    "failed migration preserves source history"
+                );
+            }
         }
     }
 
-    let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
-    let item = work
-        .create_card(card("payload-kind"), &columns())
-        .await
-        .expect("card");
-    let receipt = work
-        .record_receipt(&item.id, &who("reader"), ReceiptStage::Delivered)
-        .await
-        .expect("receipt");
-    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
-    let mut row = work
-        .storage()
-        .get_node(&scope, &receipt.node.id)
-        .await
-        .expect("source");
-    row.core.kind = WorkNodeKind::Comment.as_str().into();
-    row.version = SnapshotWindow::open(
-        Snapshot::committed(work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1)
-            .expect("pin"),
-    );
-    work.storage()
-        .apply(ChangeSet {
-            scope,
-            nodes: vec![row],
-            edges: vec![],
-            evict_file_paths: vec![],
-        })
-        .await
-        .expect("misplaced receipt payload");
-    assert!(
-        matches!(work.refresh_receipt_projection().await, Err(WorkError::Corrupt { id, .. }) if id == receipt.node.id)
-    );
+    for ready in [false, true] {
+        assert_legacy_receipt_refused(
+            "payload-kind",
+            "reader",
+            |row| {
+                row.core.kind = WorkNodeKind::Comment.as_str().into();
+            },
+            ready,
+        )
+        .await;
+    }
 }
 
 #[tokio::test]
 async fn receipt_refresh_rejects_unlinked_receipt_without_record() {
-    use hylla_model::{ArtifactRef, ChangeSet, NodeIdBuilder, Scope, Snapshot, SnapshotWindow};
+    use hylla_model::ChangeSet;
+    use hylla_storage::Storage;
     use hylla_work::ReceiptStage;
-    let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
-    let item = work
-        .create_card(card("unlinked-receipt"), &columns())
-        .await
-        .expect("card");
-    let receipt = work
-        .record_receipt(&item.id, &who("reader"), ReceiptStage::Delivered)
-        .await
-        .expect("receipt");
-    let artifact = ArtifactRef::new("hylla.work", "main").expect("artifact");
-    let scope = Scope::Artifact(artifact.clone());
-    let mut row = work
-        .storage()
-        .get_node(&scope, &receipt.node.id)
-        .await
-        .expect("source");
-    let id = NodeIdBuilder::new(&artifact)
-        .segment("receipt")
-        .segment("unlinked")
-        .build();
-    row.core.id = id.clone();
-    let mut content: serde_json::Value =
-        serde_json::from_str(row.core.content.as_deref().expect("content")).expect("json");
-    content["receipt"] = serde_json::Value::Null;
-    row.core.content = Some(content.to_string());
-    row.version = SnapshotWindow::open(
-        Snapshot::committed(work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1)
-            .expect("pin"),
-    );
-    work.storage()
-        .apply(ChangeSet {
-            scope,
-            nodes: vec![row],
-            edges: vec![],
-            evict_file_paths: vec![],
-        })
-        .await
-        .expect("unlinked malformed receipt");
-    assert!(
-        matches!(work.refresh_receipt_projection().await, Err(WorkError::Corrupt { id: actual, .. }) if actual == id)
-    );
+    for missing_record in [false, true] {
+        let (store, item, mut row, _, _fixture_dir) =
+            legacy_receipt_fixture("unlinked-receipt", "reader", ReceiptStage::Delivered).await;
+        let scope = item.core.scope.clone();
+        if missing_record {
+            let mut content: serde_json::Value =
+                serde_json::from_str(row.core.content.as_deref().expect("content")).expect("json");
+            content["receipt"] = serde_json::Value::Null;
+            row.core.content = Some(content.to_string());
+        }
+        store
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                nodes: vec![item, row.clone()],
+                edges: vec![],
+                evict_file_paths: vec![],
+            })
+            .await
+            .expect("unlinked legacy receipt");
+        for _ in 0..2 {
+            assert!(
+                WorkGraph::from_storage(store.clone()).await.is_err(),
+                "unlinked receipt must refuse, missing_record={missing_record}"
+            );
+            assert!(store.work_metadata_revision(&scope).await.is_err());
+            assert_eq!(
+                store
+                    .get_node(&scope, &row.core.id)
+                    .await
+                    .expect("unlinked receipt retained"),
+                row
+            );
+        }
+    }
 }
 
 #[tokio::test]
@@ -2757,51 +2785,26 @@ async fn recipient_add_provenance_survives_self_and_received_filters() {
 }
 
 #[tokio::test]
-async fn recipient_ids_validate_foreign_receipts_before_filtering() {
-    use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
-    use hylla_work::ReceiptStage;
-
-    let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
-    let mut input = card("receipt-corruption");
-    input.to = vec!["reader".into()];
-    let item = work.create_card(input, &columns()).await.expect("card");
-    let receipt = work
-        .record_receipt(&item.id, &who("foreign"), ReceiptStage::Received)
-        .await
-        .expect("foreign receipt");
-    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
-    let original = work
-        .storage()
-        .get_node(&scope, &receipt.node.id)
-        .await
-        .expect("row");
+async fn legacy_foreign_receipts_are_validated_before_metadata_cutover() {
     for kind in [WorkNodeKind::Receipt, WorkNodeKind::Comment] {
-        let mut row = original.clone();
-        row.core.kind = kind.as_str().into();
-        if kind == WorkNodeKind::Receipt {
-            let mut payload: serde_json::Value =
-                serde_json::from_str(row.core.content.as_deref().expect("content")).expect("json");
-            payload["receipt"]["stage"] = serde_json::json!("invalid");
-            row.core.content = Some(payload.to_string());
+        for ready in [false, true] {
+            assert_legacy_receipt_refused(
+                "receipt-corruption",
+                "foreign",
+                |row| {
+                    row.core.kind = kind.as_str().into();
+                    if kind == WorkNodeKind::Receipt {
+                        let mut payload: serde_json::Value =
+                            serde_json::from_str(row.core.content.as_deref().expect("content"))
+                                .expect("json");
+                        payload["receipt"]["stage"] = serde_json::json!("invalid");
+                        row.core.content = Some(payload.to_string());
+                    }
+                },
+                ready,
+            )
+            .await;
         }
-        let at = Snapshot::committed(
-            work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1,
-        )
-        .expect("pin");
-        row.version = SnapshotWindow::open(at);
-        work.storage()
-            .apply(ChangeSet {
-                scope: scope.clone(),
-                nodes: vec![row],
-                edges: vec![],
-                evict_file_paths: vec![],
-            })
-            .await
-            .expect("stored corruption");
-        assert!(
-            matches!(work.recipient_ids_at(&["reader".into()], at).await, Err(WorkError::Corrupt { id, .. }) if id == receipt.node.id)
-        );
     }
 }
 
@@ -2908,23 +2911,6 @@ async fn addressed_route(
     }
 }
 
-async fn receipt_route(
-    work: &WorkGraph,
-    id: &hylla_model::NodeId,
-    recipient: &str,
-) -> hylla_storage::WorkReceiptRoute {
-    let row = work
-        .storage()
-        .get_node(&work_scope(), id)
-        .await
-        .expect("row");
-    hylla_storage::WorkReceiptRoute {
-        node_id: id.clone(),
-        version_start: row.version.version_start,
-        recipient: recipient.into(),
-    }
-}
-
 #[track_caller]
 fn assert_corrupt<T>(result: Result<T, WorkError>, expected: &hylla_model::NodeId, case: &str) {
     match result {
@@ -2963,8 +2949,7 @@ async fn corrupt_item_already_received_by_the_reader_fails_loud() {
         let pin = overwrite_row(&work, &item.id, "not a payload".into()).await;
         if ready {
             force_addressed_ready(&work, &[]).await;
-            let route = receipt_route(&work, &receipt.node.id, "reader").await;
-            force_receipt_ready(&work, &[route]).await;
+            force_receipt_ready(&work, &[]).await;
         }
         assert_corrupt(
             work.recipient_ids_at(&["reader".into()], pin).await,
@@ -3004,8 +2989,7 @@ async fn item_the_decoder_rejects_already_received_by_the_reader_fails_loud() {
         let pin = overwrite_row(&work, &item.id, content).await;
         let route = addressed_route(&work, &item.id).await;
         force_addressed_ready(&work, &[route]).await;
-        let route = receipt_route(&work, &receipt.node.id, "reader").await;
-        force_receipt_ready(&work, &[route]).await;
+        force_receipt_ready(&work, &[]).await;
 
         let selected = work.recipient_ids_at(&["reader".into()], pin).await;
         if rejected {
@@ -3019,9 +3003,7 @@ async fn item_the_decoder_rejects_already_received_by_the_reader_fails_loud() {
     }
 }
 
-/// The reader's own valid Received decides the item, but another reader's broken
-/// receipt on it must still be read. `recipient_ids_validate_foreign_receipts_before_filtering`
-/// holds the same for an item the reader has not received.
+/// Cutover validates every legacy sibling before a reader's own receipt can hide it.
 #[tokio::test]
 async fn corrupt_sibling_receipt_on_a_received_item_fails_loud() {
     use hylla_work::ReceiptStage;
@@ -3031,39 +3013,87 @@ async fn corrupt_sibling_receipt_on_a_received_item_fails_loud() {
         ("malformed, not ready", false, true),
         ("malformed, ready", true, true),
     ] {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let work = open(&dir).await;
-        let mut input = card("sibling-corrupt");
-        input.to = vec!["reader".into()];
-        let item = work.create_card(input, &columns()).await.expect("card");
-        let own = work
-            .record_receipt(&item.id, &who("reader"), ReceiptStage::Received)
-            .await
-            .expect("own receipt");
-        let sibling = work
-            .record_receipt(&item.id, &who("foreign"), ReceiptStage::Received)
-            .await
-            .expect("sibling receipt");
-        let content = if malformed {
-            "not a payload".to_owned()
-        } else {
-            edited_payload(&work, &sibling.node.id, |payload| {
-                payload["receipt"]["stage"] = serde_json::json!("invalid");
-            })
-            .await
-        };
-        let pin = overwrite_row(&work, &sibling.node.id, content).await;
-        if ready {
-            let route = addressed_route(&work, &item.id).await;
-            force_addressed_ready(&work, &[route]).await;
-            let route = receipt_route(&work, &own.node.id, "reader").await;
-            force_receipt_ready(&work, &[route]).await;
+        for rejected in [false, true] {
+            let (store, item, own, own_edge, _fixture_dir) =
+                legacy_receipt_fixture("sibling-corrupt", "reader", ReceiptStage::Received).await;
+            let (_, _, mut sibling, sibling_edge, _sibling_fixture_dir) =
+                legacy_receipt_fixture("sibling-corrupt", "foreign", ReceiptStage::Received).await;
+            if rejected {
+                if malformed {
+                    sibling.core.content = Some("not a payload".into());
+                } else {
+                    let mut payload: serde_json::Value =
+                        serde_json::from_str(sibling.core.content.as_deref().expect("content"))
+                            .expect("json");
+                    payload["receipt"]["stage"] = serde_json::json!("invalid");
+                    sibling.core.content = Some(payload.to_string());
+                }
+            }
+            let scope = item.core.scope.clone();
+            let item_id = item.core.id.clone();
+            store
+                .apply(hylla_model::ChangeSet {
+                    scope: scope.clone(),
+                    nodes: vec![item, own, sibling.clone()],
+                    edges: vec![own_edge, sibling_edge],
+                    evict_file_paths: vec![],
+                })
+                .await
+                .expect("legacy siblings");
+            let state = store
+                .work_receipt_projection_state(&scope)
+                .await
+                .expect("premigration state");
+            assert!(!state.ready, "legacy sibling routes start incomplete");
+            if ready {
+                assert!(
+                    store
+                        .publish_work_receipt_routes(&scope, state.generation, &[])
+                        .await
+                        .expect("ready")
+                );
+            }
+            assert_eq!(
+                store
+                    .work_receipt_projection_state(&scope)
+                    .await
+                    .expect("fixture readiness")
+                    .ready,
+                ready
+            );
+            for _ in 0..2 {
+                let result = WorkGraph::from_storage(store.clone()).await;
+                if rejected {
+                    assert!(
+                        matches!(result, Err(WorkError::Storage(StorageError::WorkNodeCorrupt { id, .. })) if id == sibling.core.id),
+                        "{case}: sibling corruption refuses migration and names its source"
+                    );
+                    assert_eq!(
+                        store
+                            .get_node(&scope, &sibling.core.id)
+                            .await
+                            .expect("rollback"),
+                        sibling
+                    );
+                } else {
+                    let work = result.expect("valid sibling control");
+                    let pin = work.high_water().await.expect("pin");
+                    assert!(
+                        work.recipient_ids_at(&["reader".into()], pin)
+                            .await
+                            .expect("own received")
+                            .is_empty()
+                    );
+                    assert_eq!(
+                        work.receipts_of(std::slice::from_ref(&item_id))
+                            .await
+                            .expect("explicit full read")[&item_id]
+                            .len(),
+                        2
+                    );
+                }
+            }
         }
-        assert_corrupt(
-            work.recipient_ids_at(&["reader".into()], pin).await,
-            &sibling.node.id,
-            case,
-        );
     }
 }
 
@@ -3238,31 +3268,18 @@ async fn corrupt_parent_card_of_a_pending_comment_fails_loud() {
 /// the projection would act on a receipt or item the decoder rejects.
 #[tokio::test]
 async fn settled_rows_the_decoder_rejects_fail_loud_under_a_ready_projection() {
-    use hylla_work::ReceiptStage;
-
-    let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
-    let mut input = card("settled-receipt");
-    input.to = vec!["reader".into()];
-    let item = work.create_card(input, &columns()).await.expect("card");
-    let receipt = work
-        .record_receipt(&item.id, &who("other"), ReceiptStage::Received)
-        .await
-        .expect("receipt");
-    let content = edited_payload(&work, &receipt.node.id, |payload| {
-        payload["receipt"]["to"] = serde_json::json!("reader");
-    })
+    assert_legacy_receipt_refused(
+        "settled-receipt",
+        "other",
+        |row| {
+            let mut payload: serde_json::Value =
+                serde_json::from_str(row.core.content.as_deref().expect("content")).expect("json");
+            payload["receipt"]["to"] = serde_json::json!("reader");
+            row.core.content = Some(payload.to_string());
+        },
+        true,
+    )
     .await;
-    let pin = overwrite_row(&work, &receipt.node.id, content).await;
-    let route = addressed_route(&work, &item.id).await;
-    force_addressed_ready(&work, &[route]).await;
-    let route = receipt_route(&work, &receipt.node.id, "reader").await;
-    force_receipt_ready(&work, &[route]).await;
-    assert_corrupt(
-        work.recipient_ids_at(&["reader".into()], pin).await,
-        &receipt.node.id,
-        "receipt whose to differs from its author",
-    );
 
     let dir = tempfile::tempdir().expect("tempdir");
     let work = open(&dir).await;
@@ -4568,10 +4585,9 @@ async fn targeted_thread_retains_follow_up_context_without_its_other_discussion(
         head.node(&support_follow.id).is_err(),
         "a support-only question does not expand its follow-ups"
     );
-    assert!(
-        head.node(&answer_receipt.node.id).is_ok(),
-        "non-question thread entries retain their receipts"
-    );
+    let receipts = head.receipts_of(&answer.id).expect("answer metadata");
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0].id, answer_receipt.node.id);
     assert!(head.node(&other.id).is_ok(), "ownership context exists");
     assert!(
         head.node(&unrelated.id).is_err(),

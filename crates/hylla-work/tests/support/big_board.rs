@@ -30,7 +30,7 @@ pub const COMMENTS: usize = 26_561;
 pub const RECEIPTS: usize = 41_711;
 pub const ADDRESSED_TO_READER: usize = 13_708;
 pub const RECEIPTS_FOR_READER: usize = 23_561;
-pub const COMMENT_ID_WIDTH: usize = 60;
+pub const COMMENT_ID_WIDTH: usize = 72;
 pub const RECEIPT_ID_WIDTH: usize = 107;
 pub const IDS_SEEN_OVER_THE_LIMIT: usize = 16_000;
 const _: () = assert!(RECEIPTS_FOR_READER >= IDS_SEEN_OVER_THE_LIMIT);
@@ -206,16 +206,14 @@ async fn seed(work: &WorkGraph, limits: &WorkLimits) -> Seeded {
         .get_node(&scope, &template.id)
         .await
         .expect("comment template");
-    let delivered_row = work
-        .storage()
-        .get_node(&scope, &delivered.node.id)
-        .await
-        .expect("delivered template");
-    let received_row = work
-        .storage()
-        .get_node(&scope, &received.node.id)
-        .await
-        .expect("received template");
+    let receipt_time = received
+        .node
+        .receipt
+        .as_ref()
+        .expect("received record")
+        .at
+        .clone();
+    assert!(delivered.node.receipt.is_some());
     let card_row = work
         .storage()
         .get_node(&scope, &card.id)
@@ -309,38 +307,48 @@ async fn seed(work: &WorkGraph, limits: &WorkLimits) -> Seeded {
     }
 
     let mut receipts = 0_usize;
-    let mut add_receipt = |rows: &mut Vec<_>,
-                           edges: &mut Vec<_>,
+    let mut receipt_rows = Vec::new();
+    let mut add_receipt = |_rows: &mut Vec<Node>,
+                           _edges: &mut Vec<Edge>,
                            uuid: String,
                            item: &NodeId,
-                           index: usize,
+                           _index: usize,
                            owner: &str,
                            received: bool| {
-        let template = if received {
-            &received_row
+        let stage = if received {
+            ReceiptStage::Received
         } else {
-            &delivered_row
+            ReceiptStage::Delivered
         };
-        let stage = if received { "received" } else { "delivered" };
-        let mut row = template.clone();
-        row.core.id = NodeIdBuilder::new(&artifact)
+        let part = |value: &str| {
+            value
+                .replace('%', "%25")
+                .replace('/', "%2F")
+                .replace('.', "%2E")
+        };
+        let key = format!(
+            "{}.{}.{}",
+            part(item.as_str()),
+            part(owner),
+            part(stage.as_str())
+        );
+        let id = NodeIdBuilder::new(&artifact)
             .segment("receipt")
-            .segment(padded_key(
-                "receipt",
-                &format!("{index:06}-{owner}-{stage}"),
-                RECEIPT_ID_WIDTH,
-            ))
+            .segment(key)
             .build();
-        assert_eq!(row.core.id.as_str().len(), RECEIPT_ID_WIDTH);
-        row.version = SnapshotWindow::open(at);
-        let mut payload: serde_json::Value =
-            serde_json::from_str(row.core.content.as_deref().expect("receipt")).expect("json");
-        payload["uuid"] = serde_json::json!(uuid);
-        payload["author"] = serde_json::json!(owner);
-        payload["receipt"]["to"] = serde_json::json!(owner);
-        row.core.content = Some(payload.to_string());
-        edges.push(edge(row.core.id.clone(), item.clone(), "receipt_of"));
-        rows.push(row);
+        assert!(
+            id.as_str().len() >= RECEIPT_ID_WIDTH,
+            "real canonical receipt identities retain the spill-sized payload"
+        );
+        receipt_rows.push(hylla_storage::WorkReceiptMetadata {
+            id,
+            uuid,
+            item: item.clone(),
+            recipient: owner.to_owned(),
+            stage,
+            author_id: None,
+            at: receipt_time.clone(),
+        });
         receipts += 1;
     };
 
@@ -417,6 +425,10 @@ async fn seed(work: &WorkGraph, limits: &WorkLimits) -> Seeded {
         })
         .await
         .expect("owned board fixture");
+    work.storage()
+        .write_work_receipt_metadata(&scope, &receipt_rows)
+        .await
+        .expect("current receipt fixture");
     expected.sort();
     Seeded {
         expected,

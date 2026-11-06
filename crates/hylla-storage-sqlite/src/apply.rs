@@ -1146,6 +1146,26 @@ impl SqliteStorage {
                 )?;
             }
         }
+        if scope_kind == "artifact"
+            && artifact_id == "hylla.work"
+            && self
+                .work_projection_schema
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
+            let closed_ids = cs_attempt
+                .nodes
+                .iter()
+                .filter(|row| row.version.version_end.is_some())
+                .map(|row| row.core.id.clone())
+                .collect::<Vec<_>>();
+            crate::work_metadata::prune_closed_targets(
+                &tx,
+                scope_kind,
+                artifact_id,
+                branch,
+                &closed_ids,
+            )?;
+        }
         tx.commit()?;
         self.cas_commits
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);

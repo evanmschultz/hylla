@@ -1672,8 +1672,7 @@ async fn an_original_closed_under_copy_of_seals_the_card_read() {
     assert_sealed_and_logged(card.expect_err("the original's row"), &lines, &original);
 }
 
-/// The reader's own receipt, of a stage that leaves the item due, so the read
-/// goes on to the receipt's row.
+/// A damaged current receipt must seal pending even when its stage leaves the item due.
 #[tokio::test]
 async fn a_receipt_closed_under_receipt_of_seals_pending() {
     const AGENT: &str = "agent-a";
@@ -1706,7 +1705,9 @@ async fn a_receipt_closed_under_receipt_of_seals_pending() {
         .node
         .id
         .to_string();
-    rig.close_row(&receipt).await;
+    rig.damage(&format!(
+        "UPDATE work_current_receipts SET at = 'not-a-time' WHERE id = '{receipt}'"
+    ));
     let agent =
         rig.pinned_to("parent")
             .await

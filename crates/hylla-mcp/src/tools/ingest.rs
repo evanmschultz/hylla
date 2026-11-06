@@ -864,6 +864,63 @@ impl Storage for StorageAdapter {
         self.0.ensure_work_receipt_schema().await
     }
 
+    async fn work_receipts_metadata(
+        &self,
+        scope: &Scope,
+        items: &[NodeId],
+        recipients: &[String],
+    ) -> Result<Vec<hylla_storage::WorkReceiptMetadata>, StorageError> {
+        self.0
+            .work_receipts_metadata(scope, items, recipients)
+            .await
+    }
+
+    async fn work_notices_metadata(
+        &self,
+        scope: &Scope,
+    ) -> Result<Vec<hylla_storage::WorkNoticeMetadata>, StorageError> {
+        self.0.work_notices_metadata(scope).await
+    }
+
+    async fn work_metadata_revision(&self, scope: &Scope) -> Result<i64, StorageError> {
+        self.0.work_metadata_revision(scope).await
+    }
+
+    async fn work_current_metadata(
+        &self,
+        scope: &Scope,
+    ) -> Result<hylla_storage::WorkCurrentMetadata, StorageError> {
+        self.0.work_current_metadata(scope).await
+    }
+
+    async fn write_work_receipt_metadata(
+        &self,
+        scope: &Scope,
+        rows: &[hylla_storage::WorkReceiptMetadata],
+    ) -> Result<Vec<hylla_storage::WorkReceiptMetadataWrite>, StorageError> {
+        self.0.write_work_receipt_metadata(scope, rows).await
+    }
+
+    async fn write_work_viewed_receipts(
+        &self,
+        scope: &Scope,
+        card: &NodeId,
+        rows: &[hylla_storage::WorkReceiptMetadata],
+        accepted: &[String],
+    ) -> Result<Vec<hylla_storage::WorkReceiptMetadataWrite>, StorageError> {
+        self.0
+            .write_work_viewed_receipts(scope, card, rows, accepted)
+            .await
+    }
+
+    async fn mutate_work_notice_metadata(
+        &self,
+        scope: &Scope,
+        mutation: hylla_storage::WorkNoticeMutation,
+    ) -> Result<usize, StorageError> {
+        self.0.mutate_work_notice_metadata(scope, mutation).await
+    }
+
     async fn work_receipt_projection_state(
         &self,
         scope: &Scope,

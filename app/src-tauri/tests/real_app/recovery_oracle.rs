@@ -1,5 +1,113 @@
 use std::collections::{BTreeMap, HashSet};
 
+#[derive(Debug, Clone)]
+pub struct MetadataCheckpoint {
+    pub revision: i64,
+    pub notices: Vec<hylla_work::Notice>,
+}
+
+pub async fn metadata_checkpoint(graph: &hylla_work::WorkGraph) -> MetadataCheckpoint {
+    let revision = graph.metadata_revision().await.expect("metadata revision");
+    let notices = graph.notices().await.expect("current notice checkpoint");
+    assert_eq!(
+        graph
+            .metadata_revision()
+            .await
+            .expect("stable metadata revision"),
+        revision,
+        "metadata changed while capturing checkpoint"
+    );
+    MetadataCheckpoint { revision, notices }
+}
+
+pub fn check_metadata_checkpoints(checkpoints: &[MetadataCheckpoint], comments: &HashSet<String>) {
+    assert!(
+        !checkpoints.is_empty(),
+        "missing current metadata checkpoints"
+    );
+    for pair in checkpoints.windows(2) {
+        let before = &pair[0];
+        let after = &pair[1];
+        assert!(
+            after.revision >= before.revision,
+            "metadata revision regressed"
+        );
+        assert!(
+            after.revision - before.revision <= 1,
+            "missing intermediate metadata checkpoint; transient mutations are not inspected"
+        );
+        let previous: BTreeMap<_, _> = before
+            .notices
+            .iter()
+            .map(|notice| (&notice.id, notice))
+            .collect();
+        let current: BTreeMap<_, _> = after
+            .notices
+            .iter()
+            .map(|notice| (&notice.id, notice))
+            .collect();
+        let fixture_notice = |notice: &hylla_work::Notice| {
+            notice
+                .record
+                .question_id
+                .as_ref()
+                .is_some_and(|id| comments.contains(id))
+        };
+        for (id, notice) in &current {
+            if previous.get(id) == Some(notice) {
+                continue;
+            }
+            assert!(
+                !previous.contains_key(id),
+                "existing metadata notice changed during recovery: {notice:?}"
+            );
+            assert!(
+                fixture_notice(notice),
+                "Notice is not for fixture comment: {notice:?}"
+            );
+        }
+        for (id, notice) in &previous {
+            if !current.contains_key(id) {
+                assert!(
+                    fixture_notice(notice),
+                    "non-fixture-Notice row removed during recovery: {id}"
+                );
+            }
+        }
+        if after.revision == before.revision {
+            assert_eq!(
+                current, previous,
+                "notice state changed without a metadata revision"
+            );
+        }
+    }
+}
+
+pub async fn check_recovery_with_checkpoints(
+    graph: &hylla_work::WorkGraph,
+    evidence: &serde_json::Value,
+    checkpoints: &[MetadataCheckpoint],
+) {
+    let comments = evidence["comments"]
+        .as_array()
+        .expect("fixture comments")
+        .iter()
+        .map(|id| id.as_str().expect("comment id").to_owned())
+        .collect();
+    check_metadata_checkpoints(checkpoints, &comments);
+    let current = metadata_checkpoint(graph).await;
+    let last = checkpoints.last().expect("final metadata checkpoint");
+    assert_eq!(
+        last.revision, current.revision,
+        "metadata changed after final checkpoint"
+    );
+    assert_eq!(
+        last.notices, current.notices,
+        "notice state changed after final checkpoint"
+    );
+    check_recovery(graph, evidence).await;
+}
+
 pub async fn check_recovery(graph: &hylla_work::WorkGraph, evidence: &serde_json::Value) {
     let first = evidence["failure"].as_i64().expect("failure band");
     let band = evidence["recovery"].as_i64().expect("recovery band");
@@ -166,7 +274,9 @@ pub async fn require_committed_offender(
 
 #[cfg(test)]
 mod final_anchor_controls {
-    use super::check_recovery;
+    use super::{
+        MetadataCheckpoint, check_recovery, check_recovery_with_checkpoints, metadata_checkpoint,
+    };
     use hylla_work::{
         Author, NewNotice, NewWorkNode, NoticeKind, NoticeSource, WorkGraph, WorkNodeKind,
     };
@@ -240,8 +350,21 @@ mod final_anchor_controls {
     }
 
     async fn rejects(graph: WorkGraph, evidence: serde_json::Value, expected: &str) {
+        rejects_with_checkpoints(graph, evidence, Vec::new(), expected).await;
+    }
+
+    async fn rejects_with_checkpoints(
+        graph: WorkGraph,
+        evidence: serde_json::Value,
+        checkpoints: Vec<MetadataCheckpoint>,
+        expected: &str,
+    ) {
         let error = tokio::spawn(async move {
-            check_recovery(&graph, &evidence).await;
+            if checkpoints.is_empty() {
+                check_recovery(&graph, &evidence).await;
+            } else {
+                check_recovery_with_checkpoints(&graph, &evidence, &checkpoints).await;
+            }
         })
         .await
         .expect_err("the observer must reject the committed offender");
@@ -305,21 +428,11 @@ mod final_anchor_controls {
         let foreign_comment = comment(&graph, "foreign-comment").await;
         let foreign = notice(&graph, &foreign_comment).await;
         let first = band(&graph).await;
-        let foreign_id = graph
-            .id_for(WorkNodeKind::Notice, &foreign.to_string())
-            .expect("notice id");
-        let at_first = graph
-            .head_at(hylla_model::Snapshot::committed(first).expect("first"))
-            .await
-            .expect("baseline snapshot");
+        let baseline = metadata_checkpoint(&graph).await;
+        assert_eq!(baseline.notices.len(), 1);
+        assert_eq!(baseline.notices[0].key, foreign);
         assert_eq!(
-            at_first
-                .node(&foreign_id)
-                .expect("foreign notice at failure")
-                .notice
-                .expect("notice record")
-                .question_id
-                .as_deref(),
+            baseline.notices[0].record.question_id.as_deref(),
             Some(foreign_comment.as_str())
         );
         assert_eq!(
@@ -330,20 +443,14 @@ mod final_anchor_controls {
             1
         );
         let last = band(&graph).await;
-        assert!(
-            first < last,
-            "retirement must commit inside a nonempty interval"
-        );
-        let foreign_retained = graph
-            .head()
-            .await
-            .expect("final snapshot")
-            .ids_of(WorkNodeKind::Notice)
-            .contains(&foreign_id);
-        assert!(!foreign_retained);
-        rejects(
+        assert_eq!(first, last, "notice retirement preserves the graph band");
+        let retired = metadata_checkpoint(&graph).await;
+        assert!(retired.notices.is_empty());
+        assert_eq!(retired.revision, baseline.revision + 1);
+        rejects_with_checkpoints(
             graph,
             json!({ "failure": first, "recovery": last, "comments": [own] }),
+            vec![baseline, retired],
             "non-fixture-Notice row removed during recovery",
         )
         .await;
@@ -354,7 +461,9 @@ mod final_anchor_controls {
         let (_dir, graph) = graph().await;
         let own = comment(&graph, "fixture-comment").await;
         let first = band(&graph).await;
+        let baseline = metadata_checkpoint(&graph).await;
         let notice = notice(&graph, &own).await;
+        let added = metadata_checkpoint(&graph).await;
         let middle = band(&graph).await;
         assert_eq!(
             graph
@@ -364,13 +473,19 @@ mod final_anchor_controls {
             1
         );
         let last = band(&graph).await;
-        assert!(
-            first < middle && middle < last,
-            "creation and retirement need distinct real bands"
-        );
-        check_recovery(
+        assert_eq!(first, middle, "notice creation preserves graph band");
+        assert_eq!(middle, last, "notice retirement preserves graph band");
+        let retired = metadata_checkpoint(&graph).await;
+        assert_eq!(added.revision, baseline.revision + 1);
+        assert_eq!(retired.revision, added.revision + 1);
+        assert!(baseline.notices.is_empty());
+        assert_eq!(added.notices.len(), 1);
+        assert_eq!(added.notices[0].key, notice);
+        assert!(retired.notices.is_empty());
+        check_recovery_with_checkpoints(
             &graph,
             &json!({ "failure": first, "recovery": last, "comments": [own] }),
+            &[baseline, added, retired],
         )
         .await;
     }

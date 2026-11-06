@@ -323,6 +323,51 @@ mod tests {
         assert_eq!(bad, Err("\"n12\" is not a notice's id".to_owned()));
     }
 
+    #[tokio::test]
+    async fn reading_a_board_bell_notice_never_receives_its_target() {
+        let root = tempfile::tempdir().expect("owned fixture");
+        let (state, _storage) = hylla::test_state(root.path()).await;
+        let work = state.work();
+        let card = work
+            .create_card(
+                hylla_work::NewCard {
+                    key: "bell-is-not-viewed".to_owned(),
+                    author: hylla_work::Author::new("orch").unwrap(),
+                    title: "An unseen card".to_owned(),
+                    column: "todo".to_owned(),
+                    body: "Unseen words".to_owned(),
+                    to: vec!["developer".to_owned()],
+                },
+                &hylla_work::DeclaredColumns::new(["todo"]).unwrap(),
+            )
+            .await
+            .expect("card");
+        let kept = add(
+            work,
+            BellAdd {
+                source: BellSource::Local,
+                kind: BellKind::Question,
+                question_id: Some(card.id.as_str().to_owned()),
+                ..waiting(None)
+            },
+            |_| None,
+        )
+        .await
+        .expect("board notice");
+        let mark = work.high_water().await.expect("graph mark");
+        assert_eq!(read(work, &[kept.id]).await.expect("bell read"), 1);
+        assert!(list(work).await.expect("bell rows")[0].read);
+        let receipts = work
+            .receipts_of(std::slice::from_ref(&card.id))
+            .await
+            .expect("actual receipt rows");
+        assert!(
+            receipts.values().all(Vec::is_empty),
+            "bell read is not item view: {receipts:?}"
+        );
+        assert_eq!(work.high_water().await.expect("unchanged mark"), mark);
+    }
+
     /// A notice that could not open anything is refused in words, and nothing
     /// is kept.
     #[tokio::test]

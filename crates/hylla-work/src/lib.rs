@@ -962,30 +962,7 @@ impl CardChange {
 }
 
 /// How far one item has got with one recipient.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ReceiptStage {
-    /// Handed to the recipient's session; it may not have read it.
-    Delivered,
-    /// The recipient said it read it.
-    Received,
-    /// A push about it reached the recipient's phone through the declared
-    /// sink. A push that was turned off, refused or never sent writes none,
-    /// so this is the one proof the person was told.
-    Pushed,
-}
-
-impl ReceiptStage {
-    /// The word stored and shown for the stage.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Delivered => "delivered",
-            Self::Received => "received",
-            Self::Pushed => "pushed",
-        }
-    }
-}
+pub use hylla_storage::WorkReceiptStage as ReceiptStage;
 
 /// What a receipt node records. The item it is about is its `receipt_of`
 /// edge, and its author is the recipient.
@@ -1018,7 +995,7 @@ pub struct Receipt {
 /// What [`WorkGraph::record_receipt`] left in place.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReceiptWrite {
-    /// The receipt node: the one just written, or the one already there.
+    /// Compatibility projection of current metadata, not a stored graph node.
     pub node: WorkNode,
     /// Whether this call wrote it.
     pub written: bool,
@@ -1421,6 +1398,13 @@ pub enum WorkError {
         "recipient-scoped views cannot refresh; rebuild with recipient_head_at or recipient_head_cached_at"
     )]
     RecipientViewRefreshUnsupported,
+
+    /// Current metadata has no historical interpretation at this graph pin.
+    #[error("current receipt and notice metadata unavailable at graph snapshot {at:?}")]
+    CurrentMetadataUnavailable { at: Snapshot },
+    /// These records must use the current metadata write path.
+    #[error("{kind:?} is metadata, not a graph node")]
+    MetadataOnlyKind { kind: WorkNodeKind },
     /// An author name was blank.
     #[error("work node author must not be empty")]
     EmptyAuthor,
@@ -1676,6 +1660,13 @@ pub enum WorkError {
         from: WorkNodeKind,
         /// Target kind.
         to: WorkNodeKind,
+    },
+    /// Delivery state failed independently of the graph read.
+    #[error("cannot read current work metadata: {source}")]
+    MetadataRead {
+        /// The original typed metadata failure.
+        #[source]
+        source: std::sync::Arc<WorkError>,
     },
     /// A reached question's prepared historical read failed.
     #[error("cannot read question {question}: {source}")]
@@ -2892,13 +2883,6 @@ impl WorkGraph {
             receipt_projection_failure: Arc::new(tokio::sync::Mutex::new(None)),
             addressed_projection_failure: Arc::new(tokio::sync::Mutex::new(None)),
         };
-        match graph.refresh_receipt_projection().await {
-            Ok(_) | Err(WorkError::Storage(StorageError::WorkReceiptProjectionUnsupported)) => {}
-            Err(error @ WorkError::Corrupt { .. }) => {
-                eprintln!("work receipt projection unavailable: {error}");
-            }
-            Err(error) => return Err(error),
-        }
         match graph.refresh_addressed_projection().await {
             Ok(_) | Err(WorkError::Storage(StorageError::WorkReceiptProjectionUnsupported)) => {}
             Err(error @ WorkError::Corrupt { .. }) => {
@@ -2915,151 +2899,8 @@ impl WorkGraph {
     /// # Errors
     /// Corrupt receipt source or storage failure.
     pub async fn refresh_receipt_projection(&self) -> Result<bool, WorkError> {
-        let mut failure = self.receipt_projection_failure.lock().await;
-        let state = self
-            .storage
-            .work_receipt_projection_state(&self.scope)
-            .await?;
-        if state.ready {
-            *failure = None;
-            return Ok(true);
-        }
-        if let Some(cached) = failure.as_ref()
-            && cached.generation == state.generation
-        {
-            return Err(WorkError::Corrupt {
-                id: cached.id.clone(),
-                reason: cached.reason.clone(),
-            });
-        }
-        *failure = None;
-        let mut receipt_edges = self.storage.edges(EdgeQuery {
-            scope: Some(self.scope.clone()),
-            kinds: vec!["receipt_of".into()],
-            snapshot: Some(SnapshotPredicate::AtOrAfter(Snapshot::new(0))),
-            ..Default::default()
-        });
-        let mut source_windows: std::collections::HashMap<NodeId, Vec<SnapshotWindow>> =
-            std::collections::HashMap::new();
-        while let Some(edge) = receipt_edges.try_next().await? {
-            source_windows
-                .entry(edge.from)
-                .or_default()
-                .push(edge.version);
-        }
-        let mut rows = self.storage.nodes(NodeQuery {
-            scope: Some(self.scope.clone()),
-            snapshot: Some(SnapshotPredicate::AtOrAfter(Snapshot::new(0))),
-            ..NodeQuery::default()
-        });
-        let mut routes = Vec::new();
-        let mut validated_windows: std::collections::HashMap<NodeId, Vec<SnapshotWindow>> =
-            std::collections::HashMap::new();
-        while let Some(row) = rows.try_next().await? {
-            let carries_receipt = row
-                .core
-                .content
-                .as_deref()
-                .and_then(|content| serde_json::from_str::<serde_json::Value>(content).ok())
-                .is_some_and(|payload| {
-                    payload.get("receipt").is_some_and(|value| !value.is_null())
-                });
-            let is_receipt_source = source_windows.get(&row.core.id).is_some_and(|windows| {
-                windows.iter().any(|window| {
-                    window
-                        .version_end
-                        .is_none_or(|end| row.version.version_start < end)
-                        && row
-                            .version
-                            .version_end
-                            .is_none_or(|end| window.version_start < end)
-                })
-            });
-            if row.core.kind != WorkNodeKind::Receipt.as_str() && !carries_receipt {
-                if is_receipt_source {
-                    let reason =
-                        "a receipt_of edge starts at a node that is not a receipt".to_owned();
-                    *failure = Some(ReceiptProjectionFailure {
-                        generation: state.generation,
-                        id: row.core.id.clone(),
-                        reason: reason.clone(),
-                    });
-                    return Err(WorkError::Corrupt {
-                        id: row.core.id,
-                        reason,
-                    });
-                }
-                continue;
-            }
-            let record = match decode(&row).and_then(|node| {
-                node.receipt.ok_or_else(|| WorkError::Corrupt {
-                    id: row.core.id.clone(),
-                    reason: "receipt has no record".into(),
-                })
-            }) {
-                Ok(record) => record,
-                Err(WorkError::Corrupt { id, reason }) => {
-                    *failure = Some(ReceiptProjectionFailure {
-                        generation: state.generation,
-                        id: id.clone(),
-                        reason: reason.clone(),
-                    });
-                    return Err(WorkError::Corrupt { id, reason });
-                }
-                Err(error) => return Err(error),
-            };
-            if is_receipt_source {
-                validated_windows
-                    .entry(row.core.id.clone())
-                    .or_default()
-                    .push(row.version);
-            }
-            routes.push(hylla_storage::WorkReceiptRoute {
-                node_id: row.core.id,
-                version_start: row.version.version_start,
-                recipient: record.to,
-            });
-        }
-        for (id, edges) in source_windows {
-            let mut windows = validated_windows.remove(&id).unwrap_or_default();
-            windows.sort_unstable_by_key(|window| window.version_start);
-            for edge in edges {
-                let mut covered_until = edge.version_start;
-                let mut covered = false;
-                for window in &windows {
-                    if window.version_start > covered_until {
-                        break;
-                    }
-                    match window.version_end {
-                        None => {
-                            covered = true;
-                            break;
-                        }
-                        Some(end) => {
-                            covered_until = covered_until.max(end);
-                            if edge.version_end.is_some_and(|end| covered_until >= end) {
-                                covered = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-                if !covered {
-                    let reason =
-                        "receipt source does not cover the full receipt_of edge window".to_owned();
-                    *failure = Some(ReceiptProjectionFailure {
-                        generation: state.generation,
-                        id: id.clone(),
-                        reason: reason.clone(),
-                    });
-                    return Err(WorkError::Corrupt { id, reason });
-                }
-            }
-        }
-        self.storage
-            .publish_work_receipt_routes(&self.scope, state.generation, &routes)
-            .await
-            .map_err(WorkError::from)
+        self.storage.work_metadata_revision(&self.scope).await?;
+        Ok(true)
     }
 
     /// Reports routing readiness without repeating source validation.
@@ -3084,23 +2925,8 @@ impl WorkGraph {
             return Ok(false);
         }
         drop(addressed_failure);
-        let failure = self.receipt_projection_failure.lock().await;
-        let state = self
-            .storage
-            .work_receipt_projection_state(&self.scope)
-            .await?;
-        if state.ready {
-            return Ok(true);
-        }
-        if let Some(cached) = failure.as_ref()
-            && cached.generation == state.generation
-        {
-            return Err(WorkError::Corrupt {
-                id: cached.id.clone(),
-                reason: cached.reason.clone(),
-            });
-        }
-        Ok(false)
+        self.storage.work_metadata_revision(&self.scope).await?;
+        Ok(true)
     }
 
     /// Validates complete item routing metadata before enabling indexed reads.
@@ -3261,6 +3087,9 @@ impl WorkGraph {
         escalated: bool,
         meta: EntryMeta,
     ) -> Result<WorkNode, WorkError> {
+        if matches!(new.kind, WorkNodeKind::Receipt | WorkNodeKind::Notice) {
+            return Err(WorkError::MetadataOnlyKind { kind: new.kind });
+        }
         let mut fresh = WorkNode::fresh(
             self.id_for(new.kind, &new.key)?,
             new.kind,
@@ -4551,7 +4380,15 @@ impl WorkGraph {
     }
 
     async fn read_node(&self, id: &NodeId) -> Result<WorkNode, WorkError> {
-        decode(&self.storage.get_node(&self.scope, id).await?)
+        let node = decode(&self.storage.get_node(&self.scope, id).await?)?;
+        if matches!(node.kind, WorkNodeKind::Receipt | WorkNodeKind::Notice) {
+            return Err(StorageError::NodeNotFound {
+                scope: self.scope.clone(),
+                id: id.clone(),
+            }
+            .into());
+        }
+        Ok(node)
     }
 
     /// `id` at HEAD when it is still the version `version` a caller was shown;
@@ -6032,6 +5869,9 @@ impl WorkGraph {
     /// # Errors
     /// Malformed row or storage failure.
     pub async fn nodes_of(&self, kind: WorkNodeKind) -> Result<Vec<WorkNode>, WorkError> {
+        if matches!(kind, WorkNodeKind::Receipt | WorkNodeKind::Notice) {
+            return Ok(Vec::new());
+        }
         let rows: Vec<Node> = self
             .storage
             .nodes(NodeQuery {
@@ -6870,13 +6710,9 @@ impl WorkGraph {
         Ok((node, now))
     }
 
-    /// Records that `item` reached `recipient` at `stage`, written by the
-    /// recipient. One node per `(item, recipient, stage)`, never changed: a
-    /// second call writes nothing and returns the first, so a stage is
-    /// recorded once and every stage's history stays.
-    ///
-    /// A receipt is its own node, not an edit of the item, so writing one
-    /// never changes the item's version under a person about to act on it.
+    /// Records the first acknowledgment for a literal item/recipient/stage key.
+    /// Duplicates keep their original timestamp and provenance. Current metadata
+    /// does not change the graph or the item's optimistic-concurrency token.
     ///
     /// # Errors
     /// [`WorkError::BadRecipient`], [`WorkError::IllegalEdge`] for an item
@@ -6922,97 +6758,80 @@ impl WorkGraph {
                 requested.push((item.clone(), self.id_for(WorkNodeKind::Receipt, &key)?, key));
             }
         }
-        let retry = WriteRetry::new(self.lock);
-        loop {
-            let mut results = BTreeMap::new();
-            let mut missing = Vec::new();
-            for (item, id, key) in &requested {
-                match self.read_node(id).await {
-                    Ok(node) => {
-                        results.insert(
-                            id.clone(),
-                            ReceiptWrite {
-                                node,
-                                written: false,
-                            },
-                        );
-                    }
-                    Err(WorkError::Storage(StorageError::NodeNotFound { .. })) => {
-                        let mut node = WorkNode::fresh(
-                            id.clone(),
-                            WorkNodeKind::Receipt,
-                            recipient.clone(),
-                            stage.as_str().to_owned(),
-                        );
-                        node.receipt = Some(ReceiptRecord {
-                            to: name.clone(),
-                            stage,
-                            at: now_rfc3339().map_err(|reason| WorkError::Clock { reason })?,
-                        });
-                        self.identify(&mut node).await?;
-                        missing.push((item.clone(), key.clone(), node));
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-            if let Some((_, _, first)) = missing.first() {
-                let (_, landed) = self
-                    .land_forward(|at| {
-                        let window = SnapshotWindow::open(at);
-                        let nodes = missing
-                            .iter()
-                            .map(|(_, key, node)| self.row(node, key, window))
-                            .collect::<Result<Vec<_>, _>>()?;
-                        let edges = missing
-                            .iter()
-                            .map(|(item, _, node)| {
-                                self.edge(&node.id, WorkEdgeKind::ReceiptOf, item, window)
-                            })
-                            .collect();
-                        Ok((
-                            ChangeSet {
-                                scope: self.scope.clone(),
-                                evict_file_paths: Vec::new(),
-                                nodes,
-                                edges,
-                            },
-                            CasExpectation {
-                                node_id: first.id.clone(),
-                                expected_version_start: at,
-                                intent: CasIntent::CreateGroup {
-                                    anchors: BTreeMap::new(),
-                                    moves: BTreeMap::new(),
-                                },
-                            },
-                        ))
-                    })
-                    .await?;
-                match landed {
-                    Ok(_) => {}
-                    Err(StorageError::CasDrift {
-                        id,
-                        cause: CasDriftCause::AnchorDrift,
-                        ..
-                    }) if missing.iter().any(|(_, _, node)| node.id == id) && retry.again() => {
-                        continue;
-                    }
-                    Err(error) => return Err(error.into()),
-                }
-                for (_, _, node) in missing {
-                    results.insert(
-                        node.id.clone(),
-                        ReceiptWrite {
-                            node,
-                            written: true,
-                        },
-                    );
-                }
-            }
-            return Ok(requested
-                .iter()
-                .map(|(_, id, _)| results.remove(id).expect("receipt partition"))
-                .collect());
+        let recipient = self.identified(recipient.clone()).await?;
+        let at = now_rfc3339().map_err(|reason| WorkError::Clock { reason })?;
+        let rows = requested
+            .into_iter()
+            .map(|(item, id, _)| hylla_storage::WorkReceiptMetadata {
+                id,
+                item,
+                uuid: Uuid::new_v4().to_string(),
+                recipient: name.clone(),
+                stage,
+                author_id: recipient.id().map(str::to_owned),
+                at: at.clone(),
+            })
+            .collect::<Vec<_>>();
+        self.storage
+            .write_work_receipt_metadata(&self.scope, &rows)
+            .await?
+            .into_iter()
+            .map(|write| {
+                Ok(ReceiptWrite {
+                    node: receipt_metadata_node(&write.receipt)?,
+                    written: write.written,
+                })
+            })
+            .collect()
+    }
+
+    /// Marks only items the trusted person saw on this card. The adapter checks
+    /// the complete batch's membership and addressing under its writer lock.
+    ///
+    /// # Errors
+    /// An inaccessible batch or a storage failure; no partial acknowledgments land.
+    pub async fn record_person_viewed(
+        &self,
+        card: &NodeId,
+        items: &[NodeId],
+        person: &Author,
+    ) -> Result<Vec<NodeId>, WorkError> {
+        self.record_person_viewed_as(card, items, person, &[person.as_str().to_owned()])
+            .await
+    }
+
+    /// Accepted recipient names come from the host's trusted identity settings.
+    ///
+    /// # Errors
+    /// An inaccessible batch or a storage failure; no partial acknowledgments land.
+    pub async fn record_person_viewed_as(
+        &self,
+        card: &NodeId,
+        items: &[NodeId],
+        person: &Author,
+        accepted: &[String],
+    ) -> Result<Vec<NodeId>, WorkError> {
+        let at = now_rfc3339().map_err(|reason| WorkError::Clock { reason })?;
+        let mut rows = Vec::new();
+        for item in items.iter().collect::<BTreeSet<_>>() {
+            let key = receipt_key(item.as_str(), person.as_str(), ReceiptStage::Received);
+            rows.push(hylla_storage::WorkReceiptMetadata {
+                id: self.id_for(WorkNodeKind::Receipt, &key)?,
+                item: item.clone(),
+                uuid: Uuid::new_v4().to_string(),
+                recipient: person.as_str().to_owned(),
+                stage: ReceiptStage::Received,
+                author_id: person.id().map(str::to_owned),
+                at: at.clone(),
+            });
         }
+        Ok(self
+            .storage
+            .write_work_viewed_receipts(&self.scope, card, &rows, accepted)
+            .await?
+            .into_iter()
+            .map(|row| row.receipt.item)
+            .collect())
     }
 
     /// Every receipt on each of `items` at HEAD, by item; an item with none
@@ -7024,36 +6843,460 @@ impl WorkGraph {
         &self,
         items: &[NodeId],
     ) -> Result<BTreeMap<NodeId, Vec<Receipt>>, WorkError> {
-        let mut out = BTreeMap::new();
-        for item in items {
-            let mut list = Vec::new();
-            for id in self.sources_into(item, WorkEdgeKind::ReceiptOf).await? {
-                list.push(receipt_from(item, self.read_node(&id).await?)?);
-            }
-            out.insert(item.clone(), list);
-        }
-        Ok(out)
+        let receipts = self
+            .storage
+            .work_receipts_metadata(&self.scope, items, &[])
+            .await?;
+        Ok(items
+            .iter()
+            .map(|item| {
+                (
+                    item.clone(),
+                    receipts
+                        .iter()
+                        .filter(|receipt| &receipt.item == item)
+                        .map(receipt_metadata_value)
+                        .collect(),
+                )
+            })
+            .collect())
     }
 }
 
-/// A receipt node read back with the item its edge names.
-pub(crate) fn receipt_from(item: &NodeId, node: WorkNode) -> Result<Receipt, WorkError> {
-    let record = node.receipt.ok_or_else(|| WorkError::Corrupt {
-        id: node.id.clone(),
-        reason: "a receipt_of edge starts at a node that is not a receipt".to_owned(),
+fn receipt_metadata_node(row: &hylla_storage::WorkReceiptMetadata) -> Result<WorkNode, WorkError> {
+    let mut author = Author::new(&row.recipient)?;
+    if let Some(id) = &row.author_id {
+        author = author.with_id(id);
+    }
+    let mut node = WorkNode::fresh(
+        row.id.clone(),
+        WorkNodeKind::Receipt,
+        author,
+        row.stage.as_str().to_owned(),
+    );
+    node.uuid = Uuid::parse_str(&row.uuid).map_err(|e| WorkError::Corrupt {
+        id: row.id.clone(),
+        reason: e.to_string(),
     })?;
-    Ok(Receipt {
-        id: node.id,
-        item: item.clone(),
-        to: record.to,
-        stage: record.stage,
-        at: record.at,
-    })
+    node.receipt = Some(ReceiptRecord {
+        to: row.recipient.clone(),
+        stage: row.stage,
+        at: row.at.clone(),
+    });
+    Ok(node)
+}
+
+fn receipt_metadata_value(row: &hylla_storage::WorkReceiptMetadata) -> Receipt {
+    Receipt {
+        id: row.id.clone(),
+        item: row.item.clone(),
+        to: row.recipient.clone(),
+        stage: row.stage,
+        at: row.at.clone(),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn invalid_metadata_migration_rolls_back_without_losing_legacy_rows() {
+        let fixture = WorkGraph::from_storage(Arc::new(
+            hylla_storage_sqlite::SqliteStorage::open_in_memory()
+                .await
+                .expect("fixture"),
+        ))
+        .await
+        .expect("graph");
+        let store = Arc::new(
+            hylla_storage_sqlite::SqliteStorage::open_in_memory()
+                .await
+                .expect("legacy store"),
+        );
+        store.ensure_schema().await.expect("base schema");
+        let id = fixture.id_for(WorkNodeKind::Receipt, "orphan").expect("id");
+        let mut receipt = WorkNode::fresh(
+            id.clone(),
+            WorkNodeKind::Receipt,
+            Author::new("orch").expect("author"),
+            "received".into(),
+        );
+        receipt.receipt = Some(ReceiptRecord {
+            to: "orch".into(),
+            stage: ReceiptStage::Received,
+            at: "2026-11-05T00:00:00Z".into(),
+        });
+        let row = fixture
+            .row(
+                &receipt,
+                "orphan",
+                SnapshotWindow::open(Snapshot::committed(7).expect("pin")),
+            )
+            .expect("row");
+        store
+            .apply(ChangeSet {
+                scope: fixture.scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![row.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("legacy source");
+        for _ in 0..2 {
+            assert!(
+                WorkGraph::from_storage(store.clone() as Arc<dyn Storage>)
+                    .await
+                    .is_err(),
+                "orphan must refuse, including a retry"
+            );
+            assert_eq!(
+                store
+                    .get_node(&fixture.scope, &id)
+                    .await
+                    .expect("legacy receipt retained"),
+                row
+            );
+            assert_eq!(
+                store.high_water(&fixture.scope).await.expect("mark"),
+                row.version.version_start
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn malformed_receipt_source_refuses_migration_without_stamping_or_changing_rows() {
+        for missing in [false, true] {
+            let fixture = WorkGraph::from_storage(Arc::new(
+                hylla_storage_sqlite::SqliteStorage::open_in_memory()
+                    .await
+                    .expect("fixture"),
+            ))
+            .await
+            .expect("graph");
+            let store = Arc::new(
+                hylla_storage_sqlite::SqliteStorage::open_in_memory()
+                    .await
+                    .expect("legacy store"),
+            );
+            store.ensure_schema().await.expect("base schema");
+            let window = SnapshotWindow::open(Snapshot::committed(7).expect("pin"));
+            let mut target = WorkNode::fresh(
+                fixture
+                    .id_for(WorkNodeKind::Card, "target")
+                    .expect("target"),
+                WorkNodeKind::Card,
+                Author::new("developer").expect("author"),
+                "body".into(),
+            );
+            target.title = Some("target".into());
+            target.column = Some("todo".into());
+            let source = WorkNode::fresh(
+                fixture
+                    .id_for(WorkNodeKind::Comment, "source")
+                    .expect("source"),
+                WorkNodeKind::Comment,
+                Author::new("orch").expect("author"),
+                "not a receipt".into(),
+            );
+            let target_row = fixture.row(&target, "target", window).expect("target row");
+            let source_row = fixture.row(&source, "source", window).expect("source row");
+            let edge = fixture.edge(&source.id, WorkEdgeKind::ReceiptOf, &target.id, window);
+            let nodes = if missing {
+                vec![target_row.clone()]
+            } else {
+                vec![target_row.clone(), source_row.clone()]
+            };
+            store
+                .apply(ChangeSet {
+                    scope: fixture.scope.clone(),
+                    nodes,
+                    edges: vec![edge.clone()],
+                    evict_file_paths: Vec::new(),
+                })
+                .await
+                .expect("malformed legacy route");
+            for _ in 0..2 {
+                assert!(
+                    WorkGraph::from_storage(store.clone() as Arc<dyn Storage>)
+                        .await
+                        .is_err(),
+                    "a retry must refuse too: no format stamp may escape"
+                );
+                assert!(
+                    store.work_metadata_revision(&fixture.scope).await.is_err(),
+                    "failed migration leaves no readable format stamp"
+                );
+                assert_eq!(
+                    store
+                        .get_node(&fixture.scope, &target.id)
+                        .await
+                        .expect("target unchanged"),
+                    target_row
+                );
+                if !missing {
+                    assert_eq!(
+                        store
+                            .get_node(&fixture.scope, &source.id)
+                            .await
+                            .expect("source unchanged"),
+                        source_row
+                    );
+                }
+                let edges: Vec<Edge> = store
+                    .edges(EdgeQuery {
+                        scope: Some(fixture.scope.clone()),
+                        ..Default::default()
+                    })
+                    .try_collect()
+                    .await
+                    .expect("edges unchanged");
+                assert_eq!(edges, vec![edge.clone()]);
+                assert_eq!(
+                    store
+                        .high_water(&fixture.scope)
+                        .await
+                        .expect("mark unchanged"),
+                    window.version_start
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn malformed_metadata_payloads_roll_back_migration() {
+        for case in ["receipt-time", "notice-target", "receipt-identity"] {
+            let bad_notice = case == "notice-target";
+            let fixture = WorkGraph::from_storage(Arc::new(
+                hylla_storage_sqlite::SqliteStorage::open_in_memory()
+                    .await
+                    .expect("fixture"),
+            ))
+            .await
+            .expect("graph");
+            let store = Arc::new(
+                hylla_storage_sqlite::SqliteStorage::open_in_memory()
+                    .await
+                    .expect("legacy store"),
+            );
+            store.ensure_schema().await.expect("base schema");
+            let target = fixture.id_for(WorkNodeKind::Card, "target").expect("id");
+            let mut card = WorkNode::fresh(
+                target.clone(),
+                WorkNodeKind::Card,
+                Author::new("developer").expect("author"),
+                "body".into(),
+            );
+            card.title = Some("target".into());
+            card.column = Some("todo".into());
+            let window = SnapshotWindow::open(Snapshot::committed(7).expect("pin"));
+            let key = receipt_key(target.as_str(), "orch", ReceiptStage::Received);
+            let mut receipt = WorkNode::fresh(
+                fixture.id_for(WorkNodeKind::Receipt, &key).expect("id"),
+                WorkNodeKind::Receipt,
+                Author::new("orch").expect("author"),
+                "received".into(),
+            );
+            receipt.receipt = Some(ReceiptRecord {
+                to: "orch".into(),
+                stage: ReceiptStage::Received,
+                at: "2026-11-05T00:00:00Z".into(),
+            });
+            let mut row = fixture.row(&receipt, &key, window).expect("row");
+            let mut payload: serde_json::Value =
+                serde_json::from_str(row.core.content.as_deref().expect("content"))
+                    .expect("payload");
+            let edges = if bad_notice {
+                row.core.id = fixture
+                    .id_for(WorkNodeKind::Notice, &Uuid::new_v4().to_string())
+                    .expect("notice id");
+                row.core.kind = "work.notice".into();
+                payload["notice"] = serde_json::json!({"source":"local","agent":"orch","kind":"question","tab_id":0,"leaf_id":0,"at":"2026-11-05T00:00:00Z","read":false});
+                Vec::new()
+            } else {
+                if case == "receipt-identity" {
+                    payload["author"] = serde_json::json!("foreign");
+                    payload["receipt"]["to"] = serde_json::json!("foreign");
+                } else {
+                    payload["receipt"]["at"] = serde_json::json!("not-a-time");
+                }
+                vec![fixture.edge(&receipt.id, WorkEdgeKind::ReceiptOf, &target, window)]
+            };
+            row.core.content = Some(serde_json::to_string(&payload).expect("serialize").into());
+            store
+                .apply(ChangeSet {
+                    scope: fixture.scope.clone(),
+                    evict_file_paths: Vec::new(),
+                    nodes: vec![
+                        fixture.row(&card, "target", window).expect("card row"),
+                        row.clone(),
+                    ],
+                    edges,
+                })
+                .await
+                .expect("legacy source");
+            for _ in 0..2 {
+                assert!(
+                    WorkGraph::from_storage(store.clone() as Arc<dyn Storage>)
+                        .await
+                        .is_err()
+                );
+                assert_eq!(
+                    store
+                        .get_node(&fixture.scope, &row.core.id)
+                        .await
+                        .expect("legacy retained"),
+                    row
+                );
+                assert_eq!(
+                    store.high_water(&fixture.scope).await.expect("mark"),
+                    window.version_start
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn metadata_migration_preserves_literal_pending_stages_floor_and_reopen() {
+        let fixture = WorkGraph::from_storage(Arc::new(
+            hylla_storage_sqlite::SqliteStorage::open_in_memory()
+                .await
+                .expect("fixture"),
+        ))
+        .await
+        .expect("graph");
+        let store = Arc::new(
+            hylla_storage_sqlite::SqliteStorage::open_in_memory()
+                .await
+                .expect("legacy store"),
+        );
+        store.ensure_schema().await.expect("base schema only");
+        let mut nodes = Vec::new();
+        let mut edges = Vec::new();
+        let mut ids = Vec::new();
+        for (index, stage) in [
+            ReceiptStage::Delivered,
+            ReceiptStage::Received,
+            ReceiptStage::Pushed,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let key = format!("legacy-{index}");
+            let id = fixture.id_for(WorkNodeKind::Card, &key).expect("id");
+            ids.push(id.clone());
+            let mut card = WorkNode::fresh(
+                id.clone(),
+                WorkNodeKind::Card,
+                Author::new("developer").expect("author"),
+                "body".into(),
+            );
+            card.title = Some(key.clone());
+            card.column = Some("todo".into());
+            card.to = vec!["orch".into(), "orchestrator".into()];
+            let window = SnapshotWindow::open(Snapshot::committed(index as i64 + 1).expect("pin"));
+            nodes.push(fixture.row(&card, &key, window).expect("card row"));
+            for name in ["orch", "orchestrator"] {
+                let key = receipt_key(id.as_str(), name, stage);
+                let mut receipt = WorkNode::fresh(
+                    fixture
+                        .id_for(WorkNodeKind::Receipt, &key)
+                        .expect("receipt id"),
+                    WorkNodeKind::Receipt,
+                    Author::new(name)
+                        .expect("recipient")
+                        .with_id(format!("id-{name}")),
+                    stage.as_str().into(),
+                );
+                receipt.receipt = Some(ReceiptRecord {
+                    to: name.into(),
+                    stage,
+                    at: "2026-11-05T00:00:00Z".into(),
+                });
+                let window =
+                    SnapshotWindow::open(Snapshot::committed(10 + index as i64).expect("pin"));
+                nodes.push(fixture.row(&receipt, &key, window).expect("receipt row"));
+                edges.push(fixture.edge(&receipt.id, WorkEdgeKind::ReceiptOf, &id, window));
+            }
+        }
+        store
+            .apply(ChangeSet {
+                scope: fixture.scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes,
+                edges,
+            })
+            .await
+            .expect("legacy graph");
+        let before = store.high_water(&fixture.scope).await.expect("legacy mark");
+        let migrated = WorkGraph::from_storage(store.clone() as Arc<dyn Storage>)
+            .await
+            .expect("migrate");
+        assert_eq!(migrated.high_water().await.expect("floor"), before);
+        for name in ["orch", "orchestrator"] {
+            let pending = migrated
+                .recipient_ids_at(&[name.into()], before)
+                .await
+                .expect("pending");
+            assert_eq!(
+                pending.into_iter().collect::<BTreeSet<_>>(),
+                [ids[0].clone(), ids[2].clone()].into_iter().collect()
+            );
+        }
+        let rows = store
+            .work_current_metadata(&fixture.scope)
+            .await
+            .expect("current");
+        assert_eq!(rows.receipts.len(), 6);
+        assert!(
+            rows.receipts
+                .iter()
+                .all(|r| r.author_id == Some(format!("id-{}", r.recipient))
+                    && r.at == "2026-11-05T00:00:00Z")
+        );
+        assert!(
+            migrated
+                .nodes_of(WorkNodeKind::Receipt)
+                .await
+                .expect("no graph receipts")
+                .is_empty()
+        );
+        let reopened = WorkGraph::from_storage(store.clone() as Arc<dyn Storage>)
+            .await
+            .expect("reopen");
+        assert_eq!(reopened.high_water().await.expect("floor"), before);
+        assert_eq!(
+            store
+                .work_current_metadata(&fixture.scope)
+                .await
+                .expect("state")
+                .receipts,
+            rows.receipts
+        );
+        let new = reopened
+            .create_card(
+                NewCard {
+                    key: "after".into(),
+                    author: Author::new("developer").expect("author"),
+                    title: "after".into(),
+                    column: "todo".into(),
+                    body: "body".into(),
+                    to: Vec::new(),
+                },
+                &DeclaredColumns::new(["todo"]).expect("columns"),
+            )
+            .await
+            .expect("next graph write");
+        assert!(
+            reopened
+                .node_version(&new.id)
+                .await
+                .expect("version")
+                .window
+                .version_start
+                > before
+        );
+    }
 
     #[tokio::test]
     async fn addressed_compaction_preserves_only_semantic_step_bodies() {
