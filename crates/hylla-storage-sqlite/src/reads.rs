@@ -2550,6 +2550,7 @@ mod tests {
     use futures::StreamExt;
     use hylla_model::{
         ApplyReport, ArtifactRef, ChangeSet, ConfidenceTier as Tier, Snapshot, SnapshotPredicate,
+        WorkEditPosition,
     };
     use hylla_test_support::fixtures::{make_changeset, make_many_nodes, make_node, test_artifact};
     use pretty_assertions::assert_eq;
@@ -3304,6 +3305,27 @@ mod tests {
         assert_bulk_reads_return(&storage, &scope, at, &reversed, &ids, "reversed").await;
     }
 
+    async fn apply_work_fixture(
+        storage: &SqliteStorage,
+        scope: Scope,
+        at: Snapshot,
+        mut nodes: Vec<Node>,
+    ) -> ApplyReport {
+        for node in &mut nodes {
+            node.axes = WorkEditPosition::windows(node.version).expect("WORK axes");
+        }
+        storage
+            .apply_work_edit(ChangeSet {
+                scope,
+                position: WorkEditPosition { edit: at },
+                evict_file_paths: Vec::new(),
+                nodes,
+                edges: Vec::new(),
+            })
+            .await
+            .expect("WORK fixture")
+    }
+
     #[tokio::test]
     async fn schema_off_addressed_ids_preserve_malformed_json() {
         use futures::TryStreamExt;
@@ -3336,10 +3358,7 @@ mod tests {
             }
             nodes.push(node);
         }
-        storage
-            .apply(make_changeset(scope.clone(), nodes))
-            .await
-            .expect("fixture");
+        apply_work_fixture(&storage, scope.clone(), at, nodes).await;
         assert!(
             !storage
                 .work_projection_schema
@@ -3380,10 +3399,7 @@ mod tests {
             expected.insert(node.core.id.clone(), Some(projected.to_owned()));
             nodes.push(node);
         }
-        storage
-            .apply(make_changeset(scope.clone(), nodes))
-            .await
-            .expect("fixture");
+        apply_work_fixture(&storage, scope.clone(), at, nodes).await;
         assert!(
             !storage
                 .work_projection_schema
@@ -3418,10 +3434,7 @@ mod tests {
         });
         node.core.content = Some(payload.to_string());
         let id = node.core.id.clone();
-        storage
-            .apply(make_changeset(scope.clone(), vec![node]))
-            .await
-            .expect("fixture");
+        apply_work_fixture(&storage, scope.clone(), at, vec![node]).await;
         let compact: Vec<_> = storage
             .work_validation_nodes_at(&scope, std::slice::from_ref(&id), at)
             .try_collect()
@@ -3565,7 +3578,7 @@ mod tests {
                 }
                 nodes.push(node);
             }
-            apply(&storage, make_changeset(scope.clone(), nodes)).await;
+            apply_work_fixture(&storage, scope.clone(), at, nodes).await;
             let read = SqliteStorage::work_addressed_read(scope.clone(), at, vec!["reader".into()]);
             storage.conn.with_read(move |conn| {
             let (sql, params) = read.chunk_sql(None, 256)?;
@@ -3631,26 +3644,19 @@ mod tests {
             }
             nodes.push(node);
         }
-        storage
-            .apply(make_changeset(scope.clone(), nodes))
-            .await
-            .expect("fixture");
+        apply_work_fixture(&storage, scope.clone(), at, nodes).await;
         let mut excluded_kind = make_node(&artifact, "addressed-receipt", at.value());
         excluded_kind.core.kind = "work.receipt".into();
         excluded_kind.core.content =
             Some(serde_json::json!({"author": "developer", "to": ["old-name"]}).to_string());
-        apply(&storage, make_changeset(scope.clone(), vec![excluded_kind])).await;
+        apply_work_fixture(&storage, scope.clone(), at, vec![excluded_kind]).await;
         let mut foreign = artifact.clone();
         foreign.branch = "addressed-foreign".into();
         let mut foreign_node = make_node(&foreign, "addressed-foreign", at.value());
         foreign_node.core.kind = "work.comment".into();
         foreign_node.core.content =
             Some(serde_json::json!({"author": "developer", "to": ["old-name"]}).to_string());
-        apply(
-            &storage,
-            make_changeset(Scope::Artifact(foreign), vec![foreign_node]),
-        )
-        .await;
+        apply_work_fixture(&storage, Scope::Artifact(foreign), at, vec![foreign_node]).await;
         expected.sort();
         let before = storage.reader_payload_row_count();
         let mut actual: Vec<NodeId> = storage
@@ -3670,10 +3676,7 @@ mod tests {
         revised.core.kind = "work.comment".into();
         revised.core.content =
             Some(serde_json::json!({"author": "developer", "to": ["someone-else"]}).to_string());
-        storage
-            .apply(make_changeset(scope.clone(), vec![revised]))
-            .await
-            .expect("recipient change");
+        apply_work_fixture(&storage, scope.clone(), later, vec![revised]).await;
         let old: Vec<NodeId> = storage
             .work_addressed_ids(scope.clone(), at, vec!["old-name".into()])
             .try_collect()
@@ -3714,7 +3717,7 @@ mod tests {
                 validation_content: content,
                 recipients: vec![recipient.into()],
             });
-            apply(&storage, make_changeset(scope.clone(), vec![node])).await;
+            apply_work_fixture(&storage, scope.clone(), pin, vec![node]).await;
         }
         let state = storage
             .work_addressed_projection_state(&scope)
