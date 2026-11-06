@@ -2522,6 +2522,68 @@ describe("a reply's recipients", () => {
       "lead",
     ]);
   });
+
+  // A reply with everyone taken off, on a card in a private column or not.
+  function replyToNoOne(column: string) {
+    const columns: KanbanColumn[] = [
+      { name: "todo", label: "To do", position: 10 },
+      { name: "drafts", label: "Drafts", position: 40, private: true },
+    ];
+    const c = panel(
+      boardCard({
+        column,
+        author: ME,
+        comments: [],
+        questions: [
+          {
+            id: "q-open",
+            author: "builder",
+            title: "Ready?",
+            body: "",
+            caused_by: null,
+            answers: [],
+          },
+        ],
+      }),
+      client(),
+      { columns },
+    );
+    const form = screen.getByTestId("kanban-answer-form");
+    const to = within(form).getByRole("group", { name: "To" });
+    for (const chip of [...to.querySelectorAll("[data-recipient]")]) {
+      const name = chip.getAttribute("data-recipient") ?? "";
+      fireEvent.click(
+        within(form).getByRole("button", { name: `Remove ${name}` }),
+      );
+    }
+    expect(to.querySelectorAll("[data-recipient]")).toHaveLength(0);
+    fireEvent.change(within(form).getByRole("textbox"), {
+      target: { value: "Yes." },
+    });
+    const send = within(form).getByRole("button", { name: "Send reply" });
+    return { c, send };
+  }
+
+  it("send a reply on a draft with no one picked: a draft is the person's alone (DL-738 item 4)", async () => {
+    const { c, send } = replyToNoOne("drafts");
+    expect(send.hasAttribute("aria-disabled")).toBe(false);
+    await act(async () => {
+      fireEvent.click(send);
+    });
+    await waitFor(() =>
+      expect(c.answer).toHaveBeenCalledWith(CARD, "q-open", "Yes.", []),
+    );
+  });
+
+  it("hold a reply with no one picked on a card that is not a draft", async () => {
+    const { c, send } = replyToNoOne("todo");
+    expect(send.hasAttribute("aria-disabled")).toBe(true);
+    await act(async () => {
+      fireEvent.click(send);
+    });
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    expect(c.answer).not.toHaveBeenCalled();
+  });
 });
 
 describe("how far each item has got (DL-439 item 7)", () => {

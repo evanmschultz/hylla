@@ -812,6 +812,11 @@ export interface ComposerRecipients {
    * may be made or continued addressed to no one (DL-738 item 4).
    */
   optional?: boolean;
+  /**
+   * Said under the "To" row: where what is picked does not decide who gets
+   * it, as in a private column, whose card reaches no one until moved out.
+   */
+  note?: string;
 }
 
 /** A composer with no "To" row still calls the picker's hooks. */
@@ -1297,7 +1302,8 @@ function ToRow({
   oneLine: boolean;
 }): ReactElement {
   const toId = useId();
-  const { picked, onChange } = recipients;
+  const noteId = useId();
+  const { picked, onChange, note } = recipients;
   const { menu } = picker;
 
   // Folded for this set of names only: a new set is tried in full first.
@@ -1356,6 +1362,7 @@ function ToRow({
       <fieldset
         ref={row}
         aria-labelledby={toId}
+        aria-describedby={note === undefined ? undefined : noteId}
         data-composer-to=""
         data-composer-to-folded={folded ? "" : undefined}
         data-recipients={JSON.stringify(picked)}
@@ -1431,6 +1438,15 @@ function ToRow({
           </div>
         )}
       </fieldset>
+      {note !== undefined && (
+        <p
+          id={noteId}
+          data-testid="composer-to-note"
+          className="text-small text-muted-foreground"
+        >
+          {note}
+        </p>
+      )}
       {picker.said}
     </>
   );

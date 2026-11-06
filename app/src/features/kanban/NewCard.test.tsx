@@ -543,8 +543,11 @@ describe("a new card", () => {
           }),
         );
       });
-      expect(create.hasAttribute("aria-disabled")).toBe(false);
-      fireEvent.click(create);
+      const save = within(form).getByRole("button", {
+        name: "Save to Drafts",
+      });
+      expect(save.hasAttribute("aria-disabled")).toBe(false);
+      fireEvent.click(save);
       await waitFor(() =>
         expect(d.calls("hylla_card_create")).toEqual([
           {
@@ -626,6 +629,92 @@ describe("a new card", () => {
     expect(
       (within(form).getByLabelText("Title") as HTMLInputElement).value,
     ).toBe("Plan");
+  });
+
+  it("starts in the first column that is not private, though the board lists Drafts first", () => {
+    const draftsFirst: KanbanColumn[] = [
+      { name: "drafts", label: "Drafts", position: 0, private: true },
+      ...COLUMNS,
+    ];
+    const { form } = open(desk().client, DEFAULT_TO, {}, draftsFirst);
+    expect(
+      within(screen.getByTestId("kanban-new-card-column")).getByText("To do"),
+    ).toBeTruthy();
+    expect(
+      within(form).getByRole("button", { name: "Create card" }),
+    ).toBeTruthy();
+    expect(within(form).queryByTestId("composer-to-note")).toBe(null);
+  });
+
+  it("starts in the first column where every column is private", () => {
+    const allPrivate: KanbanColumn[] = [
+      { name: "ideas", label: "Ideas", position: 5, private: true },
+      { name: "drafts", label: "Drafts", position: 0, private: true },
+    ];
+    open(desk().client, DEFAULT_TO, {}, allPrivate);
+    expect(
+      within(screen.getByTestId("kanban-new-card-column")).getByText("Drafts"),
+    ).toBeTruthy();
+  });
+
+  it("says on the button and under To that a card in a private column goes to no one (DL-720 item 2)", async () => {
+    const scroll = Element.prototype.scrollIntoView;
+    const capture = Element.prototype.hasPointerCapture;
+    // Radix Select asks for both; jsdom has neither.
+    Element.prototype.scrollIntoView = () => {};
+    Element.prototype.hasPointerCapture = () => false;
+    try {
+      const d = desk();
+      const { form } = open(d.client, DEFAULT_TO, {}, WITH_DRAFTS);
+      fireEvent.change(within(form).getByLabelText("Title"), {
+        target: { value: "Mine" },
+      });
+      fireEvent.keyDown(screen.getByTestId("kanban-new-card-column"), {
+        key: "ArrowDown",
+      });
+      await act(async () => {
+        fireEvent.click(
+          within(screen.getByRole("listbox")).getByRole("option", {
+            name: "Drafts",
+          }),
+        );
+      });
+      expect(within(form).queryByRole("button", { name: "Create card" })).toBe(
+        null,
+      );
+      // Send already saves there, so Save draft is not offered beside it.
+      expect(within(form).queryByRole("button", { name: "Save draft" })).toBe(
+        null,
+      );
+      const save = within(form).getByRole("button", {
+        name: "Save to Drafts",
+      });
+      const note = within(form).getByTestId("composer-to-note");
+      expect(note.textContent).toBe(
+        "Drafts is yours alone: this card goes to no one until you move it out.",
+      );
+      // Heard with the To row it is about.
+      expect(
+        within(form)
+          .getByRole("group", { name: "To" })
+          .getAttribute("aria-describedby"),
+      ).toBe(note.id);
+      // The people picked are kept on the card for when it is moved out.
+      fireEvent.click(save);
+      await waitFor(() =>
+        expect(d.calls("hylla_card_create")).toEqual([
+          {
+            request: expect.objectContaining({
+              column: "drafts",
+              to: DEFAULT_TO,
+            }),
+          },
+        ]),
+      );
+    } finally {
+      Element.prototype.scrollIntoView = scroll;
+      Element.prototype.hasPointerCapture = capture;
+    }
   });
 
   it("offers no Save draft where the board has no private column", () => {

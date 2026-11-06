@@ -416,6 +416,81 @@ async fn an_answer_on_a_runs_card_carries_no_links() {
     s.runner.caught_up().await;
 }
 
+/// On a card in a column that is the person's alone, an answer picked for no
+/// one is written to no one and notifies no one (DL-574 item 3, DL-738
+/// item 4).
+#[tokio::test]
+async fn an_answer_on_a_private_card_picked_for_no_one_reaches_no_one() {
+    let s = scene().await;
+    s.settings
+        .board_column_add("ideas", Some("Ideas"))
+        .await
+        .expect("add");
+    s.settings
+        .board_column_set_private("ideas", true)
+        .await
+        .expect("private");
+    let card = crate::card_write::card_create(
+        &s.work,
+        &s.settings,
+        &Author::new("developer").expect("author"),
+        CardCreateRequest {
+            key: "secret".to_owned(),
+            title: "Secret".to_owned(),
+            body: String::new(),
+            column: "ideas".to_owned(),
+            to: Some(Vec::new()),
+            attachments: Vec::new(),
+            links: Vec::new(),
+        },
+    )
+    .await
+    .expect("private card")
+    .card_id;
+    let question = s
+        .question_on(&crate::parse_node_id(&card).expect("id"), "secret")
+        .await;
+    let mut request = Scene::answer(&card, &question, Vec::new());
+    request.to = Some(Vec::new());
+    let answered = s
+        .runner
+        .answer_request(request)
+        .await
+        .expect("an answer to no one on a private card");
+    let answers = s.answers(&card).await;
+    let mine = answers
+        .iter()
+        .find(|a| a.id == answered.answer_id)
+        .expect("the answer");
+    assert!(mine.to.is_empty(), "addressed to no one: {:?}", mine.to);
+    assert_eq!(mine.notify, Some(false), "it notifies no one");
+    s.runner.caught_up().await;
+}
+
+/// The control: on a card in a column that is not private, an answer picked
+/// for no one is still refused, and nothing is written.
+#[tokio::test]
+async fn an_answer_on_an_open_card_picked_for_no_one_is_refused() {
+    let s = scene().await;
+    let (card, question) = s.board_question("open").await;
+    let mut request = Scene::answer(&card, &question, Vec::new());
+    request.to = Some(Vec::new());
+    let refused = s
+        .runner
+        .answer_request(request)
+        .await
+        .expect_err("an answer to no one on an open card");
+    assert!(
+        matches!(
+            refused,
+            CardAnswerError::Recipients(crate::card_write::RecipientError::NoneChosen)
+        ),
+        "{refused:?}"
+    );
+    assert!(s.answers(&card).await.is_empty(), "no answer was written");
+    s.runner.caught_up().await;
+}
+
 /// Approve or Deny carries no links, refused before anything is read.
 #[tokio::test]
 async fn a_decision_carries_no_links() {

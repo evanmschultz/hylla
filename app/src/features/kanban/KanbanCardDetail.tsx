@@ -752,11 +752,17 @@ function AnswerForm({
   keptTo,
   seen,
   choices,
+  toOptional = false,
 }: {
   cardId: string;
   /** The card's title, as a link to one of its own comments names it. */
   cardTitle: string;
   question: KanbanQuestion;
+  /**
+   * The card sits in a column that is the person's alone: a reply on a draft
+   * may go to no one, and notifies no one (DL-738 item 4).
+   */
+  toOptional?: boolean;
   threadHeld: boolean;
   threadStale: boolean;
   /** Who the reply goes to unless the person picks otherwise. */
@@ -877,7 +883,7 @@ function AnswerForm({
   const inFlight = useRef(false);
   const submit = async (decision?: CardDecision): Promise<void> => {
     if (inFlight.current || !sendable || closed || board.gone) return;
-    if (to.length === 0) return;
+    if (to.length === 0 && !toOptional) return;
     // A settings request is answered by a decision, never by words alone.
     if (asks !== (decision !== undefined)) return;
     inFlight.current = true;
@@ -1076,7 +1082,12 @@ function AnswerForm({
       }}
       fold={dock.fold}
       dropRegion={dock.dropRegion}
-      recipients={{ picked: to, choices, onChange: setTo }}
+      recipients={{
+        picked: to,
+        choices,
+        onChange: setTo,
+        optional: toOptional,
+      }}
       text={text}
       setText={setText}
       files={files}
@@ -4749,6 +4760,9 @@ export function KanbanCardDetail({
                   keptTo={(k) => keptOnCard(k, names, card)}
                   seen={lastRecipientsChange(card)}
                   choices={choices}
+                  toOptional={columns.some(
+                    (c) => c.name === card.column && c.private === true,
+                  )}
                 />
               ) : (
                 <CommentForm

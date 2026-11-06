@@ -64,7 +64,7 @@ function ordered(columns: readonly KanbanColumn[]): KanbanColumn[] {
 
 /**
  * @param columns the board's declared columns; the card starts in the first
- *   unless the person picks another
+ *   that is not private, unless the person picks another
  * @param onClose the person went back to the board
  * @param onCreated the card was saved; receives its title
  */
@@ -101,7 +101,11 @@ export function NewCardPanel({
     fieldDraftKey(NEW_CARD_SURFACE, "title"),
   );
   const [details, setDetails, detailsSent] = useFieldDraft(NEW_CARD_DETAILS);
-  const [column, setColumn] = useState(declared[0]?.name ?? "");
+  // A private column reaches no one, so a card made with someone picked
+  // starts where they get it, even when the board lists Drafts first.
+  const [column, setColumn] = useState(
+    (declared.find((c) => c.private !== true) ?? declared[0])?.name ?? "",
+  );
   const [files, setFiles] = useState<SavedAttachment[]>([]);
   const [links, setLinks] = useKeptLinks(NEW_CARD_DETAILS);
   const names = { defaults: recipientsDefault, participants, aliases };
@@ -140,6 +144,9 @@ export function NewCardPanel({
   // go to no one until it is sent (DL-738 item 4). Every other column still
   // needs someone picked (DL-554, DL-720 item 2).
   const toOptional = declared.find((c) => c.name === column)?.private === true;
+  // Said on the button and under "To", so no one believes a card made there
+  // reached the people picked (DL-720 item 2).
+  const privateLabel = toOptional ? columnLabel(columns, column) : null;
   // A draft goes to no one until it is sent, so it needs no one picked.
   const saveable = title.trim() !== "" && draftColumn !== null && !sending;
   // A press with no title is told why and taken to the title, never ignored.
@@ -284,6 +291,10 @@ export function NewCardPanel({
             choices,
             onChange: setTo,
             optional: toOptional,
+            note:
+              privateLabel === null
+                ? undefined
+                : `${privateLabel} is yours alone: this card goes to no one until you move it out.`,
           }}
           label="Details"
           text={details}
@@ -294,13 +305,23 @@ export function NewCardPanel({
           filesTestId="kanban-new-card-files"
           sending={sending}
           sendable={sendable}
-          sendLabel={sending ? "Creating…" : "Create card"}
+          sendLabel={
+            privateLabel !== null
+              ? sending
+                ? "Saving…"
+                : `Save to ${privateLabel}`
+              : sending
+                ? "Creating…"
+                : "Create card"
+          }
           onSend={() => void send()}
           onHeldSend={() => {
             if (title.trim() === "") askTitle();
           }}
           beforeSend={
-            draftColumn !== null && (
+            // In a private column already, Send itself saves the draft.
+            draftColumn !== null &&
+            !toOptional && (
               <Button
                 type="button"
                 variant="outline"
@@ -334,7 +355,7 @@ export function NewCardPanel({
                   Give it a title first.
                 </p>
               )}
-              {draftColumn !== null && (
+              {draftColumn !== null && !toOptional && (
                 <p
                   id={draftHintId}
                   className="text-small text-muted-foreground"
