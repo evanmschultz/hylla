@@ -57,10 +57,11 @@ pub fn generate_docs() -> String {
             } else {
                 String::new()
             };
+            let summary = tool.summary.to_owned();
             let _ = writeln!(
                 out,
-                "| `{}` | {} | {} | {}{asks} |",
-                tool.wire_name, status, tool.mutating, tool.summary
+                "| `{}` | {} | {} | {summary}{asks} |",
+                tool.wire_name, status, tool.mutating
             );
         }
         out.push('\n');

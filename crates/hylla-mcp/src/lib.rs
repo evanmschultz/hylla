@@ -1329,6 +1329,12 @@ impl HyllaServer {
             .filter(|tool| scope.allows_tool(tool.name.as_ref()))
             .filter(|tool| !(card_pinned && tools::card::is_board_state_write(tool.name.as_ref())))
             .map(|mut tool| {
+                if let Some(opened) = tools::card::opened_with_link_rule(
+                    tool.name.as_ref(),
+                    tool.description.as_deref().unwrap_or_default(),
+                ) {
+                    tool.description = Some(opened.into());
+                }
                 if tools::settings_request::needs_approval(tool.name.as_ref()) {
                     let said = tool.description.as_deref().unwrap_or_default();
                     tool.description = Some(
@@ -2539,6 +2545,40 @@ mod tests {
             gated += usize::from(asks);
         }
         assert!(gated >= 20, "{gated}");
+    }
+
+    /// The developer's linking line opens each board write that names cards, comments and
+    /// files, word for word, in the list an agent reads and in the generated docs. The line is
+    /// written out here, not taken from the const, so a change to the const reds this test.
+    #[tokio::test]
+    async fn every_board_text_write_opens_with_the_link_line() {
+        const LINE: &str = "Link every card, comment and file you name: `[label](./ref/<key>)`. To point at one comment, link that comment, not its card.";
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), test_storage().await);
+        let served = server.visible_router_tools();
+        let docs = view::generate_docs();
+        let mut checked = 0;
+        for name in [
+            "hylla_card_create",
+            "hylla_card_comment",
+            "hylla_question_ask",
+            "hylla_card_edit",
+            "hylla_card_outcome",
+            "hylla_board_batch",
+        ] {
+            let tool = served
+                .iter()
+                .find(|t| t.name == name)
+                .unwrap_or_else(|| panic!("{name} is served"));
+            let said = tool.description.as_deref().unwrap_or_default();
+            assert!(said.starts_with(LINE), "{name}: {said}");
+            let row = docs
+                .lines()
+                .find(|l| l.starts_with(&format!("| `{name}` |")))
+                .unwrap_or_else(|| panic!("{name} has no docs row"));
+            assert!(row.contains(&format!("| {LINE}")), "{row}");
+            checked += 1;
+        }
+        assert_eq!(checked, 6);
     }
 
     /// The `hylla_ingest` counterpart to the analytics/enrich-concept-skill

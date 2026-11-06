@@ -931,6 +931,29 @@ pub(crate) fn is_board_state_write(tool: &str) -> bool {
     BOARD_STATE_WRITES.contains(&tool)
 }
 
+/// The developer's linking rule, worded by him. It opens each board write that names cards,
+/// comments and files, so an agent reads it before anything else the tool says; a link is what
+/// builds the board's graph.
+pub const LINK_EVERY_REF: &str = "Link every card, comment and file you name: `[label](./ref/<key>)`. To point at one comment, link that comment, not its card.";
+
+/// The board writes whose description opens with [`LINK_EVERY_REF`].
+const OPENS_WITH_LINK_RULE: [&str; 6] = [
+    "hylla_card_create",
+    "hylla_card_comment",
+    "hylla_question_ask",
+    "hylla_card_edit",
+    "hylla_card_outcome",
+    BOARD_BATCH,
+];
+
+/// `said` opened with [`LINK_EVERY_REF`] when `tool` is one of the six board writes above, else
+/// `None`. The served list and the generated docs both call this, so the two never differ.
+pub fn opened_with_link_rule(tool: &str, said: &str) -> Option<String> {
+    OPENS_WITH_LINK_RULE
+        .contains(&tool)
+        .then(|| format!("{LINK_EVERY_REF} {said}"))
+}
+
 impl CardToolError {
     fn code(&self) -> &'static str {
         match self {
