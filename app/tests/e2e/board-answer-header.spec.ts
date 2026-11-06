@@ -4,7 +4,6 @@ import seedBoard from "../../../fixtures/e2e-seed-board.json" with {
 };
 import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_URL } from "./backend";
-import { ownedLongCard } from "./owned-long-card";
 import { openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import {
@@ -12,14 +11,15 @@ import {
   mountPhoneHandling,
   showKeyboard,
 } from "./fake-keyboard";
+import { ownedLongCard } from "./owned-long-card";
 import { expect, type Page, type TestInfo, test } from "./protocol-capture";
-import { workWrite, workWrites } from "./work-writes";
 import {
   installTauriShellBridge,
   KANBAN_ROUTES,
-  seededStoreWrites,
   SHIPPED_DEFAULTS_ROUTES,
+  seededStoreWrites,
 } from "./tauri-shell-bridge";
+import { workWrite, workWrites } from "./work-writes";
 
 /**
  * Replying to a board question against the LIVE devserver (HYLLA.md §9): the
@@ -120,6 +120,30 @@ async function open(
   await box.click();
   await expect(box).toBeFocused();
   return { detail, question, box };
+}
+
+/**
+ * Runs `body` as a named step and prints when it began and how long it took.
+ * The first test of a run pays one-time cold costs (a first serve, a first
+ * Vite compile of a page, a first board read), and a timeout alone does not
+ * say which stage held the time; these lines in the run's log do. The trace
+ * holds the same steps with their timings.
+ */
+function stepClock(testInfo: TestInfo) {
+  const start = performance.now();
+  const tag = `[board-answer-header ${testInfo.project.name} try ${testInfo.retry}]`;
+  return async <T>(title: string, body: () => Promise<T>): Promise<T> =>
+    test.step(title, async () => {
+      const begun = performance.now();
+      console.info(`${tag} ${title}: began at +${Math.round(begun - start)}ms`);
+      try {
+        return await body();
+      } finally {
+        console.info(
+          `${tag} ${title}: ended after ${Math.round(performance.now() - begun)}ms`,
+        );
+      }
+    });
 }
 
 /** Where the header, the question and the pinned reply box sit on screen. */
@@ -321,117 +345,140 @@ test.describe("answering a board question (live devserver)", () => {
       const questionBody = distinct
         ? "Asked by the real-app board test."
         : body;
-      const made = workWrite("hylla_card_create", {
-        card_id: key,
-        author,
-        column: "backlog",
-        title,
-        body,
-      }) as { node_id: string };
-      const asked = workWrite("hylla_question_ask", {
-        card_id: key,
-        author,
-        title: questionTitle,
-        body: questionBody,
-      }) as { node_id: string };
+      const step = stepClock(testInfo);
+      const { made, asked } = await step(
+        "write the card and its question through hylla serve",
+        async () => ({
+          made: workWrite("hylla_card_create", {
+            card_id: key,
+            author,
+            column: "backlog",
+            title,
+            body,
+          }) as { node_id: string },
+          asked: workWrite("hylla_question_ask", {
+            card_id: key,
+            author,
+            title: questionTitle,
+            body: questionBody,
+          }) as { node_id: string },
+        }),
+      );
       const backend = process.env.HYLLA_FE_API_ADDR ?? "127.0.0.1:4952";
       const routes = { ...KANBAN_ROUTES, ...SHIPPED_DEFAULTS_ROUTES };
-      await installTauriShellBridge(settingsPage, backend, routes, {
-        store: "settings",
-        entries: [],
-      });
-      // Use the declared Appearance control, not injected classes or colours.
-      await settingsPage.goto("/settings.html");
-      await settingsPage
-        .getByRole("tab", { name: "General", exact: true })
-        .click();
-      await settingsPage
-        .getByRole("button", { name: "Dark", exact: true })
-        .click();
-      await expect
-        .poll(
-          async () =>
-            (await seededStoreWrites(settingsPage)).some(
-              ({ key, value }) => key === "theme" && value === "dark",
+      const settings = await step(
+        "load settings.html and choose Dark",
+        async () => {
+          await installTauriShellBridge(settingsPage, backend, routes, {
+            store: "settings",
+            entries: [],
+          });
+          // Use the declared Appearance control, not injected classes or colours.
+          await settingsPage.goto("/settings.html");
+          await settingsPage
+            .getByRole("tab", { name: "General", exact: true })
+            .click();
+          await settingsPage
+            .getByRole("button", { name: "Dark", exact: true })
+            .click();
+          await expect
+            .poll(
+              async () =>
+                (await seededStoreWrites(settingsPage)).some(
+                  ({ key, value }) => key === "theme" && value === "dark",
+                ),
+              {
+                message:
+                  "Appearance must write theme=dark before leaving settings",
+              },
+            )
+            .toBe(true);
+          await expect(settingsPage.locator("html")).toHaveClass(
+            /(^|\s)dark(\s|$)/,
+          );
+          const written = new Map(
+            (await seededStoreWrites(settingsPage)).map(
+              ({ key, value }) => [key, value] as const,
             ),
-          {
-            message: "Appearance must write theme=dark before leaving settings",
-          },
-        )
-        .toBe(true);
-      await expect(settingsPage.locator("html")).toHaveClass(
-        /(^|\s)dark(\s|$)/,
+          );
+          expect(written.get("theme")).toBe("dark");
+          return written;
+        },
       );
-      const settings = new Map(
-        (await seededStoreWrites(settingsPage)).map(
-          ({ key, value }) => [key, value] as const,
-        ),
-      );
-      expect(settings.get("theme")).toBe("dark");
-      // Native settings durability is unproven: the bridge holds each document's
-      // store in memory, so only captured UI writes seed the next document.
+      // Native settings durability is unproven: the bridge holds each
+      // document's store in memory, so only captured UI writes seed the next
+      // document.
       const page = await settingsPage.context().newPage();
-      await page.setViewportSize(viewport);
-      await installTauriShellBridge(page, backend, routes, {
-        store: "settings",
-        entries: [...settings],
-      });
-      await settingsPage.close();
-      // Copy is an external browser boundary; never touch the host clipboard.
-      await page.addInitScript(() => {
-        Object.defineProperty(navigator, "clipboard", {
-          configurable: true,
-          value: {
-            writeText: async (text: string) => {
-              if (
-                (window as unknown as { __metadataCopyRefused?: boolean })
-                  .__metadataCopyRefused
-              ) {
-                throw new Error("Isolated clipboard refused the copy");
-              }
-              Object.assign(window, { __metadataCopied: text });
-            },
-          },
-        });
-      });
-      if (entropyPlacement) await page.clock.install();
-      await page.goto("/");
-      await expect(page.locator("html")).toHaveClass(/(^|\s)dark(\s|$)/);
       const sidebar = page.getByRole("complementary", {
         name: "Hylla",
         exact: true,
       });
-      await expect(sidebar).toBeVisible();
-      const show = sidebar.getByRole("button", {
-        name: "Show Hylla",
-        exact: true,
+      await step("load / in the dark theme", async () => {
+        await page.setViewportSize(viewport);
+        await installTauriShellBridge(page, backend, routes, {
+          store: "settings",
+          entries: [...settings],
+        });
+        await settingsPage.close();
+        // Copy is an external browser boundary; never touch the host clipboard.
+        await page.addInitScript(() => {
+          Object.defineProperty(navigator, "clipboard", {
+            configurable: true,
+            value: {
+              writeText: async (text: string) => {
+                if (
+                  (window as unknown as { __metadataCopyRefused?: boolean })
+                    .__metadataCopyRefused
+                ) {
+                  throw new Error("Isolated clipboard refused the copy");
+                }
+                Object.assign(window, { __metadataCopied: text });
+              },
+            },
+          });
+        });
+        if (entropyPlacement) await page.clock.install();
+        await page.goto("/");
+        await expect(page.locator("html")).toHaveClass(/(^|\s)dark(\s|$)/);
+        await expect(sidebar).toBeVisible();
       });
-      if (await show.isVisible()) await show.click();
-      await sidebar
-        .getByRole("toolbar", { name: "Hylla panels" })
-        .getByRole("button", { name: "Board", exact: true })
-        .click();
-      // The right sidebar's real divider, not a synthetic narrow container.
-      const handle = page.locator('[data-slot="resizable-handle"]').last();
-      await handle.hover();
-      const divider = await handle.boundingBox();
-      const side = await sidebar.boundingBox();
-      if (!divider || !side)
-        throw new Error("the sidebar has no resize divider");
-      await page.mouse.down();
-      await page.mouse.move(
-        divider.x + divider.width / 2 + side.width - 219,
-        divider.y + divider.height / 2,
-        { steps: 8 },
+      await step(
+        "open the Board and narrow the sidebar to 219 px",
+        async () => {
+          const show = sidebar.getByRole("button", {
+            name: "Show Hylla",
+            exact: true,
+          });
+          if (await show.isVisible()) await show.click();
+          await sidebar
+            .getByRole("toolbar", { name: "Hylla panels" })
+            .getByRole("button", { name: "Board", exact: true })
+            .click();
+          // The right sidebar's real divider, not a synthetic narrow container.
+          const handle = page.locator('[data-slot="resizable-handle"]').last();
+          await handle.hover();
+          const divider = await handle.boundingBox();
+          const side = await sidebar.boundingBox();
+          if (!divider || !side)
+            throw new Error("the sidebar has no resize divider");
+          await page.mouse.down();
+          await page.mouse.move(
+            divider.x + divider.width / 2 + side.width - 219,
+            divider.y + divider.height / 2,
+            { steps: 8 },
+          );
+          await page.mouse.up();
+          await expect
+            .poll(async () =>
+              Math.abs(((await sidebar.boundingBox())?.width ?? 0) - 219),
+            )
+            .toBeLessThanOrEqual(2);
+        },
       );
-      await page.mouse.up();
-      await expect
-        .poll(async () =>
-          Math.abs(((await sidebar.boundingBox())?.width ?? 0) - 219),
-        )
-        .toBeLessThanOrEqual(2);
       const opener = sidebar.locator(`[data-board-card-id="${made.node_id}"]`);
-      await expect(opener).toBeVisible({ timeout: 30_000 });
+      await step("wait for the card's opener on the Board", async () => {
+        await expect(opener).toBeVisible({ timeout: 30_000 });
+      });
       await opener.click();
       // Below 768 px the open card leaves the sidebar for the window's full
       // width, and goes back when the window widens: one card, found where it
