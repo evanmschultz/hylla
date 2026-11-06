@@ -559,7 +559,7 @@ impl WorkError {
                 matches!(&**source, hylla_settings::SettingsError::CorruptRow(_))
             }
             Self::DecidedBoardBehind { source, .. } => source.is_row_failure(),
-            // RED-TEMP Self::QuestionRead { source, .. } => source.is_row_failure(),
+            Self::QuestionRead { source, .. } => source.is_row_failure(),
             _ => false,
         }
     }

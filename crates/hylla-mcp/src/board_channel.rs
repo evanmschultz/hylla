@@ -704,11 +704,20 @@ async fn event(
             let mut question = head.node(&question_id)?;
             (question.title, question.body) =
                 head.card_question_words(sight, &question, &card.id).await?;
+            let automatic = head
+                .edges_from(&question_id)?
+                .iter()
+                .any(|edge| edge.kind == WorkEdgeKind::CausedBy && edge.to == card.id);
+            let words = if automatic {
+                whole(&question)
+            } else {
+                headline(&question)
+            };
             meta.insert("question_id", question_id.to_string());
             meta.insert("answer_id", item.id.to_string());
             (
                 "answer",
-                format!("{who} answered: {}", headline(&question)),
+                format!("{who} answered: {words}"),
                 item.body.clone(),
             )
         }
@@ -2456,7 +2465,10 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(shown.content, "reviewer answered: Current choice\nyes");
+        assert_eq!(
+            shown.content,
+            "reviewer answered: Current choice\nCurrent words\nyes"
+        );
     }
 
     /// An answer goes to its asker by default, so it reaches the asker as an

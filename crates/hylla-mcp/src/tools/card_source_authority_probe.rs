@@ -113,6 +113,10 @@ impl Rig {
         let witness_settings = SettingsDb::open(&settings_path)
             .await
             .expect("second settings connection");
+        witness_settings
+            .seed_default_board_delivery()
+            .await
+            .expect("declared delivery for pending and channel reads");
         hylla_work::board_columns(&witness_settings)
             .await
             .expect("columns");

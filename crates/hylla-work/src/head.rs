@@ -20,8 +20,6 @@ use super::{
 };
 use crate::Reader;
 
-const KEY_ON_PRODUCER: bool = true;
-
 type QuestionWordResult = Result<(Option<String>, String), Arc<WorkError>>;
 
 /// Every work node and edge open at one snapshot.
@@ -346,11 +344,7 @@ impl WorkHead {
                 }
                 // The person wrote this text and may read it; an agent may not
                 // (DL-574 item 3).
-                if sight.reader() == Reader::Agent
-                    && self
-                        .private_era_text_at(card, at, row.version.version_start)
-                        .await?
-                {
+                if sight.reader() == Reader::Agent && self.private_era_text_at(card, at).await? {
                     return self.current_question_words(card);
                 }
                 let (title, body) = super::card_question_text(shown.title.as_deref(), &shown.body)?;
@@ -381,12 +375,7 @@ impl WorkHead {
     ///
     /// # Errors
     /// Storage failure, a malformed line, or a line whose row is gone.
-    async fn private_era_text_at(
-        &self,
-        card: &NodeId,
-        at: Snapshot,
-        produced: Snapshot,
-    ) -> Result<bool, WorkError> {
+    async fn private_era_text_at(&self, card: &NodeId, at: Snapshot) -> Result<bool, WorkError> {
         let edges: Vec<Edge> = self
             .storage
             .edges_by_ids_at(
@@ -432,9 +421,6 @@ impl WorkHead {
             else {
                 continue;
             };
-            if KEY_ON_PRODUCER && start != produced {
-                continue;
-            }
             let marked = [
                 crate::PRIVATE_TITLE_WORDS,
                 crate::PRIVATE_TITLE_AND_TEXT_WORDS,
@@ -571,21 +557,15 @@ impl WorkHead {
                 });
             }
             for ((key, row), (_, at)) in pending.into_iter().zip(rows).zip(pins) {
-                let words = match row
-                    .map_err(WorkError::from)
-                    .and_then(|row| decode(&row).map(|shown| (row, shown)))
-                {
+                let words = match row.map_err(WorkError::from).and_then(|row| decode(&row)) {
                     Err(error) => Err(error),
-                    Ok((row, shown)) => {
+                    Ok(shown) => {
                         if !sight.sees_place(Place::Card {
                             column: shown.column.as_deref(),
                         }) {
                             self.current_question_words(&key.1)
                         } else if sight.reader() == Reader::Agent {
-                            match self
-                                .private_era_text_at(&key.1, at, row.version.version_start)
-                                .await
-                            {
+                            match self.private_era_text_at(&key.1, at).await {
                                 Ok(true) => self.current_question_words(&key.1),
                                 Ok(false) => {
                                     super::card_question_text(shown.title.as_deref(), &shown.body)
