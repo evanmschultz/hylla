@@ -4393,7 +4393,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let work = work(&dir).await;
             let settings = polling_settings(&dir).await;
-            let on = card(&work, "qwords-leak", "orchestrator", &[]).await;
+            let on = card(&work, "qwords-leak", "orchestrator", &["reviewer"]).await;
             let limits = WorkLimits::resolve(&cascade()).unwrap();
             let question = work
                 .ask_about_card(&on, author("orchestrator"), &limits, None)
@@ -4506,6 +4506,12 @@ mod tests {
                     "private answer: {private_answer}: {}",
                     event.content
                 );
+                let expected_title = if private_answer {
+                    "Sent title"
+                } else {
+                    "Drafts-only title"
+                };
+                assert!(event.content.contains(expected_title), "{}", event.content);
             }
             if private_answer {
                 let whole = format!("{events:?}");
@@ -4600,14 +4606,49 @@ mod tests {
             assert!(reordered, "the card must change place in its column");
             shown
         };
-        work.answer_addressed(
-            &question,
-            author("orchestrator"),
-            "yes",
-            vec!["reviewer".to_owned()],
-        )
-        .await
-        .unwrap();
+        // A private answer-time column would hide the text before its write key is checked.
+        let public = hylla_work::Board::new(&work, &settings)
+            .place(&pinned, &author("orchestrator"), "todo", None)
+            .await
+            .expect("send private-era text before answering");
+        assert_ne!(public.uuid, edited_in_private.uuid);
+        assert_eq!(public.body, "Drafts-only words");
+        let answer = work
+            .answer_addressed(
+                &question,
+                author("orchestrator"),
+                "yes",
+                vec!["reviewer".to_owned()],
+            )
+            .await
+            .unwrap();
+        let answer_version = work.node_version(&answer.id).await.expect("stored answer");
+        let before = Snapshot::new(answer_version.window.version_start.value() - 1);
+        let history = work.history(&on.id).await.expect("stored card versions");
+        let edited_version = history
+            .iter()
+            .find(|version| version.node.uuid == edited_in_private.uuid)
+            .expect("stored text edit");
+        let answer_time = history
+            .iter()
+            .find(|version| {
+                version.window.version_start <= before
+                    && version.window.version_end.is_none_or(|end| before < end)
+            })
+            .expect("card version at answer minus one");
+        assert!(
+            answer_time.window.version_start > edited_version.window.version_start,
+            "the answer must read a later producer than the text edit"
+        );
+        assert_eq!(answer_time.node.title, edited_version.node.title);
+        assert_eq!(answer_time.node.body, edited_version.node.body);
+        let historical = work.card_at(&on.id, before).await.unwrap().unwrap();
+        assert_eq!(historical.node.uuid, answer_time.node.uuid);
+        assert_eq!(historical.column.as_deref(), Some("todo"));
+        let pinned = hylla_work::Board::new(&work, &settings)
+            .place(&public, &author("orchestrator"), "drafts", None)
+            .await
+            .expect("private again before replacement");
         let replaced = {
             let board = hylla_work::Board::new(&work, &settings);
             board
@@ -4661,6 +4702,9 @@ mod tests {
             "the answer must reach its addressed reader: {events:?}"
         );
         for event in answer_events {
+            assert_eq!(event.meta["answer_id"], answer.id.to_string());
+            assert!(event.content.contains("Sent words"), "{}", event.content);
+            assert!(event.content.contains("Sent title"), "{}", event.content);
             assert!(
                 !event.content.contains("Drafts-only"),
                 "pre-answer text written while the card was private reached an agent: {}",

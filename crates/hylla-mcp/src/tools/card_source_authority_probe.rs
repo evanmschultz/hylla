@@ -2692,6 +2692,10 @@ async fn private_era_comment_with_a_pick_keeps_it_after_sending_limit() {
 async fn answered_question_words_follow_the_text_write_through_real_private_moves() {
     for private_answer in [false, true] {
         let mut rig = Rig::new().await;
+        rig.witness_settings
+            .seed_default_board_delivery()
+            .await
+            .expect("declared delivery for pending");
         let server = rig.server(None).await;
         assert_drafts_private(&rig).await;
         let person = Person::of(&rig);
@@ -2726,11 +2730,58 @@ async fn answered_question_words_follow_the_text_write_through_real_private_move
             .expect("pin after text edit");
         assert_ne!(pinned.uuid, edited.uuid, "metadata writes a later version");
         assert_eq!(pinned.body, edited.body);
+        if private_answer {
+            // A public historical column leaves the text-write mark as the only barrier.
+            person.move_to("answer-source", "ready").await;
+        }
         let answer = person
             .work
             .answer_addressed(&question, Person::me(), "yes", vec![AGENT.to_owned()])
             .await
             .expect("answer");
+        let answer_version = person
+            .work
+            .node_version(&answer.id)
+            .await
+            .expect("stored answer");
+        let before = Snapshot::new(answer_version.window.version_start.value() - 1);
+        let history = person
+            .work
+            .history(&card.id)
+            .await
+            .expect("stored card versions");
+        let edited_version = history
+            .iter()
+            .find(|version| version.node.uuid == edited.uuid)
+            .expect("stored text edit");
+        let answer_time = history
+            .iter()
+            .find(|version| {
+                version.window.version_start <= before
+                    && version.window.version_end.is_none_or(|end| before < end)
+            })
+            .expect("card version at answer minus one");
+        assert!(
+            answer_time.window.version_start > edited_version.window.version_start,
+            "the answer must read a later producer than the text edit"
+        );
+        assert_eq!(
+            edited_version.node.column.as_deref(),
+            Some(if private_answer { "drafts" } else { "ready" })
+        );
+        assert_eq!(answer_time.node.title, edited_version.node.title);
+        assert_eq!(answer_time.node.body, edited_version.node.body);
+        let historical = person
+            .work
+            .card_at(&card.id, before)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(historical.node.uuid, answer_time.node.uuid);
+        assert_eq!(historical.column.as_deref(), Some("ready"));
+        if private_answer {
+            person.move_to("answer-source", "drafts").await;
+        }
         person
             .rename_with_text("answer-source", "Sent title", "Sent words")
             .await;

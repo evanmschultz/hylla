@@ -2747,9 +2747,33 @@ mod tests {
             .pin(&edited, &Author::new("orch").unwrap(), true)
             .await
             .unwrap();
-        work.answer(&question, Author::new("reviewer").unwrap(), "yes")
+        let answer = work
+            .answer(&question, Author::new("reviewer").unwrap(), "yes")
             .await
             .unwrap();
+        let answer_version = work.node_version(&answer.id).await.expect("stored answer");
+        let before = Snapshot::new(answer_version.window.version_start.value() - 1);
+        let history = work.history(&card.id).await.expect("stored card versions");
+        let edited_version = history
+            .iter()
+            .find(|version| version.node.uuid == edited.uuid)
+            .expect("stored text edit");
+        let answer_time = history
+            .iter()
+            .find(|version| {
+                version.window.version_start <= before
+                    && version.window.version_end.is_none_or(|end| before < end)
+            })
+            .expect("card version at answer minus one");
+        assert!(
+            answer_time.window.version_start > edited_version.window.version_start,
+            "the answer must read a later producer than the text edit"
+        );
+        assert_eq!(answer_time.node.title, edited_version.node.title);
+        assert_eq!(answer_time.node.body, edited_version.node.body);
+        let historical = work.card_at(&card.id, before).await.unwrap().unwrap();
+        assert_eq!(historical.node.uuid, answer_time.node.uuid);
+        assert_eq!(historical.column.as_deref(), Some("drafts"));
         let replaced = board
             .edit(
                 &pinned,
@@ -2760,6 +2784,14 @@ mod tests {
             )
             .await
             .unwrap();
+        let replaced = board
+            .set_recipients(
+                &replaced,
+                &Author::new("orch").unwrap(),
+                vec!["reviewer".to_owned()],
+            )
+            .await
+            .expect("addressed before sending");
         board
             .place(&replaced, &Author::new("orch").unwrap(), "backlog", None)
             .await

@@ -13817,6 +13817,14 @@ mod tests {
                 .expect("replaced while private")
         };
         let board = hylla_work::Board::new(&work, &settings);
+        let replaced = board
+            .set_recipients(
+                &replaced,
+                &Author::new("orchestrator").unwrap(),
+                vec!["reviewer".to_owned()],
+            )
+            .await
+            .expect("addressed before sending");
         let _sent = board
             .place(
                 &replaced,
@@ -13971,9 +13979,54 @@ mod tests {
             }
         }
         assert!(reordered, "the card must change place in its column");
-        work.answer(&question, Author::new("reviewer").unwrap(), "yes")
+        // The historical column must be public so only the text's write mark can hide it.
+        let public = board
+            .place(
+                &pinned,
+                &Author::new("orchestrator").unwrap(),
+                "backlog",
+                None,
+            )
+            .await
+            .expect("send private-era text before answering");
+        assert_ne!(public.uuid, edited_in_private.uuid);
+        assert_eq!(public.body, "Drafts-only words");
+        let answer = work
+            .answer(&question, Author::new("reviewer").unwrap(), "yes")
             .await
             .expect("answer");
+        let answer_version = work.node_version(&answer.id).await.expect("stored answer");
+        let before = Snapshot::new(answer_version.window.version_start.value() - 1);
+        let history = work.history(&card.id).await.expect("stored card versions");
+        let edited_version = history
+            .iter()
+            .find(|version| version.node.uuid == edited_in_private.uuid)
+            .expect("stored text edit");
+        let answer_time = history
+            .iter()
+            .find(|version| {
+                version.window.version_start <= before
+                    && version.window.version_end.is_none_or(|end| before < end)
+            })
+            .expect("card version at answer minus one");
+        assert!(
+            answer_time.window.version_start > edited_version.window.version_start,
+            "the answer must read a later producer than the text edit"
+        );
+        assert_eq!(answer_time.node.title, edited_version.node.title);
+        assert_eq!(answer_time.node.body, edited_version.node.body);
+        let historical = work.card_at(&card.id, before).await.unwrap().unwrap();
+        assert_eq!(historical.node.uuid, answer_time.node.uuid);
+        assert_eq!(historical.column.as_deref(), Some("backlog"));
+        let pinned = board
+            .place(
+                &public,
+                &Author::new("orchestrator").unwrap(),
+                "drafts",
+                None,
+            )
+            .await
+            .expect("private again before replacement");
         let replaced = {
             let board = hylla_work::Board::new(&work, &settings);
             board
@@ -13988,6 +14041,14 @@ mod tests {
                 .expect("replaced while private")
         };
         let board = hylla_work::Board::new(&work, &settings);
+        let replaced = board
+            .set_recipients(
+                &replaced,
+                &Author::new("orchestrator").unwrap(),
+                vec!["reviewer".to_owned()],
+            )
+            .await
+            .expect("addressed before sending");
         let _sent = board
             .place(
                 &replaced,
@@ -14005,7 +14066,20 @@ mod tests {
             })
             .await
             .expect("read");
-        assert!(!read.questions.is_empty(), "the answered question is shown");
+        let shown = read
+            .questions
+            .iter()
+            .find(|q| q.node_id == question.id.as_str())
+            .expect("the answered question is shown");
+        assert_eq!(shown.title.as_deref(), Some("Sent title"));
+        assert_eq!(shown.body, "Sent words");
+        let entry = orch
+            .run_board_entry_get(BoardEntryGetParams {
+                entry_id: question.id.to_string(),
+            })
+            .await
+            .expect("question entry");
+        assert_eq!(entry.entry.entry.body, "Sent words");
         let titles: Vec<Option<&str>> = read.questions.iter().map(|q| q.title.as_deref()).collect();
         let bodies: Vec<&str> = read.questions.iter().map(|q| q.body.as_str()).collect();
         assert!(
