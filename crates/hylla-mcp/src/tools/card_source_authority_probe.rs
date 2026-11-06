@@ -2687,6 +2687,109 @@ async fn private_era_comment_with_a_pick_keeps_it_after_sending_limit() {
     );
 }
 
+/// Public answer-time words survive later edits; private answer-time words do not.
+#[tokio::test]
+async fn answered_question_words_follow_the_text_write_through_real_private_moves() {
+    for private_answer in [false, true] {
+        let mut rig = Rig::new().await;
+        let server = rig.server(None).await;
+        assert_drafts_private(&rig).await;
+        let person = Person::of(&rig);
+        person
+            .made(
+                "answer-source",
+                "Public title",
+                "ready",
+                "Public words",
+                &[AGENT],
+            )
+            .await;
+        let card = person.card("answer-source").await;
+        let question = person
+            .work
+            .ask_about_card(&card, Person::me(), &person.limits, None)
+            .await
+            .expect("automatic question while public");
+        person.move_to("answer-source", "drafts").await;
+        let draft = person.card("answer-source").await;
+        assert_eq!(draft.column.as_deref(), Some("drafts"));
+        assert_ne!(draft.uuid, card.uuid, "moving into Drafts writes a version");
+        if !private_answer {
+            person.move_to("answer-source", "ready").await;
+        }
+        person.edit("answer-source", "Answer-time words").await;
+        let edited = person.card("answer-source").await;
+        let pinned = person
+            .board
+            .pin(&edited, &Person::me(), true)
+            .await
+            .expect("pin after text edit");
+        assert_ne!(pinned.uuid, edited.uuid, "metadata writes a later version");
+        assert_eq!(pinned.body, edited.body);
+        let answer = person
+            .work
+            .answer_addressed(&question, Person::me(), "yes", vec![AGENT.to_owned()])
+            .await
+            .expect("answer");
+        person
+            .rename_with_text("answer-source", "Sent title", "Sent words")
+            .await;
+        if private_answer {
+            person.move_to("answer-source", "ready").await;
+        }
+        let sent = person.card("answer-source").await;
+        assert_eq!(sent.column.as_deref(), Some("ready"));
+        assert!(
+            hylla_work::board_columns(&rig.witness_settings)
+                .await
+                .expect("columns")
+                .private()
+                .contains("drafts")
+        );
+        let expected_body = if private_answer {
+            "Sent words"
+        } else {
+            "Answer-time words"
+        };
+        let expected_title = if private_answer {
+            "Sent title"
+        } else {
+            "Public title"
+        };
+        let read = card_read(&server, "answer-source").await;
+        let shown = read
+            .questions
+            .iter()
+            .find(|q| q.node_id == question.id.as_str())
+            .expect("question on card");
+        assert_eq!(
+            shown.body, expected_body,
+            "private answer: {private_answer}"
+        );
+        assert_eq!(shown.title.as_deref(), Some(expected_title));
+        let entry = entry_read(&server, &question.id).await;
+        assert_eq!(entry.entry.entry.body, expected_body);
+        let pending = pending_page(&rig, AGENT, None).await;
+        let events = serde_json::to_string(&pending).expect("whole pending reply");
+        assert!(
+            events.contains(answer.id.as_str()),
+            "the addressed answer must arrive: {events}"
+        );
+        if private_answer {
+            for reply in [
+                serde_json::to_string(&read).unwrap(),
+                serde_json::to_string(&entry).unwrap(),
+                events,
+            ] {
+                assert!(
+                    !reply.contains("Answer-time words"),
+                    "private text in whole reply: {reply}"
+                );
+            }
+        }
+    }
+}
+
 /// One page of `reader`'s pending items, as their own channel reads it.
 async fn pending_page(rig: &Rig, reader: &str, limit: Option<u32>) -> BoardPendingOutput {
     rig.rival()

@@ -2723,14 +2723,13 @@ mod tests {
             .await
             .unwrap();
         let board = hylla_work::Board::new(&work, &settings);
+        hylla_work::board_columns(&settings).await.expect("columns");
         let private_card = board
-            .place(&card, &Author::new("orch").unwrap(), "backlog", None)
+            .place(&card, &Author::new("orch").unwrap(), "drafts", None)
             .await
             .unwrap();
-        settings
-            .board_column_set_private("backlog", true)
-            .await
-            .expect("private");
+        assert_eq!(private_card.column.as_deref(), Some("drafts"));
+        assert_ne!(private_card.uuid, card.uuid);
         // The person edits the text only, then pins the card: the version the
         // answer finds is the pin's, so the text's own write must carry the
         // mark an agent's read keys on.
@@ -2761,10 +2760,6 @@ mod tests {
             )
             .await
             .unwrap();
-        settings
-            .board_column_set_private("backlog", false)
-            .await
-            .expect("public again");
         board
             .place(&replaced, &Author::new("orch").unwrap(), "backlog", None)
             .await

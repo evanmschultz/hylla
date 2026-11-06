@@ -4389,117 +4389,127 @@ mod tests {
     /// the reply must be the one an id that never existed gets.
     #[tokio::test]
     async fn an_answered_questions_words_name_no_text_written_while_the_card_was_private() {
-        let dir = tempfile::tempdir().unwrap();
-        let work = work(&dir).await;
-        let settings = polling_settings(&dir).await;
-        let on = card(&work, "qwords-leak", "orchestrator", &[]).await;
-        let limits = WorkLimits::resolve(&cascade()).unwrap();
-        let question = work
-            .ask_about_card(&on, author("orchestrator"), &limits, None)
-            .await
-            .unwrap();
-        // The person moves the card into their own column and edits its text
-        // there, answers the question, replaces the text again, then moves the
-        // card back out. The pre-answer text was written while the card was
-        // theirs alone, so an agent must not read it.
-        let private_card = {
-            let board = hylla_work::Board::new(&work, &settings);
-            board
-                .place(&on, &author("orchestrator"), "todo", None)
+        for private_answer in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let work = work(&dir).await;
+            let settings = polling_settings(&dir).await;
+            let on = card(&work, "qwords-leak", "orchestrator", &[]).await;
+            let limits = WorkLimits::resolve(&cascade()).unwrap();
+            let question = work
+                .ask_about_card(&on, author("orchestrator"), &limits, None)
                 .await
-                .unwrap()
-        };
-        settings
-            .board_column_set_private("todo", true)
-            .await
-            .expect("private");
-        let edited_in_private = {
-            let board = hylla_work::Board::new(&work, &settings);
-            board
-                .edit(
-                    &private_card,
-                    &author("orchestrator"),
-                    Some("Drafts-only title".into()),
-                    Some("Drafts-only words".into()),
-                    &limits,
+                .unwrap();
+            // The person moves the card into their own column and edits its text
+            // there, answers the question, replaces the text again, then moves the
+            // card back out. The pre-answer text was written while the card was
+            // theirs alone, so an agent must not read it.
+            let private_card = {
+                let board = hylla_work::Board::new(&work, &settings);
+                board
+                    .place(&on, &author("orchestrator"), "drafts", None)
+                    .await
+                    .unwrap()
+            };
+            assert_eq!(private_card.column.as_deref(), Some("drafts"));
+            assert_ne!(private_card.uuid, on.uuid);
+            let private_card = if private_answer {
+                private_card
+            } else {
+                hylla_work::Board::new(&work, &settings)
+                    .place(&private_card, &author("orchestrator"), "todo", None)
+                    .await
+                    .expect("public again before the text write")
+            };
+            let edited_in_private = {
+                let board = hylla_work::Board::new(&work, &settings);
+                board
+                    .edit(
+                        &private_card,
+                        &author("orchestrator"),
+                        Some("Drafts-only title".into()),
+                        Some("Drafts-only words".into()),
+                        &limits,
+                    )
+                    .await
+                    .unwrap()
+            };
+            let answer = work
+                .answer_addressed(
+                    &question,
+                    author("orchestrator"),
+                    "yes",
+                    vec!["reviewer".to_owned()],
                 )
                 .await
-                .unwrap()
-        };
-        let answer = work
-            .answer_addressed(
-                &question,
-                author("orchestrator"),
-                "yes",
-                vec!["reviewer".to_owned()],
+                .unwrap();
+            let replaced = {
+                let board = hylla_work::Board::new(&work, &settings);
+                board
+                    .edit(
+                        &edited_in_private,
+                        &author("orchestrator"),
+                        Some("Sent title".into()),
+                        Some("Sent words".into()),
+                        &limits,
+                    )
+                    .await
+                    .unwrap()
+            };
+            let board = hylla_work::Board::new(&work, &settings);
+            let sent = board
+                .place(&replaced, &author("orchestrator"), "todo", None)
+                .await
+                .unwrap();
+            assert_eq!(sent.column.as_deref(), Some("todo"));
+            assert_eq!(sent.body, "Sent words");
+
+            let mut head = work.head().await.unwrap();
+            let mut cards = std::collections::BTreeSet::new();
+            cards.insert(on.id.clone());
+            let decided = DecisionsAhead::read_on_cards(&work, &head, &settings, &cards)
+                .await
+                .unwrap();
+            let private_columns = hylla_work::board_columns(&settings)
+                .await
+                .expect("columns")
+                .private();
+            let events = due_events(
+                &mut head,
+                &channel(None),
+                &["reviewer".to_owned()],
+                &Default::default(),
+                &private_columns,
+                &decided,
             )
             .await
-            .unwrap();
-        let replaced = {
-            let board = hylla_work::Board::new(&work, &settings);
-            board
-                .edit(
-                    &edited_in_private,
-                    &author("orchestrator"),
-                    Some("Sent title".into()),
-                    Some("Sent words".into()),
-                    &limits,
-                )
-                .await
-                .unwrap()
-        };
-        settings
-            .board_column_set_private("todo", false)
-            .await
-            .expect("public again");
-        let board = hylla_work::Board::new(&work, &settings);
-        let sent = board
-            .place(&replaced, &author("orchestrator"), "todo", None)
-            .await
-            .unwrap();
-        settings
-            .board_column_set_private("todo", false)
-            .await
-            .expect("still public");
-        let _ = sent;
-
-        let mut head = work.head().await.unwrap();
-        let mut cards = std::collections::BTreeSet::new();
-        cards.insert(on.id.clone());
-        let decided = DecisionsAhead::read_on_cards(&work, &head, &settings, &cards)
-            .await
-            .unwrap();
-        let private_columns = hylla_work::board_columns(&settings)
-            .await
-            .expect("columns")
-            .private();
-        let events = due_events(
-            &mut head,
-            &channel(None),
-            &["reviewer".to_owned()],
-            &Default::default(),
-            &private_columns,
-            &decided,
-        )
-        .await
-        .expect("events");
-        let answer_events: Vec<&ChannelEvent> = events
-            .iter()
-            .filter(|event| {
-                event.content.starts_with("orchestrator answered")
-                    && event.meta.get("answer_id").is_some()
-            })
-            .collect();
-        assert!(
-            !answer_events.is_empty(),
-            "the answer must reach its addressed reader: {events:?}"
-        );
-        for event in answer_events {
+            .expect("events");
+            let answer_events: Vec<&ChannelEvent> = events
+                .iter()
+                .filter(|event| {
+                    event.content.starts_with("orchestrator answered")
+                        && event.meta.get("answer_id").is_some()
+                })
+                .collect();
             assert!(
-                !event.content.contains("Drafts-only"),
-                "pre-answer text written while the card was private reached an agent: {}",
-                event.content
+                !answer_events.is_empty(),
+                "the answer must reach its addressed reader: {events:?}"
             );
+            for event in answer_events {
+                let expected = if private_answer {
+                    "Sent words"
+                } else {
+                    "Drafts-only words"
+                };
+                assert!(
+                    event.content.contains(expected),
+                    "private answer: {private_answer}: {}",
+                    event.content
+                );
+            }
+            if private_answer {
+                let whole = format!("{events:?}");
+                assert!(!whole.contains("Drafts-only"), "{whole}");
+            }
         }
     }
 
@@ -4526,14 +4536,12 @@ mod tests {
         let private_card = {
             let board = hylla_work::Board::new(&work, &settings);
             board
-                .place(&on, &author("orchestrator"), "todo", None)
+                .place(&on, &author("orchestrator"), "drafts", None)
                 .await
                 .unwrap()
         };
-        settings
-            .board_column_set_private("todo", true)
-            .await
-            .expect("private");
+        assert_eq!(private_card.column.as_deref(), Some("drafts"));
+        assert_ne!(private_card.uuid, on.uuid);
         // The person edits the text only, then writes something that touches no
         // text. The version the answer finds is the pin's, so a check keyed on
         // the producing write sees no mark and would leak the text.
@@ -4557,9 +4565,21 @@ mod tests {
                 .await
                 .unwrap()
         };
-        // Two more writes that touch no text: who it goes to, and its place.
+        // Metadata writes must not replace the authority of the text write.
         let pinned = {
             let board = hylla_work::Board::new(&work, &settings);
+            let neighbour = work
+                .node(
+                    &work
+                        .id_for(WorkNodeKind::Card, "qwords-pin-neighbour")
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            board
+                .place(&neighbour, &author("orchestrator"), "drafts", None)
+                .await
+                .expect("neighbour in Drafts");
             let mut shown = board
                 .set_recipients(&pinned, &author("orchestrator"), vec!["planner".to_owned()])
                 .await
@@ -4567,7 +4587,7 @@ mod tests {
             let mut reordered = false;
             for position in [1, 0] {
                 let moved = board
-                    .place_outcome(&shown, &author("orchestrator"), "todo", Some(position))
+                    .place_outcome(&shown, &author("orchestrator"), "drafts", Some(position))
                     .await
                     .expect("reordered while private");
                 shown = moved.card;
@@ -4600,20 +4620,13 @@ mod tests {
                 .await
                 .unwrap()
         };
-        settings
-            .board_column_set_private("todo", false)
-            .await
-            .expect("public again");
         let board = hylla_work::Board::new(&work, &settings);
         let sent = board
             .place(&replaced, &author("orchestrator"), "todo", None)
             .await
             .unwrap();
-        settings
-            .board_column_set_private("todo", false)
-            .await
-            .expect("still public");
-        let _ = sent;
+        assert_eq!(sent.column.as_deref(), Some("todo"));
+        assert_eq!(sent.body, "Sent words");
 
         let mut head = work.head().await.unwrap();
         let mut cards = std::collections::BTreeSet::new();

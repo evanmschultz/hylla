@@ -13772,22 +13772,21 @@ mod tests {
             db.seed_default_board_delivery().await.expect("delivery");
             db
         };
+        hylla_work::board_columns(&settings).await.expect("columns");
         let board = hylla_work::Board::new(&work, &settings);
         let private_card = board
-            .place(
-                &card,
-                &Author::new("orchestrator").unwrap(),
-                "backlog",
-                None,
-            )
+            .place(&card, &Author::new("orchestrator").unwrap(), "drafts", None)
             .await
-            .expect("placed in its own column");
-        // The person's column goes private BEFORE the pre-answer text is
-        // written, so that text was never sent.
-        settings
-            .board_column_set_private("backlog", true)
-            .await
-            .expect("private");
+            .expect("moved into Drafts");
+        assert_eq!(private_card.column.as_deref(), Some("drafts"));
+        assert_ne!(private_card.uuid, card.uuid);
+        assert!(
+            hylla_work::board_columns(&settings)
+                .await
+                .expect("columns")
+                .private()
+                .contains("drafts")
+        );
         let edited_in_private = {
             let board = hylla_work::Board::new(&work, &settings);
             board
@@ -13817,10 +13816,6 @@ mod tests {
                 .await
                 .expect("replaced while private")
         };
-        settings
-            .board_column_set_private("backlog", false)
-            .await
-            .expect("public again");
         let board = hylla_work::Board::new(&work, &settings);
         let _sent = board
             .place(
@@ -13898,23 +13893,32 @@ mod tests {
             db.seed_default_board_delivery().await.expect("delivery");
             db
         };
+        hylla_work::board_columns(&settings).await.expect("columns");
         let board = hylla_work::Board::new(&work, &settings);
         let private_card = board
+            .place(&card, &Author::new("orchestrator").unwrap(), "drafts", None)
+            .await
+            .expect("moved into Drafts");
+        assert_eq!(private_card.column.as_deref(), Some("drafts"));
+        assert_ne!(private_card.uuid, card.uuid);
+        let neighbour = work
+            .node(
+                &work
+                    .id_for(WorkNodeKind::Card, "qwords-pin-neighbour")
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        board
             .place(
-                &card,
+                &neighbour,
                 &Author::new("orchestrator").unwrap(),
-                "backlog",
+                "drafts",
                 None,
             )
             .await
-            .expect("placed in its own column");
-        settings
-            .board_column_set_private("backlog", true)
-            .await
-            .expect("private");
-        // The person edits the text only, then writes something that touches no
-        // text. The version the answer finds is the pin's, so a check keyed on
-        // the producing write sees no mark and would leak the text.
+            .expect("a neighbour in Drafts");
+        // Metadata writes must not replace the authority of the text write.
         let edited_in_private = {
             let board = hylla_work::Board::new(&work, &settings);
             board
@@ -13955,7 +13959,7 @@ mod tests {
                 .place_outcome(
                     &pinned,
                     &Author::new("orchestrator").unwrap(),
-                    "backlog",
+                    "drafts",
                     Some(position),
                 )
                 .await
@@ -13983,10 +13987,6 @@ mod tests {
                 .await
                 .expect("replaced while private")
         };
-        settings
-            .board_column_set_private("backlog", false)
-            .await
-            .expect("public again");
         let board = hylla_work::Board::new(&work, &settings);
         let _sent = board
             .place(
