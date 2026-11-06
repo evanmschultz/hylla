@@ -38,6 +38,8 @@ mod work_embedding_jobs;
 pub use board_embedding_settings::{BoardEmbeddingPublicationError, BoardEmbeddingSettings};
 pub use work_embedding_jobs::BoardEmbeddingPublication;
 mod work_receipts;
+#[cfg(test)]
+mod write_cost_tests;
 
 use std::collections::HashMap;
 use std::num::NonZeroU32;
@@ -65,6 +67,7 @@ use crate::conn::Conn;
 pub use contention::WriteContention;
 pub use distance::vector_score;
 pub use hylla_sqlite::contention::RetrySnapshot;
+pub use vector::{EmbeddingSweepWarning, RefusedEmbeddingRow};
 
 /// What kind of fault the database file itself has, read from SQLite's
 /// result code, so a person can be told in plain words what is wrong without
@@ -1335,6 +1338,32 @@ pub struct SqliteStorage {
     /// `configure` on any handle is seen by every clone) and set exactly once
     /// (a re-configure to a DIFFERENT width fails loud — see the setter).
     pub(crate) embedding_dim: Arc<OnceLock<NonZeroU32>>,
+    /// What the last open-time embedding sweep on this file could not repair,
+    /// or why it failed, shared by every clone. `None` when it repaired
+    /// everything.
+    embedding_sweep_warning: Arc<std::sync::Mutex<Option<EmbeddingSweepWarning>>>,
+}
+
+impl SqliteStorage {
+    /// The rows the last schema open left open because their history is
+    /// corrupt, or the error that stopped its sweep; `None` when neither. The
+    /// store opened anyway; a host shows this at start, and a write that
+    /// closes such a row's node refuses.
+    #[must_use]
+    pub fn embedding_sweep_warning(&self) -> Option<EmbeddingSweepWarning> {
+        self.embedding_sweep_warning
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Holds the latest open-time sweep's warning, replacing an earlier one.
+    pub(crate) fn record_embedding_sweep_warning(&self, warning: Option<EmbeddingSweepWarning>) {
+        *self
+            .embedding_sweep_warning
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = warning;
+    }
 }
 
 impl SqliteStorage {
@@ -1357,6 +1386,7 @@ impl SqliteStorage {
             reader_payload_rows: Arc::new(AtomicU64::new(0)),
             cas_commits: Arc::new(AtomicU64::new(0)),
             work_projection_schema: Arc::new(AtomicBool::new(false)),
+            embedding_sweep_warning: Arc::new(std::sync::Mutex::new(None)),
         })
     }
 
@@ -1379,6 +1409,7 @@ impl SqliteStorage {
             reader_payload_rows: Arc::new(AtomicU64::new(0)),
             cas_commits: Arc::new(AtomicU64::new(0)),
             work_projection_schema: Arc::new(AtomicBool::new(false)),
+            embedding_sweep_warning: Arc::new(std::sync::Mutex::new(None)),
         })
     }
 
@@ -1395,6 +1426,7 @@ impl SqliteStorage {
             reader_payload_rows: Arc::new(AtomicU64::new(0)),
             cas_commits: Arc::new(AtomicU64::new(0)),
             work_projection_schema: Arc::new(AtomicBool::new(false)),
+            embedding_sweep_warning: Arc::new(std::sync::Mutex::new(None)),
         })
     }
 
@@ -1956,6 +1988,18 @@ impl Storage for SqliteStorage {
         ))
     }
 
+    fn node_versions_by_ids_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        Box::pin(futures::StreamExt::map(
+            SqliteStorage::node_versions_by_ids_at(self, scope, ids, at),
+            |row| row.map_err(StorageError::from),
+        ))
+    }
+
     fn work_validation_nodes_at(
         &self,
         scope: &Scope,
@@ -2158,6 +2202,19 @@ impl Storage for SqliteStorage {
     fn node_ids(&self, q: NodeQuery) -> BoxStream<'_, Result<NodeId, StorageError>> {
         Box::pin(futures::StreamExt::map(
             SqliteStorage::node_ids(self, q),
+            |r| r.map_err(StorageError::from),
+        ))
+    }
+
+    // Overrides the trait's whole-scope default: the primary key leads with the
+    // id inside a scope, so this seeks the range and never touches another row.
+    fn open_nodes_with_id_prefix(
+        &self,
+        scope: &Scope,
+        prefix: &str,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        Box::pin(futures::StreamExt::map(
+            SqliteStorage::open_nodes_with_id_prefix(self, scope, prefix),
             |r| r.map_err(StorageError::from),
         ))
     }
