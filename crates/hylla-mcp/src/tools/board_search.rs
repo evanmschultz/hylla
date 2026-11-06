@@ -182,6 +182,10 @@ pub struct BoardSearchReportDto {
     /// Node ids of text the embedding model's input cap refuses; vector
     /// search cannot reach them.
     pub not_embedded: Vec<String>,
+    /// Node ids of card text a background worker still owes a first vector;
+    /// a pure vector query cannot reach them until it runs.
+    #[serde(default)]
+    pub pending_embedding: Vec<String>,
     /// Vector hits on nodes written after this read, left out.
     pub newer_than_view: usize,
     /// Node ids of text that changed while this search embedded it: ranked
@@ -467,6 +471,12 @@ fn output(page: BoardSearchAnswer) -> BoardSearchOutput {
             not_embedded: page
                 .filtered
                 .not_embedded
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+            pending_embedding: page
+                .filtered
+                .pending_embedding
                 .iter()
                 .map(ToString::to_string)
                 .collect(),

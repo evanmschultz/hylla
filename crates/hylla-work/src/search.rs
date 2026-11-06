@@ -19,9 +19,10 @@
 //! VECTOR ranks every card by its nearest piece of text, each piece its own
 //! embedded unit, and returns only cards at or above the similarity threshold
 //! declared for the model: each model scores on its own scale, so no one
-//! number fits them all. Before ranking it embeds any piece not embedded yet,
-//! so a card written by any process, on any path, is searchable on the next
-//! search with no hook on each write.
+//! number fits them all. It embeds the query alone and reads only vectors a
+//! background worker already published: a piece with no vector yet is named
+//! in the report, never embedded here, so a search never pays for card text
+//! and never races a write.
 //!
 //! MIXED is the corpus fusion stage over both legs as above, the threshold
 //! included: each card's best keyword and best vector score is put on the one
@@ -32,12 +33,11 @@ use std::num::{NonZeroU32, NonZeroUsize};
 
 use hylla_llm::EmbedOutcome;
 use hylla_model::{
-    ArtifactRef, BaseScale, Cursor, EmbeddingFacet, MatchTier, NodeId, PositiveWeight, Scope,
-    SearchHit, SearchQuery, Snapshot, SnapshotPredicate, UnitWeight, VectorSearchMode,
+    ArtifactRef, BaseScale, Cursor, MatchTier, NodeId, PositiveWeight, Scope, SearchHit,
+    SearchQuery, Snapshot, SnapshotPredicate, UnitWeight, VectorSearchMode,
 };
 use hylla_search::Normalized;
 use hylla_settings::SettingsDb;
-use hylla_storage::{EmbeddingOutcome, EmbeddingWrite};
 use serde::{Deserialize, Serialize};
 
 use crate::settings_request::DecisionsAhead;
@@ -265,16 +265,22 @@ pub struct BoardSearchReport {
     /// such as a word found only in stored metadata (author, ids); never
     /// returned.
     pub metadata_only_hits: usize,
-    /// Pieces of text this search embedded before ranking.
+    /// Always 0: a search never embeds card text. Kept on the wire so an
+    /// older reader still parses.
+    #[serde(default)]
     pub embedded_now: usize,
     /// Pieces of text on kept cards with no vector because the model's
     /// declared input cap refuses them; vector search cannot reach them.
     pub not_embedded: Vec<NodeId>,
+    /// Kept pieces of card text with no vector yet: a background worker owes
+    /// each one its first vector, so a pure vector query cannot return their
+    /// card yet. A keyword or mixed query still finds it by its words.
+    #[serde(default)]
+    pub pending_embedding: Vec<NodeId>,
     /// Vector hits on nodes written after the pinned write, left out.
     pub newer_than_view: usize,
-    /// Pieces of text that changed while this search embedded them: each is
-    /// ranked by the text this search read, and its vector is not saved, so
-    /// the next search embeds the new text.
+    /// Always empty: a search never embeds card text, so no piece can change
+    /// under it.
     #[serde(default)]
     pub changed_while_embedding: Vec<NodeId>,
     /// Kept cards whose nearest piece is under the model's declared
@@ -288,8 +294,7 @@ pub struct BoardSearchReport {
     /// Keyword index hits read, across every page drained.
     #[serde(default)]
     pub keyword_hits_read: usize,
-    /// Commit completed after admission within the budget. The committed
-    /// result remains authoritative; this is the overrun in milliseconds.
+    /// Always `None`: a search publishes nothing, so there is no overrun.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub publication_overrun_ms: Option<u128>,
 }
@@ -331,10 +336,6 @@ impl SearchDeadline {
         })
     }
 
-    pub(crate) fn end(self) -> std::time::Instant {
-        self.end
-    }
-
     pub(crate) fn expired(self) -> bool {
         std::time::Instant::now() >= self.end
     }
@@ -344,12 +345,6 @@ impl SearchDeadline {
             budget_ms: self.budget_ms,
             elapsed_ms: Box::new(self.start.elapsed().as_millis()),
         }
-    }
-
-    pub(crate) fn overrun_ms(self) -> Option<u128> {
-        std::time::Instant::now()
-            .checked_duration_since(self.end)
-            .map(|d| d.as_millis())
     }
 
     pub(crate) async fn run<T, E: From<WorkError>>(
@@ -759,8 +754,9 @@ impl WorkGraph {
     /// Runs one board search: filters, then the query if any, then one page.
     ///
     /// `vectors` serves vector and mixed queries; a keyword query or none
-    /// needs it not. A vector or mixed query first embeds every piece of board
-    /// text that has no vector yet, through `vectors`.
+    /// needs it not. A vector or mixed query embeds its own query text and
+    /// reads only vectors already published; a piece with no vector yet is
+    /// named in `pending_embedding`, and a background worker owes it one.
     ///
     /// # Errors
     /// [`WorkError::VectorSearchUnavailable`] for a vector or mixed query with
@@ -801,23 +797,11 @@ impl WorkGraph {
         deadline: Option<SearchDeadline>,
     ) -> Result<BoardSearchPage, WorkError> {
         let staged = self.stage_search_board(req, vectors, settings);
-        let (mut page, writes) = match deadline {
+        let page = match deadline {
             Some(deadline) => deadline.run(staged).await?,
             None => staged.await?,
         };
-        if !writes.is_empty() {
-            let vectors = vectors.ok_or(WorkError::VectorSearchUnavailable)?;
-            // Never time out a blocking write by dropping its future. The
-            // adapter checks expiry at lock acquisition, then owns completion.
-            let saved = vectors.save(&self.scope, writes, deadline).await?;
-            page.report.changed_while_embedding = saved.changed;
-            page.report
-                .changed_while_embedding
-                .sort_by(|a, b| a.as_str().cmp(b.as_str()));
-            if saved.saved {
-                page.report.publication_overrun_ms = deadline.and_then(SearchDeadline::overrun_ms);
-            }
-        } else if let Some(deadline) = deadline
+        if let Some(deadline) = deadline
             && deadline.expired()
         {
             return Err(deadline.error());
@@ -830,8 +814,7 @@ impl WorkGraph {
         req: &BoardSearch,
         vectors: Option<&BoardVectors>,
         settings: Option<&SettingsDb>,
-    ) -> Result<(BoardSearchPage, Vec<EmbeddingWrite>), WorkError> {
-        let mut writes = Vec::new();
+    ) -> Result<BoardSearchPage, WorkError> {
         let offset = match &req.after {
             Some(raw) => Some(parse_cursor(raw)?),
             None => None,
@@ -872,7 +855,7 @@ impl WorkGraph {
                     .await?,
             ),
             (Some(BoardQuery::Vector(text)), Some(vectors)) => Some(
-                self.vector(&head, &board, vectors, text, &mut report, &mut writes)
+                self.vector(&head, &board, vectors, text, &mut report)
                     .await?,
             ),
             (Some(BoardQuery::Mixed { text, weights }), Some(vectors)) => {
@@ -880,7 +863,7 @@ impl WorkGraph {
                     .keyword(&head, &board, text, req.every_word, &mut report)
                     .await?;
                 let vector = self
-                    .vector(&head, &board, vectors, text, &mut report, &mut writes)
+                    .vector(&head, &board, vectors, text, &mut report)
                     .await?;
                 Some(fuse(&board, keyword, vector, weights)?)
             }
@@ -927,17 +910,14 @@ impl WorkGraph {
             .take(end.saturating_sub(offset))
             .collect();
         let truncated = end < matched;
-        Ok((
-            BoardSearchPage {
-                at: head.at(),
-                cards,
-                matched,
-                truncated,
-                next_cursor: truncated.then(|| cursor(head.at(), end)),
-                report,
-            },
-            writes,
-        ))
+        Ok(BoardSearchPage {
+            at: head.at(),
+            cards,
+            matched,
+            truncated,
+            next_cursor: truncated.then(|| cursor(head.at(), end)),
+            report,
+        })
     }
 
     /// Keyword ranking: every corpus keyword hit in this board's scope at the
@@ -1023,8 +1003,10 @@ impl WorkGraph {
         refuse_foreign(&self.artifact, id)
     }
 
-    /// Vector ranking: embeds what is missing, then scores every vector in
-    /// this board's scope exactly, through the corpus vector search.
+    /// Vector ranking: embeds the query alone, then scores every vector in
+    /// this board's scope exactly, through the corpus vector search. A piece
+    /// with no vector yet is named in the report, never embedded here: a
+    /// background worker owns card text.
     async fn vector(
         &self,
         head: &WorkHead,
@@ -1032,7 +1014,6 @@ impl WorkGraph {
         vectors: &BoardVectors,
         text: &str,
         report: &mut BoardSearchReport,
-        writes: &mut Vec<EmbeddingWrite>,
     ) -> Result<Ranked, WorkError> {
         let store = vectors.graph().storage().as_ref();
         let query = match vectors.embedder().embed(&[text]).await?.pop() {
@@ -1069,52 +1050,30 @@ impl WorkGraph {
         };
         let hits = scan().await?;
 
+        // Split every kept piece the scan did not return: over the model's
+        // declared cap it can never have a vector, and anything else is a
+        // piece a background worker still owes one.
         let have: HashSet<&NodeId> = hits.iter().map(|h| &h.id).collect();
-        let mut missing: Vec<(&NodeId, &str)> = Vec::new();
+        let mut pending: Vec<NodeId> = Vec::new();
         for (id, piece) in &board.pieces {
-            let Some(text) = piece.embed.as_deref() else {
-                continue;
-            };
-            if have.contains(id) || head.row_of(id)?.core.embedding_rejected {
+            // Only a kept piece with embed text could have a vector.
+            if piece.embed.is_none() || !board.cards[piece.card].kept || have.contains(id) {
                 continue;
             }
-            missing.push((id, text));
-        }
-        missing.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
-        let mut scored: Vec<(NodeId, f32)> = hits.into_iter().map(|h| (h.id, h.score)).collect();
-        if !missing.is_empty() {
-            let texts: Vec<&str> = missing.iter().map(|(_, t)| *t).collect();
-            let outcomes = vectors.embedder().embed(&texts).await?;
-            writes.reserve(outcomes.len());
-            let mut in_hand: Vec<(NodeId, f32)> = Vec::new();
-            for ((id, _), outcome) in missing.iter().zip(outcomes) {
-                let row = head.row_of(id)?;
-                writes.push(EmbeddingWrite {
-                    node_id: (*id).clone(),
-                    facet: EmbeddingFacet::Content,
-                    expected_version_start: row.version.version_start,
-                    expected_content_fingerprint: row.core.content_fingerprint(),
-                    outcome: match outcome {
-                        EmbedOutcome::Embedded(v) => {
-                            report.embedded_now += 1;
-                            // Scored by the index's own formula, so the
-                            // score is the one the scan gives once saved.
-                            let score = hylla_storage_sqlite::vector_score(&query, &v)
-                                .map_err(|e| WorkError::Storage(e.into()))?;
-                            in_hand.push(((*id).clone(), score));
-                            EmbeddingOutcome::Embedded(v)
-                        }
-                        EmbedOutcome::TooLong { .. } => EmbeddingOutcome::RejectedOverCap,
-                    },
-                });
+            if head.row_of(id)?.core.embedding_rejected {
+                report.not_embedded.push((*id).clone());
+            } else {
+                pending.push((*id).clone());
             }
-            // Rank the pinned text before publication. A later concurrent
-            // edit must not replace this search's score with its new vector.
-            scored.extend(in_hand);
         }
+        report
+            .not_embedded
+            .sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        pending.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        report.pending_embedding = pending;
 
+        let scored: Vec<(NodeId, f32)> = hits.into_iter().map(|h| (h.id, h.score)).collect();
         let mut ranked = Ranked::default();
-        let mut embedded: HashSet<NodeId> = HashSet::new();
         for (id, score) in scored {
             let found = Found { id, score };
             let Some(piece) = board.pieces.get(&found.id) else {
@@ -1123,7 +1082,6 @@ impl WorkGraph {
                 }
                 continue;
             };
-            embedded.insert(found.id.clone());
             if !board.cards[piece.card].kept {
                 continue;
             }
@@ -1149,16 +1107,6 @@ impl WorkGraph {
                 );
             }
         }
-        let mut refused: Vec<NodeId> = board
-            .pieces
-            .iter()
-            .filter(|(id, piece)| {
-                piece.embed.is_some() && board.cards[piece.card].kept && !embedded.contains(*id)
-            })
-            .map(|(id, _)| id.clone())
-            .collect();
-        refused.sort_by(|a, b| a.as_str().cmp(b.as_str()));
-        report.not_embedded = refused;
         let floor = vectors.min_similarity();
         let near = ranked.by_card.len();
         ranked.by_card.retain(|_, (best, _)| *best >= floor);
@@ -1255,6 +1203,7 @@ fn hit(card: &Card, score: Option<f64>, reasons: Vec<MatchReason>) -> CardHit {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hylla_model::EmbeddingFacet;
 
     #[test]
     fn words_split_on_anything_but_letters_and_digits_and_fold_case_and_accents() {
