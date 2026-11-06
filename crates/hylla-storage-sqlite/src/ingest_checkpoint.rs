@@ -2076,17 +2076,20 @@ mod tests {
         let content_vector = embedding_write(&node, vec![0.2, 0.3, 0.4]);
         let mut summary_vector = embedding_write(&node, vec![0.4, 0.3, 0.2]);
         summary_vector.facet = EmbeddingFacet::Summary;
-        storage
-            .apply_ingest_candidate(candidate_request(
+        let baseline = resolve_candidate(
+            &storage,
+            candidate_request(
                 None,
                 c1,
                 vec![node.clone()],
                 vec![content_vector, summary_vector],
                 digest('a'),
                 digest('b'),
-            ))
-            .await
-            .unwrap();
+            ),
+        )
+        .await;
+        node = baseline.changes.nodes[0].clone();
+        storage.apply_ingest_candidate(baseline).await.unwrap();
         storage
             .finalize_ingest_candidate(finalize_request(c1, digest('a'), vec![1]))
             .await
@@ -2096,7 +2099,7 @@ mod tests {
             .conn
             .with_conn(move |conn| {
                 Ok(conn.query_row(
-                    "SELECT uuid FROM nodes WHERE node_id=?1 AND version_end IS NULL",
+                    "SELECT uuid FROM nodes WHERE node_id=?1 AND edit_end IS NULL",
                     [node_id.as_str()],
                     |row| row.get(0),
                 )?)
@@ -2115,6 +2118,7 @@ mod tests {
                 expected_version_start: c1,
                 expected_content_fingerprint: node.core.content_fingerprint(),
             });
+        let mut request = resolve_candidate(&storage, request).await;
         for fault in ["uuid", "fingerprint", "duplicate", "future", "rewritten"] {
             let mut invalid = request.clone();
             match fault {
@@ -2130,14 +2134,19 @@ mod tests {
                 "rewritten" => {
                     let mut rewritten = node.clone();
                     rewritten.version = SnapshotWindow::open(c2);
+                    rewritten.axes =
+                        hylla_model::AxisWindows::open(request.changes.position).unwrap();
                     invalid.changes.nodes.push(rewritten);
                 }
                 _ => unreachable!(),
             }
+            let before = database_dump(&storage).await;
+            let refused = storage.apply_ingest_candidate(invalid).await;
             assert!(
-                storage.apply_ingest_candidate(invalid).await.is_err(),
-                "{fault}"
+                matches!(&refused, Err(SqliteError::IngestCheckpointCorrupt { .. })),
+                "expected retained-summary guard for {fault}, got {refused:?}"
             );
+            assert_eq!(database_dump(&storage).await, before, "{fault}");
             storage
                 .conn
                 .with_conn(|conn| {
@@ -2270,6 +2279,7 @@ mod tests {
         request.request_digest = digest('e');
         request.expected_mutation_epoch =
             storage.artifact_mutation_epoch(&artifact()).await.unwrap();
+        let request = resolve_candidate(&storage, request).await;
         storage.apply_ingest_candidate(request).await.unwrap();
         storage
             .abandon_ingest_candidate(&artifact(), c3)
@@ -2588,7 +2598,12 @@ mod tests {
             digest('1'),
             digest('2'),
         );
+        first.position_request.git = hylla_storage::IngestGit::Tip {
+            hash: "deadbeef".into(),
+            ordinal: 1,
+        };
         first.publication_mapping = Some(mapping(c1, "deadbeef"));
+        let first = resolve_candidate(&storage, first).await;
         storage
             .apply_ingest_candidate(first)
             .await
@@ -2613,15 +2628,27 @@ mod tests {
             ),
             2,
         );
+        second.expected_mutation_epoch = epoch_of(&storage, &artifact()).await;
+        second.position_request.git = hylla_storage::IngestGit::Tip {
+            hash: "deadbeef".into(),
+            ordinal: 1,
+        };
         second.publication_mapping = Some(mapping(c2, "deadbeef"));
-        assert!(matches!(
-            Storage::apply_ingest_candidate(&storage, second.clone()).await,
-            Err(StorageError::DuplicateGitHash {
-                ref git_hash,
-                existing_snapshot,
-                ..
-            }) if git_hash == "deadbeef" && existing_snapshot == c1.value()
-        ));
+        let mut second = resolve_candidate(&storage, second).await;
+        let before = database_dump(&storage).await;
+        let refused = Storage::apply_ingest_candidate(&storage, second.clone()).await;
+        assert!(
+            matches!(
+                &refused,
+                Err(StorageError::DuplicateGitHash {
+                    git_hash,
+                    existing_snapshot,
+                    ..
+                }) if git_hash == "deadbeef" && *existing_snapshot == c1.value()
+            ),
+            "expected reused-hash refusal, got {refused:?}"
+        );
+        assert_eq!(database_dump(&storage).await, before);
         assert_eq!(row_count(&storage, "nodes").await, nodes_before);
         assert_eq!(
             storage.ingest_checkpoint(&artifact()).await.unwrap(),
@@ -2633,7 +2660,15 @@ mod tests {
         );
 
         // Control: a hash no snapshot holds applies.
-        second.publication_mapping = Some(mapping(c2, "cafef00d"));
+        second.position_request.git = hylla_storage::IngestGit::Tip {
+            hash: "cafef00d".into(),
+            ordinal: 2,
+        };
+        second.publication_mapping = Some(SnapshotVersion {
+            version: Some(ReleaseStamp::git_ordinal(2)),
+            ..mapping(c2, "cafef00d")
+        });
+        let second = resolve_candidate(&storage, second).await;
         storage
             .apply_ingest_candidate(second)
             .await
@@ -2660,7 +2695,13 @@ mod tests {
             request_digest.clone(),
             digest('2'),
         );
+        request.position_request.release = Some(42);
+        request.position_request.git = hylla_storage::IngestGit::Tip {
+            hash: "expected-hash".into(),
+            ordinal: 1,
+        };
         request.publication_mapping = Some(mapping.clone());
+        let request = resolve_candidate(&storage, request).await;
         storage
             .apply_ingest_candidate(request)
             .await
@@ -2683,13 +2724,19 @@ mod tests {
 
         let mut finalize = finalize_request(candidate, request_digest, vec![9]);
         finalize.publication_mapping = Some(mapping);
-        assert!(matches!(
-            Storage::finalize_ingest_candidate(&storage, finalize).await,
-            Err(StorageError::SnapshotVersionConflict {
-                snapshot,
-                ..
-            }) if snapshot == candidate.value()
-        ));
+        let before = database_dump(&storage).await;
+        let refused = Storage::finalize_ingest_candidate(&storage, finalize).await;
+        assert!(
+            matches!(
+                &refused,
+                Err(StorageError::SnapshotVersionConflict {
+                    snapshot,
+                    ..
+                }) if *snapshot == candidate.value()
+            ),
+            "expected conflicting mapping refusal, got {refused:?}"
+        );
+        assert_eq!(database_dump(&storage).await, before);
         let checkpoint = storage
             .ingest_checkpoint(&artifact())
             .await
@@ -2877,7 +2924,7 @@ mod tests {
         let first_digest = digest('5');
         let mapping = SnapshotVersion {
             snapshot: first,
-            version: None,
+            version: Some(ReleaseStamp::semver_bitpack(1)),
             label: Some("first".into()),
             git_hash: Some("first-hash".into()),
         };
@@ -2889,30 +2936,42 @@ mod tests {
             first_digest.clone(),
             digest('6'),
         );
+        first_request.position_request.release = Some(1);
+        first_request.position_request.git = hylla_storage::IngestGit::Tip {
+            hash: "first-hash".into(),
+            ordinal: 1,
+        };
         first_request.publication_mapping = Some(mapping.clone());
+        let first_request = resolve_candidate(&storage, first_request).await;
         storage
             .apply_ingest_candidate(first_request)
             .await
             .expect("apply first");
 
-        assert!(matches!(
-            Storage::apply_ingest_candidate(
-                &storage,
-                at_epoch(
-                    candidate_request(
-                        Some(first),
-                        second,
-                        vec![eligible_node("too-early", second)],
-                        Vec::new(),
-                        digest('7'),
-                        digest('8'),
-                    ),
-                    1,
-                ),
-            )
-            .await,
-            Err(StorageError::IngestInProgress { .. })
-        ));
+        let mut early = at_epoch(
+            candidate_request(
+                Some(first),
+                second,
+                vec![eligible_node("too-early", second)],
+                Vec::new(),
+                digest('7'),
+                digest('8'),
+            ),
+            epoch_of(&storage, &artifact()).await,
+        );
+        early.position_request.release = Some(2);
+        early.position_request.git = hylla_storage::IngestGit::Tip {
+            hash: "second-hash".into(),
+            ordinal: 2,
+        };
+        let early = resolve_candidate(&storage, early).await;
+        let before = database_dump(&storage).await;
+        let refused = Storage::apply_ingest_candidate(&storage, early).await;
+        assert!(
+            matches!(&refused, Err(StorageError::IngestInProgress { .. })),
+            "expected unpublished candidate refusal, got {refused:?}"
+        );
+        assert_eq!(database_dump(&storage).await, before);
         assert_eq!(row_count(&storage, "snapshot_versions").await, 0);
 
         storage
@@ -2943,18 +3002,25 @@ mod tests {
             vec![mapping]
         );
 
+        let mut next_request = at_epoch(
+            candidate_request(
+                Some(first),
+                second,
+                vec![eligible_node("second", second)],
+                Vec::new(),
+                digest('9'),
+                digest('a'),
+            ),
+            epoch_of(&storage, &artifact()).await,
+        );
+        next_request.position_request.release = Some(2);
+        next_request.position_request.git = hylla_storage::IngestGit::Tip {
+            hash: "second-hash".into(),
+            ordinal: 2,
+        };
+        let next_request = resolve_candidate(&storage, next_request).await;
         let next = storage
-            .apply_ingest_candidate(at_epoch(
-                candidate_request(
-                    Some(first),
-                    second,
-                    vec![eligible_node("second", second)],
-                    Vec::new(),
-                    digest('9'),
-                    digest('a'),
-                ),
-                2,
-            ))
+            .apply_ingest_candidate(next_request)
             .await
             .expect("next candidate begins only after atomic publication");
         assert!(next.newly_applied);
@@ -2980,7 +3046,13 @@ mod tests {
             request_digest.clone(),
             digest('c'),
         );
+        request.position_request.release = Some(42);
+        request.position_request.git = hylla_storage::IngestGit::Tip {
+            hash: "final-hash".into(),
+            ordinal: 1,
+        };
         request.publication_mapping = Some(mapping.clone());
+        let request = resolve_candidate(&storage, request).await;
         storage
             .apply_ingest_candidate(request)
             .await
@@ -3008,10 +3080,13 @@ mod tests {
             .expect("remove finalized mapping");
         let mut replay = finalize_request(candidate, request_digest.clone(), vec![1]);
         replay.publication_mapping = Some(mapping.clone());
-        assert!(matches!(
-            Storage::finalize_ingest_candidate(&storage, replay).await,
-            Err(StorageError::SnapshotVersionConflict { .. })
-        ));
+        let before = database_dump(&storage).await;
+        let refused = Storage::finalize_ingest_candidate(&storage, replay).await;
+        assert!(
+            matches!(&refused, Err(StorageError::SnapshotVersionConflict { .. })),
+            "expected missing mapping refusal, got {refused:?}"
+        );
+        assert_eq!(database_dump(&storage).await, before);
         assert_eq!(row_count(&storage, "snapshot_versions").await, 0);
         assert_eq!(
             storage.artifact_mutation_epoch(&artifact()).await.unwrap(),
@@ -3034,10 +3109,16 @@ mod tests {
             .expect("seed corrupt finalized mapping");
         let mut corrupt_replay = finalize_request(candidate, request_digest, vec![2]);
         corrupt_replay.publication_mapping = Some(mapping);
-        assert!(matches!(
-            Storage::finalize_ingest_candidate(&storage, corrupt_replay).await,
-            Err(StorageError::SnapshotVersionSchemeMissing { .. })
-        ));
+        let before = database_dump(&storage).await;
+        let refused = Storage::finalize_ingest_candidate(&storage, corrupt_replay).await;
+        assert!(
+            matches!(
+                &refused,
+                Err(StorageError::SnapshotVersionSchemeMissing { .. })
+            ),
+            "expected corrupt mapping refusal, got {refused:?}"
+        );
+        assert_eq!(database_dump(&storage).await, before);
         assert_eq!(
             storage.artifact_mutation_epoch(&artifact()).await.unwrap(),
             epoch
@@ -3225,15 +3306,20 @@ mod tests {
         let c1 = Snapshot::committed(1).expect("c1");
         let c2 = Snapshot::committed(2).expect("c2");
         let first_digest = digest('0');
-        storage
-            .apply_ingest_candidate(candidate_request(
+        let first_request = resolve_candidate(
+            &storage,
+            candidate_request(
                 None,
                 c1,
                 vec![eligible_node("first", c1)],
                 Vec::new(),
                 first_digest.clone(),
                 digest('1'),
-            ))
+            ),
+        )
+        .await;
+        storage
+            .apply_ingest_candidate(first_request)
             .await
             .expect("apply c1");
         storage
@@ -3242,25 +3328,36 @@ mod tests {
             .expect("finalize c1");
 
         let second_digest = digest('2');
-        assert!(matches!(
-            Storage::apply_ingest_candidate(
-                &storage,
-                at_epoch(candidate_request(
+        let baseline_epoch = epoch_of(&storage, &artifact()).await;
+        let wrong_base = resolve_candidate(
+            &storage,
+            at_epoch(
+                candidate_request(
                     None,
                     c2,
                     vec![eligible_node("wrong-base", c2)],
                     Vec::new(),
                     second_digest.clone(),
                     digest('3'),
-                ), 2),
-            )
-            .await,
-            Err(StorageError::IngestHeadDrift {
-                expected: None,
-                actual: Some(actual),
-                ..
-            }) if actual == c1.value()
-        ));
+                ),
+                baseline_epoch,
+            ),
+        )
+        .await;
+        let before = database_dump(&storage).await;
+        let refused = Storage::apply_ingest_candidate(&storage, wrong_base).await;
+        assert!(
+            matches!(
+                &refused,
+                Err(StorageError::IngestHeadDrift {
+                    expected: None,
+                    actual: Some(actual),
+                    ..
+                }) if *actual == c1.value()
+            ),
+            "expected exact-base refusal, got {refused:?}"
+        );
+        assert_eq!(database_dump(&storage).await, before);
         let retained = storage
             .ingest_checkpoint(&artifact())
             .await
@@ -3269,8 +3366,9 @@ mod tests {
         assert_eq!(retained.candidate_snapshot, c1);
         assert_eq!(retained.state, IngestCheckpointState::Finalized);
 
-        let applied = storage
-            .apply_ingest_candidate(at_epoch(
+        let second_request = resolve_candidate(
+            &storage,
+            at_epoch(
                 candidate_request(
                     Some(c1),
                     c2,
@@ -3279,8 +3377,12 @@ mod tests {
                     second_digest,
                     digest('4'),
                 ),
-                2,
-            ))
+                epoch_of(&storage, &artifact()).await,
+            ),
+        )
+        .await;
+        let applied = storage
+            .apply_ingest_candidate(second_request)
             .await
             .expect("replace from exact base");
         assert!(applied.newly_applied);
@@ -3778,36 +3880,41 @@ mod tests {
         storage.ensure_schema().await.expect("schema");
         let c1 = Snapshot::committed(1).expect("c1");
         let c2 = Snapshot::committed(2).expect("c2");
-        storage
-            .apply_ingest_candidate(candidate_request(
+        let request = resolve_candidate(
+            &storage,
+            candidate_request(
                 None,
                 c1,
                 vec![eligible_node("one", c1)],
                 Vec::new(),
                 digest('3'),
                 digest('4'),
-            ))
+            ),
+        )
+        .await;
+        storage
+            .apply_ingest_candidate(request.clone())
             .await
             .expect("first candidate");
-
-        assert!(matches!(
-            Storage::apply_ingest_candidate(
-                &storage,
-                candidate_request(
-                    None,
-                    c1,
-                    vec![eligible_node("other", c1)],
-                    Vec::new(),
-                    digest('5'),
-                    digest('6'),
-                ),
-            )
-            .await,
-            Err(StorageError::IngestDigestConflict { .. })
-        ));
-        assert!(matches!(
-            Storage::apply_ingest_candidate(
-                &storage,
+        let before = database_dump(&storage).await;
+        let mut conflicting = request.clone();
+        conflicting.request_digest = digest('5');
+        conflicting.write_digest = digest('6');
+        let refused = Storage::apply_ingest_candidate(&storage, conflicting).await;
+        assert!(
+            matches!(&refused, Err(StorageError::IngestDigestConflict { .. })),
+            "expected same-allocation digest conflict, got {refused:?}"
+        );
+        assert_eq!(database_dump(&storage).await, before);
+        let replay = storage
+            .apply_ingest_candidate(request)
+            .await
+            .expect("exact winner replay");
+        assert!(!replay.newly_applied);
+        assert_eq!(database_dump(&storage).await, before);
+        let other = resolve_candidate(
+            &storage,
+            at_epoch(
                 candidate_request(
                     Some(c1),
                     c2,
@@ -3816,14 +3923,23 @@ mod tests {
                     digest('7'),
                     digest('8'),
                 ),
-            )
-            .await,
-            Err(StorageError::IngestInProgress {
-                active_candidate,
-                requested_candidate,
-                ..
-            }) if active_candidate == c1.value() && requested_candidate == c2.value()
-        ));
+                epoch_of(&storage, &artifact()).await,
+            ),
+        )
+        .await;
+        let refused = Storage::apply_ingest_candidate(&storage, other).await;
+        assert!(
+            matches!(
+                &refused,
+                Err(StorageError::IngestInProgress {
+                    active_candidate,
+                    requested_candidate,
+                    ..
+                }) if *active_candidate == c1.value() && *requested_candidate == c2.value()
+            ),
+            "expected active-candidate refusal, got {refused:?}"
+        );
+        assert_eq!(database_dump(&storage).await, before);
         assert_eq!(row_count(&storage, "nodes").await, 1);
     }
 
@@ -4436,15 +4552,20 @@ mod tests {
         let c1 = Snapshot::committed(1).expect("c1");
         let c2 = Snapshot::committed(2).expect("c2");
         let first_digest = digest('0');
-        storage
-            .apply_ingest_candidate(candidate_request(
+        let first_request = resolve_candidate(
+            &storage,
+            candidate_request(
                 None,
                 c1,
                 vec![eligible_node("first", c1)],
                 Vec::new(),
                 first_digest.clone(),
                 digest('1'),
-            ))
+            ),
+        )
+        .await;
+        storage
+            .apply_ingest_candidate(first_request)
             .await
             .expect("apply c1");
         storage
@@ -4532,8 +4653,9 @@ mod tests {
             c1
         );
 
-        let applied = storage
-            .apply_ingest_candidate(at_epoch(
+        let second_request = resolve_candidate(
+            &storage,
+            at_epoch(
                 candidate_request(
                     Some(c1),
                     c2,
@@ -4543,7 +4665,11 @@ mod tests {
                     digest('4'),
                 ),
                 epoch_of(&storage, &artifact()).await,
-            ))
+            ),
+        )
+        .await;
+        let applied = storage
+            .apply_ingest_candidate(second_request)
             .await
             .expect("ingest reopens after the operator cleared the receipt");
         assert!(applied.newly_applied);
