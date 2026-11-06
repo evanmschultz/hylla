@@ -21,10 +21,13 @@ use hylla_settings::{
     BoardColumnDecl, BoardNames, BoardTags, SettingsDb, SettingsError, shown_column,
 };
 
+use crate::assignment::Assignment;
 use crate::head::BoardOrder;
+use crate::queue::QueueRules;
+use crate::sight::{Reader, Sight};
 use crate::{
-    Author, BoardChange, CardChange, ChangeLine, DeclaredColumns, OrderWrite, WorkError, WorkGraph,
-    WorkLimits, WorkNode, WorkNodeKind, WorkNodeVersion,
+    Author, BoardChange, CardChange, CardDeletion, ChangeLine, DeclaredColumns, OrderWrite,
+    WorkError, WorkGraph, WorkLimits, WorkNode, WorkNodeKind, WorkNodeVersion,
 };
 
 /// Why a board change was refused or failed. Every refusal names what it
@@ -321,7 +324,7 @@ fn spoken_list(names: &[String]) -> String {
     }
 }
 
-/// A move's card state and whether it wrote a column change or an order.
+/// A move's or an archive's card state and whether it wrote anything.
 #[derive(Debug)]
 pub struct MoveOutcome {
     /// The card version after the operation.
@@ -330,6 +333,9 @@ pub struct MoveOutcome {
     pub actor: Author,
     /// False when the card was already where requested and nothing was written.
     pub changed: bool,
+    /// Why what the operation released was not pushed to the agents it held. It
+    /// stands, and each of them is handed its work by its next event.
+    pub queue_push_failed: Option<String>,
 }
 
 /// The board in one work graph and one `settings.db`.
@@ -516,6 +522,7 @@ impl<'a> Board<'a> {
             card,
             actor: by.clone(),
             changed,
+            queue_push_failed: None,
         };
         let from = Self::column_of(card)?.to_owned();
         let columns = board_columns(self.settings).await?;
@@ -661,7 +668,91 @@ impl<'a> Board<'a> {
             ..CardChange::default()
         };
         let card = self.write(card, change, orders, line, &columns).await?;
-        Ok(outcome(card, true))
+        let queue_push_failed = self
+            .release(&card.id, by)
+            .await
+            .err()
+            .map(|e| e.to_string());
+        Ok(MoveOutcome {
+            queue_push_failed,
+            ..outcome(card, true)
+        })
+    }
+
+    /// Hands over what `blocker` released, now it has landed: a card moved,
+    /// archived or restored, or a question answered. A queue that was never
+    /// declared pushes nothing. Answers each assignment handed over.
+    ///
+    /// # Errors
+    /// `settings.db` failing or refusing its rows; [`WorkError::Drift`] when
+    /// rival writes outlasted the declared wait; storage failure. Nothing the
+    /// release follows is undone.
+    pub async fn release(
+        &self,
+        blocker: &NodeId,
+        by: &Author,
+    ) -> Result<Vec<Assignment>, BoardControlError> {
+        let Some(queue) = self.settings.board_queue().await? else {
+            return Ok(Vec::new());
+        };
+        let names = self.settings.board_names().await?;
+        queue.check_names(&names)?;
+        let columns = board_columns(self.settings).await?;
+        let sight = Sight::of(Reader::Agent, &columns);
+        Ok(self
+            .work
+            .queue_released(
+                blocker,
+                by.as_str(),
+                QueueRules {
+                    queue: &queue,
+                    sight: &sight,
+                    names: &names,
+                },
+            )
+            .await?)
+    }
+
+    /// Spends each offer a delete stopped: on work on the card or waiting on it or
+    /// on one of its questions. An agent that reads that stop goes idle, so the
+    /// write that frees the work must tell it again. A node gone frees nothing it
+    /// stopped, so each such agent is handed only its next work, by an event naming
+    /// no source, since nothing is left at a version.
+    ///
+    /// # Errors
+    /// As [`Self::release`], the first of them, after every node was tried.
+    /// Nothing the delete closed is undone.
+    pub async fn release_deleted(&self, deleted: &CardDeletion) -> Result<(), BoardControlError> {
+        let Some(queue) = self.settings.board_queue().await? else {
+            return Ok(());
+        };
+        let names = self.settings.board_names().await?;
+        queue.check_names(&names)?;
+        let columns = board_columns(self.settings).await?;
+        let sight = Sight::of(Reader::Agent, &columns);
+        let rules = QueueRules {
+            queue: &queue,
+            sight: &sight,
+            names: &names,
+        };
+        let mut failed = None;
+        for node in &deleted.nodes {
+            if !matches!(
+                WorkNodeKind::of_id(node),
+                Some(WorkNodeKind::Card | WorkNodeKind::Question)
+            ) {
+                continue;
+            }
+            if let Err(error) = self
+                .work
+                .queue_released(node, &queue.writes_as, rules)
+                .await
+                && failed.is_none()
+            {
+                failed = Some(error);
+            }
+        }
+        failed.map_or(Ok(()), |error| Err(error.into()))
     }
 
     /// Pins `card` to the top of its column, or unpins it. A card already as
@@ -712,9 +803,29 @@ impl<'a> Board<'a> {
         by: &Author,
         archived: bool,
     ) -> Result<WorkNode, BoardControlError> {
+        Ok(self.archive_outcome(card, by, archived).await?.card)
+    }
+
+    /// [`Self::archive`], saying what it wrote and whether what it stopped or
+    /// freed reached the agents it holds: an archive is a stop their read says,
+    /// so a restore must tell them again.
+    ///
+    /// # Errors
+    /// The same as [`Self::archive`].
+    pub async fn archive_outcome(
+        &self,
+        card: &WorkNode,
+        by: &Author,
+        archived: bool,
+    ) -> Result<MoveOutcome, BoardControlError> {
         let column = Self::column_of(card)?.to_owned();
         if card.archived == archived {
-            return Ok(self.work.node(&card.id).await?);
+            return Ok(MoveOutcome {
+                card: self.work.node(&card.id).await?,
+                actor: by.clone(),
+                changed: false,
+                queue_push_failed: None,
+            });
         }
         let columns = board_columns(self.settings).await?;
         let (body, change) = if archived {
@@ -737,8 +848,20 @@ impl<'a> Board<'a> {
             archived: Some(archived),
             ..CardChange::default()
         };
-        self.write(card, card_change, Vec::new(), line, &columns)
+        let card = self
+            .write(card, card_change, Vec::new(), line, &columns)
+            .await?;
+        let queue_push_failed = self
+            .release(&card.id, by)
             .await
+            .err()
+            .map(|e| e.to_string());
+        Ok(MoveOutcome {
+            card,
+            actor: by.clone(),
+            changed: true,
+            queue_push_failed,
+        })
     }
 
     /// Puts `card` under the board card `parent`, or takes it out from under
@@ -1185,6 +1308,11 @@ impl<'a> Board<'a> {
     /// As the change's own [`SettingsDb`] call;
     /// [`BoardControlError::ColumnNotEmpty`] for a removal of a column that
     /// still holds cards.
+    ///
+    /// None of these changes tells the queue: `settings.db` alone changes, so no row
+    /// is written and no line is sent, whichever way a column turns. What it hides or
+    /// shows, reads go by at once, and a line waits for its assignee's next event or
+    /// its serve's next look.
     pub async fn change_column(
         &self,
         change: &ColumnChange,

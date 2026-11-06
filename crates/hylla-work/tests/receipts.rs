@@ -123,6 +123,64 @@ async fn receipt_batches_are_atomic_idempotent_and_converge_when_overlapping() {
     );
 }
 
+#[tokio::test]
+async fn indexed_head_receipts_hold_their_capture_across_metadata_writes_and_refresh() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let on = card(&work, "indexed-capture", &["orchestrator"]).await;
+    let a = comment(&work, &on, "indexed-a", "developer", &["orchestrator"]).await;
+    let b = comment(&work, &on, "indexed-b", "developer", &["orchestrator"]).await;
+    let recipient = who("orchestrator");
+    work.record_receipts(
+        &[a.id.clone(), b.id.clone()],
+        &recipient,
+        ReceiptStage::Delivered,
+    )
+    .await
+    .expect("delivered");
+    let mut head = work.head().await.expect("capture");
+    let before = head
+        .receipts()
+        .expect("captured receipts")
+        .collect::<Vec<_>>();
+    for item in [&a.id, &b.id, &on.id] {
+        assert_eq!(
+            head.receipts_of(item).expect("indexed"),
+            before
+                .iter()
+                .filter(|row| &row.item == item)
+                .cloned()
+                .collect::<Vec<_>>()
+        );
+    }
+    work.record_receipt(&a.id, &recipient, ReceiptStage::Received)
+        .await
+        .expect("later metadata");
+    assert_eq!(
+        head.receipts()
+            .expect("unchanged capture")
+            .collect::<Vec<_>>(),
+        before
+    );
+    assert_eq!(head.receipts_of(&a.id).expect("held item").len(), 1);
+    let held = head.clone();
+    head.refresh(&work, head.at())
+        .await
+        .expect("same-pin metadata refresh");
+    assert_eq!(head.receipts_of(&a.id).expect("refreshed item").len(), 2);
+    assert_eq!(held.receipts_of(&a.id).expect("cloned capture").len(), 1);
+    let old_at = head.at();
+    comment(&work, &on, "indexed-new-pin", "developer", &[]).await;
+    let old = work.head_at(old_at).await.expect("historical graph");
+    assert!(
+        matches!(old.receipts_of(&a.id), Err(WorkError::CurrentMetadataUnavailable { at }) if at == old_at)
+    );
+    head.refresh(&work, work.high_water().await.expect("new pin"))
+        .await
+        .expect("advance capture");
+    assert_eq!(head.receipts_of(&a.id).expect("advanced item").len(), 2);
+}
+
 fn who(name: &str) -> Author {
     Author::new(name).expect("author")
 }

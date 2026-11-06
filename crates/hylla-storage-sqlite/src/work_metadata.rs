@@ -890,17 +890,22 @@ impl SqliteStorage {
             .map_err(|e| corrupt(e.to_string()))?;
         let recipients = serde_json::to_string(recipients).map_err(|e| corrupt(e.to_string()))?;
         let counter = std::sync::Arc::clone(&self.reader_high_water_queries);
+        let diagnostics = std::sync::Arc::clone(&self.read_diagnostics);
+        let _phase = diagnostics.phase("receipt_metadata_capture_including_pin");
         self.conn.with_read(move |conn| {
             let (kind, artifact, branch) = scope_columns(&scope);
             let current = crate::reads::scope_high_water(conn, kind, artifact, branch, Some(&counter))?;
             if at.is_some_and(|at| current != at) {
                 return Ok((current, None));
             }
+            diagnostics.count(crate::read_diagnostics::ReadEvent::MetadataStatement);
             let revision = conn.query_row("SELECT revision FROM work_current_metadata WHERE scope_kind=? AND artifact_id=? AND branch=? AND format=1", (kind, artifact, branch), |row| row.get(0))?;
             let mut stmt = conn.prepare("SELECT json_object('id',id,'uuid',uuid,'item',item,'recipient',recipient,'stage',stage,'author_id',author_id,'at',at) FROM work_current_receipts WHERE scope_kind=?1 AND artifact_id=?2 AND branch=?3 AND (?4 IS NULL OR item IN (SELECT value FROM json_each(?4))) AND (json_array_length(?5)=0 OR recipient IN (SELECT value FROM json_each(?5))) ORDER BY at,id")?;
+            diagnostics.count(crate::read_diagnostics::ReadEvent::MetadataStatement);
             let mut rows = stmt.query((kind, artifact, branch, &items, &recipients))?;
             let mut receipts = Vec::new();
             while let Some(row) = rows.next()? {
+                diagnostics.count(crate::read_diagnostics::ReadEvent::MetadataReceipt);
                 let text: String = row.get(0)?;
                 let receipt: WorkReceiptMetadata = serde_json::from_str(&text).map_err(|e| corrupt(e.to_string()))?;
                 checked_receipt(&receipt)?;

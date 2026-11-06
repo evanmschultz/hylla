@@ -19,7 +19,37 @@ use super::{
     decode, receipt_metadata_value,
 };
 
+#[cfg(test)]
+#[path = "head/receipt_tests.rs"]
+mod receipt_tests;
+
 type QuestionWordResult = Result<(Option<String>, String), Arc<WorkError>>;
+
+/// Item lookups share the capture's order without converting unrelated receipts.
+#[derive(Clone)]
+struct CapturedReceipts {
+    rows: Vec<hylla_storage::WorkReceiptMetadata>,
+    by_item: HashMap<NodeId, Vec<usize>>,
+}
+
+impl From<hylla_storage::WorkCurrentMetadata> for CapturedReceipts {
+    fn from(metadata: hylla_storage::WorkCurrentMetadata) -> Self {
+        let mut by_item: HashMap<NodeId, Vec<usize>> = HashMap::new();
+        for (index, row) in metadata.receipts.iter().enumerate() {
+            by_item.entry(row.item.clone()).or_default().push(index);
+        }
+        Self {
+            rows: metadata.receipts,
+            by_item,
+        }
+    }
+}
+
+fn capture_receipts(
+    metadata: Result<Option<hylla_storage::WorkCurrentMetadata>, Arc<WorkError>>,
+) -> Result<Option<Arc<CapturedReceipts>>, Arc<WorkError>> {
+    metadata.map(|metadata| metadata.map(|metadata| Arc::new(metadata.into())))
+}
 
 /// Every work node and edge open at one snapshot.
 ///
@@ -27,8 +57,9 @@ type QuestionWordResult = Result<(Option<String>, String), Arc<WorkError>>;
 /// that reaches it, as it would on a read of that node alone.
 #[derive(Clone)]
 pub struct WorkHead {
+    diagnostics: Option<Arc<hylla_storage_sqlite::read_diagnostics::ReadDiagnostics>>,
     at: Snapshot,
-    metadata: Result<Option<hylla_storage::WorkCurrentMetadata>, Arc<WorkError>>,
+    metadata: Result<Option<Arc<CapturedReceipts>>, Arc<WorkError>>,
     scope: Scope,
     rows: HashMap<NodeId, Arc<Node>>,
     from: HashMap<NodeId, Vec<Arc<Edge>>>,
@@ -192,6 +223,12 @@ impl WorkHead {
         self.row(id)
     }
 
+    /// Whether `id` has a row open here.
+    #[must_use]
+    pub fn ids_contains(&self, id: &NodeId) -> bool {
+        self.rows.contains_key(id)
+    }
+
     /// How many rows are open here, of every kind.
     pub(crate) fn row_count(&self) -> usize {
         self.rows.len()
@@ -330,7 +367,8 @@ impl WorkHead {
 
     /// Automatic questions use current card words while open and answer-time words once answered.
     ///
-    /// Explicit questions preserve their own words.
+    /// Explicit questions preserve their own words. This is the person's
+    /// route; an agent reads [`card_question_words_now`](Self::card_question_words_now).
     ///
     /// # Errors
     /// A missing or malformed question, card or edge.
@@ -358,11 +396,40 @@ impl WorkHead {
         }
     }
 
-    fn question_word_source(
+    /// The words an agent reads for a question on `card`: an automatic
+    /// question shows the card's words as they are now, even once answered.
+    ///
+    /// The answer-time version may have been written while the card sat in a
+    /// private column, and an agent's sight check sees only the current
+    /// column; the current words are ones the agent may already read. The
+    /// person's route keeps the answer-time words. A sight check on the
+    /// answer-time version, which would let agents see those words where
+    /// allowed, is owed on card srcauth-merge-question-words-leak-2026-11-05.
+    /// Reads no storage and no prepared words, so a view a person's route
+    /// prepared never hands an agent answer-time words.
+    ///
+    /// # Errors
+    /// A missing or malformed question, card or edge.
+    pub fn card_question_words_now(
+        &self,
+        question: &WorkNode,
+        card: &NodeId,
+    ) -> Result<(Option<String>, String), WorkError> {
+        if let Some(words) = self.explicit_question_words(&question.id, card)? {
+            return Ok(words);
+        }
+        let current = self.node_ref(card)?;
+        let (title, body) = super::card_question_text(current.title.as_deref(), &current.body)?;
+        Ok((Some(title), body))
+    }
+
+    /// A question's own words, or `None` when it is the automatic question
+    /// `card` caused, whose words come from the card.
+    fn explicit_question_words(
         &self,
         question: &NodeId,
         card: &NodeId,
-    ) -> Result<QuestionWords, WorkError> {
+    ) -> Result<Option<(Option<String>, String)>, WorkError> {
         let node = self.node(question)?;
         let edges = self.edges_from(question)?;
         let causes: Vec<_> = edges
@@ -376,7 +443,7 @@ impl WorkHead {
             });
         }
         if !causes.first().is_some_and(|cause| cause.to == *card) {
-            return Ok(QuestionWords::Ready((node.title, node.body)));
+            return Ok(Some((node.title, node.body)));
         }
         if !edges
             .iter()
@@ -386,6 +453,17 @@ impl WorkHead {
                 id: question.clone(),
                 reason: "automatic question is not on its causing card".into(),
             });
+        }
+        Ok(None)
+    }
+
+    fn question_word_source(
+        &self,
+        question: &NodeId,
+        card: &NodeId,
+    ) -> Result<QuestionWords, WorkError> {
+        if let Some(words) = self.explicit_question_words(question, card)? {
+            return Ok(QuestionWords::Ready(words));
         }
         let current = self.version(card)?;
         let mut answered = None;
@@ -515,26 +593,63 @@ impl WorkHead {
             .transpose()
     }
 
-    /// The receipts on `item`, in the order they were written.
+    /// Captured receipts only: later metadata writes cannot change this view.
     ///
     /// # Errors
     /// [`WorkError::CurrentMetadataUnavailable`] without captured metadata, or
     /// [`WorkError::MetadataRead`] when its captured read failed.
+    pub fn receipts(&self) -> Result<impl Iterator<Item = Receipt> + '_, WorkError> {
+        if let Some(diagnostics) = &self.diagnostics {
+            diagnostics.count(hylla_storage_sqlite::read_diagnostics::ReadEvent::ReceiptsCall);
+        }
+        let metadata = self.captured_receipts()?;
+        let mut conversions = self.diagnostics.as_ref().and_then(|diagnostics| {
+            diagnostics
+                .counter(hylla_storage_sqlite::read_diagnostics::ReadEvent::ReceiptConversion)
+        });
+        Ok(metadata.rows.iter().map(move |row| {
+            if let Some(counter) = &mut conversions {
+                counter.count();
+            }
+            receipt_metadata_value(row)
+        }))
+    }
+
+    /// The receipts on `item`, in the order they were written.
+    ///
+    /// # Errors
+    /// As [`receipts`](Self::receipts).
     pub fn receipts_of(&self, item: &NodeId) -> Result<Vec<Receipt>, WorkError> {
-        let metadata = self
-            .metadata
+        if let Some(diagnostics) = &self.diagnostics {
+            diagnostics.count(hylla_storage_sqlite::read_diagnostics::ReadEvent::ReceiptsOfCall);
+        }
+        let metadata = self.captured_receipts()?;
+        let mut conversions = self.diagnostics.as_ref().and_then(|diagnostics| {
+            diagnostics
+                .counter(hylla_storage_sqlite::read_diagnostics::ReadEvent::ReceiptConversion)
+        });
+        Ok(metadata
+            .by_item
+            .get(item)
+            .into_iter()
+            .flatten()
+            .map(|&index| {
+                if let Some(counter) = &mut conversions {
+                    counter.count();
+                }
+                receipt_metadata_value(&metadata.rows[index])
+            })
+            .collect())
+    }
+
+    fn captured_receipts(&self) -> Result<&CapturedReceipts, WorkError> {
+        self.metadata
             .as_ref()
             .map_err(|source| WorkError::MetadataRead {
                 source: Arc::clone(source),
             })?
-            .as_ref()
-            .ok_or(WorkError::CurrentMetadataUnavailable { at: self.at })?;
-        Ok(metadata
-            .receipts
-            .iter()
-            .filter(|row| &row.item == item)
-            .map(receipt_metadata_value)
-            .collect())
+            .as_deref()
+            .ok_or(WorkError::CurrentMetadataUnavailable { at: self.at })
     }
 
     /// Whether delivery state was captured while this graph pin was current.
@@ -1111,6 +1226,7 @@ impl WorkGraph {
             into: HashMap::new(),
             storage: Arc::clone(&self.storage),
             question_words: HashMap::new(),
+            diagnostics: self.read_diagnostics(),
             decoded,
             delivery_candidates: None,
             decode_calls: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -1366,6 +1482,64 @@ impl WorkGraph {
         Ok(touched)
     }
 
+    /// Who has written on `card` at one pin: the card, the entries on it and the
+    /// answers to them, and nothing hanging off those. A bad receipt, file or link
+    /// target says nothing of who wrote, so it cannot fail a read of this. `None` when
+    /// no row holds `card` at the pin. An edge from a node with no open row stays in
+    /// the view, so whoever reads that node fails loud.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub async fn card_writers_head_at(
+        &self,
+        card: &NodeId,
+        at: Snapshot,
+    ) -> Result<Option<WorkHead>, WorkError> {
+        let mut rows: Vec<Node> = self
+            .storage
+            .nodes_by_ids_at(&self.scope, std::slice::from_ref(card), at)
+            .try_collect()
+            .await?;
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        let entries: Vec<Edge> = self
+            .storage
+            .edges_by_ids_at(
+                &self.scope,
+                std::slice::from_ref(card),
+                true,
+                &[WorkEdgeKind::On.as_str().to_owned()],
+                at,
+            )
+            .try_collect()
+            .await?;
+        let mut ids: Vec<NodeId> = entries.iter().map(|edge| edge.from.clone()).collect();
+        let answers: Vec<Edge> = self
+            .storage
+            .edges_by_ids_at(
+                &self.scope,
+                &ids,
+                true,
+                &[WorkEdgeKind::Answers.as_str().to_owned()],
+                at,
+            )
+            .try_collect()
+            .await?;
+        ids.extend(answers.iter().map(|edge| edge.from.clone()));
+        let written: Vec<Node> = self
+            .storage
+            .nodes_by_ids_at(&self.scope, &ids, at)
+            .try_collect()
+            .await?;
+        rows.extend(written);
+        Ok(Some(self.view_of(
+            rows.into_iter(),
+            entries.into_iter().chain(answers),
+            at,
+        )))
+    }
+
     /// Only addressed entries and their rendering context belong in a channel read.
     ///
     /// # Errors
@@ -1499,19 +1673,19 @@ impl WorkGraph {
         let receipts = self
             .metadata_at_current_pin(at, ids.clone(), recipients)
             .await?
-            .ok_or(WorkError::CurrentMetadataUnavailable { at })?
-            .receipts;
+            .ok_or(WorkError::CurrentMetadataUnavailable { at })?;
         let edge_time = started.elapsed();
         let node_time = std::time::Duration::ZERO;
         let counts = [0, 0];
         let _unused_rows = receipt_rows;
         let started = std::time::Instant::now();
         let mut received: std::collections::HashSet<NodeId> = receipts
-            .into_iter()
+            .rows
+            .iter()
             .filter(|row| {
                 row.stage == super::ReceiptStage::Received && recipients.contains(&row.recipient)
             })
-            .map(|row| row.item)
+            .map(|row| row.item.clone())
             .collect();
         // Recipient-add metadata was validated at this same pin before receipt filtering.
         received.retain(|id| !provenance_ids.contains(id));
@@ -1852,6 +2026,7 @@ impl WorkGraph {
             delivery_candidates,
             storage: Arc::clone(&self.storage),
             question_words: HashMap::new(),
+            diagnostics: self.read_diagnostics(),
         })
     }
 
@@ -1860,12 +2035,13 @@ impl WorkGraph {
         at: Snapshot,
         items: Vec<NodeId>,
         recipients: &[String],
-    ) -> Result<Option<hylla_storage::WorkCurrentMetadata>, WorkError> {
+    ) -> Result<Option<Arc<CapturedReceipts>>, WorkError> {
         Ok(self
             .storage
             .work_receipts_metadata_at_current_pin(&self.scope, Some(at), Some(&items), recipients)
             .await?
-            .1)
+            .1
+            .map(|metadata| Arc::new(metadata.into())))
     }
 
     /// The current metadata revision is independent of the graph snapshot.
@@ -1873,6 +2049,112 @@ impl WorkGraph {
     /// Storage failure.
     pub async fn metadata_revision(&self) -> Result<i64, WorkError> {
         Ok(self.storage.work_metadata_revision(&self.scope).await?)
+    }
+
+    /// A view at `at` holding only `rows`, the rows `ids` name, what those rows point
+    /// at by edge, who answers them, and the card each named question stands on, for a
+    /// rule that reads just these on a board it must not pay for. It is exactly the
+    /// board at `at` for these rows only when the caller read `rows` at that mark.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub(crate) async fn narrow_head(
+        &self,
+        rows: Vec<Node>,
+        ids: Vec<NodeId>,
+        at: Snapshot,
+    ) -> Result<WorkHead, WorkError> {
+        let mut named: Vec<Node> = self
+            .storage
+            .nodes_by_ids_at(&self.scope, &ids, at)
+            .try_collect()
+            .await?;
+        let found: Vec<NodeId> = named.iter().map(|row| row.core.id.clone()).collect();
+        let mut outgoing: Vec<Edge> = self
+            .storage
+            .edges_by_ids_at(&self.scope, &found, false, &[], at)
+            .try_collect()
+            .await?;
+        // A question is seen through its card, which no row need name, and a view
+        // without that card would read a private question as public.
+        let question_cards: Vec<NodeId> = outgoing
+            .iter()
+            .filter(|edge| {
+                WorkNodeKind::of_id(&edge.from) == Some(WorkNodeKind::Question)
+                    && edge.relation_kind.as_deref() == Some(WorkEdgeKind::On.as_str())
+                    && !found.contains(&edge.to)
+            })
+            .map(|edge| edge.to.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let cards: Vec<Node> = self
+            .storage
+            .nodes_by_ids_at(&self.scope, &question_cards, at)
+            .try_collect()
+            .await?;
+        let card_edges: Vec<Edge> = self
+            .storage
+            .edges_by_ids_at(&self.scope, &question_cards, false, &[], at)
+            .try_collect()
+            .await?;
+        named.extend(cards);
+        outgoing.extend(card_edges);
+        let answers: Vec<Edge> = self
+            .storage
+            .edges_by_ids_at(
+                &self.scope,
+                &found,
+                true,
+                &[WorkEdgeKind::Answers.as_str().to_owned()],
+                at,
+            )
+            .try_collect()
+            .await?;
+        Ok(self.view_of(
+            rows.into_iter().chain(named),
+            outgoing.into_iter().chain(answers),
+            at,
+        ))
+    }
+
+    /// A view at `at` holding only these rows and edges.
+    fn view_of(
+        &self,
+        rows: impl Iterator<Item = Node>,
+        edges: impl Iterator<Item = Edge>,
+        at: Snapshot,
+    ) -> WorkHead {
+        let rows: HashMap<NodeId, Arc<Node>> = rows
+            .map(|row| (row.core.id.clone(), Arc::new(row)))
+            .collect();
+        let decoded = rows
+            .keys()
+            .map(|id| (id.clone(), Arc::new(std::sync::OnceLock::new())))
+            .collect();
+        let mut from: HashMap<NodeId, Vec<Arc<Edge>>> = HashMap::new();
+        let mut into: HashMap<NodeId, Vec<Arc<Edge>>> = HashMap::new();
+        for edge in edges {
+            let edge = Arc::new(edge);
+            into.entry(edge.to.clone())
+                .or_default()
+                .push(Arc::clone(&edge));
+            from.entry(edge.from.clone()).or_default().push(edge);
+        }
+        WorkHead {
+            at,
+            metadata: Ok(None),
+            scope: self.scope.clone(),
+            rows,
+            from,
+            into,
+            decoded,
+            delivery_candidates: None,
+            decode_calls: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            storage: Arc::clone(&self.storage),
+            question_words: HashMap::new(),
+            diagnostics: self.read_diagnostics(),
+        }
     }
 
     /// Every work row at an already captured write mark.
@@ -1937,7 +2219,7 @@ impl WorkGraph {
             .collect();
         let head = WorkHead {
             at,
-            metadata,
+            metadata: capture_receipts(metadata),
             scope: self.scope.clone(),
             rows: nodes
                 .into_iter()
@@ -1950,6 +2232,7 @@ impl WorkGraph {
             decoded,
             storage: Arc::clone(&self.storage),
             question_words: HashMap::new(),
+            diagnostics: self.read_diagnostics(),
         };
         Ok(head)
     }

@@ -184,7 +184,8 @@ async fn finish_rows(unrelated: usize) -> (u64, u64) {
     let none = finish_decided(&w.work, &w.settings, &who("developer"))
         .await
         .expect("nothing to finish");
-    assert!(none.is_empty(), "{none:?}");
+    assert!(none.answered.is_empty(), "{none:?}");
+    assert_eq!(none.queue_push_failed, None);
     let idle = w.rows() - before;
 
     w.settings
@@ -195,7 +196,8 @@ async fn finish_rows(unrelated: usize) -> (u64, u64) {
     let finished = finish_decided(&w.work, &w.settings, &who("developer"))
         .await
         .expect("finish");
-    assert_eq!(finished, vec![question.id.clone()]);
+    assert_eq!(finished.answered, vec![question.id.clone()]);
+    assert_eq!(finished.queue_push_failed, None);
     (idle, w.rows() - before)
 }
 

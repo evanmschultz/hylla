@@ -134,10 +134,19 @@ pub async fn kanban_board_since(
     person: Option<&Author>,
     request: &KanbanBoardSinceRequest,
 ) -> Result<KanbanBoardChanges, KanbanBoardError> {
+    let diagnostics = work.read_diagnostics();
+    let _total_phase = diagnostics
+        .as_ref()
+        .and_then(|d| d.phase("kanban_board_since_total"));
+    let facts_phase = diagnostics.as_ref().and_then(|d| d.phase("board_read_now"));
     snapshot_of(request.since)?;
     // Every card's compact facts, never every thread: a poll that finds a few
     // cards changed reads those cards' threads and nothing else's.
     let board = BoardFacts::read_now(work, settings).await?;
+    drop(facts_phase);
+    let selection_phase = diagnostics
+        .as_ref()
+        .and_then(|d| d.phase("board_select_and_store_identity"));
     // A card a decision is ahead on reads differently from the copy the
     // reader holds, though `work.db` did not change it: it travels until its
     // answer lands, which then moves its seq.
@@ -199,7 +208,12 @@ pub async fn kanban_board_since(
     let mut cards = Vec::new();
     let mut free_cards = Vec::new();
     let names = settings.board_names().await?;
-    for (fact, entry) in reached.iter().zip(board.entries(work, &reached).await?) {
+    drop(selection_phase);
+    let entries = board.entries(work, &reached).await?;
+    let finishing_phase = diagnostics
+        .as_ref()
+        .and_then(|d| d.phase("board_entry_finishing"));
+    for (fact, entry) in reached.iter().zip(entries) {
         match entry {
             Some(BoardEntry::Run(mut card)) => {
                 if !fact.archived {
@@ -228,6 +242,10 @@ pub async fn kanban_board_since(
             None => {}
         }
     }
+    drop(finishing_phase);
+    let _response_phase = diagnostics
+        .as_ref()
+        .and_then(|d| d.phase("board_response_finishing"));
     // A reader answered whole has nothing to remove, and the cards deleted
     // over the board's whole life are no news to it.
     let removed: Vec<String> = if whole {

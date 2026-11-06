@@ -27,6 +27,7 @@ pub mod ingest_checkpoint;
 pub mod mapping;
 pub mod page;
 pub mod promote;
+pub mod read_diagnostics;
 pub mod reads;
 pub mod reconcile;
 pub mod schema;
@@ -1324,6 +1325,7 @@ pub struct SqliteStorage {
     reader_high_water_queries: Arc<AtomicU64>,
     reader_payload_rows: Arc<AtomicU64>,
     reader_edge_rows: Arc<AtomicU64>,
+    pub(crate) read_diagnostics: Arc<read_diagnostics::ReadDiagnostics>,
     cas_commits: Arc<AtomicU64>,
     work_projection_schema: Arc<AtomicBool>,
     /// The CONFIGURED vector width (components per embedding), or
@@ -1369,6 +1371,11 @@ impl SqliteStorage {
 }
 
 impl SqliteStorage {
+    /// Store-local read observer, shared with work graph projection phases.
+    pub fn read_diagnostics(&self) -> Arc<read_diagnostics::ReadDiagnostics> {
+        Arc::clone(&self.read_diagnostics)
+    }
+
     /// Opens a purely in-memory database — the fast test tier's substrate
     /// (SPEC "embedded SQLite should be in-process-testable without Docker").
     /// Nothing survives past the returned value being dropped.
@@ -1387,6 +1394,7 @@ impl SqliteStorage {
             reader_high_water_queries: Arc::new(AtomicU64::new(0)),
             reader_payload_rows: Arc::new(AtomicU64::new(0)),
             reader_edge_rows: Arc::new(AtomicU64::new(0)),
+            read_diagnostics: Arc::new(read_diagnostics::ReadDiagnostics::default()),
             cas_commits: Arc::new(AtomicU64::new(0)),
             work_projection_schema: Arc::new(AtomicBool::new(false)),
             embedding_sweep_warning: Arc::new(std::sync::Mutex::new(None)),
@@ -1411,6 +1419,7 @@ impl SqliteStorage {
             reader_high_water_queries: Arc::new(AtomicU64::new(0)),
             reader_payload_rows: Arc::new(AtomicU64::new(0)),
             reader_edge_rows: Arc::new(AtomicU64::new(0)),
+            read_diagnostics: Arc::new(read_diagnostics::ReadDiagnostics::default()),
             cas_commits: Arc::new(AtomicU64::new(0)),
             work_projection_schema: Arc::new(AtomicBool::new(false)),
             embedding_sweep_warning: Arc::new(std::sync::Mutex::new(None)),
@@ -1429,6 +1438,7 @@ impl SqliteStorage {
             reader_high_water_queries: Arc::new(AtomicU64::new(0)),
             reader_payload_rows: Arc::new(AtomicU64::new(0)),
             reader_edge_rows: Arc::new(AtomicU64::new(0)),
+            read_diagnostics: Arc::new(read_diagnostics::ReadDiagnostics::default()),
             cas_commits: Arc::new(AtomicU64::new(0)),
             work_projection_schema: Arc::new(AtomicBool::new(false)),
             embedding_sweep_warning: Arc::new(std::sync::Mutex::new(None)),
@@ -2023,6 +2033,18 @@ impl Storage for SqliteStorage {
         ))
     }
 
+    fn node_versions_by_ids_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        Box::pin(futures::StreamExt::map(
+            SqliteStorage::node_versions_by_ids_at(self, scope, ids, at),
+            |row| row.map_err(StorageError::from),
+        ))
+    }
+
     fn work_validation_nodes_at(
         &self,
         scope: &Scope,
@@ -2304,6 +2326,19 @@ impl Storage for SqliteStorage {
     fn node_ids(&self, q: NodeQuery) -> BoxStream<'_, Result<NodeId, StorageError>> {
         Box::pin(futures::StreamExt::map(
             SqliteStorage::node_ids(self, q),
+            |r| r.map_err(StorageError::from),
+        ))
+    }
+
+    // Overrides the trait's whole-scope default: the primary key leads with the
+    // id inside a scope, so this seeks the range and never touches another row.
+    fn open_nodes_with_id_prefix(
+        &self,
+        scope: &Scope,
+        prefix: &str,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        Box::pin(futures::StreamExt::map(
+            SqliteStorage::open_nodes_with_id_prefix(self, scope, prefix),
             |r| r.map_err(StorageError::from),
         ))
     }
