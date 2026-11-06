@@ -17,5 +17,11 @@ toml.workspace = true
 # Reuse the production MCP handshake, bounded calls and child lifecycle.
 hylla-runtime = { path = "../crates/hylla-runtime" }
 
+# WHY: the mutant watchdog's macOS footprints and pid walks are libc syscalls
+# (`proc_pid_rusage`, `proc_listchildpids` is our own libSystem declaration);
+# the same exact pin as hylla-work, hylla-harness and hylla-sessions.
+[target.'cfg(unix)'.dependencies]
+libc = "=0.2.186"
+
 [dev-dependencies]
 tempfile.workspace = true

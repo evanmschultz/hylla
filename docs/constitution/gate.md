@@ -82,13 +82,33 @@ target dir — they write no artefacts, and the guard lets them through. Machine
 
 - Installed as a tool at `~/.cargo/bin/cargo-mutants`, **never in `Cargo.toml`**.
 - Run on the lane's changed Rust. Keep its mutation target separate from the baseline target:
+  **every run under the memory watchdog (below) is started from the standalone `cargo-mutants`
+  binary, never as the `cargo mutants` subcommand — the subcommand resets `CARGO` and would unwrap
+  the run silently.** Build the watchdog once into the run's own `-mutants` target first, so no
+  build holds the target lock while the lab runs:
 
 ```bash
 git diff main > <scratchpad>/lane.diff
+CARGO_TARGET_DIR=<scratch root>/hylla-gate-lane-<job>-mutants \
+  cargo build --release -p xtask --bin hylla-mutant-watch
 CARGO_TARGET_DIR=<scratch root>/hylla-gate-lane-<job>-mutants CARGO_BUILD_JOBS=4 \
-  cargo mutants --in-diff <scratchpad>/lane.diff -p <crate> --jobs 1 \
+  CARGO=<scratch root>/hylla-gate-lane-<job>-mutants/release/hylla-mutant-watch \
+  cargo-mutants --in-diff <scratchpad>/lane.diff -p <crate> --jobs 1 \
   --output <scratch root>/hylla-mutants-<job>
 ```
+
+- **The memory watchdog wraps every cargo phase of the lab.** cargo-mutants calls back into cargo
+  through `$CARGO` (cargo-mutants 27.1.0 `src/cargo.rs`, `cargo_bin()`), so exporting `CARGO` to
+  `hylla-mutant-watch` puts its parent-pid footprint walk (200 ms samples, `phys_footprint`, whole
+  descendant tree, fail closed) around every test phase. A cap kill does not exit: the watchdog
+  holds the phase open so the lab's own test timeout — explicit `--timeout`, or its 300 s fallback
+  (`src/timeouts.rs`) — ends the run as `Timeout`, never as `Caught` and never as a pass (a plain
+  SIGKILL reads as `Exit::Signalled` → unclassified `Failure`, which cargo-mutants only warns about
+  and counts in no bucket, `src/outcome.rs`). Watchdog output is prefixed `hylla-mutant-watch:`
+  and a cap kill says `MEMORY CAP` in the scenario log. The cap lives in
+  `<scratch root>/.hylla-mutant-cap.json` as `{"mutants_memory_cap_bytes": N}` — a file of its own,
+  because `.hylla-run-guards.json` refuses an unknown key and would refuse every heavy run on the
+  machine if the cap were declared there; absent, the ruled default is 4 GiB.
 
 - **The Tauri crate is its own workspace,** and its config pins its baseline (`.hylla/cargo-tauri.toml`
   sets `build.target-dir`). `CARGO_TARGET_DIR` outranks the pinned config in cargo's own order, so the
@@ -106,9 +126,14 @@ CARGO_TARGET_DIR=<scratch root>/hylla-gate-lane-<job>-mutants CARGO_BUILD_JOBS=4
 ```bash
 git diff --relative=app/src-tauri --output=<scratchpad>/tauri.diff <merge base> -- app/src-tauri
 cd app/src-tauri && git status --short && CARGO_TARGET_DIR=<scratch root>/hylla-gate-lane-<job>-mutants \
-  CARGO_BUILD_JOBS=4 cargo mutants --in-place --in-diff <scratchpad>/tauri.diff \
+  CARGO_BUILD_JOBS=4 CARGO=<scratch root>/hylla-gate-lane-<job>-mutants/release/hylla-mutant-watch \
+  cargo-mutants --in-place --in-diff <scratchpad>/tauri.diff \
   --output <scratch root>/hylla-mutants-<job>-tauri && git status --short
 ```
+
+(The watchdog binary is built once per job into the `-mutants` target before the lab starts, as the
+`--in-diff` block above shows. `--in-place` already refuses `--jobs`; the watchdog adds no other
+constraint.)
 
 - Mutation builds can replace cached test binaries. Every artifact destination, including env,
   Cargo config, forwarded arguments and `.cargo/mutants.toml`, must use an absolute
