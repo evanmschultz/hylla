@@ -258,6 +258,10 @@ sparse_row! {
         concurrency: i64,
         /// Whole-attempt deadline in milliseconds.
         timeout_ms: i64,
+        /// Items processed before renewing durable ownership.
+        batch_items: i64,
+        /// Delay between durable retry turns in milliseconds.
+        retry_interval_ms: i64,
     }
 }
 
@@ -513,7 +517,9 @@ const EMBED_BATCH: Component = Component {
 const BOARD_WRITE_EMBEDDINGS: Component = Component {
     key: BOARD_WRITE_EMBEDDINGS_ROW,
     fields: BoardWriteEmbeddingsRow::FIELDS,
-    shipped: Some(r#"{"concurrency":4,"timeout_ms":30000}"#),
+    shipped: Some(
+        r#"{"concurrency":4,"timeout_ms":30000,"batch_items":64,"retry_interval_ms":1000}"#,
+    ),
     owner: ComponentOwner::Host,
     children: &[],
     canonical: canonical::<BoardWriteEmbeddingsRow>,
@@ -523,6 +529,10 @@ const BOARD_WRITE_EMBEDDINGS: Component = Component {
             cascade.resolve("board.write_embeddings.concurrency")?;
         let _: crate::Resolved<std::num::NonZeroU64> =
             cascade.resolve("board.write_embeddings.timeout_ms")?;
+        let _: crate::Resolved<std::num::NonZeroUsize> =
+            cascade.resolve("board.write_embeddings.batch_items")?;
+        let _: crate::Resolved<std::num::NonZeroU64> =
+            cascade.resolve("board.write_embeddings.retry_interval_ms")?;
         Ok(())
     },
 };
@@ -1163,7 +1173,12 @@ mod tests {
             .expect("bound");
         assert_eq!(concurrency.value.get(), 2);
         assert_eq!(concurrency.provenance, Provenance::Settings(key.into()));
-        for field in ["concurrency", "timeout_ms"] {
+        for field in [
+            "concurrency",
+            "timeout_ms",
+            "batch_items",
+            "retry_interval_ms",
+        ] {
             let row = Json::Object([(field.to_owned(), json!(0))].into_iter().collect());
             assert!(
                 component

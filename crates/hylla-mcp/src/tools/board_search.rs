@@ -182,6 +182,11 @@ pub struct BoardSearchReportDto {
     /// Node ids of text the embedding model's input cap refuses; vector
     /// search cannot reach them.
     pub not_embedded: Vec<String>,
+    /// Visible, filter-kept items without a current meaning-search vector, even on empty pages.
+    /// `None` means readiness is unavailable because the declaration cannot be read.
+    pub not_yet_embedded: Option<usize>,
+    /// Meaning-search pending or failed status, without hidden identities.
+    pub embedding_status: Option<String>,
     /// Vector hits on nodes written after this read, left out.
     pub newer_than_view: usize,
     /// Node ids of text that changed while this search embedded it: ranked
@@ -464,6 +469,8 @@ fn output(page: BoardSearchAnswer) -> BoardSearchOutput {
             not_matched: page.filtered.not_matched,
             metadata_only_hits: page.filtered.metadata_only_hits,
             embedded_now: page.filtered.embedded_now,
+            not_yet_embedded: page.filtered.not_yet_embedded,
+            embedding_status: page.filtered.embedding_status,
             not_embedded: page
                 .filtered
                 .not_embedded
@@ -1015,6 +1022,11 @@ mod tests {
     async fn turning_embeddings_on_offers_and_serves_vector_and_mixed() {
         let base = hylla_test_support::fixture_server::spawn_echo_embeddings_server(8);
         let mut declared = cascade();
+        hylla_config::push_shipped_defaults(&mut declared).expect("defaults");
+        declared.push(
+            Layer::defaults("[board.write_embeddings]\nretry_interval_ms = 60000\n")
+                .expect("explicit-drain fixture"),
+        );
         declared.push(
             Layer::defaults(hylla_config::EMBED_BATCH_DEFAULTS_TOML).expect("batch definition"),
         );
@@ -1073,15 +1085,64 @@ mod tests {
             ),
             "{early:?}"
         );
-        let work = server.work_graph().expect("a work graph");
+        db.setting_set(
+            "models.embed_board",
+            &serde_json::json!({
+                "model": "loopback/fixture-embed", "embedding_dim": 8,
+                "max_input_tokens": 8192, "tokenizer": "cl100k_base"
+            }),
+        )
+        .await
+        .expect("persist model declaration");
+        db.setting_set(
+            "providers.loopback",
+            &serde_json::json!({
+                "base_url": format!("{base}/v1"), "auth_mode": "none",
+                "timeout_ms": 5000, "connect_timeout_ms": 2000
+            }),
+        )
+        .await
+        .expect("persist provider declaration");
+        let work = server
+            .work_graph()
+            .expect("a work graph")
+            .clone()
+            .with_board_write_embeddings(db.clone(), declared.clone())
+            .expect("durable embedding worker");
         assert!(
-            hylla_work::ready_declared_board_search(work, &db, Some(&declared))
+            hylla_work::ready_declared_board_search(&work, &db, Some(&declared))
                 .await
                 .expect("the deciding host makes the index"),
             "made now"
         );
+        let server = server.with_work(work.clone());
+        let pending = server
+            .run_board_search(heron())
+            .await
+            .expect("pending vector search");
+        assert!(
+            pending.cards.is_empty(),
+            "search cannot invent unpublished vectors"
+        );
+        assert_eq!(pending.filtered.embedded_now, 0);
+        assert_eq!(pending.filtered.not_yet_embedded, Some(2));
+        assert!(
+            pending.filtered.embedding_status.is_some(),
+            "pending work stays visible"
+        );
+        work.prepare_board_embeddings()
+            .await
+            .expect("durable publication");
         let vector = server.run_board_search(heron()).await.expect("vector");
-        assert_eq!(vector.filtered.embedded_now, 2);
+        assert_eq!(
+            vector.filtered.embedded_now, 0,
+            "search never embeds saved items"
+        );
+        assert_eq!(
+            vector.filtered.not_yet_embedded,
+            Some(0),
+            "durable worker covered both cards"
+        );
         assert_eq!(vector.cards.len(), 2);
         assert_eq!(vector.modes.len(), 3);
         let mixed = server

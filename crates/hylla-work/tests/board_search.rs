@@ -34,6 +34,7 @@ const DIM: u32 = 16;
 
 fn cascade() -> Cascade {
     let mut cascade = Cascade::new();
+    hylla_config::push_shipped_defaults(&mut cascade).expect("host definitions");
     cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("storage definition"));
     cascade.push(Layer::defaults(WORK_LIMITS_DEFAULTS_TOML).expect("limits definition"));
     cascade
@@ -715,6 +716,73 @@ async fn vectors_above(
         .expect("vectors")
 }
 
+async fn embedding_work(
+    work: &WorkGraph,
+    base_url: &str,
+    cap: usize,
+    batch_items: Option<NonZeroUsize>,
+) -> WorkGraph {
+    let mut declared = cascade();
+    let mut model = serde_json::json!({
+        "model": format!("fx/{FIXTURE_MODEL}"), "embedding_dim": DIM,
+        "max_input_tokens": cap, "tokenizer": "cl100k_base", "max_batch_tokens": 100000,
+    });
+    if let Some(items) = batch_items {
+        model["max_batch_items"] = serde_json::json!(items.get());
+    }
+    let provider = serde_json::json!({
+        "base_url": format!("{base_url}/v1"), "auth_mode": "none",
+        "timeout_ms": 2000, "connect_timeout_ms": 2000,
+    });
+    let settings = hylla_settings::SettingsDb::open_in_memory()
+        .await
+        .expect("settings");
+    settings
+        .setting_set("models.embed_board", &model)
+        .await
+        .expect("model declaration");
+    settings
+        .setting_set("providers.fx", &provider)
+        .await
+        .expect("provider declaration");
+    settings
+        .board_search_set(&hylla_settings::BoardSearchSettings {
+            embeddings: true,
+            embedding_model: Some("embed_board".into()),
+            similarity_threshold: Some(KEEP_ALL),
+            keyword_weight: 1.0,
+            vector_weight: 1.0,
+            search_deadline_ms: Some(5000),
+        })
+        .await
+        .expect("enable embeddings");
+    declared.push(
+        settings
+            .declared_layer()
+            .await
+            .expect("accepted declarations"),
+    );
+    // One durable publication can contain several guarded provider requests.
+    declared.push(
+        Layer::defaults("[board.write_embeddings]\nbatch_items = 15000\n")
+            .expect("fixture publication size"),
+    );
+    work.clone()
+        .with_board_write_embeddings(settings, declared)
+        .expect("managed consumer")
+}
+
+async fn prepared(work: &WorkGraph, fixture: &Fixture, cap: usize) -> WorkGraph {
+    let work = embedding_work(work, &fixture.base_url, cap, None).await;
+    work.prepare_board_embeddings()
+        .await
+        .expect("durable preparation");
+    work.stop_board_write_embeddings()
+        .await
+        .expect("join consumer");
+    work
+}
+
 fn vector(text: &str) -> Option<BoardQuery> {
     Some(BoardQuery::Vector(text.to_owned()))
 }
@@ -733,9 +801,282 @@ fn mixed_weights(keyword: f64, vector: f64) -> MixedWeights {
 }
 
 #[tokio::test]
-async fn enabled_board_write_persists_its_vector_before_any_search() {
+async fn enabled_board_save_does_not_call_the_embedding_provider() {
+    use hylla_test_support::fixture_server::{
+        EmbedHold, spawn_bag_of_words_embeddings_server_holding,
+    };
+
     let dir = tempfile::tempdir().expect("tempdir");
-    let f = fixture();
+    let hold = EmbedHold::on("ship the build");
+    let f =
+        spawn_bag_of_words_embeddings_server_holding(DIM as usize, PROVIDER_REFUSES, hold.clone());
+    let work = open(&dir).await;
+    let work = embedding_work(&work, &f.base_url, 8192, None).await;
+    // A consumer may call the provider immediately; the save must not await its answer.
+    let made = tokio::time::timeout(
+        Duration::from_secs(1),
+        card(&work, "queued-save", "backlog", "release", "ship the build"),
+    )
+    .await
+    .expect("save must finish while the provider response is held");
+    let entered = tokio::task::spawn_blocking({
+        let hold = hold.clone();
+        move || hold.wait_held(Duration::from_secs(5))
+    })
+    .await
+    .expect("provider observation");
+    assert!(
+        entered,
+        "the independent consumer must reach the held provider"
+    );
+    let page = work
+        .search_board(&search(Some(BoardQuery::Keyword("release".into()))), None)
+        .await
+        .expect("keyword search");
+    assert!(page.cards.iter().any(|hit| hit.id == made.id));
+    assert_eq!(page.report.not_yet_embedded, Some(1));
+    assert!(page.report.embedding_status.is_some());
+    let empty = work
+        .search_board(
+            &search(Some(BoardQuery::Keyword("absentword".into()))),
+            None,
+        )
+        .await
+        .expect("empty search");
+    assert!(empty.cards.is_empty());
+    assert_eq!(empty.report.not_yet_embedded, Some(1));
+    let mut private = search(Some(BoardQuery::Keyword("release".into())));
+    private.withheld.insert("backlog".into());
+    let hidden = work
+        .search_board(&private, None)
+        .await
+        .expect("private search");
+    assert!(hidden.cards.is_empty());
+    assert_eq!(hidden.report.not_yet_embedded, Some(0));
+    assert!(hidden.report.embedding_status.is_none());
+    hold.release();
+    work.stop_board_write_embeddings()
+        .await
+        .expect("join held publication");
+    let published = work
+        .search_board(&search(Some(BoardQuery::Keyword("release".into()))), None)
+        .await
+        .expect("published keyword search");
+    assert!(published.cards.iter().any(|hit| hit.id == made.id));
+    assert_eq!(published.report.not_yet_embedded, Some(0));
+    assert!(published.report.embedding_status.is_none());
+}
+
+#[tokio::test]
+async fn stopped_board_worker_releases_ownership_and_reopens_durable_work() {
+    use hylla_test_support::fixture_server::{
+        EmbedHold, spawn_bag_of_words_embeddings_server_holding,
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let hold = EmbedHold::on("first batch");
+    let f =
+        spawn_bag_of_words_embeddings_server_holding(DIM as usize, PROVIDER_REFUSES, hold.clone());
+    let mut declared = cascade();
+    let model = serde_json::json!({"model": format!("fx/{FIXTURE_MODEL}"), "embedding_dim": DIM,
+        "max_input_tokens": 8192, "tokenizer": "cl100k_base", "max_batch_tokens": 100000});
+    let provider = serde_json::json!({"base_url": format!("{}/v1", f.base_url), "auth_mode": "none",
+        "timeout_ms": 5000, "connect_timeout_ms": 5000});
+    declared.push(
+        Layer::defaults(&format!(
+            "[models.embed_board]\nmodel = \"fx/{FIXTURE_MODEL}\"\nembedding_dim = {DIM}\n\
+         max_input_tokens = 8192\ntokenizer = \"cl100k_base\"\nmax_batch_tokens = 100000\n\
+         [providers.fx]\nbase_url = \"{}/v1\"\nauth_mode = \"none\"\n\
+         timeout_ms = 5000\nconnect_timeout_ms = 5000\n",
+            f.base_url
+        ))
+        .expect("model declaration"),
+    );
+    let settings = hylla_settings::SettingsDb::open_in_memory()
+        .await
+        .expect("settings");
+    settings
+        .setting_set("models.embed_board", &model)
+        .await
+        .expect("model");
+    settings
+        .setting_set("providers.fx", &provider)
+        .await
+        .expect("provider");
+    settings
+        .board_search_set(&hylla_settings::BoardSearchSettings {
+            embeddings: true,
+            embedding_model: Some("embed_board".into()),
+            similarity_threshold: Some(0.3),
+            keyword_weight: 1.0,
+            vector_weight: 1.0,
+            search_deadline_ms: Some(5000),
+        })
+        .await
+        .expect("enable embeddings");
+    let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("path");
+    let work = WorkGraph::open_at(&path, &declared)
+        .await
+        .expect("work")
+        .with_author_ids(settings.clone())
+        .with_board_write_embeddings(settings.clone(), declared.clone())
+        .expect("consumer");
+    let first = card(&work, "before-stop", "backlog", "release", "first batch").await;
+    let entered = tokio::task::spawn_blocking({
+        let hold = hold.clone();
+        move || hold.wait_held(Duration::from_secs(5))
+    })
+    .await
+    .expect("provider observation");
+    assert!(entered, "worker must own an in-flight provider batch");
+    let stopping = tokio::spawn({
+        let work = work.clone();
+        async move { work.stop_board_write_embeddings().await }
+    });
+    tokio::task::yield_now().await;
+    assert!(
+        !stopping.is_finished(),
+        "stop must join, not abandon the held batch"
+    );
+    hold.release();
+    tokio::time::timeout(Duration::from_secs(5), stopping)
+        .await
+        .expect("bounded stop")
+        .expect("stop task")
+        .expect("joined and released");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if work
+                .board_write_embedding(&first)
+                .await
+                .expect("first status")
+                .is_some_and(|status| status.failure.is_none())
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("first managed completion");
+    tokio::time::timeout(Duration::from_secs(5), work.stop_board_write_embeddings())
+        .await
+        .expect("bounded stop")
+        .expect("joined and released");
+    // A retained projection clone must not keep a stopped consumer's durable lease alive.
+    let retained = work.clone();
+    let scope = hylla_model::ArtifactRef::new("hylla.work", "main").expect("scope");
+    let identity = settings.board_embedding_identity().await.expect("identity");
+    let declaration =
+        hylla_storage::WorkEmbeddingDeclarationId::parse(identity.declaration_digest())
+            .expect("digest");
+    let job = retained
+        .storage()
+        .admit_work_embedding_job(&scope, &declaration)
+        .await
+        .expect("job");
+    let now = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_millis(),
+    )
+    .expect("timestamp");
+    let control = hylla_work::open_sqlite_at(&path, &declared)
+        .await
+        .expect("control store");
+    control
+        .ensure_work_receipt_schema()
+        .await
+        .expect("work schema");
+    let fence = control
+        .claim_work_embedding_job(
+            &job.uuid,
+            "11111111-1111-4111-8111-111111111111",
+            hylla_storage::WorkEmbeddingJobLease {
+                now_ms: now,
+                lease_until_ms: now + 5000,
+            },
+        )
+        .await
+        .expect("stop made durable ownership immediately available");
+    control
+        .release_work_embedding_job(&fence, now)
+        .await
+        .expect("release control");
+    let pending = card(
+        &retained,
+        "after-stop",
+        "backlog",
+        "release",
+        "durable pending intent",
+    )
+    .await;
+    assert!(
+        retained
+            .board_write_embedding(&pending)
+            .await
+            .expect("pending status")
+            .expect("pending record")
+            .failure
+            .is_some()
+    );
+    let reopened = WorkGraph::open_at(&path, &declared)
+        .await
+        .expect("reopen")
+        .with_board_write_embeddings(settings.clone(), declared.clone())
+        .expect("new managed consumer");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if reopened
+                .board_write_embedding(&pending)
+                .await
+                .expect("recovered status")
+                .is_some_and(|status| status.failure.is_none())
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("reopened managed consumer resumes durable intent without an explicit drain");
+    let indexed = reopened
+        .with_vectors(&declared, NonZeroU32::new(DIM).expect("width"))
+        .await
+        .expect("index");
+    let hits = indexed
+        .storage()
+        .vector()
+        .expect("vectors")
+        .top_k(&[1.0; DIM as usize], NonZeroU32::new(10).expect("k"), None)
+        .await
+        .expect("persisted vectors");
+    for node in [&first, &pending] {
+        assert!(
+            hits.iter().any(|hit| hit.id == node.id),
+            "missing durable vector for {}",
+            node.id
+        );
+    }
+    reopened
+        .stop_board_write_embeddings()
+        .await
+        .expect("stop reopened consumer");
+    retained
+        .stop_board_write_embeddings()
+        .await
+        .expect("stop is shared and repeatable");
+}
+
+#[tokio::test]
+async fn durable_board_worker_persists_its_vector_without_search_repair() {
+    use hylla_test_support::fixture_server::{
+        EmbedHold, spawn_bag_of_words_embeddings_server_holding,
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let hold = EmbedHold::on("ship the build");
+    let f =
+        spawn_bag_of_words_embeddings_server_holding(DIM as usize, PROVIDER_REFUSES, hold.clone());
     let mut declared = cascade();
     declared.push(
         Layer::defaults(&format!(
@@ -763,8 +1104,10 @@ async fn enabled_board_write_persists_its_vector_before_any_search() {
         .expect("enable embeddings");
     let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("path");
     declared.push(
-        Layer::defaults("[board.write_embeddings]\nconcurrency = 2\ntimeout_ms = 5000\n")
-            .expect("write bounds"),
+        Layer::defaults(
+            "[board.write_embeddings]\nconcurrency = 2\ntimeout_ms = 5000\nbatch_items = 2\n",
+        )
+        .expect("write bounds"),
     );
     let work = WorkGraph::open_at(&path, &declared)
         .await
@@ -776,6 +1119,33 @@ async fn enabled_board_write_persists_its_vector_before_any_search() {
         .with_vectors(&declared, NonZeroU32::new(DIM).expect("width"))
         .await
         .expect("index");
+    for (key, value) in [
+        (
+            "models.embed_board",
+            serde_json::json!({"model": format!("fx/{FIXTURE_MODEL}"), "embedding_dim": DIM,
+            "max_input_tokens": 8192, "tokenizer": "cl100k_base", "max_batch_tokens": 100000}),
+        ),
+        (
+            "providers.fx",
+            serde_json::json!({"base_url": format!("{}/v1", f.base_url), "auth_mode": "none",
+            "timeout_ms": 5000, "connect_timeout_ms": 5000}),
+        ),
+    ] {
+        settings
+            .setting_set(key, &value)
+            .await
+            .expect("persist provider declaration");
+    }
+    let captured = settings
+        .board_embedding_identity()
+        .await
+        .expect("settings publication identity");
+    let resolved = hylla_config::resolve_board_embedding_identity(&declared, "embed_board")
+        .expect("worker declaration identity");
+    assert_eq!(
+        captured, resolved,
+        "accepted declarations must match before provider work"
+    );
     let projection_handle = work.clone();
     assert!(projection_handle.board_write_embeddings_attached());
     let made = card(
@@ -786,6 +1156,111 @@ async fn enabled_board_write_persists_its_vector_before_any_search() {
         "ship the build",
     )
     .await;
+    let entered = tokio::task::spawn_blocking({
+        let hold = hold.clone();
+        move || hold.wait_held(Duration::from_secs(5))
+    })
+    .await
+    .expect("provider observation");
+    assert!(
+        entered,
+        "the managed consumer must reach the external provider"
+    );
+    let declaration =
+        hylla_storage::WorkEmbeddingDeclarationId::parse(resolved.declaration_digest())
+            .expect("declaration digest");
+    let scope = hylla_model::ArtifactRef::new("hylla.work", "main").expect("work scope");
+    let job = indexed
+        .storage()
+        .admit_work_embedding_job(&scope, &declaration)
+        .await
+        .expect("durable job");
+    let now = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_millis(),
+    )
+    .expect("timestamp");
+    let competing = indexed
+        .storage()
+        .claim_work_embedding_job(
+            &job.uuid,
+            "22222222-2222-4222-8222-222222222222",
+            hylla_storage::WorkEmbeddingJobLease {
+                now_ms: now,
+                lease_until_ms: now + 5000,
+            },
+        )
+        .await;
+    assert!(
+        matches!(
+            competing,
+            Err(hylla_storage::StorageError::WorkEmbeddingJob(
+                hylla_storage::WorkEmbeddingJobError::OwnerActive
+            ))
+        ),
+        "a held managed consumer must retain exclusive ownership: {competing:?}"
+    );
+    hold.release();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if work
+                .board_write_embedding(&made)
+                .await
+                .expect("worker status")
+                .is_some_and(|status| status.failure.is_none())
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("managed worker completes without a search or explicit drain");
+    let persisted = indexed
+        .storage()
+        .vector()
+        .expect("index")
+        .top_k(&[1.0; DIM as usize], NonZeroU32::new(10).expect("k"), None)
+        .await
+        .expect("read vectors before any search");
+    assert!(
+        persisted.iter().any(|hit| hit.id == made.id),
+        "managed consumer must persist its vector"
+    );
+    let ready = work
+        .search_board(&search(keyword("release")), None)
+        .await
+        .expect("ready search");
+    assert_eq!(ready.report.not_yet_embedded, Some(0));
+    settings.setting_set("models.embed_board", &serde_json::json!({
+        "model": format!("fx/{FIXTURE_MODEL}"), "embedding_dim": DIM, "max_input_tokens": 4096,
+        "tokenizer": "cl100k_base", "max_batch_tokens": 100000,
+    })).await.expect("declaration drift");
+    let drifted = work
+        .search_board(&search(keyword("release")), None)
+        .await
+        .expect("drifted keyword");
+    assert_eq!(keys(&drifted), vec!["write-first"]);
+    assert_eq!(
+        drifted.report.not_yet_embedded,
+        Some(1),
+        "old-declaration coverage is not ready"
+    );
+    let query_vectors = vectors(&work, f.clone(), 8192).await;
+    let stale = work
+        .search_board(&search(vector("release")), Some(&query_vectors))
+        .await
+        .expect("stale vector search");
+    assert!(
+        stale.cards.is_empty(),
+        "old-declaration vectors cannot rank"
+    );
+    settings.setting_set("models.embed_board", &serde_json::json!({
+        "model": format!("fx/{FIXTURE_MODEL}"), "embedding_dim": DIM, "max_input_tokens": 8192,
+        "tokenizer": "cl100k_base", "max_batch_tokens": 100000,
+    })).await.expect("restore declaration");
     let hits = indexed
         .storage()
         .vector()
@@ -840,6 +1315,9 @@ async fn enabled_board_write_persists_its_vector_before_any_search() {
         )
         .await
         .expect("answer");
+    work.prepare_board_embeddings()
+        .await
+        .expect("durable thread work");
     let hits = indexed
         .storage()
         .vector()
@@ -868,6 +1346,9 @@ async fn enabled_board_write_persists_its_vector_before_any_search() {
         .expect("edit retains the item identity");
     assert_eq!(revised.id, comment.id);
     assert_ne!(revised.uuid, comment.uuid);
+    work.prepare_board_embeddings()
+        .await
+        .expect("durable edit work");
     let query = hylla_test_support::fixture_server::bag_of_words_vector(
         "garden tomatoes vegetable beds",
         DIM as usize,
@@ -919,6 +1400,9 @@ async fn enabled_board_write_persists_its_vector_before_any_search() {
     )
     .await
     .expect("move with rider");
+    work.prepare_board_embeddings()
+        .await
+        .expect("durable change-line work");
     let head = work.head().await.expect("moved board");
     let comments = head.ids_of(WorkNodeKind::Comment);
     assert!(comments.len() > 1, "move must create a change-line rider");
@@ -947,6 +1431,9 @@ async fn enabled_board_write_persists_its_vector_before_any_search() {
         work.node(&failed.id).await.expect("committed item").body,
         PROVIDER_REFUSES
     );
+    work.prepare_board_embeddings()
+        .await
+        .expect("durable refused outcome");
     let status = work
         .board_write_embedding(&failed)
         .await
@@ -970,6 +1457,20 @@ async fn enabled_board_write_persists_its_vector_before_any_search() {
         !hits.iter().any(|hit| hit.id == failed.id),
         "a failed provider cannot leave a vector"
     );
+    let before_terminal_turn = f.calls.load(Ordering::SeqCst);
+    work.prepare_board_embeddings()
+        .await
+        .expect("terminal anchors need no provider work");
+    assert_eq!(f.calls.load(Ordering::SeqCst), before_terminal_turn);
+    let pending = work
+        .search_board(&search(keyword("failed")), None)
+        .await
+        .expect("over-cap remains missing");
+    assert_eq!(
+        pending.report.not_yet_embedded,
+        Some(1),
+        "terminal refusal is not vector readiness"
+    );
     settings
         .setting_delete(&format!("board.write_embedding.{}", revised.uuid))
         .await
@@ -982,7 +1483,7 @@ async fn enabled_board_write_persists_its_vector_before_any_search() {
     assert!(
         matches!(
             missing.failure,
-            Some(hylla_work::BoardWriteEmbedFailure::Status { .. })
+            Some(hylla_work::BoardWriteEmbedFailure::Pending)
         ),
         "{missing:?}"
     );
@@ -1013,7 +1514,7 @@ async fn enabled_board_write_persists_its_vector_before_any_search() {
 }
 
 #[tokio::test]
-async fn a_failed_write_embedding_is_recorded_and_search_repairs_the_saved_item() {
+async fn a_failed_board_worker_keeps_keyword_access_and_retry_repairs_the_saved_item() {
     let dir = tempfile::tempdir().expect("tempdir");
     let down = spawn_bag_of_words_embeddings_server(DIM as usize, Some(1), PROVIDER_REFUSES);
     let mut declared = cascade();
@@ -1049,6 +1550,23 @@ async fn a_failed_write_embedding_is_recorded_and_search_repairs_the_saved_item(
         .with_author_ids(settings.clone())
         .with_board_write_embeddings(settings.clone(), declared)
         .expect("write runtime");
+    for (key, value) in [
+        (
+            "models.embed_board",
+            serde_json::json!({"model": format!("fx/{FIXTURE_MODEL}"), "embedding_dim": DIM,
+            "max_input_tokens": 8192, "tokenizer": "cl100k_base", "max_batch_tokens": 100000}),
+        ),
+        (
+            "providers.fx",
+            serde_json::json!({"base_url": format!("{}/v1", down.base_url), "auth_mode": "none",
+            "timeout_ms": 5000, "connect_timeout_ms": 5000}),
+        ),
+    ] {
+        settings
+            .setting_set(key, &value)
+            .await
+            .expect("persist declarations");
+    }
     let made = card(
         &work,
         "saved-without-vector",
@@ -1061,6 +1579,16 @@ async fn a_failed_write_embedding_is_recorded_and_search_repairs_the_saved_item(
         work.node(&made.id).await.expect("saved item").body,
         "ship the build"
     );
+    assert!(
+        work.prepare_board_embeddings().await.is_err(),
+        "real provider failure must escalate"
+    );
+    let keyword_page = work
+        .search_board(&search(keyword("release")), None)
+        .await
+        .expect("keyword survives");
+    assert_eq!(keys(&keyword_page), vec!["saved-without-vector"]);
+    assert_eq!(keyword_page.report.not_yet_embedded, Some(1));
     let failed = work
         .board_write_embedding(&made)
         .await
@@ -1080,11 +1608,25 @@ async fn a_failed_write_embedding_is_recorded_and_search_repairs_the_saved_item(
         .expect("revision read")
         .expect("write outcome must publish its revision")
         .value;
-    let working = vectors(&work, fixture(), 8192).await;
+    let healthy = fixture();
+    settings
+        .setting_set(
+            "providers.fx",
+            &serde_json::json!({
+                "base_url": format!("{}/v1", healthy.base_url), "auth_mode": "none",
+                "timeout_ms": 5000, "connect_timeout_ms": 5000,
+            }),
+        )
+        .await
+        .expect("provider recovers with declaration drift");
+    work.prepare_board_embeddings()
+        .await
+        .expect("retry under fresh declaration");
+    let working = vectors(&work, healthy, 8192).await;
     let page = work
         .search_board(&search(vector("release")), Some(&working))
         .await
-        .expect("catch-up");
+        .expect("read repaired vector");
     let after_revision = settings
         .setting_get("board.write_embedding_revision")
         .await
@@ -1095,7 +1637,8 @@ async fn a_failed_write_embedding_is_recorded_and_search_repairs_the_saved_item(
         before_revision, after_revision,
         "repair must invalidate the saved warning"
     );
-    assert_eq!(page.report.embedded_now, 1);
+    assert_eq!(page.report.embedded_now, 0);
+    assert_eq!(page.report.not_yet_embedded, Some(0));
     let indexed = work
         .with_vectors(&cascade(), NonZeroU32::new(DIM).expect("width"))
         .await
@@ -1159,9 +1702,30 @@ async fn a_write_embedding_deadline_keeps_the_item_and_releases_its_permit() {
         .await
         .expect("work")
         .with_author_ids(settings.clone())
-        .with_board_write_embeddings(settings, declared.clone())
+        .with_board_write_embeddings(settings.clone(), declared.clone())
         .expect("write runtime");
+    for (key, value) in [
+        (
+            "models.embed_board",
+            serde_json::json!({"model": format!("fx/{FIXTURE_MODEL}"), "embedding_dim": DIM,
+            "max_input_tokens": 8192, "tokenizer": "cl100k_base", "max_batch_tokens": 100000}),
+        ),
+        (
+            "providers.fx",
+            serde_json::json!({"base_url": format!("{}/v1", provider.base_url), "auth_mode": "none",
+            "timeout_ms": 5000, "connect_timeout_ms": 5000}),
+        ),
+    ] {
+        settings
+            .setting_set(key, &value)
+            .await
+            .expect("persist declarations");
+    }
     let timed = card(&work, "timed", "backlog", "deadline", "heldwrite").await;
+    assert!(
+        work.prepare_board_embeddings().await.is_err(),
+        "held real provider must time out"
+    );
     let reached_provider = hold.wait_held(Duration::from_millis(1));
     hold.release();
     assert!(
@@ -1195,6 +1759,9 @@ async fn a_write_embedding_deadline_keeps_the_item_and_releases_its_permit() {
         "permit is free",
     )
     .await;
+    work.prepare_board_embeddings()
+        .await
+        .expect("retry releases its sole permit");
     let status = work
         .board_write_embedding(&next)
         .await
@@ -1217,8 +1784,8 @@ async fn a_write_embedding_deadline_keeps_the_item_and_releases_its_permit() {
         .expect("persisted rows");
     assert!(hits.iter().any(|hit| hit.id == next.id));
     assert!(
-        !hits.iter().any(|hit| hit.id == timed.id),
-        "cancelled model work must not persist later"
+        hits.iter().any(|hit| hit.id == timed.id),
+        "a fresh retry recovers the timed-out saved item"
     );
 }
 
@@ -1241,10 +1808,9 @@ async fn vector_and_mixed_search_without_embeddings_are_refused() {
     }
 }
 
-/// Text written by any path, before or after embeddings were turned on, is
-/// embedded by the next vector search, once.
+/// Missing item vectors must never put provider catch-up on a search read.
 #[tokio::test]
-async fn vector_search_embeds_what_is_missing_once_and_ranks_by_nearest_piece() {
+async fn vector_search_never_embeds_missing_items_and_keyword_keeps_them_reachable() {
     let dir = tempfile::tempdir().expect("tempdir");
     let work = open(&dir).await;
     let a = card(&work, "a", "backlog", "release checklist", "ship the build").await;
@@ -1257,27 +1823,28 @@ async fn vector_search_embeds_what_is_missing_once_and_ranks_by_nearest_piece() 
         .search_board(&search(vector("water tomatoes garden")), Some(&vectors))
         .await
         .expect("search");
-    assert_eq!(page.report.embedded_now, 3, "two cards and one comment");
+    assert_eq!(page.report.embedded_now, 0);
     assert_eq!(
-        f.embedded.load(Ordering::SeqCst),
-        4,
-        "three pieces and the query"
+        page.report.not_yet_embedded,
+        Some(3),
+        "two cards and one comment"
     );
-    assert_eq!(keys(&page)[0], "b", "{:?}", page.cards);
-    let reason = &page.cards[0].reasons[0];
-    assert_eq!(
-        (reason.via, reason.field),
-        (MatchVia::Vector, MatchField::Body)
-    );
-    assert!(page.report.not_embedded.is_empty());
+    assert_eq!(f.embedded.load(Ordering::SeqCst), 1, "only the query");
+    assert!(page.cards.is_empty());
+    let keyword_page = work
+        .search_board(&search(keyword("tomatoes")), None)
+        .await
+        .expect("keyword");
+    assert_eq!(keys(&keyword_page), vec!["b"]);
+    assert_eq!(keyword_page.report.not_yet_embedded, Some(3));
 
     let again = work
         .search_board(&search(vector("tag release")), Some(&vectors))
         .await
         .expect("search");
     assert_eq!(again.report.embedded_now, 0, "nothing new to embed");
-    assert_eq!(keys(&again)[0], "a");
-    assert_eq!(again.cards[0].reasons[0].field, MatchField::Comment);
+    assert!(again.cards.is_empty());
+    assert_eq!(again.report.not_yet_embedded, Some(3));
 
     // Written through the plain handle, as any other process would.
     card(&work, "c", "done", "tomatoes again", "water").await;
@@ -1285,8 +1852,9 @@ async fn vector_search_embeds_what_is_missing_once_and_ranks_by_nearest_piece() 
         .search_board(&search(vector("tomatoes")), Some(&vectors))
         .await
         .expect("search");
-    assert_eq!(later.report.embedded_now, 1);
-    assert!(keys(&later).contains(&"c"));
+    assert_eq!(later.report.embedded_now, 0);
+    assert_eq!(later.report.not_yet_embedded, Some(4));
+    assert!(later.cards.is_empty());
 
     let filtered = BoardSearch {
         columns: Some(BTreeSet::from(["done".to_owned()])),
@@ -1297,10 +1865,11 @@ async fn vector_search_embeds_what_is_missing_once_and_ranks_by_nearest_piece() 
         .search_board(&filtered, Some(&vectors))
         .await
         .expect("search");
+    assert!(page.cards.is_empty());
     assert_eq!(
-        keys(&page),
-        vec!["c"],
-        "a vector search honours its filters"
+        page.report.not_yet_embedded,
+        Some(1),
+        "counts honour filters"
     );
     assert_eq!(page.report.not_in_columns, 2);
 }
@@ -1311,11 +1880,37 @@ async fn a_deleted_cards_vectors_close_with_it() {
     let work = open(&dir).await;
     let gone = card(&work, "gone", "backlog", "vanishing card", "vanishing").await;
     card(&work, "kept", "backlog", "kept card", "kept").await;
-    let vectors = vectors(&work, fixture(), 8192).await;
+    let f = fixture();
+    let work = prepared(&work, &f, 8192).await;
+    let vectors = vectors(&work, f.clone(), 8192).await;
     work.search_board(&search(vector("vanishing")), Some(&vectors))
         .await
         .expect("embed");
+    let before = vectors
+        .graph()
+        .storage()
+        .vector()
+        .expect("index")
+        .top_k(&[1.0; DIM as usize], NonZeroU32::new(10).expect("k"), None)
+        .await
+        .expect("vectors before delete");
+    assert!(
+        before.iter().any(|hit| hit.id == gone.id),
+        "retirement control"
+    );
     work.delete_card(&gone).await.expect("delete");
+    let after = vectors
+        .graph()
+        .storage()
+        .vector()
+        .expect("index")
+        .top_k(&[1.0; DIM as usize], NonZeroU32::new(10).expect("k"), None)
+        .await
+        .expect("vectors after delete");
+    assert!(
+        !after.iter().any(|hit| hit.id == gone.id),
+        "deleted vector must close"
+    );
     let page = work
         .search_board(&search(vector("vanishing")), Some(&vectors))
         .await
@@ -1329,23 +1924,26 @@ async fn a_moved_card_is_still_found_by_vector() {
     let dir = tempfile::tempdir().expect("tempdir");
     let work = open(&dir).await;
     let moving = card(&work, "m", "backlog", "moving card", "otters").await;
-    let vectors = vectors(&work, fixture(), 8192).await;
+    let f = fixture();
+    let work = prepared(&work, &f, 8192).await;
+    let vectors = vectors(&work, f.clone(), 8192).await;
     work.search_board(&search(vector("otters")), Some(&vectors))
         .await
         .expect("embed");
     work.move_card(&moving, orch(), "done", &columns())
         .await
         .expect("move");
+    let work = prepared(&work, &f, 8192).await;
     let page = work
         .search_board(&search(vector("otters")), Some(&vectors))
         .await
         .expect("search after move");
     assert_eq!(keys(&page), vec!["m"]);
     assert_eq!(page.cards[0].column.as_deref(), Some("done"));
-    // The store retires a vector with the node version it was made from, and
-    // a move writes a new version, so the next vector search embeds the card
-    // again: one model call per moved card, never a stale or missing vector.
-    assert_eq!(page.report.embedded_now, 1);
+    assert_eq!(
+        page.report.embedded_now, 0,
+        "search never repairs item vectors"
+    );
 }
 
 /// Text the model's declared cap refuses is recorded as refused, named in
@@ -1357,12 +1955,15 @@ async fn text_over_the_models_cap_is_named_and_not_retried() {
     card(&work, "short", "backlog", "short", "brief").await;
     let long = card(&work, "long", "backlog", "long", &"word ".repeat(200)).await;
     let f = fixture();
+    let work = prepared(&work, &f, 50).await;
     let vectors = vectors(&work, f.clone(), 50).await;
+    let before = f.embedded.load(Ordering::SeqCst);
     let page = work
         .search_board(&search(vector("brief")), Some(&vectors))
         .await
         .expect("search");
-    assert_eq!(page.report.embedded_now, 1);
+    assert_eq!(page.report.embedded_now, 0);
+    assert_eq!(f.embedded.load(Ordering::SeqCst), before + 1, "query only");
     assert_eq!(page.report.not_embedded, vec![long.id.clone()]);
     assert_eq!(keys(&page), vec!["short"]);
     assert_eq!(page.report.not_matched, 1);
@@ -1398,6 +1999,7 @@ async fn text_the_provider_refuses_as_too_long_is_never_sent_again() {
     card(&work, "fine", "backlog", "fine", "ordinary words").await;
     let refused = card(&work, "big", "backlog", "big", PROVIDER_REFUSES).await;
     let f = fixture();
+    let work = prepared(&work, &f, 8192).await;
     let vectors = vectors(&work, f.clone(), 8192).await;
     for _ in 0..2 {
         let page = work
@@ -1410,7 +2012,7 @@ async fn text_the_provider_refuses_as_too_long_is_never_sent_again() {
     assert_eq!(
         f.refused_sends.load(Ordering::SeqCst),
         2,
-        "the batch, then the isolated piece, on the first search only"
+        "durable preparation isolates the refused piece; searches never resend it"
     );
 }
 
@@ -1420,9 +2022,10 @@ async fn a_failing_model_fails_the_search_loudly_and_writes_no_vector() {
     let work = open(&dir).await;
     card(&work, "a", "backlog", "t", "b").await;
     card(&work, "b", "backlog", "u", "c").await;
-    // One piece per request: the query, then the first piece, land; the
-    // second piece's request fails after a sibling was already embedded.
-    let down = spawn_bag_of_words_embeddings_server(DIM as usize, Some(3), PROVIDER_REFUSES);
+    let healthy = fixture();
+    let work = prepared(&work, &healthy, 8192).await;
+    // The query fails at the external boundary; item preparation is already durable.
+    let down = spawn_bag_of_words_embeddings_server(DIM as usize, Some(1), PROVIDER_REFUSES);
     let one_at_a_time = embedder_batching(down.clone(), 8192, NonZeroUsize::new(1));
     let broken = BoardVectors::open(&work, &cascade(), one_at_a_time, KEEP_ALL)
         .await
@@ -1434,8 +2037,8 @@ async fn a_failing_model_fails_the_search_loudly_and_writes_no_vector() {
     assert!(matches!(err, WorkError::Embedding { .. }), "{err:?}");
     assert_eq!(
         down.embedded.load(Ordering::SeqCst),
-        2,
-        "the query and one piece"
+        0,
+        "the failed query produces no embedding"
     );
 
     let working = vectors(&work, fixture(), 8192).await;
@@ -1444,8 +2047,13 @@ async fn a_failing_model_fails_the_search_loudly_and_writes_no_vector() {
         .await
         .expect("search");
     assert_eq!(
-        page.report.embedded_now, 2,
-        "the failed search wrote nothing"
+        page.report.embedded_now, 0,
+        "neither failed nor successful search writes item vectors"
+    );
+    assert_eq!(
+        page.cards.len(),
+        2,
+        "query failure preserves prepared item vectors"
     );
 }
 
@@ -1474,7 +2082,9 @@ async fn mixed_search_fuses_both_rankings_by_the_corpus_fusion_stage() {
     )
     .await;
     card(&work, "other", "backlog", "garden", "water the tomatoes").await;
-    let vectors = vectors(&work, fixture(), 8192).await;
+    let f = fixture();
+    let work = prepared(&work, &f, 8192).await;
+    let vectors = vectors(&work, f.clone(), 8192).await;
     let text = "kestrel flight";
     let weights = mixed_weights(1.0, 0.5);
     let kw = work
@@ -1614,6 +2224,7 @@ async fn meaning_search_returns_only_cards_at_or_above_the_models_threshold() {
     card(&work, "half", "backlog", "tomatoes", "release build").await;
     card(&work, "far", "backlog", "release", "ship the build").await;
     let f = fixture();
+    let work = prepared(&work, &f, 8192).await;
     let query = "water tomatoes";
 
     // The similarities the fixture gives, best first, so each threshold
@@ -1729,15 +2340,36 @@ async fn every_comment_question_and_answer_is_its_own_unit_and_finds_its_card() 
         .answer(&other, orch(), "submarine periscope")
         .await
         .expect("answer");
-    let vectors = vectors(&work, fixture(), 8192).await;
+    let f = fixture();
+    let work = prepared(&work, &f, 8192).await;
+    let vectors = vectors(&work, f.clone(), 8192).await;
 
+    let persisted = vectors
+        .graph()
+        .storage()
+        .vector()
+        .expect("index")
+        .top_k(&[1.0; DIM as usize], NonZeroU32::new(20).expect("k"), None)
+        .await
+        .expect("prepared units");
+    assert_eq!(
+        persisted.len(),
+        7,
+        "three cards, one comment, two questions, one answer"
+    );
+    let before = f.embedded.load(Ordering::SeqCst);
     let first = work
         .search_board(&search(vector("albatross migration")), Some(&vectors))
         .await
         .expect("search");
     assert_eq!(
-        first.report.embedded_now, 7,
-        "three cards, one comment, two questions, one answer"
+        first.report.embedded_now, 0,
+        "all seven units were prepared before search"
+    );
+    assert_eq!(
+        f.embedded.load(Ordering::SeqCst),
+        before + 1,
+        "only the query"
     );
     for (text, key, field, node) in [
         ("albatross migration", "a", MatchField::Comment, &comment.id),
@@ -1814,7 +2446,9 @@ async fn a_search_never_returns_another_branchs_or_projects_cards_or_comments() 
     let dir = tempfile::tempdir().expect("tempdir");
     let work = open(&dir).await;
     card(&work, "mine", "backlog", "airship", "moor the airship").await;
-    let vectors = vectors(&work, fixture(), 8192).await;
+    let f = fixture();
+    let work = prepared(&work, &f, 8192).await;
+    let vectors = vectors(&work, f.clone(), 8192).await;
     let store = vectors.graph().storage().as_ref();
     let provider = fixture();
     let client = OpenAiCompat::new(
@@ -1974,7 +2608,44 @@ async fn real_model_ranks_a_card_by_meaning_not_shared_words() {
     let model = BoardEmbedder::resolve(&declared, "embed_board")
         .unwrap_or_else(|e| panic!("this tier needs its declaration and key: {e}"));
     let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
+    let settings = hylla_settings::SettingsDb::open_in_memory()
+        .await
+        .expect("settings");
+    settings
+        .setting_set(
+            "models.embed_board",
+            &serde_json::json!({
+                "model": "openrouter/openai/text-embedding-3-small", "embedding_dim": 1536,
+                "max_input_tokens": 8191, "tokenizer": "cl100k_base"
+            }),
+        )
+        .await
+        .expect("model identity");
+    settings
+        .setting_set(
+            "providers.openrouter",
+            &serde_json::json!({
+                "base_url": "https://openrouter.ai/api/v1", "auth_mode": "api_key",
+                "key_env_var": "OPENROUTER_API_KEY", "timeout_ms": 30000, "connect_timeout_ms": 5000
+            }),
+        )
+        .await
+        .expect("provider identity");
+    settings
+        .board_search_set(&hylla_settings::BoardSearchSettings {
+            embeddings: true,
+            embedding_model: Some("embed_board".into()),
+            similarity_threshold: Some(KEEP_ALL),
+            keyword_weight: 1.0,
+            vector_weight: 1.0,
+            search_deadline_ms: Some(30000),
+        })
+        .await
+        .expect("enable board preparation");
+    let work = open(&dir)
+        .await
+        .with_board_write_embeddings(settings, declared.clone())
+        .expect("durable consumer");
     card(
         &work,
         "ship",
@@ -1991,6 +2662,9 @@ async fn real_model_ranks_a_card_by_meaning_not_shared_words() {
         "Water the tomatoes and weed the beds",
     )
     .await;
+    work.prepare_board_embeddings()
+        .await
+        .expect("accepted durable preparation");
     let vectors = BoardVectors::open(&work, &declared, model, KEEP_ALL)
         .await
         .expect("vectors");
@@ -2001,7 +2675,7 @@ async fn real_model_ranks_a_card_by_meaning_not_shared_words() {
         )
         .await
         .expect("search");
-    assert_eq!(page.report.embedded_now, 2);
+    assert_eq!(page.report.embedded_now, 0, "search embeds only the query");
     assert_eq!(keys(&page)[0], "ship", "{:?}", page.cards);
     // The other direction, so the order above is the query's and not the
     // board's.
@@ -2026,6 +2700,9 @@ async fn real_model_ranks_a_card_by_meaning_not_shared_words() {
         "The cat knocked a mug of coffee onto the keyboard",
     )
     .await;
+    work.prepare_board_embeddings()
+        .await
+        .expect("accepted comment preparation");
     let spilled = work
         .search_board(
             &search(vector("someone spilled a drink on the computer")),
@@ -2033,7 +2710,13 @@ async fn real_model_ranks_a_card_by_meaning_not_shared_words() {
         )
         .await
         .expect("search");
-    assert_eq!(spilled.report.embedded_now, 1, "only the new comment");
+    assert_eq!(
+        spilled.report.embedded_now, 0,
+        "comment was prepared before search"
+    );
+    work.stop_board_write_embeddings()
+        .await
+        .expect("join paid consumer");
     assert_eq!(keys(&spilled)[0], "ship", "{:?}", spilled.cards);
     let reason = &spilled.cards[0].reasons[0];
     assert_eq!(

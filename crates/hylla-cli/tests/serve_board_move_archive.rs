@@ -70,7 +70,7 @@ fn direct_cli_edit_keeps_saved_words_and_reports_embedding_failure() {
     assert_eq!(read["body"], json!("Saved despite model failure"), "{read}");
     assert_eq!(
         saved["embedding"]["failure"]["kind"],
-        json!("failed"),
+        json!("declaration"),
         "{saved}"
     );
     assert_eq!(saved["embedding"]["node_id"], saved["node_id"], "{saved}");

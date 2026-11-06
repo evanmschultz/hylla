@@ -284,7 +284,7 @@ impl SqliteStorage {
         cs: ChangeSet,
         expect: CasExpectation,
     ) -> Result<ApplyReport, SqliteError> {
-        self.apply_cas_with_summary_vector(cs, expect, None, Landing::Anywhere, None, None)
+        self.apply_cas_with_summary_vector(cs, expect, None, Landing::Anywhere, None, None, None)
             .await
     }
 
@@ -302,8 +302,16 @@ impl SqliteStorage {
         cs: ChangeSet,
         expect: CasExpectation,
     ) -> Result<ApplyReport, SqliteError> {
-        self.apply_cas_with_summary_vector(cs, expect, None, Landing::AboveHighWater, None, None)
-            .await
+        self.apply_cas_with_summary_vector(
+            cs,
+            expect,
+            None,
+            Landing::AboveHighWater,
+            None,
+            None,
+            None,
+        )
+        .await
     }
 
     /// [`CasIntent::EnrichmentSubmit`] plus the summary's own vector, in ONE
@@ -357,8 +365,16 @@ impl SqliteStorage {
                 Ok(write.clone())
             })
             .await?;
-        self.apply_cas_with_summary_vector(cs, expect, Some(write), Landing::Anywhere, None, None)
-            .await
+        self.apply_cas_with_summary_vector(
+            cs,
+            expect,
+            Some(write),
+            Landing::Anywhere,
+            None,
+            None,
+            None,
+        )
+        .await
     }
 
     /// A whole [`ConceptRefineWrite`] — the corpus concept/alias mutation plus
@@ -588,6 +604,7 @@ impl SqliteStorage {
             Landing::AboveHighWater,
             Some(routes.to_vec()),
             None,
+            None,
         )
         .await
     }
@@ -605,6 +622,32 @@ impl SqliteStorage {
             Landing::AboveHighWater,
             None,
             Some(routes.to_vec()),
+            None,
+        )
+        .await
+    }
+
+    pub async fn apply_work_embedding_forward(
+        &self,
+        cs: ChangeSet,
+        expect: CasExpectation,
+        routes: &[hylla_storage::WorkAddressedRoute],
+        declaration: &hylla_storage::WorkEmbeddingDeclarationId,
+    ) -> Result<ApplyReport, SqliteError> {
+        if !self
+            .work_projection_schema
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err(SqliteError::WorkEmbeddingJobSchemaRequired);
+        }
+        self.apply_cas_with_summary_vector(
+            cs,
+            expect,
+            None,
+            Landing::AboveHighWater,
+            None,
+            Some(routes.to_vec()),
+            Some(declaration.clone()),
         )
         .await
     }
@@ -617,6 +660,7 @@ impl SqliteStorage {
         landing: Landing,
         receipt_routes: Option<Vec<hylla_storage::WorkReceiptRoute>>,
         addressed_routes: Option<Vec<hylla_storage::WorkAddressedRoute>>,
+        embedding_declaration: Option<hylla_storage::WorkEmbeddingDeclarationId>,
     ) -> Result<ApplyReport, SqliteError> {
         let batch_version = validate_batch(&cs)?;
 
@@ -854,6 +898,7 @@ impl SqliteStorage {
                         landing,
                         receipt_routes: receipt_routes.as_deref(),
                         addressed_routes: addressed_routes.as_deref(),
+                        embedding_declaration: embedding_declaration.as_ref(),
                     },
                 )
             })
@@ -880,6 +925,7 @@ impl SqliteStorage {
             landing,
             receipt_routes,
             addressed_routes,
+            embedding_declaration,
         } = options;
         let (scope_kind, artifact_id, branch) = scope_columns(&cs.scope);
         let artifact = match &cs.scope {
@@ -1145,6 +1191,11 @@ impl SqliteStorage {
                     (scope_kind, artifact_id, branch),
                 )?;
             }
+        }
+        if let Some(declaration) = embedding_declaration {
+            let artifact =
+                artifact.ok_or(hylla_storage::WorkEmbeddingJobError::AdmissionMismatch)?;
+            crate::work_embedding_jobs::admit_in_transaction(&tx, artifact, declaration)?;
         }
         tx.commit()?;
         self.cas_commits
@@ -4010,6 +4061,7 @@ struct CasAttemptOptions<'a> {
     landing: Landing,
     receipt_routes: Option<&'a [hylla_storage::WorkReceiptRoute]>,
     addressed_routes: Option<&'a [hylla_storage::WorkAddressedRoute]>,
+    embedding_declaration: Option<&'a hylla_storage::WorkEmbeddingDeclarationId>,
 }
 
 /// Where a CAS batch may land relative to what its scope already recorded.

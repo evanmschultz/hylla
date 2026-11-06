@@ -2219,6 +2219,8 @@ pub struct BoardWriteEmbeddingOutput {
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum BoardWriteEmbedFailureOutput {
+    /// The saved item is waiting for meaning-search preparation.
+    Pending,
     /// Model declaration failure.
     Declaration { reason: String },
     /// The declared deadline expired.
@@ -2231,21 +2233,29 @@ pub enum BoardWriteEmbedFailureOutput {
     Status { reason: String },
 }
 
-async fn embedding_output(work: &WorkGraph, node: &WorkNode) -> Option<BoardWriteEmbeddingOutput> {
-    use BoardWriteEmbedFailureOutput as Wire;
-    use hylla_work::BoardWriteEmbedFailure as Core;
-    match work.board_write_embedding(node).await {
-        Ok(report) => report.map(|report| BoardWriteEmbeddingOutput {
+impl From<hylla_work::BoardWriteEmbedding> for BoardWriteEmbeddingOutput {
+    fn from(report: hylla_work::BoardWriteEmbedding) -> Self {
+        use BoardWriteEmbedFailureOutput as Wire;
+        use hylla_work::BoardWriteEmbedFailure as Core;
+        Self {
             node_id: report.node_id.to_string(),
             version: report.version,
             failure: report.failure.map(|failure| match failure {
+                Core::Pending => Wire::Pending,
                 Core::Declaration { reason } => Wire::Declaration { reason },
                 Core::Timeout { timeout_ms } => Wire::Timeout { timeout_ms },
                 Core::Failed { reason } => Wire::Failed { reason },
                 Core::OverCap => Wire::OverCap,
                 Core::Status { reason } => Wire::Status { reason },
             }),
-        }),
+        }
+    }
+}
+
+async fn embedding_output(work: &WorkGraph, node: &WorkNode) -> Option<BoardWriteEmbeddingOutput> {
+    use BoardWriteEmbedFailureOutput as Wire;
+    match work.board_write_embedding(node).await {
+        Ok(report) => report.map(Into::into),
         Err(error) => Some(BoardWriteEmbeddingOutput {
             node_id: node.id.to_string(),
             version: None,
@@ -8105,6 +8115,30 @@ mod tests {
     const CARD: &str = "card-a";
     const AGENT: &str = "agent-a";
 
+    #[test]
+    fn pending_embedding_status_serializes_without_failure_reason() {
+        for failure in [Some(hylla_work::BoardWriteEmbedFailure::Pending), None] {
+            let pending = failure.is_some();
+            let report = BoardWriteEmbeddingOutput::from(hylla_work::BoardWriteEmbedding {
+                node_id: serde_json::from_value(serde_json::json!("hylla.work@main/card/pending"))
+                    .expect("node id"),
+                version: Some(7),
+                failure,
+            });
+            let value = serde_json::to_value(report).expect("serialize status");
+            assert_eq!(value["node_id"], "hylla.work@main/card/pending");
+            assert_eq!(value["version"], 7);
+            assert_eq!(
+                value["failure"],
+                if pending {
+                    serde_json::json!({ "kind": "pending" })
+                } else {
+                    serde_json::Value::Null
+                }
+            );
+        }
+    }
+
     async fn work_graph(dir: &tempfile::TempDir) -> WorkGraph {
         let mut cascade = Cascade::new();
         cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("definition"));
@@ -10830,14 +10864,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn saved_card_reply_carries_its_embedding_failure() {
+    async fn saved_card_reply_is_pending_and_a_later_provider_failure_stays_loud() {
+        let provider = hylla_test_support::fixture_server::spawn_bag_of_words_embeddings_server(
+            8,
+            Some(1),
+            "refuse-this-input",
+        );
         let dir = tempfile::tempdir().expect("tempdir");
         let mut orch = board_server(&dir).await;
         let settings = orch.settings.as_ref().expect("settings").clone();
         settings
             .board_search_set(&hylla_settings::BoardSearchSettings {
                 embeddings: true,
-                embedding_model: Some("missing_board_model".to_owned()),
+                embedding_model: Some("embed_board".to_owned()),
                 similarity_threshold: Some(0.3),
                 keyword_weight: 1.0,
                 vector_weight: 1.0,
@@ -10847,12 +10886,37 @@ mod tests {
             .expect("enable declared slot");
         let mut cascade = Cascade::new();
         hylla_config::push_shipped_defaults(&mut cascade).expect("defaults");
+        for (key, value) in [
+            (
+                "models.embed_board",
+                serde_json::json!({
+                    "model": "loopback/fixture-embed", "embedding_dim": 8,
+                    "max_input_tokens": 8192, "tokenizer": "cl100k_base"
+                }),
+            ),
+            (
+                "providers.loopback",
+                serde_json::json!({
+                    "base_url": format!("{}/v1", provider.base_url), "auth_mode": "none",
+                    "timeout_ms": 5000, "connect_timeout_ms": 2000
+                }),
+            ),
+        ] {
+            settings
+                .setting_set(key, &value)
+                .await
+                .expect("persist declaration");
+        }
+        cascade.push(settings.declared_layer().await.expect("declarations"));
         let work = orch
             .work_for("test")
             .expect("work")
             .clone()
-            .with_board_write_embeddings(settings, cascade)
+            .with_board_write_embeddings(settings.clone(), cascade.clone())
             .expect("write bounds");
+        work.stop_board_write_embeddings()
+            .await
+            .expect("pause consumer before saving");
         orch = orch.with_work(work);
         let output = orch
             .run_card_create(CardCreateParams {
@@ -10869,10 +10933,19 @@ mod tests {
                 links: Vec::new(),
             })
             .await
-            .expect("embedding failure keeps the saved write");
-        let report = output.embedding.expect("failure in reply");
+            .expect("durable admission keeps the saved write");
+        let report = output.embedding.expect("pending status in reply");
         assert_eq!(report.node_id, output.node_id);
-        assert!(report.failure.is_some(), "missing model cannot be ready");
+        assert_eq!(report.version, None);
+        assert!(matches!(
+            report.failure,
+            Some(BoardWriteEmbedFailureOutput::Pending)
+        ));
+        assert_eq!(
+            provider.calls.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "saving never calls the provider"
+        );
         let work = orch.work_for("test").expect("work");
         let saved = work
             .node(
@@ -10883,6 +10956,53 @@ mod tests {
             .await
             .expect("saved item");
         assert_eq!(saved.body, "Keep this item");
+        let resumed = work
+            .clone()
+            .with_board_write_embeddings(settings, cascade)
+            .expect("resume durable consumer");
+        let error = resumed
+            .prepare_board_embeddings()
+            .await
+            .expect_err("provider returns 503");
+        assert!(
+            matches!(error, hylla_work::BoardWriteEmbedFailure::Failed { .. }),
+            "{error:?}"
+        );
+        assert!(provider.calls.load(std::sync::atomic::Ordering::SeqCst) > 0);
+        let failed = resumed
+            .board_write_embedding(&saved)
+            .await
+            .expect("status")
+            .expect("durable failure status");
+        assert_eq!(failed.node_id, saved.id);
+        assert_eq!(
+            failed.version,
+            Some(
+                resumed
+                    .node_version(&saved.id)
+                    .await
+                    .expect("committed version")
+                    .window
+                    .version_start
+                    .value()
+            )
+        );
+        assert!(matches!(
+            failed.failure,
+            Some(hylla_work::BoardWriteEmbedFailure::Failed { .. })
+        ));
+        assert_eq!(
+            resumed
+                .node(&saved.id)
+                .await
+                .expect("saved after failure")
+                .body,
+            "Keep this item"
+        );
+        resumed
+            .stop_board_write_embeddings()
+            .await
+            .expect("stop consumer");
     }
 
     const PHONE_TOKEN: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";

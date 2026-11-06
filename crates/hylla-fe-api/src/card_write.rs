@@ -593,6 +593,7 @@ impl From<hylla_work::BoardWriteEmbedding> for crate::dto::BoardWriteEmbedding {
             node_id: report.node_id.as_str().to_owned(),
             version: report.version,
             failure: report.failure.map(|failure| match failure {
+                Core::Pending => Wire::Pending,
                 Core::Declaration { reason } => Wire::Declaration { reason },
                 Core::Timeout { timeout_ms } => Wire::Timeout { timeout_ms },
                 Core::Failed { reason } => Wire::Failed { reason },
@@ -888,6 +889,35 @@ mod tests {
     use super::*;
     use crate::dto::KanbanCopyOf;
     use crate::work_board::{attachment_trust, declared_columns, kanban_card};
+
+    #[test]
+    fn pending_embedding_status_serializes_without_failure_reason() {
+        for failure in [Some(hylla_work::BoardWriteEmbedFailure::Pending), None] {
+            let pending = failure.is_some();
+            let report = crate::dto::BoardWriteEmbedding::from(hylla_work::BoardWriteEmbedding {
+                node_id: serde_json::from_value(serde_json::json!("hylla.work@main/card/pending"))
+                    .expect("node id"),
+                version: Some(7),
+                failure,
+            });
+            let value = serde_json::to_value(&report).expect("serialize status");
+            assert_eq!(value["node_id"], "hylla.work@main/card/pending");
+            assert_eq!(value["version"], 7);
+            assert_eq!(
+                value["failure"],
+                if pending {
+                    serde_json::json!({ "kind": "pending" })
+                } else {
+                    serde_json::Value::Null
+                }
+            );
+            assert_eq!(
+                serde_json::from_value::<crate::dto::BoardWriteEmbedding>(value)
+                    .expect("deserialize status"),
+                report
+            );
+        }
+    }
 
     async fn work() -> WorkGraph {
         let storage = SqliteStorage::open_in_memory().await.expect("open");

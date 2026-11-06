@@ -9,6 +9,7 @@ use std::process::Stdio;
 
 use serde_json::{Value, json};
 
+mod serve_embed;
 mod settings_approval;
 mod settings_rows;
 
@@ -306,7 +307,11 @@ fn turning_embeddings_on_offers_and_serves_vector_and_mixed() {
     let written = ok(dir, (tool, params));
     let written = &written["result"]["structuredContent"];
     assert!(written["embedding"].is_object(), "{written}");
-    assert!(written["embedding"]["failure"].is_null(), "{written}");
+    assert!(
+        written["embedding"]["failure"].is_null()
+            || written["embedding"]["failure"]["kind"] == json!("pending"),
+        "{written}"
+    );
     let comment = ok(
         dir,
         (
@@ -319,7 +324,11 @@ fn turning_embeddings_on_offers_and_serves_vector_and_mixed() {
     );
     let comment = &comment["result"]["structuredContent"];
     assert!(comment["embedding"].is_object(), "{comment}");
-    assert!(comment["embedding"]["failure"].is_null(), "{comment}");
+    assert!(
+        comment["embedding"]["failure"].is_null()
+            || comment["embedding"]["failure"]["kind"] == json!("pending"),
+        "{comment}"
+    );
     let edited = ok(
         dir,
         (
@@ -332,10 +341,17 @@ fn turning_embeddings_on_offers_and_serves_vector_and_mixed() {
     );
     let edited = &edited["result"]["structuredContent"];
     assert!(edited["embedding"].is_object(), "{edited}");
-    assert!(edited["embedding"]["failure"].is_null(), "{edited}");
-    assert_ne!(
-        edited["embedding"]["version"],
-        written["embedding"]["version"]
+    assert!(
+        edited["embedding"]["failure"].is_null()
+            || edited["embedding"]["failure"]["kind"] == json!("pending"),
+        "{edited}"
+    );
+    assert_eq!(edited["node_id"], written["node_id"]);
+    serve_embed::wait_for_vector(
+        dir,
+        None,
+        json!({"query":"pelicans", "mode":"vector", "columns":["running"]}),
+        "write-vector",
     );
     tokio::runtime::Runtime::new()
         .expect("runtime")
@@ -386,12 +402,12 @@ fn turning_embeddings_on_offers_and_serves_vector_and_mixed() {
     let vector = &vector["result"]["structuredContent"];
     assert_eq!(vector["cards"][0]["card_id"], json!("heron"), "{vector}");
     assert_eq!(vector["matched"], json!(1), "{vector}");
-    // The first meaning search embeds what was not yet embedded; the next
-    // embeds nothing.
-    assert!(
-        vector["filtered"]["embedded_now"].as_u64() >= Some(1),
-        "{vector}"
+    assert_eq!(
+        vector["filtered"]["embedded_now"],
+        json!(0),
+        "search must not embed: {vector}"
     );
+    assert_eq!(vector["filtered"]["not_yet_embedded"], json!(0), "{vector}");
 
     let mixed = ok(
         dir,

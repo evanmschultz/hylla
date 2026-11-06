@@ -329,10 +329,11 @@ fn verify_embedding_rows(dir: &tempfile::TempDir, manifest: &Manifest, populated
 
 fn verify_calls(calls: &[EmbeddingsCall], manifest: &Manifest) {
     assert_eq!(calls.len(), 1 + manifest.len().div_ceil(BATCH_ITEMS));
-    assert_eq!(calls[0].inputs, vec![QUERY]);
+    assert_eq!(calls.last().expect("query").inputs, vec![QUERY]);
     assert!(calls.iter().all(|c| c.model == FIXTURE_MODEL));
-    assert!(calls[1..].iter().all(|c| c.inputs.len() == BATCH_ITEMS));
-    let sent: Vec<_> = calls[1..]
+    let batches = &calls[..calls.len() - 1];
+    assert!(batches.iter().all(|c| c.inputs.len() == BATCH_ITEMS));
+    let sent: Vec<_> = batches
         .iter()
         .flat_map(|c| c.inputs.iter().cloned())
         .collect();
@@ -514,6 +515,13 @@ async fn immediate_provider_cold_and_warm_distributions_at_30_and_3000_cards() {
                 assert!(calls.lock().expect("request log").is_empty());
                 let query = cold_mode.query();
                 let start = Instant::now();
+                let work = embedding_work(&work, &url, 8192, NonZeroUsize::new(BATCH_ITEMS)).await;
+                work.prepare_board_embeddings()
+                    .await
+                    .expect("cold durable preparation");
+                work.stop_board_write_embeddings()
+                    .await
+                    .expect("join cold preparation");
                 let cold = work
                     .search_board(&query, Some(&vectors))
                     .await
@@ -521,7 +529,8 @@ async fn immediate_provider_cold_and_warm_distributions_at_30_and_3000_cards() {
                 let elapsed = start.elapsed();
                 let requests = calls.lock().expect("request log").len();
                 cold_mode.verify(&cold, &manifest);
-                assert_eq!(cold.report.embedded_now, pieces);
+                assert_eq!(cold.report.embedded_now, 0);
+                assert_eq!(manifest.len(), pieces);
                 verify_embedding_rows(&dir, &manifest, true);
                 verify_calls(&calls.lock().expect("request log"), &manifest);
                 cold_samples[mode_index].record(elapsed, requests);
@@ -592,8 +601,15 @@ async fn delayed_successful_batches_outlive_fixture_budget_then_mixed_is_query_o
     verify_embedding_rows(&dir, &manifest, false);
     assert!(calls.lock().expect("request log").is_empty());
 
-    // Await the real operation: an outer watchdog would measure its own cancellation.
+    // Preparation owns provider catch-up; search owns only the query.
     let start = Instant::now();
+    let work = embedding_work(&work, &url, 8192, NonZeroUsize::new(BATCH_ITEMS)).await;
+    work.prepare_board_embeddings()
+        .await
+        .expect("durable preparation");
+    work.stop_board_write_embeddings()
+        .await
+        .expect("join preparation");
     let page = work
         .search_board(&mixed(), Some(&vectors))
         .await
@@ -601,7 +617,8 @@ async fn delayed_successful_batches_outlive_fixture_budget_then_mixed_is_query_o
     let elapsed = start.elapsed();
     verify_page(&page, &manifest, false);
     verify_embedding_rows(&dir, &manifest, true);
-    assert_eq!(page.report.embedded_now, PIECES);
+    assert_eq!(page.report.embedded_now, 0);
+    assert_eq!(manifest.len(), PIECES);
     verify_calls(&calls.lock().expect("request log"), &manifest);
     let durations = delays.lock().expect("delay log").clone();
     eprintln!(
@@ -655,23 +672,37 @@ async fn failed_cold_batch_retries_all_pieces_then_mixed_becomes_query_only() {
     let vectors = BoardVectors::open(&work, &cascade(), model(&url), KEEP_ALL)
         .await
         .expect("vectors");
+    let work = embedding_work(&work, &url, 8192, NonZeroUsize::new(BATCH_ITEMS)).await;
     let error = work
-        .search_board(&mixed(), Some(&vectors))
+        .prepare_board_embeddings()
         .await
         .expect_err("third request fails");
-    assert!(matches!(error, WorkError::Embedding { .. }), "{error:?}");
+    assert!(
+        matches!(error, hylla_work::BoardWriteEmbedFailure::Failed { .. }),
+        "{error:?}"
+    );
+    work.stop_board_write_embeddings()
+        .await
+        .expect("join failed preparation");
     assert_eq!(calls.lock().expect("request log").len(), 3);
     verify_embedding_rows(&dir, &manifest, false);
 
+    let work = embedding_work(&work, &url, 8192, NonZeroUsize::new(BATCH_ITEMS)).await;
+    work.prepare_board_embeddings()
+        .await
+        .expect("retry durable preparation");
+    work.stop_board_write_embeddings()
+        .await
+        .expect("join retry");
     let retry = work
         .search_board(&mixed(), Some(&vectors))
         .await
-        .expect("retry cold search");
+        .expect("query after retry");
     verify_embedding_rows(&dir, &manifest, true);
     verify_page(&retry, &manifest, false);
     assert_eq!(
-        retry.report.embedded_now, PIECES,
-        "failed attempt published no partial cache"
+        retry.report.embedded_now, 0,
+        "durable retry completed before search"
     );
     {
         let log = calls.lock().expect("request log");

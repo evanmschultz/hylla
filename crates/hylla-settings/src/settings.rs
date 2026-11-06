@@ -219,6 +219,18 @@ impl SettingsDb {
         )
     }
 
+    /// Current stored declarations with the host's defaults and environment
+    /// precedence, so changes take effect without a restart.
+    ///
+    /// # Errors
+    /// As [`Self::declared_layer`].
+    pub async fn current_cascade(
+        &self,
+        host: &hylla_config::Cascade,
+    ) -> Result<hylla_config::Cascade, SettingsError> {
+        Ok(host.with_settings_layer(self.declared_layer().await?))
+    }
+
     /// [`Self::declared_layer`] with every `models.*` and `providers.*` row
     /// that does not read left out and handed back by name, for a host that
     /// starts whatever its embedding declarations' state.
@@ -766,6 +778,41 @@ mod tests {
                 if matches!(source.as_ref(), hylla_config::ConfigError::InvalidSettingsRow { key, .. } if key == "storage")),
             "{err:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn current_cascade_refreshes_rows_preserving_environment_and_refusing_malformed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = SettingsDb::open(&settings_path(&dir)).await.expect("open");
+        let mut host = hylla_config::Cascade::new();
+        host.push(hylla_config::Layer::defaults("[weights]\nucb_c = 1.0").unwrap());
+        db.setting_set("weights", &json!({"ucb_c": 2.0}))
+            .await
+            .unwrap();
+        host.push(db.declared_layer().await.unwrap());
+        let stale = host.clone();
+        db.setting_set("weights", &json!({"ucb_c": 3.0}))
+            .await
+            .unwrap();
+        let current = db.current_cascade(&host).await.unwrap();
+        assert_eq!(current.resolve::<f64>("weights.ucb_c").unwrap().value, 3.0);
+        host.push(hylla_config::Layer::from_pairs(
+            [("HYLLA_WEIGHTS__UCB_C".into(), "4.0".into())].into_iter(),
+        ));
+        let current = db.current_cascade(&host).await.unwrap();
+        assert_eq!(current.resolve::<f64>("weights.ucb_c").unwrap().value, 4.0);
+        db.setting_delete("weights").await.unwrap();
+        let current = db.current_cascade(&current).await.unwrap();
+        assert_eq!(current.resolve::<f64>("weights.ucb_c").unwrap().value, 4.0);
+        let current = db.current_cascade(&stale).await.unwrap();
+        assert_eq!(current.resolve::<f64>("weights.ucb_c").unwrap().value, 1.0);
+        db.setting_set("storage", &json!({"db_pth": "/x"}))
+            .await
+            .unwrap();
+        assert!(matches!(
+            db.current_cascade(&host).await,
+            Err(SettingsError::UnreadableDeclaration { .. })
+        ));
     }
 
     /// Every row lands, a stored one replaced, and each reads back as written.

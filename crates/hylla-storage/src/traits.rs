@@ -2992,6 +2992,18 @@ pub trait Storage: Send + Sync {
         Err(StorageError::WorkReceiptProjectionUnsupported)
     }
 
+    /// Commits a Work forward CAS, addressed metadata and embedding intent atomically.
+    /// An adapter without durable admission must refuse before writing the item.
+    async fn apply_work_embedding_forward(
+        &self,
+        _cs: ChangeSet,
+        _expect: CasExpectation,
+        _routes: &[WorkAddressedRoute],
+        _declaration: &crate::WorkEmbeddingDeclarationId,
+    ) -> Result<ApplyReport, StorageError> {
+        Err(StorageError::WorkEmbeddingJobUnsupported)
+    }
+
     /// Reads the addressed-metadata source generation and readiness.
     async fn work_addressed_projection_state(
         &self,

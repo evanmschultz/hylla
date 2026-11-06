@@ -14,6 +14,7 @@ use hylla_work::{
 fn cascade() -> Cascade {
     let mut cascade = Cascade::new();
     cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("storage definition"));
+    hylla_config::push_shipped_defaults(&mut cascade).expect("shipped resource bounds");
     cascade
 }
 
@@ -57,7 +58,7 @@ async fn settings(embeddings_on: bool) -> SettingsDb {
     db
 }
 
-/// Successful provider calls still consume the whole search's declared budget.
+/// Query embedding consumes the declared search budget; item preparation does not.
 #[tokio::test]
 async fn declared_search_deadline_bounds_successful_embedding_batches() {
     use std::time::{Duration, Instant};
@@ -65,8 +66,6 @@ async fn declared_search_deadline_bounds_successful_embedding_batches() {
     use hylla_test_support::fixture_server::{
         EmbeddingsReply, bag_of_words_vector, spawn_embeddings_server,
     };
-    use hylla_work::{BoardEmbedder, BoardVectors};
-
     const CARDS: usize = 6;
     const DIM: usize = 16;
     const DELAY_MS: u64 = 60;
@@ -107,8 +106,15 @@ async fn declared_search_deadline_bounds_successful_embedding_batches() {
         })
         .await
         .expect("explicit search budget");
-        let (url, calls) = spawn_embeddings_server(|call| {
-            std::thread::sleep(Duration::from_millis(DELAY_MS));
+        let (entered, mut entries) = tokio::sync::mpsc::unbounded_channel();
+        let (url, calls) = spawn_embeddings_server(move |call| {
+            // A cancelled request can enter HTTP without completing its response.
+            entered
+                .send(call.inputs.clone())
+                .expect("HTTP entry receiver");
+            if call.inputs.len() == 1 && call.inputs[0] == "plover" {
+                std::thread::sleep(Duration::from_millis(DEADLINE_MS + DELAY_MS));
+            }
             EmbeddingsReply::Vectors(
                 call.inputs
                     .iter()
@@ -127,11 +133,50 @@ async fn declared_search_deadline_bounds_successful_embedding_batches() {
             ))
             .expect("loopback embedding declaration"),
         );
-        let embedder =
-            BoardEmbedder::resolve(&declared, "embed_board").expect("production embedding route");
-        let _vectors = BoardVectors::open(&work, &declared, embedder, -1.0)
+        db.setting_set(
+            "models.embed_board",
+            &serde_json::json!({
+                "model": "fx/deadline-fixture", "embedding_dim": DIM,
+                "max_input_tokens": 8192, "tokenizer": "cl100k_base",
+                "max_batch_tokens": 100000, "max_batch_items": 1,
+            }),
+        )
+        .await
+        .expect("accepted model declaration");
+        db.setting_set(
+            "providers.fx",
+            &serde_json::json!({
+                "base_url": format!("{url}/v1"), "auth_mode": "none",
+                "timeout_ms": REQUEST_TIMEOUT_MS, "connect_timeout_ms": REQUEST_TIMEOUT_MS,
+            }),
+        )
+        .await
+        .expect("accepted provider declaration");
+        declared.push(db.declared_layer().await.expect("accepted declarations"));
+        let work = work
+            .with_board_write_embeddings(db.clone(), declared.clone())
+            .expect("durable consumer");
+        work.prepare_board_embeddings()
             .await
-            .expect("initialize empty vector index");
+            .expect("publish item coverage");
+        work.stop_board_write_embeddings()
+            .await
+            .expect("join consumer");
+        {
+            let mut log = calls.lock().expect("HTTP request log");
+            assert_eq!(log.len(), CARDS, "six one-item preparation requests");
+            assert!(
+                log.iter()
+                    .all(|call| call.inputs.len() == 1 && call.inputs[0] != "plover")
+            );
+            log.clear();
+        }
+        for _ in 0..CARDS {
+            let input = entries.try_recv().expect("preparation HTTP entry");
+            assert_eq!(input.len(), 1);
+            assert_ne!(input[0], "plover");
+        }
+        assert!(entries.try_recv().is_err(), "no extra preparation HTTP");
 
         // No outer timeout: only the production entry can enforce this declaration.
         let started = Instant::now();
@@ -144,6 +189,13 @@ async fn declared_search_deadline_bounds_successful_embedding_batches() {
         .await;
         let elapsed = started.elapsed();
         eprintln!("declared search deadline: budget_ms={budget_ms} elapsed={elapsed:?}");
+        assert_eq!(
+            entries
+                .try_recv()
+                .expect("query reached external HTTP boundary"),
+            vec!["plover"],
+        );
+        assert!(entries.try_recv().is_err(), "search sends only its query");
         if budget_ms == CONTROL_MS {
             let answer =
                 result.expect("sufficient declared budget accepts delayed successful batches");
@@ -151,7 +203,7 @@ async fn declared_search_deadline_bounds_successful_embedding_batches() {
             assert_eq!(answer.matched, CARDS);
             assert!(!answer.truncated);
             let log = calls.lock().expect("HTTP request log");
-            assert_eq!(log.len(), CARDS + 1, "one query and six one-item batches");
+            assert_eq!(log.len(), 1, "search embeds only its query");
             assert!(log.iter().all(|call| call.inputs.len() == 1));
             assert_eq!(log[0].inputs, vec!["plover"]);
             assert!(
@@ -164,8 +216,8 @@ async fn declared_search_deadline_bounds_successful_embedding_batches() {
             assert!(rendered.contains("search_deadline_ms"), "{rendered}");
             assert!(rendered.to_lowercase().contains("elapsed"), "{rendered}");
             assert!(
-                !calls.lock().expect("HTTP request log").is_empty(),
-                "the deadline case must reach the successful external HTTP boundary"
+                elapsed >= Duration::from_millis(DEADLINE_MS),
+                "deadline refusal must consume the declared search budget"
             );
         }
     }
@@ -385,6 +437,331 @@ async fn an_unreadable_setting_row_leaves_keyword_search_and_refuses_the_rest_na
             "the declaration's to fix, never a host fault"
         );
     }
+}
+
+async fn attached_keyword_fixture_with_tokenizer(
+    tokenizer_declared: bool,
+) -> (
+    tempfile::TempDir,
+    WorkGraph,
+    SettingsDb,
+    Cascade,
+    std::sync::Arc<std::sync::Mutex<Vec<hylla_test_support::fixture_server::EmbeddingsCall>>>,
+) {
+    use hylla_test_support::fixture_server::{
+        EmbeddingsReply, bag_of_words_vector, spawn_embeddings_server,
+    };
+
+    let dir = tempfile::tempdir().expect("fresh work database");
+    let work = board(&dir, 1).await;
+    let db = settings(true).await;
+    let (url, calls) = spawn_embeddings_server(|call| {
+        EmbeddingsReply::Vectors(
+            call.inputs
+                .iter()
+                .map(|text| bag_of_words_vector(text, 16))
+                .collect(),
+        )
+    });
+    let mut model = serde_json::json!({
+        "model": "fx/keyword-availability", "embedding_dim": 16,
+        "max_input_tokens": 8192,
+        "max_batch_tokens": 100000, "max_batch_items": 1,
+    });
+    if tokenizer_declared {
+        model["tokenizer"] = serde_json::json!("cl100k_base");
+    }
+    db.setting_set("models.embed_board", &model)
+        .await
+        .expect("model declaration");
+    db.setting_set(
+        "providers.fx",
+        &serde_json::json!({
+            "base_url": format!("{url}/v1"), "auth_mode": "none",
+            "timeout_ms": 2000, "connect_timeout_ms": 2000,
+        }),
+    )
+    .await
+    .expect("provider declaration");
+    let mut declared = cascade();
+    declared.push(Layer::defaults(WEIGHTS_DEFAULTS_TOML).expect("ranking declaration"));
+    declared.push(db.declared_layer().await.expect("settings declarations"));
+    let work = work
+        .with_board_write_embeddings(db.clone(), declared.clone())
+        .expect("attach production consumer");
+    assert!(work.board_write_embeddings_attached());
+    // Keep the real attached readiness path without an unrelated background preparation turn.
+    work.stop_board_write_embeddings()
+        .await
+        .expect("quiesce consumer before fault injection");
+    (dir, work, db, declared, calls)
+}
+
+#[tokio::test]
+async fn attached_host_malformed_board_search_keeps_keyword_hits_without_provider_calls() {
+    let (_dir, work, db, declared, calls) = attached_keyword_fixture_with_tokenizer(true).await;
+    let control = search_board_as_declared(
+        &work,
+        Some(&db),
+        Some(&declared),
+        asking(SearchMode::Keyword),
+    )
+    .await
+    .expect("valid declaration control");
+    assert_eq!(
+        control
+            .cards
+            .iter()
+            .map(|hit| hit.key.as_str())
+            .collect::<Vec<_>>(),
+        vec!["c00"]
+    );
+    assert!(calls.lock().expect("HTTP log").is_empty());
+
+    const PRIVATE_MARKER: &str = "malformed-private-provider-payload";
+    db.setting_set(
+        BOARD_SEARCH_KEY,
+        &serde_json::json!({"embeddings": PRIVATE_MARKER}),
+    )
+    .await
+    .expect("malformed row at the actual settings boundary");
+    for mode in [SearchMode::Vector, SearchMode::Mixed] {
+        let error = search_board_as_declared(&work, Some(&db), Some(&declared), asking(mode))
+            .await
+            .expect_err("meaning modes must refuse malformed declarations");
+        assert!(
+            matches!(&error, BoardSearchRefusal::Settings(source)
+            if matches!(**source, hylla_settings::SettingsError::UnreadableBoardSearch { .. })),
+            "{error:?}"
+        );
+        assert!(error.to_string().contains(BOARD_SEARCH_KEY), "{error}");
+    }
+    let result = search_board_as_declared(
+        &work,
+        Some(&db),
+        Some(&declared),
+        asking(SearchMode::Keyword),
+    )
+    .await;
+    assert!(
+        calls.lock().expect("HTTP log").is_empty(),
+        "neither item nor query embedding is allowed"
+    );
+    let answer =
+        result.expect("an attached host must keep keyword search when board.search is malformed");
+    assert_eq!(
+        answer
+            .cards
+            .iter()
+            .map(|hit| hit.key.as_str())
+            .collect::<Vec<_>>(),
+        vec!["c00"]
+    );
+    assert_eq!((answer.matched, answer.truncated), (1, false));
+    assert_eq!(answer.modes, vec![SearchMode::Keyword]);
+    assert_eq!(
+        answer.filtered.not_yet_embedded, None,
+        "an unreadable declaration cannot establish a pending count"
+    );
+    let serialized = serde_json::to_value(&answer.filtered).expect("wire report");
+    assert!(
+        serialized["not_yet_embedded"].is_null(),
+        "unknown is not zero"
+    );
+    let notice = answer
+        .filtered
+        .embedding_status
+        .expect("safe unavailable-readiness notice");
+    let plain = notice.to_lowercase();
+    assert!(
+        plain.contains("meaning") && plain.contains("keyword"),
+        "{notice}"
+    );
+    assert!(
+        plain.contains("unavailable") || plain.contains("failed"),
+        "{notice}"
+    );
+    assert!(
+        !notice.contains(PRIVATE_MARKER),
+        "raw declaration values must not leak"
+    );
+    assert!(!notice.contains("http"), "provider details must not leak");
+}
+
+#[tokio::test]
+async fn attached_host_missing_tokenizer_keeps_saved_keyword_hit_with_unknown_readiness() {
+    for tokenizer_declared in [true, false] {
+        let (_dir, work, db, declared, calls) =
+            attached_keyword_fixture_with_tokenizer(tokenizer_declared).await;
+        let identity = db.board_embedding_identity().await;
+        if tokenizer_declared {
+            identity.expect("valid tokenizer declaration control");
+        } else {
+            assert!(
+                matches!(
+                    identity,
+                    Err(hylla_settings::BoardEmbeddingPublicationError::MissingTokenizer)
+                ),
+                "the actual settings identity participant must reject the absent tokenizer"
+            );
+        }
+        let columns = DeclaredColumns::new(["backlog"]).expect("columns");
+        work.create_card(
+            NewCard {
+                key: "saved-with-tokenizer-declaration".to_owned(),
+                author: Author::new("person").expect("author"),
+                title: "plover tokenizer canary".to_owned(),
+                column: "backlog".to_owned(),
+                body: "saved even when meaning search cannot be prepared".to_owned(),
+                to: Vec::new(),
+            },
+            &columns,
+        )
+        .await
+        .expect("invalid meaning-search declaration must not undo a save");
+        let result = search_board_as_declared(
+            &work,
+            Some(&db),
+            Some(&declared),
+            asking(SearchMode::Keyword),
+        )
+        .await;
+        assert!(
+            calls.lock().expect("HTTP log").is_empty(),
+            "save and keyword readiness must not call the provider"
+        );
+        let answer = result
+            .expect("absent tokenizer must not turn keyword readiness into a storage failure");
+        let mut keys = answer
+            .cards
+            .iter()
+            .map(|hit| hit.key.as_str())
+            .collect::<Vec<_>>();
+        keys.sort_unstable();
+        assert_eq!(keys, vec!["c00", "saved-with-tokenizer-declaration"]);
+        assert_eq!((answer.matched, answer.truncated), (2, false));
+        if tokenizer_declared {
+            assert_eq!(
+                answer.filtered.not_yet_embedded,
+                Some(2),
+                "valid declaration establishes pending coverage"
+            );
+        } else {
+            assert_eq!(answer.filtered.not_yet_embedded, None);
+            let wire = serde_json::to_value(&answer.filtered).expect("wire report");
+            assert!(
+                wire["not_yet_embedded"].is_null(),
+                "unknown readiness is explicitly null, not zero"
+            );
+            assert!(
+                wire.as_object()
+                    .expect("report object")
+                    .contains_key("not_yet_embedded")
+            );
+            let notice = answer
+                .filtered
+                .embedding_status
+                .expect("safe unavailable-readiness notice");
+            let plain = notice.to_lowercase();
+            assert!(
+                plain.contains("meaning") && plain.contains("keyword"),
+                "{notice}"
+            );
+            assert!(
+                plain.contains("unavailable") || plain.contains("failed"),
+                "{notice}"
+            );
+            for private in [
+                "http",
+                "fx/keyword-availability",
+                "Storage",
+                "MissingTokenizer",
+            ] {
+                assert!(
+                    !notice.contains(private),
+                    "raw provider or backend detail must not leak: {notice}"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn attached_host_missing_tokenizer_refuses_vector_and_mixed_with_typed_declaration_error() {
+    let (_control_dir, _control_work, control_db, control_declared, control_calls) =
+        attached_keyword_fixture_with_tokenizer(true).await;
+    control_db
+        .board_embedding_identity()
+        .await
+        .expect("valid identity control");
+    hylla_work::BoardEmbedder::resolve(&control_declared, "embed_board")
+        .expect("valid query model control");
+    assert!(control_calls.lock().expect("control HTTP log").is_empty());
+
+    let (_dir, work, db, declared, calls) = attached_keyword_fixture_with_tokenizer(false).await;
+    for mode in [SearchMode::Vector, SearchMode::Mixed] {
+        let error = search_board_as_declared(&work, Some(&db), Some(&declared), asking(mode))
+            .await
+            .expect_err("meaning search must refuse the absent tokenizer before coverage or HTTP");
+        assert!(
+            matches!(&error, BoardSearchRefusal::Model(source)
+            if matches!(source.as_ref(), hylla_ingest::ContentRuntimeError::MissingTokenizer { algo }
+                if algo == "embed_board")),
+            "{mode:?}: {error:?}"
+        );
+        assert!(
+            error.to_string().contains("models.embed_board.tokenizer"),
+            "{error}"
+        );
+    }
+    assert!(
+        calls.lock().expect("HTTP log").is_empty(),
+        "neither query nor item embedding is allowed"
+    );
+}
+
+#[tokio::test]
+async fn attached_host_keyword_readiness_store_failure_is_not_silenced() {
+    let (dir, work, db, declared, calls) = attached_keyword_fixture_with_tokenizer(true).await;
+    let control = search_board_as_declared(
+        &work,
+        Some(&db),
+        Some(&declared),
+        asking(SearchMode::Keyword),
+    )
+    .await
+    .expect("healthy store control");
+    assert_eq!(control.cards.len(), 1);
+    let path = dir.path().join("work.db");
+    let store = hylla_storage_sqlite::SqliteStorage::open_local(&path)
+        .await
+        .expect("real adapter");
+    store
+        .configure_embedding_dim(std::num::NonZeroU32::new(16).expect("dimension"))
+        .expect("declare dimension");
+    store
+        .ensure_vector_schema()
+        .await
+        .expect("readiness schema");
+    let connection = rusqlite::Connection::open(&path).expect("owned fault connection");
+    connection
+        .execute_batch(
+            "ALTER TABLE work_embedding_coverage RENAME COLUMN result_uuid TO fault_result_uuid",
+        )
+        .expect("inject a real readiness read failure without removing the board");
+    let error = search_board_as_declared(
+        &work,
+        Some(&db),
+        Some(&declared),
+        asking(SearchMode::Keyword),
+    )
+    .await
+    .expect_err("work-store failures must remain loud, unlike invalid embedding declarations");
+    assert!(matches!(error, BoardSearchRefusal::Work(_)), "{error:?}");
+    assert!(
+        calls.lock().expect("HTTP log").is_empty(),
+        "keyword never calls the provider"
+    );
 }
 
 /// Through the one function every surface calls: 45 matches page 20 at a

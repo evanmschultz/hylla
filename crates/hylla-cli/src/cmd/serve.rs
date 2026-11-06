@@ -63,11 +63,19 @@ impl RuntimeWorkflowControl {
         use hylla_runtime::admission::AdmissionError;
         use hylla_runtime::run::DeclaredRunError;
         use hylla_workflow::EngineError;
-        let run = match &err {
-            DeclaredRunError::Unaudited { report, .. } => Some(Self::output((**report).clone())),
+        // Cleanup must not erase the drive's disposition or change its refusal kind.
+        let mut primary = &err;
+        while let DeclaredRunError::DriveAndShutdown { primary: inner, .. } = primary {
+            primary = inner;
+        }
+        let run = match primary {
+            DeclaredRunError::Unaudited { report, .. }
+            | DeclaredRunError::ReportShutdown { report, .. } => {
+                Some(Self::output((**report).clone()))
+            }
             _ => None,
         };
-        let refusal = match &err {
+        let refusal = match primary {
             DeclaredRunError::Unaudited { .. } | DeclaredRunError::FailedUnaudited { .. } => {
                 WorkflowRefusal::Unaudited
             }
@@ -333,9 +341,20 @@ async fn refuse_a_pin_that_sees_nothing(
 pub async fn run(env: &common::HostEnv, args: &ServeArgs) -> anyhow::Result<()> {
     let server = build_server(env, args).await?;
     tracing::info!("hylla: serving MCP over stdio");
-    hylla_mcp::serve_stdio(server)
+    // This process owns the graph. Library transports can share it and must not stop it on EOF.
+    let owner = server.clone();
+    let served = hylla_mcp::serve_stdio(server)
         .await
-        .context("serve MCP over stdio")?;
+        .context("serve MCP over stdio");
+    let stopped = owner
+        .stop_board_write_embeddings()
+        .await
+        .context("stop board embeddings after stdio disconnected");
+    if let Err(error) = &stopped {
+        tracing::error!(%error, "board embedding shutdown failed");
+    }
+    served?;
+    stopped?;
     tracing::info!("hylla: stdio client disconnected, server stopped");
     Ok(())
 }
@@ -1020,6 +1039,148 @@ mod tests {
             "the message names the run and the drive's error: {}",
             errored.message
         );
+    }
+
+    fn shutdown_failure() -> hylla_work::BoardWriteEmbedFailure {
+        hylla_work::BoardWriteEmbedFailure::Failed {
+            reason: "shutdown-join-sentinel".to_owned(),
+        }
+    }
+
+    fn shutdown_report(status: hylla_workflow::RunStatus) -> hylla_workflow::RunReport {
+        hylla_workflow::RunReport {
+            run_id: "finished-before-shutdown".to_owned(),
+            status,
+            output: serde_json::json!({}),
+            content_hash: "0123456789abcdef".to_owned(),
+            error: Some("drive-detail-sentinel".to_owned()),
+            suspended: None,
+        }
+    }
+
+    #[test]
+    fn a_shutdown_refusal_preserves_the_audited_run_disposition_over_mcp() {
+        use hylla_runtime::run::DeclaredRunError;
+        use hylla_workflow::RunStatus;
+        for (status, expected) in [
+            (RunStatus::Completed, "completed"),
+            (RunStatus::Failed, "failed"),
+            (RunStatus::Cancelled, "cancelled"),
+            (RunStatus::Suspended, "suspended"),
+        ] {
+            let refused = RuntimeWorkflowControl::refusal(DeclaredRunError::ReportShutdown {
+                report: Box::new(shutdown_report(status)),
+                shutdown: shutdown_failure(),
+            });
+            assert_eq!(refused.refusal, WorkflowRefusal::Failed);
+            assert!(refused.message.contains("shutdown-join-sentinel"));
+            let run = refused
+                .run
+                .expect("a shutdown failure must not erase a finished drive");
+            assert_eq!(run.run_id, "finished-before-shutdown");
+            assert_eq!(run.status, expected);
+            assert_eq!(run.error.as_deref(), Some("drive-detail-sentinel"));
+        }
+    }
+
+    #[test]
+    fn a_shutdown_refusal_preserves_an_unaudited_report_over_mcp() {
+        use hylla_runtime::run::DeclaredRunError;
+        let refused = RuntimeWorkflowControl::refusal(DeclaredRunError::DriveAndShutdown {
+            primary: Box::new(DeclaredRunError::Unaudited {
+                report: Box::new(shutdown_report(hylla_workflow::RunStatus::Completed)),
+                source: hylla_runtime::run_audit::RunAuditError::ByteOverflow {
+                    workflow_run_id: "finished-before-shutdown".to_owned(),
+                },
+            }),
+            shutdown: shutdown_failure(),
+        });
+        assert_eq!(refused.refusal, WorkflowRefusal::Unaudited);
+        assert!(refused.message.contains("shutdown-join-sentinel"));
+        assert!(refused.message.contains("audit report was not recorded"));
+        let run = refused
+            .run
+            .expect("the unaudited drive still returned a report");
+        assert_eq!(run.run_id, "finished-before-shutdown");
+        assert_eq!(run.status, "completed");
+    }
+
+    #[test]
+    fn a_shutdown_refusal_preserves_primary_refusal_kinds_over_mcp() {
+        use hylla_runtime::RuntimeError;
+        use hylla_runtime::admission::AdmissionError;
+        use hylla_runtime::run::DeclaredRunError;
+        use hylla_workflow::EngineError;
+        let cases = [
+            (
+                DeclaredRunError::Admission(AdmissionError::NotAdmitted),
+                WorkflowRefusal::NotAdmitted,
+            ),
+            (
+                DeclaredRunError::UnknownDefinition {
+                    workflow_id: "missing".to_owned(),
+                },
+                WorkflowRefusal::UnknownDefinition,
+            ),
+            (
+                DeclaredRunError::Runtime(Box::new(RuntimeError::Engine(
+                    EngineError::GateNotWaiting {
+                        run_id: "run".to_owned(),
+                        step_key: "gate".to_owned(),
+                        state: "answered",
+                    },
+                ))),
+                WorkflowRefusal::GateNotWaiting,
+            ),
+            (
+                DeclaredRunError::Runtime(Box::new(RuntimeError::Engine(
+                    EngineError::GateExpired {
+                        run_id: "run".to_owned(),
+                        step_key: "gate".to_owned(),
+                        deadline_ms: 1,
+                    },
+                ))),
+                WorkflowRefusal::GateExpired,
+            ),
+            (
+                DeclaredRunError::Runtime(Box::new(RuntimeError::Engine(
+                    EngineError::GateWorkflowMismatch {
+                        run_id: "run".to_owned(),
+                        step_key: "gate".to_owned(),
+                        recorded: "old".to_owned(),
+                        driven: "new".to_owned(),
+                    },
+                ))),
+                WorkflowRefusal::GateMismatch,
+            ),
+            (
+                DeclaredRunError::FailedUnaudited {
+                    run_id: "run".to_owned(),
+                    drive: Box::new(RuntimeError::Engine(EngineError::EmptyRunField {
+                        field: "branch",
+                    })),
+                    source: Box::new(hylla_runtime::run_audit::RunAuditError::ByteOverflow {
+                        workflow_run_id: "run".to_owned(),
+                    }),
+                },
+                WorkflowRefusal::Unaudited,
+            ),
+            (
+                DeclaredRunError::BoardEmbeddingShutdown(shutdown_failure()),
+                WorkflowRefusal::Failed,
+            ),
+        ];
+        for (primary, expected) in cases {
+            let primary_message = format!("{primary}");
+            let refused = RuntimeWorkflowControl::refusal(DeclaredRunError::DriveAndShutdown {
+                primary: Box::new(primary),
+                shutdown: shutdown_failure(),
+            });
+            assert_eq!(refused.refusal, expected);
+            assert!(refused.run.is_none());
+            assert!(refused.message.contains(&primary_message));
+            assert!(refused.message.contains("shutdown-join-sentinel"));
+        }
     }
 
     #[test]

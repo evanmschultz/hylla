@@ -1404,6 +1404,9 @@ pub enum WorkError {
     /// A committed item's embedding outcome could not be read.
     #[error("board embedding status could not be read: {0}")]
     BoardEmbeddingStatus(#[source] Box<hylla_settings::SettingsError>),
+    /// Current embedding identity could not be established from its declaration.
+    #[error("board embedding identity could not be read: {0}")]
+    BoardEmbeddingIdentity(#[source] Box<hylla_settings::BoardEmbeddingPublicationError>),
     /// The whole-search budget expired before publication was admitted.
     #[error(
         "board search exceeded search_deadline_ms: budget {budget_ms}ms, elapsed {elapsed_ms}ms"
@@ -2599,9 +2602,9 @@ impl WorkGraph {
         settings: hylla_settings::SettingsDb,
         cascade: Cascade,
     ) -> Result<Self, ConfigError> {
-        self.write_embeddings = Some(Arc::new(write_embed::WriteEmbeddings::new(
-            settings, cascade,
-        )?));
+        let runtime = Arc::new(write_embed::WriteEmbeddings::new(settings, cascade)?);
+        self.write_embeddings = Some(Arc::clone(&runtime));
+        runtime.start(self.clone());
         Ok(self)
     }
 
@@ -2644,20 +2647,59 @@ impl WorkGraph {
             | WorkNodeKind::Outcome => true,
             _ => false,
         };
-        if eligible
-            && runtime
-                .settings
-                .board_search()
-                .await
-                .map_err(|source| WorkError::BoardEmbeddingStatus(Box::new(source)))?
-                .is_some_and(|setting| setting.embeddings)
-        {
+        let declaration = if eligible {
+            match runtime.declaration().await {
+                Ok(declaration) => declaration,
+                Err(error) if write_embed::declaration_failure(&error) => {
+                    let report = BoardWriteEmbedding {
+                        node_id: node.id.clone(),
+                        version: Some(
+                            self.node_version(&node.id)
+                                .await?
+                                .window
+                                .version_start
+                                .value(),
+                        ),
+                        failure: Some(BoardWriteEmbedFailure::Declaration {
+                            reason: error.to_string(),
+                        }),
+                    };
+                    runtime
+                        .settings
+                        .setting_set_all(&[
+                            (
+                                key,
+                                serde_json::to_value(&report).expect("status serializes"),
+                            ),
+                            (
+                                "board.write_embedding_revision".to_owned(),
+                                serde_json::json!(uuid::Uuid::new_v4().to_string()),
+                            ),
+                        ])
+                        .await
+                        .map_err(|source| WorkError::BoardEmbeddingStatus(Box::new(source)))?;
+                    return Ok(Some(report));
+                }
+                Err(error) => return Err(error),
+            }
+        } else {
+            None
+        };
+        if declaration.is_some() {
             return Ok(Some(BoardWriteEmbedding {
                 node_id: node.id.clone(),
                 version: None,
-                failure: Some(BoardWriteEmbedFailure::Status {
-                    reason: "no embedding outcome is recorded for this saved version".to_owned(),
-                }),
+                failure: Some(
+                    match runtime
+                        .failure
+                        .lock()
+                        .expect("embedding failure lock")
+                        .clone()
+                    {
+                        Some(reason) => BoardWriteEmbedFailure::Failed { reason },
+                        None => BoardWriteEmbedFailure::Pending,
+                    },
+                ),
             }));
         }
         Ok(None)
@@ -2831,34 +2873,6 @@ impl WorkGraph {
         let path = self.path.as_deref().ok_or(WorkError::VectorsNeedAFile)?;
         let storage = Arc::new(open_sqlite_at(path, cascade).await?);
         self.over_held_index(storage, dim).await
-    }
-
-    /// A handle on this graph's `work.db` index, `dim` wide, whose writes
-    /// try once and never wait: for saving what a read already holds in
-    /// hand, which a held lock leaves for a later try rather than holding
-    /// the person's wait.
-    ///
-    /// # Errors
-    /// As [`reading_vectors`](Self::reading_vectors).
-    pub(crate) async fn trying_vectors(&self, dim: NonZeroU32) -> Result<Self, WorkError> {
-        let path = self.path.as_deref().ok_or(WorkError::VectorsNeedAFile)?;
-        let storage = SqliteStorage::open_local(path.as_std_path())
-            .await
-            .map_err(StorageError::from)?;
-        // One attempt with no in-statement wait: the try is the whole point,
-        // so there is nothing here a declaration could tune.
-        let once = WriteContention::new(
-            std::time::Duration::ZERO,
-            NonZeroU32::MIN,
-            std::time::Duration::ZERO,
-            std::time::Duration::ZERO,
-        )
-        .map_err(StorageError::from)?;
-        storage
-            .configure_write_contention(once)
-            .await
-            .map_err(StorageError::from)?;
-        self.over_held_index(Arc::new(storage), dim).await
     }
 
     /// This graph over `storage`, a fresh handle on the same file, carrying
@@ -5176,10 +5190,9 @@ impl WorkGraph {
                 at = Snapshot::committed(read_at.value() / Snapshot::SCALE + 1)?;
                 (changes, expect) = build(at)?;
             }
-            let embedding_rows = if self.write_embeddings.is_some() {
-                changes.nodes.clone()
-            } else {
-                Vec::new()
+            let embedding_declaration = match &self.write_embeddings {
+                Some(runtime) => runtime.admission(&changes.nodes).await?,
+                None => None,
             };
             let receipt_batch = !changes.nodes.is_empty()
                 && changes
@@ -5225,37 +5238,36 @@ impl WorkGraph {
                     })
                     .map(addressed_route)
                     .collect::<Result<Vec<_>, _>>()?;
-                match self
-                    .storage
-                    .apply_work_addressed_forward(changes.clone(), expect.clone(), &routes)
-                    .await
-                {
-                    Err(StorageError::WorkReceiptProjectionUnsupported) => {
-                        self.storage.apply_cas_forward(changes, expect).await
+                if let Some(declaration) = embedding_declaration {
+                    self.storage
+                        .apply_work_embedding_forward(changes, expect, &routes, &declaration)
+                        .await
+                } else {
+                    match self
+                        .storage
+                        .apply_work_addressed_forward(changes.clone(), expect.clone(), &routes)
+                        .await
+                    {
+                        Err(StorageError::WorkReceiptProjectionUnsupported) => {
+                            self.storage.apply_cas_forward(changes, expect).await
+                        }
+                        result => result,
                     }
-                    result => result,
                 }
             };
-            if landed.is_ok()
-                && !receipt_batch
-                && let Some(runtime) = &self.write_embeddings
-            {
-                let reports = runtime.after_commit(self, embedding_rows).await;
-                for report in reports {
-                    if let Some(failure) = report.failure {
-                        eprintln!(
-                            "board embedding {} at {:?}: {failure}",
-                            report.node_id, report.version
-                        );
-                    }
-                }
-            }
             match landed {
                 Err(StorageError::CasDrift {
                     cause: CasDriftCause::StaleSnapshot,
                     ..
                 }) if retry.again() => {}
-                landed => return Ok((at, landed)),
+                landed => {
+                    if landed.is_ok()
+                        && let Some(runtime) = &self.write_embeddings
+                    {
+                        runtime.wake.notify_one();
+                    }
+                    return Ok((at, landed));
+                }
             }
         }
     }
