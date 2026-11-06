@@ -440,11 +440,6 @@ pub const RULES: &[Rule] = &[
         why: "the app host dispatches the persisted board gate",
     },
     Rule {
-        pat: Pat::File("crates/hylla-work/tests/support/big_board.rs"),
-        effects: &[Owner, PackageAt("crates/hylla-mcp/")],
-        why: "the MCP read-cost tests compile the shared prepared board fixture",
-    },
-    Rule {
         pat: Pat::Under("crates/"),
         effects: &[Owner],
         why: "a workspace crate",

@@ -11,6 +11,10 @@
 // Each test binary reaches a different part of this file.
 #![allow(dead_code)]
 
+#[cfg(feature = "test-observers")]
+#[path = "base_ablation.rs"]
+pub mod base_ablation;
+
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
 use hylla_model::{
@@ -175,10 +179,14 @@ async fn seed(
     limits: &WorkLimits,
     population: Population,
     deadline: &PreparationDeadline,
+    #[cfg(feature = "test-observers")] ablation: Option<&base_ablation::GeneratedOnly>,
 ) -> Seeded {
     deadline.check("template writes");
     // Template rows and the settling comment belong to the declared population.
     let comments = population.comments - 2;
+    // Ablations cannot use projection-backed settling after trigger removal.
+    #[cfg(feature = "test-observers")]
+    let comments = comments + usize::from(ablation.is_some());
     let receipts_total = population.receipts - 2;
     let reader_receipts = population.receipts_for_reader - 2;
     let addressed = population.addressed_to_reader;
@@ -458,15 +466,24 @@ async fn seed(
     assert_eq!(receipts, receipts_total);
 
     deadline.phase("generated rows");
+    let batch = ChangeSet {
+        scope: scope.clone(),
+        nodes: rows,
+        edges,
+        evict_file_paths: Vec::new(),
+    };
+    #[cfg(not(feature = "test-observers"))]
     work.storage()
-        .apply(ChangeSet {
-            scope: scope.clone(),
-            nodes: rows,
-            edges,
-            evict_file_paths: Vec::new(),
-        })
+        .apply(batch)
         .await
         .expect("owned board fixture");
+    #[cfg(feature = "test-observers")]
+    {
+        if let Some(owned) = ablation {
+            owned.remove_group();
+        }
+        observed_apply(work, batch, deadline).await;
+    }
     expected.sort();
     Seeded {
         expected,
@@ -474,6 +491,121 @@ async fn seed(
         newer: newer.id,
         older: older.id,
     }
+}
+
+/// Counts only the run-owned schema, with its connection closed before output.
+#[cfg(feature = "test-observers")]
+fn preparation_inventory(path: &camino::Utf8Path) {
+    let connection =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .expect("owned fixture inventory connection");
+    let counts: [i64; 7] = connection.query_row(
+        "SELECT
+            (SELECT count(*) FROM sqlite_schema WHERE type='index' AND tbl_name='nodes'),
+            (SELECT count(*) FROM sqlite_schema WHERE type='trigger' AND tbl_name='nodes' AND name NOT IN ('nodes_fts_ai','nodes_fts_au','nodes_fts_ad')),
+            (SELECT count(*) FROM sqlite_schema WHERE type='index' AND tbl_name='edges'),
+            (SELECT count(*) FROM sqlite_schema WHERE type='trigger' AND tbl_name='edges'),
+            (SELECT count(*) FROM sqlite_schema WHERE type='table' AND name GLOB 'nodes_fts*'),
+            (SELECT count(*) FROM sqlite_schema WHERE type='index' AND tbl_name GLOB 'nodes_fts*'),
+            (SELECT count(*) FROM sqlite_schema WHERE type='trigger' AND name GLOB 'nodes_fts_*')",
+        [], |row| Ok([row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?,
+            row.get(4)?, row.get(5)?, row.get(6)?]),
+    ).expect("owned fixture schema inventory");
+    let fields = [
+        "nodes_indexes",
+        "nodes_non_fts_triggers",
+        "edges_indexes",
+        "edges_non_fts_triggers",
+        "fts_tables_including_shadows",
+        "fts_indexes",
+        "nodes_fts_triggers",
+    ];
+    let counts: [u64; 7] = std::array::from_fn(|index| {
+        let count = counts[index];
+        u64::try_from(count).unwrap_or_else(|error| {
+            panic!(
+                "owned fixture schema inventory {}: count {count} cannot fit u64: {error}",
+                fields[index]
+            )
+        })
+    });
+    connection.close().expect("close inventory connection");
+    eprintln!(
+        "BOARD_SCHEMA runtime_counts nodes_indexes={} nodes_non_fts_triggers={} edges_indexes={} edges_non_fts_triggers={} fts_tables_including_shadows={} fts_indexes={} nodes_fts_triggers={} indexes_include_autoindexes=true trigger_counts_disjoint=true",
+        counts[0], counts[1], counts[2], counts[3], counts[4], counts[5], counts[6]
+    );
+}
+
+#[cfg(feature = "test-observers")]
+fn print_operation_samples(
+    observer: &hylla_storage_sqlite::apply_observer::ApplyObserver,
+    tick: u64,
+) {
+    for (slot, [count, ns]) in observer.operation_sample().into_iter().enumerate() {
+        eprintln!(
+            "BOARD_OPERATION tick={tick} slot={slot} row_stride={} sampled_invocations={count} sampled_ns={ns} full_totals=false",
+            hylla_storage_sqlite::apply_observer::ROW_SAMPLE_STRIDE
+        );
+    }
+}
+
+#[cfg(feature = "test-observers")]
+async fn observed_apply(work: &WorkGraph, batch: ChangeSet, deadline: &PreparationDeadline) {
+    use hylla_storage_sqlite::apply_observer::ApplyObserver;
+    let observer = std::sync::Arc::new(ApplyObserver::default());
+    let storage = work.observation_storage().expect("real file adapter");
+    eprintln!(
+        "BOARD_APPLY input_nodes={} input_edges={} input_evictions={}",
+        batch.nodes.len(),
+        batch.edges.len(),
+        batch.evict_file_paths.len()
+    );
+    let apply = storage.apply_observed(batch, std::sync::Arc::clone(&observer));
+    tokio::pin!(apply);
+    let sample_until = deadline.start + deadline.limit.min(std::time::Duration::from_secs(80));
+    let mut finished = None;
+    eprintln!(
+        "BOARD_OPERATION slots=0:node_overlap,1:node_existence,2:node_close_decision_and_update,3:node_upsert_including_binding,4:node_retirement_bookkeeping,5:edge_overlap,6:edge_existence,7:edge_close_decision_and_update,8:edge_upsert fresh_node_batches_not_sampled=true"
+    );
+    for tick in 0..=80_u64 {
+        print_operation_samples(&observer, tick);
+        let s = observer.sample();
+        eprintln!(
+            "{} {} {} {} {} {} {} {} {} {} {} {}",
+            tick, s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], s[8], s[9], s[10]
+        );
+        if std::time::Instant::now() >= sample_until {
+            break;
+        }
+        let wake =
+            (std::time::Instant::now() + std::time::Duration::from_secs(1)).min(sample_until);
+        tokio::select! {
+            result = &mut apply => { finished = Some(result); break; }
+            () = tokio::time::sleep_until(tokio::time::Instant::from_std(wake)) => {}
+        }
+    }
+    // The borrowed apply remains owned and awaited: stopping samples does not
+    // cancel an already-running SQLite blocking turn. Nextest owns its 90s kill.
+    let result = match finished {
+        Some(result) => result,
+        None => apply.await,
+    };
+    print_operation_samples(&observer, 81);
+    let s = observer.sample();
+    eprintln!(
+        "81 {} {} {} {} {} {} {} {} {} {} {}",
+        s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], s[8], s[9], s[10]
+    );
+    result.expect("observed owned board fixture");
+    let mut previous = 0;
+    for (phase, end) in s[5..].iter().copied().enumerate() {
+        eprintln!(
+            "BOARD_PHASE slot={phase} elapsed_us={} end_us={end}",
+            end.saturating_sub(previous)
+        );
+        previous = end;
+    }
+    deadline.check("observed apply completed");
 }
 
 pub const WRAPPER_INVOCATION: &str = "cargo xtask board-prepared --scales base,tenfold --prepare-seconds 1200 -- cargo nextest run --locked -p hylla-work -p hylla-mcp --all-features";
@@ -485,6 +617,20 @@ impl Scale {
             Self::Tenfold => "tenfold",
         }
     }
+}
+
+fn digest_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[test]
+fn digest_hex_preserves_every_byte() {
+    assert_eq!(digest_hex(&[]), "");
+    assert_eq!(
+        digest_hex(&[0x00, 0x01, 0x0f, 0x10, 0x7f, 0x80, 0xab, 0xff]),
+        "00010f107f80abff"
+    );
+    assert_eq!(digest_hex(&[0xff; 32]), "ff".repeat(32));
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -551,17 +697,17 @@ pub struct PreparedBoard {
 }
 
 impl PreparedBoard {
-    pub fn publish(&self, root: &std::path::Path, scale: Scale) {
+    pub fn publish(&self, root: &std::path::Path, scale: Scale, deadline: &PreparationDeadline) {
         use sha2::Digest;
+        deadline.check("before publication hash");
         let metadata = SeedMetadata {
             seeded: self.seeded.clone(),
             names: self.names.clone(),
             pin: self.pin,
             population: self.population,
-            sha256: format!(
-                "{:x}",
-                sha2::Sha256::digest(std::fs::read(&self.path).expect("seed bytes"))
-            ),
+            sha256: digest_hex(&sha2::Sha256::digest(
+                std::fs::read(&self.path).expect("seed bytes"),
+            )),
         };
         let target = root.join(scale.name());
         std::fs::create_dir(&target).expect("scale directory");
@@ -573,7 +719,20 @@ impl PreparedBoard {
         .expect("publish metadata");
     }
 
-    pub fn from_run(scale: Scale) -> Self {
+    /// Only explicit consumers use preparation; a direct test owns its required scale.
+    pub async fn acquire(scale: Scale) -> Self {
+        let deadline = PreparationDeadline::new(90);
+        if std::env::var_os("HYLLA_PREPARED_BOARD_RUN").is_some() {
+            let prepared = Self::from_run(scale, &deadline);
+            deadline.phase("loaded requested seed");
+            prepared
+        } else {
+            eprintln!("BOARD_PREPARATION direct=true scale={}", scale.name());
+            Self::prepare(scale, &deadline).await
+        }
+    }
+
+    fn from_run(scale: Scale, deadline: &PreparationDeadline) -> Self {
         use sha2::Digest;
         let root = std::env::var_os("HYLLA_PREPARED_BOARD_RUN").unwrap_or_else(|| {
             panic!("missing run-owned board preparation; run: {WRAPPER_INVOCATION}")
@@ -594,10 +753,10 @@ impl PreparedBoard {
             "declared seed population"
         );
         let path = Utf8PathBuf::from_path_buf(root.join("work.db")).expect("seed path");
-        let hash = format!(
-            "{:x}",
-            sha2::Sha256::digest(std::fs::read(&path).expect("seed bytes"))
-        );
+        deadline.check("before prepared seed hash");
+        let hash = digest_hex(&sha2::Sha256::digest(
+            std::fs::read(&path).expect("seed bytes"),
+        ));
         assert_eq!(hash, metadata.sha256, "prepared seed hash");
         Self {
             dir: None,
@@ -754,7 +913,7 @@ pub struct SettledBoard {
 /// The board as production reads it: both projections backfilled and still ready
 /// after the latest write, and that write above every seeded row.
 pub async fn settled_board() -> SettledBoard {
-    PreparedBoard::from_run(Scale::Base).writable_copy().await
+    settled_board_at_scale(Scale::Base, &PreparationDeadline::new(90)).await
 }
 
 async fn settled_board_at_scale(scale: Scale, deadline: &PreparationDeadline) -> SettledBoard {
@@ -769,7 +928,17 @@ async fn settled_board_at_scale(scale: Scale, deadline: &PreparationDeadline) ->
         .expect("open work graph");
     let limits = WorkLimits::resolve(&cascade).expect("limits");
     deadline.phase("opened seed");
-    let seeded = seed(&work, &limits, population, deadline).await;
+    #[cfg(feature = "test-observers")]
+    preparation_inventory(&path);
+    let seeded = seed(
+        &work,
+        &limits,
+        population,
+        deadline,
+        #[cfg(feature = "test-observers")]
+        None,
+    )
+    .await;
     deadline.phase("applied rows");
     eprintln!(
         "generated selection fixture {population:?} expected={}",

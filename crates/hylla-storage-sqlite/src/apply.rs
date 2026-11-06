@@ -126,7 +126,25 @@ impl SqliteStorage {
     ///   locator/enrichment serialization failure — the transaction is
     ///   dropped without committing, rolling back any partial work.
     pub async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, SqliteError> {
-        self.apply_landing(cs, Landing::Anywhere, None).await
+        self.apply_landing(
+            cs,
+            Landing::Anywhere,
+            None,
+            #[cfg(feature = "test-observers")]
+            None,
+        )
+        .await
+    }
+
+    /// Observes only this apply; ordinary callers have no observer or sink.
+    #[cfg(feature = "test-observers")]
+    pub async fn apply_observed(
+        &self,
+        cs: ChangeSet,
+        observer: std::sync::Arc<crate::apply_observer::ApplyObserver>,
+    ) -> Result<ApplyReport, SqliteError> {
+        self.apply_landing(cs, Landing::Anywhere, None, Some(observer))
+            .await
     }
 
     /// Backs [`hylla_storage::Storage::apply_forward`]: [`apply`](Self::apply),
@@ -138,7 +156,14 @@ impl SqliteStorage {
     /// [`SqliteError::CasDrift`] with [`CasDriftCause::StaleSnapshot`] naming
     /// the lowest-landing row when it opens or closes at or below that mark.
     pub async fn apply_forward(&self, cs: ChangeSet) -> Result<ApplyReport, SqliteError> {
-        self.apply_landing(cs, Landing::AboveHighWater, None).await
+        self.apply_landing(
+            cs,
+            Landing::AboveHighWater,
+            None,
+            #[cfg(feature = "test-observers")]
+            None,
+        )
+        .await
     }
 
     /// Backs [`hylla_storage::Storage::apply_forward_at_epoch`]:
@@ -155,8 +180,14 @@ impl SqliteStorage {
         cs: ChangeSet,
         expected_mutation_epoch: u64,
     ) -> Result<ApplyReport, SqliteError> {
-        self.apply_landing(cs, Landing::AboveHighWater, Some(expected_mutation_epoch))
-            .await
+        self.apply_landing(
+            cs,
+            Landing::AboveHighWater,
+            Some(expected_mutation_epoch),
+            #[cfg(feature = "test-observers")]
+            None,
+        )
+        .await
     }
 
     async fn apply_landing(
@@ -164,11 +195,34 @@ impl SqliteStorage {
         cs: ChangeSet,
         landing: Landing,
         expected_mutation_epoch: Option<u64>,
+        #[cfg(feature = "test-observers")] observer: Option<
+            std::sync::Arc<crate::apply_observer::ApplyObserver>,
+        >,
     ) -> Result<ApplyReport, SqliteError> {
+        #[cfg(feature = "test-observers")]
+        use crate::apply_observer::ApplyPhase;
+        #[cfg(feature = "test-observers")]
+        if let Some(o) = &observer {
+            o.begin(ApplyPhase::Validation);
+        }
         let batch_version = prevalidate_apply_batch(&cs)?;
+        #[cfg(feature = "test-observers")]
+        if let Some(o) = &observer {
+            o.end(ApplyPhase::Validation);
+            o.begin(ApplyPhase::Acquire);
+        }
         self.conn
             .with_conn(move |conn| {
+                #[cfg(feature = "test-observers")]
+                if let Some(o) = &observer {
+                    o.attempt();
+                    o.begin(ApplyPhase::Acquire);
+                }
                 let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                #[cfg(feature = "test-observers")]
+                if let Some(o) = &observer {
+                    o.end(ApplyPhase::Acquire);
+                }
                 let artifact = match &cs.scope {
                     Scope::Artifact(artifact) => Some(artifact),
                     Scope::Corpus => None,
@@ -193,11 +247,25 @@ impl SqliteStorage {
                     let (scope_kind, artifact_id, branch) = scope_columns(&cs.scope);
                     reject_stale_landing(&tx, scope_kind, artifact_id, branch, &cs)?;
                 }
-                let report = write_prevalidated_batch(&tx, &cs, batch_version)?;
+                let report = write_prevalidated_batch_observed(
+                    &tx,
+                    &cs,
+                    batch_version,
+                    #[cfg(feature = "test-observers")]
+                    observer.as_deref(),
+                )?;
                 if let Some(artifact) = artifact {
                     bump_mutation_epoch(&tx, artifact)?;
                 }
+                #[cfg(feature = "test-observers")]
+                if let Some(o) = &observer {
+                    o.begin(ApplyPhase::Commit);
+                }
                 tx.commit()?;
+                #[cfg(feature = "test-observers")]
+                if let Some(o) = &observer {
+                    o.end(ApplyPhase::Commit);
+                }
                 Ok(report)
             })
             .await
@@ -2248,8 +2316,33 @@ pub(crate) fn write_prevalidated_batch(
     cs: &ChangeSet,
     batch_version: Option<Snapshot>,
 ) -> Result<ApplyReport, SqliteError> {
+    write_prevalidated_batch_observed(
+        tx,
+        cs,
+        batch_version,
+        #[cfg(feature = "test-observers")]
+        None,
+    )
+}
+
+fn write_prevalidated_batch_observed(
+    tx: &Connection,
+    cs: &ChangeSet,
+    batch_version: Option<Snapshot>,
+    #[cfg(feature = "test-observers")] observer: Option<&crate::apply_observer::ApplyObserver>,
+) -> Result<ApplyReport, SqliteError> {
     let (scope_kind, artifact_id, branch) = scope_columns(&cs.scope);
-    let outcome = write_batch(tx, cs, scope_kind, artifact_id, branch, batch_version, true)?;
+    let outcome = write_batch_observed(
+        tx,
+        cs,
+        scope_kind,
+        artifact_id,
+        branch,
+        batch_version,
+        true,
+        #[cfg(feature = "test-observers")]
+        observer,
+    )?;
     crate::vector::close_retired_embedding_windows(
         tx,
         scope_kind,
@@ -2299,6 +2392,36 @@ fn write_batch(
     batch_version: Option<Snapshot>,
     enforce_non_overlap: bool,
 ) -> Result<BatchWriteOutcome, SqliteError> {
+    write_batch_observed(
+        tx,
+        cs,
+        scope_kind,
+        artifact_id,
+        branch,
+        batch_version,
+        enforce_non_overlap,
+        #[cfg(feature = "test-observers")]
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_batch_observed(
+    tx: &Connection,
+    cs: &ChangeSet,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+    batch_version: Option<Snapshot>,
+    enforce_non_overlap: bool,
+    #[cfg(feature = "test-observers")] observer: Option<&crate::apply_observer::ApplyObserver>,
+) -> Result<BatchWriteOutcome, SqliteError> {
+    #[cfg(feature = "test-observers")]
+    use crate::apply_observer::ApplyPhase;
+    #[cfg(feature = "test-observers")]
+    if let Some(o) = observer {
+        o.begin(ApplyPhase::Eviction);
+    }
     let mut outcome = BatchWriteOutcome::default();
     let probes = ProbePlan::for_scope(tx, scope_kind, artifact_id, branch, enforce_non_overlap)?;
 
@@ -2321,15 +2444,31 @@ fn write_batch(
             .extend(eviction.retired_embedding_windows);
     }
 
+    #[cfg(feature = "test-observers")]
+    if let Some(o) = observer {
+        o.end(ApplyPhase::Eviction);
+        o.begin(ApplyPhase::Nodes);
+    }
     // A scope holding no node row has no window for a row to close, so its rows
     // need no probe and are written many to a statement.
     let probed_nodes: &[Node] = if probes.nodes {
         &cs.nodes
     } else {
-        insert_fresh_nodes(tx, scope_kind, artifact_id, branch, &cs.nodes)?;
+        insert_fresh_nodes(
+            tx,
+            scope_kind,
+            artifact_id,
+            branch,
+            &cs.nodes,
+            #[cfg(feature = "test-observers")]
+            observer,
+        )?;
         &[]
     };
-    for node in probed_nodes {
+    for (index, node) in probed_nodes.iter().enumerate() {
+        #[cfg(feature = "test-observers")]
+        let sampled =
+            observer.filter(|_| index.is_multiple_of(crate::apply_observer::ROW_SAMPLE_STRIDE));
         let closed = apply_node(
             tx,
             scope_kind,
@@ -2338,7 +2477,12 @@ fn write_batch(
             node,
             enforce_non_overlap,
             probes.nodes,
+            #[cfg(feature = "test-observers")]
+            sampled,
         )?;
+        #[cfg(feature = "test-observers")]
+        let retirement_timer =
+            sampled.map(|o| o.operation(crate::apply_observer::ApplyOperation::NodeRetirement));
         outcome.windows_closed += closed;
         // A close belongs to the NODE that caused it, never to the batch: the
         // endpoint is this row's own `version_end` when it states one, else the
@@ -2352,8 +2496,22 @@ fn write_batch(
                 outcome.committed_node_closes.push(node.core.id.clone());
             }
         }
+        #[cfg(feature = "test-observers")]
+        drop(retirement_timer);
+        #[cfg(feature = "test-observers")]
+        if let Some(o) = observer {
+            o.rows(ApplyPhase::Nodes, index + 1, false);
+        }
+        #[cfg(not(feature = "test-observers"))]
+        let _ = index;
     }
-    for edge in &cs.edges {
+    #[cfg(feature = "test-observers")]
+    if let Some(o) = observer {
+        o.rows(ApplyPhase::Nodes, cs.nodes.len(), true);
+        o.end(ApplyPhase::Nodes);
+        o.begin(ApplyPhase::Edges);
+    }
+    for (index, edge) in cs.edges.iter().enumerate() {
         outcome.windows_closed += apply_edge(
             tx,
             scope_kind,
@@ -2362,7 +2520,20 @@ fn write_batch(
             edge,
             enforce_non_overlap,
             probes.edges,
+            #[cfg(feature = "test-observers")]
+            observer.filter(|_| index.is_multiple_of(crate::apply_observer::ROW_SAMPLE_STRIDE)),
         )?;
+        #[cfg(feature = "test-observers")]
+        if let Some(o) = observer {
+            o.rows(ApplyPhase::Edges, index + 1, false);
+        }
+        #[cfg(not(feature = "test-observers"))]
+        let _ = index;
+    }
+    #[cfg(feature = "test-observers")]
+    if let Some(o) = observer {
+        o.rows(ApplyPhase::Edges, cs.edges.len(), true);
+        o.end(ApplyPhase::Edges);
     }
 
     Ok(outcome)
@@ -4750,6 +4921,7 @@ pub(crate) const OPEN_NODE_WINDOW_SQL: &str = "SELECT version_start FROM nodes
 ///
 /// `probe` is false only when [`ProbePlan`] proved the scope holds no node
 /// row, so there is no window to overlap or close.
+#[allow(clippy::too_many_arguments)]
 fn apply_node(
     tx: &Connection,
     scope_kind: &str,
@@ -4758,11 +4930,15 @@ fn apply_node(
     node: &Node,
     enforce_non_overlap: bool,
     probe: bool,
+    #[cfg(feature = "test-observers")] sampled: Option<&crate::apply_observer::ApplyObserver>,
 ) -> Result<u64, SqliteError> {
     let node_id = node.core.id.as_str();
     let new_start = node.version.version_start.value();
 
     if enforce_non_overlap && probe {
+        #[cfg(feature = "test-observers")]
+        let _timer =
+            sampled.map(|o| o.operation(crate::apply_observer::ApplyOperation::NodeOverlap));
         reject_closed_window_overlap(
             tx,
             scope_kind,
@@ -4783,11 +4959,15 @@ fn apply_node(
             node_id,
             new_start,
             node.version.version_end.map(Snapshot::value),
+            #[cfg(feature = "test-observers")]
+            sampled,
         )?
     } else {
         0
     };
 
+    #[cfg(feature = "test-observers")]
+    let _timer = sampled.map(|o| o.operation(crate::apply_observer::ApplyOperation::NodeUpsert));
     tx.prepare_cached(NODE_UPSERT_SQL)?
         .execute(rusqlite::params_from_iter(node_row(
             scope_kind,
@@ -4836,8 +5016,9 @@ fn insert_fresh_nodes(
     artifact_id: &str,
     branch: &str,
     nodes: &[Node],
+    #[cfg(feature = "test-observers")] observer: Option<&crate::apply_observer::ApplyObserver>,
 ) -> Result<(), SqliteError> {
-    for chunk in nodes.chunks(FRESH_NODE_ROWS) {
+    for (index, chunk) in nodes.chunks(FRESH_NODE_ROWS).enumerate() {
         let mut values = Vec::with_capacity(chunk.len() * NODE_COLUMNS);
         for node in chunk {
             values.extend(node_row(scope_kind, artifact_id, branch, node)?);
@@ -4851,6 +5032,16 @@ fn insert_fresh_nodes(
             tx.prepare(&node_upsert_rows_sql(chunk.len()))?
                 .execute(params)?;
         }
+        #[cfg(feature = "test-observers")]
+        if let Some(o) = observer {
+            o.rows(
+                crate::apply_observer::ApplyPhase::Nodes,
+                index * FRESH_NODE_ROWS + chunk.len(),
+                false,
+            );
+        }
+        #[cfg(not(feature = "test-observers"))]
+        let _ = index;
     }
     Ok(())
 }
@@ -5013,6 +5204,7 @@ fn apply_edge(
     edge: &Edge,
     enforce_non_overlap: bool,
     probe: bool,
+    #[cfg(feature = "test-observers")] sampled: Option<&crate::apply_observer::ApplyObserver>,
 ) -> Result<u64, SqliteError> {
     let from_id = edge.from.as_str();
     let to_id = edge.to.as_str();
@@ -5025,6 +5217,9 @@ fn apply_edge(
     let new_start = edge.version.version_start.value();
 
     if enforce_non_overlap && probe {
+        #[cfg(feature = "test-observers")]
+        let _timer =
+            sampled.map(|o| o.operation(crate::apply_observer::ApplyOperation::EdgeOverlap));
         reject_closed_edge_window_overlap(
             tx,
             scope_kind,
@@ -5049,6 +5244,8 @@ fn apply_edge(
             relation_kind,
             new_start,
             edge.version.version_end.map(Snapshot::value),
+            #[cfg(feature = "test-observers")]
+            sampled,
         )?
     } else {
         0
@@ -5061,6 +5258,8 @@ fn apply_edge(
     let veracity = edge.veracity.map(f64::from);
     let (span_ordinal, span_start, span_end) = span_columns(edge)?;
 
+    #[cfg(feature = "test-observers")]
+    let _timer = sampled.map(|o| o.operation(crate::apply_observer::ApplyOperation::EdgeUpsert));
     tx.prepare_cached(EDGE_UPSERT_SQL)?
         .execute(rusqlite::params![
             scope_kind,
@@ -5117,9 +5316,13 @@ fn close_open_node_window(
     node_id: &str,
     new_start: i64,
     new_end: Option<i64>,
+    #[cfg(feature = "test-observers")] sampled: Option<&crate::apply_observer::ApplyObserver>,
 ) -> Result<u64, SqliteError> {
     // Read and released before the close below writes the same table.
     let open_start: Option<i64> = {
+        #[cfg(feature = "test-observers")]
+        let _timer =
+            sampled.map(|o| o.operation(crate::apply_observer::ApplyOperation::NodeExistence));
         let mut stmt = tx.prepare_cached(OPEN_NODE_WINDOW_SQL)?;
         let mut rows = stmt.query((scope_kind, artifact_id, branch, node_id))?;
         match rows.next()? {
@@ -5127,6 +5330,8 @@ fn close_open_node_window(
             None => None,
         }
     };
+    #[cfg(feature = "test-observers")]
+    let _timer = sampled.map(|o| o.operation(crate::apply_observer::ApplyOperation::NodeClose));
     let Some(open_start) = open_start else {
         // No prior open row for this identity — nothing to close.
         return Ok(0);
@@ -5196,9 +5401,13 @@ fn close_open_edge_window(
     relation_kind: &str,
     new_start: i64,
     new_end: Option<i64>,
+    #[cfg(feature = "test-observers")] sampled: Option<&crate::apply_observer::ApplyObserver>,
 ) -> Result<u64, SqliteError> {
     // Read and released before the close below writes the same table.
     let open_start: Option<i64> = {
+        #[cfg(feature = "test-observers")]
+        let _timer =
+            sampled.map(|o| o.operation(crate::apply_observer::ApplyOperation::EdgeExistence));
         let mut stmt = tx.prepare_cached(
             "SELECT version_start FROM edges
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
@@ -5219,6 +5428,8 @@ fn close_open_edge_window(
             None => None,
         }
     };
+    #[cfg(feature = "test-observers")]
+    let _timer = sampled.map(|o| o.operation(crate::apply_observer::ApplyOperation::EdgeClose));
     let Some(open_start) = open_start else {
         return Ok(0);
     };
@@ -5280,6 +5491,41 @@ mod tests {
         let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
+    }
+
+    #[cfg(feature = "test-observers")]
+    #[tokio::test]
+    async fn observed_apply_publishes_real_committed_rows() {
+        let storage = store().await;
+        let observer = Arc::new(crate::apply_observer::ApplyObserver::default());
+        let node = node_at(Snapshot::committed(1).expect("snapshot").value());
+        let scope = node.core.scope.clone();
+        let id = node.core.id.clone();
+        storage
+            .apply_observed(
+                ChangeSet {
+                    scope: scope.clone(),
+                    nodes: vec![node],
+                    edges: Vec::new(),
+                    evict_file_paths: Vec::new(),
+                },
+                Arc::clone(&observer),
+            )
+            .await
+            .expect("observed apply");
+        assert_eq!(
+            storage
+                .get_node(&scope, &id)
+                .await
+                .expect("committed row")
+                .core
+                .id,
+            id
+        );
+        let sample = observer.sample();
+        assert_eq!(sample[0], 5);
+        assert_eq!(&sample[2..5], &[1, 1, 0]);
+        assert!(sample[10] >= sample[8]);
     }
 
     /// Schema-ready test store with a concrete vector capability.

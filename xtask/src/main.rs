@@ -427,17 +427,6 @@ fn step(label: &str, f: impl FnOnce() -> Result<()>) -> Result<()> {
 
 /// Run a command, inheriting stdio, and fail if it exits non-zero.
 fn run(program: &str, args: &[&str]) -> Result<()> {
-    if board_prepared::required(program, args) {
-        let root = workspace_root()?;
-        let mut consumer = Command::new(program);
-        consumer.args(args).current_dir(&root);
-        return board_prepared::run(
-            &root,
-            "base,tenfold",
-            board_prepared::PREPARE_SECONDS,
-            &mut consumer,
-        );
-    }
     let status = Command::new(program)
         .args(args)
         .status()

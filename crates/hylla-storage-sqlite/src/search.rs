@@ -259,6 +259,11 @@ fn page_rows(q: &SearchQuery) -> usize {
         .map_or(DEFAULT_SEARCH_LIMIT, std::num::NonZeroU32::get) as usize
 }
 
+#[cfg(feature = "test-observers")]
+pub(crate) fn plan_statement(q: &SearchQuery) -> (String, Vec<Value>) {
+    search_sql(q, 0, DEFAULT_SEARCH_LIMIT as usize)
+}
+
 fn search_sql(q: &SearchQuery, offset: usize, limit: usize) -> (String, Vec<Value>) {
     let mut clauses = vec!["nodes_fts MATCH ?1".to_string()];
     let mut params: Vec<Value> = vec![Value::Text(fts5_match_expr(&q.query))];

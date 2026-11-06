@@ -19,7 +19,7 @@ async fn main() {
             _ => panic!("unsupported scale {name}"),
         };
         let seed = big_board::PreparedBoard::prepare(scale, &deadline).await;
-        seed.publish(std::path::Path::new(&args[0]), scale);
+        seed.publish(std::path::Path::new(&args[0]), scale, &deadline);
         deadline.phase(&format!("published {name}"));
     }
     deadline.phase("all requested scales ready");

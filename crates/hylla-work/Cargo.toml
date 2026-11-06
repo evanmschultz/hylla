@@ -10,6 +10,9 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+[features]
+test-observers = ["hylla-storage-sqlite/test-observers"]
+
 [dependencies]
 hylla-config = { path = "../hylla-config" }
 # Board search resolves its model through the one embedding route corpus
@@ -51,6 +54,11 @@ rusqlite = { workspace = true }
 [[example]]
 name = "board-prepare"
 path = "tests/support/board_prepare.rs"
+
+[[example]]
+name = "board-read-plans"
+path = "tests/support/board_read_plans.rs"
+required-features = ["test-observers"]
 
 [lints]
 workspace = true

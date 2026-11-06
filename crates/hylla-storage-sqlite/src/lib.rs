@@ -13,6 +13,8 @@
 pub mod activation;
 pub mod advance;
 pub mod apply;
+#[cfg(feature = "test-observers")]
+pub mod apply_observer;
 pub mod artifact;
 pub mod artifact_mutation;
 #[cfg(test)]

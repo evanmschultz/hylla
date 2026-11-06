@@ -1354,6 +1354,7 @@ const STREAM_CHUNK_ROWS: NonZeroU32 = NonZeroU32::new(256).expect("nonzero");
 /// boundary falling inside a run of equal keys would drop the rest of the
 /// run. They are NOT NULL columns, because a row-value comparison against
 /// NULL is never true and would drop the row just as silently.
+#[cfg_attr(feature = "test-observers", derive(Clone))]
 struct KeysetRead {
     projection: &'static str,
     table: &'static str,
@@ -1366,6 +1367,7 @@ struct KeysetRead {
 /// The identities a bulk read asked for. A statement binds one window of them,
 /// never the whole list: SQLite builds a temporary B-tree for the list and spills
 /// it to a temp file once it outgrows the temp cache, and a read must not write.
+#[cfg_attr(feature = "test-observers", derive(Clone))]
 struct BulkIdentities {
     /// Where the window's JSON list sits among the read's parameters.
     bind: usize,
@@ -1416,6 +1418,10 @@ impl BulkIdentities {
         Ok(from..from.saturating_add(width).min(self.ids.len()))
     }
 }
+
+#[cfg(feature = "test-observers")]
+#[path = "read_plans.rs"]
+pub mod read_plans;
 
 impl KeysetRead {
     /// Restricts the read to `ids` on its first key, which is what lets a window
@@ -1494,6 +1500,8 @@ fn row_stream<T: Send + 'static>(
     decode: impl Fn(&Row<'_>) -> Result<T, SqliteError> + Send + Sync + 'static,
     chunk_rows: NonZeroU32,
 ) -> impl futures::Stream<Item = Result<T, SqliteError>> {
+    #[cfg(feature = "test-observers")]
+    read_plans::observe(&read);
     let state = ChunkedStream {
         handle,
         read,

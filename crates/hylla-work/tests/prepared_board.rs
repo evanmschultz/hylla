@@ -1,13 +1,13 @@
-//! The explicit board-prepared wrapper owns seeds until every consumer exits.
-//! Each consumer opens an independent writable copy; missing preparation refuses.
-//! Run with the supported invocation in `big_board::WRAPPER_INVOCATION`.
+//! Explicit consumers prepare only their required scale on a direct test run.
+//! The optional wrapper owns seeds until its immediate consumer exits; detached
+//! descendants are not joined. Each consumer opens an independent writable copy.
 //! No latency threshold or statistical-tail claim belongs to this preparation check.
 
 #[path = "support/big_board.rs"]
 mod big_board;
 
 use big_board::{PreparedBoard, Scale};
-use hylla_work::{Author, NewWorkNode, WorkEdgeKind, WorkNodeKind};
+use hylla_work::{Author, NewWorkNode, WorkEdge, WorkEdgeKind, WorkNodeKind};
 use sha2::{Digest, Sha256};
 
 #[test]
@@ -34,7 +34,7 @@ fn tenfold_counts_include_every_template_offset() {
 
 #[tokio::test]
 async fn tenfold_preparation_validates_actual_population_and_reopened_projections() {
-    let prepared = PreparedBoard::from_run(Scale::Tenfold);
+    let prepared = PreparedBoard::acquire(Scale::Tenfold).await;
     let consumer = prepared.writable_copy().await;
     assert_eq!(
         consumer
@@ -49,7 +49,7 @@ async fn tenfold_preparation_validates_actual_population_and_reopened_projection
 
 #[tokio::test]
 async fn preparation_reopens_ready_isolates_writers_and_preserves_seed() {
-    let prepared = PreparedBoard::from_run(Scale::Base);
+    let prepared = PreparedBoard::acquire(Scale::Base).await;
     let seed_before = Sha256::digest(std::fs::read(prepared.seed_path()).expect("seed bytes"));
     let mut wrong = Scale::Base.population();
     wrong.comments -= 1;
@@ -148,7 +148,38 @@ async fn preparation_reopens_ready_isolates_writers_and_preserves_seed() {
         .card_thread_head_at(&before.id, second.pin)
         .await
         .expect("second thread");
-    assert_eq!(first_thread.rows_read(), second_thread.rows_read() + 1);
+    let added_nodes = [comment.id.clone()];
+    let added_edges = [WorkEdge {
+        from: comment.id.clone(),
+        kind: WorkEdgeKind::On,
+        to: before.id.clone(),
+    }];
+    let mut expected_comments = second_thread.ids_of(WorkNodeKind::Comment);
+    assert!(!expected_comments.contains(&comment.id));
+    expected_comments.extend(added_nodes.iter().cloned());
+    expected_comments.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    assert_eq!(
+        first_thread.ids_of(WorkNodeKind::Comment),
+        expected_comments
+    );
+    assert_eq!(
+        first_thread
+            .edges_from(&comment.id)
+            .expect("new comment edges"),
+        added_edges
+    );
+    assert!(!second_thread.ids_contains(&comment.id));
+    assert!(
+        second_thread
+            .edges_from(&comment.id)
+            .expect("isolated comment edges")
+            .is_empty()
+    );
+    // Thread row accounting includes both the entry and its ownership edge.
+    assert_eq!(
+        first_thread.rows_read(),
+        second_thread.rows_read() + added_nodes.len() + added_edges.len()
+    );
     assert_eq!(
         first
             .work

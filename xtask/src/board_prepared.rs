@@ -5,8 +5,6 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, bail, ensure};
 
-pub const PREPARE_SECONDS: u64 = 1200;
-
 pub fn cli(root: &Path, args: &[String]) -> Result<()> {
     let Some(separator) = args.iter().position(|arg| arg == "--") else {
         bail!(
@@ -26,26 +24,6 @@ pub fn cli(root: &Path, args: &[String]) -> Result<()> {
     let mut consumer = Command::new(&command[0]);
     consumer.args(&command[1..]).current_dir(root);
     run(root, &args[1], seconds, &mut consumer)
-}
-
-pub fn required(program: &str, args: &[&str]) -> bool {
-    let packages: Vec<&str> = args
-        .windows(2)
-        .filter(|pair| pair[0] == "-p" || pair[0] == "--package")
-        .map(|pair| pair[1])
-        .collect();
-    if !packages.is_empty()
-        && !packages
-            .iter()
-            .any(|name| matches!(*name, "hylla-work" | "hylla-mcp"))
-    {
-        return false;
-    }
-    program == "cargo"
-        && !args.contains(&"--no-run")
-        && !args.contains(&"--manifest-path")
-        && ((args.first() == Some(&"nextest") && args.get(1) == Some(&"run"))
-            || args.first() == Some(&"llvm-cov") && !args.contains(&"report"))
 }
 
 pub fn run(root: &Path, scales: &str, seconds: u64, consumer: &mut Command) -> Result<()> {
@@ -99,43 +77,28 @@ pub fn run(root: &Path, scales: &str, seconds: u64, consumer: &mut Command) -> R
             .collect()
     };
     let before = hashes()?;
+    eprintln!(
+        "BOARD_RUN phase=hashed_seeds preparation_total={:?}",
+        total.elapsed()
+    );
+    consumer.env("HYLLA_PREPARED_BOARD_RUN", owner.path());
     let consumers = Instant::now();
-    let status = consumer
-        .env("HYLLA_PREPARED_BOARD_RUN", owner.path())
-        .status()
-        .context("run prepared board consumers")?;
+    ensure!(
+        total.elapsed().as_secs_f64() < seconds as f64,
+        "board preparation exceeded {seconds}s after hashing; consumers not started"
+    );
+    let status = consumer.status().context("run prepared board consumers")?;
     eprintln!(
         "BOARD_RUN consumers={:?} total={:?} status={status}",
         consumers.elapsed(),
         total.elapsed()
     );
-    // status() joins the consumer runner before ownership can remove its seeds.
+    // status() joins only the immediate child. The command must join its own
+    // descendants; detached descendants can outlive seed ownership and are unsupported.
     ensure!(hashes()? == before, "consumer run changed a prepared seed");
     ensure!(
         status.success(),
         "prepared board consumers failed: {status}"
     );
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn normal_runs_prepare_but_builds_and_native_manifests_do_not() {
-        assert!(required("cargo", &["nextest", "run", "--workspace"]));
-        assert!(required("cargo", &["llvm-cov", "--no-report", "nextest"]));
-        assert!(!required("cargo", &["nextest", "run", "--no-run"]));
-        assert!(!required(
-            "cargo",
-            &[
-                "nextest",
-                "run",
-                "--manifest-path",
-                "app/src-tauri/Cargo.toml"
-            ]
-        ));
-        assert!(!required("cargo", &["llvm-cov", "report"]));
-    }
 }

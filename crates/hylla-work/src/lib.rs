@@ -3219,6 +3219,12 @@ impl WorkGraph {
             .map_err(WorkError::from)
     }
 
+    /// The real file adapter for opt-in apply measurements; never a second store.
+    #[cfg(feature = "test-observers")]
+    pub fn observation_storage(&self) -> Option<&SqliteStorage> {
+        self.file.as_deref()
+    }
+
     /// The underlying storage port.
     pub fn storage(&self) -> &Arc<dyn Storage> {
         &self.storage
