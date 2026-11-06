@@ -4453,26 +4453,46 @@ export function KanbanCardDetail({
           >
             {(card.embedding_warnings?.length ?? 0) > 0 && (
               <section
-                role="alert"
-                data-tone="error"
-                className="rounded-md border border-destructive/40 p-3 text-body"
+                role={
+                  card.embedding_warnings?.every(
+                    (report) => report.failure?.kind === "pending",
+                  )
+                    ? "status"
+                    : "alert"
+                }
+                data-tone={
+                  card.embedding_warnings?.every(
+                    (report) => report.failure?.kind === "pending",
+                  )
+                    ? undefined
+                    : "error"
+                }
+                className={
+                  card.embedding_warnings?.every(
+                    (report) => report.failure?.kind === "pending",
+                  )
+                    ? "rounded-md border p-3 text-body"
+                    : "rounded-md border border-destructive/40 p-3 text-body"
+                }
               >
                 <p>
                   Saved. Meaning search is not ready for some items on this
                   card.
                 </p>
                 <details className="mt-2">
-                  <summary>Show meaning-search problems</summary>
+                  <summary>Show meaning-search status</summary>
                   <ul className="mt-2 space-y-2 break-words">
                     {card.embedding_warnings?.map((report) => (
                       <li key={report.node_id}>
-                        {report.failure?.kind === "timeout"
-                          ? `Preparation timed out after ${report.failure.timeout_ms} ms.`
-                          : report.failure?.kind === "over_cap"
-                            ? "An item is too long for the declared model."
-                            : report.failure && "reason" in report.failure
-                              ? report.failure.reason
-                              : "No embedding outcome is recorded."}
+                        {report.failure?.kind === "pending"
+                          ? "Saved. Meaning-search preparation is pending."
+                          : report.failure?.kind === "timeout"
+                            ? `Preparation timed out after ${report.failure.timeout_ms} ms.`
+                            : report.failure?.kind === "over_cap"
+                              ? "An item is too long for the declared model."
+                              : report.failure && "reason" in report.failure
+                                ? report.failure.reason
+                                : "No embedding outcome is recorded."}
                       </li>
                     ))}
                   </ul>

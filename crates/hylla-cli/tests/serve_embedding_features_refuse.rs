@@ -231,11 +231,11 @@ fn a_vector_or_mixed_board_search_refuses_naming_the_variable() {
     // Control: with the key present, vector board search serves.
     // In the backlog: the person's yes to turning it on is a card too, and
     // the fixture model scores every text alike.
-    let vector = serve_embed::ok(
+    let vector = serve_embed::wait_for_vector(
         &env.data_dir,
         Some(DUMMY_TOKEN),
-        "hylla_board_search",
         json!({"query": "herons", "mode": "vector", "columns": ["backlog"]}),
+        "heron",
     );
     assert_eq!(vector["cards"][0]["card_id"], json!("heron"), "{vector}");
 }

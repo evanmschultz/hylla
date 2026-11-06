@@ -1545,6 +1545,7 @@ export interface BoardWriteEmbedding {
   node_id: string;
   version: number | null;
   failure:
+    | { kind: "pending" }
     | { kind: "declaration" | "failed" | "status"; reason: string }
     | { kind: "timeout"; timeout_ms: number }
     | { kind: "over_cap" }
@@ -1737,6 +1738,8 @@ export interface BoardSearchAnswer {
   filtered?: {
     embedded_now: number;
     not_embedded: string[];
+    not_yet_embedded?: number | null;
+    embedding_status?: string | null;
     changed_while_embedding?: string[];
   };
   cards: BoardSearchHit[];

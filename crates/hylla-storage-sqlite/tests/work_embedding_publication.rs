@@ -101,6 +101,72 @@ async fn accepted(store: &SqliteStorage) -> (WorkEmbeddingJobFence, String) {
     assert_eq!(result.state, WorkEmbeddingResultState::Accepted);
     (fence, result.uuid)
 }
+#[tokio::test]
+async fn accepted_attempt_pages_drain_without_payload_hydration_and_reject_stale_fences() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&dir.path().join("work.db")).await;
+    let (fence, _) = accepted(&store).await;
+    let original = store
+        .accepted_work_embedding_results(&fence, 12)
+        .await
+        .unwrap()
+        .remove(0);
+    for attempt in [
+        "44444444-4444-4444-8444-444444444444",
+        "55555555-5555-4555-8555-555555555555",
+    ] {
+        let mut batch = original.batch.clone();
+        batch.attempt_uuid = attempt.into();
+        store
+            .checkpoint_work_embedding_result(&fence, batch, 12)
+            .await
+            .unwrap();
+    }
+    let limit = std::num::NonZeroU32::new(1).unwrap();
+    let mut after = None;
+    let mut attempts = Vec::new();
+    loop {
+        let page = store
+            .accepted_work_embedding_attempts_page(&fence, 13, limit, after)
+            .await
+            .unwrap();
+        assert!(page.items.len() <= 1);
+        assert_eq!(page.truncated, page.next_cursor.is_some());
+        attempts.extend(page.items);
+        after = page.next_cursor;
+        if after.is_none() {
+            break;
+        }
+    }
+    assert_eq!(
+        attempts,
+        [
+            ATTEMPT,
+            "44444444-4444-4444-8444-444444444444",
+            "55555555-5555-4555-8555-555555555555"
+        ]
+    );
+    assert!(matches!(
+        store
+            .accepted_work_embedding_attempts_page(&fence, 20, limit, None)
+            .await,
+        Err(hylla_storage_sqlite::SqliteError::WorkEmbeddingJob(
+            WorkEmbeddingJobError::StaleFence
+        ))
+    ));
+    let preserved = store
+        .accepted_work_embedding_results(&fence, 14)
+        .await
+        .unwrap();
+    assert_eq!(
+        preserved.len(),
+        3,
+        "paging does not consume a paid checkpoint"
+    );
+    assert_eq!(preserved[0].uuid, original.uuid);
+    assert!(preserved[0].batch == original.batch);
+}
+
 async fn publish(
     store: &SqliteStorage,
     fence: &WorkEmbeddingJobFence,
@@ -116,6 +182,110 @@ async fn publish(
     .await
     .unwrap()
 }
+#[tokio::test]
+async fn accepted_replay_crosses_original_lease_only_with_live_renewal_and_keeps_checkpoint() {
+    for renew_before_expiry in [false, true] {
+        let dir = tempfile::tempdir().expect("fresh real adapter per control");
+        let path = dir.path().join("work.db");
+        let store = open(&path).await;
+        let (original, result_uuid) = accepted(&store).await;
+        let replay = SqliteStorage::accepted_work_embedding_results(&store, &original, 12)
+            .await
+            .expect("accepted checkpoint is recoverable before expiry");
+        assert_eq!(replay.len(), 1);
+        assert_eq!(replay[0].uuid, result_uuid);
+        assert_eq!(replay[0].batch.attempt_uuid, ATTEMPT);
+        assert_eq!(replay[0].batch.writes.len(), 2);
+        assert!(
+            vector_rows(&path).is_empty(),
+            "accepted does not mean published"
+        );
+
+        let active = if renew_before_expiry {
+            Storage::renew_work_embedding_job(
+                &store,
+                &original,
+                WorkEmbeddingJobLease {
+                    now_ms: 19,
+                    lease_until_ms: 30,
+                },
+            )
+            .await
+            .expect("renew while the owner is live")
+        } else {
+            let error = Storage::renew_work_embedding_job(
+                &store,
+                &original,
+                WorkEmbeddingJobLease {
+                    now_ms: 21,
+                    lease_until_ms: 30,
+                },
+            )
+            .await
+            .expect_err("discovery cannot repair an already expired lease");
+            assert!(
+                matches!(
+                    error,
+                    StorageError::WorkEmbeddingJob(WorkEmbeddingJobError::StaleFence)
+                ),
+                "{error:?}"
+            );
+            assert!(matches!(
+                SqliteStorage::accepted_work_embedding_results(&store, &original, 21).await,
+                Err(hylla_storage_sqlite::SqliteError::WorkEmbeddingJob(
+                    WorkEmbeddingJobError::StaleFence
+                ))
+            ));
+            assert!(vector_rows(&path).is_empty());
+            Storage::claim_work_embedding_job(
+                &store,
+                &original.job_uuid,
+                OTHER,
+                WorkEmbeddingJobLease {
+                    now_ms: 21,
+                    lease_until_ms: 30,
+                },
+            )
+            .await
+            .expect("recovery owner claims expired job")
+        };
+        let recovered = SqliteStorage::accepted_work_embedding_results(&store, &active, 22)
+            .await
+            .expect("same accepted result survives beyond the original lease");
+        assert_eq!(recovered.len(), 1);
+        assert_eq!(recovered[0].uuid, result_uuid);
+        assert_eq!(recovered[0].batch.attempt_uuid, ATTEMPT);
+        assert_eq!(recovered[0].batch.writes, replay[0].batch.writes);
+        let published = Storage::publish_work_embedding_accepted_attempt(
+            &store,
+            &active,
+            ATTEMPT,
+            &scope(),
+            &declaration(),
+            22,
+        )
+        .await
+        .expect("publish checkpoint without another embedding result");
+        assert_eq!(published.uuid, result_uuid);
+        assert_eq!(published.state, WorkEmbeddingResultState::Published);
+        let vectors = vector_rows(&path);
+        assert_eq!(vectors.len(), 2);
+        assert!(vectors.iter().all(|(_, _, bytes)| {
+            *bytes
+                == [0.25_f32, 0.0, 0.75]
+                    .into_iter()
+                    .flat_map(f32::to_le_bytes)
+                    .collect::<Vec<_>>()
+        }));
+        assert!(
+            SqliteStorage::accepted_work_embedding_results(&store, &active, 23)
+                .await
+                .expect("published checkpoint no longer needs replay")
+                .is_empty()
+        );
+    }
+}
+
 fn inspect(path: &std::path::Path) -> rusqlite::Connection {
     rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap()
 }
@@ -185,7 +355,8 @@ async fn late_result_state_fault_rolls_back_vectors_coverage_and_rejects_then_sa
                      AND version_end IS NULL AND embedding = X'0000003F0000003F00000000')
                  AND NOT EXISTS(SELECT 1 FROM node_embeddings WHERE node_id = '{second}' AND version_end IS NULL)
                  AND EXISTS(SELECT 1 FROM work_embedding_coverage WHERE result_uuid = '{uuid}' AND node_id = '{first}')
-                 AND NOT EXISTS(SELECT 1 FROM work_embedding_coverage WHERE node_id = '{second}')
+                 AND EXISTS(SELECT 1 FROM work_embedding_coverage WHERE result_uuid = '{uuid}' AND node_id = '{second}')
+                 AND (SELECT count(uuid) FROM work_embedding_coverage WHERE result_uuid = '{uuid}') = 2
                  AND EXISTS(SELECT 1 FROM nodes WHERE node_id = '{second}' AND version_end IS NULL AND embedding_rejected = 1)
              THEN RAISE(ABORT, 'publication_owned_late_writes_observed')
              ELSE RAISE(ABORT, 'publication_owned_late_writes_missing') END;
@@ -237,7 +408,22 @@ async fn late_result_state_fault_rolls_back_vectors_coverage_and_rejects_then_sa
     let after = publication_rows(&path);
     assert_ne!(after, before);
     assert_eq!(after[0].len(), 1);
-    assert_eq!(after[1].len(), 1);
+    assert_eq!(
+        after[1].len(),
+        2,
+        "embedded and terminal over-cap outcomes both retain coverage"
+    );
+    assert_eq!(
+        inspect(&path)
+            .query_row(
+                "SELECT count(uuid) FROM work_embedding_coverage WHERE result_uuid = ?1",
+                [&accepted.uuid],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap(),
+        2,
+        "both coverage anchors belong to the retried accepted result"
+    );
     let repeated = Storage::publish_work_embedding_accepted_attempt(
         &store,
         &fence,

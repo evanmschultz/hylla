@@ -2154,6 +2154,18 @@ impl Storage for SqliteStorage {
             .map_err(StorageError::from)
     }
 
+    async fn apply_work_embedding_forward(
+        &self,
+        cs: ChangeSet,
+        expect: CasExpectation,
+        routes: &[hylla_storage::WorkAddressedRoute],
+        declaration: &hylla_storage::WorkEmbeddingDeclarationId,
+    ) -> Result<ApplyReport, StorageError> {
+        SqliteStorage::apply_work_embedding_forward(self, cs, expect, routes, declaration)
+            .await
+            .map_err(StorageError::from)
+    }
+
     async fn apply_work_receipts_forward(
         &self,
         cs: ChangeSet,

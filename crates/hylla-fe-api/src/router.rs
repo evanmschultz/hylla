@@ -141,6 +141,29 @@ pub enum RouterStateError {
 }
 
 impl RouterState {
+    /// Joins host-owned consumers after the HTTP listener has drained its requests.
+    ///
+    /// # Errors
+    /// Returns both independent consumer outcomes without skipping the second join.
+    pub async fn stop_board_write_embeddings(
+        &self,
+    ) -> Result<(), Vec<hylla_work::BoardWriteEmbedFailure>> {
+        let mut failures = Vec::new();
+        if let CardAnswerHost::Hosted(runner) = &self.card_answer {
+            if let Err(error) = runner.stop_board_write_embeddings().await {
+                failures.push(error);
+            }
+        }
+        if let Err(error) = self.work.stop_board_write_embeddings().await {
+            failures.push(error);
+        }
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(failures)
+        }
+    }
+
     /// Binds `api`, `settings` and the `work` graph the board reads, capturing
     /// the `updated_at` donor from the first harness row. An empty harness table
     /// is a typed refusal.
@@ -1962,30 +1985,42 @@ impl From<WorkflowStartError> for SettingsHttpError {
         match &e {
             WorkflowStartError::BlankField { .. } => SettingsHttpError::Bad(e.to_string()),
             WorkflowStartError::Config(_) => SettingsHttpError::Internal(e.to_string()),
-            WorkflowStartError::Run(inner) => match **inner {
-                // Admission runs before the definition is read, so a refused caller learns
-                // nothing about what is declared; keeping this off 404 preserves that.
-                DeclaredRunError::Admission(_) | DeclaredRunError::RunNotAdmitted { .. } => {
-                    SettingsHttpError::Forbidden(e.to_string())
+            WorkflowStartError::Run(inner) => {
+                let mut primary = inner.as_ref();
+                while let DeclaredRunError::DriveAndShutdown {
+                    primary: nested, ..
+                } = primary
+                {
+                    primary = nested;
                 }
-                DeclaredRunError::UnknownDefinition { .. } => {
-                    SettingsHttpError::NotFound(e.to_string())
+                match *primary {
+                    // Admission runs before the definition is read, so a refused caller learns
+                    // nothing about what is declared; keeping this off 404 preserves that.
+                    DeclaredRunError::Admission(_) | DeclaredRunError::RunNotAdmitted { .. } => {
+                        SettingsHttpError::Forbidden(e.to_string())
+                    }
+                    DeclaredRunError::UnknownDefinition { .. } => {
+                        SettingsHttpError::NotFound(e.to_string())
+                    }
+                    // The same declaration refuses with the same status on the run path as on
+                    // `GET /workflow_def`: one classification, never two that drift.
+                    DeclaredRunError::Definition(ref def) if is_author_error(def) => {
+                        SettingsHttpError::Bad(e.to_string())
+                    }
+                    DeclaredRunError::Definition(_)
+                    | DeclaredRunError::Config(_)
+                    | DeclaredRunError::BoundOverflow { .. }
+                    | DeclaredRunError::Work(_)
+                    | DeclaredRunError::BoardEmbeddingShutdown(_)
+                    | DeclaredRunError::ReportShutdown { .. }
+                    | DeclaredRunError::DriveAndShutdown { .. }
+                    | DeclaredRunError::Runtime(_)
+                    | DeclaredRunError::Unaudited { .. }
+                    | DeclaredRunError::FailedUnaudited { .. } => {
+                        SettingsHttpError::Internal(e.to_string())
+                    }
                 }
-                // The same declaration refuses with the same status on the run path as on
-                // `GET /workflow_def`: one classification, never two that drift.
-                DeclaredRunError::Definition(ref def) if is_author_error(def) => {
-                    SettingsHttpError::Bad(e.to_string())
-                }
-                DeclaredRunError::Definition(_)
-                | DeclaredRunError::Config(_)
-                | DeclaredRunError::BoundOverflow { .. }
-                | DeclaredRunError::Work(_)
-                | DeclaredRunError::Runtime(_)
-                | DeclaredRunError::Unaudited { .. }
-                | DeclaredRunError::FailedUnaudited { .. } => {
-                    SettingsHttpError::Internal(e.to_string())
-                }
-            },
+            }
         }
     }
 }
@@ -8282,6 +8317,48 @@ mod tests {
             source: decode,
         };
         assert_eq!(status(corrupt), StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    #[tokio::test]
+    async fn workflow_run_shutdown_preserves_primary_http_refusals() {
+        use hylla_runtime::admission::AdmissionError;
+        let cases = [
+            (
+                DeclaredRunError::Admission(AdmissionError::NotAdmitted),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                DeclaredRunError::UnknownDefinition {
+                    workflow_id: "missing".to_owned(),
+                },
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                DeclaredRunError::from(unknown_composite()),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                DeclaredRunError::from(composite_read_failure()),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+        ];
+        for (primary, expected) in cases {
+            let primary_message = primary.to_string();
+            let wrapped = DeclaredRunError::DriveAndShutdown {
+                primary: Box::new(primary),
+                shutdown: hylla_work::BoardWriteEmbedFailure::Failed {
+                    reason: "shutdown-http-sentinel".to_owned(),
+                },
+            };
+            let response =
+                SettingsHttpError::from(WorkflowStartError::Run(Box::new(wrapped))).into_response();
+            assert_eq!(response.status(), expected);
+            let body: serde_json::Value =
+                serde_json::from_str(&body_text(response).await).expect("HTTP refusal JSON");
+            let message = body["error"].as_str().expect("error message");
+            assert!(message.contains(&primary_message));
+            assert!(message.contains("shutdown-http-sentinel"));
+        }
     }
 
     /// `POST /workflow_run` classifies a definition refusal exactly as `GET /workflow_def` does:

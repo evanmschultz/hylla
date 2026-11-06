@@ -2293,6 +2293,8 @@ fn show_windowless(text: String) -> ! {
 /// Set once a launch is refused inside setup: the window teardown's exit
 /// request then waits for the dialog, and the process ends with status 1.
 static LAUNCH_REFUSED: AtomicBool = AtomicBool::new(false);
+static BOARD_SHUTDOWN_STARTED: AtomicBool = AtomicBool::new(false);
+static BOARD_SHUTDOWN_FINISHED: AtomicBool = AtomicBool::new(false);
 
 /// The runtime drops `AppHandle::exit`'s code and ends with 0, and a Dock or
 /// Cmd-Q quit ends the process from `applicationWillTerminate` without ever
@@ -2636,6 +2638,21 @@ pub fn run() {
             tauri::RunEvent::ExitRequested {
                 code: None, api, ..
             } if LAUNCH_REFUSED.load(Ordering::SeqCst) => api.prevent_exit(),
+            tauri::RunEvent::ExitRequested { api, code, .. }
+                if !BOARD_SHUTDOWN_FINISHED.load(Ordering::SeqCst) =>
+            {
+                api.prevent_exit();
+                if !BOARD_SHUTDOWN_STARTED.swap(true, Ordering::SeqCst) {
+                    let app = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        if let Some(state) = app.try_state::<hylla::HyllaState>() {
+                            state.stop_board_write_embeddings().await;
+                        }
+                        BOARD_SHUTDOWN_FINISHED.store(true, Ordering::SeqCst);
+                        app.exit(code.unwrap_or(0));
+                    });
+                }
+            }
             tauri::RunEvent::Exit => {
                 // After the window-state plugin saved what it saw: this
                 // callback runs after every plugin's.

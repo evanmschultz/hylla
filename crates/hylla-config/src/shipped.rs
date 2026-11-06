@@ -12,8 +12,7 @@ use crate::{
 };
 
 /// Resource bounds for preparing saved board items for meaning search.
-pub const BOARD_WRITE_EMBEDDINGS_DEFAULTS_TOML: &str =
-    "[board.write_embeddings]\nconcurrency = 4\ntimeout_ms = 30000\n";
+pub const BOARD_WRITE_EMBEDDINGS_DEFAULTS_TOML: &str = "[board.write_embeddings]\nconcurrency = 4\ntimeout_ms = 30000\nbatch_items = 64\nretry_interval_ms = 1000\n";
 
 /// Every shipped definition a host loads. Their keys are disjoint, so the
 /// order between them decides nothing.

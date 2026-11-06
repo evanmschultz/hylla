@@ -2294,10 +2294,12 @@ pub struct BoardWriteEmbedding {
     pub failure: Option<BoardWriteEmbedFailure>,
 }
 
-/// A meaning-search failure does not undo the saved item.
+/// A pending or failed meaning-search attempt does not undo the saved item.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum BoardWriteEmbedFailure {
+    /// The saved item is waiting for meaning-search preparation.
+    Pending,
     /// The model declaration could not be used.
     Declaration { reason: String },
     /// The declared deadline expired.

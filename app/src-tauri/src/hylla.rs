@@ -160,6 +160,7 @@ pub struct HyllaState {
     workflow_start: WorkflowStarter,
     /// Verified attachment bytes while a reader asks for them in parts.
     part_reads: crate::attachments::PartReads,
+    requests: hylla_fe_api::host_requests::HostRequests,
     /// New attachments arriving in parts, from this window or the phone.
     uploads: hylla_fe_api::attachment_save::Uploads,
     /// Where each live session holds its board name, so a connected session
@@ -168,6 +169,22 @@ pub struct HyllaState {
 }
 
 impl HyllaState {
+    /// Joins both independently opened consumers before the desktop runtime exits.
+    pub(crate) async fn stop_board_write_embeddings(&self) {
+        self.requests.drain().await;
+        if let Err(error) = self.card_answer.stop_board_write_embeddings().await {
+            log::error!("answer runner embedding shutdown failed: {error}");
+        }
+        if let Err(error) = self.work.stop_board_write_embeddings().await {
+            log::error!("board embedding shutdown failed: {error}");
+        }
+    }
+
+    /// Keeps a board-producing IPC or phone request ahead of consumer shutdown.
+    pub(crate) fn board_request(&self) -> Result<hylla_fe_api::host_requests::HostRequest, String> {
+        self.requests.admit().map_err(str::to_owned)
+    }
+
     /// Borrows the runner a card answer resumes through.
     pub(crate) fn card_answer(&self) -> &CardAnswerRunner {
         &self.card_answer
@@ -423,6 +440,7 @@ pub async fn hylla_card_answer(
     registry: State<'_, WorkspaceRegistry>,
     request: CardAnswerRequest,
 ) -> Result<CardAnswerOutcome, String> {
+    let _request = state.board_request()?;
     card_answer_impl(state.card_answer(), &registry, request).await
 }
 
@@ -436,6 +454,7 @@ pub async fn hylla_workflow_run(
     state: State<'_, HyllaState>,
     request: WorkflowStartRequest,
 ) -> Result<WorkflowStartOutcome, String> {
+    let _request = state.board_request()?;
     state
         .workflow_start()
         .start(request)
@@ -727,6 +746,7 @@ async fn build_state_from(
         card_answer,
         workflow_start,
         part_reads: crate::attachments::PartReads::default(),
+        requests: hylla_fe_api::host_requests::HostRequests::default(),
         uploads: hylla_fe_api::attachment_save::Uploads::default(),
         board_sessions,
     })
@@ -1168,6 +1188,7 @@ pub(crate) async fn test_state(root: &std::path::Path) -> (HyllaState, Arc<Sqlit
             card_answer,
             workflow_start,
             part_reads: crate::attachments::PartReads::default(),
+            requests: hylla_fe_api::host_requests::HostRequests::default(),
             uploads: hylla_fe_api::attachment_save::Uploads::default(),
             board_sessions,
         },
@@ -1200,6 +1221,24 @@ mod tests {
     use hylla_storage_sqlite::SqliteError;
 
     use super::*;
+
+    #[tokio::test]
+    async fn desktop_shutdown_waits_for_admitted_board_requests() {
+        let root = tempfile::tempdir().expect("root");
+        let (state, _) = test_state(root.path()).await;
+        let request = state.board_request().expect("admit producer");
+        let shutdown = state.stop_board_write_embeddings();
+        tokio::pin!(shutdown);
+        assert!(futures_util::poll!(&mut shutdown).is_pending());
+        assert!(
+            state.board_request().is_err(),
+            "shutdown closes desktop and phone admission"
+        );
+        drop(request);
+        tokio::time::timeout(std::time::Duration::from_secs(30), shutdown)
+            .await
+            .expect("joined after producer finished");
+    }
 
     /// THIS HOST'S WIRING, not the seams' behaviour. Each seam is proven in
     /// `hylla_fe_api::api`; what no test could see is whether the desktop shell

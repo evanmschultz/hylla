@@ -357,6 +357,21 @@ fn tags(what: &str) -> BoardTags {
 /// failure.
 pub async fn run(env: &common::HostEnv, args: BoardArgs) -> anyhow::Result<BoardReport> {
     let s = stores(env).await?;
+    let result = run_on(&s, args).await;
+    let stopped = s
+        .work
+        .stop_board_write_embeddings()
+        .await
+        .context("stop board embeddings after the board command");
+    if let Err(error) = &stopped {
+        tracing::error!(%error, "board embedding shutdown failed");
+    }
+    let report = result?;
+    stopped?;
+    Ok(report)
+}
+
+async fn run_on(s: &Stores, args: BoardArgs) -> anyhow::Result<BoardReport> {
     let board = Board::new(&s.work, &s.settings);
     match args.action {
         BoardAction::Columns => {
@@ -677,7 +692,7 @@ async fn card_change(
             {
                 line.push_str(&format!(
                     "\nSaved. Its meaning search is not ready: {}",
-                    serde_json::to_string(failure)?
+                    failure
                 ));
             }
             BoardReport::new("card edit", line, result)

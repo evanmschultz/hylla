@@ -170,14 +170,17 @@ export function useBoardSearch(
               error: null,
               embeddingNotice:
                 found.filtered &&
-                (found.filtered.embedded_now > 0 ||
+                (found.filtered.not_yet_embedded === null ||
+                  (found.filtered.not_yet_embedded ?? 0) > 0 ||
                   found.filtered.not_embedded.length > 0)
                   ? {
                       said:
-                        found.filtered.not_embedded.length > 0
-                          ? `${found.filtered.not_embedded.length} ${found.filtered.not_embedded.length === 1 ? "item not searchable" : "items not searchable"} by meaning.`
-                          : `${found.filtered.embedded_now} items prepared for meaning search.`,
-                      detail: `${found.filtered.embedded_now} items prepared during this search.${found.filtered.not_embedded.length > 0 ? `\nNot searchable by meaning:\n${found.filtered.not_embedded.join("\n")}` : ""}`,
+                        found.filtered.not_yet_embedded === null
+                          ? "Meaning search readiness is unavailable."
+                          : `${found.filtered.not_yet_embedded ?? found.filtered.not_embedded.length} items not yet searchable by meaning.`,
+                      detail:
+                        found.filtered.embedding_status ??
+                        "Saved items remain available by keyword. Meaning search preparation is pending.",
                     }
                   : null,
             });
