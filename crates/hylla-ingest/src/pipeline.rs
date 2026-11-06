@@ -86,6 +86,7 @@ use crate::walker::{self, WalkError, WalkedFile};
 
 mod checkpoint_digest;
 mod checkpoint_receipt;
+mod retained_summary;
 
 use checkpoint_digest::{EmbeddingRequest, RequestDigestInput, request_digest, write_digest};
 use checkpoint_receipt::{
@@ -2698,21 +2699,81 @@ where
         // gets a new generation; before the embedding plan is final and before
         // the digest, so neither covers a row left open.
         let phase = PhaseClock::start(timings, &artifact, "unchanged");
-        let unchanged = match &kept_against {
-            Some(base) if base.keeps_vectors_under(&declaration) => {
-                crate::unchanged::keep_unchanged(&mut cs, &reader.nodes, &prior_edges, &restated)
-            }
-            _ => {
-                if !reader.nodes.is_empty() {
-                    tracing::info!(
-                        artifact = %artifact,
-                        "re-ingest restates every row: the base's vectors were made under \
-                         another embedding declaration, or under one it did not record"
-                    );
-                }
-                crate::report::UnchangedReport::default()
-            }
+        let planned_nodes = cs.nodes.clone();
+        let planned_ids: HashSet<_> = cs.nodes.iter().map(|node| node.core.id.clone()).collect();
+        let refresh_vectors = !reader.nodes.is_empty()
+            && kept_against
+                .as_ref()
+                .is_none_or(|base| !base.keeps_vectors_under(&declaration));
+        let embedding_candidates = refresh_vectors.then(|| cs.nodes.clone());
+        let unchanged =
+            crate::unchanged::keep_unchanged(&mut cs, &reader.nodes, &prior_edges, &restated);
+        let candidate_ids: HashSet<_> = cs.nodes.iter().map(|node| node.core.id.clone()).collect();
+        let retained_ids: HashSet<_> = reader
+            .nodes
+            .keys()
+            .filter(|id| planned_ids.contains(*id) && !candidate_ids.contains(*id))
+            .cloned()
+            .collect();
+        let mut retained_observations = Vec::new();
+        for mut node in planned_nodes
+            .into_iter()
+            .filter(|node| retained_ids.contains(&node.core.id))
+        {
+            let prior = &reader.nodes[&node.core.id];
+            let windows = self
+                .storage
+                .node_windows(&prior.core.scope, &prior.core.id)
+                .await
+                .map_err(IngestError::ReadMappings)?;
+            let matches: Vec<_> = windows
+                .iter()
+                .filter(|window| {
+                    window.start.snapshot == prior.version.version_start
+                        && request_base.is_some_and(|base| {
+                            window.start.snapshot <= base
+                                && window.end.as_ref().is_none_or(|end| end.snapshot > base)
+                        })
+                })
+                .collect();
+            let [owner] = matches.as_slice() else {
+                return Err(IngestError::ReadMappings(
+                    hylla_storage::StorageError::CasDrift {
+                        id: prior.core.id.clone(),
+                        cause: hylla_storage::CasDriftCause::CorruptHistory,
+                        detail: "retained placement needs one exact open generation".into(),
+                    },
+                ));
+            };
+            node.version = prior.version;
+            retained_observations.push(hylla_storage::RetainedNodeObservation {
+                node,
+                expected_uuid: owner.uuid.clone(),
+            });
+        }
+        let retained_summary_invalidations = if let Some(base) = request_base {
+            retained_summary::prepare(
+                self.storage.as_ref(),
+                &reader.nodes,
+                &retained_ids,
+                &restated,
+                base,
+            )
+            .await
+            .map_err(IngestError::ReadMappings)?
+        } else {
+            Vec::new()
         };
+        let refresh_nodes = embedding_candidates.map(|mut nodes| {
+            for node in &mut nodes {
+                if retained_ids.contains(&node.core.id) {
+                    let prior = &reader.nodes[&node.core.id];
+                    node.version = prior.version;
+                    node.enrichment = prior.enrichment.clone();
+                }
+            }
+            nodes
+        });
         drop(restated);
         drop(prior_edges);
         phase.finish(usize::try_from(unchanged.nodes).unwrap_or(usize::MAX));
@@ -2726,12 +2787,13 @@ where
             );
             // A kept node keeps its open vector; only what is written is
             // embedded.
-            prepared = prepare(&cs.scope, &cs.nodes)?;
+            prepared = prepare(&cs.scope, refresh_nodes.as_deref().unwrap_or(&cs.nodes))?;
         }
         // A summary is always embedded, so a carried one owes a vector exactly
         // as eligible content does: no declaration is invalid input, and an
         // over-cap summary refuses before the content batch is paid for.
-        let carried_vectors = crate::carryover::carried_summaries(&cs.nodes);
+        let carried_vectors =
+            crate::carryover::carried_summaries(refresh_nodes.as_deref().unwrap_or(&cs.nodes));
         match self.content_embedding.as_ref() {
             None if !carried_vectors.is_empty() => {
                 return Err(IngestError::MissingEmbeddingDeclaration {
@@ -2762,7 +2824,8 @@ where
             candidate: version,
             publication_mapping: publication_mapping.as_ref(),
             changes: &cs,
-            retained_summary_invalidations: &[],
+            retained_summary_invalidations: &retained_summary_invalidations,
+            retained_observations: &retained_observations,
             embedding: match (self.content_embedding.as_ref(), prepared.as_ref()) {
                 (None, None) => EmbeddingRequest::Vectorless {
                     nodes_seen: cs.nodes.len(),
@@ -2967,7 +3030,8 @@ where
                 request_digest: request.clone(),
                 write_digest: write,
                 changes: cs,
-                retained_summary_invalidations: Vec::new(),
+                retained_summary_invalidations,
+                retained_observations,
                 embeddings: writes,
                 payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
                 receipt_seed,
@@ -7889,11 +7953,6 @@ while True:
                 .count()
         );
 
-        // One file changed. Its rows are written, and so are the rows of the
-        // crate root that holds the module above it — a dependant of the
-        // change (DL-217, DL-348 item 3), restated with its whole file — and
-        // the artifact above both. Every row of a file holding no dependant
-        // keeps the window it opened at snapshot 1.
         std::fs::write(
             root.join("rust/src/shapes.rs"),
             CALLS_SHAPES.replace("side * side", "side * side * 1.0"),
@@ -7939,7 +7998,18 @@ while True:
                 .all(|n| n.version.version_start == Snapshot::committed(1).unwrap()),
             "a file holding no dependant of the change was rewritten"
         );
-        assert_eq!(third.unchanged.files, first.files_ingested - 2, "{third:?}");
+        let caller_rows: Vec<_> = open
+            .iter()
+            .filter(|node| under(node, "rust/src/lib.rs"))
+            .collect();
+        assert!(!caller_rows.is_empty());
+        assert!(
+            caller_rows
+                .iter()
+                .all(|node| node.version.version_start == Snapshot::committed(1).unwrap()),
+            "callee-only changes retain the caller file's content generations"
+        );
+        assert_eq!(third.unchanged.files, first.files_ingested - 1, "{third:?}");
     }
 
     /// Writes `summary` onto `id`'s open row the way enrichment does: one CAS
@@ -7947,6 +8017,7 @@ while True:
     async fn summarize(storage: &SqliteStorage, scope: &Scope, id: &NodeId, summary: &str) {
         let node = storage.get_node(scope, id).await.expect("open row");
         let mut children = BTreeMap::new();
+        let mut dependencies = BTreeMap::new();
         let mut rows = storage.edges(hylla_model::EdgeQuery {
             scope: Some(scope.clone()),
             from: Some(id.clone()),
@@ -7954,16 +8025,24 @@ while True:
         });
         while let Some(edge) = rows.next().await {
             let edge = edge.expect("edge row");
-            if edge.edge_family != hylla_model::EdgeFamily::Contains {
+            if edge.edge_family != hylla_model::EdgeFamily::Contains
+                && !edge.is_dependency_ordering()
+            {
                 continue;
             }
             let child = storage.get_node(scope, &edge.to).await.expect("child row");
-            children.insert(
+            let anchors = if edge.edge_family == hylla_model::EdgeFamily::Contains {
+                &mut children
+            } else {
+                &mut dependencies
+            };
+            anchors.insert(
                 child.core.id.clone(),
                 hylla_storage::traits::EnrichmentChildAnchor {
                     expected_version_start: child.version.version_start,
                     expected_content_hash: child.core.content_fingerprint(),
                     expected_prior_enrichment: child.enrichment.clone(),
+                    requires_summary: true,
                 },
             );
         }
@@ -7993,6 +8072,8 @@ while True:
                         expected_content_fingerprint: node.core.content_fingerprint(),
                         expected_prior_enrichment: node.enrichment.clone(),
                         children,
+                        dependencies,
+                        dependency_kinds: None,
                     },
                 },
                 crate::testing::expected_vector(),
@@ -8151,6 +8232,7 @@ while True:
                 "the fixture needs {caller} -> g: {calls:?}"
             );
         }
+        summarize(&storage, &scope, &unit("g"), "g returns one").await;
         summarize(&storage, &scope, &unit("f"), "f returns g").await;
 
         std::fs::write(
@@ -8168,19 +8250,33 @@ while True:
             let open = storage.get_node(&scope, &unit(name)).await.expect("open");
             assert_eq!(
                 open.version.version_start,
-                at(2),
-                "`{name}` depends on the changed `g`: it owes a new row"
+                at(1),
+                "`{name}` keeps its unchanged content generation"
             );
         }
         let f = storage.get_node(&scope, &unit("f")).await.expect("f");
-        assert_eq!(f.enrichment, None, "f's summary described the old g");
-        let history = all_committed_rows(&storage, &scope).await;
-        assert!(
-            history.iter().any(|n| n.core.id == unit("f")
-                && n.version.version_end == Some(at(2))
-                && n.enrichment.is_some()),
-            "the summarised row closed at the change, summary and all"
+        assert_eq!(
+            f.enrichment.as_ref().unwrap().summary,
+            "f returns g",
+            "accepted predecessor prose remains visible until replacement"
         );
+        assert!(
+            storage
+                .summary_replacement_due(&scope, &unit("f"), at(1), at(2))
+                .await
+                .unwrap(),
+            "retained accepted caller owes replacement at the changed context"
+        );
+        assert!(
+            !storage
+                .summary_replacement_due(&scope, &unit("f"), at(1), at(1))
+                .await
+                .unwrap(),
+            "historical grounding predates the invalidation"
+        );
+        let windows = storage.node_windows(&scope, &unit("f")).await.unwrap();
+        assert_eq!(windows.len(), 1);
+        assert!(windows[0].end.is_none());
         let lone = storage.get_node(&scope, &unit("lone")).await.expect("lone");
         assert_eq!(
             lone.version.version_start,
@@ -9968,12 +10064,9 @@ while True:
         crate::EmbeddingUnits::new(rules).expect("one declaration per language")
     }
 
-    /// A kept row keeps the vectors it was made with, so an ingest under
-    /// another embedding model, or another per-language unit rule, keeps no
-    /// row: every one is written and embedded again. Under the same
-    /// declaration again, every row is kept.
+    /// Embedding declarations govern vector refresh, not content identity.
     #[tokio::test]
-    async fn a_changed_embedding_declaration_keeps_no_row() {
+    async fn a_changed_embedding_declaration_keeps_content_and_refreshes_vectors() {
         async fn ingest(
             storage: &SqliteStorage,
             blob_dir: &TempDir,
@@ -10047,8 +10140,8 @@ while True:
         .await;
         assert_eq!(
             (other_model.nodes_written, other_model.unchanged.nodes),
-            (written, 0),
-            "another model: every row written again"
+            (0, written),
+            "another model refreshes vectors without rewriting unchanged content"
         );
         assert!(
             embedded(&other_model) > 0,
@@ -10078,8 +10171,8 @@ while True:
         .await;
         assert_eq!(
             (other_rule.nodes_written, other_rule.unchanged.nodes),
-            (written, 0),
-            "another rule for the language: every row written again"
+            (0, written),
+            "another unit rule does not change unchanged content generations"
         );
     }
 

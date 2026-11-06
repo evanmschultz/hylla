@@ -80,6 +80,9 @@ pub async fn enrichment_ready_snapshot<S: EnrichmentStore>(
     scope: &Scope,
     at: SnapshotPredicate,
 ) -> Result<AuthorizationReadySnapshot, HandlerError<S::Error>> {
+    let SnapshotPredicate::At(snapshot) = at else {
+        return Err(HandlerError::ExactSnapshotRequired);
+    };
     let mut node_stream = store.nodes(NodeQuery {
         scope: Some(scope.clone()),
         snapshot: Some(at),
@@ -99,7 +102,16 @@ pub async fn enrichment_ready_snapshot<S: EnrichmentStore>(
             continue;
         }
         let ineligible = matches!(policy.classify(&node.core)?, Eligibility::Ineligible(_));
-        let enriched = node.enrichment.is_some();
+        let replacement_due = store
+            .summary_replacement_due(
+                &node.core.scope,
+                &node.core.id,
+                node.version.version_start,
+                snapshot,
+            )
+            .await
+            .map_err(HandlerError::Store)?;
+        let enriched = node.enrichment.is_some() && !replacement_due;
         // Retained (never dropped from `cores`): a satisfied node must keep its
         // graph position so the plan's SCC/level derivation stays identical,
         // but must never be DISPATCHED. Dropping it here instead would rewrite
@@ -329,6 +341,91 @@ mod tests {
             .collect()
     }
 
+    #[tokio::test]
+    async fn replacement_due_is_offered_without_treating_predecessor_as_fresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("due.db");
+        let storage = SqliteStorage::open_local(&path).await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let child = enriched(node(&artifact, "child", "code.Function", 1));
+        let parent = node(&artifact, "parent", "code.Function", 1);
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                nodes: vec![child.clone(), parent.clone()],
+                edges: vec![contains_edge(&artifact, "parent", "child", 1)],
+                evict_file_paths: Vec::new(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            offered(&storage, &scope).await,
+            StdHashSet::from([parent.core.id.clone()])
+        );
+        let raw = rusqlite::Connection::open(&path).unwrap();
+        raw.execute(
+            "INSERT INTO summary_replacements_due (scope_kind, artifact_id, branch, node_id, version_start, generation_uuid, invalidated_at) \
+             SELECT scope_kind, artifact_id, branch, node_id, version_start, uuid, ?2 FROM nodes WHERE node_id=?1",
+            rusqlite::params![child.core.id.as_str(), Snapshot::committed(2).unwrap().value()],
+        ).unwrap();
+        let ready = enrichment_ready(
+            &storage,
+            &fixture_policy(),
+            &scope,
+            SnapshotPredicate::at(Snapshot::committed(2).unwrap()),
+        )
+        .await
+        .unwrap();
+        let ids: StdHashSet<_> = ready
+            .units
+            .into_iter()
+            .flat_map(|unit| unit.node_ids)
+            .collect();
+        assert_eq!(
+            ids,
+            StdHashSet::from([child.core.id.clone()]),
+            "pending child is offered; its accepted predecessor cannot unblock parent"
+        );
+        assert_eq!(
+            storage
+                .get_node(&scope, &child.core.id)
+                .await
+                .unwrap()
+                .enrichment,
+            child.enrichment
+        );
+        assert_eq!(
+            offered(&storage, &scope).await,
+            StdHashSet::from([parent.core.id.clone()])
+        );
+        let stale_context = crate::handlers::context::enrichment_context(
+            &storage,
+            &fixture_policy(),
+            &scope,
+            &parent.core.id,
+            SnapshotPredicate::at(Snapshot::committed(2).unwrap()),
+        )
+        .await;
+        assert!(
+            matches!(
+                stale_context,
+                Err(HandlerError::SummaryReplacementPending { .. })
+            ),
+            "pending child prose must produce a typed grounding refusal"
+        );
+        crate::handlers::context::enrichment_context(
+            &storage,
+            &fixture_policy(),
+            &scope,
+            &parent.core.id,
+            pin1(),
+        )
+        .await
+        .expect("historical accepted child remains valid grounding");
+    }
+
     /// A type is offered only once the trait it implements carries a summary,
     /// and a barrel only once the name it re-exports does (DL-398).
     #[tokio::test]
@@ -491,6 +588,17 @@ mod tests {
             _q: EdgeQuery,
         ) -> futures::stream::BoxStream<'_, Result<Edge, Self::Error>> {
             stream::iter(self.edges.clone().into_iter().map(Ok)).boxed()
+        }
+
+        async fn summary_replacement_due(
+            &self,
+            _scope: &Scope,
+            _id: &NodeId,
+            _version: hylla_model::Snapshot,
+            _at: hylla_model::Snapshot,
+        ) -> Result<bool, Self::Error> {
+            // This read-count fixture declares no pending replacement rows.
+            Ok(false)
         }
 
         async fn apply(&self, _cs: ChangeSet) -> Result<hylla_model::ApplyReport, Self::Error> {

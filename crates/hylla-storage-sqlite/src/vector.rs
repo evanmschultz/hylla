@@ -1529,6 +1529,17 @@ impl SqliteStorage {
         scope: &Scope,
         writes: &[EmbeddingWrite],
     ) -> Result<EmbeddingApplyReport, SqliteError> {
+        self.write_embedding_outcomes_at(tx, scope, writes, None)
+    }
+
+    /// Candidate vectors have a publication window independent of their content anchor.
+    pub(crate) fn write_embedding_outcomes_at(
+        &self,
+        tx: &Connection,
+        scope: &Scope,
+        writes: &[EmbeddingWrite],
+        publication: Option<Snapshot>,
+    ) -> Result<EmbeddingApplyReport, SqliteError> {
         if writes.is_empty() {
             return Ok(EmbeddingApplyReport::default());
         }
@@ -1546,9 +1557,20 @@ impl SqliteStorage {
                 "SELECT version_start, locator_json,
                             CAST(kind AS BLOB) AS kind,
                             CAST(name AS BLOB) AS name,
-                            CAST(content AS BLOB) AS content,
+                            CAST(CASE WHEN nodes.content_source_version IS NULL THEN nodes.content ELSE
+                                (SELECT owner.content FROM nodes AS owner
+                                 WHERE owner.scope_kind=nodes.scope_kind AND owner.artifact_id=nodes.artifact_id
+                                   AND owner.branch=nodes.branch AND owner.node_id=nodes.node_id
+                                   AND owner.version_start=nodes.content_source_version
+                                   AND owner.content_source_version IS NULL) END AS BLOB) AS content,
                             enrichment_status,
-                            length(trim(json_extract(enrichment_json, '$.summary')))
+                            length(trim(json_extract(enrichment_json, '$.summary'))),
+                            (nodes.content_source_version IS NULL OR (nodes.content IS NULL
+                                AND nodes.content_source_version < nodes.version_start AND EXISTS(
+                                    SELECT 1 FROM nodes AS owner WHERE owner.scope_kind=nodes.scope_kind
+                                      AND owner.artifact_id=nodes.artifact_id AND owner.branch=nodes.branch
+                                      AND owner.node_id=nodes.node_id AND owner.version_start=nodes.content_source_version
+                                      AND owner.content_source_version IS NULL)))
                      FROM nodes
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                        AND version_end IS NULL",
@@ -1561,9 +1583,21 @@ impl SqliteStorage {
                     detail: "embedding target has no open node row".to_string(),
                 });
             };
+            if !row.get::<_, bool>(7)? {
+                return Err(SqliteError::CorruptRow(
+                    "invalid canonical content owner".into(),
+                ));
+            }
             let version_start: i64 = row.get(0)?;
-            let locator = row
-                .get::<_, Option<String>>(1)?
+            let locator_json = crate::locator_history::selected(
+                tx,
+                (scope_kind, artifact_id, branch),
+                write.node_id.as_str(),
+                version_start,
+                None,
+                row.get(1)?,
+            )?;
+            let locator = locator_json
                 .as_deref()
                 .map(serde_json::from_str::<Locator>)
                 .transpose()?;
@@ -1683,7 +1717,15 @@ impl SqliteStorage {
                         .to_string(),
                 });
             }
-            if vector_head.is_some_and(|head| head > write.expected_version_start.value()) {
+            let vector_start = publication.unwrap_or(write.expected_version_start);
+            if vector_start < write.expected_version_start {
+                return Err(SqliteError::CasDrift {
+                    id: write.node_id.clone(),
+                    cause: CasDriftCause::MalformedIntent,
+                    detail: "vector publication precedes its content generation".into(),
+                });
+            }
+            if vector_head.is_some_and(|head| head > vector_start.value()) {
                 return Err(SqliteError::CasDrift {
                     id: write.node_id.clone(),
                     cause: CasDriftCause::AnchorDrift,
@@ -1699,6 +1741,7 @@ impl SqliteStorage {
         )?;
         let mut report = EmbeddingApplyReport::default();
         for (write, vector_head) in writes.iter().zip(vector_heads) {
+            let vector_start = publication.unwrap_or(write.expected_version_start);
             // A same-window overwrite may change the model without changing the
             // vector UUID. Only the publishing transaction can certify its config.
             if coverage_present {
@@ -1711,7 +1754,7 @@ impl SqliteStorage {
                 EmbeddingOutcome::Embedded(embedding) => {
                     let stored = embedding_bytes(embedding);
                     match vector_head {
-                        Some(prior) if prior < write.expected_version_start.value() => {
+                        Some(prior) if prior < vector_start.value() => {
                             tx.execute(
                                 "UPDATE node_embeddings SET version_end = ?6
                                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
@@ -1722,7 +1765,7 @@ impl SqliteStorage {
                                     branch,
                                     write.node_id.as_str(),
                                     write.facet.as_str(),
-                                    write.expected_version_start.value(),
+                                    vector_start.value(),
                                 ),
                             )?;
                             tx.execute(
@@ -1737,7 +1780,7 @@ impl SqliteStorage {
                                     write.node_id.as_str(),
                                     write.facet.as_str(),
                                     stored.as_slice(),
-                                    write.expected_version_start.value(),
+                                    vector_start.value(),
                                 ),
                             )?;
                         }
@@ -1769,7 +1812,7 @@ impl SqliteStorage {
                                     write.node_id.as_str(),
                                     write.facet.as_str(),
                                     stored.as_slice(),
-                                    write.expected_version_start.value(),
+                                    vector_start.value(),
                                 ),
                             )?;
                         }
@@ -1804,7 +1847,7 @@ impl SqliteStorage {
                 }
                 EmbeddingOutcome::RejectedOverCap => {
                     match vector_head {
-                        Some(prior) if prior < write.expected_version_start.value() => {
+                        Some(prior) if prior < vector_start.value() => {
                             tx.execute(
                                 "UPDATE node_embeddings SET version_end = ?6
                                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
@@ -1815,7 +1858,7 @@ impl SqliteStorage {
                                     branch,
                                     write.node_id.as_str(),
                                     write.facet.as_str(),
-                                    write.expected_version_start.value(),
+                                    vector_start.value(),
                                 ),
                             )?;
                         }
@@ -1831,7 +1874,7 @@ impl SqliteStorage {
                                     branch,
                                     write.node_id.as_str(),
                                     write.facet.as_str(),
-                                    write.expected_version_start.value(),
+                                    vector_start.value(),
                                 ),
                             )?;
                         }
@@ -4141,6 +4184,44 @@ mod tests {
             expected_content_fingerprint: node.core.content_fingerprint(),
             outcome: EmbeddingOutcome::Embedded(embedding),
         }
+    }
+
+    #[tokio::test]
+    async fn canonical_successor_vector_anchors_use_hydrated_bytes() {
+        let storage = store().await;
+        let artifact = hylla_test_support::fixtures::test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let first = Snapshot::committed(1).unwrap();
+        let second = Snapshot::committed(2).unwrap();
+        let source = eligible_node(&artifact, "canonical-vector", first);
+        apply_nodes(&storage, scope.clone(), vec![source.clone()]).await;
+        let id = source.core.id.clone();
+        storage.conn.with_conn(move |conn| {
+            conn.execute("INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, version_start, content_source_version) \
+                SELECT scope_kind, artifact_id, branch, node_id, kind, name, ?2, version_start FROM nodes WHERE node_id=?1 AND version_start=?3",
+                rusqlite::params![id.as_str(), second.value(), first.value()])?;
+            conn.execute("UPDATE nodes SET version_end=?2 WHERE node_id=?1 AND version_start=?3",
+                rusqlite::params![id.as_str(), second.value(), first.value()])?;
+            Ok(())
+        }).await.expect("seed canonical successor");
+        let mut successor = source;
+        successor.version = hylla_model::SnapshotWindow::open(second);
+        hylla_storage::Storage::vector(&storage)
+            .expect("vectors")
+            .apply_embedding_outcomes(&scope, vec![embedded_write(&successor, 0)])
+            .await
+            .expect("hydrated content fingerprint accepts successor vector");
+        let mut wrong = embedded_write(&successor, 1);
+        wrong.expected_content_fingerprint =
+            hylla_model::content_fingerprint("wrong", "wrong", None, None);
+        assert!(
+            hylla_storage::Storage::vector(&storage)
+                .unwrap()
+                .apply_embedding_outcomes(&scope, vec![wrong])
+                .await
+                .is_err(),
+            "wrong fingerprint remains refused"
+        );
     }
 
     fn rejected_write(node: &hylla_model::Node) -> EmbeddingWrite {

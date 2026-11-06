@@ -187,6 +187,14 @@ pub(crate) fn reject_unpublished_committed_state(
                     AND version_end IS NOT NULL
                     AND (version_end < ?3 OR version_end % ?3 = 0)
                  UNION ALL
+                 SELECT MAX(version_start) FROM node_locators
+                  WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
+                    AND (version_start < ?3 OR version_start % ?3 = 0)
+                 UNION ALL
+                 SELECT MAX(version_end) FROM node_locators
+                  WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
+                    AND version_end IS NOT NULL AND (version_end < ?3 OR version_end % ?3 = 0)
+                 UNION ALL
                  SELECT MAX(snapshot) FROM snapshot_versions
                   WHERE artifact_id = ?1 AND branch = ?2
                     AND (snapshot < ?3 OR snapshot % ?3 = 0)
@@ -319,6 +327,7 @@ mod tests {
                 vec![node(artifact, segment, candidate)],
             ),
             retained_summary_invalidations: Vec::new(),
+            retained_observations: Vec::new(),
             embeddings: Vec::new(),
             payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
             receipt_seed: vec![1, 2, 3],

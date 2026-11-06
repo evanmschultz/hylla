@@ -46,6 +46,16 @@ pub trait EnrichmentStore: Send + Sync {
     /// The adapter's own typed error.
     type Error: std::error::Error + Send + Sync + 'static;
 
+    /// The declared kind boundary for dependency grounding; None is unrestricted.
+    fn dependency_kinds(
+        &self,
+    ) -> Option<(
+        Option<std::collections::BTreeSet<String>>,
+        std::collections::BTreeSet<String>,
+    )> {
+        None
+    }
+
     /// Reads one node by id within `scope` at HEAD.
     async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, Self::Error>;
 
@@ -55,6 +65,15 @@ pub trait EnrichmentStore: Send + Sync {
 
     /// Streams every edge matching `q`, cursor-drained.
     fn edges(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, Self::Error>>;
+
+    /// Pending accepted prose cannot satisfy fresh summary grounding.
+    async fn summary_replacement_due(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+        version: hylla_model::Snapshot,
+        at: hylla_model::Snapshot,
+    ) -> Result<bool, Self::Error>;
 
     /// The sole atomic write primitive.
     async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, Self::Error>;
@@ -73,6 +92,15 @@ pub enum HandlerError<E>
 where
     E: std::error::Error + Send + Sync + 'static,
 {
+    /// Grounding requires one graph instant, not a range of generations.
+    #[error("enrichment requires an exact snapshot pin")]
+    ExactSnapshotRequired,
+    /// Accepted predecessor prose is visible but cannot supply fresh grounding.
+    #[error("summary replacement is pending for `{id}`; refresh grounding after publication")]
+    SummaryReplacementPending { id: NodeId },
+    /// Eligible dependency grounding must contain accepted prose.
+    #[error("dependency `{id}` has no accepted summary")]
+    DependencySummaryMissing { id: NodeId },
     /// The underlying store adapter failed.
     #[error("store error: {0}")]
     Store(E),
@@ -224,6 +252,38 @@ async fn frontier_deps_bounded<S: EnrichmentStore>(
     Ok(deps)
 }
 
+async fn dependency_reaches<S: EnrichmentStore>(
+    store: &S,
+    scope: &Scope,
+    from: &NodeId,
+    target: &NodeId,
+    at: SnapshotPredicate,
+) -> Result<bool, HandlerError<S::Error>> {
+    let mut pending = vec![from.clone()];
+    let mut visited = std::collections::HashSet::new();
+    while let Some(id) = pending.pop() {
+        if id == *target {
+            return Ok(true);
+        }
+        if !visited.insert(id.clone()) {
+            continue;
+        }
+        let mut edges = store.edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            from: Some(id),
+            snapshot: Some(at),
+            ..Default::default()
+        });
+        while let Some(edge) = edges.next().await {
+            let edge = edge.map_err(HandlerError::Store)?;
+            if is_containment_edge(&edge) || is_dependency_edge(&edge) {
+                pending.push(edge.to);
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// Snapshot-bounded point read of ONE node — the `hylla-enrich` analogue of the
 /// MCP `read_node_at` (`hylla_mcp::tools::search::read_node_at`): drains the
 /// port's snapshot-honoring `nodes` stream under `at` + bound `scope`, matches
@@ -275,6 +335,8 @@ pub struct ChildStatus {
     pub eligibility: Eligibility,
     /// The child's current enrichment state, if any.
     pub enrichment: Option<Enrichment>,
+    /// True when recursive grounding uses this exact accepted predecessor.
+    pub accepted_predecessor: bool,
 }
 
 /// Projects one already-resolved child row into the precise state a context
@@ -293,6 +355,7 @@ fn child_status(
         content_fingerprint: node.core.content_fingerprint(),
         eligibility: policy.classify(&node.core)?,
         enrichment: node.enrichment,
+        accepted_predecessor: false,
     })
 }
 
@@ -331,9 +394,19 @@ pub async fn resolve_children_at<S: EnrichmentStore>(
     children: &[NodeId],
     at: SnapshotPredicate,
 ) -> Result<Vec<ChildStatus>, HandlerError<S::Error>> {
+    let SnapshotPredicate::At(snapshot) = at else {
+        return Err(HandlerError::ExactSnapshotRequired);
+    };
     let mut out = Vec::with_capacity(children.len());
     for id in children {
         let node = read_node_at(store, scope, id, at).await?;
+        if store
+            .summary_replacement_due(scope, id, node.version.version_start, snapshot)
+            .await
+            .map_err(HandlerError::Store)?
+        {
+            return Err(HandlerError::SummaryReplacementPending { id: id.clone() });
+        }
         out.push(child_status(policy, node)?);
     }
     Ok(out)
@@ -517,11 +590,21 @@ pub async fn enrichment_context_from_pinned_target<S: EnrichmentStore>(
             reason,
         });
     }
+    let SnapshotPredicate::At(snapshot) = at else {
+        return Err(HandlerError::ExactSnapshotRequired);
+    };
     let deps = frontier_deps_bounded(store, scope, &node.core.id, at).await?;
     let mut children = Vec::with_capacity(deps.contains.len());
     let mut pieces = Vec::new();
     for id in &deps.contains {
         let child = read_node_at(store, scope, id, at).await?;
+        if store
+            .summary_replacement_due(scope, id, child.version.version_start, snapshot)
+            .await
+            .map_err(HandlerError::Store)?
+        {
+            return Err(HandlerError::SummaryReplacementPending { id: id.clone() });
+        }
         let status = child_status(policy, child.clone())?;
         if let (Some(ordinal), Eligibility::Ineligible(_)) =
             (deps.piece_ordinals.get(id), status.eligibility)
@@ -536,7 +619,46 @@ pub async fn enrichment_context_from_pinned_target<S: EnrichmentStore>(
     // quarantines such a node rather than dispatching it, so a context read of
     // one is already off-frontier and must not be answered with silently
     // incomplete grounding.
-    let dependencies = resolve_children_at(store, policy, scope, &deps.depends_on, at).await?;
+    let SnapshotPredicate::At(snapshot) = at else {
+        return Err(HandlerError::ExactSnapshotRequired);
+    };
+    let mut dependencies = Vec::new();
+    for id in &deps.depends_on {
+        let dependency = read_node_at(store, scope, id, at).await?;
+        if let Some((allow, deny)) = store.dependency_kinds()
+            && (allow
+                .as_ref()
+                .is_some_and(|kinds| !kinds.contains(dependency.core.kind.as_str()))
+                || deny.contains(dependency.core.kind.as_str()))
+        {
+            continue;
+        }
+        if matches!(
+            policy.classify(&dependency.core)?,
+            Eligibility::Summarizable
+        ) && !dependency.enrichment.as_ref().is_some_and(|summary| {
+            summary.status == hylla_model::EnrichmentStatus::Enriched
+                && !summary.summary.trim().is_empty()
+        }) {
+            return Err(HandlerError::DependencySummaryMissing { id: id.clone() });
+        }
+        let pending = store
+            .summary_replacement_due(scope, id, dependency.version.version_start, snapshot)
+            .await
+            .map_err(HandlerError::Store)?;
+        let accepted_predecessor = pending
+            && dependency
+                .enrichment
+                .as_ref()
+                .is_some_and(|summary| summary.status == hylla_model::EnrichmentStatus::Enriched)
+            && dependency_reaches(store, scope, id, &node.core.id, at).await?;
+        if pending && !accepted_predecessor {
+            return Err(HandlerError::SummaryReplacementPending { id: id.clone() });
+        }
+        let mut status = child_status(policy, dependency)?;
+        status.accepted_predecessor = accepted_predecessor;
+        dependencies.push(status);
+    }
     Ok(EnrichmentContext {
         node,
         target_eligibility,
@@ -579,6 +701,16 @@ mod tests {
 
         fn edges(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, Self::Error>> {
             SqliteStorage::edges(self, q)
+        }
+
+        async fn summary_replacement_due(
+            &self,
+            scope: &Scope,
+            id: &NodeId,
+            version: hylla_model::Snapshot,
+            at: hylla_model::Snapshot,
+        ) -> Result<bool, Self::Error> {
+            SqliteStorage::summary_replacement_due(self, scope, id, version, at).await
         }
 
         async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, Self::Error> {
@@ -639,6 +771,16 @@ mod tests {
         fn edges(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, Self::Error>> {
             self.edge_queries.fetch_add(1, Ordering::SeqCst);
             SqliteStorage::edges(&self.inner, q)
+        }
+
+        async fn summary_replacement_due(
+            &self,
+            scope: &Scope,
+            id: &NodeId,
+            version: hylla_model::Snapshot,
+            at: hylla_model::Snapshot,
+        ) -> Result<bool, Self::Error> {
+            SqliteStorage::summary_replacement_due(&self.inner, scope, id, version, at).await
         }
 
         async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, Self::Error> {

@@ -15,7 +15,7 @@ use hylla_storage::{
 use rusqlite::types::Value;
 use rusqlite::{Connection, Row, TransactionBehavior};
 
-use crate::apply::{prevalidate_apply_batch_at, write_prevalidated_batch};
+use crate::apply::{prevalidate_apply_batch_at, write_prevalidated_retained_batch};
 use crate::conn::returned_rows;
 use crate::{
     SqliteError, SqliteStorage,
@@ -26,6 +26,7 @@ use crate::{
         duplicate_git_hash_snapshot, record_snapshot_version_in_transaction,
         require_snapshot_version_in_transaction,
     },
+    scope_columns,
 };
 
 const SELECT_CHECKPOINT: &str = "
@@ -212,12 +213,45 @@ impl SqliteStorage {
 
                 let batch_version = structural_validation?;
                 vector_validation?;
-                let apply_report = write_prevalidated_batch(&tx, &request.changes, batch_version)?;
+                let mut seen = std::collections::HashSet::new();
                 record_retained_summary_replacements(&tx, &request)?;
-                let embedding_report = this.write_prevalidated_embedding_outcomes(
+                for observation in &request.retained_observations {
+                    if observation.node.core.scope != request.changes.scope
+                        || observation.node.version.version_end.is_some()
+                        || request
+                            .expected_base
+                            .is_none_or(|base| observation.node.version.version_start > base)
+                        || !seen.insert(&observation.node.core.id)
+                        || request
+                            .changes
+                            .nodes
+                            .iter()
+                            .any(|node| node.core.id == observation.node.core.id)
+                    {
+                        return Err(corrupt(
+                            &request.artifact,
+                            "duplicate or out-of-scope retained locator owner",
+                        ));
+                    }
+                    crate::locator_history::record(
+                        &tx,
+                        scope_columns(&request.changes.scope),
+                        observation,
+                        request.candidate,
+                    )?;
+                }
+                let apply_report = write_prevalidated_retained_batch(
+                    &tx,
+                    &request.changes,
+                    batch_version,
+                    &request.retained_observations,
+                )?;
+                record_embedding_rejection_undo(&tx, &request)?;
+                let embedding_report = this.write_embedding_outcomes_at(
                     &tx,
                     &request.changes.scope,
                     &request.embeddings,
+                    Some(request.candidate),
                 )?;
 
                 store_applied_checkpoint(&tx, &request, apply_report, embedding_report)?;
@@ -356,6 +390,12 @@ impl SqliteStorage {
                     )?;
                 }
 
+                tx.execute(
+                    "INSERT INTO structural_publications (artifact_id, branch, snapshot, mapping_required) VALUES (?1,?2,?3,?4)",
+                    (request.artifact.artifact_id.as_str(), request.artifact.branch.as_str(),
+                        request.candidate.value(), checkpoint.publication_mapping.is_some()),
+                )?;
+
                 let finalized = returned_rows(
                     &tx,
                     "UPDATE ingest_checkpoints
@@ -378,6 +418,12 @@ impl SqliteStorage {
                         actual: checkpoint.state,
                     });
                 }
+
+                clear_embedding_rejection_undo(&tx, (
+                    request.artifact.artifact_id.as_str(),
+                    request.artifact.branch.as_str(),
+                    request.candidate.value(),
+                ))?;
 
                 // Advance the durable ABA token before HEAD publication. The strict
                 // head write stays the final SQL statement before commit; a failed
@@ -575,6 +621,7 @@ impl SqliteStorage {
             invert_applied_candidate(&tx, scoped)?;
         }
 
+        clear_embedding_rejection_undo(&tx, scoped)?;
         let removed = returned_rows(
             &tx,
             "DELETE FROM ingest_checkpoints
@@ -600,6 +647,86 @@ impl SqliteStorage {
     }
 }
 
+fn record_embedding_rejection_undo(
+    tx: &Connection,
+    request: &IngestCandidateApply,
+) -> Result<(), SqliteError> {
+    for write in &request.embeddings {
+        if write.facet != hylla_model::EmbeddingFacet::Content
+            || write.expected_version_start >= request.candidate
+        {
+            continue;
+        }
+        // Retained generations survive inversion, so their mutable flag needs
+        // its own durable preimage rather than an inference from vector rows.
+        tx.execute(
+            "INSERT INTO ingest_embedding_rejection_undo \
+             (scope_kind, artifact_id, branch, candidate_snapshot, node_id, \
+              generation_start, generation_uuid, embedding_rejected) \
+             SELECT scope_kind, artifact_id, branch, ?3, node_id, version_start, uuid, embedding_rejected \
+             FROM nodes WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2 \
+               AND node_id=?4 AND version_start=?5 AND version_end IS NULL",
+            rusqlite::params![
+                request.artifact.artifact_id.as_str(),
+                request.artifact.branch.as_str(),
+                request.candidate.value(),
+                write.node_id.as_str(),
+                write.expected_version_start.value(),
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+fn clear_embedding_rejection_undo(
+    tx: &Connection,
+    scoped: (&str, &str, i64),
+) -> Result<(), SqliteError> {
+    tx.execute(
+        "DELETE FROM ingest_embedding_rejection_undo WHERE scope_kind='artifact' \
+         AND artifact_id=?1 AND branch=?2 AND candidate_snapshot=?3",
+        scoped,
+    )?;
+    Ok(())
+}
+
+fn restore_embedding_rejections(
+    tx: &Connection,
+    scoped: (&str, &str, i64),
+) -> Result<(), SqliteError> {
+    let mut statement = tx.prepare(
+        "SELECT node_id, generation_start, generation_uuid, embedding_rejected \
+         FROM ingest_embedding_rejection_undo WHERE scope_kind='artifact' \
+         AND artifact_id=?1 AND branch=?2 AND candidate_snapshot=?3",
+    )?;
+    let records = statement
+        .query_map(scoped, |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, bool>(3)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (node_id, start, uuid, rejected) in records {
+        let restored = returned_rows(
+            tx,
+            "UPDATE nodes SET embedding_rejected=?7 WHERE scope_kind='artifact' \
+             AND artifact_id=?1 AND branch=?2 AND node_id=?4 \
+             AND version_start=?5 AND uuid=?6 AND version_end IS NULL \
+             AND version_start < ?3 RETURNING 1",
+            rusqlite::params![scoped.0, scoped.1, scoped.2, node_id, start, uuid, rejected],
+        )?;
+        if restored != 1 {
+            return Err(SqliteError::CorruptRow(
+                "retained embedding rejection undo generation drifted".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Inverts every durable effect an unpublished candidate's TX1 can produce.
 fn invert_applied_candidate(tx: &Connection, scoped: (&str, &str, i64)) -> Result<(), SqliteError> {
     tx.execute(
@@ -607,6 +734,8 @@ fn invert_applied_candidate(tx: &Connection, scoped: (&str, &str, i64)) -> Resul
          AND artifact_id=?1 AND branch=?2 AND invalidated_at=?3",
         scoped,
     )?;
+    tx.execute("DELETE FROM node_locators WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2 AND version_start=?3", scoped)?;
+    tx.execute("UPDATE node_locators SET version_end=NULL WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2 AND version_end=?3", scoped)?;
     // Delete candidate-opened rows BEFORE reopening candidate-closed ones:
     // a same-start restatement can leave a row that is both, and the
     // deletion is the correct outcome for it.
@@ -652,6 +781,8 @@ fn invert_applied_candidate(tx: &Connection, scoped: (&str, &str, i64)) -> Resul
             scoped,
         )?;
     }
+
+    restore_embedding_rejections(tx, scoped)?;
 
     // The candidate was never published; its retry is made at its own time.
     tx.execute(
@@ -710,8 +841,18 @@ fn record_retained_summary_replacements(
             Option<String>,
             String,
             Option<String>,
+            bool,
         ) = tx.query_row(
-            "SELECT kind, name, content, locator_json, uuid, enrichment_json FROM nodes \
+            "SELECT kind, name, CASE WHEN nodes.content_source_version IS NULL THEN nodes.content ELSE \
+             (SELECT owner.content FROM nodes AS owner WHERE owner.scope_kind=nodes.scope_kind \
+              AND owner.artifact_id=nodes.artifact_id AND owner.branch=nodes.branch AND owner.node_id=nodes.node_id \
+              AND owner.version_start=nodes.content_source_version AND owner.content_source_version IS NULL) END, \
+             locator_json, uuid, enrichment_json, \
+             (nodes.content_source_version IS NULL OR (nodes.content IS NULL \
+              AND nodes.content_source_version < nodes.version_start AND EXISTS(SELECT 1 FROM nodes AS owner \
+               WHERE owner.scope_kind=nodes.scope_kind AND owner.artifact_id=nodes.artifact_id \
+                 AND owner.branch=nodes.branch AND owner.node_id=nodes.node_id \
+                 AND owner.version_start=nodes.content_source_version AND owner.content_source_version IS NULL))) FROM nodes \
              WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2 AND node_id=?3 \
              AND version_start=?4 AND version_end IS NULL",
             rusqlite::params![
@@ -728,11 +869,29 @@ fn record_retained_summary_replacements(
                     row.get(3)?,
                     row.get(4)?,
                     row.get(5)?,
+                    row.get(6)?,
                 ))
             },
         )?;
-        let locator = stored
-            .3
+        if !stored.6 {
+            return Err(corrupt(
+                &request.artifact,
+                "invalid canonical content owner",
+            ));
+        }
+        let locator_json = crate::locator_history::selected(
+            tx,
+            (
+                "artifact",
+                request.artifact.artifact_id.as_str(),
+                request.artifact.branch.as_str(),
+            ),
+            target.node_id.as_str(),
+            target.expected_version_start.value(),
+            None,
+            stored.3,
+        )?;
+        let locator = locator_json
             .map(|json| serde_json::from_str::<hylla_model::Locator>(&json))
             .transpose()?;
         if stored.4 != target.expected_uuid
@@ -830,7 +989,12 @@ fn prevalidate_candidate_request(
         }
     }
     for write in &request.embeddings {
-        if write.expected_version_start != request.candidate {
+        if write.expected_version_start > request.candidate
+            || (write.expected_version_start != request.candidate
+                && request
+                    .expected_base
+                    .is_none_or(|base| write.expected_version_start > base))
+        {
             return Err(corrupt(
                 &request.artifact,
                 format!(
@@ -1461,6 +1625,7 @@ mod tests {
                 nodes,
             ),
             retained_summary_invalidations: Vec::new(),
+            retained_observations: Vec::new(),
             embeddings,
             payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
             receipt_seed: vec![1, 2, 3],
@@ -1654,6 +1819,808 @@ mod tests {
             .await
             .expect("second handle");
         (dir, first, second)
+    }
+
+    #[tokio::test]
+    async fn finalized_non_git_ingest_can_source_a_summary_publication() {
+        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        let first = Snapshot::committed(1).unwrap();
+        let second = Snapshot::committed(2).unwrap();
+        storage
+            .apply_ingest_candidate(candidate_request(
+                None,
+                first,
+                vec![eligible_node("non-git-source", first)],
+                vec![],
+                digest('a'),
+                digest('b'),
+            ))
+            .await
+            .unwrap();
+        storage
+            .finalize_ingest_candidate(finalize_request(first, digest('a'), vec![1]))
+            .await
+            .unwrap();
+        storage
+            .conn
+            .with_conn(move |conn| {
+                crate::mapping::record_summary_source(conn, &artifact(), second, first)
+            })
+            .await
+            .expect("a finalized non-git source needs no synthetic mapping");
+        assert_eq!(
+            hylla_storage::Storage::snapshot_source_git_hash(&storage, &artifact(), second)
+                .await
+                .unwrap(),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn replacement_due_accepts_a_canonical_content_successor() {
+        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        let first = Snapshot::committed(1).unwrap();
+        let second = Snapshot::committed(2).unwrap();
+        let third = Snapshot::committed(3).unwrap();
+        let mut node = eligible_node("canonical-due", first);
+        node.core.name = "canonical\0name".into();
+        node.core.content = Some("canonical\0content".into());
+        node.enrichment = Some(hylla_model::Enrichment {
+            summary: "accepted".into(),
+            algo_provenance: "fixture".into(),
+            algo_version: "v1".into(),
+            review_due: false,
+            last_reviewed_at: None,
+            review_pass: 1,
+            status: hylla_model::EnrichmentStatus::Enriched,
+        });
+        storage
+            .apply(hylla_model::ChangeSet {
+                scope: Scope::Artifact(artifact()),
+                nodes: vec![node.clone()],
+                edges: Vec::new(),
+                evict_file_paths: Vec::new(),
+            })
+            .await
+            .unwrap();
+        let id = node.core.id.clone();
+        let uuid = storage.conn.with_conn(move |conn| {
+            conn.execute("INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, version_start, content_source_version, enrichment_json) \
+                SELECT scope_kind, artifact_id, branch, node_id, kind, name, ?2, version_start, enrichment_json FROM nodes WHERE node_id=?1 AND version_start=?3",
+                rusqlite::params![id.as_str(), second.value(), first.value()])?;
+            conn.execute("UPDATE nodes SET version_end=?2 WHERE node_id=?1 AND version_start=?3",
+                rusqlite::params![id.as_str(), second.value(), first.value()])?;
+            Ok(conn.query_row("SELECT uuid FROM nodes WHERE node_id=?1 AND version_end IS NULL", [id.as_str()], |row| row.get::<_, String>(0))?)
+        }).await.unwrap();
+        storage
+            .upsert_artifact(
+                &artifact(),
+                &ArtifactMeta {
+                    display_name: "canonical".into(),
+                    latest_version: second,
+                    split_label: None,
+                    structural_only: false,
+                },
+            )
+            .await
+            .unwrap();
+        let mut request = candidate_request(
+            Some(second),
+            third,
+            vec![],
+            vec![],
+            digest('c'),
+            digest('d'),
+        );
+        request.expected_mutation_epoch =
+            storage.artifact_mutation_epoch(&artifact()).await.unwrap();
+        request
+            .retained_summary_invalidations
+            .push(hylla_storage::RetainedSummaryInvalidation {
+                node_id: node.core.id.clone(),
+                expected_uuid: uuid,
+                expected_version_start: second,
+                expected_content_fingerprint: node.core.content_fingerprint(),
+            });
+        let id = node.core.id.clone();
+        storage.conn.with_conn(move |conn| {
+            conn.execute("UPDATE nodes SET content_source_version=99 WHERE node_id=?1 AND version_end IS NULL", [id.as_str()])?;
+            Ok(())
+        }).await.unwrap();
+        let mut corrupt_request = request.clone();
+        let mut missing_content = node.clone();
+        missing_content.core.content = None;
+        corrupt_request.retained_summary_invalidations[0].expected_content_fingerprint =
+            missing_content.core.content_fingerprint();
+        assert!(
+            storage
+                .apply_ingest_candidate(corrupt_request)
+                .await
+                .is_err(),
+            "a matching NULL fingerprint cannot bless a missing canonical owner"
+        );
+        let id = node.core.id.clone();
+        storage.conn.with_conn(move |conn| {
+            conn.execute("UPDATE nodes SET content_source_version=?2 WHERE node_id=?1 AND version_end IS NULL",
+                rusqlite::params![id.as_str(), first.value()])?;
+            Ok(())
+        }).await.unwrap();
+        storage
+            .apply_ingest_candidate(request)
+            .await
+            .expect("canonical bytes validate the retained generation");
+    }
+
+    #[tokio::test]
+    async fn retained_locator_candidate_is_atomic_and_abandonable() {
+        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        let c1 = Snapshot::committed(1).unwrap();
+        let c2 = Snapshot::committed(2).unwrap();
+        let mut node = eligible_node("a.rs/f", c1);
+        let hash = hylla_model::HashHex::parse("ef46db3751d8e999").unwrap();
+        node.core.locator = Some(hylla_model::Locator {
+            file_path: "a.rs".into(),
+            start_byte: 0,
+            end_byte: 4,
+            start_line: 1,
+            start_col: 0,
+            end_line: 1,
+            end_col: 4,
+            region_hash: hash.clone(),
+            file_raw_hash: hash.clone(),
+            file_norm_hash: hash,
+        });
+        storage
+            .apply_ingest_candidate(candidate_request(
+                None,
+                c1,
+                vec![node.clone()],
+                vec![],
+                digest('a'),
+                digest('b'),
+            ))
+            .await
+            .unwrap();
+        storage
+            .finalize_ingest_candidate(finalize_request(c1, digest('a'), vec![1]))
+            .await
+            .unwrap();
+        let scope = Scope::Artifact(artifact());
+        let windows = storage.node_windows(&scope, &node.core.id).await.unwrap();
+        let mut observed = node.clone();
+        observed.core.locator.as_mut().unwrap().start_byte = 10;
+        observed.core.locator.as_mut().unwrap().end_byte = 14;
+        observed.core.locator.as_mut().unwrap().file_path = "moved.rs".into();
+        let mut request = candidate_request(Some(c1), c2, vec![], vec![], digest('c'), digest('d'));
+        request.expected_mutation_epoch =
+            storage.artifact_mutation_epoch(&artifact()).await.unwrap();
+        request.changes.evict_file_paths.push("a.rs".into());
+        request
+            .retained_observations
+            .push(hylla_storage::RetainedNodeObservation {
+                node: observed.clone(),
+                expected_uuid: windows[0].uuid.clone(),
+            });
+        let mut malformed = request.clone();
+        malformed.retained_observations[0]
+            .node
+            .core
+            .locator
+            .as_mut()
+            .unwrap()
+            .end_byte = 1;
+        assert!(
+            storage.apply_ingest_candidate(malformed).await.is_err(),
+            "inverted retained placement must fail before any candidate write"
+        );
+        assert_eq!(storage.get_node(&scope, &node.core.id).await.unwrap(), node);
+        let mut invalid = request.clone();
+        invalid.retained_observations[0].expected_uuid = "wrong".into();
+        assert!(
+            storage.apply_ingest_candidate(invalid).await.is_err(),
+            "wrong owner refuses before any eviction"
+        );
+        assert_eq!(storage.get_node(&scope, &node.core.id).await.unwrap(), node);
+        storage
+            .apply_ingest_candidate(request.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            storage.node_windows(&scope, &node.core.id).await.unwrap(),
+            windows
+        );
+        assert_eq!(
+            storage
+                .get_node_at(&scope, &node.core.id, c1)
+                .await
+                .unwrap()
+                .core
+                .locator,
+            node.core.locator
+        );
+        assert_eq!(
+            storage
+                .get_node_at(&scope, &node.core.id, c2)
+                .await
+                .unwrap()
+                .core
+                .locator,
+            observed.core.locator
+        );
+        assert!(
+            !storage
+                .apply_ingest_candidate(request.clone())
+                .await
+                .unwrap()
+                .newly_applied
+        );
+        for (pin, expected) in [
+            (c1, node.core.locator.clone()),
+            (c2, observed.core.locator.clone()),
+        ] {
+            let page = storage
+                .nodes_page(
+                    hylla_model::NodeQuery {
+                        scope: Some(scope.clone()),
+                        snapshot: Some(hylla_model::SnapshotPredicate::At(pin)),
+                        file_path: expected.as_ref().map(|locator| locator.file_path.clone()),
+                        ..Default::default()
+                    },
+                    NonZeroU32::new(1).unwrap(),
+                    None,
+                )
+                .await
+                .unwrap();
+            assert_eq!(page.items.len(), 1);
+            assert_eq!(page.items[0].core.locator, expected);
+        }
+        let range = storage
+            .nodes_page(
+                hylla_model::NodeQuery {
+                    scope: Some(scope.clone()),
+                    snapshot: Some(hylla_model::SnapshotPredicate::After(Snapshot::new(0))),
+                    ..Default::default()
+                },
+                NonZeroU32::new(1).unwrap(),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            range.items.len(),
+            1,
+            "placement versions must not multiply content generations"
+        );
+        assert_eq!(range.items[0].core.locator, node.core.locator);
+        storage
+            .abandon_ingest_candidate(&artifact(), c2)
+            .await
+            .unwrap();
+        assert_eq!(storage.get_node(&scope, &node.core.id).await.unwrap(), node);
+        assert_eq!(
+            storage.node_windows(&scope, &node.core.id).await.unwrap(),
+            windows
+        );
+        request.expected_mutation_epoch =
+            storage.artifact_mutation_epoch(&artifact()).await.unwrap();
+        storage.apply_ingest_candidate(request).await.unwrap();
+        storage
+            .finalize_ingest_candidate(finalize_request(c2, digest('c'), vec![2]))
+            .await
+            .unwrap();
+        assert_eq!(
+            storage
+                .get_node(&scope, &node.core.id)
+                .await
+                .unwrap()
+                .core
+                .locator,
+            observed.core.locator
+        );
+        let mut edited = observed.clone();
+        edited.core.content = Some("GDD changed bytes".into());
+        storage
+            .advance_working(hylla_storage::WorkingAdvance {
+                node: edited,
+                expected_snapshot: c1,
+                expected_region_hash: observed.core.locator.as_ref().unwrap().region_hash.clone(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            storage
+                .get_node_at(&scope, &node.core.id, c2)
+                .await
+                .unwrap()
+                .core
+                .locator,
+            observed.core.locator
+        );
+        storage.abandon_working_band(&artifact()).await.unwrap();
+        assert_eq!(
+            storage
+                .get_node(&scope, &node.core.id)
+                .await
+                .unwrap()
+                .core
+                .locator,
+            observed.core.locator
+        );
+        let c3 = Snapshot::committed(3).unwrap();
+        let mut successor = observed.clone();
+        successor.version = SnapshotWindow::open(c3);
+        successor.core.content = Some("new generation".into());
+        storage
+            .apply_ingest_candidate(at_epoch(
+                candidate_request(
+                    Some(c2),
+                    c3,
+                    vec![successor.clone()],
+                    vec![],
+                    digest('e'),
+                    digest('f'),
+                ),
+                storage.artifact_mutation_epoch(&artifact()).await.unwrap(),
+            ))
+            .await
+            .unwrap();
+        storage
+            .finalize_ingest_candidate(finalize_request(c3, digest('e'), vec![3]))
+            .await
+            .unwrap();
+        let query = hylla_model::NodeQuery {
+            scope: Some(scope.clone()),
+            snapshot: Some(hylla_model::SnapshotPredicate::After(Snapshot::new(0))),
+            ..Default::default()
+        };
+        let page = storage
+            .nodes_page(query.clone(), NonZeroU32::new(1).unwrap(), None)
+            .await
+            .unwrap();
+        assert!(page.truncated);
+        assert_eq!(
+            page.items[0].core.locator, node.core.locator,
+            "range uses generation-birth observation"
+        );
+        let next = storage
+            .nodes_page(query, NonZeroU32::new(1).unwrap(), page.next_cursor)
+            .await
+            .unwrap();
+        assert!(!next.truncated);
+        assert_eq!(next.items[0].version.version_start, c3);
+        assert_eq!(next.items[0].core.locator, successor.core.locator);
+        let pairs = storage
+            .get_node_pairs(
+                &scope,
+                &[
+                    (node.core.id.clone(), c1),
+                    (node.core.id.clone(), c2),
+                    (node.core.id.clone(), c3),
+                ],
+            )
+            .await
+            .unwrap();
+        assert_eq!(pairs[0].as_ref().unwrap().core.locator, node.core.locator);
+        assert_eq!(
+            pairs[1].as_ref().unwrap().core.locator,
+            observed.core.locator
+        );
+        assert_eq!(
+            pairs[2].as_ref().unwrap().core.locator,
+            successor.core.locator
+        );
+        let id = node.core.id.clone();
+        storage.conn.with_conn(move |conn| {
+            conn.execute("UPDATE node_locators SET generation_uuid='wrong-owner' WHERE node_id=?1 AND version_end IS NULL", [id.as_str()])?;
+            Ok(())
+        }).await.unwrap();
+        assert!(
+            storage.get_node(&scope, &node.core.id).await.is_err(),
+            "a foreign owner cannot hydrate HEAD"
+        );
+        assert!(
+            storage
+                .get_node_at(&scope, &node.core.id, c3)
+                .await
+                .is_err(),
+            "a foreign owner cannot hydrate a pin"
+        );
+        let id = node.core.id.clone();
+        storage
+            .conn
+            .with_conn(move |conn| {
+                conn.execute(
+                    "DELETE FROM node_locators WHERE node_id=?1 AND generation_start=?2",
+                    rusqlite::params![id.as_str(), c3.value()],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(
+            storage.get_node(&scope, &node.core.id).await.is_err(),
+            "missing placement never falls back to birth JSON"
+        );
+    }
+
+    async fn acceptance_edge_rows(
+        storage: &SqliteStorage,
+        edge: &Edge,
+    ) -> Vec<(String, i64, Option<i64>)> {
+        let edge = edge.clone();
+        storage.conn.with_conn(move |conn| {
+            Ok(conn.prepare(
+                "SELECT uuid, version_start, version_end FROM edges WHERE scope_kind='artifact' \
+                 AND artifact_id=?1 AND branch=?2 AND from_id=?3 AND to_id=?4 \
+                 AND edge_family=?5 AND COALESCE(relation_kind, '')=?6 ORDER BY version_start",
+            )?.query_map(rusqlite::params![artifact().artifact_id.as_str(), artifact().branch.as_str(),
+                edge.from.as_str(), edge.to.as_str(), edge.edge_family.as_str(),
+                edge.relation_kind.as_deref().unwrap_or("")], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?.collect::<Result<Vec<_>, _>>()?)
+        }).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn retained_candidate_replaces_owned_topology_without_reversioning_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = SqliteStorage::open_local(dir.path().join("topology.db"))
+            .await
+            .unwrap();
+        storage
+            .configure_embedding_dim(NonZeroU32::new(3).unwrap())
+            .unwrap();
+        storage.ensure_schema().await.unwrap();
+        let c1 = Snapshot::committed(1).unwrap();
+        let c2 = Snapshot::committed(2).unwrap();
+        let source = eligible_node("source.rs/f", c1);
+        let old_target = eligible_node("old.rs/g", c1);
+        let new_target = eligible_node("new.rs/h", c1);
+        let changed_target = eligible_node("changed.rs/i", c1);
+        let annotation = eligible_node("annotation", c1);
+        let calls = |to: &Node, at: Snapshot| {
+            let mut edge = contains_edge(&source, to, at);
+            edge.edge_family = EdgeFamily::DependsOn;
+            edge.relation_kind = Some("calls".into());
+            edge
+        };
+        let dropped = calls(&old_target, c1);
+        let endpoint_edge = calls(&changed_target, c1);
+        let mut cross_surface = calls(&annotation, c1);
+        cross_surface.relation_kind = Some("flags".into());
+        cross_surface.algo_provenance = "hylla-checks@0.1.0".into();
+        publish_round(
+            &storage,
+            &artifact(),
+            None,
+            c1,
+            vec![
+                source.clone(),
+                old_target,
+                new_target.clone(),
+                changed_target.clone(),
+                annotation,
+            ],
+            vec![
+                dropped.clone(),
+                endpoint_edge.clone(),
+                cross_surface.clone(),
+            ],
+            vec![
+                embedding_write(&source, vec![0.2, 0.3, 0.4]),
+                embedding_write(&changed_target, vec![0.4, 0.3, 0.2]),
+            ],
+            'a',
+        )
+        .await;
+        let scope = Scope::Artifact(artifact());
+        let source_windows = storage.node_windows(&scope, &source.core.id).await.unwrap();
+        let target_windows = storage
+            .node_windows(&scope, &changed_target.core.id)
+            .await
+            .unwrap();
+        let dropped_rows = acceptance_edge_rows(&storage, &dropped).await;
+        assert_eq!(dropped_rows.len(), 1);
+        let cross_rows = acceptance_edge_rows(&storage, &cross_surface).await;
+        assert_eq!(cross_rows.len(), 1);
+        let endpoint_rows = acceptance_edge_rows(&storage, &endpoint_edge).await;
+        assert_eq!(endpoint_rows.len(), 1);
+
+        let mut changed = changed_target.clone();
+        changed.version = SnapshotWindow::open(c2);
+        changed.core.content = Some("changed endpoint bytes".into());
+        let added = calls(&new_target, c2);
+        let mut request = candidate_request(
+            Some(c1),
+            c2,
+            vec![changed.clone()],
+            vec![embedding_write(&changed, vec![0.6, 0.2, 0.1])],
+            digest('c'),
+            digest('d'),
+        );
+        request.expected_mutation_epoch =
+            storage.artifact_mutation_epoch(&artifact()).await.unwrap();
+        request.changes.evict_file_paths = vec!["source.rs".into(), "changed.rs".into()];
+        request.changes.edges = vec![added.clone(), calls(&changed, c2)];
+        request
+            .retained_observations
+            .push(hylla_storage::RetainedNodeObservation {
+                node: source.clone(),
+                expected_uuid: source_windows[0].uuid.clone(),
+            });
+        storage.apply_ingest_candidate(request).await.unwrap();
+        storage
+            .finalize_ingest_candidate(finalize_request(c2, digest('c'), vec![2]))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            storage.get_node(&scope, &source.core.id).await.unwrap(),
+            source
+        );
+        assert_eq!(
+            storage.node_windows(&scope, &source.core.id).await.unwrap(),
+            source_windows
+        );
+        assert_eq!(
+            node_windows(&storage, "node_embeddings", source.core.id.as_str()).await,
+            vec![(c1.value(), None)],
+            "unchanged source keeps its content vector"
+        );
+        assert_eq!(
+            acceptance_edge_rows(&storage, &dropped).await,
+            vec![(dropped_rows[0].0.clone(), c1.value(), Some(c2.value()))]
+        );
+        let added_rows = acceptance_edge_rows(&storage, &added).await;
+        assert_eq!(added_rows.len(), 1);
+        assert_eq!((added_rows[0].1, added_rows[0].2), (c2.value(), None));
+        assert_eq!(
+            acceptance_edge_rows(&storage, &cross_surface).await,
+            cross_rows,
+            "a structural candidate does not own a finding edge"
+        );
+        let reopened = acceptance_edge_rows(&storage, &endpoint_edge).await;
+        assert_eq!(reopened.len(), 2);
+        assert_eq!(
+            reopened[0],
+            (endpoint_rows[0].0.clone(), c1.value(), Some(c2.value()))
+        );
+        assert_eq!((reopened[1].1, reopened[1].2), (c2.value(), None));
+        assert_ne!(
+            reopened[0].0, reopened[1].0,
+            "an endpoint successor gets a new edge UUID"
+        );
+        let targets = storage
+            .node_windows(&scope, &changed.core.id)
+            .await
+            .unwrap();
+        assert_eq!(targets.len(), 2);
+        assert_ne!(targets[1].uuid, target_windows[0].uuid);
+        assert_eq!(
+            node_windows(&storage, "node_embeddings", changed.core.id.as_str()).await,
+            vec![(c1.value(), Some(c2.value())), (c2.value(), None)]
+        );
+    }
+
+    #[tokio::test]
+    async fn retained_locator_then_summary_replacement_preserves_exact_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("locator-summary.db");
+        let storage = SqliteStorage::open_local(&path).await.unwrap();
+        storage
+            .configure_embedding_dim(NonZeroU32::new(3).unwrap())
+            .unwrap();
+        storage.ensure_schema().await.unwrap();
+        let c1 = Snapshot::committed(1).unwrap();
+        let c2 = Snapshot::committed(2).unwrap();
+        let c3 = Snapshot::committed(3).unwrap();
+        let mut node = eligible_node("source.rs/f", c1);
+        let hash = hylla_model::HashHex::parse("ef46db3751d8e999").unwrap();
+        node.core.locator = Some(hylla_model::Locator {
+            file_path: "source.rs".into(),
+            start_byte: 0,
+            end_byte: 4,
+            start_line: 1,
+            start_col: 0,
+            end_line: 1,
+            end_col: 4,
+            region_hash: hash.clone(),
+            file_raw_hash: hash.clone(),
+            file_norm_hash: hash,
+        });
+        node.enrichment = Some(hylla_model::Enrichment {
+            summary: "accepted predecessor".into(),
+            algo_provenance: "fixture@0.1.0".into(),
+            algo_version: "v1".into(),
+            review_due: false,
+            last_reviewed_at: None,
+            review_pass: 1,
+            status: hylla_model::EnrichmentStatus::Enriched,
+        });
+        let parent = eligible_node("parent", c1);
+        let edge = contains_edge(&parent, &node, c1);
+        let mut summary_vector = embedding_write(&node, vec![0.4, 0.3, 0.2]);
+        summary_vector.facet = EmbeddingFacet::Summary;
+        publish_round(
+            &storage,
+            &artifact(),
+            None,
+            c1,
+            vec![parent, node.clone()],
+            vec![edge.clone()],
+            vec![embedding_write(&node, vec![0.2, 0.3, 0.4]), summary_vector],
+            'a',
+        )
+        .await;
+        let scope = Scope::Artifact(artifact());
+        let windows = storage.node_windows(&scope, &node.core.id).await.unwrap();
+        let edge_rows = acceptance_edge_rows(&storage, &edge).await;
+        let mut moved = node.clone();
+        let locator = moved.core.locator.as_mut().unwrap();
+        locator.start_byte = 10;
+        locator.end_byte = 14;
+        locator.start_line = 2;
+        locator.end_line = 2;
+        let mut request = candidate_request(Some(c1), c2, vec![], vec![], digest('c'), digest('d'));
+        request.expected_mutation_epoch =
+            storage.artifact_mutation_epoch(&artifact()).await.unwrap();
+        request
+            .retained_observations
+            .push(hylla_storage::RetainedNodeObservation {
+                node: moved.clone(),
+                expected_uuid: windows[0].uuid.clone(),
+            });
+        request
+            .retained_summary_invalidations
+            .push(hylla_storage::RetainedSummaryInvalidation {
+                node_id: node.core.id.clone(),
+                expected_uuid: windows[0].uuid.clone(),
+                expected_version_start: c1,
+                expected_content_fingerprint: node.core.content_fingerprint(),
+            });
+        storage.apply_ingest_candidate(request).await.unwrap();
+        storage
+            .finalize_ingest_candidate(finalize_request(c2, digest('c'), vec![2]))
+            .await
+            .unwrap();
+        assert_eq!(
+            storage.node_windows(&scope, &node.core.id).await.unwrap(),
+            windows
+        );
+        assert_eq!(
+            storage.get_node(&scope, &node.core.id).await.unwrap(),
+            moved
+        );
+        assert!(
+            storage
+                .summary_replacement_due(&scope, &node.core.id, c1, c2)
+                .await
+                .unwrap()
+        );
+        let mut replacement = moved.clone();
+        replacement.enrichment.as_mut().unwrap().summary = "accepted successor".into();
+        replacement.enrichment.as_mut().unwrap().review_pass = 2;
+        assert_ne!(
+            node.core.content_fingerprint(),
+            moved.core.content_fingerprint(),
+            "placement drift must remain visible to stale CAS readers"
+        );
+        let before_submit = database_dump(&storage).await;
+        let mut stale_payload = replacement.clone();
+        stale_payload.core.locator = node.core.locator.clone();
+        let stale = storage
+            .apply_enrichment_submit(
+                hylla_model::ChangeSet {
+                    scope: scope.clone(),
+                    nodes: vec![stale_payload],
+                    edges: vec![],
+                    evict_file_paths: vec![],
+                },
+                hylla_storage::CasExpectation {
+                    node_id: node.core.id.clone(),
+                    expected_version_start: c1,
+                    intent: hylla_storage::CasIntent::EnrichmentSubmit {
+                        expected_content_fingerprint: node.core.content_fingerprint(),
+                        expected_prior_enrichment: node.enrichment.clone(),
+                        children: Default::default(),
+                        dependencies: Default::default(),
+                        dependency_kinds: None,
+                    },
+                },
+                vec![0.7, 0.8, 0.9],
+            )
+            .await;
+        assert!(
+            matches!(stale, Err(SqliteError::CasDrift { .. })),
+            "stale placement anchor: {stale:?}"
+        );
+        assert_eq!(database_dump(&storage).await, before_submit);
+        storage
+            .apply_enrichment_submit(
+                hylla_model::ChangeSet {
+                    scope: scope.clone(),
+                    nodes: vec![replacement.clone()],
+                    edges: vec![],
+                    evict_file_paths: vec![],
+                },
+                hylla_storage::CasExpectation {
+                    node_id: node.core.id.clone(),
+                    expected_version_start: c1,
+                    intent: hylla_storage::CasIntent::EnrichmentSubmit {
+                        expected_content_fingerprint: moved.core.content_fingerprint(),
+                        expected_prior_enrichment: node.enrichment.clone(),
+                        children: Default::default(),
+                        dependencies: Default::default(),
+                        dependency_kinds: None,
+                    },
+                },
+                vec![0.7, 0.8, 0.9],
+            )
+            .await
+            .expect("replacement accepts the current placement anchor");
+        replacement.version = SnapshotWindow::open(c3);
+        drop(storage);
+        let storage = SqliteStorage::open_local(&path).await.unwrap();
+        storage
+            .configure_embedding_dim(NonZeroU32::new(3).unwrap())
+            .unwrap();
+        storage.ensure_schema().await.unwrap();
+        assert_eq!(
+            storage.get_node(&scope, &node.core.id).await.unwrap(),
+            replacement
+        );
+        for (pin, expected) in [(c1, &node), (c2, &moved), (c3, &replacement)] {
+            let actual = storage
+                .get_node_at(&scope, &node.core.id, pin)
+                .await
+                .unwrap();
+            assert_eq!(actual.core, expected.core, "exact observation at {pin:?}");
+            assert_eq!(
+                actual.enrichment, expected.enrichment,
+                "immutable summary at {pin:?}"
+            );
+        }
+        let generations = storage.node_windows(&scope, &node.core.id).await.unwrap();
+        assert_eq!(generations.len(), 2);
+        assert_eq!(generations[0].uuid, windows[0].uuid);
+        assert_ne!(generations[0].uuid, generations[1].uuid);
+        let reopened = acceptance_edge_rows(&storage, &edge).await;
+        assert_eq!(reopened.len(), 2);
+        assert_eq!(
+            reopened[0],
+            (edge_rows[0].0.clone(), c1.value(), Some(c3.value()))
+        );
+        assert_eq!((reopened[1].1, reopened[1].2), (c3.value(), None));
+        assert_ne!(reopened[0].0, reopened[1].0);
+        let id = node.core.id.clone();
+        let content = node.core.content.clone();
+        storage.conn.with_conn(move |conn| {
+            let rows = conn.prepare("SELECT version_start, content, content_source_version FROM nodes WHERE node_id=?1 ORDER BY version_start")?
+                .query_map([id.as_str()], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, Option<i64>>(2)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            assert_eq!(rows, vec![(c1.value(), content.clone(), None), (c3.value(), None, Some(c1.value()))],
+                "only the canonical predecessor owns bytes");
+            let vectors = conn.prepare("SELECT facet, version_start, version_end, embedding FROM node_embeddings WHERE node_id=?1 ORDER BY facet, version_start")?
+                .query_map([id.as_str()], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, Option<i64>>(2)?, row.get::<_, Vec<u8>>(3)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            let blob = |values: [f32; 3]| values.into_iter().flat_map(f32::to_le_bytes).collect::<Vec<_>>();
+            assert_eq!(vectors, vec![
+                ("content".into(), c1.value(), Some(c3.value()), blob([0.2, 0.3, 0.4])),
+                ("content".into(), c3.value(), None, blob([0.2, 0.3, 0.4])),
+                ("summary".into(), c1.value(), Some(c3.value()), blob([0.4, 0.3, 0.2])),
+                ("summary".into(), c3.value(), None, blob([0.7, 0.8, 0.9])),
+            ]);
+            Ok(())
+        }).await.unwrap();
+        assert!(
+            !storage
+                .summary_replacement_due(&scope, &node.core.id, c3, c3)
+                .await
+                .unwrap()
+        );
     }
 
     #[tokio::test]
@@ -1873,6 +2840,32 @@ mod tests {
             .finalize_ingest_candidate(finalize_request(c2, digest('c'), vec![2]))
             .await
             .unwrap();
+        assert!(
+            !storage
+                .summary_replacement_due(&node.core.scope, &node.core.id, c1, c1)
+                .await
+                .unwrap()
+        );
+        assert!(
+            storage
+                .summary_replacement_due(&node.core.scope, &node.core.id, c1, c2)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !storage
+                .summary_replacement_due(&node.core.scope, &node.core.id, c2, c2)
+                .await
+                .unwrap()
+        );
+        let foreign =
+            Scope::Artifact(ArtifactRef::new(artifact().artifact_id.as_str(), "other").unwrap());
+        assert!(
+            !storage
+                .summary_replacement_due(&foreign, &node.core.id, c1, c2)
+                .await
+                .unwrap()
+        );
         let c3 = Snapshot::committed(3).unwrap();
         request.expected_base = Some(c2);
         request.candidate = c3;
@@ -2584,6 +3577,885 @@ mod tests {
         assert!(!replay.newly_applied);
         assert_eq!(replay.checkpoint.write_digest, digest('e'));
         assert_eq!(row_count(&storage, "node_embeddings").await, 1);
+    }
+
+    #[tokio::test]
+    async fn retained_node_vector_refresh_has_its_own_candidate_window() {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        storage
+            .configure_embedding_dim(NonZeroU32::new(3).unwrap())
+            .expect("dimension");
+        storage.ensure_schema().await.expect("schema");
+        let first = Snapshot::committed(1).unwrap();
+        let second = Snapshot::committed(2).unwrap();
+        let node = eligible_node("retained", first);
+        storage
+            .apply_ingest_candidate(candidate_request(
+                None,
+                first,
+                vec![node.clone()],
+                vec![embedding_write(&node, vec![1.0, 0.0, 0.0])],
+                digest('a'),
+                digest('b'),
+            ))
+            .await
+            .expect("seed candidate");
+        storage
+            .finalize_ingest_candidate(finalize_request(first, digest('a'), vec![9]))
+            .await
+            .expect("publish seed");
+        let before = storage
+            .node_windows(&Scope::Artifact(artifact()), &node.core.id)
+            .await
+            .expect("original generation");
+        let epoch = storage
+            .artifact_mutation_epoch(&artifact())
+            .await
+            .expect("epoch");
+        let request = at_epoch(
+            candidate_request(
+                Some(first),
+                second,
+                Vec::new(),
+                vec![embedding_write(&node, vec![0.0, 1.0, 0.0])],
+                digest('c'),
+                digest('d'),
+            ),
+            epoch,
+        );
+        let refreshed = storage
+            .apply_ingest_candidate(request.clone())
+            .await
+            .expect("refresh vectors without rewriting content");
+        assert_eq!(refreshed.checkpoint.apply_report.nodes_written, 0);
+        assert_eq!(refreshed.checkpoint.embedding_report.embedded, 1);
+        assert_eq!(
+            storage
+                .node_windows(&Scope::Artifact(artifact()), &node.core.id)
+                .await
+                .unwrap(),
+            before,
+            "content UUID and window stay intact"
+        );
+        let windows = storage
+            .conn
+            .with_conn(move |conn| {
+                let mut statement = conn.prepare(
+                    "SELECT version_start, version_end FROM node_embeddings ORDER BY version_start",
+                )?;
+                let rows = statement
+                    .query_map([], |row| {
+                        Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?))
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok::<_, SqliteError>(rows)
+            })
+            .await
+            .expect("vector history");
+        assert_eq!(
+            windows,
+            vec![
+                (first.value(), Some(second.value())),
+                (second.value(), None)
+            ]
+        );
+        assert!(
+            !storage
+                .apply_ingest_candidate(request)
+                .await
+                .expect("exact replay")
+                .newly_applied
+        );
+        storage
+            .abandon_ingest_candidate(&artifact(), second)
+            .await
+            .expect("abandon refresh");
+        assert_eq!(
+            storage
+                .node_windows(&Scope::Artifact(artifact()), &node.core.id)
+                .await
+                .unwrap(),
+            before
+        );
+        assert_eq!(row_count(&storage, "node_embeddings").await, 1);
+    }
+
+    #[tokio::test]
+    async fn abandon_retained_content_rejection_restores_flag_and_old_vector() {
+        retained_content_flag_transition_is_reversible(false, false).await;
+    }
+
+    #[tokio::test]
+    async fn abandon_retained_content_embedding_restores_rejection_and_no_vector() {
+        retained_content_flag_transition_is_reversible(true, false).await;
+    }
+
+    #[tokio::test]
+    async fn reopened_retained_content_rejection_restores_flag_and_old_vector() {
+        retained_content_flag_transition_is_reversible(false, true).await;
+    }
+
+    #[tokio::test]
+    async fn reopened_retained_content_embedding_restores_rejection_and_no_vector() {
+        retained_content_flag_transition_is_reversible(true, true).await;
+    }
+
+    async fn retained_content_flag_transition_is_reversible(
+        initially_rejected: bool,
+        reopen: bool,
+    ) {
+        async fn stored_node(storage: &SqliteStorage) -> (String, i64, Option<i64>, bool) {
+            storage
+                .conn
+                .with_conn(|conn| {
+                    Ok(conn.query_row(
+                        "SELECT uuid, version_start, version_end, embedding_rejected FROM nodes",
+                        [],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                    )?)
+                })
+                .await
+                .expect("read retained generation and rejection flag")
+        }
+
+        async fn stored_vectors(
+            storage: &SqliteStorage,
+        ) -> Vec<(String, i64, Option<i64>, Vec<u8>)> {
+            storage
+                .conn
+                .with_conn(|conn| {
+                    let mut statement = conn.prepare(
+                        "SELECT uuid, version_start, version_end, embedding
+                     FROM node_embeddings ORDER BY version_start",
+                    )?;
+                    let rows = statement
+                        .query_map([], |row| {
+                            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                        })?
+                        .collect::<Result<Vec<_>, _>>()?;
+                    Ok::<_, SqliteError>(rows)
+                })
+                .await
+                .expect("read complete vector history and bytes")
+        }
+
+        let directory = tempfile::tempdir().expect("owned recovery fixture");
+        let path = directory.path().join("retained-recovery.db");
+        let mut storage = if reopen {
+            SqliteStorage::open_local(&path)
+                .await
+                .expect("open real file SQLite")
+        } else {
+            SqliteStorage::open_in_memory()
+                .await
+                .expect("open real SQLite")
+        };
+        storage
+            .configure_embedding_dim(NonZeroU32::new(3).unwrap())
+            .expect("dimension");
+        storage.ensure_schema().await.expect("schema");
+        let scope = Scope::Artifact(artifact());
+        let first = Snapshot::committed(1).unwrap();
+        let second = Snapshot::committed(2).unwrap();
+        let node = eligible_node("retained-flag-transition", first);
+        let mut initial_write = embedding_write(&node, vec![1.0, 0.0, 0.0]);
+        if initially_rejected {
+            initial_write.outcome = EmbeddingOutcome::RejectedOverCap;
+        }
+        assert_eq!(
+            storage.artifact_mutation_epoch(&artifact()).await.unwrap(),
+            0
+        );
+        storage
+            .apply_ingest_candidate(candidate_request(
+                None,
+                first,
+                vec![node.clone()],
+                vec![initial_write],
+                digest('a'),
+                digest('b'),
+            ))
+            .await
+            .expect("seed through candidate embedding outcome");
+        assert_eq!(
+            storage.artifact_mutation_epoch(&artifact()).await.unwrap(),
+            1
+        );
+        storage
+            .finalize_ingest_candidate(finalize_request(first, digest('a'), vec![9]))
+            .await
+            .expect("publish original node");
+        assert_eq!(
+            storage.artifact_mutation_epoch(&artifact()).await.unwrap(),
+            2
+        );
+        let original = storage.get_node(&scope, &node.core.id).await.unwrap();
+        assert_eq!(original.core.embedding_rejected, initially_rejected);
+        let generation = stored_node(&storage).await;
+        assert!(!generation.0.is_empty());
+        assert_eq!(generation.1, first.value());
+        assert_eq!(generation.2, None);
+        assert_eq!(generation.3, initially_rejected);
+        assert_eq!(row_count(&storage, "nodes").await, 1);
+        let original_windows = storage.node_windows(&scope, &node.core.id).await.unwrap();
+        let original_vectors = stored_vectors(&storage).await;
+        if initially_rejected {
+            assert!(original_vectors.is_empty());
+        } else {
+            assert_eq!(original_vectors.len(), 1);
+            assert!(!original_vectors[0].0.is_empty());
+            assert_eq!(original_vectors[0].1, first.value());
+            assert_eq!(original_vectors[0].2, None);
+            assert!(!original_vectors[0].3.is_empty());
+        }
+
+        let mut transition = embedding_write(&node, vec![0.0, 1.0, 0.0]);
+        if !initially_rejected {
+            transition.outcome = EmbeddingOutcome::RejectedOverCap;
+        }
+        let request = at_epoch(
+            candidate_request(
+                Some(first),
+                second,
+                Vec::new(),
+                vec![transition],
+                digest('c'),
+                digest('d'),
+            ),
+            2,
+        );
+        let before_failure = database_dump(&storage).await;
+        storage
+            .conn
+            .with_conn(|conn| {
+                conn.execute_batch(
+                    "CREATE TRIGGER refuse_retained_checkpoint BEFORE INSERT ON ingest_checkpoints \
+                 BEGIN SELECT RAISE(ABORT, 'late retained checkpoint refusal'); END;",
+                )?;
+                Ok(())
+            })
+            .await
+            .expect("install late transaction failure");
+        storage
+            .apply_ingest_candidate(request.clone())
+            .await
+            .expect_err("checkpoint failure rolls back flag, vectors and undo record");
+        assert_eq!(database_dump(&storage).await, before_failure);
+        assert_eq!(
+            storage.artifact_mutation_epoch(&artifact()).await.unwrap(),
+            2
+        );
+        storage
+            .conn
+            .with_conn(|conn| {
+                conn.execute_batch("DROP TRIGGER refuse_retained_checkpoint")?;
+                Ok(())
+            })
+            .await
+            .expect("remove owned failure trigger");
+
+        let applied = storage
+            .apply_ingest_candidate(request.clone())
+            .await
+            .expect("change only retained content embedding outcome");
+        assert_eq!(
+            row_count(&storage, "ingest_embedding_rejection_undo").await,
+            1
+        );
+        let undo_before_replay = storage.conn.with_conn(|conn| {
+            Ok(conn.query_row(
+                "SELECT uuid, generation_uuid, generation_start, candidate_snapshot, embedding_rejected \
+                 FROM ingest_embedding_rejection_undo", [],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?, row.get::<_, i64>(3)?, row.get::<_, bool>(4)?)),
+            )?)
+        }).await.expect("read durable exact preimage");
+        assert_eq!(undo_before_replay.0.len(), 36);
+        assert_eq!(
+            (
+                &undo_before_replay.1,
+                undo_before_replay.2,
+                undo_before_replay.3,
+                undo_before_replay.4
+            ),
+            (
+                &generation.0,
+                first.value(),
+                second.value(),
+                initially_rejected
+            )
+        );
+        assert!(applied.newly_applied);
+        assert_eq!(applied.checkpoint.state, IngestCheckpointState::Applied);
+        assert_eq!(applied.checkpoint.base_snapshot, Some(first));
+        assert_eq!(applied.checkpoint.candidate_snapshot, second);
+        assert_eq!(applied.checkpoint.apply_report.nodes_written, 0);
+        assert_eq!(
+            applied.checkpoint.embedding_report.embedded,
+            u64::from(initially_rejected)
+        );
+        assert_eq!(
+            applied.checkpoint.embedding_report.rejected_over_cap,
+            u64::from(!initially_rejected)
+        );
+        assert_eq!(
+            storage.artifact_mutation_epoch(&artifact()).await.unwrap(),
+            3
+        );
+        let changed = stored_node(&storage).await;
+        assert_eq!(
+            (&changed.0, changed.1, changed.2),
+            (&generation.0, first.value(), None)
+        );
+        assert_eq!(changed.3, !initially_rejected);
+        assert_eq!(
+            storage.node_windows(&scope, &node.core.id).await.unwrap(),
+            original_windows
+        );
+        assert_eq!(row_count(&storage, "nodes").await, 1);
+        assert_eq!(
+            storage
+                .get_node(&scope, &node.core.id)
+                .await
+                .unwrap()
+                .core
+                .embedding_rejected,
+            !initially_rejected
+        );
+        assert_eq!(
+            storage
+                .get_node_at(&scope, &node.core.id, first)
+                .await
+                .unwrap()
+                .version,
+            original.version
+        );
+        assert_eq!(
+            storage
+                .get_node_at(&scope, &node.core.id, second)
+                .await
+                .unwrap()
+                .version,
+            original.version
+        );
+        assert_eq!(
+            storage
+                .get_artifact(&artifact())
+                .await
+                .unwrap()
+                .latest_version,
+            first
+        );
+        let candidate_vectors = stored_vectors(&storage).await;
+        if initially_rejected {
+            assert_eq!(candidate_vectors.len(), 1);
+            assert!(!candidate_vectors[0].0.is_empty());
+            assert_eq!(candidate_vectors[0].1, second.value());
+            assert_eq!(candidate_vectors[0].2, None);
+            assert!(!candidate_vectors[0].3.is_empty());
+        } else {
+            let mut closed_original = original_vectors.clone();
+            closed_original[0].2 = Some(second.value());
+            assert_eq!(
+                candidate_vectors, closed_original,
+                "rejection closes the old vector without changing its UUID or bytes"
+            );
+        }
+        let before_replay = database_dump(&storage).await;
+        assert!(
+            !storage
+                .apply_ingest_candidate(request.clone())
+                .await
+                .expect("exact replay")
+                .newly_applied
+        );
+        assert_eq!(
+            database_dump(&storage).await,
+            before_replay,
+            "replay preserves the original durable preimage and UUID"
+        );
+        assert_eq!(
+            storage.artifact_mutation_epoch(&artifact()).await.unwrap(),
+            3
+        );
+        assert_eq!(stored_vectors(&storage).await, candidate_vectors);
+
+        if reopen {
+            drop(storage);
+            storage = SqliteStorage::open_local(&path)
+                .await
+                .expect("reopen stranded candidate");
+            storage
+                .configure_embedding_dim(NonZeroU32::new(3).unwrap())
+                .expect("dimension");
+            storage.ensure_schema().await.expect("reopened schema");
+            assert_eq!(
+                database_dump(&storage).await,
+                before_replay,
+                "schema reopen preserves the candidate and exact journal preimage"
+            );
+            assert_eq!(
+                storage.artifact_mutation_epoch(&artifact()).await.unwrap(),
+                3
+            );
+        }
+
+        for corrupt_uuid in [true, false] {
+            storage.conn.with_conn(move |conn| {
+                if corrupt_uuid {
+                    conn.execute("UPDATE ingest_embedding_rejection_undo SET generation_uuid='stale-generation'", [])?;
+                } else {
+                    conn.execute("UPDATE ingest_embedding_rejection_undo SET generation_start=generation_start+1", [])?;
+                }
+                Ok(())
+            }).await.expect("corrupt only the owned journal generation");
+            let stale = database_dump(&storage).await;
+            let error = storage
+                .abandon_ingest_candidate(&artifact(), second)
+                .await
+                .expect_err("stale journal must not restore a different generation");
+            assert!(
+                matches!(error, SqliteError::CorruptRow(ref detail)
+                if detail == "retained embedding rejection undo generation drifted"),
+                "{error:?}"
+            );
+            assert_eq!(
+                database_dump(&storage).await,
+                stale,
+                "generation refusal rolls back earlier inversion statements"
+            );
+            assert_eq!(
+                storage.artifact_mutation_epoch(&artifact()).await.unwrap(),
+                3
+            );
+            let uuid = generation.0.clone();
+            storage.conn.with_conn(move |conn| {
+                conn.execute("UPDATE ingest_embedding_rejection_undo SET generation_uuid=?1, generation_start=?2",
+                    (uuid.as_str(), first.value()))?;
+                Ok(())
+            }).await.expect("restore exact journal preimage");
+            assert_eq!(database_dump(&storage).await, before_replay);
+        }
+
+        storage
+            .conn
+            .with_conn(|conn| {
+                conn.execute_batch(
+                    "CREATE TRIGGER refuse_retained_abandon BEFORE DELETE ON ingest_checkpoints \
+                 BEGIN SELECT RAISE(ABORT, 'late retained abandon refusal'); END;",
+                )?;
+                Ok(())
+            })
+            .await
+            .expect("install failure after flag restore and journal clear");
+        let error = storage
+            .abandon_ingest_candidate(&artifact(), second)
+            .await
+            .expect_err("late abandon failure must preserve the applied candidate");
+        assert!(
+            error.to_string().contains("late retained abandon refusal"),
+            "{error:?}"
+        );
+        assert_eq!(database_dump(&storage).await, before_replay);
+        assert_eq!(
+            storage.artifact_mutation_epoch(&artifact()).await.unwrap(),
+            3
+        );
+        storage
+            .conn
+            .with_conn(|conn| {
+                conn.execute_batch("DROP TRIGGER refuse_retained_abandon")?;
+                Ok(())
+            })
+            .await
+            .expect("remove owned abandon fault");
+
+        storage
+            .abandon_ingest_candidate(&artifact(), second)
+            .await
+            .expect("abandon transition");
+        assert_eq!(
+            storage.artifact_mutation_epoch(&artifact()).await.unwrap(),
+            4
+        );
+        assert_eq!(
+            storage
+                .get_artifact(&artifact())
+                .await
+                .unwrap()
+                .latest_version,
+            first
+        );
+        assert!(
+            storage
+                .ingest_checkpoint(&artifact())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            storage.node_windows(&scope, &node.core.id).await.unwrap(),
+            original_windows
+        );
+        assert_eq!(row_count(&storage, "nodes").await, 1);
+        assert_eq!(
+            stored_vectors(&storage).await,
+            original_vectors,
+            "abandon restores every original vector UUID, window and byte; no candidate vector survives"
+        );
+        assert_eq!(
+            stored_node(&storage).await,
+            generation,
+            "abandon restores the rejection flag on the original UUID and open window"
+        );
+        assert_eq!(
+            storage.get_node(&scope, &node.core.id).await.unwrap(),
+            original
+        );
+        assert_eq!(
+            storage
+                .get_node_at(&scope, &node.core.id, first)
+                .await
+                .unwrap(),
+            original
+        );
+        assert_eq!(
+            storage
+                .get_node_at(&scope, &node.core.id, second)
+                .await
+                .unwrap(),
+            original
+        );
+        assert_eq!(
+            row_count(&storage, "ingest_embedding_rejection_undo").await,
+            0
+        );
+
+        storage
+            .apply_ingest_candidate(at_epoch(request, 4))
+            .await
+            .expect("apply again after abandon");
+        assert_eq!(
+            row_count(&storage, "ingest_embedding_rejection_undo").await,
+            1
+        );
+        let finalized_request = finalize_request(second, digest('c'), vec![10]);
+        let before_finalize = database_dump(&storage).await;
+        let epoch_before_finalize = storage.artifact_mutation_epoch(&artifact()).await.unwrap();
+        storage.conn.with_conn(|conn| {
+            conn.execute_batch(
+                "CREATE TRIGGER refuse_retained_finalize BEFORE UPDATE OF latest_version ON artifacts \
+                 BEGIN SELECT RAISE(ABORT, 'late retained finalize refusal'); END;",
+            )?;
+            Ok(())
+        }).await.expect("install head fault after journal clear and epoch bump");
+        let error = storage
+            .finalize_ingest_candidate(finalized_request.clone())
+            .await
+            .expect_err("late finalize failure must preserve the undo journal");
+        assert!(
+            error.to_string().contains("late retained finalize refusal"),
+            "{error:?}"
+        );
+        assert_eq!(database_dump(&storage).await, before_finalize);
+        assert_eq!(
+            storage.artifact_mutation_epoch(&artifact()).await.unwrap(),
+            epoch_before_finalize
+        );
+        storage
+            .conn
+            .with_conn(|conn| {
+                conn.execute_batch("DROP TRIGGER refuse_retained_finalize")?;
+                Ok(())
+            })
+            .await
+            .expect("remove owned finalize fault");
+        storage
+            .finalize_ingest_candidate(finalized_request.clone())
+            .await
+            .expect("publish transition");
+        assert_eq!(
+            row_count(&storage, "ingest_embedding_rejection_undo").await,
+            0
+        );
+        let published = stored_node(&storage).await;
+        assert_eq!(published.3, !initially_rejected);
+        let published_vectors = stored_vectors(&storage).await;
+        assert!(
+            !storage
+                .finalize_ingest_candidate(finalized_request)
+                .await
+                .expect("finalize replay")
+                .newly_finalized
+        );
+        storage
+            .abandon_ingest_candidate(&artifact(), second)
+            .await
+            .expect("clear finalized receipt");
+        assert_eq!(stored_node(&storage).await, published);
+        assert_eq!(stored_vectors(&storage).await, published_vectors);
+        assert_eq!(
+            row_count(&storage, "ingest_embedding_rejection_undo").await,
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn retained_flag_recovery_with_due_and_locator_history_preserves_scoped_bystanders() {
+        for initially_rejected in [false, true] {
+            let storage = SqliteStorage::open_in_memory().await.unwrap();
+            storage
+                .configure_embedding_dim(NonZeroU32::new(3).unwrap())
+                .unwrap();
+            storage.ensure_schema().await.unwrap();
+            let first = Snapshot::committed(1).unwrap();
+            let second = Snapshot::committed(2).unwrap();
+            let mut node = eligible_node("retained-scoped", first);
+            let hash = hylla_model::HashHex::parse("ef46db3751d8e999").unwrap();
+            node.core.locator = Some(hylla_model::Locator {
+                file_path: "original.rs".into(),
+                start_byte: 0,
+                end_byte: 4,
+                start_line: 1,
+                start_col: 0,
+                end_line: 1,
+                end_col: 4,
+                region_hash: hash.clone(),
+                file_raw_hash: hash.clone(),
+                file_norm_hash: hash,
+            });
+            node.enrichment = Some(hylla_model::Enrichment {
+                summary: "accepted predecessor".into(),
+                algo_provenance: "fixture@0.1.0".into(),
+                algo_version: "v1".into(),
+                review_due: false,
+                last_reviewed_at: None,
+                review_pass: 1,
+                status: hylla_model::EnrichmentStatus::Enriched,
+            });
+            let mut initial = embedding_write(&node, vec![1.0, 0.0, 0.0]);
+            if initially_rejected {
+                initial.outcome = EmbeddingOutcome::RejectedOverCap;
+            }
+            let mut summary = embedding_write(&node, vec![0.0, 0.0, 1.0]);
+            summary.facet = EmbeddingFacet::Summary;
+            storage
+                .apply_ingest_candidate(candidate_request(
+                    None,
+                    first,
+                    vec![node.clone()],
+                    vec![initial.clone(), summary.clone()],
+                    digest('a'),
+                    digest('b'),
+                ))
+                .await
+                .unwrap();
+            storage
+                .finalize_ingest_candidate(finalize_request(first, digest('a'), vec![1]))
+                .await
+                .unwrap();
+            let bystanders = [
+                ArtifactRef::new(artifact().artifact_id.as_str(), "other").unwrap(),
+                ArtifactRef::new("github.com/hylla-io/bystander", "main").unwrap(),
+            ]
+            .map(|target| {
+                let id = hylla_model::NodeIdBuilder::new(&target)
+                    .segment("retained-scoped")
+                    .build();
+                (target, id)
+            });
+            for (target, id) in &bystanders {
+                let mut other = node.clone();
+                other.core.scope = Scope::Artifact(target.clone());
+                other.core.id = id.clone();
+                let mut other_initial = initial.clone();
+                other_initial.node_id = id.clone();
+                let mut other_summary = summary.clone();
+                other_summary.node_id = id.clone();
+                let mut seed = candidate_request(
+                    None,
+                    first,
+                    vec![other],
+                    vec![other_initial, other_summary],
+                    digest('a'),
+                    digest('b'),
+                );
+                seed.artifact = target.clone();
+                seed.changes.scope = Scope::Artifact(target.clone());
+                storage.apply_ingest_candidate(seed).await.unwrap();
+                let mut finalize = finalize_request(first, digest('a'), vec![1]);
+                finalize.artifact = target.clone();
+                storage.finalize_ingest_candidate(finalize).await.unwrap();
+            }
+            let before = database_dump(&storage).await;
+            let scope = Scope::Artifact(artifact());
+            let windows = storage.node_windows(&scope, &node.core.id).await.unwrap();
+            let original = storage.get_node(&scope, &node.core.id).await.unwrap();
+            let mut moved = original.clone();
+            moved.core.locator.as_mut().unwrap().file_path = "moved.rs".into();
+            moved.core.locator.as_mut().unwrap().start_byte = 10;
+            moved.core.locator.as_mut().unwrap().end_byte = 14;
+            let prior_fingerprint = original.core.content_fingerprint();
+            let placed_fingerprint = moved.core.content_fingerprint();
+            assert_ne!(
+                prior_fingerprint, placed_fingerprint,
+                "the placement change must distinguish the two CAS anchors"
+            );
+            assert_eq!(moved.version.version_start, first);
+            // The vector targets candidate placement; the replacement obligation
+            // must still prove the accepted predecessor before placement changes.
+            let mut transition = embedding_write(&moved, vec![0.0, 1.0, 0.0]);
+            if !initially_rejected {
+                transition.outcome = EmbeddingOutcome::RejectedOverCap;
+            }
+            let mut request = at_epoch(
+                candidate_request(
+                    Some(first),
+                    second,
+                    vec![],
+                    vec![transition],
+                    digest('c'),
+                    digest('d'),
+                ),
+                2,
+            );
+            request.retained_summary_invalidations.push(
+                hylla_storage::RetainedSummaryInvalidation {
+                    node_id: node.core.id.clone(),
+                    expected_uuid: windows[0].uuid.clone(),
+                    expected_version_start: first,
+                    expected_content_fingerprint: prior_fingerprint.clone(),
+                },
+            );
+            request
+                .retained_observations
+                .push(hylla_storage::RetainedNodeObservation {
+                    node: moved.clone(),
+                    expected_uuid: windows[0].uuid.clone(),
+                });
+            let mut stale_vector = request.clone();
+            stale_vector.embeddings[0].expected_content_fingerprint = prior_fingerprint;
+            let error = storage
+                .apply_ingest_candidate(stale_vector)
+                .await
+                .expect_err("a vector pinned to prior placement must refuse candidate placement");
+            assert!(
+                matches!(error, SqliteError::CasDrift {
+                cause: hylla_storage::CasDriftCause::AnchorDrift, ref detail, ..
+            } if detail == "embedding target content fingerprint drifted"),
+                "{error:?}"
+            );
+            assert_eq!(
+                database_dump(&storage).await,
+                before,
+                "stale vector refusal rolls back placement, due, flag and vector writes"
+            );
+            assert_eq!(
+                storage.artifact_mutation_epoch(&artifact()).await.unwrap(),
+                2
+            );
+
+            let mut future_obligation = request.clone();
+            future_obligation.retained_summary_invalidations[0].expected_content_fingerprint =
+                placed_fingerprint;
+            let error = storage
+                .apply_ingest_candidate(future_obligation)
+                .await
+                .expect_err("a replacement obligation must pin the prior accepted placement");
+            assert!(
+                matches!(error, SqliteError::IngestCheckpointCorrupt { ref detail, .. }
+                if detail == "retained summary generation or content drifted"),
+                "{error:?}"
+            );
+            assert_eq!(
+                database_dump(&storage).await,
+                before,
+                "candidate placement cannot bless an unverified predecessor"
+            );
+            assert_eq!(
+                storage.artifact_mutation_epoch(&artifact()).await.unwrap(),
+                2
+            );
+
+            storage.apply_ingest_candidate(request).await.unwrap();
+            assert_eq!(row_count(&storage, "summary_replacements_due").await, 1);
+            assert_eq!(
+                row_count(&storage, "ingest_embedding_rejection_undo").await,
+                1
+            );
+            assert_eq!(row_count(&storage, "node_locators").await, 4);
+            assert_eq!(
+                storage.node_windows(&scope, &node.core.id).await.unwrap(),
+                windows
+            );
+            let current = storage.get_node(&scope, &node.core.id).await.unwrap();
+            assert_eq!(current.core.embedding_rejected, !initially_rejected);
+            assert_eq!(current.core.locator, moved.core.locator);
+            assert_eq!(current.enrichment, original.enrichment);
+            assert_eq!(
+                storage
+                    .get_node_at(&scope, &node.core.id, first)
+                    .await
+                    .unwrap()
+                    .core
+                    .locator,
+                original.core.locator
+            );
+            for (target, id) in &bystanders {
+                let other = storage
+                    .get_node(&Scope::Artifact(target.clone()), id)
+                    .await
+                    .unwrap();
+                assert_eq!(other.core.embedding_rejected, initially_rejected);
+                assert_eq!(other.core.locator, original.core.locator);
+                assert_eq!(other.enrichment, original.enrichment);
+                assert_eq!(storage.artifact_mutation_epoch(target).await.unwrap(), 2);
+                assert!(
+                    !storage
+                        .summary_replacement_due(&other.core.scope, id, first, second)
+                        .await
+                        .unwrap()
+                );
+            }
+            storage
+                .abandon_ingest_candidate(&artifact(), second)
+                .await
+                .unwrap();
+            let after = database_dump(&storage).await;
+            for table in [
+                "nodes",
+                "node_embeddings",
+                "node_locators",
+                "summary_replacements_due",
+                "ingest_embedding_rejection_undo",
+            ] {
+                assert_eq!(
+                    table_rows(&before, table),
+                    table_rows(&after, table),
+                    "{table}"
+                );
+            }
+            assert_eq!(
+                storage.get_node(&scope, &node.core.id).await.unwrap(),
+                original
+            );
+            assert_eq!(
+                storage.artifact_mutation_epoch(&artifact()).await.unwrap(),
+                4
+            );
+            for (target, _) in &bystanders {
+                assert_eq!(storage.artifact_mutation_epoch(target).await.unwrap(), 2);
+                assert_eq!(
+                    storage
+                        .ingest_checkpoint(target)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .state,
+                    IngestCheckpointState::Finalized
+                );
+            }
+        }
     }
 
     #[tokio::test]
@@ -3848,6 +5720,7 @@ mod tests {
             write_digest: digest('f'),
             changes,
             retained_summary_invalidations: Vec::new(),
+            retained_observations: Vec::new(),
             embeddings,
             payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
             receipt_seed: vec![1, 2, 3],
@@ -3915,7 +5788,15 @@ mod tests {
     /// Every table an ingest candidate can write, in a deterministic order so two
     /// dumps compare exactly. `SELECT *` deliberately: a column added later joins
     /// the residue lock without touching this list.
-    const DUMPED_TABLES: [(&str, &str); 8] = [
+    const DUMPED_TABLES: [(&str, &str); 10] = [
+        (
+            "ingest_embedding_rejection_undo",
+            "SELECT * FROM ingest_embedding_rejection_undo ORDER BY artifact_id, branch, candidate_snapshot, node_id",
+        ),
+        (
+            "node_locators",
+            "SELECT * FROM node_locators ORDER BY artifact_id, branch, node_id, generation_start, version_start",
+        ),
         (
             "summary_replacements_due",
             "SELECT * FROM summary_replacements_due ORDER BY artifact_id, branch, node_id, version_start, invalidated_at",

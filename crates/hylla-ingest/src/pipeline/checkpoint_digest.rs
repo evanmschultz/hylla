@@ -36,6 +36,7 @@ pub(crate) struct RequestDigestInput<'a> {
     pub(crate) publication_mapping: Option<&'a SnapshotVersion>,
     pub(crate) changes: &'a ChangeSet,
     pub(crate) retained_summary_invalidations: &'a [hylla_storage::RetainedSummaryInvalidation],
+    pub(crate) retained_observations: &'a [hylla_storage::RetainedNodeObservation],
     pub(crate) embedding: EmbeddingRequest<'a>,
 }
 
@@ -101,6 +102,13 @@ pub(crate) fn request_digest(
         encoder.bytes(target.expected_uuid.as_bytes());
         encode_snapshot(&mut encoder, &target.expected_version_start);
         encoder.bytes(target.expected_content_fingerprint.as_str().as_bytes());
+    }
+    let mut observations: Vec<_> = input.retained_observations.iter().collect();
+    observations.sort_by(|a, b| a.node.core.id.cmp(&b.node.core.id));
+    encoder.count(observations.len(), "retained observations")?;
+    for observation in observations {
+        encoder.bytes(observation.expected_uuid.as_bytes());
+        encode_node(&mut encoder, &observation.node)?;
     }
     encode_embedding_request(&mut encoder, input.changes, input.embedding)?;
     Ok(encoder.finish())
@@ -874,6 +882,7 @@ mod tests {
             publication_mapping: None,
             changes,
             retained_summary_invalidations: &[],
+            retained_observations: &[],
             embedding: EmbeddingRequest::Vectorless {
                 nodes_seen: changes.nodes.len(),
             },
@@ -900,6 +909,7 @@ mod tests {
                 publication_mapping: None,
                 changes: &changes,
                 retained_summary_invalidations: targets,
+                retained_observations: &[],
                 embedding: EmbeddingRequest::Vectorless { nodes_seen: 0 },
             })
             .unwrap()
@@ -969,6 +979,7 @@ mod tests {
             publication_mapping: mapping,
             changes,
             retained_summary_invalidations: &[],
+            retained_observations: &[],
             embedding: EmbeddingRequest::Vectorless {
                 nodes_seen: changes.nodes.len(),
             },
@@ -1394,6 +1405,7 @@ mod tests {
                 publication_mapping: None,
                 changes: &changes,
                 retained_summary_invalidations: &[],
+                retained_observations: &[],
                 embedding: EmbeddingRequest::Vectorless { nodes_seen },
             })
             .unwrap()
@@ -1451,6 +1463,7 @@ mod tests {
             publication_mapping: None,
             changes: &changes,
             retained_summary_invalidations: &[],
+            retained_observations: &[],
             embedding: EmbeddingRequest::Configured {
                 runtime: &runtime,
                 prepared: &prepared,
@@ -1482,6 +1495,7 @@ mod tests {
                 publication_mapping: None,
                 changes: &changed,
                 retained_summary_invalidations: &[],
+                retained_observations: &[],
                 embedding: EmbeddingRequest::Configured {
                     runtime: &runtime,
                     prepared: &changed_prepared,
@@ -1564,6 +1578,7 @@ mod tests {
             publication_mapping: None,
             changes: &changes,
             retained_summary_invalidations: &[],
+            retained_observations: &[],
             embedding: EmbeddingRequest::Configured {
                 runtime: &runtime,
                 prepared: &prepared,

@@ -207,6 +207,7 @@ async fn assert_contained_pair_round_trips(
             expected_version_start: child.version.version_start,
             expected_content_hash: child.core.content_fingerprint(),
             expected_prior_enrichment: None,
+            requires_summary: false,
         },
     );
     let expect = CasExpectation {
@@ -216,6 +217,8 @@ async fn assert_contained_pair_round_trips(
             expected_content_fingerprint: parent.core.content_fingerprint(),
             expected_prior_enrichment: None,
             children,
+            dependencies: BTreeMap::new(),
+            dependency_kinds: None,
         },
     };
     let mut submitted = parent.clone();

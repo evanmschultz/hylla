@@ -1,23 +1,7 @@
-//! Leaves the rows a re-ingest would write identically where they are.
+//! Content generations survive independent placement and outbound-edge changes.
 //!
-//! A row restated with the bytes it already holds would close its open window
-//! and open an identical one: no fact changes, yet every row is rewritten and
-//! every window churns, so an unchanged tree costs a whole graph's writes. A
-//! row that is identical stays open instead, and only what changed is written
-//! (DL-547: the work is counted, and an unchanged re-ingest writes none).
-//!
-//! Eviction is per walked file, so a file is kept or restated WHOLE: kept only
-//! when every node under it is identical to its open row with an identical set
-//! of outbound edges, and no open node under it is missing from the candidate.
-//! Any other file is restated as before, every node and every outbound edge,
-//! because the store retires a restated node's outbound edges the batch does
-//! not carry. A node under no walked file is kept on the same test alone.
-//!
-//! A node whose dependency changed is restated though its own row is
-//! identical: it owes a new generation and a new row id (DL-217), and a new
-//! summary all the way up to the artifact (DL-348 item 3), whether or not it
-//! held one. Which nodes those are is [`crate::carryover::restated`]'s answer,
-//! handed in, so the keep and the summary carry-over never disagree.
+//! Retained observations protect omitted generations during authoritative file
+//! eviction. Placement and summary obligations travel separately to storage.
 
 use std::collections::{HashMap, HashSet};
 
@@ -26,18 +10,13 @@ use hylla_model::{ChangeSet, Edge, Node, NodeId, evict_id_bounds};
 
 use crate::report::UnchangedReport;
 
-/// Drops from `cs` every node and edge identical to its open row in
-/// `previous` / `previous_edges` (the open graph at the ingest's base), and
-/// every walked file whose rows are all kept from `cs.evict_file_paths`.
-///
-/// `previous_edges` are every open edge of the artifact at that base;
-/// `restated` names the nodes that owe a new generation whatever their row
-/// holds, so neither they nor their files are kept.
+/// Keeps content identity separate from placement and summary readiness.
+/// Authoritative files retain their outbound declarations so storage can retire drops.
 pub fn keep_unchanged(
     cs: &mut ChangeSet,
     previous: &HashMap<NodeId, Node>,
     previous_edges: &[Edge],
-    restated: &HashSet<NodeId>,
+    _restated: &HashSet<NodeId>,
 ) -> UnchangedReport {
     let Some(artifact) = cs.scope.artifact().cloned() else {
         return UnchangedReport::default();
@@ -81,48 +60,18 @@ pub fn keep_unchanged(
         found
     };
 
-    let outbound = |edges: &'_ [Edge]| -> HashMap<NodeId, Vec<usize>> {
-        let mut out: HashMap<NodeId, Vec<usize>> = HashMap::new();
-        for (index, edge) in edges.iter().enumerate() {
-            out.entry(edge.from.clone()).or_default().push(index);
-        }
-        out
-    };
-    let open_edges: Vec<Edge> = previous_edges
+    let before: HashMap<_, _> = previous_edges
         .iter()
-        .filter(|edge| edge.version.version_end.is_none())
-        .cloned()
+        .map(|edge| (edge_key(edge), edge))
         .collect();
-    let before = outbound(&open_edges);
-    let after = outbound(&cs.edges);
-
-    let same_outbound = |id: &NodeId| -> bool {
-        let mut old: Vec<&Edge> = before
-            .get(id)
-            .map(|at| at.iter().map(|i| &open_edges[*i]).collect())
-            .unwrap_or_default();
-        let mut new: Vec<&Edge> = after
-            .get(id)
-            .map(|at| at.iter().map(|i| &cs.edges[*i]).collect())
-            .unwrap_or_default();
-        if old.len() != new.len() {
-            return false;
-        }
-        old.sort_by(|a, b| edge_key(a).cmp(&edge_key(b)));
-        new.sort_by(|a, b| edge_key(a).cmp(&edge_key(b)));
-        old.iter().zip(&new).all(|(a, b)| same_edge(a, b))
-    };
+    let after: HashMap<_, _> = cs.edges.iter().map(|edge| (edge_key(edge), edge)).collect();
     let same: Vec<bool> = cs
         .nodes
         .iter()
         .map(|node| {
-            !restated.contains(&node.core.id)
-                && previous.get(&node.core.id).is_some_and(|prior| {
-                    prior.version.version_end.is_none()
-                        && prior.core == node.core
-                        && prior.enrichment == node.enrichment
-                })
-                && same_outbound(&node.core.id)
+            previous
+                .get(&node.core.id)
+                .is_some_and(|prior| same_content(prior, node))
         })
         .collect();
 
@@ -130,6 +79,21 @@ pub fn keep_unchanged(
     // went missing.
     let mut changed = vec![false; cs.evict_file_paths.len()];
     let candidate_ids: HashSet<&NodeId> = cs.nodes.iter().map(|n| &n.core.id).collect();
+    for prior in previous_edges {
+        if !after
+            .get(&edge_key(prior))
+            .is_some_and(|edge| same_edge(prior, edge))
+        {
+            if let Some(node) = previous.get(&prior.from)
+                && candidate_ids.contains(&prior.from)
+            {
+                for index in owners(node) {
+                    changed[index] = true;
+                }
+            }
+        }
+    }
+    drop(after);
     let mut node_owners: Vec<Vec<usize>> = Vec::with_capacity(cs.nodes.len());
     for (node, same) in cs.nodes.iter().zip(&same) {
         let at = owners(node);
@@ -152,7 +116,7 @@ pub fn keep_unchanged(
     let kept: Vec<bool> = same
         .iter()
         .zip(&node_owners)
-        .map(|(same, at)| *same && at.iter().all(|index| !changed[*index]))
+        .map(|(same, _)| *same)
         .collect();
     let dropped: HashSet<NodeId> = cs
         .nodes
@@ -165,19 +129,51 @@ pub fn keep_unchanged(
     let files_before = cs.evict_file_paths.len();
     let nodes_before = cs.nodes.len();
     let edges_before = cs.edges.len();
+    let authoritative: HashSet<_> = cs
+        .nodes
+        .iter()
+        .zip(&node_owners)
+        .filter(|(_, owners)| owners.iter().any(|index| changed[*index]))
+        .map(|(node, _)| node.core.id.clone())
+        .collect();
     let mut keep_path = changed.into_iter();
     cs.evict_file_paths
         .retain(|_| keep_path.next().expect("one flag per walked file"));
     let mut keep_node = kept.into_iter();
     cs.nodes
         .retain(|_| !keep_node.next().expect("one flag per candidate node"));
-    cs.edges.retain(|edge| !dropped.contains(&edge.from));
+    let rewritten: HashSet<_> = cs.nodes.iter().map(|node| &node.core.id).collect();
+    cs.edges.retain(|edge| {
+        !dropped.contains(&edge.from)
+            || authoritative.contains(&edge.from)
+            || rewritten.contains(&edge.to)
+            || !before
+                .get(&edge_key(edge))
+                .is_some_and(|prior| same_edge(prior, edge))
+    });
 
     UnchangedReport {
         files: count(files_before - cs.evict_file_paths.len()),
         nodes: count(nodes_before - cs.nodes.len()),
         edges: count(edges_before - cs.edges.len()),
     }
+}
+
+fn same_content(a: &Node, b: &Node) -> bool {
+    let located = match (&a.core.locator, &b.core.locator) {
+        (Some(a), Some(b)) => a.region_hash == b.region_hash,
+        (None, None) => true,
+        _ => false,
+    };
+    located
+        && a.core.id == b.core.id
+        && a.core.scope == b.core.scope
+        && a.core.kind == b.core.kind
+        && a.core.name == b.core.name
+        && a.core.content == b.core.content
+        && a.core.external_calls == b.core.external_calls
+        && a.core.split_label == b.core.split_label
+        && a.core.structural_only == b.core.structural_only
 }
 
 fn count(n: usize) -> u64 {
@@ -305,13 +301,17 @@ mod tests {
             UnchangedReport {
                 files: 1,
                 nodes: 1,
-                edges: 1
+                edges: 0
             }
         );
         assert_eq!(cs.evict_file_paths, [Utf8PathBuf::from("b.rs")]);
         let ids: Vec<&str> = cs.nodes.iter().map(|n| n.core.id.as_str()).collect();
         assert_eq!(ids, [id("b.rs/g").as_str()]);
-        assert!(cs.edges.is_empty(), "f's call is unchanged: {:?}", cs.edges);
+        assert_eq!(
+            cs.edges,
+            [calls("a.rs/f", "b.rs/g", 2)],
+            "changed endpoint needs a fresh edge generation"
+        );
     }
 
     /// A node whose own row is identical but whose outbound edges differ is
@@ -325,7 +325,10 @@ mod tests {
         keep_unchanged(&mut cs, &nodes, &edges, &HashSet::new());
         assert_eq!(cs.evict_file_paths, [Utf8PathBuf::from("a.rs")]);
         let ids: Vec<&str> = cs.nodes.iter().map(|n| n.core.id.as_str()).collect();
-        assert_eq!(ids, [id("a.rs/f").as_str()]);
+        assert!(
+            ids.is_empty(),
+            "outbound topology does not change content identity"
+        );
     }
 
     /// A node gone from a file restates that file, so its eviction retires it;
@@ -347,40 +350,38 @@ mod tests {
         let kept = keep_unchanged(&mut cs, &nodes, &edges, &HashSet::new());
         assert_eq!(cs.evict_file_paths, [Utf8PathBuf::from("b.rs")]);
         let ids: Vec<&str> = cs.nodes.iter().map(|n| n.core.id.as_str()).collect();
-        assert_eq!(
-            ids,
-            [id("b.rs/g").as_str(), id("b.rs/k").as_str()],
-            "every identical node of the restated file is written"
+        assert!(
+            ids.is_empty(),
+            "unchanged siblings survive the authoritative file eviction"
         );
-        assert_eq!(cs.edges, [calls("b.rs/g", "b.rs/k", 2)], "with its calls");
+        assert_eq!(
+            cs.edges,
+            [calls("b.rs/g", "b.rs/k", 2)],
+            "authoritative outbound declaration stays explicit"
+        );
         assert_eq!(
             kept,
             UnchangedReport {
                 files: 1,
-                nodes: 1,
+                nodes: 3,
                 edges: 1
             }
         );
     }
 
-    /// A node the carry-over names restated — its dependency changed — is
-    /// written though its own row and edges are identical, and so is its file.
     #[test]
-    fn a_restated_dependant_is_written_with_its_file() {
+    fn a_summary_stale_dependant_keeps_its_content_generation() {
         let (nodes, edges) = prior();
         let mut cs = candidate("fn g() {}");
         let restated: HashSet<NodeId> = [id("a.rs/f")].into_iter().collect();
         keep_unchanged(&mut cs, &nodes, &edges, &restated);
-        assert_eq!(cs.evict_file_paths, [Utf8PathBuf::from("a.rs")]);
-        let ids: Vec<&str> = cs.nodes.iter().map(|n| n.core.id.as_str()).collect();
-        assert_eq!(ids, [id("a.rs/f").as_str()]);
-        assert_eq!(cs.edges, [calls("a.rs/f", "b.rs/g", 2)]);
+        assert!(cs.evict_file_paths.is_empty());
+        assert!(cs.nodes.is_empty());
+        assert!(cs.edges.is_empty());
     }
 
-    /// A summary that differs from the open row's is a different row, even
-    /// where nothing names the node restated.
     #[test]
-    fn a_node_whose_summary_differs_is_written() {
+    fn summary_state_does_not_define_content_identity() {
         let (mut nodes, edges) = prior();
         let f = nodes.get_mut(&id("a.rs/f")).expect("f");
         f.enrichment = Some(hylla_model::Enrichment {
@@ -394,8 +395,20 @@ mod tests {
         });
         let mut cs = candidate("fn g() {}");
         keep_unchanged(&mut cs, &nodes, &edges, &HashSet::new());
-        let ids: Vec<&str> = cs.nodes.iter().map(|n| n.core.id.as_str()).collect();
-        assert_eq!(ids, [id("a.rs/f").as_str()]);
+        assert!(cs.nodes.is_empty());
+    }
+
+    #[test]
+    fn dependency_staleness_alone_keeps_the_content_generation() {
+        let (nodes, edges) = prior();
+        let mut cs = candidate("fn g() {}");
+        let stale = [id("a.rs/f")].into_iter().collect();
+        keep_unchanged(&mut cs, &nodes, &edges, &stale);
+        assert!(
+            cs.nodes.is_empty(),
+            "summary work must not rewrite unchanged content"
+        );
+        assert!(cs.evict_file_paths.is_empty());
     }
 
     /// A first ingest has no prior rows, so nothing is kept.

@@ -12421,18 +12421,9 @@ mod tests {
         );
     }
 
-    /// Committed-HEAD-axis invariant (V2b-2, supersedes the G3-R3 "past the
-    /// artifact HEAD" mint): `edit_region` never consults the committed ARTIFACT
-    /// HEAD. The new working snapshot's band comes from the EDITED ROW's own band
-    /// (clamped `>= 1`, DL-71 `derive_new_snapshot`), NOT the artifact head — so a
-    /// committed row seeded at `working(0, 10)` (a legacy band-0 committed value,
-    /// seq irrelevant) first-edits to `working(1, 1)`, band 1, regardless of the
-    /// committed HEAD sitting at `committed(11)` on the orthogonal band axis. The
-    /// old forward-only-past-HEAD mint is dead: working seqs live BELOW committed
-    /// band+1 by construction, so a later ingest run's `as_of` is never leaked
-    /// into.
+    /// A retained generation can predate the published session band.
     #[tokio::test]
-    async fn tools_gdd_edit_region_advances_working_band_ignoring_committed_head() {
+    async fn tools_gdd_edit_region_advances_in_the_published_artifact_band() {
         use hylla_storage::ArtifactMeta;
 
         let dir = tempfile::tempdir().unwrap();
@@ -12443,10 +12434,7 @@ mod tests {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let id = NodeIdBuilder::new(&artifact).segment("main.go/a").build();
-        // Committed row seeded at working(0, 10) (legacy band-0 committed value 10
-        // — `apply` accepts it; the single-source predicate reads it as committed).
-        // A later committed HEAD sits at committed(11) on the ORTHOGONAL band axis
-        // — it must NOT be consulted for the working successor's band.
+        // The old generation must not place an edit in a retired session band.
         let mut n = node(id.clone(), scope.clone(), &path_str, "code.Function");
         n.version = SnapshotWindow::open(Snapshot::working(0, 10).unwrap());
         let server = server_with(n, scope.clone(), ScopeBinding::unrestricted()).await;
@@ -12479,8 +12467,8 @@ mod tests {
         let updated = server.storage().get_node(&scope, &id).await.unwrap();
         assert_eq!(
             updated.version.version_start,
-            Snapshot::working(1, 1).unwrap(),
-            "first-edit successor in the row's OWN band (0 -> clamp 1), committed HEAD ignored"
+            Snapshot::working(11, 1).unwrap(),
+            "first-edit successor uses the current published artifact band"
         );
     }
 

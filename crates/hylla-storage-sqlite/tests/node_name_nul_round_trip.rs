@@ -277,6 +277,8 @@ async fn assert_cas_graft_preserves_name(db_name: &str, segment: &str, name: &st
                     expected_content_fingerprint: node.core.content_fingerprint(),
                     expected_prior_enrichment: None,
                     children: BTreeMap::new(),
+                    dependencies: BTreeMap::new(),
+                    dependency_kinds: None,
                 },
             },
         )

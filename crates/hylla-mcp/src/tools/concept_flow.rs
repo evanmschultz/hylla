@@ -486,7 +486,7 @@ impl HyllaServer {
             .await?;
         let node_id = super::search::parse_node_id(params.node_id.clone());
         let scope = Scope::Artifact(bounded.artifact_ref.clone());
-        let adapter = super::enrich::StorageAdapter(self.storage());
+        let adapter = super::enrich::StorageAdapter(self.storage(), Some(self.scope()));
         let ctx = hylla_enrich::handlers::context::enrichment_context(
             &adapter,
             self.eligibility()?,

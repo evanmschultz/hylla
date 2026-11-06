@@ -220,11 +220,31 @@ impl From<EnrichToolError> for rmcp::ErrorData {
 /// type ( `Storage::apply`/`get_node` already return the concrete
 /// `hylla_storage::StorageError`, which is exactly what `Self::Error` is set
 /// to here).
-pub(crate) struct StorageAdapter<'a>(pub(crate) &'a dyn hylla_storage::Storage);
+pub(crate) struct StorageAdapter<'a>(
+    pub(crate) &'a dyn hylla_storage::Storage,
+    pub(crate) Option<&'a crate::ScopeBinding>,
+);
 
 #[async_trait]
 impl hylla_enrich::EnrichmentStore for StorageAdapter<'_> {
     type Error = hylla_storage::StorageError;
+
+    fn dependency_kinds(
+        &self,
+    ) -> Option<(
+        Option<std::collections::BTreeSet<String>>,
+        std::collections::BTreeSet<String>,
+    )> {
+        self.1.map(|binding| {
+            (
+                binding
+                    .kinds_allow
+                    .as_ref()
+                    .map(|kinds| kinds.iter().cloned().collect()),
+                binding.kinds_deny.iter().cloned().collect(),
+            )
+        })
+    }
 
     async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, Self::Error> {
         self.0.get_node(scope, id).await
@@ -236,6 +256,16 @@ impl hylla_enrich::EnrichmentStore for StorageAdapter<'_> {
 
     fn edges(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, Self::Error>> {
         self.0.edges(q)
+    }
+
+    async fn summary_replacement_due(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+        version: hylla_model::Snapshot,
+        at: hylla_model::Snapshot,
+    ) -> Result<bool, Self::Error> {
+        self.0.summary_replacement_due(scope, id, version, at).await
     }
 
     async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, Self::Error> {
@@ -378,6 +408,8 @@ pub struct ChildStatusDto {
     /// `enriched` — the actual grounding text a parent's own summary is
     /// built from, not just the boolean fact that summarization happened.
     pub summary: Option<String>,
+    /// Recursive grounding uses this exact accepted generation while replacement is pending.
+    pub accepted_predecessor: bool,
 }
 
 /// The action half a summarization context resolves on, from the crate the
@@ -412,7 +444,16 @@ fn grounding_text(
         let _ = writeln!(out, "{heading}:");
         for row in rows.iter().filter(|row| row.eligible) {
             let summary = row.summary.as_deref().unwrap_or("(no summary yet)");
-            let _ = writeln!(out, "- {} {} ({}): {summary}", row.kind, row.name, row.id);
+            let label = if row.accepted_predecessor {
+                " [accepted predecessor]"
+            } else {
+                ""
+            };
+            let _ = writeln!(
+                out,
+                "- {} {} ({}):{label} {summary}",
+                row.kind, row.name, row.id
+            );
         }
     }
     out
@@ -802,7 +843,7 @@ impl HyllaServer {
             .await?;
         let scope = Scope::Artifact(bounded.artifact_ref.clone());
         let node_id = super::search::parse_node_id(params.node_id.clone());
-        let adapter = StorageAdapter(self.storage());
+        let adapter = StorageAdapter(self.storage(), Some(self.scope()));
         let policy = self.eligibility()?;
 
         // SPEC §1.1.16 precedes DL-124: the scope-visibility verdict is taken on
@@ -873,6 +914,7 @@ impl HyllaServer {
                             }
                         }),
                         summary,
+                        accepted_predecessor: c.accepted_predecessor,
                     }
                 })
                 .collect()
@@ -1030,7 +1072,7 @@ impl HyllaServer {
             bounded.artifact_ref.branch.to_string(),
         );
         let scope = Scope::Artifact(bounded.artifact_ref);
-        let adapter = StorageAdapter(self.storage());
+        let adapter = StorageAdapter(self.storage(), Some(self.scope()));
         let policy = self.eligibility()?;
         // The summary facet rides the SAME declared model as content: one
         // corpus, one declaration, one index width.
@@ -1268,7 +1310,7 @@ impl HyllaServer {
             )
             .await?;
         let scope = Scope::Artifact(bounded.artifact_ref.clone());
-        let adapter = StorageAdapter(self.storage());
+        let adapter = StorageAdapter(self.storage(), Some(self.scope()));
         let policy = self.eligibility()?;
 
         let snapshot = hylla_enrich::handlers::ready::enrichment_ready_snapshot(
@@ -2711,7 +2753,15 @@ mod tests {
 
         let mut binding = ScopeBinding::unrestricted();
         binding.kinds_deny = std::collections::HashSet::from([String::from("code.Method")]);
-        let server = HyllaServer::new(binding, Arc::new(storage));
+        binding.authority = Some(crate::AuthorityBinding {
+            artifact: artifact.clone(),
+            version_pin: crate::VersionPin::Snapshot(importer.version.version_start),
+            version_range: None,
+            identity: None,
+        });
+        let storage = Arc::new(storage);
+        let faulty = Arc::new(crate::testing::Faulty::over(storage.clone()));
+        let server = HyllaServer::new(binding, faulty.clone());
 
         let ctx = server
             .run_enrichment_context(ctx_params(
@@ -2743,6 +2793,175 @@ mod tests {
         assert!(
             !rendered.contains(&hidden.core.id.to_string()),
             "{rendered}"
+        );
+        hidden.enrichment = enriched("changed hidden prose");
+        let rival_storage = storage.clone();
+        let rival_scope = Scope::Artifact(artifact.clone());
+        *faulty.before_enrichment_submit.lock().unwrap() = Some(Box::pin(async move {
+            rival_storage
+                .apply(ChangeSet {
+                    scope: rival_scope,
+                    nodes: vec![hidden],
+                    edges: Vec::new(),
+                    evict_file_paths: Vec::new(),
+                })
+                .await
+                .unwrap();
+        }));
+        let out = server
+            .run_submit_summary(SubmitSummaryParams {
+                caller_id: None,
+                node_id: None,
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+                items: vec![SummarySubmissionParam {
+                    node_id: importer.core.id.to_string(),
+                    summary: "visible grounding only".into(),
+                    algo_provenance: "fixture".into(),
+                    algo_version: "v1".into(),
+                }],
+            })
+            .await
+            .expect("MCP submit");
+        assert!(
+            out.outcomes[0].accepted,
+            "hidden dependency changes must not anchor unseen grounding: {:?}",
+            out.outcomes
+        );
+        let accepted_target = storage
+            .get_node(&Scope::Artifact(artifact.clone()), &importer.core.id)
+            .await
+            .unwrap();
+        shown.enrichment = enriched("changed visible prose");
+        let rival_storage = storage.clone();
+        let rival_scope = Scope::Artifact(artifact.clone());
+        *faulty.before_enrichment_submit.lock().unwrap() = Some(Box::pin(async move {
+            rival_storage
+                .apply(ChangeSet {
+                    scope: rival_scope,
+                    nodes: vec![shown],
+                    edges: Vec::new(),
+                    evict_file_paths: Vec::new(),
+                })
+                .await
+                .unwrap();
+        }));
+        let out = server
+            .run_submit_summary(SubmitSummaryParams {
+                caller_id: None,
+                node_id: None,
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+                items: vec![SummarySubmissionParam {
+                    node_id: importer.core.id.to_string(),
+                    summary: "must refuse visible drift".into(),
+                    algo_provenance: "fixture".into(),
+                    algo_version: "v1".into(),
+                }],
+            })
+            .await
+            .expect("visible race submit");
+        assert!(!out.outcomes[0].accepted);
+        assert_eq!(out.outcomes[0].hylla_error.as_deref(), Some("retryable"));
+        assert_eq!(
+            storage
+                .get_node(&Scope::Artifact(artifact), &importer.core.id)
+                .await
+                .unwrap(),
+            accepted_target,
+            "visible dependency drift leaves the accepted target unchanged"
+        );
+    }
+
+    #[tokio::test]
+    async fn recursive_context_renders_accepted_predecessor_label() {
+        let artifact = artifact();
+        let mut recursive = node(&artifact, "recursive-label", "code.function_item");
+        recursive.enrichment = Some(enriched("exact accepted recursive prose"));
+        let mut edge = imports_edge(&artifact, "recursive-label", "recursive-label");
+        edge.relation_kind = Some("calls".into());
+        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        storage
+            .apply(ChangeSet {
+                scope: Scope::Artifact(artifact.clone()),
+                nodes: vec![recursive.clone()],
+                edges: vec![edge],
+                evict_file_paths: Vec::new(),
+            })
+            .await
+            .unwrap();
+        let due = Snapshot::committed(2).unwrap();
+        let id = recursive.core.id.clone();
+        // A separate connection is not available for this in-memory fixture;
+        // publish the exact due payload through the production candidate port.
+        let windows =
+            hylla_storage::Storage::node_windows(&storage, &Scope::Artifact(artifact.clone()), &id)
+                .await
+                .unwrap();
+        storage
+            .upsert_artifact(
+                &artifact,
+                &hylla_storage::ArtifactMeta {
+                    display_name: "recursive".into(),
+                    latest_version: recursive.version.version_start,
+                    split_label: None,
+                    structural_only: false,
+                },
+            )
+            .await
+            .unwrap();
+        let epoch = storage.artifact_mutation_epoch(&artifact).await.unwrap();
+        storage
+            .apply_ingest_candidate(hylla_storage::IngestCandidateApply {
+                artifact: artifact.clone(),
+                expected_base: Some(recursive.version.version_start),
+                expected_mutation_epoch: epoch,
+                candidate: due,
+                publication_mapping: None,
+                request_digest: hylla_storage::IngestDigest::new("a".repeat(64)).unwrap(),
+                write_digest: hylla_storage::IngestDigest::new("b".repeat(64)).unwrap(),
+                changes: ChangeSet {
+                    scope: Scope::Artifact(artifact.clone()),
+                    nodes: Vec::new(),
+                    edges: Vec::new(),
+                    evict_file_paths: Vec::new(),
+                },
+                retained_observations: Vec::new(),
+                retained_summary_invalidations: vec![hylla_storage::RetainedSummaryInvalidation {
+                    node_id: id.clone(),
+                    expected_uuid: windows[0].uuid.clone(),
+                    expected_version_start: recursive.version.version_start,
+                    expected_content_fingerprint: recursive.core.content_fingerprint(),
+                }],
+                embeddings: Vec::new(),
+                payload_version: hylla_storage::INGEST_RECEIPT_PAYLOAD_VERSION,
+                receipt_seed: vec![1],
+            })
+            .await
+            .unwrap();
+        let settings = settings_with_edited_function_body("{{grounding}} ⟪HYLLA_DATA⟫").await;
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
+            .with_eligibility(grammar_eligibility())
+            .with_settings(settings)
+            .with_prompt_profile(hylla_settings::DEFAULT_PROFILE.clone());
+        let ctx = server
+            .run_enrichment_context(ctx_params(
+                id.to_string(),
+                &artifact,
+                &format!("snapshot:{}", due.value()),
+            ))
+            .await
+            .expect("recursive MCP context");
+        assert!(ctx.dependencies[0].accepted_predecessor);
+        assert_eq!(
+            ctx.dependencies[0].summary.as_deref(),
+            Some("exact accepted recursive prose")
+        );
+        assert!(
+            ctx.prompt
+                .expect("rendered prompt")
+                .contains("[accepted predecessor] exact accepted recursive prose")
         );
     }
 

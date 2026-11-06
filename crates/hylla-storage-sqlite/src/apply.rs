@@ -360,6 +360,114 @@ impl SqliteStorage {
             .await
     }
 
+    fn publish_summary_replacement(
+        &self,
+        tx: &Connection,
+        artifact: &hylla_model::ArtifactRef,
+        changes: &ChangeSet,
+        expect: &CasExpectation,
+        vector: &EmbeddingWrite,
+    ) -> Result<ApplyReport, SqliteError> {
+        // Advancing the committed head would retire an active GDD band, even
+        // when its edits touch other nodes or only an incoming edge.
+        if Self::working_band_state_on(tx, artifact)?.is_some() {
+            return Err(SqliteError::CasDrift {
+                id: expect.node_id.clone(),
+                cause: CasDriftCause::FrontierMidEdit { remedy: ClobberRemedy::EnrichmentSubmit },
+                detail: "summary replacement cannot advance the artifact head while GDD working state exists".into(),
+            });
+        }
+        let head: i64 = tx.query_row(
+            "SELECT latest_version FROM artifacts WHERE artifact_id=?1 AND branch=?2",
+            (artifact.artifact_id.as_str(), artifact.branch.as_str()),
+            |row| row.get(0),
+        )?;
+        crate::artifact_mutation::reject_unpublished_committed_state(tx, artifact, Some(head))?;
+        let publication =
+            Snapshot::committed(Snapshot::new(head).band().checked_add(1).ok_or_else(|| {
+                SqliteError::CorruptRow("summary publication snapshot overflow".into())
+            })?)
+            .map_err(|error| SqliteError::CorruptRow(error.to_string()))?;
+        crate::mapping::record_summary_source(tx, artifact, publication, Snapshot::new(head))?;
+        let enrichment = changes.nodes[0]
+            .enrichment
+            .as_ref()
+            .ok_or_else(|| SqliteError::CorruptRow("replacement has no accepted summary".into()))?;
+        let parameters = (
+            artifact.artifact_id.as_str(),
+            artifact.branch.as_str(),
+            expect.node_id.as_str(),
+            publication.value(),
+        );
+        let selected_locator =
+            crate::reads::node_in_transaction(tx, &changes.scope, &expect.node_id)?
+                .core
+                .locator
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()?;
+        let closed = tx.execute(
+            "UPDATE nodes SET version_end=?4 WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2 AND node_id=?3 AND version_end IS NULL",
+            parameters,
+        )?;
+        if closed != 1 {
+            return Err(SqliteError::CorruptRow(
+                "replacement requires one predecessor".into(),
+            ));
+        }
+        tx.execute(
+            "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, file_path, locator_json, \
+             version_start, version_end, enrichment_json, enrichment_status, review_due, review_pass, content, \
+             content_source_version, veracity, embedding_rejected, external_calls_json, split_label_json, structural_only) \
+             SELECT scope_kind, artifact_id, branch, node_id, kind, name, json_extract(?10, '$.file_path'), ?10, ?4, NULL, \
+             ?5, ?6, ?7, ?8, NULL, COALESCE(content_source_version, version_start), veracity, embedding_rejected, \
+             external_calls_json, split_label_json, structural_only FROM nodes WHERE scope_kind='artifact' \
+             AND artifact_id=?1 AND branch=?2 AND node_id=?3 AND version_start=?9",
+            rusqlite::params![artifact.artifact_id.as_str(), artifact.branch.as_str(), expect.node_id.as_str(), publication.value(),
+                serde_json::to_string(enrichment)?, enrichment_status_str(enrichment.status), enrichment.review_due,
+                enrichment.review_pass, expect.expected_version_start.value(), selected_locator],
+        )?;
+        let edges_closed = tx.execute(
+            "UPDATE edges SET version_end=?4 WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2 \
+             AND (from_id=?3 OR to_id=?3) AND version_end IS NULL", parameters,
+        )?;
+        tx.execute(
+            "INSERT INTO edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind, algo_provenance, \
+             confidence, confidence_tier, veracity, version_start, version_end, span_ordinal, span_start, span_end) \
+             SELECT scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind, algo_provenance, \
+             confidence, confidence_tier, veracity, ?4, NULL, span_ordinal, span_start, span_end FROM edges \
+             WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2 AND (from_id=?3 OR to_id=?3) AND version_end=?4",
+            parameters,
+        )?;
+        tx.execute(
+            "UPDATE node_embeddings SET version_end=?4 WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2 AND node_id=?3 AND version_end IS NULL",
+            parameters,
+        )?;
+        tx.execute(
+            "INSERT INTO node_embeddings (scope_kind, artifact_id, branch, node_id, facet, embedding, version_start, version_end) \
+             SELECT scope_kind, artifact_id, branch, node_id, facet, embedding, ?4, NULL FROM node_embeddings \
+             WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2 AND node_id=?3 AND facet='content' AND version_end=?4",
+            parameters,
+        )?;
+        let mut replacement_vector = vector.clone();
+        replacement_vector.expected_version_start = publication;
+        self.write_prevalidated_embedding_outcomes(tx, &changes.scope, &[replacement_vector])?;
+        tx.execute(
+            "UPDATE artifacts SET latest_version=?3 WHERE artifact_id=?1 AND branch=?2",
+            (
+                artifact.artifact_id.as_str(),
+                artifact.branch.as_str(),
+                publication.value(),
+            ),
+        )?;
+        Ok(ApplyReport {
+            nodes_written: 1,
+            edges_written: edges_closed as u64,
+            windows_closed: (closed + edges_closed) as u64,
+            ..Default::default()
+        })
+    }
+
     /// A whole [`ConceptRefineWrite`] — the corpus concept/alias mutation plus
     /// every artifact scope whose `expresses` membership moves — in ONE
     /// transaction.
@@ -972,6 +1080,54 @@ impl SqliteStorage {
             &cs_attempt.nodes,
             &cs_attempt.edges,
         )?;
+
+        if matches!(
+            &expect.intent,
+            CasIntent::EnrichmentSubmit {
+                expected_prior_enrichment: Some(_),
+                ..
+            }
+        ) {
+            let due: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM summary_replacements_due due JOIN nodes node \
+                 ON node.scope_kind=due.scope_kind AND node.artifact_id=due.artifact_id \
+                 AND node.branch=due.branch AND node.node_id=due.node_id \
+                 AND node.version_start=due.version_start AND node.uuid=due.generation_uuid \
+                 WHERE due.scope_kind=?1 AND due.artifact_id=?2 AND due.branch=?3 \
+                 AND due.node_id=?4 AND due.version_start=?5 AND node.version_end IS NULL)",
+                (
+                    scope_kind,
+                    artifact_id,
+                    branch,
+                    expect.node_id.as_str(),
+                    expect.expected_version_start.value(),
+                ),
+                |row| row.get(0),
+            )?;
+            if due {
+                let artifact = artifact.ok_or_else(|| {
+                    SqliteError::CorruptRow("replacement requires artifact scope".into())
+                })?;
+                let vector = summary_vector.ok_or_else(|| SqliteError::CasDrift {
+                    id: expect.node_id.clone(),
+                    cause: CasDriftCause::MalformedIntent,
+                    detail: "summary replacement requires its vector".into(),
+                })?;
+                let report =
+                    self.publish_summary_replacement(&tx, artifact, &cs_attempt, expect, vector)?;
+                crate::vector::sweep_orphan_embedding_windows(
+                    &tx,
+                    scope_kind,
+                    artifact_id,
+                    branch,
+                )?;
+                bump_mutation_epoch(&tx, artifact)?;
+                tx.commit()?;
+                self.cas_commits
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                return Ok(report);
+            }
+        }
 
         // After the anchors, so a lost race on the rows themselves reports as
         // the drift it is; before the batch, so the mark is what every other
@@ -2238,8 +2394,26 @@ pub(crate) fn write_prevalidated_batch(
     cs: &ChangeSet,
     batch_version: Option<Snapshot>,
 ) -> Result<ApplyReport, SqliteError> {
+    write_prevalidated_retained_batch(tx, cs, batch_version, &[])
+}
+
+pub(crate) fn write_prevalidated_retained_batch(
+    tx: &Connection,
+    cs: &ChangeSet,
+    batch_version: Option<Snapshot>,
+    retained: &[hylla_storage::RetainedNodeObservation],
+) -> Result<ApplyReport, SqliteError> {
     let (scope_kind, artifact_id, branch) = scope_columns(&cs.scope);
-    let outcome = write_batch(tx, cs, scope_kind, artifact_id, branch, batch_version, true)?;
+    let outcome = write_batch_retained(
+        tx,
+        cs,
+        scope_kind,
+        artifact_id,
+        branch,
+        batch_version,
+        true,
+        retained,
+    )?;
     crate::vector::close_retired_embedding_windows(
         tx,
         scope_kind,
@@ -2284,6 +2458,28 @@ fn write_batch(
     batch_version: Option<Snapshot>,
     enforce_non_overlap: bool,
 ) -> Result<BatchWriteOutcome, SqliteError> {
+    write_batch_retained(
+        tx,
+        cs,
+        scope_kind,
+        artifact_id,
+        branch,
+        batch_version,
+        enforce_non_overlap,
+        &[],
+    )
+}
+
+fn write_batch_retained(
+    tx: &Connection,
+    cs: &ChangeSet,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+    batch_version: Option<Snapshot>,
+    enforce_non_overlap: bool,
+    retained: &[hylla_storage::RetainedNodeObservation],
+) -> Result<BatchWriteOutcome, SqliteError> {
     let mut outcome = BatchWriteOutcome::default();
     let probes = ProbePlan::for_scope(tx, scope_kind, artifact_id, branch, enforce_non_overlap)?;
 
@@ -2292,7 +2488,16 @@ fn write_batch(
     // to those nodes (WG1 / AF7(a)(b)(e)). Per-row + forward-guarded + re-add-aware
     // — see [`evict_paths`].
     if let Some(version) = batch_version {
-        let eviction = evict_paths(tx, cs, scope_kind, artifact_id, branch, version, probes)?;
+        let eviction = evict_paths(
+            tx,
+            cs,
+            scope_kind,
+            artifact_id,
+            branch,
+            version,
+            probes,
+            retained,
+        )?;
         outcome.windows_closed += eviction.windows_closed;
         outcome.committed_node_closes.extend(
             eviction
@@ -2441,6 +2646,7 @@ fn evict_paths(
     branch: &str,
     version: Snapshot,
     probes: ProbePlan,
+    retained: &[hylla_storage::RetainedNodeObservation],
 ) -> Result<BatchWriteOutcome, SqliteError> {
     let mut windows_closed = 0u64;
     // Identities the batch RE-OPENS — their prior window is `apply_node`'s to
@@ -2451,6 +2657,11 @@ fn evict_paths(
         .iter()
         .filter(|n| n.version.version_end.is_none())
         .map(|n| n.core.id.as_str())
+        .chain(
+            retained
+                .iter()
+                .map(|observation| observation.node.core.id.as_str()),
+        )
         .collect();
     // Identities the batch RE-STATES with a pre-closed window → id → that row's
     // `version_start`, the version this eviction closes the prior open window at
@@ -2492,7 +2703,36 @@ fn evict_paths(
     let readded_present: BTreeSet<String> = if cs.evict_file_paths.is_empty() {
         BTreeSet::new()
     } else {
-        readded_open.iter().map(|id| (*id).to_string()).collect()
+        cs.nodes
+            .iter()
+            .filter(|node| node.version.version_end.is_none())
+            .map(|node| node.core.id.to_string())
+            .chain(
+                retained
+                    .iter()
+                    .filter(|observation| {
+                        cs.evict_file_paths.iter().any(|path| {
+                            observation
+                                .node
+                                .core
+                                .locator
+                                .as_ref()
+                                .is_some_and(|locator| locator.file_path == *path)
+                                || cs.scope.artifact().is_some_and(|artifact| {
+                                    let bounds = evict_id_bounds(artifact, path);
+                                    let id = observation.node.core.id.as_str();
+                                    id == bounds.exact_primary.as_str()
+                                        || (id >= bounds.primary_children.start.as_str()
+                                            && id < bounds.primary_children.end.as_str())
+                                        || id == bounds.exact_content_anchor.as_str()
+                                        || (id >= bounds.content_anchor_children.start.as_str()
+                                            && id < bounds.content_anchor_children.end.as_str())
+                                })
+                        })
+                    })
+                    .map(|observation| observation.node.core.id.to_string()),
+            )
+            .collect()
     };
 
     let (locator_sql, union_sql) = evict_drain_sql();
@@ -2636,7 +2876,9 @@ fn evict_drain_sql() -> (String, String) {
     const OPEN_IN_SCOPE: &str = "SELECT node_id, version_start FROM nodes
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                    AND version_end IS NULL";
-    let locator_sql = format!("{OPEN_IN_SCOPE} AND file_path = ?4");
+    let locator_sql = format!(
+        "{OPEN_IN_SCOPE} AND (node_id,version_start) IN (SELECT node_id,generation_start FROM node_locators WHERE scope_kind=?1 AND artifact_id=?2 AND branch=?3 AND json_extract(locator_json,'$.file_path')=?4 AND version_end IS NULL)"
+    );
     let union_sql = format!(
         "{locator_sql}
          UNION ALL {OPEN_IN_SCOPE} AND node_id = ?5
@@ -3027,7 +3269,12 @@ fn graft_open_carryforward(
             "SELECT CAST(kind AS BLOB) AS kind,
                             CAST(name AS BLOB) AS name,
                             locator_json,
-                            CAST(content AS BLOB) AS content,
+                            CAST(CASE WHEN nodes.content_source_version IS NULL THEN nodes.content ELSE
+                                (SELECT owner.content FROM nodes AS owner
+                                 WHERE owner.scope_kind=nodes.scope_kind AND owner.artifact_id=nodes.artifact_id
+                                   AND owner.branch=nodes.branch AND owner.node_id=nodes.node_id
+                                   AND owner.version_start=nodes.content_source_version
+                                   AND owner.content_source_version IS NULL) END AS BLOB) AS content,
                             veracity, embedding_rejected, external_calls_json,
                             split_label_json, structural_only
                      FROM nodes
@@ -3055,11 +3302,10 @@ fn graft_open_carryforward(
             node.core.name = crate::text::blob_text(row, 1, "name")?
                 .ok_or_else(|| SqliteError::CorruptRow("node name is NULL".to_string()))?
                 .into();
-            node.core.locator = row
-                .get::<_, Option<String>>(2)?
-                .as_deref()
-                .map(serde_json::from_str::<Locator>)
-                .transpose()?;
+            node.core.locator =
+                crate::reads::node_in_transaction(tx, &node.core.scope, &node.core.id)?
+                    .core
+                    .locator;
             node.core.content = crate::text::blob_text(row, 3, "content")?;
             // f64→f32 narrow, mirroring `row_to_node` hydration.
             node.core.veracity = row.get::<_, Option<f64>>(4)?.map(|v| v as f32);
@@ -3403,7 +3649,18 @@ fn gate_initialize_content(
         // `content` casts to BLOB so the blankness gate below sees the whole
         // stored value: content may legally begin with U+0000 (`crate::text`),
         // and a populated row read short would look blank and be healed over.
-        "SELECT version_start, version_end, CAST(content AS BLOB) AS content
+        "SELECT version_start, version_end,
+             CAST(CASE WHEN nodes.content_source_version IS NULL THEN nodes.content ELSE
+                 (SELECT owner.content FROM nodes AS owner WHERE owner.scope_kind=nodes.scope_kind
+                  AND owner.artifact_id=nodes.artifact_id AND owner.branch=nodes.branch
+                  AND owner.node_id=nodes.node_id AND owner.version_start=nodes.content_source_version
+                  AND owner.content_source_version IS NULL) END AS BLOB) AS content,
+             (nodes.content_source_version IS NULL OR (nodes.content IS NULL
+                AND nodes.content_source_version < nodes.version_start AND EXISTS(
+                    SELECT 1 FROM nodes AS owner WHERE owner.scope_kind=nodes.scope_kind
+                      AND owner.artifact_id=nodes.artifact_id AND owner.branch=nodes.branch
+                      AND owner.node_id=nodes.node_id AND owner.version_start=nodes.content_source_version
+                      AND owner.content_source_version IS NULL)))
              FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
              ORDER BY version_start",
@@ -3421,6 +3678,11 @@ fn gate_initialize_content(
                     cause: CasDriftCause::CorruptHistory,
                     detail: "multiple open rows for identity (corrupt version lineage)".to_string(),
                 });
+            }
+            if !row.get::<_, bool>(3)? {
+                return Err(SqliteError::CorruptRow(
+                    "invalid canonical content owner".into(),
+                ));
             }
             open_row = Some((row.get(0)?, crate::text::blob_text(row, 2, "content")?));
         }
@@ -3683,6 +3945,8 @@ fn cas_gate(
             expected_content_fingerprint,
             expected_prior_enrichment,
             children,
+            dependencies,
+            dependency_kinds,
         } => {
             // (1) TARGET: exactly one committed open row (open_cas_row raises
             //     CasDrift for missing OR duplicate), never a live working row —
@@ -3784,8 +4048,73 @@ fn cas_gate(
                 });
             }
 
+            let mut live_dependencies = BTreeSet::new();
+            let mut dependency_statement = tx.prepare_cached(
+                "SELECT to_id, relation_kind, version_start FROM edges WHERE scope_kind=?1 \
+                 AND artifact_id=?2 AND branch=?3 AND from_id=?4 AND edge_family='depends_on' \
+                 AND version_end IS NULL",
+            )?;
+            let mut dependency_rows = dependency_statement.query((
+                scope_kind,
+                artifact_id,
+                branch,
+                expect.node_id.as_str(),
+            ))?;
+            while let Some(edge) = dependency_rows.next()? {
+                let verb: Option<String> = edge.get(1)?;
+                if verb
+                    .as_deref()
+                    .is_some_and(|verb| hylla_model::DEPENDENCY_VERBS.contains(&verb))
+                {
+                    let id = crate::reads::parse_node_id(&edge.get::<_, String>(0)?)?;
+                    if let Some((allow, deny)) = dependency_kinds {
+                        let dependency = open_cas_row(tx, scope_kind, artifact_id, branch, &id)?;
+                        if allow
+                            .as_ref()
+                            .is_some_and(|kinds| !kinds.contains(&dependency.kind))
+                            || deny.contains(&dependency.kind)
+                        {
+                            continue;
+                        }
+                    }
+                    if dependencies.contains_key(&id) {
+                        reject_working_frontier(
+                            expect.node_id.as_str(),
+                            edge.get(2)?,
+                            ClobberRemedy::EnrichmentSubmit,
+                        )?;
+                    }
+                    live_dependencies.insert(id);
+                }
+            }
+            if dependencies.keys().collect::<BTreeSet<_>>()
+                != live_dependencies.iter().collect::<BTreeSet<_>>()
+            {
+                return Err(SqliteError::CasDrift {
+                    id: expect.node_id.clone(),
+                    cause: CasDriftCause::AnchorDrift,
+                    detail: "dependency grounding frontier drifted".into(),
+                });
+            }
+
             // (3) Each anchored child still exactly as the summary was grounded.
-            for (child_id, anchor) in children {
+            for (child_id, anchor) in children.iter().chain(dependencies.iter()) {
+                if dependencies.contains_key(child_id)
+                    && anchor.requires_summary
+                    && !anchor
+                        .expected_prior_enrichment
+                        .as_ref()
+                        .is_some_and(|summary| {
+                            summary.status == EnrichmentStatus::Enriched
+                                && !summary.summary.trim().is_empty()
+                        })
+                {
+                    return Err(SqliteError::CasDrift {
+                        id: child_id.clone(),
+                        cause: CasDriftCause::AnchorDrift,
+                        detail: "eligible dependency has no accepted summary grounding".into(),
+                    });
+                }
                 let child = open_cas_row(tx, scope_kind, artifact_id, branch, child_id)?;
                 reject_working_clobber(
                     child_id.as_str(),
@@ -3822,6 +4151,62 @@ fn cas_gate(
                         id: child_id.clone(),
                         cause: CasDriftCause::AnchorDrift,
                         detail: "child enrichment drifted (the summary was grounded in a superseded child summary)"
+                            .to_string(),
+                    });
+                }
+                // Accepted prose remains readable while replacement is pending,
+                // but cannot ground a new summary. Check current obligations in
+                // this transaction, including invalidations after the context pin.
+                let replacement_due: bool = tx.query_row(
+                    "SELECT EXISTS (
+                        SELECT 1 FROM summary_replacements_due AS due
+                        JOIN nodes AS node
+                          ON node.scope_kind = due.scope_kind
+                         AND node.artifact_id = due.artifact_id
+                         AND node.branch = due.branch
+                         AND node.node_id = due.node_id
+                         AND node.version_start = due.version_start
+                         AND node.uuid = due.generation_uuid
+                        WHERE due.scope_kind = ?1 AND due.artifact_id = ?2
+                          AND due.branch = ?3 AND due.node_id = ?4
+                          AND due.version_start = ?5 AND node.version_end IS NULL
+                    )",
+                    (
+                        scope_kind,
+                        artifact_id,
+                        branch,
+                        child_id.as_str(),
+                        child.version_start,
+                    ),
+                    |row| row.get(0),
+                )?;
+                let accepted_scc_predecessor = if replacement_due
+                    && dependencies.contains_key(child_id)
+                    && anchor
+                        .expected_prior_enrichment
+                        .as_ref()
+                        .is_some_and(|summary| summary.status == EnrichmentStatus::Enriched)
+                {
+                    tx.query_row(
+                        "WITH RECURSIVE reachable(id) AS (SELECT ?4 UNION \
+                         SELECT edge.to_id FROM edges edge JOIN reachable ON edge.from_id=reachable.id \
+                         WHERE edge.scope_kind=?1 AND edge.artifact_id=?2 AND edge.branch=?3 \
+                           AND edge.version_end IS NULL AND (edge.version_start < ?6 OR edge.version_start % ?6=0) \
+                           AND (edge.edge_family='contains' OR (edge.edge_family='depends_on' \
+                             AND edge.relation_kind IN (SELECT value FROM json_each(?7))))) \
+                         SELECT EXISTS(SELECT 1 FROM reachable WHERE id=?5)",
+                        (scope_kind, artifact_id, branch, child_id.as_str(), expect.node_id.as_str(),
+                            Snapshot::SCALE, serde_json::to_string(&hylla_model::DEPENDENCY_VERBS)?),
+                        |row| row.get::<_, bool>(0),
+                    )?
+                } else {
+                    false
+                };
+                if replacement_due && !accepted_scc_predecessor {
+                    return Err(SqliteError::CasDrift {
+                        id: child_id.clone(),
+                        cause: CasDriftCause::AnchorDrift,
+                        detail: "child summary replacement is pending; refresh grounding after publication"
                             .to_string(),
                     });
                 }
@@ -4564,7 +4949,18 @@ fn open_cas_row(
         "SELECT version_start, locator_json,
                     CAST(kind AS BLOB) AS kind,
                     CAST(name AS BLOB) AS name,
-                    CAST(content AS BLOB) AS content, enrichment_json
+                    CAST(CASE WHEN nodes.content_source_version IS NULL THEN nodes.content ELSE
+                        (SELECT owner.content FROM nodes AS owner
+                         WHERE owner.scope_kind=nodes.scope_kind AND owner.artifact_id=nodes.artifact_id
+                           AND owner.branch=nodes.branch AND owner.node_id=nodes.node_id
+                           AND owner.version_start=nodes.content_source_version
+                           AND owner.content_source_version IS NULL) END AS BLOB) AS content, enrichment_json,
+                    (nodes.content_source_version IS NULL OR (nodes.content IS NULL
+                        AND nodes.content_source_version < nodes.version_start AND EXISTS(
+                            SELECT 1 FROM nodes AS owner WHERE owner.scope_kind=nodes.scope_kind
+                              AND owner.artifact_id=nodes.artifact_id AND owner.branch=nodes.branch
+                              AND owner.node_id=nodes.node_id AND owner.version_start=nodes.content_source_version
+                              AND owner.content_source_version IS NULL)))
              FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                AND version_end IS NULL",
@@ -4578,9 +4974,21 @@ fn open_cas_row(
             detail: "no open row for node identity (evicted or never ingested)".to_string(),
         });
     };
+    if !row.get::<_, bool>(6)? {
+        return Err(SqliteError::CorruptRow(
+            "invalid canonical content owner".into(),
+        ));
+    }
     let out = OpenCasRow {
         version_start: row.get(0)?,
-        locator_json: row.get(1)?,
+        locator_json: crate::locator_history::selected(
+            tx,
+            (scope_kind, artifact_id, branch),
+            node_id.as_str(),
+            row.get(0)?,
+            None,
+            row.get(1)?,
+        )?,
         // `kind`/`name` are NOT NULL in the schema, so a NULL here is corruption
         // rather than an absent value.
         kind: crate::text::blob_text(row, 2, "kind")?
@@ -4693,7 +5101,20 @@ const NODE_UPSERT_SQL: &str = "INSERT INTO nodes
             enrichment_status = excluded.enrichment_status,
             review_due = excluded.review_due,
             review_pass = excluded.review_pass,
-            content = excluded.content,
+            content = CASE WHEN nodes.content_source_version IS NOT NULL
+                AND excluded.content IS (SELECT owner.content FROM nodes AS owner
+                    WHERE owner.scope_kind=nodes.scope_kind AND owner.artifact_id=nodes.artifact_id
+                      AND owner.branch=nodes.branch AND owner.node_id=nodes.node_id
+                      AND owner.version_start=nodes.content_source_version
+                      AND owner.content_source_version IS NULL)
+                THEN NULL ELSE excluded.content END,
+            content_source_version = CASE WHEN nodes.content_source_version IS NOT NULL
+                AND excluded.content IS (SELECT owner.content FROM nodes AS owner
+                    WHERE owner.scope_kind=nodes.scope_kind AND owner.artifact_id=nodes.artifact_id
+                      AND owner.branch=nodes.branch AND owner.node_id=nodes.node_id
+                      AND owner.version_start=nodes.content_source_version
+                      AND owner.content_source_version IS NULL)
+                THEN nodes.content_source_version ELSE NULL END,
             veracity = excluded.veracity,
             embedding_rejected = excluded.embedding_rejected,
             external_calls_json = excluded.external_calls_json,
@@ -5706,8 +6127,8 @@ mod tests {
             .expect("fresh scope at v1");
         assert_eq!(
             cached_runs(&storage, &FULL_FRESH_NODE_SQL).await,
-            2 + 4 * chunk,
-            "two full chunks, each row firing its two triggers"
+            2 + 8 * chunk,
+            "two full chunks include locator birth and its SQLite trigger programs"
         );
         assert_eq!(
             cached_runs(&storage, NODE_UPSERT_SQL).await,
@@ -5726,7 +6147,7 @@ mod tests {
         );
         // Each node upsert also fires the keyword-index and snapshot-time
         // triggers, and each edge upsert the snapshot-time one.
-        assert_eq!(cached_runs(&storage, NODE_UPSERT_SQL).await, 3 * rows);
+        assert_eq!(cached_runs(&storage, NODE_UPSERT_SQL).await, 5 * rows);
         assert_eq!(cached_runs(&storage, EDGE_UPSERT_SQL).await, 4 * rows);
         assert_eq!(
             cached_runs(&storage, OPEN_NODE_WINDOW_SQL).await,
@@ -7723,6 +8144,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn initialize_content_refuses_populated_canonical_successor() {
+        let storage = store().await;
+        storage
+            .apply(initialize_changeset("accepted content"))
+            .await
+            .expect("seed owner");
+        let first = Snapshot::committed(1).unwrap();
+        let second = Snapshot::committed(2).unwrap();
+        let id = initialize_id();
+        storage.conn.with_conn(move |conn| {
+            conn.execute(
+                "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, version_start, content_source_version) \
+                 SELECT scope_kind, artifact_id, branch, node_id, kind, name, ?2, version_start FROM nodes \
+                 WHERE node_id=?1 AND version_start=?3",
+                rusqlite::params![id.as_str(), second.value(), first.value()],
+            )?;
+            conn.execute("UPDATE nodes SET version_end=?2 WHERE node_id=?1 AND version_start=?3",
+                rusqlite::params![id.as_str(), second.value(), first.value()])?;
+            Ok(())
+        }).await.expect("canonical successor");
+        let before = initialize_physical_rows(&storage).await;
+        let mut replacement = initialize_node("must not overwrite accepted content");
+        replacement.version = SnapshotWindow::open(second);
+        let result = storage
+            .apply_cas(
+                ChangeSet {
+                    scope: Scope::Corpus,
+                    evict_file_paths: Vec::new(),
+                    nodes: vec![replacement],
+                    edges: Vec::new(),
+                },
+                initialize_expectation_at(InitializeContentExpected::Blank, second),
+            )
+            .await;
+        assert!(
+            matches!(
+                result,
+                Err(SqliteError::CasDrift {
+                    cause: CasDriftCause::AnchorDrift,
+                    ..
+                })
+            ),
+            "canonical content is populated, not a blank row: {result:?}"
+        );
+        assert_eq!(initialize_physical_rows(&storage).await, before);
+    }
+
+    #[tokio::test]
     async fn initialize_content_missing_rejects_closed_history_without_reopening() {
         let storage = store().await;
         let mut closed = initialize_node("closed history");
@@ -8630,6 +9099,8 @@ mod tests {
                         expected_content_fingerprint,
                         expected_prior_enrichment: None,
                         children: BTreeMap::new(),
+                        dependencies: BTreeMap::new(),
+                        dependency_kinds: None,
                     },
                 },
             )
@@ -10311,6 +10782,7 @@ mod tests {
                 expected_version_start: child.version.version_start,
                 expected_content_hash: child.core.content_fingerprint(),
                 expected_prior_enrichment: child.enrichment.clone(),
+                requires_summary: true,
             },
         );
         CasExpectation {
@@ -10320,8 +10792,108 @@ mod tests {
                 expected_content_fingerprint: parent.core.content_fingerprint(),
                 expected_prior_enrichment: prior,
                 children,
+                dependencies: BTreeMap::new(),
+                dependency_kinds: None,
             },
         }
+    }
+
+    #[tokio::test]
+    async fn canonical_successor_enrichment_cas_uses_hydrated_bytes() {
+        let storage = store().await;
+        let first = Snapshot::committed(1).unwrap();
+        let second = Snapshot::committed(2).unwrap();
+        let (parent, mut child, edge) = enrichment_seed(first.value());
+        child.enrichment = Some(submit_enrichment(1, "accepted child"));
+        storage
+            .apply(ChangeSet {
+                scope: parent.core.scope.clone(),
+                nodes: vec![parent.clone(), child.clone()],
+                edges: vec![edge],
+                evict_file_paths: Vec::new(),
+            })
+            .await
+            .unwrap();
+        let id = parent.core.id.clone();
+        storage.conn.with_conn(move |conn| {
+            conn.execute("INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, version_start, content_source_version) \
+                SELECT scope_kind, artifact_id, branch, node_id, kind, name, ?2, version_start FROM nodes WHERE node_id=?1 AND version_start=?3",
+                rusqlite::params![id.as_str(), second.value(), first.value()])?;
+            conn.execute("UPDATE nodes SET version_end=?2 WHERE node_id=?1 AND version_start=?3",
+                rusqlite::params![id.as_str(), second.value(), first.value()])?;
+            Ok(())
+        }).await.unwrap();
+        let mut successor = parent;
+        successor.version = SnapshotWindow::open(second);
+        storage
+            .apply_cas(
+                enrichment_submit_cs(&successor, submit_enrichment(1, "canonical summary")),
+                enrichment_expectation(&successor, &child, None),
+            )
+            .await
+            .expect("canonical bytes satisfy the summary CAS");
+        let current = storage
+            .get_node(&successor.core.scope, &successor.core.id)
+            .await
+            .unwrap();
+        assert_eq!(current.core.content, successor.core.content);
+        assert_eq!(current.enrichment.unwrap().summary, "canonical summary");
+    }
+
+    #[tokio::test]
+    async fn enrichment_cas_refuses_pending_child_after_context_was_read() {
+        let storage = store().await;
+        let at = Snapshot::committed(1).unwrap();
+        let (parent, mut child, edge) = enrichment_seed(at.value());
+        child.enrichment = Some(submit_enrichment(1, "accepted child"));
+        storage
+            .apply(ChangeSet {
+                scope: Scope::Artifact(artifact()),
+                nodes: vec![parent.clone(), child.clone()],
+                edges: vec![edge],
+                evict_file_paths: Vec::new(),
+            })
+            .await
+            .unwrap();
+        let expectation = enrichment_expectation(&parent, &child, None);
+        let child_id = child.core.id.clone();
+        storage.conn.with_conn(move |conn| {
+            conn.execute("INSERT INTO summary_replacements_due \
+                (scope_kind, artifact_id, branch, node_id, version_start, generation_uuid, invalidated_at) \
+                SELECT scope_kind, artifact_id, branch, node_id, version_start, uuid, ?2 FROM nodes WHERE node_id=?1",
+                rusqlite::params![child_id.as_str(), Snapshot::committed(2).unwrap().value()])?;
+            Ok(())
+        }).await.unwrap();
+        let result = storage
+            .apply_cas(
+                enrichment_submit_cs(&parent, submit_enrichment(1, "stale grounding")),
+                expectation.clone(),
+            )
+            .await;
+        assert!(
+            matches!(result, Err(SqliteError::CasDrift { .. })),
+            "pending child must refuse in atomic CAS: {result:?}"
+        );
+        assert!(
+            storage
+                .get_node(&Scope::Artifact(artifact()), &parent.core.id)
+                .await
+                .unwrap()
+                .enrichment
+                .is_none()
+        );
+        storage
+            .conn
+            .execute_batch("DELETE FROM summary_replacements_due")
+            .await
+            .unwrap();
+        storage
+            .apply_cas(
+                enrichment_submit_cs(&parent, submit_enrichment(1, "fresh control")),
+                expectation,
+            )
+            .await
+            .expect("restored fresh child permits submission");
     }
 
     fn enrichment_submit_cs(parent: &Node, enrichment: Enrichment) -> ChangeSet {

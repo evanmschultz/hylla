@@ -557,6 +557,17 @@ pub enum StorageError {
         expected: u32,
     },
 
+    /// An incompatible corpus must be rebuilt rather than converted in place.
+    #[error(
+        "corpus schema version {found} is incompatible with supported version {supported}; re-ingest into a fresh corpus"
+    )]
+    SchemaRequiresReingest {
+        /// The file's recorded schema version.
+        found: i64,
+        /// The schema version this build uses.
+        supported: i64,
+    },
+
     /// `get_node` was asked for an id with no row in the given scope.
     #[error("node not found in scope {scope:?}: {id}")]
     NodeNotFound {

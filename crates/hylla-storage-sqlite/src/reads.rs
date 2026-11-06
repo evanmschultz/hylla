@@ -50,12 +50,65 @@ use crate::{SqliteError, SqliteStorage, scope_columns};
 const NODE_COLUMNS: &str = "scope_kind, artifact_id, branch, node_id, \
      CAST(kind AS BLOB) AS kind, CAST(name AS BLOB) AS name, \
      locator_json, version_start, version_end, enrichment_json, \
-     CAST(content AS BLOB) AS content, veracity, embedding_rejected, external_calls_json, \
-     split_label_json, structural_only";
+     CAST(CASE WHEN nodes.content_source_version IS NULL THEN nodes.content ELSE \
+       (SELECT source.content FROM nodes AS source \
+        WHERE source.scope_kind=nodes.scope_kind AND source.artifact_id=nodes.artifact_id \
+          AND source.branch=nodes.branch AND source.node_id=nodes.node_id \
+          AND source.version_start=nodes.content_source_version \
+          AND source.content_source_version IS NULL) END AS BLOB) AS content, \
+     veracity, embedding_rejected, external_calls_json, \
+     split_label_json, structural_only, \
+     (nodes.content_source_version IS NULL OR (nodes.content IS NULL \
+       AND nodes.content_source_version < nodes.version_start AND EXISTS( \
+         SELECT 1 FROM nodes AS owner WHERE owner.scope_kind=nodes.scope_kind \
+           AND owner.artifact_id=nodes.artifact_id AND owner.branch=nodes.branch \
+           AND owner.node_id=nodes.node_id AND owner.version_start=nodes.content_source_version \
+           AND owner.content_source_version IS NULL))) AS canonical_content_valid";
+
+pub(crate) fn locator_sql(point: &str) -> String {
+    let owner = "placement.scope_kind=nodes.scope_kind AND placement.artifact_id=nodes.artifact_id AND placement.branch=nodes.branch AND placement.node_id=nodes.node_id AND placement.generation_start=nodes.version_start";
+    let visible = format!(
+        "{owner} AND placement.generation_uuid=nodes.uuid AND (({point} IS NULL AND placement.version_end IS NULL) OR ({point} IS NOT NULL AND placement.version_start<={point} AND (placement.version_end IS NULL OR placement.version_end>{point} OR (placement.version_end>={scale} AND placement.version_end%{scale}<>0 AND ({point})%{scale}=0 AND nodes.version_start%{scale}=0 AND nodes.version_end=placement.version_end))))",
+        scale = Snapshot::SCALE
+    );
+    format!(
+        "CASE WHEN (SELECT count(placement.uuid) FROM node_locators placement WHERE {visible})=1 THEN (SELECT placement.locator_json FROM node_locators placement WHERE {visible}) ELSE '{{' END"
+    )
+}
+
+fn node_columns(point: &str) -> String {
+    NODE_COLUMNS.replacen("locator_json", &locator_sql(point), 1)
+}
+
+pub(crate) fn node_in_transaction(
+    conn: &Connection,
+    scope: &Scope,
+    id: &NodeId,
+) -> Result<Node, SqliteError> {
+    let (kind, artifact, branch) = scope_columns(scope);
+    let sql = format!(
+        "SELECT {} FROM nodes WHERE scope_kind=?1 AND artifact_id=?2 AND branch=?3 AND node_id=?4 AND version_end IS NULL",
+        node_columns("NULL")
+    );
+    let mut statement = conn.prepare(&sql)?;
+    let mut rows = statement.query((kind, artifact, branch, id.as_str()))?;
+    let row = rows.next()?.ok_or_else(|| SqliteError::NodeNotFound {
+        scope: scope.clone(),
+        id: id.clone(),
+    })?;
+    let node = row_to_node(row)?;
+    if rows.next()?.is_some() {
+        return Err(SqliteError::CorruptRow(
+            "multiple open locator owners".into(),
+        ));
+    }
+    Ok(node)
+}
 
 fn node_pairs_sql() -> String {
+    let columns = node_columns("json_extract(requested.value, '$[1]')");
     format!(
-        "SELECT {NODE_COLUMNS}, requested.key FROM json_each(?1) AS requested \
+        "SELECT {columns}, requested.key FROM json_each(?1) AS requested \
          CROSS JOIN nodes WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4 \
          AND node_id = json_extract(requested.value, '$[0]') \
          AND version_start <= json_extract(requested.value, '$[1]') \
@@ -165,8 +218,9 @@ impl SqliteStorage {
     /// [`SqliteError::NodeNotFound`] if no open row matches — never a
     /// default-constructed `Node` (identity-triple round-trip contract).
     pub async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, SqliteError> {
+        let columns = node_columns("NULL");
         let sql = format!(
-            "SELECT {NODE_COLUMNS} FROM nodes
+            "SELECT {columns} FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                AND node_id = ?4 AND version_end IS NULL"
         );
@@ -868,8 +922,9 @@ impl SqliteStorage {
         let (mut clauses, mut params) = node_predicates(&query);
         clauses.push("node_id = ?".to_owned());
         params.push(Value::Text(id.to_string()));
+        let columns = node_columns(&at.value().to_string());
         let sql = format!(
-            "SELECT {NODE_COLUMNS} FROM nodes WHERE {}",
+            "SELECT {columns} FROM nodes WHERE {}",
             clauses.join(" AND ")
         );
         let scope = scope.clone();
@@ -916,7 +971,7 @@ impl SqliteStorage {
                 let mut found: Vec<Option<Result<Node, SqliteError>>> =
                     (0..pairs.len()).map(|_| None).collect();
                 while let Some(row) = rows.next()? {
-                    let index = usize::try_from(row.get::<_, i64>(16)?)
+                    let index = usize::try_from(row.get::<_, i64>(17)?)
                         .map_err(|_| SqliteError::CorruptRow("negative pair index".into()))?;
                     let slot = found.get_mut(index).ok_or_else(|| {
                         SqliteError::CorruptRow("pair index outside request".into())
@@ -1286,6 +1341,7 @@ const STREAM_CHUNK_ROWS: NonZeroU32 = NonZeroU32::new(256).expect("nonzero");
 /// NULL is never true and would drop the row just as silently.
 struct KeysetRead {
     projection: &'static str,
+    locator_point: Option<String>,
     table: &'static str,
     clauses: Vec<String>,
     params: Vec<Value>,
@@ -1391,7 +1447,11 @@ impl KeysetRead {
         Ok((
             format!(
                 "SELECT {}, {keys} FROM {} {} ORDER BY {order} LIMIT ?",
-                self.projection,
+                if self.projection == NODE_COLUMNS {
+                    node_columns(self.locator_point.as_deref().unwrap_or("NULL"))
+                } else {
+                    self.projection.to_owned()
+                },
                 self.table,
                 where_clause(&clauses)
             ),
@@ -1618,12 +1678,17 @@ fn node_predicates(q: &NodeQuery) -> (Vec<String>, Vec<Value>) {
         }
     }
 
-    // Denormalized `file_path` equality (SPEC §6.7.5:1589) — with `scope`
-    // present this rides `idx_nodes_open_by_file` (scope triple + file_path,
-    // partial on `version_end IS NULL`), the index backing the GDD
-    // intersection re-ingest's "every open node in this file" read.
+    // Membership must use the same observation as the returned locator.
     if let Some(file_path) = &q.file_path {
-        clauses.push("file_path = ?".to_string());
+        let point = match q.snapshot {
+            None => "NULL".into(),
+            Some(SnapshotPredicate::At(at)) => at.value().to_string(),
+            _ => "nodes.version_start".into(),
+        };
+        clauses.push(format!(
+            "json_extract({}, '$.file_path') = ?",
+            locator_sql(&point)
+        ));
         params.push(Value::Text(file_path.as_str().to_string()));
     }
 
@@ -1953,6 +2018,11 @@ fn node_keyset_read(q: &NodeQuery, projection: &'static str) -> KeysetRead {
     }
     KeysetRead {
         projection,
+        locator_point: Some(match q.snapshot {
+            None => "NULL".into(),
+            Some(SnapshotPredicate::At(at)) => at.value().to_string(),
+            _ => "nodes.version_start".into(),
+        }),
         table: "nodes",
         clauses,
         params,
@@ -1974,6 +2044,7 @@ fn edge_keyset_read(q: &EdgeQuery) -> KeysetRead {
     }
     KeysetRead {
         projection: EDGE_COLUMNS,
+        locator_point: None,
         table: "edges",
         clauses,
         params,
@@ -2350,6 +2421,13 @@ fn check_card_place(
 
 /// Reconstructs a [`Node`] from one row of a `NODE_COLUMNS`-shaped `SELECT`.
 fn row_to_node(row: &Row<'_>) -> Result<Node, SqliteError> {
+    if row.as_ref().column_index("canonical_content_valid").is_ok()
+        && !row.get::<_, bool>("canonical_content_valid")?
+    {
+        return Err(SqliteError::CorruptRow(
+            "invalid canonical content owner".into(),
+        ));
+    }
     let scope_kind: String = row.get(0)?;
     let artifact_id: String = row.get(1)?;
     let branch: String = row.get(2)?;
@@ -6045,7 +6123,7 @@ mod tests {
                 .strip_prefix(&format!("SELECT {NODE_ID_COLUMN}, {keys} FROM nodes"))
                 .expect("the id read selects the id column and its keys, nothing else");
             let row_tail = row_sql
-                .strip_prefix(&format!("SELECT {NODE_COLUMNS}, {keys} FROM nodes"))
+                .strip_prefix(&format!("SELECT {}, {keys} FROM nodes", node_columns("7")))
                 .expect("the row read selects the full column set");
             assert_eq!(
                 id_tail, row_tail,
@@ -6204,6 +6282,103 @@ mod tests {
             .await
             .expect("get_node");
         assert_eq!(got, node);
+    }
+
+    #[tokio::test]
+    async fn summary_successor_hydrates_canonical_content_without_a_second_copy() {
+        let storage = store().await;
+        let artifact = artifact();
+        let mut source = make_node(&artifact, "canonical", 1);
+        source.core.content = Some("before\0after".into());
+        apply(
+            &storage,
+            make_changeset(Scope::Artifact(artifact), vec![source.clone()]),
+        )
+        .await;
+        let id = source.core.id.clone();
+        storage.conn.with_conn(move |conn| {
+            let has_source: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('nodes') WHERE name='content_source_version')",
+                [], |row| row.get(0),
+            )?;
+            assert!(has_source, "summary successors need a canonical content reference");
+            conn.execute(
+                "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, version_start, content_source_version) \
+                 SELECT scope_kind, artifact_id, branch, node_id, kind, name, 2, version_start FROM nodes WHERE node_id=?1",
+                [id.as_str()],
+            )?;
+            conn.execute("UPDATE nodes SET version_end=2 WHERE node_id=?1 AND version_start=1", [id.as_str()])?;
+            let copies: i64 = conn.query_row("SELECT count(content) FROM nodes WHERE node_id=?1", [id.as_str()], |row| row.get(0))?;
+            assert_eq!(copies, 1, "raw content has one owner");
+            Ok(())
+        }).await.expect("seed successor reference");
+        let current = storage
+            .get_node(&source.core.scope, &source.core.id)
+            .await
+            .expect("current");
+        assert_eq!(current.version.version_start, Snapshot::new(2));
+        assert_eq!(
+            current.core.content, source.core.content,
+            "canonical bytes survive NUL"
+        );
+        let old = storage
+            .get_node_at(&source.core.scope, &source.core.id, Snapshot::new(1))
+            .await
+            .expect("historical");
+        assert_eq!(old.core.content, source.core.content);
+        storage
+            .apply(make_changeset(
+                source.core.scope.clone(),
+                vec![current.clone()],
+            ))
+            .await
+            .expect("same-generation metadata write");
+        let id = source.core.id.clone();
+        storage
+            .conn
+            .with_read(move |conn| {
+                let copies: i64 = conn.query_row(
+                    "SELECT count(content) FROM nodes WHERE node_id=?1",
+                    [id.as_str()],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(
+                    copies, 1,
+                    "same-generation writes preserve canonical ownership"
+                );
+                Ok(())
+            })
+            .await
+            .expect("verify content ownership after upsert");
+        let id = source.core.id.clone();
+        storage.conn.with_conn(move |conn| {
+            conn.execute("UPDATE nodes SET content_source_version=99 WHERE node_id=?1 AND version_start=2", [id.as_str()])?;
+            Ok(())
+        }).await.expect("inject missing canonical owner");
+        assert!(
+            matches!(
+                storage.get_node(&source.core.scope, &source.core.id).await,
+                Err(SqliteError::CorruptRow(_))
+            ),
+            "a missing owner must not become absent content"
+        );
+        let mut changed = current;
+        changed.core.content = Some("different\0bytes".into());
+        storage
+            .apply(make_changeset(
+                source.core.scope.clone(),
+                vec![changed.clone()],
+            ))
+            .await
+            .expect("changed content becomes owned");
+        let reread = storage
+            .get_node(&source.core.scope, &source.core.id)
+            .await
+            .expect("changed owner");
+        assert_eq!(
+            reread.core.content, changed.core.content,
+            "different bytes clear the stale reference rather than discard the change"
+        );
     }
 
     /// E4C-0 AC(a): `embedding_rejected` round-trips through REAL apply()/read,

@@ -296,8 +296,16 @@ fn search_sql(q: &SearchQuery, offset: usize, limit: usize) -> (String, Vec<Valu
     let sql = format!(
         "SELECT n.node_id, n.kind, n.name, -bm25(nodes_fts) AS relevance, n.veracity
              FROM nodes_fts
-             CROSS JOIN nodes n ON n.rowid = nodes_fts.rowid
-             WHERE {}
+             CROSS JOIN nodes source ON source.rowid = nodes_fts.rowid
+             CROSS JOIN nodes candidate
+               ON candidate.scope_kind = source.scope_kind
+              AND candidate.artifact_id = source.artifact_id
+              AND candidate.branch = source.branch
+              AND candidate.node_id = source.node_id
+              AND (candidate.rowid = source.rowid
+                   OR candidate.content_source_version = source.version_start)
+             CROSS JOIN nodes n ON n.rowid = candidate.rowid
+             WHERE source.content_source_version IS NULL AND {}
              ORDER BY relevance DESC, n.rowid ASC
              LIMIT ? OFFSET ?",
         clauses.join(" AND ")
@@ -742,6 +750,97 @@ mod tests {
             .expect("MATCH must recall the inserted row");
         let rowid: i64 = row.get(0).expect("rowid column");
         assert_eq!(rowid, 1);
+    }
+
+    #[tokio::test]
+    async fn canonical_content_search_returns_the_selected_successor() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let mut source = make_node(&artifact, "source", 1);
+        source.core.content = Some("uniquecanonicalneedle".into());
+        let id = source.core.id.clone();
+        storage
+            .apply(make_changeset(scope.clone(), vec![source]))
+            .await
+            .expect("seed source");
+        let fixture_id = id.clone();
+        storage.conn.with_conn(move |conn| {
+            conn.execute(
+                "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, version_start, content_source_version) \
+                 SELECT scope_kind, artifact_id, branch, node_id, kind, 'selected successor', 2, version_start \
+                 FROM nodes WHERE node_id=?1 AND version_start=1",
+                [fixture_id.as_str()],
+            )?;
+            conn.execute("UPDATE nodes SET version_end=2 WHERE node_id=?1 AND version_start=1", [fixture_id.as_str()])?;
+            Ok(())
+        }).await.expect("seed successor");
+        for (snapshot, name) in [
+            (None, "selected successor"),
+            (Some(SnapshotPredicate::At(Snapshot::new(1))), "source"),
+            (
+                Some(SnapshotPredicate::At(Snapshot::new(2))),
+                "selected successor",
+            ),
+        ] {
+            let page = storage
+                .search(SearchQuery {
+                    query: "uniquecanonicalneedle".into(),
+                    scope: Some(scope.clone()),
+                    snapshot,
+                    ..Default::default()
+                })
+                .await
+                .expect("search canonical bytes");
+            assert_eq!(page.items.len(), 1, "one selected window at {snapshot:?}");
+            assert_eq!(page.items[0].id, id);
+            assert_eq!(page.items[0].name.as_str(), name);
+        }
+    }
+
+    #[tokio::test]
+    async fn canonical_search_work_does_not_grow_with_unmatched_identities() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let mut source = make_node(&artifact, "canonical-target", 1);
+        source.core.content = Some("boundedcanonicalneedle".into());
+        let id = source.core.id.clone();
+        storage
+            .apply(make_changeset(
+                Scope::Artifact(artifact.clone()),
+                vec![source],
+            ))
+            .await
+            .expect("seed source");
+        let query = SearchQuery {
+            query: "boundedcanonicalneedle".into(),
+            scope: Some(Scope::Artifact(artifact)),
+            ..Default::default()
+        };
+        let (sql, params) = search_sql(&query, 0, DEFAULT_SEARCH_LIMIT as usize);
+        storage.conn.with_conn(move |conn| {
+            conn.execute("INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, version_start, content_source_version) \
+                SELECT scope_kind, artifact_id, branch, node_id, kind, name, 2, version_start FROM nodes WHERE node_id=?1 AND version_start=1", [id.as_str()])?;
+            conn.execute("UPDATE nodes SET version_end=2 WHERE node_id=?1 AND version_start=1", [id.as_str()])?;
+            let measure = |conn: &Connection| -> Result<i32, SqliteError> {
+                let mut statement = conn.prepare(&sql)?;
+                let mut rows = statement.query(rusqlite::params_from_iter(params.iter()))?;
+                let mut hits = Vec::new();
+                while let Some(row) = rows.next()? { hits.push(row_to_hit(row)?); }
+                drop(rows);
+                assert_eq!(hits.len(), 1);
+                assert_eq!(hits[0].id, id);
+                Ok(statement.get_status(rusqlite::StatementStatus::VmStep))
+            };
+            let before = measure(conn)?;
+            conn.execute("WITH RECURSIVE noise(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM noise WHERE i<4096) \
+                INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, version_start) \
+                SELECT scope_kind, artifact_id, branch, node_id || '/noise' || noise.i, kind, 'unmatched', 2 \
+                FROM nodes CROSS JOIN noise WHERE node_id=?1 AND version_start=2", [id.as_str()])?;
+            let after = measure(conn)?;
+            assert!(after <= before + 1000, "unmatched identities must not drive work: {before} -> {after}");
+            Ok(())
+        }).await.expect("bounded search work");
     }
 
     #[tokio::test]

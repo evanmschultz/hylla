@@ -199,7 +199,7 @@ pub(crate) fn forget_unnamed_working_snapshots(
 ) -> Result<usize, SqliteError> {
     let working = |column: &str| format!("{column} >= ?4 AND {column} % ?4 != 0");
     let mut named = Vec::new();
-    for table in ["nodes", "edges", "node_embeddings"] {
+    for table in ["nodes", "edges", "node_embeddings", "node_locators"] {
         if !table_present(tx, table)? {
             continue;
         }

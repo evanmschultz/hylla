@@ -137,6 +137,7 @@ macro_rules! nodes_columns {
     review_due INTEGER,
     review_pass INTEGER,
     content TEXT,
+    content_source_version INTEGER,
     veracity REAL,
     embedding_rejected INTEGER NOT NULL DEFAULT 0,
     external_calls_json TEXT,
@@ -382,7 +383,7 @@ macro_rules! ingest_checkpoints_columns {
 /// one table without. A file stamped higher was written by a newer build and
 /// is refused at open, because this build would read it through column
 /// assumptions it predates.
-pub const CORPUS_SCHEMA_VERSION: i64 = 2;
+pub const CORPUS_SCHEMA_VERSION: i64 = 3;
 
 /// The tables version 2 gives a uuid per row, each with its rebuild scratch
 /// name and full shape.
@@ -419,7 +420,7 @@ const EXTERNAL_FACTS_REBUILD_TABLE: &str = "external_facts_time_rebuild";
 
 /// The tables whose rows hold a snapshot window, and so date themselves
 /// through the `snapshots` row of each end.
-const WINDOWED_TABLES: [&str; 3] = ["nodes", "edges", "node_embeddings"];
+const WINDOWED_TABLES: [&str; 4] = ["nodes", "edges", "node_embeddings", "node_locators"];
 
 /// The two triggers that give every snapshot a window of `table` names its
 /// `snapshots` row, the first time any row names it.
@@ -582,6 +583,22 @@ CREATE TABLE IF NOT EXISTS ingest_checkpoints "#,
     ingest_checkpoints_columns!(),
     r#";
 
+CREATE TABLE IF NOT EXISTS ingest_embedding_rejection_undo (
+    scope_kind TEXT NOT NULL CHECK (scope_kind = 'artifact'),
+    artifact_id TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    candidate_snapshot INTEGER NOT NULL,
+    node_id TEXT NOT NULL,
+    generation_start INTEGER NOT NULL,
+    generation_uuid TEXT NOT NULL,
+    embedding_rejected INTEGER NOT NULL CHECK (embedding_rejected IN (0, 1)),
+    uuid TEXT NOT NULL UNIQUE "#,
+    hylla_sqlite::uuid_v4_default!(),
+    r#",
+    PRIMARY KEY (scope_kind, artifact_id, branch, candidate_snapshot, node_id),
+    CHECK (candidate_snapshot > generation_start)
+);
+
 CREATE TABLE IF NOT EXISTS summary_replacements_due (
     scope_kind TEXT NOT NULL CHECK (scope_kind = 'artifact'),
     artifact_id TEXT NOT NULL,
@@ -594,6 +611,51 @@ CREATE TABLE IF NOT EXISTS summary_replacements_due (
     hylla_sqlite::uuid_v4_default!(),
     r#",
     PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start, invalidated_at)
+);
+
+CREATE TABLE IF NOT EXISTS node_locators (
+    scope_kind TEXT NOT NULL,
+    artifact_id TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    node_id TEXT NOT NULL,
+    generation_start INTEGER NOT NULL,
+    generation_uuid TEXT NOT NULL,
+    version_start INTEGER NOT NULL,
+    version_end INTEGER,
+    locator_json TEXT,
+    uuid TEXT NOT NULL UNIQUE "#,
+    hylla_sqlite::uuid_v4_default!(),
+    r#",
+    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, generation_start, version_start),
+    CHECK (version_start >= generation_start)
+);
+CREATE INDEX IF NOT EXISTS idx_node_locators_owner
+    ON node_locators (generation_uuid, version_start);
+CREATE INDEX IF NOT EXISTS idx_node_locators_file
+    ON node_locators (scope_kind, artifact_id, branch, json_extract(locator_json, '$.file_path'), node_id, generation_start)
+    WHERE version_end IS NULL;
+
+CREATE TABLE IF NOT EXISTS structural_publications (
+    artifact_id TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    snapshot INTEGER NOT NULL,
+    mapping_required INTEGER NOT NULL CHECK (mapping_required IN (0, 1)),
+    uuid TEXT NOT NULL UNIQUE "#,
+    hylla_sqlite::uuid_v4_default!(),
+    r#",
+    PRIMARY KEY (artifact_id, branch, snapshot)
+);
+
+CREATE TABLE IF NOT EXISTS summary_snapshot_sources (
+    artifact_id TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    snapshot INTEGER NOT NULL,
+    source_snapshot INTEGER NOT NULL,
+    uuid TEXT NOT NULL UNIQUE "#,
+    hylla_sqlite::uuid_v4_default!(),
+    r#",
+    PRIMARY KEY (artifact_id, branch, snapshot),
+    CHECK (snapshot > source_snapshot)
 );
 "#
 );
@@ -710,6 +772,12 @@ impl SqliteStorage {
                 read_schema_version(conn)?;
                 conn.execute_batch(SCHEMA_SQL)?;
                 ensure_enrichment_columns(conn)?;
+                if !has_column(conn, "nodes", "content_source_version")? {
+                    conn.execute(
+                        "ALTER TABLE nodes ADD COLUMN content_source_version INTEGER",
+                        [],
+                    )?;
+                }
                 ensure_snapshot_version_scheme_column(conn)?;
                 ensure_ingest_checkpoint_publication_columns(conn)?;
                 ensure_veracity_columns(conn)?;
@@ -732,6 +800,20 @@ impl SqliteStorage {
                     conn.execute_batch(&snapshot_trigger_sql(table))?;
                 }
                 stamp_schema_version(conn)?;
+                conn.execute_batch(concat!(
+                    "CREATE TRIGGER IF NOT EXISTS node_locator_birth AFTER INSERT ON nodes BEGIN ",
+                    "INSERT INTO node_locators(scope_kind, artifact_id, branch, node_id, generation_start, generation_uuid, version_start, version_end, locator_json) ",
+                    "VALUES(NEW.scope_kind,NEW.artifact_id,NEW.branch,NEW.node_id,NEW.version_start,NEW.uuid,NEW.version_start,NEW.version_end,NEW.locator_json); END;",
+                    "CREATE TRIGGER IF NOT EXISTS node_locator_close AFTER UPDATE OF version_end ON nodes BEGIN ",
+                    "UPDATE node_locators SET version_end=NEW.version_end WHERE generation_uuid=NEW.uuid AND version_end IS OLD.version_end; END;",
+                    "CREATE TRIGGER IF NOT EXISTS node_locator_delete AFTER DELETE ON nodes BEGIN DELETE FROM node_locators WHERE generation_uuid=OLD.uuid; END;",
+                    "CREATE TRIGGER IF NOT EXISTS node_locator_move AFTER UPDATE OF version_start ON nodes WHEN NEW.version_start<>OLD.version_start BEGIN ",
+                    "UPDATE node_locators SET generation_start=NEW.version_start, version_start=NEW.version_start WHERE generation_uuid=NEW.uuid; END;",
+                    "CREATE TRIGGER IF NOT EXISTS node_locator_rewrite AFTER UPDATE OF locator_json ON nodes WHEN NEW.locator_json IS NOT OLD.locator_json BEGIN ",
+                    "UPDATE node_locators SET locator_json=NEW.locator_json WHERE generation_uuid=NEW.uuid AND version_end IS NEW.version_end; END;"
+                ))?;
+                conn.execute("INSERT INTO node_locators(scope_kind, artifact_id, branch, node_id, generation_start, generation_uuid, version_start, version_end, locator_json) SELECT scope_kind,artifact_id,branch,node_id,version_start,uuid,version_start,version_end,locator_json FROM nodes WHERE NOT EXISTS(SELECT 1 FROM node_locators WHERE generation_uuid=nodes.uuid)", [])?;
+                conn.execute_batch(&snapshot_trigger_sql("node_locators"))?;
                 Ok(())
             })
             .await
@@ -945,6 +1027,12 @@ fn read_schema_version(conn: &Connection) -> Result<i64, SqliteError> {
     let found: i64 = conn.query_row("PRAGMA user_version", (), |row| row.get(0))?;
     if found > CORPUS_SCHEMA_VERSION {
         return Err(SqliteError::SchemaTooNew {
+            found,
+            supported: CORPUS_SCHEMA_VERSION,
+        });
+    }
+    if found == 2 {
+        return Err(SqliteError::SchemaRequiresReingest {
             found,
             supported: CORPUS_SCHEMA_VERSION,
         });
@@ -1835,7 +1923,14 @@ mod tests {
         let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
 
-        for table in ["artifacts", "nodes", "edges", "ingest_checkpoints"] {
+        for table in [
+            "artifacts",
+            "nodes",
+            "edges",
+            "ingest_checkpoints",
+            "node_locators",
+            "ingest_embedding_rejection_undo",
+        ] {
             let mut rows = storage
                 .conn
                 .query(
@@ -3364,6 +3459,43 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_version_two_file_requires_reingest_before_any_schema_write() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("hylla.db");
+        let connection = rusqlite::Connection::open(&path).expect("plain open");
+        connection.execute_batch(
+            "CREATE TABLE sentinel (value TEXT); INSERT INTO sentinel VALUES ('kept'); PRAGMA user_version = 2",
+        ).expect("seed incompatible file");
+        drop(connection);
+        let storage = SqliteStorage::open_local(&path).await.expect("open");
+        let error = storage
+            .ensure_schema()
+            .await
+            .expect_err("re-ingest required");
+        assert!(matches!(
+            error,
+            SqliteError::SchemaRequiresReingest {
+                found: 2,
+                supported: 3
+            }
+        ));
+        let message = error.to_string();
+        assert!(
+            message.contains("2") && message.contains("3") && message.contains("re-ingest"),
+            "refusal names both versions and remedy: {message}"
+        );
+        assert_eq!(scalar(&storage, "PRAGMA user_version").await, 2);
+        assert_eq!(
+            scalar(&storage, "SELECT count(*) FROM sqlite_master").await,
+            1
+        );
+        assert_eq!(
+            scalar(&storage, "SELECT count(*) FROM sentinel WHERE value='kept'").await,
+            1
+        );
+    }
+
     /// A fresh file is stamped at the current version on its first open.
     #[tokio::test]
     async fn a_fresh_file_is_stamped_at_the_current_version() {
@@ -3542,7 +3674,10 @@ mod tests {
             .configure_embedding_dim(std::num::NonZeroU32::new(8).expect("dim"))
             .expect("configure");
         storage.ensure_schema().await.expect("upgrade");
-        assert_eq!(storage.schema_version().await.expect("version"), 2);
+        assert_eq!(
+            storage.schema_version().await.expect("version"),
+            CORPUS_SCHEMA_VERSION
+        );
         drop(storage);
 
         let conn = rusqlite::Connection::open(&path).expect("plain open");
@@ -3633,7 +3768,10 @@ mod tests {
 
         let storage = SqliteStorage::open_local(&path).await.expect("reopen");
         storage.ensure_schema().await.expect("next open completes");
-        assert_eq!(storage.schema_version().await.expect("version"), 2);
+        assert_eq!(
+            storage.schema_version().await.expect("version"),
+            CORPUS_SCHEMA_VERSION
+        );
         drop(storage);
         let (tables, rows) =
             every_row_has_its_own_uuid(&rusqlite::Connection::open(&path).expect("plain open"));

@@ -24,6 +24,7 @@ pub mod cursor;
 mod distance;
 pub mod external_facts;
 pub mod ingest_checkpoint;
+mod locator_history;
 pub mod mapping;
 pub mod page;
 pub mod promote;
@@ -639,6 +640,17 @@ pub enum SqliteError {
         supported: i64,
     },
 
+    /// An incompatible corpus must be rebuilt rather than converted in place.
+    #[error(
+        "corpus schema version {found} is incompatible with supported version {supported}; re-ingest into a fresh corpus"
+    )]
+    SchemaRequiresReingest {
+        /// The file's recorded schema version.
+        found: i64,
+        /// The schema version this build uses.
+        supported: i64,
+    },
+
     /// A time that has no stored form, or stored text that is not that form.
     #[error(transparent)]
     Time(#[from] hylla_sqlite::utc::TimeError),
@@ -1149,6 +1161,9 @@ impl From<SqliteError> for hylla_storage::StorageError {
             }
             SqliteError::SchemaTooNew { found, supported } => {
                 hylla_storage::StorageError::SchemaTooNew { found, supported }
+            }
+            SqliteError::SchemaRequiresReingest { found, supported } => {
+                hylla_storage::StorageError::SchemaRequiresReingest { found, supported }
             }
             SqliteError::IngestCheckpointCorrupt { artifact, detail } => {
                 hylla_storage::StorageError::IngestCheckpointCorrupt { artifact, detail }
@@ -1677,6 +1692,27 @@ impl Storage for SqliteStorage {
         uuid: &str,
     ) -> Result<Option<hylla_storage::RowWindowTimes>, StorageError> {
         SqliteStorage::row_window_times(self, uuid)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn summary_replacement_due(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+        version: Snapshot,
+        at: Snapshot,
+    ) -> Result<bool, StorageError> {
+        SqliteStorage::summary_replacement_due(self, scope, id, version, at)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn summary_snapshot_sources(
+        &self,
+        artifact: &ArtifactRef,
+    ) -> Result<Vec<hylla_storage::SummarySnapshotSource>, StorageError> {
+        SqliteStorage::summary_snapshot_sources(self, artifact)
             .await
             .map_err(StorageError::from)
     }

@@ -297,7 +297,10 @@ async fn retained_caller_reversioned_target_case(route: RetainedCallerRoute) {
             .ingest(&root, artifact.clone(), s2)
             .await
             .expect("full restatement");
-        assert_eq!(full.unchanged.nodes, 0);
+        assert!(
+            full.unchanged.nodes > 0,
+            "model changes refresh vectors, not unchanged content generations"
+        );
     } else {
         pipeline
             .ingest(&root, artifact.clone(), s2)
@@ -365,18 +368,22 @@ async fn retained_caller_reversioned_target_case(route: RetainedCallerRoute) {
         .find(|window| window.end.is_none())
         .expect("open callee")
         .uuid;
-    assert_ne!(
+    assert_eq!(
         old_caller, new_caller,
-        "caller UUID changes at snapshot two"
+        "unchanged caller keeps its generation at snapshot two"
     );
     assert_ne!(
         old_callee, new_callee,
         "callee UUID changes at snapshot two"
     );
-    for (id, old_uuid, new_uuid) in [
-        (&caller_id, &old_caller, &new_caller),
-        (&callee_id, &old_callee, &new_callee),
-    ] {
+    let caller_windows = storage
+        .node_windows(&scope, &caller_id)
+        .await
+        .expect("caller history");
+    assert_eq!(caller_windows.len(), 1);
+    assert_eq!(caller_windows[0].start.snapshot, s1);
+    assert!(caller_windows[0].end.is_none());
+    for (id, old_uuid, new_uuid) in [(&callee_id, &old_callee, &new_callee)] {
         let windows = storage
             .node_windows(&scope, id)
             .await
@@ -517,6 +524,206 @@ async fn retained_caller_reversioned_target_full_route() {
 #[tokio::test]
 async fn retained_caller_reversioned_target_update_route() {
     retained_caller_reversioned_target_case(RetainedCallerRoute::Update).await;
+}
+
+#[tokio::test]
+async fn changed_file_keeps_unchanged_sibling_generation() {
+    use hylla_model::{NodeQuery, Scope};
+
+    let storage = embedding_store().await;
+    let (blobs, _blob_dir) = blob_store();
+    let pipeline = embedding_pipeline(storage.clone(), blobs);
+    let repo = fixture_repo();
+    let root = utf8_root(&repo);
+    let artifact = ArtifactRef::new("example/retained-sibling", "main").unwrap();
+    let scope = Scope::Artifact(artifact.clone());
+    let first = Snapshot::committed(1).unwrap();
+    let second = Snapshot::committed(2).unwrap();
+    pipeline
+        .ingest(&root, artifact.clone(), first)
+        .await
+        .expect("seed graph");
+    let nodes = storage
+        .nodes_page(
+            NodeQuery {
+                scope: Some(scope.clone()),
+                ..Default::default()
+            },
+            std::num::NonZeroU32::new(100).unwrap(),
+            None,
+        )
+        .await
+        .expect("nodes");
+    assert!(!nodes.truncated);
+    let sibling = nodes
+        .items
+        .iter()
+        .find(|node| node.core.name == "foo" && node.core.locator.is_some())
+        .unwrap_or_else(|| panic!("unchanged located function: {:#?}", nodes.items))
+        .core
+        .id
+        .clone();
+    let changed = nodes
+        .items
+        .iter()
+        .find(|node| node.core.name == "bar" && node.core.locator.is_some())
+        .expect("changed located function")
+        .core
+        .id
+        .clone();
+    let original = storage
+        .get_node_at(&scope, &sibling, first)
+        .await
+        .expect("original sibling");
+    let before = storage
+        .node_windows(&scope, &sibling)
+        .await
+        .expect("sibling history");
+    let changed_before = storage
+        .node_windows(&scope, &changed)
+        .await
+        .expect("changed history");
+    std::fs::write(
+        root.join("lib.rs"),
+        "fn foo() -> i32 {\n    1\n}\n\nfn bar() -> i32 {\n    3\n}\n",
+    )
+    .expect("edit only sibling body");
+    pipeline
+        .ingest(&root, artifact.clone(), second)
+        .await
+        .expect("update graph");
+    assert_eq!(
+        storage.node_windows(&scope, &sibling).await.unwrap(),
+        before,
+        "unchanged sibling keeps its UUID and open window even when its file changes"
+    );
+    let current = storage
+        .get_node(&scope, &sibling)
+        .await
+        .expect("current sibling");
+    assert_eq!(current.version, original.version);
+    assert_eq!(current.core.content, original.core.content);
+    let original_locator = original.core.locator.as_ref().expect("original locator");
+    let current_locator = current.core.locator.as_ref().expect("current locator");
+    assert_eq!(current_locator.region_hash, original_locator.region_hash);
+    assert_eq!(current_locator.start_byte, original_locator.start_byte);
+    assert_ne!(
+        current_locator.file_raw_hash, original_locator.file_raw_hash,
+        "a same-position sibling still needs the new whole-file anchor"
+    );
+    assert_eq!(
+        storage.get_node_at(&scope, &sibling, first).await.unwrap(),
+        original,
+        "an old pin keeps its exact old locator after publication"
+    );
+    assert_eq!(
+        storage.get_node_at(&scope, &sibling, second).await.unwrap(),
+        current
+    );
+    let pairs = storage
+        .get_node_pairs(
+            &scope,
+            &[(sibling.clone(), first), (sibling.clone(), second)],
+        )
+        .await
+        .expect("pinned pairs");
+    assert_eq!(
+        pairs.into_iter().collect::<Result<Vec<_>, _>>().unwrap(),
+        vec![original.clone(), current.clone()],
+        "each pair owns its requested placement"
+    );
+    let changed_after = storage.node_windows(&scope, &changed).await.unwrap();
+    assert_eq!(changed_after.len(), 2);
+    assert_eq!(changed_after[0].uuid, changed_before[0].uuid);
+    assert_eq!(
+        changed_after[0].end.as_ref().map(|end| end.snapshot),
+        Some(second)
+    );
+    assert!(
+        changed_after
+            .iter()
+            .any(|window| window.start.snapshot == second && window.end.is_none())
+    );
+    assert!(
+        open_edge_endpoint_violations(&storage, &scope)
+            .await
+            .is_empty()
+    );
+
+    let third = Snapshot::committed(3).unwrap();
+    std::fs::write(root.join("lib.rs"),
+        "// Shift both declarations without changing their bytes.\nfn foo() -> i32 {\n    1\n}\n\nfn bar() -> i32 {\n    3\n}\n")
+        .expect("shift unchanged declarations");
+    pipeline
+        .ingest(&root, artifact.clone(), third)
+        .await
+        .expect("shift graph");
+    assert_eq!(
+        storage.node_windows(&scope, &sibling).await.unwrap(),
+        before,
+        "a position shift must not create a content generation"
+    );
+    let shifted = storage
+        .get_node_at(&scope, &sibling, third)
+        .await
+        .expect("shifted sibling");
+    let shifted_locator = shifted.core.locator.as_ref().expect("shifted locator");
+    assert!(shifted_locator.start_byte > current_locator.start_byte);
+    assert!(shifted_locator.start_line > current_locator.start_line);
+    assert_eq!(shifted_locator.region_hash, original_locator.region_hash);
+    assert_ne!(shifted_locator.file_raw_hash, current_locator.file_raw_hash);
+    assert_eq!(shifted.version, original.version);
+    assert_eq!(shifted.core.content, original.core.content);
+    assert_eq!(
+        storage.get_node_at(&scope, &sibling, first).await.unwrap(),
+        original
+    );
+    assert_eq!(
+        storage.get_node_at(&scope, &sibling, second).await.unwrap(),
+        current
+    );
+    assert_eq!(
+        storage.node_windows(&scope, &changed).await.unwrap(),
+        changed_after,
+        "the previously changed declaration is now retained through the shift"
+    );
+
+    let fourth = Snapshot::committed(4).unwrap();
+    std::fs::write(root.join("lib.rs"), "fn bar() -> i32 {\n    3\n}\n").expect("delete only foo");
+    pipeline
+        .ingest(&root, artifact, fourth)
+        .await
+        .expect("delete graph");
+    assert!(
+        matches!(
+            storage.get_node(&scope, &sibling).await,
+            Err(hylla_storage_sqlite::SqliteError::NodeNotFound { .. })
+        ),
+        "retention protection must not hide a real deletion"
+    );
+    assert!(matches!(
+        storage.get_node_at(&scope, &sibling, fourth).await,
+        Err(hylla_storage_sqlite::SqliteError::NodeNotFound { .. })
+    ));
+    let mut closed_shifted = shifted;
+    closed_shifted.version.version_end = Some(fourth);
+    assert_eq!(
+        storage.get_node_at(&scope, &sibling, third).await.unwrap(),
+        closed_shifted,
+        "deletion closes the generation and preserves its last historical locator"
+    );
+    let mut closed_original = original;
+    closed_original.version.version_end = Some(fourth);
+    assert_eq!(
+        storage.get_node_at(&scope, &sibling, first).await.unwrap(),
+        closed_original
+    );
+    assert!(
+        open_edge_endpoint_violations(&storage, &scope)
+            .await
+            .is_empty(),
+        "a removed retained identity must leave no open incident edge"
+    );
 }
 
 #[tokio::test]

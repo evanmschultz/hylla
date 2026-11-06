@@ -292,6 +292,9 @@ pub(crate) fn artifact_head_committed_band(
                   WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                     AND version_end IS NOT NULL AND version_end % ?1 = 0
                  UNION ALL
+                 SELECT MAX(latest_version / ?1) FROM artifacts
+                  WHERE artifact_id = ?3 AND branch = ?4
+                 UNION ALL
                  SELECT MAX(snapshot / ?1) FROM snapshot_versions
                   WHERE artifact_id = ?3 AND branch = ?4 AND snapshot % ?1 = 0
              )",
@@ -405,8 +408,18 @@ fn validate_and_plan(tx: &Connection, op: &WorkingSetOp) -> Result<AdvancePlan, 
         "SELECT version_start, locator_json, enrichment_json, veracity,
                     CAST(kind AS BLOB) AS kind,
                     CAST(name AS BLOB) AS name,
-                    CAST(content AS BLOB) AS content,
-                    structural_only
+                    CAST(CASE WHEN nodes.content_source_version IS NULL THEN nodes.content ELSE
+                        (SELECT owner.content FROM nodes AS owner WHERE owner.scope_kind=nodes.scope_kind
+                         AND owner.artifact_id=nodes.artifact_id AND owner.branch=nodes.branch
+                         AND owner.node_id=nodes.node_id AND owner.version_start=nodes.content_source_version
+                         AND owner.content_source_version IS NULL) END AS BLOB) AS content,
+                    structural_only,
+                    (nodes.content_source_version IS NULL OR (nodes.content IS NULL
+                        AND nodes.content_source_version < nodes.version_start AND EXISTS(
+                            SELECT 1 FROM nodes AS owner WHERE owner.scope_kind=nodes.scope_kind
+                              AND owner.artifact_id=nodes.artifact_id AND owner.branch=nodes.branch
+                              AND owner.node_id=nodes.node_id AND owner.version_start=nodes.content_source_version
+                              AND owner.content_source_version IS NULL)))
              FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                AND version_end IS NULL",
@@ -416,8 +429,20 @@ fn validate_and_plan(tx: &Connection, op: &WorkingSetOp) -> Result<AdvancePlan, 
     let Some(row) = rows.next()? else {
         return Err(advance_conflict(id, WorkingAdvanceConflict::NoOpenRow));
     };
+    if !row.get::<_, bool>(8)? {
+        return Err(SqliteError::CorruptRow(
+            "invalid canonical content owner".into(),
+        ));
+    }
     let open_start: i64 = row.get(0)?;
-    let locator_json: Option<String> = row.get(1)?;
+    let locator_json = crate::locator_history::selected(
+        tx,
+        (scope_kind, artifact_id, branch),
+        node_id,
+        open_start,
+        None,
+        row.get(1)?,
+    )?;
     let carried_enrichment: Option<String> = row.get(2)?;
     let carried_veracity: Option<f64> = row.get(3)?;
     // `kind`/`name` are NOT NULL in the schema, so a NULL here is corruption
@@ -4142,6 +4167,33 @@ mod tests {
             (2, 1, 1),
             "one closed committed row + one open working row"
         );
+    }
+
+    #[tokio::test]
+    async fn canonical_summary_successor_advances_via_hydrated_content_hash() {
+        let (store, a) = fresh().await;
+        let first = Snapshot::committed(1).unwrap();
+        let second = Snapshot::committed(2).unwrap();
+        let seed = unlocated_node(&a, "canonical-paper", first.value(), "paper-v1");
+        store.apply(changeset(&a, seed.clone())).await.unwrap();
+        let id = seed.core.id.clone();
+        store.conn.with_conn(move |conn| {
+            conn.execute("INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, version_start, content_source_version) \
+                SELECT scope_kind, artifact_id, branch, node_id, kind, name, ?2, version_start FROM nodes WHERE node_id=?1 AND version_start=?3",
+                rusqlite::params![id.as_str(), second.value(), first.value()])?;
+            conn.execute("UPDATE nodes SET version_end=?2 WHERE node_id=?1 AND version_start=?3",
+                rusqlite::params![id.as_str(), second.value(), first.value()])?;
+            Ok(())
+        }).await.unwrap();
+        let report = store
+            .advance_working(WorkingAdvance {
+                node: unlocated_node(&a, "canonical-paper", 0, "paper-v2"),
+                expected_snapshot: second,
+                expected_region_hash: seed.core.content_fingerprint(),
+            })
+            .await
+            .expect("GDD hashes canonical content rather than NULL successor storage");
+        assert!(report.first_edit);
     }
 
     /// The locator-less advance's content-hash CAS DRIFTS: a wrong

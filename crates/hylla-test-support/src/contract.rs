@@ -1393,6 +1393,7 @@ impl EnrichmentFixture {
                         expected_version_start: kid.version.version_start,
                         expected_content_hash: kid.core.content_fingerprint(),
                         expected_prior_enrichment: kid.enrichment.clone(),
+                        requires_summary: true,
                     },
                 )
             })
@@ -1404,6 +1405,8 @@ impl EnrichmentFixture {
                 expected_content_fingerprint: self.parent.core.content_fingerprint(),
                 expected_prior_enrichment: prior,
                 children,
+                dependencies: BTreeMap::new(),
+                dependency_kinds: None,
             },
         }
     }
@@ -1837,6 +1840,8 @@ where
                     expected_content_fingerprint: fingerprint,
                     expected_prior_enrichment: None,
                     children: BTreeMap::new(),
+                    dependencies: BTreeMap::new(),
+                    dependency_kinds: None,
                 },
             },
         )
@@ -1875,6 +1880,7 @@ where
                 expected_version_start: Snapshot::new(1),
                 expected_content_hash: HashHex::parse(REGION_HEX).expect("hex"),
                 expected_prior_enrichment: None,
+                requires_summary: true,
             },
         );
     }
@@ -2192,6 +2198,8 @@ async fn enrichment_submit_working_stamped_payload_is_a_clobber_casdrift_through
                     expected_content_fingerprint,
                     expected_prior_enrichment: None,
                     children: BTreeMap::new(),
+                    dependencies: BTreeMap::new(),
+                    dependency_kinds: None,
                 },
             },
         )

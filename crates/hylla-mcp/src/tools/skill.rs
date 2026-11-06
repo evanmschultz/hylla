@@ -402,6 +402,37 @@ impl Storage for CommittedOnlyReads<'_> {
         self.0.snapshot_versions(r).await
     }
 
+    async fn summary_replacement_due(
+        &self,
+        _scope: &Scope,
+        _id: &NodeId,
+        _version: hylla_model::Snapshot,
+        _at: hylla_model::Snapshot,
+    ) -> Result<bool, StorageError> {
+        Err(StorageError::ReadOnlyView {
+            method: "summary_replacement_due",
+        })
+    }
+
+    async fn summary_snapshot_sources(
+        &self,
+        _artifact: &ArtifactRef,
+    ) -> Result<Vec<hylla_storage::SummarySnapshotSource>, StorageError> {
+        Err(StorageError::ReadOnlyView {
+            method: "summary_snapshot_sources",
+        })
+    }
+
+    async fn snapshot_source_git_hash(
+        &self,
+        _artifact: &ArtifactRef,
+        _snapshot: hylla_model::Snapshot,
+    ) -> Result<Option<String>, StorageError> {
+        Err(StorageError::ReadOnlyView {
+            method: "snapshot_source_git_hash",
+        })
+    }
+
     async fn apply(&self, _cs: ChangeSet) -> Result<ApplyReport, StorageError> {
         Err(StorageError::ReadOnlyView { method: "apply" })
     }
@@ -1802,6 +1833,7 @@ mod tests {
                                 write_digest: digest.clone(),
                                 changes: batch.clone(),
                                 retained_summary_invalidations: Vec::new(),
+                                retained_observations: Vec::new(),
                                 embeddings: Vec::new(),
                                 payload_version: 1,
                                 receipt_seed: Vec::new(),
@@ -2754,6 +2786,8 @@ mod tests {
                                 expected_content_fingerprint: probe.core.content_fingerprint(),
                                 expected_prior_enrichment: None,
                                 children: std::collections::BTreeMap::new(),
+                                dependencies: std::collections::BTreeMap::new(),
+                                dependency_kinds: None,
                             },
                         },
                         Vec::new(),

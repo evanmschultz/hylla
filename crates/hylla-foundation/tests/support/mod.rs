@@ -839,6 +839,16 @@ pub struct RealStore(pub SqliteStorage);
 impl EnrichmentStore for RealStore {
     type Error = StorageError;
 
+    async fn summary_replacement_due(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+        version: hylla_model::Snapshot,
+        at: hylla_model::Snapshot,
+    ) -> Result<bool, Self::Error> {
+        <SqliteStorage as Storage>::summary_replacement_due(&self.0, scope, id, version, at).await
+    }
+
     async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, Self::Error> {
         <SqliteStorage as Storage>::get_node(&self.0, scope, id).await
     }

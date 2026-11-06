@@ -299,6 +299,8 @@ pub(crate) struct Faulty {
     /// A second writer's call, run once when a card facts read next returns: a
     /// write landing after the caller took its pin and read its facts.
     pub(crate) after_card_facts: OneShot,
+    /// A rival write after summary grounding is captured, before atomic CAS.
+    pub(crate) before_enrichment_submit: OneShot,
     /// Reads that take the whole work graph or every card's body. Their cost
     /// grows with the whole board whatever the caller asked for.
     pub(crate) bulk_reads: std::sync::atomic::AtomicUsize,
@@ -328,6 +330,7 @@ impl Faulty {
             at_high_water: std::sync::Mutex::new(None),
             after_high_water: std::sync::Mutex::new(None),
             after_card_facts: std::sync::Mutex::new(None),
+            before_enrichment_submit: std::sync::Mutex::new(None),
             bulk_reads: std::sync::atomic::AtomicUsize::new(0),
         }
     }
@@ -434,6 +437,35 @@ impl Storage for Faulty {
         self.inner.snapshot_versions(r).await
     }
 
+    async fn summary_replacement_due(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+        version: Snapshot,
+        at: Snapshot,
+    ) -> Result<bool, StorageError> {
+        self.inner
+            .summary_replacement_due(scope, id, version, at)
+            .await
+    }
+
+    async fn summary_snapshot_sources(
+        &self,
+        artifact: &ArtifactRef,
+    ) -> Result<Vec<hylla_storage::SummarySnapshotSource>, StorageError> {
+        self.inner.summary_snapshot_sources(artifact).await
+    }
+
+    async fn snapshot_source_git_hash(
+        &self,
+        artifact: &ArtifactRef,
+        snapshot: Snapshot,
+    ) -> Result<Option<String>, StorageError> {
+        self.inner
+            .snapshot_source_git_hash(artifact, snapshot)
+            .await
+    }
+
     async fn snapshot_time(
         &self,
         scope: &Scope,
@@ -515,6 +547,7 @@ impl Storage for Faulty {
         expect: CasExpectation,
         summary_embedding: Vec<f32>,
     ) -> Result<ApplyReport, StorageError> {
+        run_one_shot(&self.before_enrichment_submit).await;
         self.inner
             .apply_enrichment_submit(changes, expect, summary_embedding)
             .await

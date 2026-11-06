@@ -28,6 +28,63 @@ use crate::{
 };
 
 impl SqliteStorage {
+    /// Reads source provenance without giving summary work a new git identity.
+    pub async fn summary_snapshot_sources(
+        &self,
+        artifact: &ArtifactRef,
+    ) -> Result<Vec<hylla_storage::SummarySnapshotSource>, SqliteError> {
+        let artifact = artifact.clone();
+        self.conn.with_read(move |conn| {
+            let mut statement = conn.prepare(
+                "SELECT snapshot, source_snapshot FROM summary_snapshot_sources WHERE artifact_id=?1 AND branch=?2 ORDER BY snapshot",
+            )?;
+            let mut rows = statement.query((artifact.artifact_id.as_str(), artifact.branch.as_str()))?;
+            let mut result = Vec::new();
+            while let Some(row) = rows.next()? {
+                let source = hylla_storage::SummarySnapshotSource {
+                    snapshot: Snapshot::new(row.get(0)?),
+                    source_snapshot: Snapshot::new(row.get(1)?),
+                };
+                validate_summary_source(conn, &artifact, &source)?;
+                result.push(source);
+            }
+            Ok(result)
+        }).await
+    }
+
+    /// Pending replacement is pinned to the exact accepted generation and query time.
+    pub async fn summary_replacement_due(
+        &self,
+        scope: &hylla_model::Scope,
+        id: &hylla_model::NodeId,
+        version: Snapshot,
+        at: Snapshot,
+    ) -> Result<bool, SqliteError> {
+        let (scope, id) = (scope.clone(), id.clone());
+        self.conn
+            .with_read(move |conn| {
+                let (kind, artifact, branch) = crate::scope_columns(&scope);
+                Ok(conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM summary_replacements_due due JOIN nodes node \
+                 ON node.scope_kind=due.scope_kind AND node.artifact_id=due.artifact_id \
+                 AND node.branch=due.branch AND node.node_id=due.node_id \
+                 AND node.version_start=due.version_start AND node.uuid=due.generation_uuid \
+                 WHERE due.scope_kind=?1 AND due.artifact_id=?2 AND due.branch=?3 \
+                 AND due.node_id=?4 AND due.version_start=?5 AND due.invalidated_at<=?6)",
+                    (
+                        kind,
+                        artifact,
+                        branch,
+                        id.as_str(),
+                        version.value(),
+                        at.value(),
+                    ),
+                    |row| row.get(0),
+                )?)
+            })
+            .await
+    }
+
     /// Records the first-owner-wins snapshot↔version mapping row for `r`.
     ///
     /// The existing-key read and conditional insert run inside one
@@ -117,6 +174,66 @@ impl SqliteStorage {
     }
 }
 
+pub(crate) fn record_summary_source(
+    conn: &Connection,
+    artifact: &ArtifactRef,
+    publication: Snapshot,
+    head: Snapshot,
+) -> Result<(), SqliteError> {
+    let source_snapshot = conn.query_row(
+        "SELECT source_snapshot FROM summary_snapshot_sources WHERE artifact_id=?1 AND branch=?2 AND snapshot=?3",
+        (artifact.artifact_id.as_str(), artifact.branch.as_str(), head.value()),
+        |row| row.get::<_, i64>(0),
+    );
+    let source_snapshot = match source_snapshot {
+        Ok(value) => Snapshot::new(value),
+        Err(rusqlite::Error::QueryReturnedNoRows) => head,
+        Err(error) => return Err(error.into()),
+    };
+    let source = hylla_storage::SummarySnapshotSource {
+        snapshot: publication,
+        source_snapshot,
+    };
+    validate_summary_source(conn, artifact, &source)?;
+    conn.execute(
+        "INSERT INTO summary_snapshot_sources (artifact_id, branch, snapshot, source_snapshot) VALUES (?1,?2,?3,?4)",
+        (artifact.artifact_id.as_str(), artifact.branch.as_str(), publication.value(), source_snapshot.value()),
+    )?;
+    Ok(())
+}
+
+fn validate_summary_source(
+    conn: &Connection,
+    artifact: &ArtifactRef,
+    source: &hylla_storage::SummarySnapshotSource,
+) -> Result<(), SqliteError> {
+    validate_mapping_snapshot(source.snapshot.value(), artifact)?;
+    validate_mapping_snapshot(source.source_snapshot.value(), artifact)?;
+    let chained: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM summary_snapshot_sources WHERE artifact_id=?1 AND branch=?2 AND snapshot=?3)",
+        (artifact.artifact_id.as_str(), artifact.branch.as_str(), source.source_snapshot.value()), |row| row.get(0),
+    )?;
+    let publication: Option<bool> = {
+        let mut statement = conn.prepare("SELECT mapping_required FROM structural_publications WHERE artifact_id=?1 AND branch=?2 AND snapshot=?3")?;
+        let mut rows = statement.query((
+            artifact.artifact_id.as_str(),
+            artifact.branch.as_str(),
+            source.source_snapshot.value(),
+        ))?;
+        rows.next()?.map(|row| row.get(0)).transpose()?
+    };
+    let source_mapping =
+        snapshot_version_in_transaction(conn, artifact, source.source_snapshot.value())?;
+    if source.snapshot <= source.source_snapshot
+        || chained
+        || (source_mapping.is_none() && publication != Some(false))
+        || snapshot_version_in_transaction(conn, artifact, source.snapshot.value())?.is_some()
+    {
+        return Err(mapping_conflict(artifact, source.snapshot));
+    }
+    Ok(())
+}
+
 /// Inserts or exactly verifies one mapping inside a caller-owned transaction.
 ///
 /// The caller owns locking, gating, epoch accounting, and commit. This helper
@@ -131,6 +248,14 @@ pub(crate) fn record_snapshot_version_in_transaction(
     mapping: &SnapshotVersion,
 ) -> Result<bool, SqliteError> {
     validate_mapping_identity(artifact, candidate, mapping)?;
+    let summary_only: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM summary_snapshot_sources WHERE artifact_id=?1 AND branch=?2 AND snapshot=?3)",
+        (artifact.artifact_id.as_str(), artifact.branch.as_str(), candidate.value()),
+        |row| row.get(0),
+    )?;
+    if summary_only {
+        return Err(mapping_conflict(artifact, candidate));
+    }
     if let Some(existing) = snapshot_version_in_transaction(tx, artifact, mapping.snapshot.value())?
     {
         if existing == *mapping {
@@ -375,6 +500,110 @@ mod tests {
             .expect("mapping count exists")
             .get(0)
             .expect("mapping count")
+    }
+
+    #[tokio::test]
+    async fn summary_source_table_preserves_canonical_git_identity() {
+        let storage = store().await;
+        let r = artifact();
+        let source = Snapshot::committed(1).unwrap();
+        let publication = Snapshot::committed(2).unwrap();
+        storage
+            .record_snapshot_version(
+                &r,
+                &SnapshotVersion {
+                    snapshot: source,
+                    version: None,
+                    label: None,
+                    git_hash: Some("canonical-source".into()),
+                },
+            )
+            .await
+            .unwrap();
+        storage.conn.with_conn(move |conn| {
+            let exists: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='summary_snapshot_sources')",
+                [], |row| row.get(0),
+            )?;
+            assert!(exists, "summary publication needs separate source provenance");
+            conn.execute("INSERT INTO summary_snapshot_sources (artifact_id, branch, snapshot, source_snapshot) VALUES (?1, ?2, ?3, ?4)",
+                (r.artifact_id.as_str(), r.branch.as_str(), publication.value(), source.value()))?;
+            assert!(conn.execute("INSERT INTO summary_snapshot_sources (artifact_id, branch, snapshot, source_snapshot) VALUES (?1, ?2, ?3, ?4)",
+                (r.artifact_id.as_str(), r.branch.as_str(), source.value(), publication.value())).is_err(),
+                "publication must follow its source");
+            let hash: String = conn.query_row(
+                "SELECT mapping.git_hash FROM summary_snapshot_sources publication JOIN snapshot_versions mapping \
+                 ON mapping.artifact_id=publication.artifact_id AND mapping.branch=publication.branch \
+                 AND mapping.snapshot=publication.source_snapshot WHERE publication.artifact_id=?1 AND publication.branch=?2",
+                (r.artifact_id.as_str(), r.branch.as_str()), |row| row.get(0))?;
+            assert_eq!(hash, "canonical-source");
+            Ok(())
+        }).await.unwrap();
+        assert_eq!(
+            storage.snapshot_versions(&artifact()).await.unwrap().len(),
+            1,
+            "summary publication must not duplicate the git identity"
+        );
+    }
+
+    #[tokio::test]
+    async fn summary_source_port_resolves_hash_and_refuses_chained_sources() {
+        let storage = store().await;
+        let r = artifact();
+        let first = Snapshot::committed(1).unwrap();
+        let second = Snapshot::committed(2).unwrap();
+        storage
+            .record_snapshot_version(
+                &r,
+                &SnapshotVersion {
+                    snapshot: first,
+                    version: None,
+                    label: None,
+                    git_hash: Some("source-hash".into()),
+                },
+            )
+            .await
+            .unwrap();
+        let fixture = r.clone();
+        storage.conn.with_conn(move |conn| {
+            conn.execute("INSERT INTO summary_snapshot_sources (artifact_id, branch, snapshot, source_snapshot) VALUES (?1,?2,?3,?4)",
+                (fixture.artifact_id.as_str(), fixture.branch.as_str(), second.value(), first.value()))?;
+            Ok(())
+        }).await.unwrap();
+        assert_eq!(
+            hylla_storage::Storage::snapshot_source_git_hash(&storage, &r, second)
+                .await
+                .expect("resolve canonical source")
+                .as_deref(),
+            Some("source-hash")
+        );
+        let collision = storage
+            .record_snapshot_version(
+                &r,
+                &SnapshotVersion {
+                    snapshot: second,
+                    version: None,
+                    label: None,
+                    git_hash: Some("invented-identity".into()),
+                },
+            )
+            .await;
+        assert!(
+            matches!(collision, Err(SqliteError::SnapshotVersionConflict { .. })),
+            "summary publication cannot acquire a canonical git mapping: {collision:?}"
+        );
+        let fixture = r.clone();
+        storage.conn.with_conn(move |conn| {
+            conn.execute("INSERT INTO summary_snapshot_sources (artifact_id, branch, snapshot, source_snapshot) VALUES (?1,?2,?3,?4)",
+                (fixture.artifact_id.as_str(), fixture.branch.as_str(), Snapshot::committed(3).unwrap().value(), second.value()))?;
+            Ok(())
+        }).await.unwrap();
+        assert!(
+            hylla_storage::Storage::summary_snapshot_sources(&storage, &r)
+                .await
+                .is_err(),
+            "source references must be canonical, never chains"
+        );
     }
 
     #[tokio::test]

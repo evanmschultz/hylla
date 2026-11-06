@@ -125,6 +125,15 @@ pub struct SnapshotVersion {
     pub git_hash: Option<String>,
 }
 
+/// Canonical structural source of a summary-only publication.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SummarySnapshotSource {
+    /// The summary publication snapshot.
+    pub snapshot: Snapshot,
+    /// The source snapshot in the same artifact and branch.
+    pub source_snapshot: Snapshot,
+}
+
 /// When one snapshot was made (DL-595 item 1). Node, edge and embedding rows
 /// carry no time of their own; each dates itself through the snapshot at
 /// either end of its window.
@@ -475,6 +484,14 @@ pub enum CasIntent {
         /// replaced child is drift — and every anchored child to still match its
         /// own [`EnrichmentChildAnchor`].
         children: BTreeMap<NodeId, EnrichmentChildAnchor>,
+        /// Direct dependency summaries actually supplied as grounding. These
+        /// anchors are separate from the containment frontier.
+        dependencies: BTreeMap<NodeId, EnrichmentChildAnchor>,
+        /// Kind visibility used to select dependency grounding; absent means unrestricted.
+        dependency_kinds: Option<(
+            Option<std::collections::BTreeSet<String>>,
+            std::collections::BTreeSet<String>,
+        )>,
     },
     /// Closes a set of nodes together with every edge touching them, leaving
     /// no open edge that names a closed node. The dangling-edge check runs in
@@ -517,6 +534,8 @@ pub struct EnrichmentChildAnchor {
     pub expected_content_hash: HashHex,
     /// The EXACT enrichment that open row must still carry (`None` = unenriched).
     pub expected_prior_enrichment: Option<Enrichment>,
+    /// Declared eligibility requires accepted prose when used as dependency grounding.
+    pub requires_summary: bool,
 }
 
 /// The corpus-scope sense an artifact-scoped [`CasIntent::ConceptMutation`]
@@ -1558,6 +1577,13 @@ pub struct RetainedSummaryInvalidation {
     pub expected_content_fingerprint: hylla_model::HashHex,
 }
 
+/// Placement observed for an exact content generation that remains open.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RetainedNodeObservation {
+    pub node: Node,
+    pub expected_uuid: String,
+}
+
 /// Complete candidate payload for the atomic structural+embedding transaction.
 #[derive(Debug, Clone, PartialEq)]
 pub struct IngestCandidateApply {
@@ -1587,6 +1613,8 @@ pub struct IngestCandidateApply {
     pub changes: ChangeSet,
     /// Durable replacement obligations; accepted prose and vectors stay intact.
     pub retained_summary_invalidations: Vec<RetainedSummaryInvalidation>,
+    /// Exact retained generations and their candidate placement.
+    pub retained_observations: Vec<RetainedNodeObservation>,
     /// Complete terminal embedding fanout; empty is explicitly vectorless.
     pub embeddings: Vec<EmbeddingWrite>,
     /// Opaque receipt encoding version.
@@ -1931,6 +1959,46 @@ pub trait Storage: Send + Sync {
     async fn row_window_times(&self, uuid: &str) -> Result<Option<RowWindowTimes>, StorageError> {
         let _ = uuid;
         Err(StorageError::SnapshotTimesUnsupported)
+    }
+
+    /// Whether accepted prose at this generation needs replacement at the query pin.
+    async fn summary_replacement_due(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+        version: Snapshot,
+        at: Snapshot,
+    ) -> Result<bool, StorageError> {
+        let _ = (scope, id, version, at);
+        Err(StorageError::EnrichmentSubmitUnsupported)
+    }
+
+    /// Reads canonical source references without duplicating git mappings.
+    async fn summary_snapshot_sources(
+        &self,
+        artifact: &ArtifactRef,
+    ) -> Result<Vec<SummarySnapshotSource>, StorageError> {
+        let _ = artifact;
+        Err(StorageError::EnrichmentSubmitUnsupported)
+    }
+
+    /// Resolves source provenance without assigning a git identity to summary work.
+    async fn snapshot_source_git_hash(
+        &self,
+        artifact: &ArtifactRef,
+        snapshot: Snapshot,
+    ) -> Result<Option<String>, StorageError> {
+        let sources = self.summary_snapshot_sources(artifact).await?;
+        let source = sources
+            .iter()
+            .find(|row| row.snapshot == snapshot)
+            .map_or(snapshot, |row| row.source_snapshot);
+        Ok(self
+            .snapshot_versions(artifact)
+            .await?
+            .into_iter()
+            .find(|row| row.snapshot == source)
+            .and_then(|row| row.git_hash))
     }
 
     /// Every version row of node `id` in `scope`, oldest window first, each
@@ -3697,6 +3765,7 @@ mod tests {
                     write_digest: digest.clone(),
                     changes,
                     retained_summary_invalidations: Vec::new(),
+                    retained_observations: Vec::new(),
                     embeddings: Vec::new(),
                     payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
                     receipt_seed: vec![1],
@@ -3940,6 +4009,8 @@ mod tests {
                                 .unwrap(),
                             expected_prior_enrichment: None,
                             children: BTreeMap::new(),
+                            dependencies: BTreeMap::new(),
+                            dependency_kinds: None,
                         },
                     },
                     vec![0.0; 8],

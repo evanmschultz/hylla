@@ -27,6 +27,7 @@
 use std::collections::BTreeMap;
 
 use async_trait::async_trait;
+use futures::StreamExt;
 use hylla_model::{ApplyReport, ChangeSet, Enrichment, EnrichmentStatus, NodeId, Scope};
 use hylla_storage::traits::EnrichmentChildAnchor;
 use hylla_storage::{CasExpectation, CasIntent};
@@ -167,10 +168,26 @@ pub async fn submit_summary<S: EnrichmentSubmitStore>(
                     expected_version_start: child.version_start,
                     expected_content_hash: child.content_fingerprint,
                     expected_prior_enrichment: child.enrichment,
+                    requires_summary: matches!(child.eligibility, Eligibility::Summarizable),
                 },
             )
         })
         .collect::<BTreeMap<_, _>>();
+    let dependencies = context
+        .dependencies
+        .into_iter()
+        .map(|dependency| {
+            (
+                dependency.id,
+                EnrichmentChildAnchor {
+                    expected_version_start: dependency.version_start,
+                    expected_content_hash: dependency.content_fingerprint,
+                    expected_prior_enrichment: dependency.enrichment,
+                    requires_summary: matches!(dependency.eligibility, Eligibility::Summarizable),
+                },
+            )
+        })
+        .collect();
     let expected_content_fingerprint = context.node.core.content_fingerprint();
     let expected_prior_enrichment = context.node.enrichment.clone();
     let expected_version_start = context.node.version.version_start;
@@ -200,6 +217,8 @@ pub async fn submit_summary<S: EnrichmentSubmitStore>(
                     expected_content_fingerprint,
                     expected_prior_enrichment,
                     children,
+                    dependencies,
+                    dependency_kinds: store.dependency_kinds(),
                 },
             },
             summary_embedding,
@@ -236,6 +255,25 @@ async fn submit_one<S: EnrichmentSubmitStore>(
 
     let child_ids = containment_children(store, scope, &node.core.id).await?;
     let children = resolve_children(store, policy, scope, &child_ids).await?;
+    let mut edges = store.edges(hylla_model::EdgeQuery {
+        scope: Some(scope.clone()),
+        from: Some(node.core.id.clone()),
+        ..Default::default()
+    });
+    let mut dependency_ids = std::collections::BTreeSet::new();
+    while let Some(edge) = edges.next().await {
+        let edge = edge.map_err(HandlerError::Store)?;
+        if edge.is_dependency_ordering() {
+            dependency_ids.insert(edge.to);
+        }
+    }
+    let dependencies = resolve_children(
+        store,
+        policy,
+        scope,
+        &dependency_ids.into_iter().collect::<Vec<_>>(),
+    )
+    .await?;
     submit_summary(
         store,
         embedder,
@@ -244,11 +282,7 @@ async fn submit_one<S: EnrichmentSubmitStore>(
             node,
             target_eligibility,
             children,
-            // The write gate's acceptance is containment-completeness only.
-            // Carrying dependency grounding here would put `imports` targets
-            // into the CAS child-anchor set and make a submit fail on an
-            // unrelated dependency's concurrent edit.
-            dependencies: Vec::new(),
+            dependencies,
             // Grounding text is for the agent writing a summary; the write
             // path reads none of it.
             own_content: None,

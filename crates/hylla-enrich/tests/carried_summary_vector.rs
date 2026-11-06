@@ -39,6 +39,16 @@ struct RealStore(SqliteStorage);
 impl EnrichmentStore for RealStore {
     type Error = StorageError;
 
+    async fn summary_replacement_due(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+        version: hylla_model::Snapshot,
+        at: hylla_model::Snapshot,
+    ) -> Result<bool, Self::Error> {
+        Storage::summary_replacement_due(&self.0, scope, id, version, at).await
+    }
+
     async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, StorageError> {
         Storage::get_node(&self.0, scope, id).await
     }
@@ -401,9 +411,9 @@ async fn a_carried_summary_keeps_an_open_summary_vector_and_a_dependant_resummar
         summary(&alpha),
         "`alpha` depends on nothing that changed, so it keeps its summary"
     );
-    assert_ne!(
+    assert_eq!(
         carried.version.version_start, alpha.version.version_start,
-        "precondition: another model keeps no row, so `alpha` opened a new generation"
+        "a model refresh preserves the content generation"
     );
     assert_one_live_summary_vector(&world, &carried, &alpha_summary, "the carried `alpha`");
     let summarised: Vec<Node> = world
@@ -413,10 +423,8 @@ async fn a_carried_summary_keeps_an_open_summary_vector_and_a_dependant_resummar
         .filter(|n| n.enrichment.is_some())
         .collect();
     assert!(
-        summarised
-            .iter()
-            .all(|n| n.version.version_start == carried.version.version_start),
-        "precondition: every summary at HEAD was carried onto this ingest: {summarised:?}"
+        !summarised.is_empty(),
+        "refresh must cover accepted summaries"
     );
     assert_eq!(
         report.carried_summary_vectors,
