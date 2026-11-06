@@ -1832,19 +1832,36 @@ mod tests {
             .expect("count")
     }
 
-    async fn node_windows(
+    async fn edit_windows(storage: &SqliteStorage, node_id: &str) -> Vec<(i64, Option<i64>)> {
+        generation_windows(storage, "nodes", "edit_start", "edit_end", node_id).await
+    }
+
+    async fn vector_windows(storage: &SqliteStorage, node_id: &str) -> Vec<(i64, Option<i64>)> {
+        generation_windows(
+            storage,
+            "node_embeddings",
+            "version_start",
+            "version_end",
+            node_id,
+        )
+        .await
+    }
+
+    async fn generation_windows(
         storage: &SqliteStorage,
         table: &str,
+        start: &str,
+        end: &str,
         node_id: &str,
     ) -> Vec<(i64, Option<i64>)> {
         let mut rows = storage
             .conn
             .query(
                 &format!(
-                    "SELECT version_start, version_end FROM {table}
+                    "SELECT {start}, {end} FROM {table}
                      WHERE scope_kind = 'artifact' AND artifact_id = ?1
                        AND branch = ?2 AND node_id = ?3
-                     ORDER BY version_start"
+                     ORDER BY {start}"
                 ),
                 (
                     artifact().artifact_id.as_str(),
@@ -1862,6 +1879,48 @@ mod tests {
             ));
         }
         windows
+    }
+
+    async fn assert_node_axes(
+        storage: &SqliteStorage,
+        node_id: &str,
+        expected: &[hylla_model::AxisWindows],
+    ) {
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT version_start, version_end, git_start, git_end, snapshot_start, snapshot_end
+                 FROM nodes WHERE scope_kind = 'artifact' AND artifact_id = ?1
+                   AND branch = ?2 AND node_id = ?3 ORDER BY edit_start",
+                (artifact().artifact_id.as_str(), artifact().branch.as_str(), node_id),
+            )
+            .await
+            .expect("six-axis query");
+        for axes in expected {
+            let row = rows.next().await.unwrap().expect("expected generation");
+            let endpoints = axes.endpoints();
+            for (column, value) in [
+                endpoints.version_start,
+                endpoints.version_end,
+                endpoints.git_start,
+                endpoints.git_end,
+                endpoints.snapshot_start,
+                endpoints.snapshot_end,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                assert_eq!(
+                    row.get::<i64>(column).unwrap(),
+                    value,
+                    "axis column {column}"
+                );
+            }
+        }
+        assert!(
+            rows.next().await.unwrap().is_none(),
+            "unexpected generation"
+        );
     }
 
     async fn insert_row(
@@ -3265,8 +3324,9 @@ mod tests {
             .await
             .expect("install trigger");
 
-        let error = storage
-            .apply_ingest_candidate(candidate_request(
+        let request = resolve_candidate(
+            &storage,
+            candidate_request(
                 None,
                 candidate,
                 vec![first.clone(), second.clone()],
@@ -3276,10 +3336,27 @@ mod tests {
                 ],
                 digest('1'),
                 digest('2'),
-            ))
+            ),
+        )
+        .await;
+        let before = database_dump(&storage).await;
+        assert_eq!(before.len(), 9, "all rollback tables must be present");
+        let producer = storage.ingest_producer_state(&artifact()).await.unwrap();
+        let epoch = epoch_of(&storage, &artifact()).await;
+        let error = storage
+            .apply_ingest_candidate(request.clone())
             .await
             .expect_err("late vector failure");
-        assert!(error.to_string().contains("late candidate vector failure"));
+        assert!(
+            error.to_string().contains("late candidate vector failure"),
+            "unexpected candidate failure: {error:#}"
+        );
+        assert_eq!(database_dump(&storage).await, before);
+        assert_eq!(epoch_of(&storage, &artifact()).await, epoch);
+        assert_eq!(
+            storage.ingest_producer_state(&artifact()).await.unwrap(),
+            producer
+        );
         assert_eq!(row_count(&storage, "nodes").await, 0);
         assert_eq!(row_count(&storage, "node_embeddings").await, 0);
         assert!(
@@ -3289,6 +3366,23 @@ mod tests {
                 .expect("checkpoint read")
                 .is_none()
         );
+        storage
+            .conn
+            .execute_batch("DROP TRIGGER fail_second_candidate_vector")
+            .await
+            .expect("remove vector failure");
+        let accepted = storage
+            .apply_ingest_candidate(request.clone())
+            .await
+            .unwrap();
+        assert!(accepted.newly_applied);
+        assert_eq!(row_count(&storage, "nodes").await, 2);
+        assert_eq!(row_count(&storage, "node_embeddings").await, 2);
+        assert_eq!(
+            accepted.checkpoint.provenance.position,
+            request.changes.position
+        );
+        assert_eq!(epoch_of(&storage, &artifact()).await, epoch + 1);
     }
 
     /// A re-ingest whose only change is a file that left the ingest writes no
@@ -3301,8 +3395,8 @@ mod tests {
             .configure_embedding_dim(NonZeroU32::new(2).expect("dim"))
             .expect("configure");
         storage.ensure_schema().await.expect("schema");
-        let c1 = Snapshot::committed(1).expect("c1");
-        let c2 = Snapshot::committed(2).expect("c2");
+        let c1 = Snapshot::committed(7).expect("c1");
+        let c2 = Snapshot::committed(19).expect("c2");
         let mut prior = eligible_node("gone", c1);
         prior.core.locator = Some(hylla_model::Locator {
             file_path: "src/gone.rs".into(),
@@ -3317,15 +3411,23 @@ mod tests {
             file_norm_hash: hylla_model::HashHex::parse("3333333333333333").unwrap(),
         });
         let first = digest('a');
-        storage
-            .apply_ingest_candidate(candidate_request(
+        let baseline = resolve_candidate(
+            &storage,
+            candidate_request(
                 None,
                 c1,
                 vec![prior.clone()],
                 vec![embedding_write(&prior, vec![1.0, 0.0])],
                 first.clone(),
                 digest('b'),
-            ))
+            ),
+        )
+        .await;
+        assert_eq!(baseline.changes.position.snapshot.value(), 1);
+        assert_ne!(baseline.changes.position.snapshot.value(), c1.value());
+        let retained_axes = baseline.changes.nodes[0].axes;
+        storage
+            .apply_ingest_candidate(baseline)
             .await
             .expect("apply c1");
         storage
@@ -3344,18 +3446,32 @@ mod tests {
             ),
             2,
         );
-        eviction.changes.evict_file_paths.push("src/gone.rs".into());
+        eviction = resolve_candidate(&storage, eviction).await;
+        assert_eq!(eviction.changes.position.snapshot.value(), 2);
+        assert_ne!(eviction.changes.position.snapshot.value(), c2.value());
+        assert!(eviction.changes.nodes.is_empty());
+        let closed_axes = retained_axes
+            .close(eviction.changes.position, false)
+            .unwrap();
+        eviction
+            .changes
+            .evict_file_paths
+            .push(prior.core.locator.as_ref().unwrap().file_path.clone());
         storage
             .apply_ingest_candidate(eviction)
             .await
             .expect("an eviction-only candidate applies");
-        for table in ["nodes", "node_embeddings"] {
-            assert_eq!(
-                node_windows(&storage, table, prior.core.id.as_str()).await,
-                vec![(c1.value(), Some(c2.value()))],
-                "{table}: closed at the candidate"
-            );
-        }
+        assert_eq!(
+            edit_windows(&storage, prior.core.id.as_str()).await,
+            vec![(c1.value(), Some(c2.value()))],
+            "structural edit window closes at the candidate"
+        );
+        assert_eq!(
+            vector_windows(&storage, prior.core.id.as_str()).await,
+            vec![(c1.value(), Some(c2.value()))],
+            "vector generation closes at the candidate"
+        );
+        assert_node_axes(&storage, prior.core.id.as_str(), &[closed_axes]).await;
     }
 
     /// The candidate route's re-version close: a candidate restating a node
@@ -3369,19 +3485,27 @@ mod tests {
             .configure_embedding_dim(NonZeroU32::new(2).expect("dim"))
             .expect("configure");
         storage.ensure_schema().await.expect("schema");
-        let c1 = Snapshot::committed(1).expect("c1");
-        let c2 = Snapshot::committed(2).expect("c2");
+        let c1 = Snapshot::committed(7).expect("c1");
+        let c2 = Snapshot::committed(19).expect("c2");
         let prior = eligible_node("changed", c1);
         let first = digest('a');
-        storage
-            .apply_ingest_candidate(candidate_request(
+        let baseline = resolve_candidate(
+            &storage,
+            candidate_request(
                 None,
                 c1,
                 vec![prior.clone()],
                 vec![embedding_write(&prior, vec![1.0, 0.0])],
                 first.clone(),
                 digest('b'),
-            ))
+            ),
+        )
+        .await;
+        assert_eq!(baseline.changes.position.snapshot.value(), 1);
+        assert_ne!(baseline.changes.position.snapshot.value(), c1.value());
+        let retained_axes = baseline.changes.nodes[0].axes;
+        storage
+            .apply_ingest_candidate(baseline)
             .await
             .expect("apply c1");
         storage
@@ -3391,8 +3515,9 @@ mod tests {
 
         let mut next = eligible_node("changed", c2);
         next.core.content = Some("changed content for c2".into());
-        storage
-            .apply_ingest_candidate(at_epoch(
+        let request = resolve_candidate(
+            &storage,
+            at_epoch(
                 candidate_request(
                     Some(c1),
                     c2,
@@ -3402,19 +3527,36 @@ mod tests {
                     digest('d'),
                 ),
                 2,
-            ))
+            ),
+        )
+        .await;
+        assert_eq!(request.changes.position.snapshot.value(), 2);
+        assert_ne!(request.changes.position.snapshot.value(), c2.value());
+        assert_eq!(request.changes.nodes.len(), 1);
+        let closed_axes = retained_axes
+            .close(request.changes.position, false)
+            .unwrap();
+        let newborn_axes = request.changes.nodes[0].axes;
+        storage
+            .apply_ingest_candidate(request)
             .await
             .expect("a re-versioning candidate applies");
         assert_eq!(
-            node_windows(&storage, "nodes", prior.core.id.as_str()).await,
+            edit_windows(&storage, prior.core.id.as_str()).await,
             vec![(c1.value(), Some(c2.value())), (c2.value(), None)],
             "nodes: the candidate re-versioned the node"
         );
         assert_eq!(
-            node_windows(&storage, "node_embeddings", prior.core.id.as_str()).await,
+            vector_windows(&storage, prior.core.id.as_str()).await,
             vec![(c1.value(), Some(c2.value()))],
             "node_embeddings: the candidate that closed the window closed its vector"
         );
+        assert_node_axes(
+            &storage,
+            prior.core.id.as_str(),
+            &[closed_axes, newborn_axes],
+        )
+        .await;
     }
 
     #[tokio::test]
@@ -3424,8 +3566,8 @@ mod tests {
             .configure_embedding_dim(NonZeroU32::new(2).expect("dim"))
             .expect("configure");
         storage.ensure_schema().await.expect("schema");
-        let c1 = Snapshot::committed(1).expect("c1");
-        let c2 = Snapshot::committed(2).expect("c2");
+        let c1 = Snapshot::committed(7).expect("c1");
+        let c2 = Snapshot::committed(19).expect("c2");
         let evicted_path = "src/evicted.rs";
         let mut prior = eligible_node("evicted", c1);
         prior.core.locator = Some(hylla_model::Locator {
@@ -3441,15 +3583,23 @@ mod tests {
             file_norm_hash: hylla_model::HashHex::parse("3333333333333333").unwrap(),
         });
         let first_digest = digest('d');
-        storage
-            .apply_ingest_candidate(candidate_request(
+        let baseline = resolve_candidate(
+            &storage,
+            candidate_request(
                 None,
                 c1,
                 vec![prior.clone()],
                 vec![embedding_write(&prior, vec![1.0, 0.0])],
                 first_digest.clone(),
                 digest('e'),
-            ))
+            ),
+        )
+        .await;
+        assert_eq!(baseline.changes.position.snapshot.value(), 1);
+        assert_ne!(baseline.changes.position.snapshot.value(), c1.value());
+        let retained_axes = baseline.changes.nodes[0].axes;
+        storage
+            .apply_ingest_candidate(baseline)
             .await
             .expect("apply c1");
         storage
@@ -3469,11 +3619,11 @@ mod tests {
             c1
         );
         assert_eq!(
-            node_windows(&storage, "nodes", prior.core.id.as_str()).await,
+            edit_windows(&storage, prior.core.id.as_str()).await,
             vec![(c1.value(), None)]
         );
         assert_eq!(
-            node_windows(&storage, "node_embeddings", prior.core.id.as_str()).await,
+            vector_windows(&storage, prior.core.id.as_str()).await,
             vec![(c1.value(), None)]
         );
 
@@ -3488,12 +3638,26 @@ mod tests {
             ),
             2,
         );
+        eviction = resolve_candidate(&storage, eviction).await;
+        assert_eq!(eviction.changes.position.snapshot.value(), 2);
+        assert_ne!(eviction.changes.position.snapshot.value(), c2.value());
+        let closed_axes = retained_axes
+            .close(eviction.changes.position, false)
+            .unwrap();
+        assert_eq!(
+            prior.core.locator.as_ref().unwrap().file_path.as_str(),
+            evicted_path
+        );
         eviction.changes.evict_file_paths.push(evicted_path.into());
+        assert_node_axes(&storage, prior.core.id.as_str(), &[retained_axes]).await;
+        let before = database_dump(&storage).await;
+        assert_eq!(before.len(), 9, "all rollback tables must be present");
+        let producer = storage.ingest_producer_state(&artifact()).await.unwrap();
         storage
             .conn
             .execute_batch(&format!(
                 "CREATE TEMP TRIGGER fail_eviction_checkpoint
-                 BEFORE UPDATE ON ingest_checkpoints
+                 BEFORE INSERT ON ingest_checkpoints
                  WHEN NEW.candidate_snapshot = {}
                  BEGIN
                      SELECT RAISE(ABORT, 'post-eviction checkpoint failure');
@@ -3513,13 +3677,21 @@ mod tests {
                 .contains("post-eviction checkpoint failure"),
             "unexpected candidate failure: {error:#}"
         );
+        assert_eq!(database_dump(&storage).await, before);
         assert_eq!(
-            node_windows(&storage, "nodes", prior.core.id.as_str()).await,
+            storage.ingest_producer_state(&artifact()).await.unwrap(),
+            producer
+        );
+        assert_eq!(row_count(&storage, "nodes").await, 1);
+        assert_eq!(row_count(&storage, "node_embeddings").await, 1);
+        assert_eq!(
+            edit_windows(&storage, prior.core.id.as_str()).await,
             vec![(c1.value(), None)],
             "structural eviction closure rolled back"
         );
+        assert_node_axes(&storage, prior.core.id.as_str(), &[retained_axes]).await;
         assert_eq!(
-            node_windows(&storage, "node_embeddings", prior.core.id.as_str()).await,
+            vector_windows(&storage, prior.core.id.as_str()).await,
             vec![(c1.value(), None)],
             "vector eviction closure rolled back"
         );
@@ -3554,12 +3726,19 @@ mod tests {
             .expect("successful candidate eviction");
         assert!(applied.newly_applied);
         assert_eq!(applied.checkpoint.apply_report.files_evicted, 1);
+        assert_eq!(applied.checkpoint.provenance.position.snapshot.value(), 2);
+        assert_eq!(epoch_of(&storage, &artifact()).await, 3);
         assert_eq!(
-            node_windows(&storage, "nodes", prior.core.id.as_str()).await,
+            storage.ingest_producer_state(&artifact()).await.unwrap(),
+            producer
+        );
+        assert_node_axes(&storage, prior.core.id.as_str(), &[closed_axes]).await;
+        assert_eq!(
+            edit_windows(&storage, prior.core.id.as_str()).await,
             vec![(c1.value(), Some(c2.value()))]
         );
         assert_eq!(
-            node_windows(&storage, "node_embeddings", prior.core.id.as_str()).await,
+            vector_windows(&storage, prior.core.id.as_str()).await,
             vec![(c1.value(), Some(c2.value()))]
         );
         assert_eq!(
