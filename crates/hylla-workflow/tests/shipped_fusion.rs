@@ -116,6 +116,7 @@ fn agent_keys(graph: &Graph, out: &mut BTreeSet<PromptKey>) {
                     agent_keys(&arm.body, out);
                 }
             }
+            Node::Command { .. } => {}
         }
     }
 }

@@ -506,8 +506,23 @@ fn absent_from(path: &Path, needle: &str) {
     }
 }
 
-/// Env VALUES reach the program and nothing else: never argv, never `settings.db`, never
-/// `audit.db`, never the step's result.
+/// Every regular file under `dir`, at any depth; an absent dir holds none.
+fn files_under(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries {
+        let path = entry.expect("dir entry").path();
+        if path.is_dir() {
+            files_under(&path, out);
+        } else {
+            out.push(path);
+        }
+    }
+}
+
+/// Env VALUES reach the program and nothing else: never the spawned argv, never `settings.db`,
+/// never `audit.db`, never the output files or step cache, never the step's result.
 #[tokio::test]
 async fn an_env_value_never_lands_in_argv_or_audit() {
     // A process-wide variable only this test reads.
@@ -519,16 +534,27 @@ async fn an_env_value_never_lands_in_argv_or_audit() {
 
     let f = Fixture::new().await;
     let seen = f.path("seen.txt");
+    let spawned_argv = f.path("argv.txt");
+    let spawned_env = f.path("env.txt");
+    // The program records the argv and the environment it was really given, then writes one
+    // line to each stream so both output files have bytes to search.
+    let script = format!(
+        "printf %s \"${NAME}\" > \"$1\"; printf '%s\\n' \"$0\" \"$@\" > \"$2\"; \
+         env > \"$3\"; echo out; echo err >&2"
+    );
+    let argv = vec![
+        "/bin/sh".to_owned(),
+        "-c".to_owned(),
+        script,
+        "sh".to_owned(),
+        seen.clone(),
+        spawned_argv.clone(),
+        spawned_env.clone(),
+    ];
     f.settings
         .command_def_upsert(&CommandDefinition {
             id: "uses-env".to_owned(),
-            argv: vec![
-                "/bin/sh".to_owned(),
-                "-c".to_owned(),
-                format!("printf %s \"${NAME}\" > \"$1\""),
-                "sh".to_owned(),
-                seen.clone(),
-            ],
+            argv: argv.clone(),
             cwd: f.tmp.path().to_str().expect("utf8").into(),
             env_names: vec![NAME.to_owned()],
         })
@@ -547,14 +573,68 @@ async fn an_env_value_never_lands_in_argv_or_audit() {
     // Control: the program did receive the value.
     assert_eq!(std::fs::read_to_string(&seen).expect("seen"), VALUE);
 
+    // The argv the process really ran with is the saved argv, with no value spliced in.
+    let ran_with: Vec<String> = std::fs::read_to_string(&spawned_argv)
+        .expect("spawned argv")
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(ran_with, argv[3..].to_vec(), "the spawned argv");
+    assert!(ran_with.iter().all(|a| !a.contains(VALUE)));
+
+    // The process environment holds the declared name with its value, and nothing inherited.
+    let env = std::fs::read_to_string(&spawned_env).expect("spawned env");
+    let marker = format!("{NAME}={VALUE}");
+    assert_eq!(
+        env.lines()
+            .filter(|l| l.contains(VALUE))
+            .collect::<Vec<_>>(),
+        vec![marker.as_str()],
+        "{env}"
+    );
+    assert!(
+        std::env::var_os("HOME").is_some(),
+        "control: HOME is set here"
+    );
+    assert!(
+        !env.lines().any(|l| l.starts_with("HOME=")),
+        "an undeclared variable was inherited: {env}"
+    );
+
     let stored = f
         .settings
         .command_def_get("uses-env")
         .await
         .expect("read")
         .expect("saved");
+    assert_eq!(stored.argv, argv);
+    assert_eq!(stored.env_names, vec![NAME.to_owned()]);
     assert!(stored.argv.iter().all(|a| !a.contains(VALUE)));
     assert!(!report.output.to_string().contains(VALUE));
+
+    // The output files hold what the program printed, and no value.
+    let output = &report.output["e"];
+    for (stream, want) in [("stdout", "out\n"), ("stderr", "err\n")] {
+        let id = output[stream]["id"].as_str().expect("stream id");
+        let file = f.dirs.command_output().path.join(id);
+        assert_eq!(
+            std::fs::read_to_string(file.as_std_path()).expect("stream file"),
+            want,
+            "{stream}"
+        );
+    }
+    let mut written = Vec::new();
+    files_under(f.dirs.command_output().path.as_std_path(), &mut written);
+    files_under(f.dirs.step_cache().path.as_std_path(), &mut written);
+    assert!(
+        written.len() >= 2,
+        "the output files were found: {written:?}"
+    );
+    for file in &written {
+        absent_from(file, VALUE);
+    }
+
+    // The audit row records what ran and how it ended; it holds no argv, no env and no value.
     let rows = f
         .audit
         .runs_by_workflow_run("run-env", None)
@@ -562,7 +642,16 @@ async fn an_env_value_never_lands_in_argv_or_audit() {
         .expect("audit")
         .items;
     assert_eq!(rows.len(), 1);
-    assert!(!format!("{rows:?}").contains(VALUE));
+    let row = format!("{rows:?}");
+    assert_eq!(rows[0].run_kind, "command");
+    assert_eq!(rows[0].outcome, "ok");
+    assert_eq!(rows[0].output_bytes, Some(4));
+    assert!(!row.contains(VALUE), "{row}");
+    assert!(!row.contains(NAME), "the audit row names the env: {row}");
+    assert!(
+        !row.contains("printf"),
+        "the audit row holds the argv: {row}"
+    );
     drop(f.settings);
     drop(f.audit);
     absent_from(f.dirs.settings_db.path.as_std_path(), VALUE);

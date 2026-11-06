@@ -15,7 +15,7 @@ use hylla_config::EnvVarName;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
-use crate::db::{Query, Row, Value};
+use crate::db::{Row, Value};
 use crate::retry::{count_returned_with_lock_retry, execute_with_lock_retry};
 use crate::util::{self, Listing};
 use crate::{SealDriverError, SettingsDb, SettingsError};
