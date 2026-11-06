@@ -1559,6 +1559,65 @@ mod tests {
         }
     }
 
+    async fn resolve_candidate(
+        storage: &SqliteStorage,
+        mut request: IngestCandidateApply,
+    ) -> IngestCandidateApply {
+        let provenance = storage
+            .ingest_producer_state(&request.artifact)
+            .await
+            .expect("producer state")
+            .resolve(&request.position_request)
+            .expect("resolve declared ingest position");
+        request.changes.position = provenance.position;
+        let axes = hylla_model::AxisWindows::open(provenance.position).expect("newborn axes");
+        for node in &mut request.changes.nodes {
+            if node.version.version_start == request.candidate {
+                node.axes = axes;
+            }
+        }
+        for edge in &mut request.changes.edges {
+            if edge.version.version_start == request.candidate {
+                edge.axes = axes;
+            }
+        }
+        request
+    }
+
+    async fn assert_candidate_axes(storage: &SqliteStorage, request: &IngestCandidateApply) {
+        let expected = hylla_model::AxisWindows::open(request.changes.position).unwrap();
+        assert_ne!(
+            request.candidate.value(),
+            request.changes.position.snapshot.value()
+        );
+        for node in &request.changes.nodes {
+            let persisted = storage
+                .get_node(&Scope::Artifact(request.artifact.clone()), &node.core.id)
+                .await
+                .expect("persisted candidate node");
+            assert_eq!(persisted.axes, expected);
+            assert_eq!(persisted.version.version_start, request.candidate);
+        }
+        let page = storage
+            .edges_page(
+                hylla_model::EdgeQuery {
+                    scope: Some(Scope::Artifact(request.artifact.clone())),
+                    ..Default::default()
+                },
+                NonZeroU32::new(2).unwrap(),
+                None,
+            )
+            .await
+            .expect("persisted candidate edges");
+        assert!(!page.truncated);
+        assert_eq!(page.items.len(), request.changes.edges.len());
+        assert!(!page.items.is_empty());
+        for edge in &page.items {
+            assert_eq!(edge.axes, expected);
+            assert_eq!(edge.version.version_start, request.candidate);
+        }
+    }
+
     fn finalize_request(
         candidate: Snapshot,
         request_digest: IngestDigest,
@@ -1983,23 +2042,51 @@ mod tests {
     async fn vectorless_apply_is_head_last_and_finalize_replays_lost_ack() {
         let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
-        let candidate = Snapshot::committed(1).expect("c1");
+        let candidate = Snapshot::committed(7).expect("candidate edit ordinal");
         let request_digest = digest('a');
         let node = eligible_node("vectorless", candidate);
-        let request = candidate_request(
+        let child = eligible_node("vectorless-child", candidate);
+        let mut request = candidate_request(
             None,
             candidate,
-            vec![node.clone()],
+            vec![node.clone(), child.clone()],
             Vec::new(),
             request_digest.clone(),
             digest('b'),
         );
+        request
+            .changes
+            .edges
+            .push(contains_edge(&node, &child, candidate));
+        let request = resolve_candidate(&storage, request).await;
+        let position = request.changes.position;
+        let provenance = storage
+            .ingest_producer_state(&artifact())
+            .await
+            .expect("fresh producer state")
+            .resolve(&request.position_request)
+            .expect("first allocation");
 
         let applied = Storage::apply_ingest_candidate(&storage, request.clone())
             .await
             .expect("apply candidate");
         assert!(applied.newly_applied);
         assert_eq!(applied.checkpoint.state, IngestCheckpointState::Applied);
+        assert_eq!(applied.checkpoint.provenance, provenance);
+        assert_candidate_axes(&storage, &request).await;
+        assert_eq!(position.snapshot.value(), 1);
+        assert_eq!(
+            storage.ingest_producer_state(&artifact()).await.unwrap(),
+            hylla_storage::IngestProducerState::FreshScope
+        );
+        assert_eq!(
+            storage
+                .get_node(&Scope::Artifact(artifact()), &node.core.id)
+                .await
+                .expect("persisted candidate axes")
+                .axes,
+            hylla_model::AxisWindows::open(position).unwrap()
+        );
         assert_eq!(
             applied.checkpoint.embedding_report,
             EmbeddingApplyReport::default()
@@ -2018,9 +2105,14 @@ mod tests {
             candidate
         );
 
-        // Same logical request replays the first winner even when the retry
-        // offers a different write digest.
-        let mut retry = request;
+        let exact_replay = Storage::apply_ingest_candidate(&storage, request.clone())
+            .await
+            .expect("exact request replay");
+        assert!(!exact_replay.newly_applied);
+        assert_eq!(exact_replay.checkpoint.provenance, provenance);
+
+        // The retained winner owns the write digest, not the retry.
+        let mut retry = request.clone();
         retry.write_digest = digest('c');
         let replay = Storage::apply_ingest_candidate(&storage, retry)
             .await
@@ -2059,13 +2151,32 @@ mod tests {
         .expect("lost-ack replay");
         assert!(!lost_ack.newly_finalized);
         assert_eq!(lost_ack.checkpoint.result_receipt, Some(vec![9, 8, 7]));
+        assert_eq!(lost_ack.checkpoint.provenance, provenance);
+        let published = storage.ingest_producer_state(&artifact()).await.unwrap();
+        assert_eq!(
+            published,
+            hylla_storage::IngestProducerState::Published(provenance)
+        );
+        assert_eq!(
+            published
+                .resolve(&request.position_request)
+                .unwrap()
+                .position
+                .snapshot
+                .value(),
+            2
+        );
+        assert_eq!(
+            storage.artifact_mutation_epoch(&artifact()).await.unwrap(),
+            2
+        );
     }
 
     #[tokio::test]
     async fn publication_mapping_is_hydrated_and_exact_across_apply_and_finalize_replay() {
         let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
-        let candidate = Snapshot::committed(1).expect("c1");
+        let candidate = Snapshot::committed(7).expect("candidate edit ordinal");
         let mapping = SnapshotVersion {
             snapshot: candidate,
             version: Some(ReleaseStamp::semver_bitpack(42)),
@@ -2081,12 +2192,42 @@ mod tests {
             request_digest.clone(),
             digest('e'),
         );
+        let child = eligible_node("mapped-child", candidate);
+        let edge = contains_edge(&request.changes.nodes[0], &child, candidate);
+        request.changes.edges.push(edge);
+        request.changes.nodes.push(child);
+        request.position_request.release = Some(42);
+        request.position_request.git = hylla_storage::IngestGit::Tip {
+            hash: "deadbeef".into(),
+            ordinal: 17,
+        };
         request.publication_mapping = Some(mapping.clone());
+        let request = resolve_candidate(&storage, request).await;
+        let expected_axes = hylla_model::AxisWindows::open(request.changes.position).unwrap();
+        let expected_provenance = storage
+            .ingest_producer_state(&artifact())
+            .await
+            .unwrap()
+            .resolve(&request.position_request)
+            .unwrap();
 
         let applied = storage
             .apply_ingest_candidate(request.clone())
             .await
             .expect("apply mapped candidate");
+        assert_eq!(applied.checkpoint.provenance, expected_provenance);
+        assert_candidate_axes(&storage, &request).await;
+        assert_eq!(
+            storage
+                .get_node(
+                    &Scope::Artifact(artifact()),
+                    &request.changes.nodes[0].core.id
+                )
+                .await
+                .unwrap()
+                .axes,
+            expected_axes
+        );
         assert_eq!(
             applied.checkpoint.publication_mapping,
             Some(mapping.clone())
@@ -2113,7 +2254,7 @@ mod tests {
             Err(StorageError::IngestDigestConflict { .. })
         ));
         let exact_replay = storage
-            .apply_ingest_candidate(request)
+            .apply_ingest_candidate(request.clone())
             .await
             .expect("exact apply replay");
         assert!(!exact_replay.newly_applied);
@@ -2161,6 +2302,21 @@ mod tests {
             storage.artifact_mutation_epoch(&artifact()).await.unwrap(),
             2,
             "finalized replay is read-only"
+        );
+        assert_eq!(replay.checkpoint.provenance, expected_provenance);
+        let published = storage.ingest_producer_state(&artifact()).await.unwrap();
+        assert_eq!(
+            published,
+            hylla_storage::IngestProducerState::Published(expected_provenance)
+        );
+        assert_eq!(
+            published
+                .resolve(&request.position_request)
+                .unwrap()
+                .position
+                .snapshot
+                .value(),
+            2
         );
     }
 
@@ -2591,35 +2747,65 @@ mod tests {
             .configure_embedding_dim(NonZeroU32::new(3).expect("dim"))
             .expect("configure");
         storage.ensure_schema().await.expect("schema");
-        let candidate = Snapshot::committed(1).expect("c1");
+        let candidate = Snapshot::committed(7).expect("candidate edit ordinal");
         let node = eligible_node("embedded", candidate);
+        let child = eligible_node("embedded-child", candidate);
         let request_digest = digest('d');
-        let request = candidate_request(
+        let mut request = candidate_request(
             None,
             candidate,
-            vec![node.clone()],
+            vec![node.clone(), child.clone()],
             vec![embedding_write(&node, vec![1.0, 0.0, 0.0])],
             request_digest.clone(),
             digest('e'),
         );
+        request
+            .changes
+            .edges
+            .push(contains_edge(&node, &child, candidate));
+        let request = resolve_candidate(&storage, request).await;
+        let expected_axes = hylla_model::AxisWindows::open(request.changes.position).unwrap();
 
         let applied = storage
             .apply_ingest_candidate(request.clone())
             .await
             .expect("apply");
         assert!(applied.newly_applied);
-        assert_eq!(applied.checkpoint.apply_report.nodes_written, 1);
+        assert_eq!(applied.checkpoint.apply_report.nodes_written, 2);
+        assert_eq!(applied.checkpoint.apply_report.edges_written, 1);
+        assert_candidate_axes(&storage, &request).await;
         assert_eq!(applied.checkpoint.embedding_report.embedded, 1);
-        assert_eq!(row_count(&storage, "nodes").await, 1);
+        assert_eq!(
+            storage
+                .get_node(&Scope::Artifact(artifact()), &node.core.id)
+                .await
+                .unwrap()
+                .axes,
+            expected_axes
+        );
+        let provenance = storage
+            .ingest_producer_state(&artifact())
+            .await
+            .unwrap()
+            .resolve(&request.position_request)
+            .unwrap();
+        assert_eq!(applied.checkpoint.provenance, provenance);
+        assert_eq!(row_count(&storage, "nodes").await, 2);
         assert_eq!(row_count(&storage, "node_embeddings").await, 1);
         assert!(matches!(
             storage.get_artifact(&artifact()).await,
             Err(SqliteError::ArtifactNotFound(_))
         ));
 
-        // The checkpoint comparison precedes surfacing vector prevalidation:
-        // same logical request replays even with invalid new provider output.
-        let mut retry = request;
+        let exact_replay = storage
+            .apply_ingest_candidate(request.clone())
+            .await
+            .expect("exact vector request replay");
+        assert!(!exact_replay.newly_applied);
+        assert_eq!(exact_replay.checkpoint.provenance, provenance);
+
+        // The retained winner takes precedence over invalid new provider output.
+        let mut retry = request.clone();
         retry.write_digest = digest('f');
         retry.embeddings[0].outcome = EmbeddingOutcome::Embedded(vec![1.0]);
         let replay = storage
@@ -2629,6 +2815,28 @@ mod tests {
         assert!(!replay.newly_applied);
         assert_eq!(replay.checkpoint.write_digest, digest('e'));
         assert_eq!(row_count(&storage, "node_embeddings").await, 1);
+        storage
+            .finalize_ingest_candidate(finalize_request(candidate, request_digest, vec![9]))
+            .await
+            .expect("publish vector candidate");
+        let published = storage.ingest_producer_state(&artifact()).await.unwrap();
+        assert_eq!(
+            published,
+            hylla_storage::IngestProducerState::Published(provenance)
+        );
+        assert_eq!(
+            published
+                .resolve(&request.position_request)
+                .unwrap()
+                .position
+                .snapshot
+                .value(),
+            2
+        );
+        assert_eq!(
+            storage.artifact_mutation_epoch(&artifact()).await.unwrap(),
+            2
+        );
     }
 
     #[tokio::test]
@@ -4011,21 +4219,44 @@ mod tests {
             embeddings,
             digest(token),
         );
-        Storage::apply_ingest_candidate(storage, request)
+        let request = resolve_candidate(storage, request).await;
+        let provenance = storage
+            .ingest_producer_state(target)
+            .await
+            .expect("round producer state")
+            .resolve(&request.position_request)
+            .expect("round allocation");
+        let applied = Storage::apply_ingest_candidate(storage, request.clone())
             .await
             .expect("apply published round");
+        assert_eq!(applied.checkpoint.provenance, provenance);
         Storage::finalize_ingest_candidate(
             storage,
             finalize_for(target, candidate, digest(token), vec![token as u8]),
         )
         .await
         .expect("finalize published round");
+        let published = storage.ingest_producer_state(target).await.unwrap();
+        let next_count = provenance.position.snapshot.value() + 1;
+        assert_eq!(
+            published,
+            hylla_storage::IngestProducerState::Published(provenance)
+        );
+        assert_eq!(
+            published
+                .resolve(&request.position_request)
+                .unwrap()
+                .position
+                .snapshot
+                .value(),
+            next_count
+        );
     }
 
     /// Every table an ingest candidate can write, in a deterministic order so two
     /// dumps compare exactly. `SELECT *` deliberately: a column added later joins
     /// the residue lock without touching this list.
-    const DUMPED_TABLES: [(&str, &str); 8] = [
+    const DUMPED_TABLES: [(&str, &str); 9] = [
         (
             "summary_replacements_due",
             "SELECT * FROM summary_replacements_due ORDER BY artifact_id, branch, node_id, version_start, invalidated_at",
@@ -4060,6 +4291,10 @@ mod tests {
         (
             "ingest_checkpoints",
             "SELECT * FROM ingest_checkpoints ORDER BY artifact_id, branch",
+        ),
+        (
+            "ingest_producer_state",
+            "SELECT * FROM ingest_producer_state ORDER BY artifact_id, branch",
         ),
     ];
 
@@ -4120,6 +4355,231 @@ mod tests {
             .expect("mutation epoch")
     }
 
+    #[tokio::test]
+    async fn finalized_apply_replay_after_reopen_retains_original_provenance() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("finalized-apply-replay.db");
+        let storage = SqliteStorage::open_local(&path).await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        let candidate = Snapshot::committed(7).expect("edit ordinal");
+        let original = resolve_candidate(
+            &storage,
+            request_for(
+                &artifact(),
+                None,
+                epoch_of(&storage, &artifact()).await,
+                candidate,
+                vec![eligible_node("replay", candidate)],
+                Vec::new(),
+                Vec::new(),
+                digest('a'),
+            ),
+        )
+        .await;
+        assert_eq!(original.changes.position.snapshot.value(), 1);
+        assert_ne!(
+            candidate.value(),
+            original.changes.position.snapshot.value()
+        );
+        let applied = Storage::apply_ingest_candidate(&storage, original.clone())
+            .await
+            .expect("accepted original apply");
+        assert!(applied.newly_applied);
+        let winner = applied.checkpoint.provenance;
+        assert_eq!(winner.position, original.changes.position);
+        let finalized = Storage::finalize_ingest_candidate(
+            &storage,
+            finalize_for(&artifact(), candidate, digest('a'), vec![9, 8, 7]),
+        )
+        .await
+        .expect("accepted original finalize");
+        assert!(finalized.newly_finalized);
+        let published = storage.ingest_producer_state(&artifact()).await.unwrap();
+        assert_eq!(
+            published,
+            hylla_storage::IngestProducerState::Published(winner.clone())
+        );
+        assert_eq!(
+            published
+                .resolve(&original.position_request)
+                .unwrap()
+                .position
+                .snapshot
+                .value(),
+            2
+        );
+        let before = database_dump(&storage).await;
+        let epoch = epoch_of(&storage, &artifact()).await;
+        drop(storage);
+
+        let recovery = SqliteStorage::open_local(&path).await.expect("reopen");
+        assert_eq!(database_dump(&recovery).await, before);
+        // A lost acknowledgement retries the saved request, not a new allocation.
+        let replay = Storage::apply_ingest_candidate(&recovery, original.clone())
+            .await
+            .expect("finalized APPLY replay returns the retained winner");
+        assert!(!replay.newly_applied);
+        assert_eq!(replay.checkpoint, finalized.checkpoint);
+        assert_eq!(replay.checkpoint.provenance, winner);
+        assert_eq!(replay.checkpoint.provenance.position.snapshot.value(), 1);
+        assert_eq!(database_dump(&recovery).await, before);
+        assert_eq!(epoch_of(&recovery, &artifact()).await, epoch);
+        assert_eq!(
+            recovery.ingest_producer_state(&artifact()).await.unwrap(),
+            published
+        );
+    }
+
+    #[tokio::test]
+    async fn abandon_preserves_published_provenance_and_bystander_exactly() {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        let c1 = Snapshot::committed(1).unwrap();
+        publish_round(
+            &storage,
+            &bystander(),
+            None,
+            c1,
+            vec![bystander_node("control", c1)],
+            Vec::new(),
+            Vec::new(),
+            'b',
+        )
+        .await;
+        publish_round(
+            &storage,
+            &artifact(),
+            None,
+            c1,
+            vec![eligible_node("alpha", c1)],
+            Vec::new(),
+            Vec::new(),
+            'a',
+        )
+        .await;
+        let before = database_dump(&storage).await;
+        let target_state = storage.ingest_producer_state(&artifact()).await.unwrap();
+        let bystander_state = storage.ingest_producer_state(&bystander()).await.unwrap();
+        assert_eq!(table_rows(&before, "ingest_producer_state").len(), 2);
+        let c2 = Snapshot::committed(2).unwrap();
+        let request = resolve_candidate(
+            &storage,
+            request_for(
+                &artifact(),
+                Some(c1),
+                epoch_of(&storage, &artifact()).await,
+                c2,
+                vec![eligible_node("alpha", c2)],
+                Vec::new(),
+                Vec::new(),
+                digest('d'),
+            ),
+        )
+        .await;
+        let applied = Storage::apply_ingest_candidate(&storage, request.clone())
+            .await
+            .expect("accepted unpublished candidate");
+        assert!(applied.newly_applied);
+        assert_eq!(applied.checkpoint.provenance.position.snapshot.value(), 2);
+        assert_eq!(
+            storage.ingest_producer_state(&artifact()).await.unwrap(),
+            target_state
+        );
+        Storage::abandon_ingest_candidate(&storage, &artifact(), request.candidate)
+            .await
+            .expect("abandon unpublished candidate");
+        let after = database_dump(&storage).await;
+        assert_eq!(
+            table_rows(&after, "ingest_producer_state"),
+            table_rows(&before, "ingest_producer_state")
+        );
+        assert_eq!(
+            storage.ingest_producer_state(&artifact()).await.unwrap(),
+            target_state
+        );
+        assert_eq!(
+            storage.ingest_producer_state(&bystander()).await.unwrap(),
+            bystander_state
+        );
+        assert_eq!(
+            target_state
+                .resolve(&request.position_request)
+                .unwrap()
+                .position
+                .snapshot
+                .value(),
+            2
+        );
+    }
+
+    #[tokio::test]
+    async fn abandon_removes_ingest_count_date_without_redating_bystander() {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        let c1 = Snapshot::committed(1).unwrap();
+        publish_round(
+            &storage,
+            &bystander(),
+            None,
+            c1,
+            vec![bystander_node("control", c1)],
+            Vec::new(),
+            Vec::new(),
+            'b',
+        )
+        .await;
+        publish_round(
+            &storage,
+            &artifact(),
+            None,
+            c1,
+            vec![eligible_node("alpha", c1)],
+            Vec::new(),
+            Vec::new(),
+            'a',
+        )
+        .await;
+        let before = database_dump(&storage).await;
+        let c2 = Snapshot::committed(2).unwrap();
+        let request = resolve_candidate(
+            &storage,
+            request_for(
+                &artifact(),
+                Some(c1),
+                epoch_of(&storage, &artifact()).await,
+                c2,
+                vec![eligible_node("alpha", c2)],
+                Vec::new(),
+                Vec::new(),
+                digest('d'),
+            ),
+        )
+        .await;
+        assert_eq!(request.changes.position.snapshot.value(), 2);
+        assert_ne!(
+            request.candidate.value(),
+            request.changes.position.snapshot.value()
+        );
+        let applied = Storage::apply_ingest_candidate(&storage, request.clone())
+            .await
+            .expect("accepted candidate creates its date");
+        assert!(applied.newly_applied);
+        let during = database_dump(&storage).await;
+        assert_ne!(
+            table_rows(&during, "snapshots"),
+            table_rows(&before, "snapshots")
+        );
+        Storage::abandon_ingest_candidate(&storage, &artifact(), request.candidate)
+            .await
+            .expect("abandon candidate");
+        let after = database_dump(&storage).await;
+        assert_eq!(
+            table_rows(&after, "snapshots"),
+            table_rows(&before, "snapshots"),
+            "abandon must remove the unpublished ingest-count date and preserve all prior dates"
+        );
+    }
+
     /// Reproduces the defect on a vectorless store: head published at c1, then a
     /// candidate applied at c2 whose finalization never ran. Returns the exact
     /// stranded request so a caller can replay the crashed process's retry.
@@ -4148,6 +4608,7 @@ mod tests {
             Vec::new(),
             digest('d'),
         );
+        let request = resolve_candidate(storage, request).await;
         Storage::apply_ingest_candidate(storage, request.clone())
             .await
             .expect("strand a candidate");
@@ -4254,6 +4715,7 @@ mod tests {
             ],
             digest('d'),
         );
+        let stranded = resolve_candidate(&ingesting, stranded).await;
         let applied = Storage::apply_ingest_candidate(&ingesting, stranded)
             .await
             .expect("strand a candidate");
