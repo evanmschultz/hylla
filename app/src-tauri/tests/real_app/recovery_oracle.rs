@@ -4,23 +4,86 @@ use std::collections::{BTreeMap, HashSet};
 pub struct MetadataCheckpoint {
     pub revision: i64,
     pub notices: Vec<hylla_work::Notice>,
+    pub receipts: Vec<hylla_storage::WorkReceiptMetadata>,
+}
+
+/// The live caller must fence its recovery interval before metadata can disappear.
+pub async fn collect_metadata(
+    graph: hylla_work::WorkGraph,
+    data: std::path::PathBuf,
+    mut finished: tokio::sync::oneshot::Receiver<()>,
+) -> Vec<MetadataCheckpoint> {
+    let mut checkpoints = Vec::new();
+    let mut started = false;
+    loop {
+        let phase = match std::fs::read_to_string(data.join("recovery-metadata-phase")) {
+            Ok(phase) => phase,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => panic!("metadata observation phase: {error}"),
+        };
+        if phase == "start" || phase == "stop" {
+            let checkpoint = metadata_checkpoint(&graph).await;
+            if checkpoints.last().is_none_or(|last: &MetadataCheckpoint| {
+                last.revision != checkpoint.revision
+                    || last.notices != checkpoint.notices
+                    || last.receipts != checkpoint.receipts
+            }) {
+                checkpoints.push(checkpoint);
+            }
+            assert!(
+                checkpoints.len() <= 4096,
+                "metadata observation exceeds fixture bound; not inspected"
+            );
+            started = true;
+            std::fs::write(data.join("recovery-metadata-ack"), &phase)
+                .expect("metadata observation acknowledgement");
+            if phase == "stop" {
+                return checkpoints;
+            }
+        }
+        tokio::select! {
+            _ = &mut finished => {
+                panic!("actual recovery omitted metadata {} fence", if started { "stop" } else { "start" });
+            }
+            _ = tokio::time::sleep(std::time::Duration::from_millis(1)) => {}
+        }
+    }
 }
 
 pub async fn metadata_checkpoint(graph: &hylla_work::WorkGraph) -> MetadataCheckpoint {
-    let revision = graph.metadata_revision().await.expect("metadata revision");
-    let notices = graph.notices().await.expect("current notice checkpoint");
-    assert_eq!(
-        graph
-            .metadata_revision()
-            .await
-            .expect("stable metadata revision"),
-        revision,
-        "metadata changed while capturing checkpoint"
+    let scope = hylla_model::Scope::Artifact(
+        hylla_model::ArtifactRef::new("hylla.work", "main").expect("work scope"),
     );
-    MetadataCheckpoint { revision, notices }
+    let metadata = graph
+        .storage()
+        .work_current_metadata(&scope)
+        .await
+        .expect("coherent current metadata checkpoint");
+    let mut notices: Vec<_> = metadata
+        .notices
+        .into_iter()
+        .map(|row| hylla_work::Notice {
+            id: row.id,
+            uuid: uuid::Uuid::parse_str(&row.uuid).expect("notice row UUID"),
+            key: uuid::Uuid::parse_str(&row.key).expect("notice key UUID"),
+            record: serde_json::from_value(row.record).expect("complete notice payload"),
+        })
+        .collect();
+    notices.sort_by(|left, right| left.id.cmp(&right.id));
+    let mut receipts = metadata.receipts;
+    receipts.sort_by(|left, right| left.id.cmp(&right.id));
+    MetadataCheckpoint {
+        revision: metadata.revision,
+        notices,
+        receipts,
+    }
 }
 
-pub fn check_metadata_checkpoints(checkpoints: &[MetadataCheckpoint], comments: &HashSet<String>) {
+pub fn check_metadata_checkpoints(
+    checkpoints: &[MetadataCheckpoint],
+    comments: &HashSet<String>,
+    receipt_items: &HashSet<String>,
+) {
     assert!(
         !checkpoints.is_empty(),
         "missing current metadata checkpoints"
@@ -74,10 +137,62 @@ pub fn check_metadata_checkpoints(checkpoints: &[MetadataCheckpoint], comments: 
                 );
             }
         }
+        let previous_receipts: BTreeMap<_, _> = before
+            .receipts
+            .iter()
+            .map(|receipt| (&receipt.id, receipt))
+            .collect();
+        let current_receipts: BTreeMap<_, _> = after
+            .receipts
+            .iter()
+            .map(|receipt| (&receipt.id, receipt))
+            .collect();
+        assert_eq!(
+            previous_receipts.len(),
+            before.receipts.len(),
+            "duplicate receipt identity"
+        );
+        assert_eq!(
+            current_receipts.len(),
+            after.receipts.len(),
+            "duplicate receipt identity"
+        );
+        for (id, receipt) in &previous_receipts {
+            assert_eq!(
+                current_receipts.get(id),
+                Some(receipt),
+                "RECOVERY_RECEIPT_CONSERVATION: existing receipt removed or payload changed"
+            );
+        }
+        // Viewing a fixture comment may add its first human Received acknowledgment.
+        // Delivered and Pushed are separate events, not progress toward Received.
+        for (id, receipt) in &current_receipts {
+            if previous_receipts.contains_key(id) {
+                continue;
+            }
+            assert!(
+                receipt_items.contains(receipt.item.as_str())
+                    && receipt.recipient == "developer"
+                    && receipt.stage == hylla_work::ReceiptStage::Received,
+                "RECOVERY_RECEIPT_INSERTION: forbidden item, recipient or stage: {receipt:?}"
+            );
+            assert!(
+                !previous_receipts
+                    .values()
+                    .any(|old| old.item == receipt.item
+                        && old.recipient == receipt.recipient
+                        && old.stage == receipt.stage),
+                "RECOVERY_RECEIPT_INSERTION: duplicate literal receipt key"
+            );
+        }
         if after.revision == before.revision {
             assert_eq!(
                 current, previous,
                 "notice state changed without a metadata revision"
+            );
+            assert_eq!(
+                current_receipts, previous_receipts,
+                "receipt state changed without a metadata revision"
             );
         }
     }
@@ -94,17 +209,22 @@ pub async fn check_recovery_with_checkpoints(
         .iter()
         .map(|id| id.as_str().expect("comment id").to_owned())
         .collect();
-    check_metadata_checkpoints(checkpoints, &comments);
-    let current = metadata_checkpoint(graph).await;
-    let last = checkpoints.last().expect("final metadata checkpoint");
-    assert_eq!(
-        last.revision, current.revision,
-        "metadata changed after final checkpoint"
+    let receipt_items: HashSet<String> = evidence["receipt_items"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .map(|id| id.as_str().expect("declared receipt item").to_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(
+        receipt_items.is_subset(&comments),
+        "receipt allowlist exceeds fixture comments"
     );
-    assert_eq!(
-        last.notices, current.notices,
-        "notice state changed after final checkpoint"
-    );
+    check_metadata_checkpoints(checkpoints, &comments, &receipt_items);
+    // The stop fence ends this claim. Channel restart and later cleanup may
+    // legitimately change current metadata after the observer has stopped.
     check_recovery(graph, evidence).await;
 }
 
@@ -274,9 +394,10 @@ pub async fn require_committed_offender(
 
 #[cfg(test)]
 mod final_anchor_controls {
-    use super::{
-        MetadataCheckpoint, check_recovery, check_recovery_with_checkpoints, metadata_checkpoint,
-    };
+    // WHY: two imports, because this file is formatted under both the 2021
+    // (app) and 2024 (hylla-work) editions, which sort mixed-case lists apart.
+    use super::MetadataCheckpoint;
+    use super::{check_recovery, check_recovery_with_checkpoints, metadata_checkpoint};
     use hylla_work::{
         Author, NewNotice, NewWorkNode, NoticeKind, NoticeSource, WorkGraph, WorkNodeKind,
     };
@@ -382,6 +503,80 @@ mod final_anchor_controls {
             text.contains(expected),
             "expected {expected:?}, got {text:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn live_caller_rejects_transient_foreign_notice_or_missing_revision() {
+        let (dir, graph) = graph().await;
+        let own = comment(&graph, "live-fixture-comment").await;
+        let foreign = comment(&graph, "live-foreign-comment").await;
+        let first = band(&graph).await;
+        let (finished, receiver) = tokio::sync::oneshot::channel();
+        let mut declaration = hylla_config::Cascade::new();
+        for defaults in [
+            hylla_config::STORAGE_WRITE_DEFAULTS_TOML,
+            hylla_config::WORK_LIMITS_DEFAULTS_TOML,
+        ] {
+            declaration.push(hylla_config::Layer::defaults(defaults).expect("observer defaults"));
+        }
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("observer path");
+        let observer_graph = WorkGraph::open_at(&path, &declaration)
+            .await
+            .expect("independent live reader");
+        let observer = tokio::spawn(super::collect_metadata(
+            observer_graph,
+            dir.path().to_owned(),
+            receiver,
+        ));
+        std::fs::write(dir.path().join("recovery-metadata-phase"), "start")
+            .expect("start live collector");
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                match std::fs::read_to_string(dir.path().join("recovery-metadata-ack")) {
+                    Ok(phase) if phase == "start" => break,
+                    Ok(_) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => panic!("live collector acknowledgement: {error}"),
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("live collector start deadline");
+        let key = notice(&graph, &foreign).await;
+        assert_eq!(
+            graph.notices_clear(&[key]).await.expect("clear transient"),
+            1
+        );
+        std::fs::write(dir.path().join("recovery-metadata-phase"), "stop")
+            .expect("stop live collector");
+        let checkpoints = tokio::time::timeout(std::time::Duration::from_secs(5), observer)
+            .await
+            .expect("live collector stop deadline")
+            .expect("live collector task");
+        drop(finished);
+        assert!(checkpoints.first().expect("baseline").notices.is_empty());
+        assert!(checkpoints.last().expect("final").notices.is_empty());
+        assert_eq!(band(&graph).await, first, "metadata preserves graph floor");
+        // A sampled transient must reject its foreign identity; an unsampled
+        // transient must reject the missing revision instead of passing endpoints.
+        let first_change = checkpoints
+            .windows(2)
+            .find(|pair| pair[1].revision != pair[0].revision)
+            .expect("transient metadata revisions captured or explicitly missing");
+        let missed = first_change[1].revision - first_change[0].revision > 1;
+        rejects_with_checkpoints(
+            graph,
+            json!({ "failure": first, "recovery": first, "comments": [own] }),
+            checkpoints,
+            if missed {
+                "missing intermediate metadata checkpoint"
+            } else {
+                "Notice is not for fixture comment"
+            },
+        )
+        .await;
     }
 
     #[tokio::test]

@@ -1943,6 +1943,372 @@ async fn assert_legacy_receipt_refused(
 }
 
 /// Migration must see graph receipts before the current-metadata format is stamped.
+// Bounded legacy oracle: valid current graph rows only. The contract is the
+// graph-backed recipient_ids_with_receipts_at/without_received at 29cbe6d4d.
+// It deliberately reads neither addressed routes nor current receipt metadata.
+// Malformed payloads, overlapping windows and UI visibility are outside its scope.
+async fn legacy_pending_graph_oracle(
+    store: &hylla_storage_sqlite::SqliteStorage,
+    at: hylla_model::Snapshot,
+    readers: &[String],
+) -> std::collections::BTreeSet<hylla_model::NodeId> {
+    use futures::TryStreamExt;
+    use hylla_model::{EdgeQuery, NodeQuery, SnapshotPredicate};
+    let rows: Vec<_> = store
+        .nodes(NodeQuery {
+            scope: Some(work_scope()),
+            snapshot: Some(SnapshotPredicate::At(at)),
+            ..Default::default()
+        })
+        .try_collect()
+        .await
+        .expect("legacy graph rows before cutover");
+    let edges: Vec<_> = store
+        .edges(EdgeQuery {
+            scope: Some(work_scope()),
+            snapshot: Some(SnapshotPredicate::At(at)),
+            ..Default::default()
+        })
+        .try_collect()
+        .await
+        .expect("legacy graph edges before cutover");
+    let payloads: std::collections::BTreeMap<_, serde_json::Value> = rows
+        .iter()
+        .map(|row| {
+            (
+                row.core.id.clone(),
+                serde_json::from_str(row.core.content.as_deref().expect("fixture content"))
+                    .expect("valid legacy payload"),
+            )
+        })
+        .collect();
+    let names_match = |value: &serde_json::Value| {
+        value.as_array().is_some_and(|names| {
+            names.iter().any(|name| {
+                name.as_str()
+                    .is_some_and(|name| readers.iter().any(|reader| reader == name))
+            })
+        })
+    };
+    rows.iter()
+        .filter(|row| {
+            matches!(
+                row.core.kind.as_str(),
+                "work.card" | "work.comment" | "work.question" | "work.answer"
+            )
+        })
+        .filter_map(|row| {
+            let payload = &payloads[&row.core.id];
+            let provenance = payload["change"]["action"] == "recipients"
+                && names_match(&payload["change"]["added"]);
+            if !names_match(&payload["to"]) && !provenance {
+                return None;
+            }
+            if readers
+                .iter()
+                .any(|name| Some(name.as_str()) == payload["author"].as_str())
+                && !provenance
+            {
+                return None;
+            }
+            let received = edges
+                .iter()
+                .filter(|edge| {
+                    edge.to == row.core.id && edge.relation_kind.as_deref() == Some("receipt_of")
+                })
+                .any(|edge| {
+                    let receipt = &payloads[&edge.from]["receipt"];
+                    receipt["stage"] == "received"
+                        && receipt["to"]
+                            .as_str()
+                            .is_some_and(|name| readers.iter().any(|reader| reader == name))
+                });
+            (!received || provenance).then(|| row.core.id.clone())
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn legacy_pending_exact_sets_survive_metadata_cutover_and_reopen() {
+    use hylla_model::{ChangeSet, NodeIdBuilder, Snapshot, SnapshotWindow};
+    use hylla_work::ReceiptStage;
+    use std::collections::BTreeSet;
+
+    let (store, template, receipt_template, edge_template, dir) =
+        legacy_receipt_fixture("pending-conservation", "reader", ReceiptStage::Received).await;
+    let artifact = hylla_model::ArtifactRef::new("hylla.work", "main").expect("artifact");
+    let at = Snapshot::committed(1).expect("fixture pin");
+    let mut rows = Vec::new();
+    let mut edges = Vec::new();
+    let mut serial = 100_u64;
+    let mut ids = std::collections::BTreeMap::new();
+    let mut expected_receipts = Vec::new();
+    let part = |text: &str| {
+        text.replace('%', "%25")
+            .replace('/', "%2F")
+            .replace('.', "%2E")
+    };
+    for kind in ["card", "comment", "question", "answer"] {
+        for state in ["none", "received", "pushed", "delivered"] {
+            let key = format!("{kind}-{state}");
+            let mut row = template.clone();
+            row.core.id = NodeIdBuilder::new(&artifact)
+                .segment(kind)
+                .segment(&key)
+                .build();
+            row.core.kind = format!("work.{kind}").into();
+            row.version = SnapshotWindow::open(at);
+            serial += 1;
+            row.core.content = Some(
+                serde_json::json!({
+                    "uuid": format!("00000000-0000-4000-8000-{serial:012x}"),
+                    "author": "sender", "title": key, "column": "todo", "body": "fixture",
+                    "to": ["reader", "alias.literal", "other"]
+                })
+                .to_string(),
+            );
+            ids.insert(key, row.core.id.clone());
+            if state != "none" {
+                let mut receipt = receipt_template.clone();
+                receipt.core.id = NodeIdBuilder::new(&artifact)
+                    .segment("receipt")
+                    .segment(format!("{}.reader.{state}", part(row.core.id.as_str())))
+                    .build();
+                receipt.version = SnapshotWindow::open(at);
+                serial += 1;
+                let uuid = format!("00000000-0000-4000-8000-{serial:012x}");
+                let timestamp = format!("2026-11-05T00:00:{:02}Z", serial % 60);
+                receipt.core.content = Some(
+                    serde_json::json!({
+                        "uuid": uuid, "author": "reader", "body": state, "to": [],
+                        "receipt": {"to": "reader", "stage": state, "at": timestamp}
+                    })
+                    .to_string(),
+                );
+                let mut edge = edge_template.clone();
+                edge.from = receipt.core.id.clone();
+                edge.to = row.core.id.clone();
+                edge.version = SnapshotWindow::open(at);
+                expected_receipts.push((
+                    receipt.core.id.clone(),
+                    row.core.id.clone(),
+                    uuid,
+                    "reader".to_string(),
+                    state.to_string(),
+                    timestamp,
+                ));
+                rows.push(receipt);
+                edges.push(edge);
+            }
+            rows.push(row);
+        }
+    }
+    for (key, author, to, extra) in [
+        ("self", "reader", vec!["reader"], serde_json::json!({})),
+        (
+            "unaddressed",
+            "sender",
+            vec!["outsider"],
+            serde_json::json!({}),
+        ),
+        (
+            "literal-neighbor",
+            "sender",
+            vec!["alias"],
+            serde_json::json!({}),
+        ),
+        (
+            "private",
+            "sender",
+            vec!["reader"],
+            serde_json::json!({"column": "secret"}),
+        ),
+        (
+            "archived",
+            "sender",
+            vec!["reader"],
+            serde_json::json!({"archived": true}),
+        ),
+        (
+            "provenance",
+            "reader",
+            vec![],
+            serde_json::json!({"change": {
+                "action": "recipients", "added": ["reader"], "removed": ["other"]
+            }}),
+        ),
+        (
+            "excluded-kind",
+            "sender",
+            vec!["reader"],
+            serde_json::json!({}),
+        ),
+    ] {
+        let mut row = template.clone();
+        let kind = if key == "excluded-kind" {
+            "run"
+        } else {
+            "comment"
+        };
+        row.core.id = NodeIdBuilder::new(&artifact)
+            .segment(kind)
+            .segment(key)
+            .build();
+        row.core.kind = format!("work.{kind}").into();
+        row.version = SnapshotWindow::open(at);
+        serial += 1;
+        let mut payload = serde_json::json!({
+            "uuid": format!("00000000-0000-4000-8000-{serial:012x}"),
+            "author": author, "body": key, "to": to, "column": "todo"
+        });
+        for (field, value) in extra.as_object().expect("extra fields") {
+            payload[field] = value.clone();
+        }
+        row.core.content = Some(payload.to_string());
+        ids.insert(key.to_string(), row.core.id.clone());
+        if key == "provenance" {
+            let mut receipt = receipt_template.clone();
+            receipt.core.id = NodeIdBuilder::new(&artifact)
+                .segment("receipt")
+                .segment(format!("{}.reader.received", part(row.core.id.as_str())))
+                .build();
+            receipt.version = SnapshotWindow::open(at);
+            let payload: serde_json::Value =
+                serde_json::from_str(receipt.core.content.as_deref().expect("receipt payload"))
+                    .expect("json");
+            expected_receipts.push((
+                receipt.core.id.clone(),
+                row.core.id.clone(),
+                payload["uuid"].as_str().unwrap().to_string(),
+                "reader".to_string(),
+                "received".to_string(),
+                payload["receipt"]["at"].as_str().unwrap().to_string(),
+            ));
+            let mut edge = edge_template.clone();
+            edge.from = receipt.core.id.clone();
+            edge.to = row.core.id.clone();
+            edge.version = SnapshotWindow::open(at);
+            rows.push(receipt);
+            edges.push(edge);
+        }
+        rows.push(row);
+    }
+    store
+        .apply(ChangeSet {
+            scope: work_scope(),
+            nodes: rows,
+            edges,
+            evict_file_paths: vec![],
+        })
+        .await
+        .expect("owned premigration graph");
+    assert!(store.work_metadata_revision(&work_scope()).await.is_err());
+    let floor = store.high_water(&work_scope()).await.expect("legacy floor");
+    let readers: Vec<Vec<String>> = vec![
+        vec!["reader"],
+        vec!["alias.literal"],
+        vec!["other"],
+        vec!["reader", "alias.literal"],
+        vec!["alias"],
+        vec!["nobody"],
+    ]
+    .into_iter()
+    .map(|names| names.into_iter().map(str::to_string).collect())
+    .collect();
+    let mut before = Vec::new();
+    for names in &readers {
+        before.push(legacy_pending_graph_oracle(&store, floor, names).await);
+    }
+    // Accepted/rejected controls make an empty or all-addressed oracle fail.
+    assert_eq!(before[0].len(), 15);
+    assert!(before[0].contains(&ids["card-pushed"]));
+    assert!(before[0].contains(&ids["answer-delivered"]));
+    assert!(before[0].contains(&ids["provenance"]));
+    assert!(before[0].contains(&ids["private"]));
+    assert!(before[0].contains(&ids["archived"]));
+    for key in [
+        "card-received",
+        "self",
+        "unaddressed",
+        "literal-neighbor",
+        "excluded-kind",
+    ] {
+        assert!(
+            !before[0].contains(&ids[key]),
+            "legacy reject control: {key}"
+        );
+    }
+    assert_eq!(before[1].len(), 16);
+    assert_eq!(before[2], before[1]);
+    assert_eq!(before[3], before[0]);
+    assert_eq!(before[4], BTreeSet::from([ids["literal-neighbor"].clone()]));
+    assert!(before[5].is_empty());
+
+    let work = WorkGraph::from_storage(store.clone())
+        .await
+        .expect("actual cutover");
+    expected_receipts.sort();
+    for graph in [
+        &work,
+        &WorkGraph::from_storage(store.clone())
+            .await
+            .expect("idempotent reopen"),
+    ] {
+        assert_eq!(graph.high_water().await.expect("graph floor"), floor);
+        for (names, expected) in readers.iter().zip(&before) {
+            let actual: BTreeSet<_> = graph
+                .recipient_ids_at(names, floor)
+                .await
+                .expect("actual metadata recipient path")
+                .into_iter()
+                .collect();
+            assert_eq!(
+                &actual, expected,
+                "exact pending conservation for {names:?}"
+            );
+        }
+        let metadata = store
+            .work_current_metadata(&work_scope())
+            .await
+            .expect("real metadata");
+        let mut actual: Vec<_> = metadata
+            .receipts
+            .into_iter()
+            .map(|row| {
+                (
+                    row.id,
+                    row.item,
+                    row.uuid,
+                    row.recipient,
+                    row.stage.as_str().to_string(),
+                    row.at,
+                )
+            })
+            .collect();
+        actual.sort();
+        assert_eq!(
+            actual, expected_receipts,
+            "first receipt identities and timestamps survive"
+        );
+    }
+    drop(work);
+    drop(store);
+    let reopened = open(&dir).await;
+    assert_eq!(
+        reopened.high_water().await.expect("file reopen floor"),
+        floor
+    );
+    for (names, expected) in readers.iter().zip(&before) {
+        let actual: BTreeSet<_> = reopened
+            .recipient_ids_at(names, floor)
+            .await
+            .expect("file reopen pending")
+            .into_iter()
+            .collect();
+        assert_eq!(&actual, expected, "file reopen conservation for {names:?}");
+    }
+}
+
 async fn legacy_receipt_fixture(
     key: &str,
     recipient: &str,

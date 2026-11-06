@@ -675,6 +675,28 @@ async fn run_specs_in(
     // The specs open a session of their own.
     let base = app.base().to_owned();
     let mut running = app.end().await;
+    let metadata_observer = if case.is_some_and(|name| name.contains("isolated=true")) {
+        let mut declaration = hylla_config::Cascade::new();
+        for defaults in [
+            hylla_config::STORAGE_WRITE_DEFAULTS_TOML,
+            hylla_config::WORK_LIMITS_DEFAULTS_TOML,
+        ] {
+            declaration.push(hylla_config::Layer::defaults(defaults).expect("observer defaults"));
+        }
+        let path = camino::Utf8PathBuf::from_path_buf(data.join("work.db"))
+            .expect("owned observer work path");
+        let graph = hylla_work::WorkGraph::open_at(&path, &declaration)
+            .await
+            .expect("live metadata observer graph");
+        let (finished, receiver) = tokio::sync::oneshot::channel();
+        let data = data.to_owned();
+        Some((
+            finished,
+            tokio::spawn(recovery_oracle::collect_metadata(graph, data, receiver)),
+        ))
+    } else {
+        None
+    };
     let ran = Specs {
         test,
         specs,
@@ -697,6 +719,12 @@ async fn run_specs_in(
         !(still && ending == Ending::Quits),
         "{test}: the specs were to end the app, and it still ran"
     );
+    let checkpoints = if let Some((finished, observer)) = metadata_observer {
+        let _ = finished.send(()); // The collector may already have acknowledged its stop fence.
+        Some(observer.await.expect("live metadata collection failed"))
+    } else {
+        None
+    };
     // Browser/setup failures cannot satisfy the negative observer control.
     if let Some(case) = case {
         ran.check_case(specs[0], case);
@@ -746,8 +774,9 @@ async fn run_specs_in(
         }
         let offender = evidence["offender"]["id"].as_str().map(str::to_owned);
         // Keep the actual observer call shared: omitting it must make the negative fail.
+        let checkpoints = checkpoints.expect("isolated live metadata checkpoints");
         let observed = tokio::spawn(async move {
-            recovery_oracle::check_recovery(&graph, &evidence).await;
+            recovery_oracle::check_recovery_with_checkpoints(&graph, &evidence, &checkpoints).await;
         })
         .await;
         if forbidden {

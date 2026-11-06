@@ -1213,6 +1213,30 @@ describe.skipIf(!declared)(
         const text = `Held thread retry ${stamp}`;
         let offender: { id: string; band: number; body: string } | undefined;
         try {
+          const metadataFence = async (phase: "start" | "stop") => {
+            writeFileSync(
+              path.join(DATA as string, "recovery-metadata-phase"),
+              phase,
+            );
+            expect(
+              await observeHost(async () => {
+                try {
+                  return (
+                    readFileSync(
+                      path.join(DATA as string, "recovery-metadata-ack"),
+                      "utf8",
+                    ) === phase
+                  );
+                } catch (error) {
+                  if ((error as NodeJS.ErrnoException).code === "ENOENT")
+                    return false;
+                  throw error;
+                }
+              }),
+              `HOST_PATH: live metadata observer did not acknowledge ${phase}`,
+            ).toBe(true);
+          };
+          if (isolated) await metadataFence("start");
           workWrites(
             [
               [
@@ -1296,9 +1320,7 @@ describe.skipIf(!declared)(
                 throw new Error(`Invalid mark ${raw}`);
               return n;
             };
-            expect(band(creationMark.ok)).toBeGreaterThan(
-              band(markAtFailure.ok),
-            );
+            expect(band(creationMark.ok)).toBe(band(markAtFailure.ok));
             const cleared = await wd.invoke("hylla_bell_clear", {
               ids: [fixtureNotice],
             });
@@ -1307,14 +1329,9 @@ describe.skipIf(!declared)(
             const retirementMark = await wd.invoke("hylla_kanban_board_mark");
             if (!("ok" in retirementMark))
               throw new Error(JSON.stringify(retirementMark));
-            // Creation and retirement are two commits after the failure,
-            // whichever side retired it.
-            expect(band(retirementMark.ok)).toBeGreaterThanOrEqual(
-              band(markAtFailure.ok) + 2,
-            );
-            expect(band(retirementMark.ok)).toBeGreaterThanOrEqual(
-              band(creationMark.ok),
-            );
+            // Metadata writes must not invalidate graph readers.
+            expect(band(retirementMark.ok)).toBe(band(markAtFailure.ok));
+            expect(band(retirementMark.ok)).toBe(band(creationMark.ok));
             const retired = await wd.invoke("hylla_bell_list");
             expect(retired).toHaveProperty("ok");
             if (!("ok" in retired)) throw new Error(JSON.stringify(retired));
@@ -1451,10 +1468,13 @@ describe.skipIf(!declared)(
                 throw new Error(`Invalid mark ${raw}`);
               return band;
             };
-            if (moved)
+            if (forbidden) {
               expect(mark(markAtRecovery.ok)).toBeGreaterThan(
                 mark(markAtFailure.ok),
               );
+            } else {
+              expect(mark(markAtRecovery.ok)).toBe(mark(markAtFailure.ok));
+            }
             writeFileSync(
               path.join(DATA as string, "isolated-recovery-evidence.json"),
               JSON.stringify({
@@ -1472,8 +1492,12 @@ describe.skipIf(!declared)(
                 comments: own.ok.free_card.comments.map(
                   (comment) => comment.id,
                 ),
+                // This fixture routes comments to ORCH, never to the person.
+                // No new Received, Delivered or Pushed receipt belongs in this interval.
+                receipt_items: [],
               }),
             );
+            await metadataFence("stop");
           }
         } finally {
           if (moved) {

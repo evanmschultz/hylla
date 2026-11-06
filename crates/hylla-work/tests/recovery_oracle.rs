@@ -334,6 +334,226 @@ fn expect_rejection(panic: Box<dyn std::any::Any + Send>, expected: &str) {
 }
 
 #[tokio::test]
+async fn recovery_control_receipt_allowlist_and_forbidden_insertions() {
+    for (target_fixture, recipient, stage, allowed) in [
+        (true, "developer", hylla_work::ReceiptStage::Received, true),
+        (
+            false,
+            "developer",
+            hylla_work::ReceiptStage::Received,
+            false,
+        ),
+        (
+            true,
+            "oracle-fixture",
+            hylla_work::ReceiptStage::Received,
+            false,
+        ),
+        (
+            true,
+            "developer",
+            hylla_work::ReceiptStage::Delivered,
+            false,
+        ),
+        (true, "developer", hylla_work::ReceiptStage::Pushed, false),
+    ] {
+        let f = fixture().await;
+        let first = band(&f.graph).await;
+        let baseline = recovery_oracle::metadata_checkpoint(&f.graph).await;
+        assert!(baseline.receipts.is_empty(), "ORACLE_SETUP: empty receipts");
+        let target = if target_fixture {
+            &f.comment.id
+        } else {
+            &f.b.id
+        };
+        let write = f
+            .graph
+            .record_receipt(
+                target,
+                &Author::new(recipient).expect("control recipient"),
+                stage,
+            )
+            .await
+            .expect("real receipt insertion");
+        assert!(write.written, "ORACLE_SETUP: first receipt insertion");
+        let inserted = recovery_oracle::metadata_checkpoint(&f.graph).await;
+        assert_eq!(inserted.revision, baseline.revision + 1);
+        assert_eq!(inserted.receipts.len(), 1);
+        let receipt = &inserted.receipts[0];
+        assert_eq!(&receipt.item, target);
+        assert_eq!(receipt.recipient, recipient);
+        assert_eq!(receipt.stage, stage);
+        assert_eq!(receipt.id, write.node.id);
+        assert!(!receipt.uuid.is_empty() && !receipt.at.is_empty());
+        assert_eq!(band(&f.graph).await, first, "receipt preserves graph band");
+        expect_band(&f, first, &[], &[on(&f)]).await;
+        let mut declared = evidence(first, first, &f);
+        declared["receipt_items"] = serde_json::json!([f.comment.id.as_str()]);
+        let checkpoints = [baseline, inserted];
+        if allowed {
+            expect_rejection(
+                AssertUnwindSafe(recovery_oracle::check_recovery_with_checkpoints(
+                    &f.graph,
+                    &evidence(first, first, &f),
+                    &checkpoints,
+                ))
+                .catch_unwind()
+                .await
+                .expect_err("undeclared fixture receipt accepted"),
+                "RECOVERY_RECEIPT_INSERTION",
+            );
+        }
+        let result = AssertUnwindSafe(recovery_oracle::check_recovery_with_checkpoints(
+            &f.graph,
+            &declared,
+            &checkpoints,
+        ))
+        .catch_unwind()
+        .await;
+        if allowed {
+            assert!(result.is_ok(), "ORACLE_CONTROL: declared Received rejected");
+        } else {
+            expect_rejection(
+                result.expect_err("forbidden receipt accepted"),
+                "RECOVERY_RECEIPT_INSERTION",
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn recovery_control_receipt_payload_conservation() {
+    let f = fixture().await;
+    f.graph
+        .record_receipt(
+            &f.comment.id,
+            &Author::new("developer").expect("recipient"),
+            hylla_work::ReceiptStage::Received,
+        )
+        .await
+        .expect("real baseline receipt");
+    let baseline = recovery_oracle::metadata_checkpoint(&f.graph).await;
+    assert_eq!(baseline.receipts.len(), 1);
+    let comments = [f.comment.id.to_string()].into_iter().collect();
+    // Synthetic checkpoint controls isolate every field of an existing real row.
+    for field in [
+        "id",
+        "uuid",
+        "item",
+        "recipient",
+        "stage",
+        "author_id",
+        "at",
+        "removed",
+    ] {
+        let mut changed = baseline.clone();
+        changed.revision += 1;
+        let row = &mut changed.receipts[0];
+        match field {
+            "id" => row.id = f.b.id.clone(),
+            "uuid" => row.uuid = Uuid::new_v4().to_string(),
+            "item" => row.item = f.b.id.clone(),
+            "recipient" => row.recipient = "oracle-fixture".into(),
+            "stage" => row.stage = hylla_work::ReceiptStage::Delivered,
+            "author_id" => row.author_id = Some("forbidden-author-identity".into()),
+            "at" => row.at = "2000-01-01T00:00:00Z".into(),
+            "removed" => changed.receipts.clear(),
+            _ => unreachable!(),
+        }
+        expect_rejection(
+            std::panic::catch_unwind(|| {
+                recovery_oracle::check_metadata_checkpoints(
+                    &[baseline.clone(), changed],
+                    &comments,
+                    &comments,
+                );
+            })
+            .expect_err("existing receipt mutation accepted"),
+            "RECOVERY_RECEIPT_CONSERVATION",
+        );
+    }
+    let duplicate = f
+        .graph
+        .record_receipt(
+            &f.comment.id,
+            &Author::new("developer").expect("recipient"),
+            hylla_work::ReceiptStage::Received,
+        )
+        .await
+        .expect("duplicate acknowledgment");
+    assert!(!duplicate.written, "ORACLE_SETUP: duplicate must not write");
+    let unchanged = recovery_oracle::metadata_checkpoint(&f.graph).await;
+    assert_eq!(unchanged.revision, baseline.revision);
+    assert_eq!(
+        unchanged.receipts, baseline.receipts,
+        "complete first-write payload retained"
+    );
+    recovery_oracle::check_metadata_checkpoints(
+        &[baseline.clone(), unchanged],
+        &comments,
+        &comments,
+    );
+    let first = band(&f.graph).await;
+    // Later channel activity is outside the declared stopped observation interval.
+    f.graph
+        .record_receipt(
+            &f.b.id,
+            &Author::new("oracle-fixture").expect("later recipient"),
+            hylla_work::ReceiptStage::Pushed,
+        )
+        .await
+        .expect("post-stop channel activity");
+    recovery_oracle::check_recovery_with_checkpoints(
+        &f.graph,
+        &evidence(first, first, &f),
+        &[baseline.clone(), baseline],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn recovery_control_rejects_metadata_gap_and_unrevisioned_receipt() {
+    let f = fixture().await;
+    let baseline = recovery_oracle::metadata_checkpoint(&f.graph).await;
+    f.graph
+        .record_receipt(
+            &f.comment.id,
+            &Author::new("developer").expect("recipient"),
+            hylla_work::ReceiptStage::Received,
+        )
+        .await
+        .expect("real receipt");
+    let inserted = recovery_oracle::metadata_checkpoint(&f.graph).await;
+    let comments = [f.comment.id.to_string()].into_iter().collect();
+    let mut gap = inserted.clone();
+    gap.revision = baseline.revision + 2;
+    expect_rejection(
+        std::panic::catch_unwind(|| {
+            recovery_oracle::check_metadata_checkpoints(
+                &[baseline.clone(), gap],
+                &comments,
+                &comments,
+            );
+        })
+        .expect_err("metadata gap accepted"),
+        "missing intermediate metadata checkpoint",
+    );
+    let mut unrevisioned = inserted;
+    unrevisioned.revision = baseline.revision;
+    expect_rejection(
+        std::panic::catch_unwind(|| {
+            recovery_oracle::check_metadata_checkpoints(
+                &[baseline, unrevisioned],
+                &comments,
+                &comments,
+            );
+        })
+        .expect_err("unrevisioned receipt accepted"),
+        "receipt state changed without a metadata revision",
+    );
+}
+
+#[tokio::test]
 async fn recovery_control_rejects_transient_non_notice_between_equal_endpoints() {
     let f = fixture().await;
     let first = band(&f.graph).await;

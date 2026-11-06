@@ -167,32 +167,55 @@ async fn real_app_board_specs_pass_against_the_real_desktop() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
-async fn real_app_addressed_bodies_record_received_without_graph_writes() {
+async fn addressed_receipt_scene(
+    data: &std::path::Path,
+    prefix: &str,
+    title: &str,
+    comment_author: &str,
+) -> (
+    hylla_config::Cascade,
+    hylla_work::WorkGraph,
+    [hylla_work::WorkNode; 3],
+) {
     use hylla_work::{
-        Author, DeclaredColumns, NewCard, NewQuestion, NewWorkNode, ReceiptStage, WorkEdgeKind,
-        WorkGraph, WorkLimits, WorkNodeKind,
+        Author, DeclaredColumns, NewCard, NewQuestion, NewWorkNode, WorkEdgeKind, WorkGraph,
+        WorkLimits,
     };
 
-    let data = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("owned data");
     let mut cascade = hylla_config::Cascade::new();
     hylla_config::push_shipped_defaults(&mut cascade).expect("definitions");
-    let path = camino::Utf8PathBuf::from_path_buf(data.path().join("work.db")).expect("path");
+    assert_eq!(hylla_fe_api::DEVELOPER, "developer", "fixture person");
+    let settings_path =
+        camino::Utf8PathBuf::from_path_buf(data.join("settings.db")).expect("owned settings path");
+    let settings = hylla_settings::SettingsDb::open(&settings_path)
+        .await
+        .expect("owned settings");
+    cascade.push(settings.declared_layer().await.expect("owned declarations"));
+    cascade.push(hylla_config::Layer::from_env());
+    let columns = settings
+        .vocab_column_list(None)
+        .await
+        .expect("declared columns");
+    let columns = DeclaredColumns::new(columns.items.iter().map(|column| column.name.as_str()))
+        .expect("columns");
+    let path = camino::Utf8PathBuf::from_path_buf(data.join("work.db")).expect("path");
     let graph = WorkGraph::open_at(&path, &cascade)
         .await
         .expect("owned graph");
+    receipt_seed_keys_absent(&graph, prefix)
+        .await
+        .expect("refuse existing fixture keys before creating any fixture node");
     let card = graph
         .create_card(
             NewCard {
-                key: "realapp-received".into(),
+                key: prefix.into(),
                 author: Author::new("orch").expect("sender"),
-                title: "Receipt exposure".into(),
+                title: title.into(),
                 body: "Shared addressed details.".into(),
                 column: "backlog".into(),
                 to: vec!["developer".into()],
             },
-            &DeclaredColumns::new(["backlog"]).expect("columns"),
+            &columns,
         )
         .await
         .expect("card");
@@ -200,9 +223,9 @@ async fn real_app_addressed_bodies_record_received_without_graph_writes() {
         .ask(
             &card.id,
             NewQuestion {
-                key: "realapp-received-question".into(),
+                key: format!("{prefix}-question"),
                 author: Author::new("orch").expect("sender"),
-                title: "Receipt exposure".into(),
+                title: title.into(),
                 body: "Shared addressed details.".into(),
                 refs: Vec::new(),
                 to: vec!["developer".into()],
@@ -216,9 +239,9 @@ async fn real_app_addressed_bodies_record_received_without_graph_writes() {
     let comment = graph
         .create(
             NewWorkNode {
-                kind: WorkNodeKind::Comment,
-                key: "realapp-received-comment".into(),
-                author: Author::new("orch").expect("sender"),
+                kind: hylla_work::WorkNodeKind::Comment,
+                key: format!("{prefix}-comment"),
+                author: Author::new(comment_author).expect("comment author"),
                 body: "Visible but addressed to orch only.".into(),
                 to: vec!["orch".into()],
             },
@@ -226,6 +249,279 @@ async fn real_app_addressed_bodies_record_received_without_graph_writes() {
         )
         .await
         .expect("comment");
+    (cascade, graph, [card, question, comment])
+}
+
+async fn receipt_seed_keys_absent(
+    graph: &hylla_work::WorkGraph,
+    prefix: &str,
+) -> Result<(), String> {
+    use hylla_work::{WorkError, WorkNodeKind};
+    for (kind, key) in [
+        (WorkNodeKind::Card, prefix.to_owned()),
+        (WorkNodeKind::Question, format!("{prefix}-question")),
+        (WorkNodeKind::Comment, format!("{prefix}-comment")),
+    ] {
+        let id = graph.id_for(kind, &key).map_err(|e| e.to_string())?;
+        match graph.node(&id).await {
+            Err(WorkError::Storage(hylla_storage::StorageError::NodeNotFound { .. })) => {}
+            Ok(_) => return Err(format!("fixture key already exists: {key}")),
+            Err(error) => return Err(format!("cannot prevalidate fixture key {key}: {error}")),
+        }
+    }
+    Ok(())
+}
+
+const RECEIPT_SEED_ROOT: &str = "HYLLA_RECEIPT_SEED_ROOT";
+
+// Resolution is injected so the controls need no filesystem writes or cleanup.
+fn receipt_seed_root(
+    root: Option<&std::ffi::OsStr>,
+    scratch: Option<&std::ffi::OsStr>,
+    resolve: impl Fn(&std::path::Path) -> std::io::Result<std::path::PathBuf>,
+) -> Result<std::path::PathBuf, String> {
+    use std::path::{Component, Path};
+    let root = Path::new(root.ok_or("missing HYLLA_RECEIPT_SEED_ROOT")?);
+    let scratch = Path::new(scratch.ok_or("missing CASCADE_SCRATCH_ROOT")?);
+    for path in [root, scratch] {
+        if !path.is_absolute()
+            || path
+                .components()
+                .any(|part| matches!(part, Component::ParentDir | Component::CurDir))
+        {
+            return Err("seed and scratch roots must be absolute without traversal".into());
+        }
+    }
+    let resolved_scratch = resolve(scratch).map_err(|e| format!("resolve scratch: {e}"))?;
+    if resolved_scratch.as_os_str() != scratch.as_os_str() {
+        return Err("scratch root must be canonical without symlinks".into());
+    }
+    let allowed = resolved_scratch.join("hylla-lanetest-rcptmeta/data");
+    if root.as_os_str() != allowed.as_os_str() {
+        return Err("seed root must be exactly scratch/hylla-lanetest-rcptmeta/data".into());
+    }
+    let resolved = resolve(root).map_err(|e| format!("resolve seed: {e}"))?;
+    if resolved.as_os_str() != root.as_os_str() {
+        return Err("seed root contains a symlink or escapes the owned lane".into());
+    }
+    Ok(resolved)
+}
+
+#[test]
+fn receipt_seed_root_refuses_missing_relative_foreign_and_symlink_escape() {
+    use std::ffi::OsStr;
+    use std::path::{Path, PathBuf};
+    let owned = "/scratch/hylla-lanetest-rcptmeta/data";
+    let check = |root: Option<&str>, scratch: Option<&str>, resolved: &str| {
+        receipt_seed_root(root.map(OsStr::new), scratch.map(OsStr::new), |path| {
+            Ok(if path == Path::new("/scratch") {
+                PathBuf::from("/scratch")
+            } else {
+                PathBuf::from(resolved)
+            })
+        })
+    };
+    assert_eq!(
+        check(Some(owned), Some("/scratch"), owned),
+        Ok(PathBuf::from(owned))
+    );
+    for root in [
+        None,
+        Some("relative/receipt-simulator"),
+        Some("/scratch/hylla-lanetest-other/receipt-simulator"),
+        Some("/scratch/hylla-lanetest-rcptmeta"),
+        Some("/scratch/hylla-lanetest-rcptmeta/receipt-simulator"),
+        Some("/scratch/hylla-lanetest-rcptmeta/data/nested"),
+        Some("/scratch/hylla-lanetest-rcptmeta/data/"),
+        Some("/scratch/hylla-lanetest-rcptmeta/./data"),
+        Some("/scratch/hylla-lanetest-rcptmeta/../user-data"),
+        Some("/Users/person/Hylla"),
+    ] {
+        assert!(check(root, Some("/scratch"), owned).is_err(), "{root:?}");
+    }
+    assert!(check(Some(owned), None, owned).is_err());
+    assert!(check(Some(owned), Some("relative"), owned).is_err());
+    assert!(receipt_seed_root(
+        Some(OsStr::new(owned)),
+        Some(OsStr::new("/scratch")),
+        |path| {
+            Ok(if path == Path::new("/scratch") {
+                PathBuf::from("/actual-scratch")
+            } else {
+                PathBuf::from(owned)
+            })
+        }
+    )
+    .is_err());
+    assert!(check(Some(owned), Some("/scratch"), "/Users/person/Hylla").is_err());
+    assert!(check(
+        Some(owned),
+        Some("/scratch"),
+        "/scratch/hylla-lanetest-other/data"
+    )
+    .is_err());
+    assert!(receipt_seed_root(
+        Some(OsStr::new(owned)),
+        Some(OsStr::new("/scratch")),
+        |_| { Err(std::io::Error::from(std::io::ErrorKind::NotFound)) }
+    )
+    .is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn receipt_seed_keys_preserve_existing_state_and_refuse_each_collision() {
+    use hylla_work::{Author, NewQuestion, NewWorkNode, WorkEdgeKind, WorkLimits, WorkNodeKind};
+    let data = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("owned data");
+    let (cascade, graph, [card, question, comment]) =
+        addressed_receipt_scene(data.path(), "existing", "Keep existing state", "developer").await;
+    let mark = graph.high_water().await.expect("existing graph clock");
+    receipt_seed_keys_absent(&graph, "available")
+        .await
+        .expect("unrelated rows allowed");
+    assert!(receipt_seed_keys_absent(&graph, "existing")
+        .await
+        .expect_err("card collision")
+        .contains("fixture key already exists: existing"));
+    assert_eq!(graph.high_water().await.expect("unchanged clock"), mark);
+    graph
+        .ask(
+            &card.id,
+            NewQuestion {
+                key: "question-only-question".into(),
+                author: Author::new("orch").expect("sender"),
+                title: "Keep question".into(),
+                body: "Keep question body".into(),
+                refs: Vec::new(),
+                to: vec!["developer".into()],
+                terminal: None,
+            },
+            &WorkLimits::resolve(&cascade).expect("limits"),
+            &[],
+        )
+        .await
+        .expect("partial question state");
+    graph
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: "comment-only-comment".into(),
+                author: Author::new("developer").expect("author"),
+                body: "Keep comment body".into(),
+                to: vec!["orch".into()],
+            },
+            &[(WorkEdgeKind::On, card.id.clone())],
+        )
+        .await
+        .expect("partial comment state");
+    let mark = graph.high_water().await.expect("partial graph clock");
+    for (prefix, key) in [
+        ("question-only", "question-only-question"),
+        ("comment-only", "comment-only-comment"),
+    ] {
+        assert_eq!(
+            receipt_seed_keys_absent(&graph, prefix).await,
+            Err(format!("fixture key already exists: {key}"))
+        );
+    }
+    assert_eq!(
+        graph.high_water().await.expect("unchanged graph clock"),
+        mark
+    );
+    for node in [card, question, comment] {
+        let durable = graph.node(&node.id).await.expect("existing node retained");
+        assert_eq!(durable.uuid, node.uuid);
+        assert_eq!(durable.body, node.body);
+        assert_eq!(durable.sent_at, node.sent_at);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opt-in fixture write: requires HYLLA_RECEIPT_SEED_ROOT in owned rcptmeta scratch"]
+async fn seed_receipt_simulator_scene() {
+    let data = receipt_seed_root(
+        std::env::var_os(RECEIPT_SEED_ROOT).as_deref(),
+        std::env::var_os("CASCADE_SCRATCH_ROOT").as_deref(),
+        |path| std::fs::canonicalize(path),
+    )
+    .expect("refuse unsafe receipt seed root before writing");
+    let scratch = std::env::var_os("CASCADE_SCRATCH_ROOT").expect("declared scratch root");
+    assert!(
+        std::path::Path::new(&scratch)
+            .join(".hylla-scratch-root")
+            .is_file(),
+        "scratch root must carry its declaration marker"
+    );
+    assert!(data.is_dir(), "seed root must be an existing directory");
+    let marker = data
+        .parent()
+        .expect("lane directory")
+        .join(".hylla-lanetest");
+    assert_eq!(
+        std::fs::canonicalize(&marker).expect("owned lane marker"),
+        marker,
+        "lane marker must not be a symlink"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&marker)
+            .expect("lane marker")
+            .trim(),
+        "rcptmeta",
+        "refuse a foreign lane marker"
+    );
+    for name in ["work.db", "settings.db"] {
+        let path = data.join(name);
+        assert!(path.is_file(), "seed uses the app's existing {name}");
+        assert_eq!(
+            std::fs::canonicalize(&path).expect("owned database"),
+            path,
+            "refuse a symlinked fixture database"
+        );
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let sidecar = data.join(format!("{name}{suffix}"));
+            match std::fs::symlink_metadata(&sidecar) {
+                Ok(metadata) => assert!(
+                    metadata.file_type().is_file(),
+                    "refuse a symlink or non-file database sidecar"
+                ),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => panic!("cannot inspect database sidecar: {error}"),
+            }
+        }
+    }
+    let (_, graph, nodes) = addressed_receipt_scene(
+        &data,
+        "rcptmeta-simulator-received",
+        "Receipt simulator proof",
+        "developer",
+    )
+    .await;
+    let ids: Vec<_> = nodes.iter().map(|node| node.id.clone()).collect();
+    let receipts = graph
+        .receipts_of(&ids)
+        .await
+        .expect("initial receipt metadata");
+    assert!(receipts.values().all(Vec::is_empty), "never seed Received");
+    for ((kind, key), node) in [
+        ("card", "rcptmeta-simulator-received"),
+        ("question", "rcptmeta-simulator-received-question"),
+        ("comment", "rcptmeta-simulator-received-comment"),
+    ]
+    .into_iter()
+    .zip(nodes.iter())
+    {
+        println!("receipt simulator {kind}: key={key} id={}", node.id);
+    }
+    println!("receipt simulator data root: {}", data.display());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_addressed_bodies_record_received_without_graph_writes() {
+    use hylla_work::{ReceiptStage, WorkGraph, WorkNodeKind};
+    let data = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("owned data");
+    let (cascade, graph, [card, question, comment]) =
+        addressed_receipt_scene(data.path(), "realapp-received", "Receipt exposure", "orch").await;
+    let path = camino::Utf8PathBuf::from_path_buf(data.path().join("work.db")).expect("path");
     let mark = graph.high_water().await.expect("before graph clock");
     let mut sent_times = Vec::new();
     for id in [&card.id, &question.id, &comment.id] {
