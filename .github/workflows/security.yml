@@ -1,11 +1,11 @@
 # Dependency security: known vulnerabilities, malicious packages, yanked
 # crates, licences and sources, over every lockfile we ship.
 #
-# Its own workflow so it can also run DAILY: an advisory published against a
-# version we already pin arrives with no push, and a push-only check would
-# never see it. The daily run re-checks the default branch without re-running
-# the build tiers in ci.yml, and it writes the main-scoped caches a pull
-# request restores. A merge into main runs only the cache warm (DL-676 item 7).
+# Its own workflow so it can also run EVERY OTHER NIGHT: an advisory published
+# against a version we already pin arrives with no push, and a push-only check
+# would never see it. The scheduled run re-checks the default branch without
+# re-running the build tiers in ci.yml, and it writes the main-scoped caches a
+# pull request restores. A merge into main runs only the cache warm (DL-676 item 7).
 #
 # A PULL REQUEST RUNS THE SCAN ONLY WHEN ITS PATHS CAN CHANGE WHAT IT READS
 # (DL-675 item 2): a manifest, a lockfile, the scanners' configuration or a
@@ -26,8 +26,9 @@ name: security
 on:
     pull_request:
     schedule:
-        # Daily 04:30 UTC, clear of the weekly coverage run.
-        - cron: "30 4 * * *"
+        # Every other night (odd days of the month) 04:30 UTC, clear of the
+        # weekly coverage and cache-warm runs.
+        - cron: "30 4 */2 * *"
     workflow_dispatch:
 
 permissions: read-all
@@ -41,7 +42,7 @@ env:
     CARGO_INCREMENTAL: "0"
 
 jobs:
-    # The map's decision for a pull request; the daily and dispatched runs are
+    # The map's decision for a pull request; the scheduled and dispatched runs are
     # other events, which select every job.
     changes:
         name: changes (gate map)
@@ -61,7 +62,7 @@ jobs:
               with:
                   toolchain: 1.99.0
 
-            # The daily run on main saves it, so a pull request restores it. A
+            # The scheduled run on main saves it, so a pull request restores it. A
             # pull request never saves: its cache is scoped to its merge ref, no
             # other run restores it, and it would crowd the main one out of the
             # repository's cache budget.
@@ -101,7 +102,7 @@ jobs:
               with:
                   key: deps-security
                   cache-on-failure: true
-                  # As the changes job: only the daily and dispatched runs save.
+                  # As the changes job: only the scheduled and dispatched runs save.
                   save-if: ${{ github.event_name != 'pull_request' }}
 
             - name: Install osv-scanner + cargo-deny

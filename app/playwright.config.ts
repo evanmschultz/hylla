@@ -506,7 +506,9 @@ export default defineConfig({
     })),
     // WebKit, the engine the desktop app and the phone render with, for the
     // specs whose subject is scrolling and layout, where the engines differ,
-    // and for the console-collector controls that range WebKit's own reports.
+    // and for the console-collector controls that range WebKit's own reports;
+    // the guard specs every pull request's webkit-1280x800 run carries are
+    // held by E2E_PR_GUARD_SPECS in xtask/src/ci_job.rs.
     ...[
       [375, 667],
       [768, 1024],
@@ -514,7 +516,7 @@ export default defineConfig({
     ].map(([width, height]) => ({
       name: `webkit-${width}x${height}`,
       testMatch:
-        /(board-edit-stale-base|board-respond-stale|board-answer-reconcile|board-answer-header|board-picker-many|board-nesting|board-link-view|board-finder-narrow|board-search-dock|board-settings-request|board-columns-focus|board-way-back|resize-loop|board-card-actions|board-card-load-error|board-fold-keys|board-card-in-place|board-send-once|board-card-markdown|board-new-attachment|board-sort-filter|board-typed-line|console-errors|listen-refused|board-long-question|phone-compose|phone-files|phone-keyboard-bar|phone-keyboard-typing|phone-link-picker|phone-nav|phone-select-copy|phone-board-hold|phone-status-strip|phone-terminal-cover|phone-terminal-drag|phone-terminal-edit|phone-terminal-keys|phone-terminal-select|phone-terminal-typing|protocol-capture|settings-search|status-bar-path|terminal-cover-focus|zoom)\.spec\.ts$/,
+        /(board-edit-stale-base|board-respond-stale|board-answer-reconcile|board-answer-header|board-picker-many|board-nesting|board-link-view|board-finder-narrow|board-search-dock|board-settings-request|board-columns-focus|board-way-back|resize-loop|board-card-actions|board-card-load-error|board-fold-keys|board-card-in-place|board-send-once|board-card-markdown|board-new-attachment|board-sort-filter|board-typed-line|console-errors|listen-refused|board-long-question|phone-compose|phone-files|phone-keyboard-bar|phone-keyboard-typing|phone-link-picker|phone-nav|phone-select-copy|phone-board-hold|phone-status-strip|phone-terminal-cover|phone-terminal-drag|phone-terminal-edit|phone-terminal-keys|phone-terminal-select|phone-terminal-typing|protocol-capture|settings-search|settled-summary|status-bar-path|terminal-cover-focus|text-roles|zoom)\.spec\.ts$/,
       use: {
         ...devices["Desktop Safari"],
         viewport: { width, height },

@@ -388,7 +388,7 @@ pub const JOBS: &[Job] = &[
         per_push: true,
         tools: E2E_TOOLS,
     },
-    // By name only: every other night (DL-741), on dispatch, and called by the release before it
+    // By name only: weekly, Monday (DL-766), on dispatch, and called by the release before it
     // publishes. A local run of the whole matrix is `GATE_HEAVY=e2e` (`pnpm test:e2e`), once per
     // batch (DL-683).
     Job {
@@ -456,7 +456,7 @@ pub const UPSTREAM_ADVISORIES: &str = "upstream-advisories";
 pub const CACHE_WARM: &str = "cache-warm";
 /// The hosted browser tier on a pull request: one WebKit project (DL-716 item 3).
 pub const E2E: &str = "e2e";
-/// The whole browser matrix: every other night (DL-741), on dispatch, and before a release
+/// The whole browser matrix: weekly, Monday (DL-766), on dispatch, and before a release
 /// publishes (DL-716 item 3).
 pub const E2E_FULL: &str = "e2e-full";
 pub const E2E_FULL_WORKFLOW: &str = ".github/workflows/e2e-full.yml";
@@ -465,6 +465,16 @@ pub const E2E_FULL_WORKFLOW: &str = ".github/workflows/e2e-full.yml";
 /// whatever names match it, so a project renamed into or out of the pattern changes what a pull
 /// request runs with no error. [`e2e_project_problems`] holds it to `app/playwright.config.ts`.
 pub const E2E_PR_PROJECT: &str = "webkit-1280x800";
+/// The guard specs every pull request's [`E2E_PR_PROJECT`] run must carry. A spec the WebKit
+/// projects' `testMatch` does not name runs only in the every-other-night matrix, so a pull
+/// request could break what it guards and land green (DL-732 item 1). [`e2e_project_problems`]
+/// holds each stem to the config's alternation and to its spec file.
+pub const E2E_PR_GUARD_SPECS: [&str; 4] = [
+    "settled-summary",
+    "text-roles",
+    "console-errors",
+    "board-way-back",
+];
 
 /// The Playwright configs `pnpm test:e2e` runs, in order. The full job runs every project of
 /// each config. A pull request narrows only the main config to [`E2E_PR_PROJECT`] and runs the
@@ -810,7 +820,7 @@ pub fn e2e_parity_problems(root: &Path) -> Vec<String> {
         Err(why) => out.push(format!("app/package.json: {why}")),
     }
     match std::fs::read_to_string(root.join(PLAYWRIGHT_CONFIG)) {
-        Ok(src) => out.extend(e2e_project_problems(&src)),
+        Ok(src) => out.extend(e2e_project_problems(root, &src)),
         Err(e) => out.push(format!("{PLAYWRIGHT_CONFIG}: {e}")),
     }
     match std::fs::read_to_string(root.join(E2E_BINS)) {
@@ -852,12 +862,40 @@ fn webkit_projects(src: &str) -> std::result::Result<Vec<String>, String> {
             names.push(format!("webkit-{w}x{h}"));
         }
     }
-    let body = &src[at..];
-    let body = &body[..body.find("}))").unwrap_or(body.len())];
-    if !body.contains("devices[\"Desktop Safari\"]") {
+    if !webkit_project_body(src, at).contains("devices[\"Desktop Safari\"]") {
         return Err("the `webkit-` projects do not use `devices[\"Desktop Safari\"]`".to_owned());
     }
     Ok(names)
+}
+
+/// The WebKit project object `src` maps each size onto, from [`WEBKIT_TEMPLATE`] at `at` to the
+/// map's close, so a read of its fields never reaches a later project.
+fn webkit_project_body(src: &str, at: usize) -> &str {
+    let body = &src[at..];
+    &body[..body.find("}))").unwrap_or(body.len())]
+}
+
+/// The spec stems the WebKit projects' `testMatch` alternation names (`/(a|b)\.spec\.ts$/`), or
+/// why they cannot be read.
+fn webkit_spec_stems(src: &str) -> std::result::Result<Vec<String>, String> {
+    let at = src
+        .find(WEBKIT_TEMPLATE)
+        .ok_or_else(|| format!("no `{WEBKIT_TEMPLATE}` project template"))?;
+    let alternation = webkit_project_body(src, at)
+        .split_once("testMatch:")
+        .and_then(|(_, rest)| rest.split_once("/("))
+        .and_then(|(_, rest)| rest.split_once(")\\.spec\\.ts$/"))
+        .map(|(alt, _)| alt)
+        .ok_or("the `webkit-` projects have no `testMatch: /(…)\\.spec\\.ts$/` alternation")?;
+    let stems: Vec<String> = alternation
+        .split('|')
+        .map(str::trim)
+        .map(str::to_owned)
+        .collect();
+    if stems.iter().any(String::is_empty) {
+        return Err("the `webkit-` projects' `testMatch` alternation has an empty stem".to_owned());
+    }
+    Ok(stems)
 }
 
 /// The names in `src`'s `CHROMIUM_VIEWPORTS` list.
@@ -876,8 +914,9 @@ fn chromium_projects(src: &str) -> Vec<String> {
 
 /// Where [`E2E_PR_PROJECT`] is not exactly one WebKit project of `src` (app/playwright.config.ts):
 /// a name no WebKit project carries runs something else or nothing, and a Chromium project of the
-/// same name would run Chromium on the pull request too.
-pub fn e2e_project_problems(src: &str) -> Vec<String> {
+/// same name would run Chromium on the pull request too. Each of [`E2E_PR_GUARD_SPECS`] must be
+/// named by the WebKit `testMatch` and exist as a spec file under `root`.
+pub fn e2e_project_problems(root: &Path, src: &str) -> Vec<String> {
     let mut out = Vec::new();
     match webkit_projects(src) {
         Err(why) => out.push(format!(
@@ -895,6 +934,32 @@ pub fn e2e_project_problems(src: &str) -> Vec<String> {
             "{PLAYWRIGHT_CONFIG}: a Chromium project is named {E2E_PR_PROJECT}, so the pull \
              request would run Chromium too"
         ));
+    }
+    match webkit_spec_stems(src) {
+        Err(why) => out.push(format!(
+            "{PLAYWRIGHT_CONFIG}: {why}, so the guard specs {E2E_PR_GUARD_SPECS:?} cannot be \
+             read as run by the pull request's project {E2E_PR_PROJECT}"
+        )),
+        Ok(stems) => {
+            for guard in E2E_PR_GUARD_SPECS {
+                if !stems.iter().any(|s| s == guard) {
+                    out.push(format!(
+                        "{PLAYWRIGHT_CONFIG}: the WebKit `testMatch` does not name {guard}, so \
+                         the pull request's project {E2E_PR_PROJECT} does not run that guard \
+                         spec (E2E_PR_GUARD_SPECS in xtask/src/ci_job.rs)"
+                    ));
+                }
+            }
+        }
+    }
+    for guard in E2E_PR_GUARD_SPECS {
+        let spec = format!("app/tests/e2e/{guard}.spec.ts");
+        if !root.join(&spec).is_file() {
+            out.push(format!(
+                "{spec}: missing, and E2E_PR_GUARD_SPECS in xtask/src/ci_job.rs names it as a \
+                 guard every pull request runs"
+            ));
+        }
     }
     out
 }
@@ -2693,13 +2758,17 @@ pub(crate) mod tests {
 
     /// The pull request's project name is read against app/playwright.config.ts: a WebKit project
     /// of that size must exist under the `webkit-` template, with WebKit's device, and no Chromium
-    /// project may carry the name. Each mutation below is red, and red through the lint's parity
-    /// check, not only through this function.
+    /// project may carry the name, and its `testMatch` must name every guard spec. Each mutation
+    /// below is red, and red through the lint's parity check, not only through this function.
     #[test]
     fn the_pull_request_project_is_held_to_the_playwright_config() {
         let src = std::fs::read_to_string(root().join("app/playwright.config.ts")).unwrap();
-        assert_eq!(e2e_project_problems(&src), Vec::<String>::new());
+        assert_eq!(e2e_project_problems(&root(), &src), Vec::<String>::new());
         for (from, to) in [
+            ("|settled-summary|", "|"),
+            ("|text-roles|", "|"),
+            ("|console-errors|", "|"),
+            ("|board-way-back|", "|"),
             (
                 "name: `webkit-${width}x${height}`",
                 "name: `safari-${width}x${height}`",
@@ -2711,18 +2780,18 @@ pub(crate) mod tests {
             ),
             ("devices[\"Desktop Safari\"]", "devices[\"Desktop Chrome\"]"),
         ] {
+            assert_eq!(
+                src.matches(from).count(),
+                1,
+                "{from}: must occur exactly once"
+            );
             let mutated = src.replacen(from, to, 1);
             assert_ne!(mutated, src, "{from}: the mutation must apply");
             assert!(
-                !e2e_project_problems(&mutated).is_empty(),
+                !e2e_project_problems(&root(), &mutated).is_empty(),
                 "{from} -> {to} passed"
             );
-            let d = tempfile::tempdir().unwrap();
-            for f in ["app/package.json", "app/tests/e2e-bins.ts"] {
-                let to = d.path().join(f);
-                std::fs::create_dir_all(to.parent().unwrap()).unwrap();
-                std::fs::copy(root().join(f), to).unwrap();
-            }
+            let d = parity_root(&E2E_PR_GUARD_SPECS);
             std::fs::write(d.path().join("app/playwright.config.ts"), &mutated).unwrap();
             let p = e2e_parity_problems(d.path());
             assert!(
@@ -2730,7 +2799,51 @@ pub(crate) mod tests {
                 "{from}: {p:?}"
             );
         }
-        assert!(!e2e_project_problems("").is_empty());
+        assert!(!e2e_project_problems(&root(), "").is_empty());
+    }
+
+    /// A tempdir holding the files the parity check reads (the real config, package.json and
+    /// e2e-bins.ts) plus the `guards` spec files, so a test removes exactly what it means to.
+    fn parity_root(guards: &[&str]) -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        let specs: Vec<String> = guards
+            .iter()
+            .map(|g| format!("app/tests/e2e/{g}.spec.ts"))
+            .collect();
+        for f in [
+            "app/package.json",
+            "app/tests/e2e-bins.ts",
+            PLAYWRIGHT_CONFIG,
+        ]
+        .into_iter()
+        .chain(specs.iter().map(String::as_str))
+        {
+            let to = d.path().join(f);
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            std::fs::copy(root().join(f), to).unwrap();
+        }
+        d
+    }
+
+    /// A guard spec the WebKit `testMatch` names but whose file is gone is red on its own
+    /// problem, distinct from the project problems; the same root with every file is clean.
+    #[test]
+    fn a_missing_guard_spec_file_is_red() {
+        let src = std::fs::read_to_string(root().join(PLAYWRIGHT_CONFIG)).unwrap();
+        let clean = parity_root(&E2E_PR_GUARD_SPECS);
+        assert_eq!(
+            e2e_project_problems(clean.path(), &src),
+            Vec::<String>::new()
+        );
+        let missing = E2E_PR_GUARD_SPECS[0];
+        let d = parity_root(&E2E_PR_GUARD_SPECS[1..]);
+        let want = format!("app/tests/e2e/{missing}.spec.ts: missing");
+        let p = e2e_project_problems(d.path(), &src);
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert!(p[0].starts_with(&want), "{p:?}");
+        assert!(!p[0].contains(E2E_PR_PROJECT), "{p:?}");
+        let parity = e2e_parity_problems(d.path());
+        assert!(parity.iter().any(|m| m.starts_with(&want)), "{parity:?}");
     }
 
     /// The whole matrix still has a home (DL-716 item 3): `e2e-full`, registered to its own
@@ -2848,7 +2961,7 @@ pub(crate) mod tests {
     }
 
     /// DL-440, DL-675 item 2: a docs-only change runs no job at all; the security scans run
-    /// daily, whatever changed.
+    /// every other night, whatever changed.
     #[test]
     fn a_docs_only_change_selects_no_job() {
         assert_eq!(names(&["docs/HANDOFF.md"]), Vec::<&str>::new());

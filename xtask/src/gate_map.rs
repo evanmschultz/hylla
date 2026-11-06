@@ -1000,8 +1000,8 @@ impl PathJob {
 }
 
 /// DL-675 item 2: a pull request whose paths cannot change what the scans read does not run them.
-/// The scheduled daily run is any other event, so it selects every job and still catches an
-/// advisory published with no change.
+/// The scheduled run, every other night, is any other event, so it selects every job and still
+/// catches an advisory published with no change.
 pub const PATH_JOBS: &[PathJob] = &[PathJob {
     job: "deps-security",
     names: &[
@@ -1039,7 +1039,7 @@ pub const NOT_MAPPED: &[(&str, &str)] = &[
     ),
     (
         "e2e-full",
-        "every other night (DL-741), on dispatch, and before a release publishes: the whole \
+        "weekly (DL-766), on dispatch, and before a release publishes: the whole \
          browser matrix (DL-716 item 3)",
     ),
 ];
@@ -1160,7 +1160,7 @@ pub fn local_decisions(
                         if job == ci_job::E2E {
                             format!(
                                 "; the pull request runs {} only, and the whole matrix runs \
-                                 locally once per batch (DL-683) and every other night in {} (DL-741)",
+                                 locally once per batch (DL-683) and weekly in {} (DL-766)",
                                 ci_job::E2E_PR_PROJECT,
                                 ci_job::E2E_FULL
                             )
@@ -3838,7 +3838,8 @@ mod tests {
     }
 
     /// DL-675 item 2 for the security scans: a pull request runs them only when it changes what
-    /// they read, or when the map cannot place a path; the daily run is another event and runs them.
+    /// they read, or when the map cannot place a path; the scheduled run is another event and runs
+    /// them.
     #[test]
     fn deps_security_runs_only_on_what_the_scanners_read() {
         let pkgs = real();
@@ -3910,6 +3911,11 @@ mod tests {
         assert_eq!(sel("crates/hylla-storage/src/lib.rs"), "true");
         assert_eq!(sel("docs/notes.md"), "false");
         assert_eq!(sel(".claude/tools/lanes.py"), "false");
+        // The config holds which guard specs the pull request's project runs, and the lint's
+        // parity check holds it to `ci_job::E2E_PR_GUARD_SPECS`: a change to it runs both.
+        let config = outputs(&pkgs, &of(&pkgs, &["app/playwright.config.ts"]));
+        assert_eq!(config["e2e"], "true");
+        assert_eq!(config["lint"], "true");
         assert_eq!(hosted_job(Tier::E2e), Some("e2e"));
     }
 

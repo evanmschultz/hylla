@@ -1735,11 +1735,11 @@ pub fn warm_prefix_problems(sources: &[(&str, &str)]) -> Vec<String> {
     out
 }
 
-/// What security.yml's caches save under: only the daily and dispatched runs, on main.
+/// What security.yml's caches save under: only the scheduled and dispatched runs, on main.
 const SAVE_OFF_PULL_REQUESTS: &str = "${{ github.event_name != 'pull_request' }}";
 
-/// security.yml runs on main daily, so its caches are main-scoped and a pull request restores
-/// them; a pull request that saved would write a cache only its own merge ref can read.
+/// security.yml runs on main every other night, so its caches are main-scoped and a pull
+/// request restores them; a pull request that saved would write a cache only its own merge ref can read.
 pub fn security_cache_problems(src: &str) -> Vec<String> {
     let Ok(wf) = parse(src) else {
         return vec![format!("{} does not parse", ci_job::SECURITY_WORKFLOW)];
@@ -1759,7 +1759,7 @@ pub fn security_cache_problems(src: &str) -> Vec<String> {
         .collect()
 }
 
-/// The events the whole browser matrix runs on (DL-716 item 3): every other night (DL-741), on
+/// The events the whole browser matrix runs on (DL-716 item 3): weekly, Monday (DL-766), on
 /// dispatch, and when the release calls it before publishing. Never a pull request or a push: a pull request runs one
 /// WebKit project in ci.yml.
 const E2E_FULL_EVENTS: [&str; 3] = ["schedule", "workflow_call", "workflow_dispatch"];
@@ -1785,7 +1785,7 @@ pub fn e2e_full_problems(src: Option<&str>) -> Vec<String> {
             if ev != E2E_FULL_EVENTS {
                 out.push(format!(
                     "{f}: runs on {ev:?}; the whole matrix runs on exactly {E2E_FULL_EVENTS:?}: \
-                     every other night (DL-741), on dispatch, and when the release calls it \
+                     weekly, Monday (DL-766), on dispatch, and when the release calls it \
                      (DL-716 item 3)"
                 ));
             }
@@ -1799,19 +1799,20 @@ pub fn e2e_full_problems(src: Option<&str>) -> Vec<String> {
         .collect();
     if crons.len() != 1 {
         out.push(format!(
-            "{f}: carries {} cron lines; the whole matrix runs on one schedule, every other \
-             night (DL-741)",
+            "{f}: carries {} cron lines; the whole matrix runs on one schedule, weekly on \
+             Monday (DL-766 item 2)",
             crons.len()
         ));
     }
     for c in &crons {
         let fields: Vec<&str> = c.split_whitespace().collect();
         let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-        let every_other_night = matches!(fields.as_slice(), [m, h, "*/2", "*", "*"]
+        let weekly_monday = matches!(fields.as_slice(), [m, h, "*", "*", "1"]
             if number(m) && number(h));
-        if !every_other_night {
+        if !weekly_monday {
             out.push(format!(
-                "{f}: cron `{c}` does not run every other night; write `M H */2 * *` (DL-741)"
+                "{f}: cron `{c}` does not run weekly on Monday; write `M H * * 1` \
+                 (DL-766 item 2)"
             ));
         }
     }
@@ -2119,6 +2120,12 @@ mod tests {
         ] {
             std::fs::create_dir_all(root.join(f).parent().unwrap()).unwrap();
             std::fs::copy(crate::workspace_root().unwrap().join(f), root.join(f)).unwrap();
+        }
+        // The pull request's guard specs must exist beside the config that names them.
+        for guard in crate::ci_job::E2E_PR_GUARD_SPECS {
+            let f = format!("app/tests/e2e/{guard}.spec.ts");
+            std::fs::create_dir_all(root.join(&f).parent().unwrap()).unwrap();
+            std::fs::copy(crate::workspace_root().unwrap().join(&f), root.join(&f)).unwrap();
         }
         let clean = scan(root).unwrap();
         assert!(clean.is_empty(), "the copy is not clean: {clean:?}");
@@ -3072,13 +3079,13 @@ mod tests {
         );
     }
 
-    /// DL-716 item 3, DL-741: the whole matrix runs every other night, on dispatch, and when the
-    /// release calls it, never on a pull request or a push. A weekly or nightly cron is red. Its
+    /// DL-716 item 3, DL-766 item 2: the whole matrix runs weekly on Monday, on dispatch, and when
+    /// the release calls it, never on a pull request or a push. Any other cadence is red. Its
     /// concurrency group is its own: a called workflow sees the caller's name in
     /// `github.workflow`, so a group built from it would join the release's group. Each mutation
     /// is red, and red through the lint's scan.
     #[test]
-    fn the_full_matrix_runs_every_other_night_on_dispatch_and_when_called() {
+    fn the_full_matrix_runs_weekly_on_dispatch_and_when_called() {
         let src = real(ci_job::E2E_FULL_WORKFLOW);
         assert_eq!(e2e_full_problems(Some(&src)), Vec::<String>::new());
         assert!(!e2e_full_problems(None).is_empty(), "a missing file is red");
@@ -3095,12 +3102,13 @@ mod tests {
             ),
             ("    workflow_call:\n", "", "workflow_call"),
             ("    workflow_dispatch:\n", "", "workflow_dispatch"),
-            ("\"0 6 */2 * *\"", "\"0 6 * * 1\"", "every other night"),
-            ("\"0 6 */2 * *\"", "\"0 6 * * *\"", "every other night"),
-            ("\"0 6 */2 * *\"", "\"0 6 */3 * *\"", "every other night"),
+            ("\"0 6 * * 1\"", "\"0 6 */2 * *\"", "weekly on Monday"),
+            ("\"0 6 * * 1\"", "\"0 6 * * *\"", "weekly on Monday"),
+            ("\"0 6 * * 1\"", "\"0 6 * * 2\"", "weekly on Monday"),
+            ("\"0 6 * * 1\"", "\"0 6 1 * 1\"", "weekly on Monday"),
             (
-                "        - cron: \"0 6 */2 * *\"\n",
-                "        - cron: \"0 6 */2 * *\"\n        - cron: \"0 7 */2 * *\"\n",
+                "        - cron: \"0 6 * * 1\"\n",
+                "        - cron: \"0 6 * * 1\"\n        - cron: \"0 7 * * 1\"\n",
                 "one",
             ),
             (
