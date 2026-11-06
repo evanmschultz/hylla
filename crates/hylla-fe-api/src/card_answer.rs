@@ -154,7 +154,10 @@ pub enum CardAnswerError {
     /// A Deny's reason is, once trimmed, the very words a refused late yes
     /// records. Refused before anything is recorded: such a denial would read
     /// as a late yes to the asker and on the card.
-    #[error("These words are kept for a refused late yes. Please word your reason another way.")]
+    #[error(
+        "Hylla uses these exact words when an approval comes too late. Please write your reason \
+         in other words."
+    )]
     DenyReasonReserved,
     /// What an approved setting needs could not be made ready, so nothing
     /// was applied and the request stays open.

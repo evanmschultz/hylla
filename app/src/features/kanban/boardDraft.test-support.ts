@@ -47,6 +47,11 @@ export class DraftBoard {
   gone = false;
   /** Set while the card is archived: a save is refused, nothing written. */
   archived = false;
+  /**
+   * The most characters a draft may hold, as the desktop's declared body
+   * limit; `null` for no limit a test reaches.
+   */
+  max: number | null = null;
 
   /** Removes a draft, as another device does once it sends it. */
   deleteDraft(target: DraftTarget): void {
@@ -125,6 +130,13 @@ export class DraftBoard {
             outcome: "archived",
             message: "This card is archived. Unarchive it to keep writing.",
           };
+        }
+        // Checked after the card and before the version, as
+        // `hylla_work::WorkGraph::draft_save` does; blank text is never sized.
+        const text = r.text as string;
+        const chars = [...text].length;
+        if (this.max !== null && text.trim() !== "" && chars > this.max) {
+          return { outcome: "too_long", chars, max: this.max };
         }
         const t = target(r);
         const now = this.read(t);

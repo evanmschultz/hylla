@@ -761,6 +761,22 @@ interface DockShape {
 const DOCK_WHAT = "comment box";
 
 /**
+ * Tells the card whether the box holds words not yet sent, and that it holds
+ * none once the box goes: a box that is empty has nothing for a stale thread
+ * to hold back.
+ */
+function useReportUnsent(
+  text: string,
+  onUnsent: ((has: boolean) => void) | undefined,
+): void {
+  const has = text.trim() !== "";
+  useEffect(() => {
+    onUnsent?.(has);
+  }, [has, onUnsent]);
+  useEffect(() => () => onUnsent?.(false), [onUnsent]);
+}
+
+/**
  * The pinned box replying to one question. `closed` is a question that was
  * replied to or withdrawn while this box held other text: the box stays, with
  * the text still in it, and says so instead of offering to send. Who closed
@@ -773,6 +789,7 @@ function AnswerForm({
   question,
   threadHeld,
   threadStale,
+  onUnsent,
   headingId,
   client,
   onAnswered,
@@ -794,6 +811,8 @@ function AnswerForm({
   question: KanbanQuestion;
   threadHeld: boolean;
   threadStale: boolean;
+  /** Told whether the box holds words not yet sent. */
+  onUnsent?: (has: boolean) => void;
   /** Who the reply goes to unless the person picks otherwise. */
   defaultTo: readonly string[];
   /** Who a pick kept on the device goes to on the card as it is now. */
@@ -837,6 +856,7 @@ function AnswerForm({
   const [text, setText, draftSent] = useFieldDraft(
     answerDraftKey(cardId, question.id),
   );
+  useReportUnsent(text, onUnsent);
   const closed = threadHeld && question.answers.length > 0;
   const [state, setState] = useState<AnswerState>({ kind: "idle" });
   // Files saved on the desktop for this reply, sent with it.
@@ -1946,6 +1966,7 @@ function CommentForm({
   reads,
   misses,
   threadReady,
+  onUnsent,
   client,
   onSaved,
   onSending,
@@ -1962,6 +1983,8 @@ function CommentForm({
   reads: number;
   misses: number;
   threadReady: boolean;
+  /** Told whether the box holds words not yet sent. */
+  onUnsent?: (has: boolean) => void;
   /** The comment landed, as this node, to `sentTo`, so the board is stale. */
   onSaved: (
     nodeId: string,
@@ -1985,6 +2008,7 @@ function CommentForm({
   choices: readonly string[];
 }): ReactElement {
   const [text, setText, draftSent] = useFieldDraft(commentDraftKey(cardId));
+  useReportUnsent(text, onUnsent);
   const [files, setFiles] = useState<SavedAttachment[]>([]);
   const [links, setLinks] = useKeptLinks(commentDraftKey(cardId));
   // Kept on the board too, so every device the person uses opens it (DL-738).
@@ -3672,6 +3696,9 @@ export function KanbanCardDetail({
   );
   const board = card !== null && isBoardCard(card);
   const [pressed, setPressed] = useState<PressedDecision | null>(null);
+  // Whether the pinned box holds words not yet sent: only then does a thread
+  // being brought up to date hold anything back, so only then is it said.
+  const [unsent, setUnsent] = useState(false);
   const found = decisionFound(card, pressed);
   const savedText =
     (saved !== null && saved.cardId === card?.id ? saved.text : null) ?? found;
@@ -4880,7 +4907,7 @@ export function KanbanCardDetail({
                   className="py-1"
                 />
               )}
-              {card.thread_stale === true && (
+              {card.thread_stale === true && unsent && (
                 <p
                   role="status"
                   data-testid="kanban-thread-stale"
@@ -4898,6 +4925,7 @@ export function KanbanCardDetail({
                   question={replyTo}
                   threadHeld={threadHeld}
                   threadStale={card.thread_stale === true}
+                  onUnsent={setUnsent}
                   headingId={replyName?.id ?? titleId}
                   client={client}
                   onAnswered={(outcome, text, to, said) =>
@@ -4939,6 +4967,7 @@ export function KanbanCardDetail({
                   cardId={card.id}
                   cardTitle={title}
                   threadReady={threadHeld && card.thread_stale !== true}
+                  onUnsent={setUnsent}
                   reads={reads}
                   misses={misses}
                   client={client}

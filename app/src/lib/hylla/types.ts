@@ -1511,13 +1511,15 @@ export interface KanbanDraft extends DraftTarget {
  * nothing was written; `current` is what is there now. `gone`: the card was
  * deleted, so no draft for it is kept; nothing was written. `archived`: the
  * card is archived, so nothing is written until it is unarchived; `message`
- * is what the person reads.
+ * is what the person reads. `too_long`: the text is `chars` characters, over
+ * the `max` a draft may hold; nothing was written.
  */
 export type DraftSaveOutcome =
   | { outcome: "saved"; draft: KanbanDraft }
   | { outcome: "stale"; current?: KanbanDraft }
   | { outcome: "gone" }
-  | { outcome: "archived"; message: string };
+  | { outcome: "archived"; message: string }
+  | { outcome: "too_long"; chars: number; max: number };
 
 /** What a draft removal did — mirror of `hylla_fe_api::drafts::DraftClearOutcome`. */
 export type DraftClearOutcome =

@@ -1336,7 +1336,8 @@ async fn a_deny_typed_as_the_time_refusal_is_refused_and_writes_nothing() {
     );
     assert_eq!(
         refused.to_string(),
-        "These words are kept for a refused late yes. Please word your reason another way."
+        "Hylla uses these exact words when an approval comes too late. Please write your reason \
+         in other words."
     );
     let settings = fixture.settings().await;
     assert_eq!(
