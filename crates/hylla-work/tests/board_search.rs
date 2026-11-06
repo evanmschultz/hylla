@@ -396,8 +396,13 @@ async fn keyword_search_reads_past_the_index_page_and_reports_every_cut() {
     assert_eq!(all.cards.len(), 45, "no limit asked, none applied");
     assert!(!all.truncated && all.next_cursor.is_none());
 
-    // The work counted is the work done: every index hit on every page, and
-    // every row of the board, read once.
+    // The work counted is the work done: every index hit on every page. A
+    // last word still being typed stands for every word on the board it
+    // begins, so "egret" reads every row and edge of the board, once. Ended
+    // by a space, "egret " is a whole word: it reads every card's compact
+    // facts, one row a card, and the threads of the cards it hits, and counts
+    // exactly those. The count of every node and edge is kept for the typing
+    // case alone, because the whole word no longer reads the whole board.
     {
         use futures::TryStreamExt;
         use hylla_model::{EdgeQuery, NodeQuery};
@@ -424,6 +429,24 @@ async fn keyword_search_reads_past_the_index_page_and_reports_every_cut() {
             nodes.len() + edges.len(),
             "{:?}",
             all.report
+        );
+
+        let whole = work
+            .search_board(&search(keyword("egret ")), None)
+            .await
+            .expect("whole word");
+        assert_eq!(whole.matched, 45);
+        assert_eq!(whole.report.keyword_hits_read, 45, "{:?}", whole.report);
+        let hit: Vec<hylla_model::NodeId> = whole.cards.iter().map(|c| c.id.clone()).collect();
+        let threads = work
+            .cards_thread_head_at(&hit, whole.at)
+            .await
+            .expect("the hit cards' threads");
+        assert_eq!(
+            whole.report.board_rows_read,
+            whole.report.on_board + threads.rows_read(),
+            "{:?}",
+            whole.report
         );
     }
 

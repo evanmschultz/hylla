@@ -736,18 +736,7 @@ impl SqliteStorage {
             snapshot: Some(SnapshotPredicate::At(at)),
             ..EdgeQuery::default()
         });
-        // Left usable, `version_start` makes the planner prefer a range over every
-        // edge to the primary key's seek on `from_id`.
-        let step_clauses: Vec<String> = edge_clauses
-            .iter()
-            .map(|clause| {
-                if clause == "version_start <= ?" {
-                    "+version_start <= ?".to_owned()
-                } else {
-                    clause.clone()
-                }
-            })
-            .collect();
+        let step_clauses = pinned_start_not_seekable(&edge_clauses);
         let live = Value::Integer(at.value());
         let mut params = Vec::new();
         // The seek on an index's end key sits behind each relation's own predicates.
@@ -2267,9 +2256,30 @@ fn bulk_edge_keyset_read(
     if incoming {
         read.table = "edges INDEXED BY idx_edges_into";
         read.keys = vec!["to_id", "from_id", "edge_family", "relation_kind"];
+    } else {
+        // The primary key leads with `from_id` and orders the keys, so each window
+        // seeks its sources and needs no sort.
+        read.clauses = pinned_start_not_seekable(&read.clauses);
     }
     read.restrict_to_identities(ids);
     read
+}
+
+/// `clauses` with a pinned read's `version_start <= ?` bound kept out of index
+/// choice. Left usable, it makes the planner prefer a range over every edge of
+/// the scope, through `idx_edges_opened`, to the primary key's seek on `from_id`:
+/// each statement then reads the whole scope and sorts what it keeps.
+fn pinned_start_not_seekable(clauses: &[String]) -> Vec<String> {
+    clauses
+        .iter()
+        .map(|clause| {
+            if clause == "version_start <= ?" {
+                "+version_start <= ?".to_owned()
+            } else {
+                clause.clone()
+            }
+        })
+        .collect()
 }
 
 /// Whether `pred` can select more than one window of one identity, which is
@@ -4914,6 +4924,284 @@ mod tests {
             steps < 1_000_000,
             "bulk incoming drain used {steps} VM steps"
         );
+    }
+
+    /// The VM steps of the statements a drain just issued, each run again on the
+    /// same file, so a read through the stream's own window state is measured.
+    async fn issued_vm_steps(storage: &SqliteStorage) -> i32 {
+        let statements = take_issued_statements();
+        let params = take_issued_params();
+        assert_eq!(statements.len(), params.len());
+        storage
+            .conn
+            .with_read(move |conn| {
+                let mut steps = 0;
+                for (sql, bound) in statements.iter().zip(&params) {
+                    let mut statement = conn.prepare(sql)?;
+                    let mut rows = statement.query(rusqlite::params_from_iter(bound.iter()))?;
+                    while rows.next()?.is_some() {}
+                    drop(rows);
+                    steps += statement.get_status(rusqlite::StatementStatus::VmStep);
+                }
+                Ok(steps)
+            })
+            .await
+            .expect("replay")
+    }
+
+    /// A pinned outgoing drain with no kind filter seeks its sources, so it costs
+    /// what its own edges cost, whatever else the scope holds, and returns each of
+    /// them once. Red while every statement walked all the scope's edges through
+    /// `idx_edges_opened` and sorted what it kept: a thread read's outgoing step
+    /// then cost a million VM steps per chunk.
+    #[tokio::test]
+    async fn a_bulk_outgoing_drain_costs_its_own_edges_not_the_scope() {
+        use futures::TryStreamExt;
+
+        const SOURCES: usize = 4 * CHUNK;
+        const NOISE: usize = 8 * SOURCES;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let at = Snapshot::committed(1).expect("pin");
+        let id = |key: &str| NodeIdBuilder::new(&artifact).segment(key).build();
+        let sources: Vec<NodeId> = (0..SOURCES)
+            .map(|n| id(&format!("source-{n:05}")))
+            .collect();
+        let expected: std::collections::BTreeSet<(NodeId, NodeId)> = (0..SOURCES)
+            .map(|n| {
+                (
+                    id(&format!("source-{n:05}")),
+                    id(&format!("target-{:03}", n % 16)),
+                )
+            })
+            .collect();
+
+        let mut steps = Vec::new();
+        for (label, noise) in [("alone", 0), ("among others", NOISE)] {
+            let storage = store().await;
+            let mut nodes = Vec::new();
+            let mut edges = Vec::new();
+            for n in 0..16 {
+                nodes.push(make_node(&artifact, &format!("target-{n:03}"), at.value()));
+            }
+            for n in 0..SOURCES {
+                let key = format!("source-{n:05}");
+                nodes.push(make_node(&artifact, &key, at.value()));
+                edges.push(edge_between(
+                    &artifact,
+                    &key,
+                    &format!("target-{:03}", n % 16),
+                    at.value(),
+                ));
+            }
+            for n in 0..noise {
+                let key = format!("noise-{n:05}");
+                nodes.push(make_node(&artifact, &key, at.value()));
+                edges.push(edge_between(
+                    &artifact,
+                    &key,
+                    &format!("target-{:03}", n % 16),
+                    at.value(),
+                ));
+            }
+            let mut changes = make_changeset(scope.clone(), nodes);
+            changes.edges = edges;
+            storage.apply(changes).await.expect("fixture");
+
+            let rows: Vec<Edge> = storage
+                .edges_by_ids_at(&scope, &sources, false, &[], at)
+                .try_collect()
+                .await
+                .expect(label);
+            let read: std::collections::BTreeSet<(NodeId, NodeId)> = rows
+                .iter()
+                .map(|edge| (edge.from.clone(), edge.to.clone()))
+                .collect();
+            assert_eq!(rows.len(), SOURCES, "{label}: each edge once");
+            assert_eq!(read, expected, "{label}: every edge out");
+
+            let read = storage.edges_by_ids_at(&scope, &sources, false, &[], at);
+            let (rows, _statements, cost, _ms) = issued_cost(&storage, read).await;
+            assert_eq!(rows, SOURCES, "{label}: the measured drain's rows");
+            steps.push(cost);
+        }
+        let (alone, among_others) = (steps[0], steps[1]);
+        assert!(
+            among_others <= 2 * alone,
+            "{SOURCES} sources' edges cost {among_others} VM steps among {NOISE} others, \
+             {alone} alone"
+        );
+    }
+
+    /// Drains `read` and says what its statements cost: rows, statements, the
+    /// statements' VM steps replayed on the same file, and the live drain's ms.
+    async fn issued_cost<T: 'static>(
+        storage: &SqliteStorage,
+        read: BoxStream<'static, Result<T, SqliteError>>,
+    ) -> (usize, usize, i64, u128) {
+        use futures::TryStreamExt;
+
+        take_issued_statements();
+        take_issued_params();
+        let started = std::time::Instant::now();
+        let rows: Vec<T> = read.try_collect().await.expect("read");
+        let ms = started.elapsed().as_millis();
+        let statements = ISSUED_STATEMENTS.with(|issued| issued.borrow().len());
+        let steps = i64::from(issued_vm_steps(storage).await);
+        (rows.len(), statements, steps, ms)
+    }
+
+    /// MEASURE, judging nothing: the storage calls one card's thread read makes on a
+    /// store shaped like the work crate's big board, each with its statements and
+    /// their VM steps, beside the two scope reads a whole head read makes. One card
+    /// holds half the comments; each comment holds one or two receipts. The calls
+    /// follow `support_head_with_receipts_at` for that card; the work crate's
+    /// `thread_read_profile` records the real sequence on the real board, so the
+    /// two agree on statements per call or this shape has drifted from it.
+    #[tokio::test]
+    #[ignore = "MEASURE: thread read statements and VM steps"]
+    async fn thread_shaped_reads_vm_step_profile() {
+        const CARDS: usize = 1_500;
+        const COMMENTS: usize = 26_561;
+        const BUSY_COMMENTS: usize = 13_281;
+        const RECEIPTS: usize = 41_711;
+        const BUSY_RECEIPTS: usize = 20_889;
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let at = Snapshot::committed(1).expect("pin");
+        let id = |key: &str| NodeIdBuilder::new(&artifact).segment(key).build();
+        let edge = |from: &str, to: &str, kind: &str| {
+            let mut edge = edge_between(&artifact, from, to, at.value());
+            edge.relation_kind = Some(kind.into());
+            edge
+        };
+        let mut nodes = Vec::new();
+        let mut edges = Vec::new();
+        for card in 0..CARDS {
+            nodes.push(make_node(&artifact, &format!("card-{card:04}"), at.value()));
+        }
+        for comment in 0..COMMENTS {
+            let card = if comment < BUSY_COMMENTS {
+                0
+            } else {
+                1 + comment % (CARDS - 1)
+            };
+            let key = format!("comment-{comment:05}");
+            nodes.push(make_node(&artifact, &key, at.value()));
+            edges.push(edge(&key, &format!("card-{card:04}"), "on"));
+        }
+        for receipt in 0..RECEIPTS {
+            let comment = if receipt < BUSY_RECEIPTS {
+                receipt % BUSY_COMMENTS
+            } else {
+                BUSY_COMMENTS + (receipt - BUSY_RECEIPTS) % (COMMENTS - BUSY_COMMENTS)
+            };
+            let key = format!("receipt-{receipt:05}");
+            nodes.push(make_node(&artifact, &key, at.value()));
+            edges.push(edge(&key, &format!("comment-{comment:05}"), "receipt_of"));
+        }
+        let mut changes = make_changeset(scope.clone(), nodes);
+        changes.edges = edges;
+        storage.apply(changes).await.expect("fixture");
+
+        let card = vec![id("card-0000")];
+        let comments: Vec<NodeId> = (0..BUSY_COMMENTS)
+            .map(|n| id(&format!("comment-{n:05}")))
+            .collect();
+        let receipts: Vec<NodeId> = (0..BUSY_RECEIPTS)
+            .map(|n| id(&format!("receipt-{n:05}")))
+            .collect();
+        let rendered: Vec<NodeId> = card
+            .iter()
+            .chain(&comments)
+            .chain(&receipts)
+            .cloned()
+            .collect();
+        let thread_kinds = ["on", "attached_to", "receipt_of"].map(String::from);
+        let entry_kinds = ["attached_to", "receipt_of"].map(String::from);
+        let pinned = Some(SnapshotPredicate::At(at));
+
+        for run in 1..=2 {
+            let mut thread = (0, 0, 0, 0);
+            let mut report = |phase: &str, cost: (usize, usize, i64, u128), expected: usize| {
+                let (rows, statements, steps, ms) = cost;
+                eprintln!(
+                    "thread_shaped_reads run={run} phase={phase} rows={rows} \
+                     statements={statements} vm_steps={steps} ms={ms}"
+                );
+                assert_eq!(rows, expected, "{phase}: the shape's rows");
+                if !phase.starts_with("head") {
+                    thread.0 += rows;
+                    thread.1 += statements;
+                    thread.2 += steps;
+                    thread.3 += ms;
+                }
+            };
+            let cost = issued_cost(&storage, storage.nodes_by_ids_at(&scope, &card, at)).await;
+            report("frontier1:nodes(card)", cost, 1);
+            let read = storage.edges_by_ids_at(&scope, &card, true, &thread_kinds, at);
+            report(
+                "frontier1:in_thread(on,attached_to,receipt_of)",
+                issued_cost(&storage, read).await,
+                BUSY_COMMENTS,
+            );
+            let read = storage.nodes_by_ids_at(&scope, &comments, at);
+            report(
+                "frontier2:nodes(comments)",
+                issued_cost(&storage, read).await,
+                BUSY_COMMENTS,
+            );
+            let read = storage.edges_by_ids_at(&scope, &comments, true, &entry_kinds, at);
+            report(
+                "frontier2:others(attached_to,receipt_of)",
+                issued_cost(&storage, read).await,
+                BUSY_RECEIPTS,
+            );
+            let read = storage.nodes_by_ids_at(&scope, &receipts, at);
+            report(
+                "frontier3:nodes(receipts)",
+                issued_cost(&storage, read).await,
+                BUSY_RECEIPTS,
+            );
+            let read = storage.edges_by_ids_at(&scope, &receipts, true, &entry_kinds, at);
+            report(
+                "frontier3:others(attached_to,receipt_of)",
+                issued_cost(&storage, read).await,
+                0,
+            );
+            let read = storage.edges_by_ids_at(&scope, &rendered, false, &[], at);
+            report(
+                "support:outgoing",
+                issued_cost(&storage, read).await,
+                BUSY_COMMENTS + BUSY_RECEIPTS,
+            );
+            let read = storage.nodes(NodeQuery {
+                scope: Some(scope.clone()),
+                snapshot: pinned,
+                ..Default::default()
+            });
+            report(
+                "head:nodes",
+                issued_cost(&storage, read).await,
+                CARDS + COMMENTS + RECEIPTS,
+            );
+            let read = storage.edges(EdgeQuery {
+                scope: Some(scope.clone()),
+                snapshot: pinned,
+                ..Default::default()
+            });
+            report(
+                "head:edges",
+                issued_cost(&storage, read).await,
+                COMMENTS + RECEIPTS,
+            );
+            let (rows, statements, steps, ms) = thread;
+            eprintln!(
+                "thread_shaped_reads run={run} thread_total rows={rows} statements={statements} \
+                 vm_steps={steps} ms={ms}"
+            );
+        }
     }
 
     #[tokio::test]

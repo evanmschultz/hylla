@@ -10,6 +10,7 @@
 #[path = "support/big_board.rs"]
 mod big_board;
 
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -101,17 +102,26 @@ async fn measure(
     agent: bool,
     vectors: Option<&BoardVectors>,
 ) {
-    let work = &board.work;
     let req = BoardSearch {
         query,
         agent,
         ..BoardSearch::default()
     };
+    measure_search(board, case, &req, vectors).await;
+}
+
+async fn measure_search(
+    board: &SettledBoard,
+    case: &str,
+    req: &BoardSearch,
+    vectors: Option<&BoardVectors>,
+) {
+    let work = &board.work;
     let before = reads(work);
     let vector_before = vectors.map(|v| reads(v.graph()));
     let started = Instant::now();
     let page = work
-        .search_board(&req, vectors)
+        .search_board(req, vectors)
         .await
         .unwrap_or_else(|e| panic!("{case}: {e:?}"));
     let ms = started.elapsed().as_millis();
@@ -155,6 +165,21 @@ async fn board_search_cost() {
         );
     }
 
+    // Build and drop timed apart: a search that returns fast can still pay to free
+    // the board it read, and that cost hides inside the caller's next await. The
+    // search's own Board is private to the crate, so only the head is measured here.
+    for run in 1..=3 {
+        let started = Instant::now();
+        let head = board.work.head().await.expect("head");
+        let build_ms = started.elapsed().as_millis();
+        let started = Instant::now();
+        drop(head);
+        let drop_ms = started.elapsed().as_millis();
+        eprintln!(
+            "board_search_cost step=head_drop run={run} build_ms={build_ms} drop_ms={drop_ms}"
+        );
+    }
+
     let keyword = |text: &str| Some(BoardQuery::Keyword(text.to_owned()));
     // "ordinary" is in every comment, question and answer the fixture seeds; "newer"
     // is only in one card's title and key; "uuid" is a field name in every row's
@@ -165,6 +190,67 @@ async fn board_search_cost() {
     measure(&board, "newer", keyword("newer"), false, None).await;
     measure(&board, "uuid", keyword("uuid"), false, None).await;
     measure(&board, "ordinary c", keyword("ordinary c"), false, None).await;
+
+    // A trailing space ends the last word, so these may take the compact read:
+    // "ordinary " hits every card, "newer " one card; the no-query page of 25
+    // reads only its own cards' threads.
+    let whole_word = "ordinary (whole word)";
+    measure(&board, whole_word, keyword("ordinary "), false, None).await;
+    let whole_word_agent = "ordinary (whole word, agent)";
+    measure(&board, whole_word_agent, keyword("ordinary "), true, None).await;
+    measure(&board, "newer (whole word)", keyword("newer "), false, None).await;
+    measure_search(
+        &board,
+        "no query, limit 25",
+        &BoardSearch {
+            limit: NonZeroUsize::new(25),
+            ..BoardSearch::default()
+        },
+        None,
+    )
+    .await;
+
+    // The compact read's own parts, apart: every card's facts, the thread of
+    // the card holding half the board's comments, and every card's thread.
+    let pin = board.work.high_water().await.expect("pin");
+    let before = reads(&board.work);
+    let started = Instant::now();
+    let facts = board
+        .work
+        .card_facts_starting_at("", pin)
+        .await
+        .expect("facts");
+    eprintln!(
+        "board_search_cost step=facts cards={} ms={} {}",
+        facts.len(),
+        started.elapsed().as_millis(),
+        delta(reads(&board.work), before),
+    );
+    let before = reads(&board.work);
+    let started = Instant::now();
+    board
+        .work
+        .card_thread_head_at(&board.seeded.card, pin)
+        .await
+        .expect("one card's thread");
+    eprintln!(
+        "board_search_cost step=busiest_thread ms={} {}",
+        started.elapsed().as_millis(),
+        delta(reads(&board.work), before),
+    );
+    let cards: Vec<_> = facts.iter().map(|fact| fact.id.clone()).collect();
+    let before = reads(&board.work);
+    let started = Instant::now();
+    board
+        .work
+        .cards_thread_head_at(&cards, pin)
+        .await
+        .expect("every card's thread");
+    eprintln!(
+        "board_search_cost step=every_thread ms={} {}",
+        started.elapsed().as_millis(),
+        delta(reads(&board.work), before),
+    );
 
     // The fixture holds no vectors, so the first vector search embeds the board;
     // it is printed as the cold case and the next two are warm.

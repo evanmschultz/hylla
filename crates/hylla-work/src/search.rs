@@ -1,8 +1,14 @@
 //! One search over the board: which cards, by column and by state, and which
 //! of them match words, meaning, or both, answered by one call.
 //!
-//! The board is read at one pinned write ([`WorkGraph::head`]), so every
-//! filter, every match and every page sees the same board.
+//! The board is read at one pinned write, so every filter, every match and
+//! every page sees the same board. A search with no query, or with whole
+//! keywords alone, and no filter on Waiting, reads every card's compact facts
+//! and then only the threads of the cards it matches or returns: its cost
+//! follows its answer, not the board. Every other search reads the whole board
+//! ([`WorkGraph::head`]): meaning ranks every piece of text, a last word still
+//! being typed is matched against every word on the board, and Waiting needs
+//! every card's questions.
 //!
 //! The legs are the corpus query's own (`hylla-search`), so a board search
 //! and a corpus search rank alike, and both read only their own scope: the
@@ -32,7 +38,7 @@ use std::num::{NonZeroU32, NonZeroUsize};
 
 use hylla_llm::EmbedOutcome;
 use hylla_model::{
-    ArtifactRef, BaseScale, Cursor, EmbeddingFacet, MatchTier, NodeId, PositiveWeight, Scope,
+    ArtifactRef, BaseScale, Cursor, Edge, EmbeddingFacet, MatchTier, NodeId, PositiveWeight, Scope,
     SearchHit, SearchQuery, Snapshot, SnapshotPredicate, UnitWeight, VectorSearchMode,
 };
 use hylla_search::Normalized;
@@ -289,7 +295,13 @@ pub struct BoardSearchReport {
     #[serde(default)]
     pub below_threshold: usize,
     /// Node and edge rows read to see the board at the pinned write: the
-    /// search's own cost, counted so a change to it can be compared.
+    /// search's own cost, counted so a change to it can be compared. A whole
+    /// board read counts every open row and edge. A compact read counts one
+    /// row per card's facts, the edges that tie each keyword hit to its card,
+    /// and every row and edge of the threads it read. Always zero for an
+    /// agent: which read a search takes follows every keyword hit, private
+    /// rows included, so any count of what it read could tell the agent that
+    /// a private row holds the word.
     #[serde(default)]
     pub board_rows_read: usize,
     /// Keyword index hits read, across every page drained.
@@ -435,6 +447,222 @@ fn keyword_drain_query(
         after,
         page_rows: Some(page_rows),
         ..SearchQuery::default()
+    }
+}
+
+/// The edges a piece of card text hangs on its card by: a thread entry's
+/// `on`, an answer's `answers` to its question, a file's `attached_to`.
+const THREAD_EDGES: [WorkEdgeKind; 3] = [
+    WorkEdgeKind::On,
+    WorkEdgeKind::Answers,
+    WorkEdgeKind::AttachedTo,
+];
+
+fn is_thread_edge(edge: &Edge) -> bool {
+    THREAD_EDGES
+        .iter()
+        .any(|kind| edge.relation_kind.as_deref() == Some(kind.as_str()))
+}
+
+/// The edges a compact search read from its keyword hits toward their cards,
+/// kept by the row they leave, so what any subset of the hits reaches, and
+/// what reaching it costs, is known without reading again. A reader's cost is
+/// then counted from the hits it may see alone.
+#[derive(Default)]
+struct HitWalk {
+    out: HashMap<NodeId, Vec<Edge>>,
+}
+
+impl HitWalk {
+    /// Every card `hits` hang on by up to [`THREAD_HOPS`] thread edges, in id
+    /// order, and the edge rows a walk from these hits alone reads: the read
+    /// walk replayed, which holds every edge this one needs, since no row is
+    /// nearer these hits than it was to all of them. It may name a card whose
+    /// thread does not hold the hit as a piece; reading that card's thread
+    /// decides, as the whole board read does. It never misses one that does,
+    /// since every way a piece hangs on its card is one of these edges.
+    fn reach<'a>(
+        &'a self,
+        hits: impl IntoIterator<Item = &'a NodeId>,
+    ) -> (BTreeSet<NodeId>, usize) {
+        let mut cards = BTreeSet::new();
+        let mut seen: HashSet<&NodeId> = HashSet::new();
+        let mut frontier: Vec<&NodeId> = Vec::new();
+        let mut reach = |id: &'a NodeId, frontier: &mut Vec<&'a NodeId>| {
+            if !seen.insert(id) {
+                return;
+            }
+            if WorkNodeKind::of_id(id) == Some(WorkNodeKind::Card) {
+                cards.insert(id.clone());
+            } else {
+                frontier.push(id);
+            }
+        };
+        for id in hits {
+            reach(id, &mut frontier);
+        }
+        let mut read = 0;
+        for _ in 0..THREAD_HOPS {
+            if frontier.is_empty() {
+                break;
+            }
+            let mut next = Vec::new();
+            for from in frontier {
+                let out = self.out.get(from).map_or(&[][..], Vec::as_slice);
+                read += out.len();
+                for edge in out.iter().filter(|edge| is_thread_edge(edge)) {
+                    reach(&edge.to, &mut next);
+                }
+            }
+            frontier = next;
+        }
+        (cards, read)
+    }
+
+    /// Whether `hit` is a question its own card raised about itself: one
+    /// cause, the card it is on. It stores the card's words from when it was
+    /// asked, which an agent never reads ([`Board::read`]). Known only when
+    /// the walk read cause edges.
+    fn automatic(&self, hit: &NodeId) -> bool {
+        if WorkNodeKind::of_id(hit) != Some(WorkNodeKind::Question) {
+            return false;
+        }
+        let out = self.out.get(hit).map_or(&[][..], Vec::as_slice);
+        let mut causes = out
+            .iter()
+            .filter(|edge| edge.relation_kind.as_deref() == Some(WorkEdgeKind::CausedBy.as_str()));
+        match (causes.next(), causes.next()) {
+            (Some(cause), None) => out.iter().any(|edge| {
+                edge.relation_kind.as_deref() == Some(WorkEdgeKind::On.as_str())
+                    && edge.to == cause.to
+            }),
+            _ => false,
+        }
+    }
+}
+
+/// The longest way from a piece to its card: a file on an answer, the
+/// answer's question, the question's card.
+const THREAD_HOPS: usize = 3;
+
+/// Up to this many cards' threads the compact read is always kept, so adding
+/// cards a search does not return never changes what it costs. 64 is a
+/// judged bound, not a measured crossover: it sits well under one storage
+/// statement's batch of ids (about 250 a statement on the big fixture's head
+/// read), so the facts and 64 threads stay a handful of statements on a
+/// board of ordinary threads.
+const COMPACT_ALWAYS_UP_TO: usize = 64;
+
+/// Whether to read the whole board of `cards` cards rather than `threads`
+/// cards' threads. What either read costs follows the rows and edges it
+/// maps, not the cards: a compact thread read maps each of its edges twice,
+/// once to find the row and once with the row's own edges, and the whole
+/// read maps each row and edge once. The cards' facts give the card count
+/// and not each thread's size, so the share of cards stands in for the
+/// share of rows: past half the cards, on threads of like size, the whole
+/// read is never dearer. On a board whose rows sit on a few cards the
+/// stand-in misjudges both ways; card wave2-w1-f3-rare-edges-2026-11-06.
+fn whole_read_is_cheaper(threads: usize, cards: usize) -> bool {
+    threads > COMPACT_ALWAYS_UP_TO && threads.saturating_mul(2) > cards
+}
+
+/// What a search asks when it can be answered without the whole board: `None`
+/// when it cannot, `Some(None)` with no query, `Some(Some(text))` for whole
+/// keywords. A last word still being typed stands for every word on the board
+/// it begins, and Waiting holds for a card by every question on it, so both
+/// need the whole board; with neither, every card's compact facts decide every
+/// filter and count. With no query, only a page of at most
+/// [`COMPACT_ALWAYS_UP_TO`] cards. A larger page, or none, can need more
+/// threads than that, and only the facts would tell; reading them to then
+/// take the whole read anyway is the dearest outcome, and on a board too
+/// small for the threads to cost more, the whole read is small too.
+fn compact_query(req: &BoardSearch) -> Option<Option<&str>> {
+    if req
+        .states
+        .as_ref()
+        .is_some_and(|keep| keep.contains(&CardState::Waiting))
+    {
+        return None;
+    }
+    match &req.query {
+        None => req
+            .limit
+            .is_some_and(|limit| limit.get() <= COMPACT_ALWAYS_UP_TO)
+            .then_some(None),
+        Some(BoardQuery::Keyword(text)) if Asked::of(text).prefix.is_none() => {
+            Some(Some(text.as_str()))
+        }
+        Some(_) => None,
+    }
+}
+
+/// What the compact read had read when it hands a search to the whole board
+/// read, so that read neither drains the keyword index nor reads the
+/// decisions ahead a second time. Both were read at `at`, so the whole read
+/// is read at `at` too.
+struct Handed {
+    at: Snapshot,
+    ahead: DecisionsAhead,
+    /// The keyword drain, for a keyword search. For an agent it may lack the
+    /// own rows of withheld cards, which the whole read hides from it anyway.
+    hits: Option<Vec<SearchHit>>,
+}
+
+/// What [`WorkGraph::stage_compact`] ends with.
+enum Compact {
+    Page(BoardSearchPage),
+    Whole(Handed),
+}
+
+/// `page` as `req`'s reader gets it.
+///
+/// An agent's `board_rows_read` is zero. Which read a search takes, and how
+/// much of it, is chosen from the keyword hits before the edges that show
+/// which of them are hidden from an agent are read: walking those edges
+/// first costs most of a search with many hits. So the rows read follow the
+/// private text too. Reporting the whole read's figure on both reads would
+/// need the board's row and edge count, which no read gives without mapping
+/// every row; zero depends on nothing. Every other count is the same on
+/// both reads.
+fn for_reader(req: &BoardSearch, mut page: BoardSearchPage) -> BoardSearchPage {
+    if req.agent {
+        page.report.board_rows_read = 0;
+    }
+    page
+}
+
+/// The words sent to the index, joined by spaces alone, so no mark in the
+/// text is read as a qualified name and narrowed away before the index sees
+/// it.
+fn sent_words(sought: &BTreeSet<String>) -> String {
+    sought
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Where the page that starts at `offset` ends, out of `matched`.
+fn page_end(limit: Option<NonZeroUsize>, offset: usize, matched: usize) -> usize {
+    limit.map_or(matched, |l| offset.saturating_add(l.get()).min(matched))
+}
+
+/// One page of `matched` cards, `cards` its cards, ending at `end`.
+fn page_of(
+    at: Snapshot,
+    cards: Vec<CardHit>,
+    matched: usize,
+    end: usize,
+    report: BoardSearchReport,
+) -> BoardSearchPage {
+    let truncated = end < matched;
+    BoardSearchPage {
+        at,
+        cards,
+        matched,
+        truncated,
+        next_cursor: truncated.then(|| cursor(at, end)),
+        report,
     }
 }
 
@@ -623,6 +851,7 @@ struct Piece {
     vector_field: MatchField,
 }
 
+#[derive(Default)]
 struct Board {
     cards: Vec<Card>,
     pieces: HashMap<NodeId, Piece>,
@@ -639,22 +868,21 @@ fn joined(title: Option<&str>, body: &str) -> String {
 }
 
 impl Board {
-    /// The cards at `head` with every decision in `ahead` laid over them, as
-    /// every board read shows them: a decided request no longer waits, and
-    /// its card is in the column the answer's write will put it in.
+    /// `cards`, given in id order, as `head` holds them, with every decision
+    /// in `ahead` laid over them, as every board read shows them: a decided
+    /// request no longer waits, and its card is in the column the answer's
+    /// write will put it in. `head` holds each card's whole thread: the whole
+    /// board, or these cards' threads alone.
     fn read(
         head: &WorkHead,
+        cards: &[NodeId],
         req: &BoardSearch,
         ahead: &DecisionsAhead,
         report: &mut BoardSearchReport,
         deadline: Option<SearchDeadline>,
     ) -> Result<Self, WorkError> {
-        let mut board = Self {
-            cards: Vec::new(),
-            pieces: HashMap::new(),
-            hidden: HashSet::new(),
-        };
-        for id in head.ids_of(WorkNodeKind::Card) {
+        let mut board = Self::default();
+        for id in cards.iter().cloned() {
             within(deadline)?;
             let node = head.node(&id)?;
             let step = head
@@ -948,7 +1176,22 @@ impl WorkGraph {
                 return Err(WorkError::VectorSearchUnavailable);
             }
         }
-        let head = self.head().await?;
+        let mut handed = None;
+        if let Some(text) = compact_query(req) {
+            match self
+                .stage_compact(req, text, settings, offset, deadline)
+                .await?
+            {
+                Compact::Page(page) => return Ok((for_reader(req, page), writes)),
+                Compact::Whole(read) => handed = Some(read),
+            }
+        }
+        let head = match &handed {
+            Some(read) => self.head_at(read.at).await?,
+            None => self.head().await?,
+        };
+        // The head build has no clock check inside; a deadline it ran past stops the search here.
+        within(deadline)?;
         let offset = match offset {
             Some((at, _)) if at != head.at().value() => {
                 return Err(WorkError::SearchCursorStale {
@@ -963,17 +1206,38 @@ impl WorkGraph {
             board_rows_read: head.row_count() + head.edge_count(),
             ..BoardSearchReport::default()
         };
-        let ahead = match settings {
-            Some(settings) => DecisionsAhead::read(self, &head, settings).await?,
-            None => DecisionsAhead::default(),
+        let (ahead, handed_hits) = match handed {
+            Some(Handed { ahead, hits, .. }) => (ahead, hits),
+            None => (
+                match settings {
+                    Some(settings) => DecisionsAhead::read(self, &head, settings).await?,
+                    None => DecisionsAhead::default(),
+                },
+                None,
+            ),
         };
-        let board = Board::read(&head, req, &ahead, &mut report, deadline)?;
+        let board = Board::read(
+            &head,
+            &head.ids_of(WorkNodeKind::Card),
+            req,
+            &ahead,
+            &mut report,
+            deadline,
+        )?;
 
         let ranked: Option<Ranked> = match (&req.query, vectors) {
             (None, _) => None,
             (Some(BoardQuery::Keyword(text)), _) => Some(
-                self.keyword(&head, &board, text, req.every_word, &mut report, deadline)
-                    .await?,
+                self.keyword(
+                    &head,
+                    &board,
+                    text,
+                    handed_hits,
+                    req.every_word,
+                    &mut report,
+                    deadline,
+                )
+                .await?,
             ),
             (Some(BoardQuery::Vector(text)), Some(vectors)) => Some(
                 self.vector(
@@ -989,7 +1253,15 @@ impl WorkGraph {
             ),
             (Some(BoardQuery::Mixed { text, weights }), Some(vectors)) => {
                 let keyword = self
-                    .keyword(&head, &board, text, req.every_word, &mut report, deadline)
+                    .keyword(
+                        &head,
+                        &board,
+                        text,
+                        None,
+                        req.every_word,
+                        &mut report,
+                        deadline,
+                    )
                     .await?;
                 let vector = self
                     .vector(
@@ -1016,80 +1288,328 @@ impl WorkGraph {
                 .filter(|c| c.kept)
                 .map(|c| hit(c, None, Vec::new()))
                 .collect(),
-            Some(mut ranked) => {
+            Some(ranked) => {
                 let order = ranked.order(&board, deadline)?;
                 not_matched = board.cards.iter().filter(|c| c.kept).count() - order.len();
-                let mut hits = Vec::with_capacity(order.len());
-                for idx in order {
-                    within(deadline)?;
-                    let (score, mut reasons) = ranked
-                        .by_card
-                        .remove(&idx)
-                        .unwrap_or((f64::NEG_INFINITY, Vec::new()));
-                    reasons.sort_by(|a, b| {
-                        b.score
-                            .total_cmp(&a.score)
-                            .then_with(|| a.node.as_str().cmp(b.node.as_str()))
-                    });
-                    hits.push(hit(&board.cards[idx], Some(score), reasons));
-                }
-                hits
+                ranked_hits(&board, ranked, order, deadline)?
             }
         };
         report.not_matched = not_matched;
 
         let matched = hits.len();
-        let end = req
-            .limit
-            .map_or(matched, |l| offset.saturating_add(l.get()).min(matched));
+        let end = page_end(req.limit, offset, matched);
         let cards: Vec<CardHit> = hits
             .into_iter()
             .skip(offset)
             .take(end.saturating_sub(offset))
             .collect();
-        let truncated = end < matched;
         Ok((
-            BoardSearchPage {
-                at: head.at(),
-                cards,
-                matched,
-                truncated,
-                next_cursor: truncated.then(|| cursor(head.at(), end)),
-                report,
-            },
+            for_reader(req, page_of(head.at(), cards, matched, end, report)),
             writes,
         ))
     }
 
-    /// Keyword ranking: every corpus keyword hit on card text in this board's
-    /// scope at the pinned write, drained to the end, kept only where a sought
-    /// word is in the text, and with `every_word` only on cards holding every
-    /// part asked.
-    async fn keyword(
+    /// A search [`compact_query`] admits, answered without the whole board.
+    /// Every card's compact facts decide every filter and count; then only
+    /// the threads of the cards this page returns, or the cards a keyword hit
+    /// hangs on, are read, and those cards are read exactly as the whole
+    /// board read reads them ([`Board::read`]), so the answer is the same.
+    /// [`Compact::Whole`] when those threads cost more than the whole board
+    /// read ([`whole_read_is_cheaper`]): the caller takes that read instead,
+    /// with what this one already read.
+    async fn stage_compact(
         &self,
-        head: &WorkHead,
-        board: &Board,
-        text: &str,
-        every_word: bool,
-        report: &mut BoardSearchReport,
+        req: &BoardSearch,
+        text: Option<&str>,
+        settings: Option<&SettingsDb>,
+        after: Option<(i64, usize)>,
         deadline: Option<SearchDeadline>,
-    ) -> Result<Ranked, WorkError> {
+    ) -> Result<Compact, WorkError> {
+        // One pin for every read below, so no filter, hit or thread sees a
+        // write another did not.
+        let at = self.high_water().await?;
+        let offset = match after {
+            Some((cursor_at, _)) if cursor_at != at.value() => {
+                return Err(WorkError::SearchCursorStale {
+                    cursor_at,
+                    board_at: at.value(),
+                });
+            }
+            Some((_, offset)) => offset,
+            None => 0,
+        };
+        // An empty key prefix selects every card.
+        let facts = self.card_facts_starting_at("", at).await?;
+        // Reading the decisions needs only the pin: the pending requests'
+        // own read leaves out every request answered there.
+        let pin = self.recipient_items_head_at(Vec::new(), at).await?;
+        let ahead = match settings {
+            Some(settings) => DecisionsAhead::read(self, &pin, settings).await?,
+            None => DecisionsAhead::default(),
+        };
+        let mut report = BoardSearchReport {
+            board_rows_read: facts.len() + pin.rows_read(),
+            ..BoardSearchReport::default()
+        };
+        let mut kept: Vec<NodeId> = Vec::new();
+        // Cards this reader may have read: every card not withheld. A withheld
+        // card's thread is never read, for anyone; the whole board read skips
+        // it too, so the answer is the same.
+        let mut readable: HashSet<&NodeId> = HashSet::new();
+        let mut withheld: HashSet<&NodeId> = HashSet::new();
+        for fact in &facts {
+            within(deadline)?;
+            let column = match &fact.column {
+                Some(column) => ahead.column_of(&fact.id, Some(column)).map(str::to_owned),
+                None => fact.step_column.clone(),
+            };
+            // Withheld by the column a decision ahead puts the card in, and
+            // before any count, so an agent learns nothing of it.
+            if column.as_ref().is_some_and(|c| req.withheld.contains(c)) {
+                withheld.insert(&fact.id);
+                continue;
+            }
+            readable.insert(&fact.id);
+            report.on_board += 1;
+            let state = if fact.archived {
+                CardState::Archived
+            } else {
+                CardState::Active
+            };
+            if req
+                .columns
+                .as_ref()
+                .is_some_and(|keep| !column.as_ref().is_some_and(|c| keep.contains(c)))
+            {
+                report.not_in_columns += 1;
+            } else if req
+                .states
+                .as_ref()
+                .is_some_and(|keep| !keep.contains(&state))
+            {
+                report.not_in_states += 1;
+            } else {
+                kept.push(fact.id.clone());
+            }
+        }
+
+        let Some(text) = text else {
+            // No query keeps every card, in id order; only this page's cards
+            // need their threads, for the states each one shows.
+            let matched = kept.len();
+            let end = page_end(req.limit, offset, matched);
+            let shown: Vec<NodeId> = kept
+                .into_iter()
+                .skip(offset)
+                .take(end.saturating_sub(offset))
+                .collect();
+            // Unreached while compact_query admits no page past the bound;
+            // kept so a change to either still falls back.
+            if whole_read_is_cheaper(shown.len(), readable.len()) {
+                return Ok(Compact::Whole(Handed {
+                    at,
+                    ahead,
+                    hits: None,
+                }));
+            }
+            let (board, rows) = self
+                .threads_board(&shown, req, &ahead, at, deadline)
+                .await?;
+            report.board_rows_read += rows;
+            let cards = board
+                .cards
+                .iter()
+                .filter(|c| c.kept)
+                .map(|c| hit(c, None, Vec::new()))
+                .collect();
+            return Ok(Compact::Page(page_of(at, cards, matched, end, report)));
+        };
+
         let asked = Asked::of(text);
-        let sought = asked.sought(board, deadline)?;
-        let mut ranked = Ranked::default();
-        // Words only, so no mark in the text is read as a qualified name and
-        // narrowed away before the index sees it.
-        let sent = sought
+        let sought = asked.whole.clone();
+        // No bound is known without counting the board's rows, so the largest
+        // page is asked: the statement still ends at the last match.
+        let mut found = self
+            .keyword_drain(&sent_words(&sought), at, NonZeroU32::MAX, deadline)
+            .await?;
+        // Every count an agent gets back must be the same whether or not a
+        // word is on a row hidden from it, or the count tells it the word is
+        // there. So an agent's hidden hits are dropped before anything is
+        // counted for them: a withheld card's own row at once, from its
+        // facts; a row of a withheld card's thread, or the stored words of a
+        // card's automatic question, once the edges to its card show what it
+        // is. No thread is read for a hidden hit. The rows read are never
+        // told to an agent (for_reader), so its read may be chosen here, from
+        // hits that still hold private rows, and the walk is skipped when the
+        // whole read is taken. Card search-question-text-from-private-ask-2026-11-06.
+        if req.agent {
+            found.retain(|hit| !withheld.contains(&hit.id));
+        }
+        // Each hit hangs on one card at most, so this many hits can need that
+        // many threads; the walk to find out would cost edges of its own.
+        if whole_read_is_cheaper(found.len(), readable.len()) {
+            return Ok(Compact::Whole(Handed {
+                at,
+                ahead,
+                hits: Some(found),
+            }));
+        }
+        let walk = self.walk_hits(&found, req.agent, at, deadline).await?;
+        // The agent's hits kept apart, so a fall back below hands the whole
+        // read the drain, never hits narrowed by this walk's own judgement.
+        let visible: Option<Vec<SearchHit>> = req.agent.then(|| {
+            found
+                .iter()
+                .filter(|hit| {
+                    !walk.automatic(&hit.id)
+                        && walk
+                            .reach([&hit.id])
+                            .0
+                            .iter()
+                            .all(|card| !withheld.contains(card))
+                })
+                .cloned()
+                .collect()
+        });
+        let (hung_on, edges) = walk.reach(
+            visible
+                .as_deref()
+                .unwrap_or(found.as_slice())
+                .iter()
+                .map(|hit| &hit.id),
+        );
+        report.board_rows_read += edges;
+        let read: Vec<NodeId> = hung_on
+            .into_iter()
+            .filter(|card| readable.contains(card))
+            .collect();
+        if whole_read_is_cheaper(read.len(), readable.len()) {
+            return Ok(Compact::Whole(Handed {
+                at,
+                ahead,
+                hits: Some(found),
+            }));
+        }
+        let (board, rows) = self.threads_board(&read, req, &ahead, at, deadline).await?;
+        report.board_rows_read += rows;
+        let ranked = self.keyword_ranked(
+            &board,
+            visible.unwrap_or(found),
+            &asked,
+            &sought,
+            req.every_word,
+            &mut report,
+            deadline,
+        )?;
+        let mut order = ranked.order(&board, deadline)?;
+        // The facts are the one source of every filter and count. A card the
+        // facts did not keep is never returned, even where its thread read
+        // shows it otherwise, so `order` is a subset of `kept` and the
+        // difference below never underflows.
+        let kept_ids: HashSet<&NodeId> = kept.iter().collect();
+        order.retain(|idx| kept_ids.contains(&board.cards[*idx].id));
+        report.not_matched = kept.len() - order.len();
+        let hits = ranked_hits(&board, ranked, order, deadline)?;
+        let matched = hits.len();
+        let end = page_end(req.limit, offset, matched);
+        let cards: Vec<CardHit> = hits
+            .into_iter()
+            .skip(offset)
+            .take(end.saturating_sub(offset))
+            .collect();
+        Ok(Compact::Page(page_of(at, cards, matched, end, report)))
+    }
+
+    /// `cards` read from their own threads at `at`, and the rows and edges
+    /// read for them. Every filter and count comes from the cards' facts, so
+    /// this read counts nothing in the report.
+    async fn threads_board(
+        &self,
+        cards: &[NodeId],
+        req: &BoardSearch,
+        ahead: &DecisionsAhead,
+        at: Snapshot,
+        deadline: Option<SearchDeadline>,
+    ) -> Result<(Board, usize), WorkError> {
+        if cards.is_empty() {
+            return Ok((Board::default(), 0));
+        }
+        let head = self.cards_thread_head_at(cards, at).await?;
+        let mut uncounted = BoardSearchReport::default();
+        let board = Board::read(&head, cards, req, ahead, &mut uncounted, deadline)?;
+        Ok((board, head.rows_read()))
+    }
+
+    /// The edges from every row of `hits` toward its card at `at`, by up to
+    /// [`THREAD_HOPS`] thread edges ([`HitWalk`]). With `causes`, each row's
+    /// cause edges are read too, so an automatic question is known before
+    /// its card's thread is read.
+    async fn walk_hits(
+        &self,
+        hits: &[SearchHit],
+        causes: bool,
+        at: Snapshot,
+        deadline: Option<SearchDeadline>,
+    ) -> Result<HitWalk, WorkError> {
+        use futures::TryStreamExt;
+
+        let mut kinds: Vec<String> = THREAD_EDGES
             .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .join(" ");
-        let page_rows = keyword_drain_rows(head.row_count());
+            .map(|kind| kind.as_str().to_owned())
+            .collect();
+        if causes {
+            kinds.push(WorkEdgeKind::CausedBy.as_str().to_owned());
+        }
+        let mut walk = HitWalk::default();
+        let mut seen: HashSet<NodeId> = HashSet::new();
+        let mut frontier: Vec<NodeId> = Vec::new();
+        let mut reach = |id: NodeId, frontier: &mut Vec<NodeId>| {
+            // Each row is followed once, so two hits on one thread cost one walk.
+            if seen.insert(id.clone()) && WorkNodeKind::of_id(&id) != Some(WorkNodeKind::Card) {
+                frontier.push(id);
+            }
+        };
+        for found in hits {
+            within(deadline)?;
+            reach(found.id.clone(), &mut frontier);
+        }
+        for _ in 0..THREAD_HOPS {
+            if frontier.is_empty() {
+                break;
+            }
+            let edges: Vec<Edge> = self
+                .storage
+                .edges_by_ids_at(&self.scope, &frontier, false, &kinds, at)
+                .try_collect()
+                .await?;
+            frontier.clear();
+            for edge in edges {
+                within(deadline)?;
+                if is_thread_edge(&edge) {
+                    reach(edge.to.clone(), &mut frontier);
+                }
+                walk.out.entry(edge.from.clone()).or_default().push(edge);
+            }
+        }
+        Ok(walk)
+    }
+
+    /// Every corpus keyword hit on card text in this board's scope at `at`,
+    /// drained to the end, `page_rows` a statement.
+    async fn keyword_drain(
+        &self,
+        sent: &str,
+        at: Snapshot,
+        page_rows: NonZeroU32,
+        deadline: Option<SearchDeadline>,
+    ) -> Result<Vec<SearchHit>, WorkError> {
+        let mut found = Vec::new();
         let mut after = None;
         loop {
+            within(deadline)?;
             let page = hylla_search::search(
                 self.storage.as_ref(),
-                keyword_drain_query(&sent, &self.scope, head.at(), page_rows, after),
+                keyword_drain_query(sent, &self.scope, at, page_rows, after),
             )
             .await?;
             // Card 2a593f37 (G1: keyword drain loop written three times, and
@@ -1099,53 +1619,107 @@ impl WorkGraph {
             let next = match page.next_cursor {
                 Some(cursor) if page.items.is_empty() => {
                     return Err(WorkError::KeywordPageStalled {
-                        query: sent,
+                        query: sent.to_owned(),
                         cursor: cursor.as_str().to_owned(),
                     });
                 }
                 next => next,
             };
-            for found in page.items {
-                within(deadline)?;
-                // A hidden row is skipped before any count, so not even the
-                // number of its hits reaches the reader. Card
-                // search-question-text-from-private-ask-2026-11-06.
-                if board.hidden.contains(&found.id) {
-                    continue;
-                }
-                report.keyword_hits_read += 1;
-                let Some(piece) = board.pieces.get(&found.id) else {
-                    self.refuse_foreign(&found.id)?;
-                    continue;
-                };
-                if !board.cards[piece.card].kept {
-                    continue;
-                }
-                let mut any = false;
-                for (field, text) in &piece.fields {
-                    let terms: Vec<String> = words(text).intersection(&sought).cloned().collect();
-                    if terms.is_empty() {
-                        continue;
-                    }
-                    any = true;
-                    ranked.add(
-                        piece.card,
-                        MatchReason {
-                            via: MatchVia::Keyword,
-                            field: *field,
-                            node: found.id.clone(),
-                            score: f64::from(found.score),
-                            terms,
-                        },
-                    );
-                }
-                if !any {
-                    report.metadata_only_hits += 1;
-                }
-            }
+            found.extend(page.items);
             match next {
                 Some(next) => after = Some(next),
-                None => break,
+                None => return Ok(found),
+            }
+        }
+    }
+
+    /// Keyword ranking: every corpus keyword hit on card text in this board's
+    /// scope at the pinned write, drained to the end, kept only where a sought
+    /// word is in the text, and with `every_word` only on cards holding every
+    /// part asked. `drained` is that drain when the compact read already
+    /// took it, at `head`'s write, for a query of whole words alone.
+    // Each argument is a distinct part of one search's state; bundling them
+    // would only rename the list.
+    #[allow(clippy::too_many_arguments)]
+    async fn keyword(
+        &self,
+        head: &WorkHead,
+        board: &Board,
+        text: &str,
+        drained: Option<Vec<SearchHit>>,
+        every_word: bool,
+        report: &mut BoardSearchReport,
+        deadline: Option<SearchDeadline>,
+    ) -> Result<Ranked, WorkError> {
+        let asked = Asked::of(text);
+        let sought = asked.sought(board, deadline)?;
+        let found = match drained {
+            Some(found) => found,
+            None => {
+                self.keyword_drain(
+                    &sent_words(&sought),
+                    head.at(),
+                    keyword_drain_rows(head.row_count()),
+                    deadline,
+                )
+                .await?
+            }
+        };
+        self.keyword_ranked(board, found, &asked, &sought, every_word, report, deadline)
+    }
+
+    /// `found` ranked on `board`: a hit counts only where a sought word is in
+    /// the text, and with `every_word` only on cards holding every part asked.
+    // Each argument is a distinct part of one search's state; bundling them
+    // would only rename the list.
+    #[allow(clippy::too_many_arguments)]
+    fn keyword_ranked(
+        &self,
+        board: &Board,
+        found: Vec<SearchHit>,
+        asked: &Asked,
+        sought: &BTreeSet<String>,
+        every_word: bool,
+        report: &mut BoardSearchReport,
+        deadline: Option<SearchDeadline>,
+    ) -> Result<Ranked, WorkError> {
+        let mut ranked = Ranked::default();
+        for found in found {
+            within(deadline)?;
+            // A hidden row is skipped before any count, so not even the
+            // number of its hits reaches the reader. Card
+            // search-question-text-from-private-ask-2026-11-06.
+            if board.hidden.contains(&found.id) {
+                continue;
+            }
+            report.keyword_hits_read += 1;
+            let Some(piece) = board.pieces.get(&found.id) else {
+                self.refuse_foreign(&found.id)?;
+                continue;
+            };
+            if !board.cards[piece.card].kept {
+                continue;
+            }
+            let mut any = false;
+            for (field, text) in &piece.fields {
+                let terms: Vec<String> = words(text).intersection(sought).cloned().collect();
+                if terms.is_empty() {
+                    continue;
+                }
+                any = true;
+                ranked.add(
+                    piece.card,
+                    MatchReason {
+                        via: MatchVia::Keyword,
+                        field: *field,
+                        node: found.id.clone(),
+                        score: f64::from(found.score),
+                        terms,
+                    },
+                );
+            }
+            if !any {
+                report.metadata_only_hits += 1;
             }
         }
         if every_word {
@@ -1392,6 +1966,30 @@ fn card_hit(board: &Board, card: usize, score: f64) -> SearchHit {
     }
 }
 
+/// The cards `order` names, best first, each with its reasons best first.
+fn ranked_hits(
+    board: &Board,
+    mut ranked: Ranked,
+    order: Vec<usize>,
+    deadline: Option<SearchDeadline>,
+) -> Result<Vec<CardHit>, WorkError> {
+    let mut hits = Vec::with_capacity(order.len());
+    for idx in order {
+        within(deadline)?;
+        let (score, mut reasons) = ranked
+            .by_card
+            .remove(&idx)
+            .unwrap_or((f64::NEG_INFINITY, Vec::new()));
+        reasons.sort_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then_with(|| a.node.as_str().cmp(b.node.as_str()))
+        });
+        hits.push(hit(&board.cards[idx], Some(score), reasons));
+    }
+    Ok(hits)
+}
+
 fn hit(card: &Card, score: Option<f64>, reasons: Vec<MatchReason>) -> CardHit {
     CardHit {
         id: card.id.clone(),
@@ -1463,6 +2061,60 @@ mod tests {
         assert_eq!(query.kind, None);
         assert_eq!(query.snapshot, Some(SnapshotPredicate::At(at)));
         assert_eq!(query.scope, Some(scope));
+    }
+
+    /// Only a search whose every filter and count the cards' facts decide
+    /// skips the whole board: a word still being typed, Waiting and meaning
+    /// each need it. With no query, so does a page larger than the bound, or
+    /// none, which is decided before any read.
+    #[test]
+    fn only_whole_words_or_no_query_without_waiting_skip_the_whole_board() {
+        let page = NonZeroUsize::new(COMPACT_ALWAYS_UP_TO);
+        let req = |query: Option<BoardQuery>, states: Option<&[CardState]>| BoardSearch {
+            query,
+            states: states.map(|s| s.iter().copied().collect()),
+            limit: page,
+            ..BoardSearch::default()
+        };
+        let kw = |t: &str| Some(BoardQuery::Keyword(t.to_owned()));
+        assert_eq!(compact_query(&req(None, None)), Some(None));
+        for limit in [None, NonZeroUsize::new(COMPACT_ALWAYS_UP_TO + 1)] {
+            let whole = BoardSearch {
+                limit,
+                ..req(None, None)
+            };
+            assert_eq!(compact_query(&whole), None, "{limit:?}");
+            let word = BoardSearch {
+                limit,
+                ..req(kw("egret "), None)
+            };
+            assert_eq!(compact_query(&word), Some(Some("egret ")), "{limit:?}");
+        }
+        assert_eq!(
+            compact_query(&req(kw("egret "), None)),
+            Some(Some("egret "))
+        );
+        assert_eq!(
+            compact_query(&req(kw("egret."), None)),
+            Some(Some("egret."))
+        );
+        assert_eq!(
+            compact_query(&req(kw("egret "), Some(&[CardState::Archived]))),
+            Some(Some("egret "))
+        );
+        assert_eq!(compact_query(&req(kw("egret"), None)), None);
+        assert_eq!(compact_query(&req(None, Some(&[CardState::Waiting]))), None);
+        assert_eq!(
+            compact_query(&req(
+                kw("egret "),
+                Some(&[CardState::Active, CardState::Waiting])
+            )),
+            None
+        );
+        assert_eq!(
+            compact_query(&req(Some(BoardQuery::Vector("egret ".into())), None)),
+            None
+        );
     }
 
     #[test]

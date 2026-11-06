@@ -14,7 +14,7 @@ use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML};
 use hylla_fe_api::board_search::{BoardSearchRequest, board_search, board_search_offer};
 use hylla_settings::{BOARD_SEARCH_KEY, BoardSearchSettings, SettingsDb};
-use hylla_work::{Author, DeclaredColumns, NewCard, SearchMode, WorkGraph};
+use hylla_work::{Author, CardState, DeclaredColumns, NewCard, SearchMode, WorkGraph};
 
 fn rows(work: &WorkGraph) -> u64 {
     work.reader_payload_row_count()
@@ -48,8 +48,22 @@ fn old_offer() -> BoardSearchRequest {
     }
 }
 
-/// The offer on a large board reads no work row, where the search it replaces
-/// reads the whole board.
+/// The finder's search with a filter on Waiting: the positive control. A card
+/// is Waiting by every question on it, so this search must read the whole
+/// board head (`compact_query` in hylla-work's search). A search with no
+/// filter, or with whole words, reads only the cards it returns, so it would
+/// show the observer a few rows and prove nothing about whether it sees a
+/// whole-board read.
+fn whole_board_search() -> BoardSearchRequest {
+    BoardSearchRequest {
+        limit: Some(1),
+        states: Some(vec![CardState::Waiting]),
+        ..BoardSearchRequest::default()
+    }
+}
+
+/// The offer on a large board reads no work row, where a search that reads
+/// the whole board reads every one, on the same observer.
 #[tokio::test]
 async fn the_search_offer_reads_no_work_row() {
     let fixture = big_board::settled_board().await;
@@ -68,12 +82,12 @@ async fn the_search_offer_reads_no_work_row() {
     let offer_rows = rows(work) - before;
 
     let before = rows(work);
-    let searched = board_search(work, &settings, Some(&cascade), old_offer())
+    let searched = board_search(work, &settings, Some(&cascade), whole_board_search())
         .await
         .expect("search");
     let search_rows = rows(work) - before;
 
-    eprintln!("offer payload rows: offer={offer_rows} one_card_search={search_rows}");
+    eprintln!("offer payload rows: offer={offer_rows} whole_board_search={search_rows}");
     assert!(
         search_rows > big_board::COMMENTS as u64,
         "the observer must see the whole-board read the offer replaces"
