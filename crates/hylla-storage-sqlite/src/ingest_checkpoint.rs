@@ -3580,24 +3580,55 @@ mod tests {
         assert_eq!(row_count(&storage, "nodes").await, 1);
     }
 
-    /// A candidate over working rows refuses with the session's band and
-    /// writes nothing, even when its pinned epoch is ALSO stale: an edit that
-    /// lands mid-ingest moves the epoch too, and the caller must hear about
-    /// the open session, not the epoch.
-    #[tokio::test]
-    async fn working_rows_refuse_candidate_ahead_of_a_stale_epoch() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
-        storage.ensure_schema().await.expect("schema");
-        let candidate = Snapshot::committed(1).expect("c1");
+    async fn candidate_over_working_overlay(storage: &SqliteStorage) -> IngestCandidateApply {
+        let base = Snapshot::committed(1).expect("base");
+        let candidate = Snapshot::committed(2).expect("candidate");
         let working = Snapshot::working(1, 3).expect("working");
+        let prior = eligible_node("prior", base);
+        publish_round(
+            storage,
+            &artifact(),
+            None,
+            base,
+            vec![prior.clone()],
+            Vec::new(),
+            Vec::new(),
+            '4',
+        )
+        .await;
+
+        // The overlay inherits real published axes; only its edit clock opens
+        // a working band. A packed edit stamp is not a release or ingest count.
         storage
             .conn
             .execute(
                 "INSERT INTO nodes (
-                    scope_kind, artifact_id, branch, node_id, kind, name,
-                    version_start, embedding_rejected
-                 ) VALUES ('artifact', ?1, ?2, 'open-edit', 'code.Function',
-                           'open-edit', ?3, 0)",
+                    scope_kind, artifact_id, branch, node_id, kind, name, content,
+                    version_start, version_end, git_start, git_end,
+                    snapshot_start, snapshot_end, edit_start, edit_end,
+                    embedding_rejected
+                 ) SELECT scope_kind, artifact_id, branch, 'open-edit', kind,
+                          'open-edit', content, version_start, version_end,
+                          git_start, git_end, snapshot_start, snapshot_end,
+                          ?4, NULL, 0
+                   FROM nodes WHERE scope_kind = 'artifact' AND artifact_id = ?1
+                     AND branch = ?2 AND node_id = ?3 AND edit_start = ?5",
+                (
+                    artifact().artifact_id.to_string(),
+                    artifact().branch.to_string(),
+                    prior.core.id.to_string(),
+                    working.value(),
+                    base.value(),
+                ),
+            )
+            .await
+            .expect("open working overlay");
+        let inserted = storage
+            .conn
+            .query(
+                "SELECT COUNT(node_id) FROM nodes
+                 WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
+                   AND node_id = 'open-edit' AND edit_start = ?3 AND edit_end IS NULL",
                 (
                     artifact().artifact_id.to_string(),
                     artifact().branch.to_string(),
@@ -3605,23 +3636,116 @@ mod tests {
                 ),
             )
             .await
-            .expect("open working row");
+            .expect("overlay count query")
+            .next()
+            .await
+            .expect("overlay count row")
+            .expect("overlay count")
+            .get::<i64>(0)
+            .expect("overlay count value");
+        assert_eq!(
+            inserted, 1_i64,
+            "the published source must seed one overlay"
+        );
+        assert_eq!(row_count(storage, "nodes").await, 2);
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT w.version_start = p.version_start,
+                        w.version_end = p.version_end,
+                        w.git_start = p.git_start, w.git_end = p.git_end,
+                        w.snapshot_start = p.snapshot_start,
+                        w.snapshot_end = p.snapshot_end, w.edit_start, w.edit_end
+                 FROM nodes w JOIN nodes p
+                   ON p.scope_kind = w.scope_kind AND p.artifact_id = w.artifact_id
+                  AND p.branch = w.branch
+                 WHERE w.node_id = 'open-edit' AND p.node_id = ?1",
+                [prior.core.id.as_str()],
+            )
+            .await
+            .expect("overlay fields");
+        let row = rows.next().await.unwrap().expect("accepted overlay");
+        for index in 0..6 {
+            assert!(row.get::<bool>(index).unwrap(), "axis endpoint {index}");
+        }
+        assert_eq!(row.get::<i64>(6).unwrap(), working.value());
+        assert_eq!(row.get::<Option<i64>>(7).unwrap(), None);
+        assert!(rows.next().await.unwrap().is_none());
+        drop(rows);
+        let state = storage
+            .working_band_state(&artifact())
+            .await
+            .expect("working state")
+            .expect("overlay opens a session");
+        assert_eq!((state.row_count, state.band, state.max_seq), (1, 1, 3));
 
-        let refused = Storage::apply_ingest_candidate(
-            &storage,
+        resolve_candidate(
+            storage,
             at_epoch(
                 candidate_request(
-                    None,
+                    Some(base),
                     candidate,
                     vec![eligible_node("candidate", candidate)],
                     Vec::new(),
                     digest('5'),
                     digest('6'),
                 ),
-                99,
+                epoch_of(storage, &artifact()).await,
             ),
         )
-        .await;
+        .await
+    }
+
+    /// An open session takes precedence over a stale caller epoch.
+    #[tokio::test]
+    async fn working_rows_refuse_candidate_ahead_of_a_stale_epoch() {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        let request = candidate_over_working_overlay(&storage).await;
+        let epoch = epoch_of(&storage, &artifact()).await;
+        let epoch_rows = row_count(&storage, "artifact_mutation_epochs").await;
+        let before = database_dump(&storage).await;
+        let stale_epoch = epoch
+            .checked_sub(1)
+            .expect("publication advances the epoch");
+        assert_ne!(stale_epoch, epoch);
+
+        let refused =
+            Storage::apply_ingest_candidate(&storage, at_epoch(request, stale_epoch)).await;
+        assert!(
+            matches!(
+                refused,
+                Err(StorageError::IngestWorkingStateDrift {
+                    rows: 1,
+                    band: 1,
+                    ..
+                })
+            ),
+            "expected the open session before stale epoch, got {refused:?}"
+        );
+        assert_eq!(
+            database_dump(&storage).await,
+            before,
+            "no candidate residue"
+        );
+        assert_eq!(epoch_of(&storage, &artifact()).await, epoch);
+        assert_eq!(
+            row_count(&storage, "artifact_mutation_epochs").await,
+            epoch_rows
+        );
+    }
+
+    #[tokio::test]
+    async fn working_rows_block_candidate_without_writes() {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        let request = candidate_over_working_overlay(&storage).await;
+        let epoch = epoch_of(&storage, &artifact()).await;
+        assert_eq!(request.expected_mutation_epoch, epoch);
+        let epoch_rows = row_count(&storage, "artifact_mutation_epochs").await;
+        let before = database_dump(&storage).await;
+
+        let refused = Storage::apply_ingest_candidate(&storage, request).await;
         assert!(
             matches!(
                 refused,
@@ -3633,60 +3757,15 @@ mod tests {
             ),
             "expected the open session, got {refused:?}"
         );
-        assert_eq!(row_count(&storage, "nodes").await, 1, "nothing written");
-        assert!(
-            storage
-                .ingest_checkpoint(&artifact())
-                .await
-                .expect("checkpoint read")
-                .is_none()
+        assert_eq!(
+            database_dump(&storage).await,
+            before,
+            "no candidate residue"
         );
-    }
-
-    #[tokio::test]
-    async fn working_rows_block_candidate_without_writes() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
-        storage.ensure_schema().await.expect("schema");
-        let candidate = Snapshot::committed(1).expect("c1");
-        storage
-            .conn
-            .execute(
-                "INSERT INTO nodes (
-                    scope_kind, artifact_id, branch, node_id, kind, name,
-                    version_start, embedding_rejected
-                 ) VALUES ('artifact', ?1, ?2, 'stranded', 'code.Function',
-                           'stranded', ?3, 0)",
-                (
-                    artifact().artifact_id.to_string(),
-                    artifact().branch.to_string(),
-                    candidate.value() + 1,
-                ),
-            )
-            .await
-            .expect("stranded working row");
-
-        assert!(matches!(
-            Storage::apply_ingest_candidate(
-                &storage,
-                candidate_request(
-                    None,
-                    candidate,
-                    vec![eligible_node("candidate", candidate)],
-                    Vec::new(),
-                    digest('5'),
-                    digest('6'),
-                ),
-            )
-            .await,
-            Err(StorageError::IngestWorkingStateDrift { rows: 1, .. })
-        ));
-        assert_eq!(row_count(&storage, "nodes").await, 1);
-        assert!(
-            storage
-                .ingest_checkpoint(&artifact())
-                .await
-                .expect("checkpoint read")
-                .is_none()
+        assert_eq!(epoch_of(&storage, &artifact()).await, epoch);
+        assert_eq!(
+            row_count(&storage, "artifact_mutation_epochs").await,
+            epoch_rows
         );
     }
 
