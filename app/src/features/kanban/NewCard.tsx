@@ -95,6 +95,7 @@ export function NewCardPanel({
   const titleId = useId();
   const columnId = useId();
   const draftHintId = useId();
+  const noTitleId = useId();
   const declared = ordered(columns);
   const [title, setTitle, titleSent] = useFieldDraft(
     fieldDraftKey(NEW_CARD_SURFACE, "title"),
@@ -135,12 +136,24 @@ export function NewCardPanel({
   // person's alone. A board with none has no drafts, so offers no Save draft.
   const draftColumn = declared.find((c) => c.private === true)?.name ?? null;
   const sendable = title.trim() !== "" && column !== "" && !sending;
+  // A card made into a column that is the person's alone is a draft: it may
+  // go to no one until it is sent (DL-738 item 4). Every other column still
+  // needs someone picked (DL-554, DL-720 item 2).
+  const toOptional = declared.find((c) => c.name === column)?.private === true;
   // A draft goes to no one until it is sent, so it needs no one picked.
   const saveable = title.trim() !== "" && draftColumn !== null && !sending;
-  // `send` refuses a press it cannot act on: a blank title, or a card
-  // already on its way.
+  // A press with no title is told why and taken to the title, never ignored.
+  const [titleAsked, setTitleAsked] = useState(false);
+  const noTitle = titleAsked && title.trim() === "";
+  const askTitle = (): void => {
+    setTitleAsked(true);
+    titleBox.current?.focus();
+  };
+  // `send` refuses a card already on its way.
   const saveTap = useTap(() => {
-    if (draftColumn !== null) void send(draftColumn);
+    if (draftColumn === null) return;
+    if (title.trim() === "" && !inFlight.current) askTitle();
+    else void send(draftColumn);
   });
   const send = async (into: string = column): Promise<void> => {
     if (inFlight.current || title.trim() === "" || into === "") return;
@@ -193,7 +206,12 @@ export function NewCardPanel({
         id={titleId}
         ref={titleBox}
         value={title}
-        onChange={(e) => setTitle(e.target.value)}
+        onChange={(e) => {
+          setTitle(e.target.value);
+          if (e.target.value.trim() !== "") setTitleAsked(false);
+        }}
+        aria-invalid={noTitle || undefined}
+        aria-describedby={noTitle ? noTitleId : undefined}
         onKeyDown={(e) => {
           // One line: Enter moves on rather than sending half a card.
           if (e.key === "Enter") e.preventDefault();
@@ -261,7 +279,12 @@ export function NewCardPanel({
           testId="kanban-new-card-form"
           sendKey={keys.filesKey}
           fields={fields}
-          recipients={{ picked: to, choices, onChange: setTo }}
+          recipients={{
+            picked: to,
+            choices,
+            onChange: setTo,
+            optional: toOptional,
+          }}
           label="Details"
           text={details}
           setText={setDetails}
@@ -273,6 +296,9 @@ export function NewCardPanel({
           sendable={sendable}
           sendLabel={sending ? "Creating…" : "Create card"}
           onSend={() => void send()}
+          onHeldSend={() => {
+            if (title.trim() === "") askTitle();
+          }}
           beforeSend={
             draftColumn !== null && (
               <Button
@@ -297,6 +323,17 @@ export function NewCardPanel({
           linking={{ links, setLinks, column }}
           notices={
             <>
+              {noTitle && (
+                <p
+                  id={noTitleId}
+                  role="alert"
+                  data-tone="error"
+                  data-testid="kanban-new-card-no-title"
+                  className="text-small text-destructive"
+                >
+                  Give it a title first.
+                </p>
+              )}
               {draftColumn !== null && (
                 <p
                   id={draftHintId}

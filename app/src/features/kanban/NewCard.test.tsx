@@ -480,6 +480,89 @@ describe("a new card", () => {
     expect(d.calls("hylla_card_create")).toEqual([]);
   });
 
+  it("says a title is needed when Save draft or Create is pressed without one, and takes focus to the title", async () => {
+    const d = desk();
+    const { form } = open(d.client, DEFAULT_TO, {}, WITH_DRAFTS);
+    const title = within(form).getByLabelText("Title");
+    const details = within(form).getByLabelText("Details");
+    fireEvent.change(details, { target: { value: "first words" } });
+    for (const name of ["Save draft", "Create card"]) {
+      fireEvent.change(title, { target: { value: "" } });
+      details.focus();
+      expect(within(form).queryByRole("alert")).toBe(null);
+      fireEvent.click(within(form).getByRole("button", { name }));
+      const said = within(form).getByRole("alert");
+      expect(said.textContent).toBe("Give it a title first.");
+      expect(said.getAttribute("data-tone")).toBe("error");
+      expect(document.activeElement).toBe(title);
+      // Heard again with the title, where focus now is.
+      expect(title.getAttribute("aria-describedby")).toBe(said.id);
+      expect(title.getAttribute("aria-invalid")).toBe("true");
+      // A title typed takes the message away.
+      fireEvent.change(title, { target: { value: "An idea" } });
+      expect(within(form).queryByRole("alert")).toBe(null);
+    }
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    expect(d.calls("hylla_card_create")).toEqual([]);
+  });
+
+  it("creates a card into a private column for no one, while any other column still waits for a pick (DL-738 item 4)", async () => {
+    const scroll = Element.prototype.scrollIntoView;
+    const capture = Element.prototype.hasPointerCapture;
+    // Radix Select asks for both; jsdom has neither.
+    Element.prototype.scrollIntoView = () => {};
+    Element.prototype.hasPointerCapture = () => false;
+    try {
+      const d = desk();
+      const { form, onCreated } = open(d.client, DEFAULT_TO, {}, WITH_DRAFTS);
+      fireEvent.change(within(form).getByLabelText("Title"), {
+        target: { value: "Mine" },
+      });
+      for (const name of DEFAULT_TO) {
+        fireEvent.click(
+          within(form).getByRole("button", { name: `Remove ${name}` }),
+        );
+      }
+      // The first column, To do, is not private: Create waits, and says why.
+      const create = within(form).getByRole("button", { name: "Create card" });
+      expect(create.hasAttribute("aria-disabled")).toBe(true);
+      expect(within(form).getByTestId("composer-to-none").textContent).toBe(
+        "Pick who gets this, or type @ to pick a name.",
+      );
+      fireEvent.click(create);
+      await act(() => new Promise((r) => setTimeout(r, 50)));
+      expect(d.calls("hylla_card_create")).toEqual([]);
+
+      fireEvent.keyDown(screen.getByTestId("kanban-new-card-column"), {
+        key: "ArrowDown",
+      });
+      await act(async () => {
+        fireEvent.click(
+          within(screen.getByRole("listbox")).getByRole("option", {
+            name: "Drafts",
+          }),
+        );
+      });
+      expect(create.hasAttribute("aria-disabled")).toBe(false);
+      fireEvent.click(create);
+      await waitFor(() =>
+        expect(d.calls("hylla_card_create")).toEqual([
+          {
+            request: expect.objectContaining({
+              title: "Mine",
+              column: "drafts",
+              to: [],
+            }),
+          },
+        ]),
+      );
+      await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1));
+    } finally {
+      Element.prototype.scrollIntoView = scroll;
+      Element.prototype.hasPointerCapture = capture;
+    }
+  });
+
   it("holds Create back on a board that declares no columns", async () => {
     const d = desk();
     const { form } = open(d.client, DEFAULT_TO, {}, []);

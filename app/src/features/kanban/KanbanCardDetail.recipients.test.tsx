@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
-import type { KanbanFreeCard } from "@/lib/hylla";
+import type { KanbanColumn, KanbanFreeCard } from "@/lib/hylla";
 import { loadAppDesign } from "@/styles/tailwindDesign";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import {
@@ -126,11 +126,13 @@ function panel(
     participants?: readonly string[];
     aliases?: Record<string, string>;
     defaults?: readonly string[];
+    columns?: KanbanColumn[];
   } = {},
 ) {
   render(
     <KanbanCardDetail
       card={card}
+      columns={known.columns}
       person={ME}
       recipientsDefault={known.defaults ?? DEFAULT_TO}
       participants={known.participants}
@@ -439,6 +441,37 @@ describe("the comment box's recipients", () => {
     expect(chips()).toEqual([]);
     await sendComment("@planner can you look?");
     expect(c.comment).not.toHaveBeenCalled();
+  });
+
+  it("send a comment on a draft with no one picked: a draft is the person's alone (DL-738 item 4)", async () => {
+    const columns: KanbanColumn[] = [
+      { name: "todo", label: "To do", position: 10 },
+      { name: "drafts", label: "Drafts", position: 40, private: true },
+    ];
+    const c = panel(boardCard({ column: "drafts", author: ME }), client(), {
+      columns,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Remove lead" }));
+    expect(chips()).toEqual([]);
+    const send = within(screen.getByTestId("kanban-comment-form")).getByRole(
+      "button",
+      { name: "Send comment" },
+    );
+    fireEvent.change(
+      within(screen.getByTestId("kanban-comment-form")).getByRole("textbox"),
+      { target: { value: "A note to myself." } },
+    );
+    expect(send.hasAttribute("aria-disabled")).toBe(false);
+    await sendComment("A note to myself.");
+    await waitFor(() =>
+      expect(c.comment).toHaveBeenCalledWith(
+        CARD,
+        expect.any(String),
+        "A note to myself.",
+        [],
+        [],
+      ),
+    );
   });
 
   // A kept pick the board no longer offers, as a session gone quiet, is
