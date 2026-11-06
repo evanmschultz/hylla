@@ -2193,6 +2193,20 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
                     .context("gate-plan: no shell backend commit")?
             )
         );
+        let hosted = hosted_selection(&p);
+        let selected_jobs: Vec<_> = ci_job::per_push_jobs()
+            .into_iter()
+            .filter(|job| {
+                !hosted
+                    .iter()
+                    .any(|(name, decision)| *name == job.name && decision.is_err())
+            })
+            .map(|job| job.name)
+            .collect();
+        println!(
+            "GATE_SELECTED_JOBS={}",
+            sh_quote(&serde_json::to_string(&selected_jobs)?)
+        );
         println!(
             "GATE_STAMP_SCOPE={}",
             sh_quote(&serde_json::to_string(&scope)?)
@@ -2235,6 +2249,9 @@ pub(crate) fn stamp_scope(pkgs: &Packages, p: &Plan, merge_base: &str) -> serde_
         "NEXTEST_PROFILE",
         "CI",
         "XTASK_CI_E2E_SHARD",
+        "XTASK_CI_TEST_SHARD",
+        "XTASK_CI_FRONTEND_UNIT_SHARD",
+        "XTASK_CI_TEST_PACKAGES",
     ]
     .into_iter()
     .map(|key| (key, std::env::var(key).ok()))
