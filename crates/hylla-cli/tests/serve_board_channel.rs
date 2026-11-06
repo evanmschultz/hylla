@@ -298,16 +298,11 @@ async fn delivery_policy_column_excluded_prefix_keeps_pagination_and_move_restor
         "only the visible item is due: {events:?}"
     );
     let output = &pending["result"]["structuredContent"];
-    assert_eq!(
-        output["items"].as_array().expect("items").len(),
-        1,
-        "{pending}"
-    );
-    assert_eq!(
-        output["items"][0]["item_id"],
-        visible.id.to_string(),
-        "{pending}"
-    );
+    let items = output["items"]
+        .as_array()
+        .unwrap_or_else(|| panic!("pending response has no items array: {pending}"));
+    assert_eq!(items.len(), 1, "{pending}");
+    assert_eq!(items[0]["item_id"], visible.id.to_string(), "{pending}");
     assert_eq!(output["truncated"], false, "{pending}");
     let hidden = raw_comment(&work, CARD, "restore-column-item", PERSON, &[ASKER]).await;
     let current = work
@@ -323,7 +318,7 @@ async fn delivery_policy_column_excluded_prefix_keeps_pagination_and_move_restor
     assert!(
         pending["result"]["structuredContent"]["items"]
             .as_array()
-            .expect("items")
+            .unwrap_or_else(|| panic!("restored pending response has no items array: {pending}"))
             .iter()
             .any(|item| item["item_id"] == hidden.id.to_string()),
         "{pending}"
