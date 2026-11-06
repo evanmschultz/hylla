@@ -53,7 +53,7 @@ import {
   viewBoard,
 } from "./boardView";
 import { CardChildren } from "./CardChildren";
-import { CardHeader, colourStyle } from "./CardHeader";
+import { CardHeader, colourStyle, UnseenBubble } from "./CardHeader";
 import { type Box, ghostBox } from "./cardDrag";
 import { SubCardRow } from "./SubCardRow";
 import { unseenOn } from "./seen";
@@ -64,24 +64,6 @@ export type OpenCard = (cardId: string, opener: HTMLButtonElement) => void;
 
 /** What a card's name adds while it wears the bubble. */
 const NEW_WORDS = ", new";
-
-/**
- * The bubble on a card's upper-right corner while it asks something, or holds
- * a comment someone else wrote, that this reader has not opened yet
- * (`seen.ts`). Drawn only: the card's own name says
- * "new", so it is read out once. While it shows, the card's words are bold at
- * their usual size: bold marks attention, never structure, and is never
- * larger (DL-598 items 3 and 4).
- */
-function UnseenBubble(): ReactElement {
-  return (
-    <span
-      aria-hidden
-      data-unseen=""
-      className="pointer-events-none absolute -top-1 -right-1 size-2.5 rounded-full bg-primary ring-2 ring-background"
-    />
-  );
-}
 
 /**
  * Who made a card, on its face. Heard after the card's name, as its
@@ -542,6 +524,7 @@ function SubCardRows({
               card={child}
               attention={descendantAttentionWords(child, nesting)}
               columns={board.columns}
+              unseen={unseen}
               kinds={kinds}
               onMove={
                 onMoveCard

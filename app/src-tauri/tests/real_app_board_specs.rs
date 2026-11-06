@@ -28,7 +28,7 @@ use std::path::Path;
 use real_app::Writer;
 
 /// Each spec, and who besides the person writes on the board it reads.
-const SPECS: [(&str, Writer); 8] = [
+const SPECS: [(&str, Writer); 9] = [
     ("tests/real-app/board.test.ts", Writer::Orchestrator),
     ("tests/real-app/board-send.test.ts", Writer::Orchestrator),
     ("tests/real-app/compose.test.ts", Writer::None),
@@ -40,6 +40,7 @@ const SPECS: [(&str, Writer); 8] = [
         "tests/real-app/card-edited-question.test.ts",
         Writer::Orchestrator,
     ),
+    ("tests/real-app/notice-read-sync.test.ts", Writer::None),
 ];
 
 /// Specs never start on a page WebKit counts as hidden: they would fail one

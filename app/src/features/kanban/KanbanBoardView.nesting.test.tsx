@@ -108,6 +108,27 @@ describe("sub-cards inside their parent", () => {
     expect(screen.getByRole("button", { name: "Open Card ask" })).toBeTruthy();
     expect(screen.getByText("1 open question")).toBeTruthy();
   });
+  it("keeps a collapsed child's unread cue visible before it is ever expanded", () => {
+    const asking = {
+      ...card("ask", "ready", "p"),
+      questions: [{ id: "q", answers: [] }],
+    } as unknown as KanbanFreeCard;
+    render(
+      <KanbanBoardView
+        board={board([card("p", "ready"), asking])}
+        runId={null}
+        seen={new Set()}
+      />,
+    );
+    const row = document.querySelector(
+      '[data-sub-card-row="ask"]',
+    ) as HTMLElement;
+    expect(row.querySelector("[data-unseen]")).not.toBeNull();
+    const open = screen.getByRole("button", {
+      name: "Open Card ask, sub-card in Ready, 1 open question, new",
+    });
+    expect(open.className).toContain("font-bold");
+  });
   it("keeps a child with only an unsent draft visible when its parent collapses (DL-701 item 7)", () => {
     writeFieldDraft(fieldDraftKey("board-comment", "drafty"), "Not sent yet");
     writeFieldDraft(

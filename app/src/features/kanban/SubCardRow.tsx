@@ -5,7 +5,7 @@ import {
 } from "@/lib/fieldDraft";
 import type { KanbanColumn, KanbanFreeCard, KanbanTag } from "@/lib/hylla";
 import { type ReactNode, useState } from "react";
-import { CardHeader, colourStyle } from "./CardHeader";
+import { CardHeader, colourStyle, UnseenBubble } from "./CardHeader";
 
 export function SubCardRow({
   card,
@@ -17,9 +17,11 @@ export function SubCardRow({
   onMove,
   openLabel,
   attention,
+  unseen,
 }: {
   attention?: ReactNode;
   openLabel?: string;
+  unseen?: boolean;
   card: KanbanFreeCard;
   columns: readonly KanbanColumn[];
   kinds?: readonly KanbanTag[];
@@ -118,13 +120,18 @@ export function SubCardRow({
             <button
               type="button"
               data-sub-card-id={card.id}
+              data-attention={!expanded && unseen ? "" : undefined}
               title={card.title}
               aria-label={openLabel ?? `Open ${card.title}`}
-              className={`min-h-(--touch-target) min-w-0 flex-1 rounded text-left focus-visible:outline-2 focus-visible:outline-ring ${expanded ? "wrap-anywhere" : "truncate"}`}
+              className={`min-h-(--touch-target) min-w-0 flex-1 rounded text-left focus-visible:outline-2 focus-visible:outline-ring ${expanded ? "wrap-anywhere" : "truncate"}${!expanded && unseen ? " font-bold" : ""}`}
               onClick={(e) => onOpen(e.currentTarget)}
             >
               {title}
             </button>
+            {/* The caller's children render only expanded, so the row itself
+                carries the cue while collapsed; expanded, the body's own cue
+                takes over. */}
+            {!expanded && unseen && <UnseenBubble />}
           </div>
         }
       >

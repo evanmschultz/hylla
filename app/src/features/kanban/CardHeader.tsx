@@ -1,6 +1,6 @@
 import type { KanbanColumn, KanbanFreeCard, KanbanTag } from "@/lib/hylla";
 import { boardColourToken } from "@/modules/theme/boardColours";
-import type { CSSProperties, ReactNode } from "react";
+import type { CSSProperties, ReactElement, ReactNode } from "react";
 import { useEffect, useState } from "react";
 import { columnLabel } from "./board";
 
@@ -10,6 +10,23 @@ export function colourStyle(colour: string | null | undefined): CSSProperties {
         borderLeftColor: `var(${boardColourToken(colour)}, var(--muted-foreground))`,
       }
     : { borderLeftColor: "var(--muted-foreground)" };
+}
+
+/**
+ * The bubble on a card's upper-right corner while it asks something, or holds
+ * a comment someone else wrote, that this reader has not opened yet
+ * (`seen.ts`). Drawn only: the card's own name says "new", so it is read out
+ * once. While it shows, the card's words are bold at their usual size: bold
+ * marks attention, never structure, and is never larger.
+ */
+export function UnseenBubble(): ReactElement {
+  return (
+    <span
+      aria-hidden
+      data-unseen=""
+      className="pointer-events-none absolute -top-1 -right-1 size-2.5 rounded-full bg-primary ring-2 ring-background"
+    />
+  );
 }
 
 /** Shared card identity keeps state and kind readable without colour. */

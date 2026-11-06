@@ -52,6 +52,43 @@ it("starts collapsed and remembers expansion on this device after remount", () =
   );
   expect(screen.getByText("Expanded marks")).toBeTruthy();
 });
+it("wears the unread bubble and a bold title while collapsed on a card with news", () => {
+  const view = render(
+    <SubCardRow
+      card={card}
+      columns={columns}
+      title={card.title}
+      onOpen={vi.fn()}
+      unseen
+    />,
+  );
+  const row = view.container.querySelector(
+    "[data-sub-card-row]",
+  ) as HTMLElement;
+  expect(row.querySelector("[data-unseen]")).not.toBeNull();
+  const open = screen.getByRole("button", { name: "Open A nested card" });
+  expect(open.getAttribute("data-attention")).toBe("");
+  expect(open.className).toContain("font-bold");
+  fireEvent.click(screen.getByRole("button", { name: "Expand A nested card" }));
+  // The caller's expanded body owns the cue from here; the row hands it over.
+  expect(row.querySelectorAll("[data-unseen]")).toHaveLength(0);
+  expect(open.getAttribute("data-attention")).toBeNull();
+  expect(open.className).not.toContain("font-bold");
+  view.unmount();
+  // Nothing seen: no bubble, no bold.
+  const quiet = render(
+    <SubCardRow
+      card={{ ...card, id: "quiet" } as KanbanFreeCard}
+      columns={columns}
+      title={card.title}
+      onOpen={vi.fn()}
+    />,
+  );
+  expect(quiet.container.querySelector("[data-unseen]")).toBeNull();
+  expect(
+    screen.getByRole("button", { name: "Open A nested card" }).className,
+  ).not.toContain("font-bold");
+});
 it("keeps open questions and answer drafts visible while collapsed", () => {
   const asking = {
     ...card,
