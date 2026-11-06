@@ -2656,18 +2656,51 @@ mod tests {
         let base = Snapshot::committed(1).expect("base");
         let candidate = Snapshot::committed(2).expect("candidate");
         let drift = Snapshot::committed(3).expect("drift");
+        let baseline_mapping = SnapshotVersion {
+            snapshot: base,
+            version: Some(ReleaseStamp::git_ordinal(1)),
+            label: Some("baseline".into()),
+            git_hash: Some("baseline-hash".into()),
+        };
+        let baseline_digest = digest('1');
+        let mut baseline_request = candidate_request(
+            None,
+            base,
+            vec![eligible_node("baseline", base)],
+            Vec::new(),
+            baseline_digest.clone(),
+            digest('2'),
+        );
+        baseline_request.position_request.git = hylla_storage::IngestGit::Tip {
+            hash: "baseline-hash".into(),
+            ordinal: 1,
+        };
+        baseline_request.publication_mapping = Some(baseline_mapping.clone());
+        let baseline_request = resolve_candidate(&storage, baseline_request).await;
         storage
-            .upsert_artifact(
-                &artifact(),
-                &ArtifactMeta {
-                    display_name: "checkpoint".into(),
-                    latest_version: base,
-                    split_label: None,
-                    structural_only: false,
-                },
-            )
+            .apply_ingest_candidate(baseline_request)
             .await
-            .expect("seed base");
+            .expect("apply git-bearing baseline");
+        let mut baseline_finalize = finalize_request(base, baseline_digest, vec![1]);
+        baseline_finalize.publication_mapping = Some(baseline_mapping);
+        storage
+            .finalize_ingest_candidate(baseline_finalize)
+            .await
+            .expect("publish git-bearing baseline");
+        let baseline_epoch = epoch_of(&storage, &artifact()).await;
+        let published = storage.ingest_producer_state(&artifact()).await.unwrap();
+        assert!(matches!(
+            &published,
+            hylla_storage::IngestProducerState::Published(_)
+        ));
+        assert_eq!(
+            storage
+                .get_artifact(&artifact())
+                .await
+                .unwrap()
+                .latest_version,
+            base
+        );
         let mapping = SnapshotVersion {
             snapshot: candidate,
             version: Some(ReleaseStamp::git_ordinal(2)),
@@ -2684,17 +2717,35 @@ mod tests {
                 request_digest.clone(),
                 digest('4'),
             ),
-            1,
+            baseline_epoch,
         );
+        request.position_request.git = hylla_storage::IngestGit::Tip {
+            hash: "candidate-hash".into(),
+            ordinal: 2,
+        };
         request.publication_mapping = Some(mapping.clone());
-        storage
-            .apply_ingest_candidate(request)
+        let request = resolve_candidate(&storage, request).await;
+        let applied = storage
+            .apply_ingest_candidate(request.clone())
             .await
-            .expect("apply candidate");
+            .expect("accepted candidate before injected late head drift");
+        assert!(applied.newly_applied);
         assert_eq!(
-            storage.artifact_mutation_epoch(&artifact()).await.unwrap(),
-            2
+            applied.checkpoint.provenance.position,
+            request.changes.position
         );
+        assert_eq!(
+            applied.checkpoint.publication_mapping,
+            Some(mapping.clone())
+        );
+        assert_eq!(
+            storage.ingest_producer_state(&artifact()).await.unwrap(),
+            published
+        );
+        let applied_epoch = epoch_of(&storage, &artifact()).await;
+        assert_eq!(applied_epoch, baseline_epoch + 1);
+        let applied_rows = database_dump(&storage).await;
+        let mappings = storage.snapshot_versions(&artifact()).await.unwrap();
 
         storage
             .conn
@@ -2714,14 +2765,31 @@ mod tests {
 
         let mut finalize = finalize_request(candidate, request_digest, vec![9, 8, 7]);
         finalize.publication_mapping = Some(mapping);
-        assert!(matches!(
-            Storage::finalize_ingest_candidate(&storage, finalize).await,
-            Err(StorageError::IngestHeadDrift { .. })
-        ));
-        assert_eq!(row_count(&storage, "snapshot_versions").await, 0);
+        let refused = Storage::finalize_ingest_candidate(&storage, finalize).await;
+        assert!(
+            matches!(
+                &refused,
+                Err(StorageError::IngestHeadDrift {
+                    expected: Some(expected),
+                    actual: Some(actual),
+                    ..
+                }) if *expected == base.value() && *actual == base.value()
+            ),
+            "expected late head CAS refusal, got {refused:?}"
+        );
+        assert_eq!(database_dump(&storage).await, applied_rows);
         assert_eq!(
-            storage.artifact_mutation_epoch(&artifact()).await.unwrap(),
-            2
+            storage.snapshot_versions(&artifact()).await.unwrap(),
+            mappings
+        );
+        assert_eq!(epoch_of(&storage, &artifact()).await, applied_epoch);
+        assert_eq!(
+            storage.ingest_producer_state(&artifact()).await.unwrap(),
+            published
+        );
+        assert_eq!(
+            storage.ingest_checkpoint(&artifact()).await.unwrap(),
+            Some(applied.checkpoint)
         );
         let checkpoint = storage
             .ingest_checkpoint(&artifact())
@@ -3776,43 +3844,36 @@ mod tests {
         let c1 = Snapshot::committed(1).expect("c1");
         let c2 = Snapshot::committed(2).expect("c2");
         let c3 = Snapshot::committed(3).expect("c3");
-        storage
-            .upsert_artifact(
-                &artifact(),
-                &ArtifactMeta {
-                    display_name: "Checkpoint".into(),
-                    latest_version: c1,
-                    split_label: None,
-                    structural_only: false,
-                },
-            )
-            .await
-            .expect("seed head");
-
+        publish_round(
+            &storage,
+            &artifact(),
+            None,
+            c1,
+            vec![eligible_node("baseline", c1)],
+            Vec::new(),
+            Vec::new(),
+            '7',
+        )
+        .await;
+        let baseline_epoch = epoch_of(&storage, &artifact()).await;
+        let published = storage.ingest_producer_state(&artifact()).await.unwrap();
         assert!(matches!(
-            Storage::apply_ingest_candidate(
-                &storage,
-                at_epoch(candidate_request(
-                    None,
-                    c2,
-                    vec![eligible_node("drifted", c2)],
-                    Vec::new(),
-                    digest('9'),
-                    digest('a'),
-                ), 1),
-            )
-            .await,
-            Err(StorageError::IngestHeadDrift {
-                expected: None,
-                actual: Some(actual),
-                ..
-            }) if actual == c1.value()
+            &published,
+            hylla_storage::IngestProducerState::Published(_)
         ));
-        assert_eq!(row_count(&storage, "nodes").await, 0);
-
+        assert_eq!(
+            storage
+                .get_artifact(&artifact())
+                .await
+                .unwrap()
+                .latest_version,
+            c1
+        );
+        let baseline_rows = database_dump(&storage).await;
         let request_digest = digest('b');
-        storage
-            .apply_ingest_candidate(at_epoch(
+        let request = resolve_candidate(
+            &storage,
+            at_epoch(
                 candidate_request(
                     Some(c1),
                     c2,
@@ -3821,10 +3882,42 @@ mod tests {
                     request_digest.clone(),
                     digest('c'),
                 ),
-                1,
-            ))
+                baseline_epoch,
+            ),
+        )
+        .await;
+        let mut wrong_base = request.clone();
+        wrong_base.expected_base = None;
+        let refused = Storage::apply_ingest_candidate(&storage, wrong_base).await;
+        assert!(
+            matches!(
+                &refused,
+                Err(StorageError::IngestHeadDrift {
+                    expected: None,
+                    actual: Some(actual),
+                    ..
+                }) if *actual == c1.value()
+            ),
+            "expected candidate head drift, got {refused:?}"
+        );
+        assert_eq!(database_dump(&storage).await, baseline_rows);
+        assert_eq!(epoch_of(&storage, &artifact()).await, baseline_epoch);
+
+        let applied = storage
+            .apply_ingest_candidate(request.clone())
             .await
-            .expect("apply at exact base");
+            .expect("accepted control at exact base before injected head drift");
+        assert!(applied.newly_applied);
+        assert_eq!(
+            applied.checkpoint.provenance.position,
+            request.changes.position
+        );
+        assert_eq!(
+            storage.ingest_producer_state(&artifact()).await.unwrap(),
+            published
+        );
+        let applied_epoch = epoch_of(&storage, &artifact()).await;
+        assert_eq!(applied_epoch, baseline_epoch + 1);
         storage
             .conn
             .execute(
@@ -3839,18 +3932,33 @@ mod tests {
             .await
             .expect("simulate head drift outside ordinary mutation door");
 
-        assert!(matches!(
-            Storage::finalize_ingest_candidate(
-                &storage,
-                finalize_request(c2, request_digest, vec![1]),
-            )
-            .await,
-            Err(StorageError::IngestHeadDrift {
-                expected: Some(expected),
-                actual: Some(actual),
-                ..
-            }) if expected == c1.value() && actual == c3.value()
-        ));
+        let drifted_rows = database_dump(&storage).await;
+        let refused = Storage::finalize_ingest_candidate(
+            &storage,
+            finalize_request(c2, request_digest, vec![1]),
+        )
+        .await;
+        assert!(
+            matches!(
+                &refused,
+                Err(StorageError::IngestHeadDrift {
+                    expected: Some(expected),
+                    actual: Some(actual),
+                    ..
+                }) if *expected == c1.value() && *actual == c3.value()
+            ),
+            "expected finalize head drift, got {refused:?}"
+        );
+        assert_eq!(database_dump(&storage).await, drifted_rows);
+        assert_eq!(epoch_of(&storage, &artifact()).await, applied_epoch);
+        assert_eq!(
+            storage.ingest_producer_state(&artifact()).await.unwrap(),
+            published
+        );
+        assert_eq!(
+            storage.ingest_checkpoint(&artifact()).await.unwrap(),
+            Some(applied.checkpoint)
+        );
         let checkpoint = storage
             .ingest_checkpoint(&artifact())
             .await
