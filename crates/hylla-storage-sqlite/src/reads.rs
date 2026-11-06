@@ -2616,6 +2616,10 @@ fn row_to_edge(row: &Row<'_>) -> Result<Edge, SqliteError> {
 }
 
 #[cfg(test)]
+#[path = "cursor_plan_stability.rs"]
+mod cursor_plan_stability;
+
+#[cfg(test)]
 mod tests {
     use std::num::NonZeroU32;
 

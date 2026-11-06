@@ -1,5 +1,8 @@
-//! Explicit generated-only evidence, never automatic test or gate overhead.
-//! Compile first; run the executable under an external 90-second process bound.
+//! Opt-in generated-only measurement, not product acceptance.
+//! The integration target requires `test-observers` and is skipped without it.
+//! Its ignored experiment runs only on request; nextest supplies the existing 90s bound.
+//! The separate measurement connection does not inherit adapter mmap/cache settings.
+//! Timings are neither adapter-equivalent nor a controlled cold-cache measurement.
 
 #[path = "big_board.rs"]
 mod big_board;
@@ -75,14 +78,25 @@ fn identity(conn: &Connection) -> serde_json::Value {
         "statistics_tables":statistics_tables})
 }
 
+#[cfg(not(test))]
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     assert_eq!(
         args,
         ["--generated-only"],
-        "usage: board-read-plans --generated-only; compile first, then use an external 90s process bound; no database path is accepted"
+        "usage: board-read-plans --generated-only; use the opt-in nextest integration target for the 90s process bound; no database path is accepted"
     );
+    collect_generated_read_plans().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "opt-in generated-only measurement experiment; not an acceptance test"]
+async fn generated_board_read_plans_measurement() {
+    collect_generated_read_plans().await;
+}
+
+async fn collect_generated_read_plans() {
     let deadline = PreparationDeadline::new(90);
     // Direct preparation does not consult prepared-board path/environment inputs.
     let prepared = PreparedBoard::prepare(Scale::Base, &deadline).await;
@@ -111,6 +125,8 @@ async fn main() {
             json!({"event":"identity","analyzed":analyzed,"before":before,
             "after":identity(&conn),"declared_families":FAMILIES,
             "fixture":"fresh generated base; not private data or product acceptance",
+            "measurement_limits":["separate connection does not inherit adapter mmap/cache settings",
+                "OS cache is uncontrolled; timings are not adapter-equivalent or cold-cache evidence"],
             "omissions":["vector/job queries", "other CAS guards", "retained-history selectivity",
                 "projection-stale and schema-absent branches", "other scopes and temporal predicates",
                 "all later chunks and FTS offsets", "trigger-time reads"]})

@@ -60,5 +60,11 @@ name = "board-read-plans"
 path = "tests/support/board_read_plans.rs"
 required-features = ["test-observers"]
 
+# Measurement only: absent without the feature, ignored in ordinary test runs.
+[[test]]
+name = "board-read-plans-measurement"
+path = "tests/support/board_read_plans.rs"
+required-features = ["test-observers"]
+
 [lints]
 workspace = true
