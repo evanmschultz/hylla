@@ -185,7 +185,6 @@ mod tests {
 
     #[tokio::test]
     async fn scoped_metadata_reads_ignore_corrupt_siblings_but_full_reads_refuse_them() {
-        use hylla_storage::Storage;
         let storage = legacy_store(false).await;
         storage
             .ensure_work_receipt_schema()

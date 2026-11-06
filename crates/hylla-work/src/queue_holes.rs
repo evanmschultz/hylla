@@ -12,7 +12,7 @@ use crate::assignment::{Assignment, assignment_of};
 use crate::head::WorkHead;
 use crate::queue::QueueRules;
 use crate::sight::{Place, Sight, Subject};
-use crate::{Author, ReceiptStage, WorkEdgeKind, WorkError, WorkGraph, WorkNodeKind};
+use crate::{Author, ReceiptStage, WorkError, WorkGraph, WorkNodeKind};
 
 /// The precise defect, not a proposed dispatch or mutation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

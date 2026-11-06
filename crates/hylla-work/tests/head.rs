@@ -4,7 +4,7 @@
 
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
-use hylla_storage::{Storage as _, StorageError};
+use hylla_storage::StorageError;
 use hylla_work::{
     Author, DeclaredColumns, NewCard, NewWorkNode, WorkEdgeKind, WorkError, WorkGraph, WorkNodeKind,
 };
@@ -1385,7 +1385,6 @@ async fn ordinary_card_moves_preserve_receipt_projection_without_refresh_scans()
 #[tokio::test]
 async fn receipt_backfill_ignores_foreign_scope_but_rejects_local_misplaced_records() {
     use hylla_model::{ArtifactRef, ChangeSet, Scope};
-    use hylla_storage::Storage;
     use hylla_work::ReceiptStage;
 
     for misplaced in [false, true] {
@@ -1469,7 +1468,6 @@ async fn receipt_projection_backfill_reports_realistic_board_cost() {
         "receipt backfill phase=fixture_construction event=start elapsed={:?}",
         phases_started.elapsed()
     );
-    use hylla_storage::Storage;
     let (store, card_row, receipt_row, template_edge, _fixture_dir) =
         legacy_receipt_fixture("backfill-template", "reader", ReceiptStage::Received).await;
     let artifact = ArtifactRef::new("hylla.work", "main").expect("artifact");
@@ -2438,7 +2436,6 @@ async fn receipt_source_coverage_case(
 ) {
     use futures::TryStreamExt;
     use hylla_model::{ChangeSet, EdgeQuery, Snapshot, SnapshotWindow};
-    use hylla_storage::Storage;
     use hylla_work::ReceiptStage;
 
     let (store, item, original, mut edge, _fixture_dir) =
@@ -2640,7 +2637,6 @@ async fn receipt_source_coverage_accepts_gap_between_edges() {
 async fn receipt_source_coverage_recovery() {
     use futures::TryStreamExt;
     use hylla_model::{ChangeSet, Snapshot, SnapshotWindow};
-    use hylla_storage::Storage;
     use hylla_work::ReceiptStage;
 
     let (store, item, mut source, mut edge, _fixture_dir) =
@@ -2892,7 +2888,6 @@ async fn receipt_migration_ignores_foreign_edges_with_local_source_ids() {
 #[tokio::test]
 async fn receipt_refresh_checks_only_overlapping_source_windows() {
     use hylla_model::{ChangeSet, Snapshot, SnapshotWindow};
-    use hylla_storage::Storage;
     use hylla_work::ReceiptStage;
     let (store, item, mut original, mut edge, _fixture_dir) =
         legacy_receipt_fixture("receipt-window-target", "reader", ReceiptStage::Delivered).await;
@@ -3053,7 +3048,6 @@ async fn receipt_migration_validates_historical_source_overlap_and_payload_kinds
 #[tokio::test]
 async fn receipt_refresh_rejects_unlinked_receipt_without_record() {
     use hylla_model::ChangeSet;
-    use hylla_storage::Storage;
     use hylla_work::ReceiptStage;
     for missing_record in [false, true] {
         let (store, item, mut row, _, _fixture_dir) =
@@ -3298,8 +3292,7 @@ async fn corrupt_item_already_received_by_the_reader_fails_loud() {
         let mut input = card("received-corrupt");
         input.to = vec!["reader".into()];
         let item = work.create_card(input, &columns()).await.expect("card");
-        let receipt = work
-            .record_receipt(&item.id, &who("reader"), ReceiptStage::Received)
+        work.record_receipt(&item.id, &who("reader"), ReceiptStage::Received)
             .await
             .expect("received");
         assert!(
@@ -3340,8 +3333,7 @@ async fn item_the_decoder_rejects_already_received_by_the_reader_fails_loud() {
         let mut input = card("received-settled");
         input.to = vec!["reader".into()];
         let item = work.create_card(input, &columns()).await.expect("card");
-        let receipt = work
-            .record_receipt(&item.id, &who("reader"), ReceiptStage::Received)
+        work.record_receipt(&item.id, &who("reader"), ReceiptStage::Received)
             .await
             .expect("received");
         let content = edited_payload(&work, &item.id, |payload| {
