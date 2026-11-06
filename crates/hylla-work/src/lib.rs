@@ -6,6 +6,7 @@
 //! this file. That is the whole separation; there is no filter to forget.
 
 mod address;
+mod assignment;
 mod attachment;
 mod board;
 mod declared;
@@ -16,6 +17,10 @@ mod link;
 /// A new file saved into a project's own folder for attaching.
 pub mod new_file;
 mod notice;
+mod queue;
+pub mod queue_holder;
+pub mod queue_holes;
+mod queue_rows;
 mod search;
 /// Settings changes an agent asks for, decided by the person.
 pub mod settings_request;
@@ -27,6 +32,7 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 pub use address::{AddressError, address};
+pub use assignment::{Assignment, AssignmentError, AssignmentRecord, AssignmentSet};
 pub use attachment::{AttachPolicy, AttachmentFile, plain_size, probe_all};
 pub use board::{
     Board, BoardColumns, BoardControlError, ColumnChange, MoveOutcome, board_columns, board_order,
@@ -51,6 +57,15 @@ pub use link::{
     person_ids_on, pin_file, pin_file_reusing, plain_words, probe_link,
 };
 pub use notice::{NewNotice, Notice, NoticeKind, NoticeRecord, NoticeSource};
+pub use queue::{
+    NextWork, QueueEvent, QueueEventSource, QueueOffer, QueueRules, QueueWait, sees_blocker,
+};
+pub use queue_holes::{
+    ActualSignal, HiddenRow, HiddenRowKind, HolderStatus, HoleEvidence, HoleSource, HoleState,
+    LastCardPlacement, MissingObservation, Observed, QueueHole, QueueHoles, QueueHolesError,
+    UnknownEvidence, UnreceivedItem,
+};
+pub use queue_rows::{QueueCursor, QueueRow, QueueRows};
 pub use search::{
     BoardQuery, BoardSearch, BoardSearchPage, BoardSearchReport, CardHit, CardKind, CardState,
     MatchField, MatchReason, MatchVia, MixedWeights, SearchMode,
@@ -120,10 +135,17 @@ pub enum WorkNodeKind {
     /// kept so every device the person uses opens it (DL-738). No edge ties
     /// it to the card, so no thread, board or search read meets it.
     Draft,
+    /// Who owes and who does one duty on a card, and its place in the queue.
+    /// No edge ties it to the card, so writing it disturbs nothing of the card.
+    Assignment,
+    /// One event that handed work over: what happened, recorded so a handover's
+    /// line can name it. It hangs on nothing, so it holds nothing open.
+    // A second event system beside workflow events; card refactor-one-core-after-dogfood-2026-11-05.
+    QueueEvent,
 }
 
 impl WorkNodeKind {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 16] = [
         Self::Run,
         Self::Card,
         Self::Comment,
@@ -138,6 +160,8 @@ impl WorkNodeKind {
         Self::Notice,
         Self::Nesting,
         Self::Draft,
+        Self::Assignment,
+        Self::QueueEvent,
     ];
 
     /// Whether a node of this kind is something written for someone to read,
@@ -178,6 +202,8 @@ impl WorkNodeKind {
             Self::Notice => "work.notice",
             Self::Nesting => "work.nesting",
             Self::Draft => "work.draft",
+            Self::Assignment => "work.assignment",
+            Self::QueueEvent => "work.queue_event",
         }
     }
 
@@ -482,6 +508,7 @@ struct RetirePlan {
     rows: Vec<Node>,
     anchors: BTreeMap<NodeId, RetireAnchor>,
     edges: Vec<Edge>,
+    assignments: Vec<NodeId>,
 }
 
 /// The refusal of a write anchored on `card`'s thread as it was read, which
@@ -665,6 +692,11 @@ pub struct WorkNode {
     /// What a draft node is for and its picked links; `None` on every other
     /// kind.
     pub draft: Option<DraftRecord>,
+    /// Who owes and does an assignment's duty, and its queue place; `None` on
+    /// every other kind.
+    pub assignment: Option<AssignmentRecord>,
+    /// What happened, on a queue event node; `None` on every other kind.
+    pub queue_event: Option<QueueEvent>,
 }
 
 impl WorkNode {
@@ -701,6 +733,8 @@ impl WorkNode {
             links: Vec::new(),
             editors: Vec::new(),
             draft: None,
+            assignment: None,
+            queue_event: None,
         }
     }
 
@@ -1374,6 +1408,9 @@ pub struct CardDeletion {
     /// The snapshot every window closed at; a read pinned before it still
     /// sees them.
     pub closed_at: Snapshot,
+    /// Every assignment naming the card: not closed, because each duty outlives
+    /// its card until someone closes it, and named so the delete says so.
+    pub assignments_left: Vec<NodeId>,
 }
 
 /// A work edge as read back.
@@ -1512,6 +1549,19 @@ pub enum WorkError {
     BadDraft {
         /// What is wrong with it, in words.
         reason: String,
+    },
+    /// An assignment that could not say what it assigns, or that the board's
+    /// queue could not act on.
+    #[error("assignment refused: {reason}")]
+    BadAssignment {
+        /// What is wrong with it, in words.
+        reason: String,
+    },
+    /// A write of an assignment over a version that is not the one there.
+    #[error("the assignment is at version {}: read it again before writing over it", current.as_deref().unwrap_or("none, it was never written"))]
+    AssignmentDrift {
+        /// The version there now; `None` when none was ever written.
+        current: Option<String>,
     },
     /// `create` targeted an id that already exists; it never overwrites.
     #[error("work node already exists: {id}")]
@@ -1988,6 +2038,10 @@ struct Payload {
     editors: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     draft: Option<DraftRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    assignment: Option<AssignmentRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    queue_event: Option<QueueEvent>,
 }
 
 impl Payload {
@@ -2021,6 +2075,8 @@ impl Payload {
             links: node.links.clone(),
             editors: node.editors.clone(),
             draft: node.draft.clone(),
+            assignment: node.assignment.clone(),
+            queue_event: node.queue_event.clone(),
         }
     }
 }
@@ -2454,6 +2510,18 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
         (None, true) => return Err(corrupt("draft node carries no record".to_owned())),
         (Some(_), false) => return Err(corrupt(format!("{kind:?} node carries a draft"))),
     }
+    match (&payload.assignment, kind == WorkNodeKind::Assignment) {
+        (Some(record), true) => record.check().map_err(|e| corrupt(e.to_string()))?,
+        (None, false) => {}
+        (None, true) => return Err(corrupt("assignment node carries no record".to_owned())),
+        (Some(_), false) => return Err(corrupt(format!("{kind:?} node carries an assignment"))),
+    }
+    match (&payload.queue_event, kind == WorkNodeKind::QueueEvent) {
+        (Some(event), true) => event.check().map_err(|e| corrupt(e.to_string()))?,
+        (None, false) => {}
+        (None, true) => return Err(corrupt("queue event node carries no record".to_owned())),
+        (Some(_), false) => return Err(corrupt(format!("{kind:?} node carries a queue event"))),
+    }
     if !payload.links.is_empty() && !carries_links(kind) {
         return Err(corrupt(format!("{kind:?} node carries links")));
     }
@@ -2489,6 +2557,8 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
         links: payload.links,
         editors: payload.editors,
         draft: payload.draft,
+        assignment: payload.assignment,
+        queue_event: payload.queue_event,
     })
 }
 
@@ -4847,11 +4917,14 @@ impl WorkGraph {
             );
             rows.push(row);
         }
+        let mut assignments = self.assignment_ids_on(&expected.id).await?;
+        assignments.sort();
         Ok(RetirePlan {
             doomed,
             rows,
             anchors,
             edges,
+            assignments,
         })
     }
 
@@ -4866,6 +4939,7 @@ impl WorkGraph {
             rows,
             anchors,
             edges,
+            assignments,
         } = plan;
         let edges_closed = edges.len();
 
@@ -4936,6 +5010,7 @@ impl WorkGraph {
             nodes,
             edges_closed,
             closed_at,
+            assignments_left: assignments,
         })
     }
 
@@ -5836,7 +5911,12 @@ impl WorkGraph {
         let first_start = anchors[&first].expected_version_start;
         for rider in &riders {
             for (edge, target) in &rider.links {
-                let to = self.read_node(target).await?.kind;
+                // A link to a node this same write creates takes its kind from
+                // there: no read can find it yet.
+                let to = match riders.iter().find(|other| other.node.id == *target) {
+                    Some(born) => born.node.kind,
+                    None => self.read_node(target).await?.kind,
+                };
                 if !edge.admits(rider.node.kind, to) {
                     return Err(WorkError::IllegalEdge {
                         edge: *edge,
@@ -5970,6 +6050,53 @@ impl WorkGraph {
                 };
                 Err(self.drifted(read).await?)
             }
+            Err(other) => Err(other.into()),
+        }
+    }
+
+    /// Lands `next` as the new version of the row `stored`, which cannot be read, so
+    /// nothing here decodes it. The write is anchored on that row's own bytes. Answers
+    /// false, with nothing landed, when a rival wrote over them first.
+    async fn land_over_unreadable(
+        &self,
+        stored: &Node,
+        next: &mut WorkNode,
+    ) -> Result<bool, WorkError> {
+        self.identify(next).await?;
+        let next = &*next;
+        let anchors = BTreeMap::from([(
+            stored.core.id.clone(),
+            VeracityAnchor {
+                expected_version_start: stored.version.version_start,
+                expected_content_hash: stored.core.content_fingerprint(),
+            },
+        )]);
+        let name = stored.core.name.as_str();
+        let (_, landed) = self
+            .land_forward(|at| {
+                Ok((
+                    ChangeSet {
+                        scope: self.scope.clone(),
+                        evict_file_paths: Vec::new(),
+                        nodes: vec![self.row(next, name, SnapshotWindow::open(at))?],
+                        edges: Vec::new(),
+                    },
+                    CasExpectation {
+                        node_id: stored.core.id.clone(),
+                        expected_version_start: stored.version.version_start,
+                        intent: CasIntent::VeracityWrite {
+                            anchors: anchors.clone(),
+                        },
+                    },
+                ))
+            })
+            .await?;
+        match landed {
+            Ok(_) => Ok(true),
+            Err(StorageError::CasDrift {
+                cause: CasDriftCause::AnchorDrift | CasDriftCause::TargetAbsent,
+                ..
+            }) => Ok(false),
             Err(other) => Err(other.into()),
         }
     }
