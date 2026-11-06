@@ -19,6 +19,7 @@ use super::{
     decode, receipt_from,
 };
 
+<<<<<<< HEAD
 /// Refuses a card row whose stored `key` is not the key its `id` was made from. The id
 /// decides which card a row is. A name saying another key, printed, would send the
 /// reader's next write by it to that other card.
@@ -35,6 +36,11 @@ pub fn check_stored_card_key(id: &NodeId, key: &str) -> Result<(), WorkError> {
     })
 }
 
+||||||| 743f9b3c2
+=======
+type QuestionWordResult = Result<(Option<String>, String), Arc<WorkError>>;
+
+>>>>>>> main
 /// Every work node and edge open at one snapshot.
 ///
 /// Rows are decoded when asked for, so a malformed row fails only the reader
@@ -48,7 +54,14 @@ pub struct WorkHead {
     into: HashMap<NodeId, Vec<Arc<Edge>>>,
     decode_calls: Arc<std::sync::atomic::AtomicU64>,
     decoded: HashMap<NodeId, Arc<std::sync::OnceLock<WorkNode>>>,
+    storage: Arc<dyn hylla_storage::Storage>,
+    question_words: HashMap<(NodeId, NodeId), QuestionWordResult>,
     delivery_candidates: Option<std::collections::HashSet<NodeId>>,
+}
+
+enum QuestionWords {
+    Ready((Option<String>, String)),
+    Historical(Snapshot),
 }
 
 impl WorkHead {
@@ -153,6 +166,7 @@ impl WorkHead {
                 .push(Arc::clone(&edge));
             self.from.entry(edge.from.clone()).or_default().push(edge);
         }
+        self.question_words.clear();
         self.at = at;
         Ok(read)
     }
@@ -329,6 +343,156 @@ impl WorkHead {
             .collect()
     }
 
+    /// Automatic questions use current card words while open and answer-time words once answered.
+    ///
+    /// Explicit questions preserve their own words.
+    ///
+    /// # Errors
+    /// A missing or malformed question, card or edge.
+    pub async fn card_question_words(
+        &self,
+        question: &WorkNode,
+        card: &NodeId,
+    ) -> Result<(Option<String>, String), WorkError> {
+        if let Some(words) = self
+            .question_words
+            .get(&(question.id.clone(), card.clone()))
+        {
+            return words.clone().map_err(|source| WorkError::QuestionRead {
+                question: question.id.clone(),
+                source,
+            });
+        }
+        match self.question_word_source(&question.id, card)? {
+            QuestionWords::Ready(words) => Ok(words),
+            QuestionWords::Historical(at) => {
+                let shown = decode(&self.storage.get_node_at(&self.scope, card, at).await?)?;
+                let (title, body) = super::card_question_text(shown.title.as_deref(), &shown.body)?;
+                Ok((Some(title), body))
+            }
+        }
+    }
+
+    fn question_word_source(
+        &self,
+        question: &NodeId,
+        card: &NodeId,
+    ) -> Result<QuestionWords, WorkError> {
+        let node = self.node(question)?;
+        let edges = self.edges_from(question)?;
+        let causes: Vec<_> = edges
+            .iter()
+            .filter(|edge| edge.kind == WorkEdgeKind::CausedBy)
+            .collect();
+        if causes.len() > 1 {
+            return Err(WorkError::Corrupt {
+                id: question.clone(),
+                reason: "question has more than one cause".into(),
+            });
+        }
+        if !causes.first().is_some_and(|cause| cause.to == *card) {
+            return Ok(QuestionWords::Ready((node.title, node.body)));
+        }
+        if !edges
+            .iter()
+            .any(|edge| edge.kind == WorkEdgeKind::On && edge.to == *card)
+        {
+            return Err(WorkError::Corrupt {
+                id: question.clone(),
+                reason: "automatic question is not on its causing card".into(),
+            });
+        }
+        let current = self.version(card)?;
+        let mut answered = None;
+        for answer in self.sources_into(question, WorkEdgeKind::Answers) {
+            let at = self.version(&answer)?.window.version_start;
+            answered = Some(answered.map_or(at, |prior: Snapshot| prior.min(at)));
+        }
+        if let Some(at) = answered.filter(|at| current.window.version_start >= *at) {
+            // Integer half-open windows make S - 1 the exact state before all rows in write S.
+            let before = at
+                .value()
+                .checked_sub(1)
+                .filter(|value| *value >= 0)
+                .ok_or_else(|| WorkError::Corrupt {
+                    id: question.clone(),
+                    reason: "answer has no preceding snapshot".into(),
+                })?;
+            return Ok(QuestionWords::Historical(Snapshot::new(before)));
+        }
+        let (title, body) =
+            super::card_question_text(current.node.title.as_deref(), &current.node.body)?;
+        Ok(QuestionWords::Ready((Some(title), body)))
+    }
+
+    /// Prepares the discussions on only the cards this reader reaches.
+    pub async fn prepare_card_question_words(&mut self, cards: &[NodeId]) -> Result<(), WorkError> {
+        let mut pairs = Vec::new();
+        for card in cards {
+            for question in self.sources_into(card, WorkEdgeKind::On) {
+                if WorkNodeKind::of_id(&question) == Some(WorkNodeKind::Question) {
+                    pairs.push((question, card.clone()));
+                }
+            }
+        }
+        self.prepare_question_words(&pairs).await
+    }
+
+    /// Prepares only the question/card pairs this reader will show, retaining each failure on its pair.
+    pub async fn prepare_question_words(
+        &mut self,
+        pairs: &[(NodeId, NodeId)],
+    ) -> Result<(), WorkError> {
+        let mut pending = Vec::new();
+        let mut pins = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for (question, card) in pairs {
+            let key = (question.clone(), card.clone());
+            if self.question_words.contains_key(&key) || !seen.insert(key.clone()) {
+                continue;
+            }
+            match self.question_word_source(question, card) {
+                Ok(QuestionWords::Historical(at)) => {
+                    pins.push((card.clone(), at));
+                    pending.push(key);
+                }
+                Ok(QuestionWords::Ready(words)) => {
+                    self.question_words.insert(key, Ok(words));
+                }
+                Err(error) => {
+                    self.question_words.insert(key, Err(Arc::new(error)));
+                }
+            }
+        }
+        if !pins.is_empty() {
+            let rows = match self.storage.get_node_pairs(&self.scope, &pins).await {
+                Ok(rows) => rows,
+                Err(error) => {
+                    let error = Arc::new(WorkError::from(error));
+                    for key in pending {
+                        self.question_words.insert(key, Err(Arc::clone(&error)));
+                    }
+                    return Ok(());
+                }
+            };
+            if rows.len() != pending.len() {
+                return Err(WorkError::Corrupt {
+                    id: pending[0].0.clone(),
+                    reason: "historical batch omitted requested pairs".into(),
+                });
+            }
+            for (key, row) in pending.into_iter().zip(rows) {
+                let words = row
+                    .map_err(WorkError::from)
+                    .and_then(|row| decode(&row))
+                    .and_then(|card| super::card_question_text(card.title.as_deref(), &card.body))
+                    .map(|(title, body)| (Some(title), body));
+                self.question_words.insert(key, words.map_err(Arc::new));
+            }
+        }
+        Ok(())
+    }
+
     /// The sources of `kind` edges into `to`, in the order they were added.
     #[must_use]
     pub fn sources_into(&self, to: &NodeId, kind: WorkEdgeKind) -> Vec<NodeId> {
@@ -424,11 +588,11 @@ impl WorkHead {
     /// # Errors
     /// A thread row missing or malformed.
     pub fn active_at(&self, id: &NodeId, created: Snapshot) -> Result<Snapshot, WorkError> {
-        let mut active = created.max(self.version(id)?.window.version_start);
+        let mut active = created.max(self.row(id)?.version.version_start);
         for from in self.sources_into(id, WorkEdgeKind::On) {
-            active = active.max(self.version(&from)?.window.version_start);
+            active = active.max(self.row(&from)?.version.version_start);
             for answer in self.sources_into(&from, WorkEdgeKind::Answers) {
-                active = active.max(self.version(&answer)?.window.version_start);
+                active = active.max(self.row(&answer)?.version.version_start);
             }
         }
         Ok(active)
@@ -972,6 +1136,8 @@ impl WorkGraph {
                 .collect(),
             from: HashMap::new(),
             into: HashMap::new(),
+            storage: Arc::clone(&self.storage),
+            question_words: HashMap::new(),
             decoded,
             delivery_candidates: None,
             decode_calls: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -1564,6 +1730,8 @@ impl WorkGraph {
             decoded,
             decode_calls: support_decodes,
             delivery_candidates,
+            storage: Arc::clone(&self.storage),
+            question_words: HashMap::new(),
         })
     }
 
@@ -1604,7 +1772,7 @@ impl WorkGraph {
             .iter()
             .map(|row| (row.core.id.clone(), Arc::new(std::sync::OnceLock::new())))
             .collect();
-        Ok(WorkHead {
+        let head = WorkHead {
             at,
             scope: self.scope.clone(),
             rows: nodes
@@ -1616,6 +1784,9 @@ impl WorkGraph {
             delivery_candidates: None,
             decode_calls: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             decoded,
-        })
+            storage: Arc::clone(&self.storage),
+            question_words: HashMap::new(),
+        };
+        Ok(head)
     }
 }

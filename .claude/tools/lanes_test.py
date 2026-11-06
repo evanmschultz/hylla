@@ -304,9 +304,53 @@ def short_disk_refused_before_any_write():
                 os.environ[k] = v
 
 
+def unsigned_mobile_seed_drops_only_the_signing_team():
+    """An unsigned seed must not bake the caller's signing team into tracked project inputs."""
+    repo, root = make_case("seedteam")
+    os.makedirs(os.path.join(repo, "mobile"))
+    os.makedirs(lanes.seeds_dir(root), exist_ok=True)
+    saved_run, saved_steps = lanes._run, lanes.STEPS
+    saved_env = {key: os.environ.get(key) for key in ("APPLE_DEVELOPMENT_TEAM", "KEEP_SEED_ENV")}
+    calls = []
+
+    class BoundaryReached(Exception):
+        pass
+
+    def boundary(argv, cwd, env, log):
+        calls.append((list(argv), dict(env)))
+        if argv[:3] == ["pnpm", "tauri", "ios"]:
+            raise BoundaryReached()
+        return 0
+
+    try:
+        os.environ["APPLE_DEVELOPMENT_TEAM"] = "test-team"
+        os.environ["KEEP_SEED_ENV"] = "kept"
+        lanes._run = boundary
+        lanes.STEPS = {"mobile": [("ios-sim", dict(DECLARED_STEPS["mobile"])["ios-sim"])]}
+        _, error = attempt(lambda: lanes._refresh_one(root, repo, "mobile", "unused", None,
+                                                    os.getpid(), None))
+        if not isinstance(error, BoundaryReached):
+            return fail(f"seed did not reach the external iOS build boundary: {error!r}")
+        if len(calls) != 2 or calls[0][0] != lanes.PNPM_INSTALL:
+            fail(f"seed did not install then build: {[argv for argv, _ in calls]}")
+        for argv, env in calls:
+            if "APPLE_DEVELOPMENT_TEAM" in env:
+                fail(f"unsigned mobile seed inherited signing team: {argv}")
+            if env.get("KEEP_SEED_ENV") != "kept":
+                fail(f"unsigned mobile seed lost unrelated env: {argv}")
+        if os.environ.get("APPLE_DEVELOPMENT_TEAM") != "test-team":
+            fail("seed changed its caller's signing environment")
+    finally:
+        lanes._run, lanes.STEPS = saved_run, saved_steps
+        for key, value in saved_env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
 def lane_env_matches_the_seed():
-    """The job bound and the gate's profile env reach the env line, every cargo child, and the
-    seed's stamp; a seed stamped under another env is stale."""
+    """Profile settings match seeds and printed env; only cargo children carry the job bound."""
     cores = os.cpu_count() or 1
     saved = os.environ.pop(lanes.JOBS_VAR, None)
     try:
@@ -324,7 +368,7 @@ def lane_env_matches_the_seed():
                 fail(f"cargo_env carries {k}={env.get(k)!r}, not {v!r}")
         repo, root = make_case("envline")
         lines = lanes.env_lines("envline", root)
-        for k, v in lanes.lane_env().items():
+        for k, v in lanes.PROFILE_ENV.items():
             if not all(f"{k}={v}" in line for line in lines[:3]):
                 fail(f"an env line lacks {k}={v}: {lines[:3]}")
         # No compiler wrapper: sccache keys a Rust unit by its source path and CARGO_TARGET_DIR, so
@@ -1497,6 +1541,7 @@ def permissive_guards(root):
     """Guards no host reading fails, so a case's admission and launches stay its own subject. A
     child process reads the real sysctl and this file."""
     lanes.write_run_guards(root, PERMISSIVE_GUARDS)
+    lanes.write_sim_boot_limit(root, 1000000.0)
 
 
 def fake_xcode_root(name):
@@ -1906,11 +1951,10 @@ def sim_boot_waits_for_the_load_limit():
     lanetest.LIBRARY = os.path.join(BOX, "Library")
     unheld = lambda: "p1\nfcwd\nn/nowhere\n"  # noqa: E731
     dev, root = fake_xcode_root("simload")
-    with lanes.queue_state(root) as state:
-        state["settings"]["load_limit"] = 108.0
-    limit = lanes.sim_boot_load_limit(root=root)
+    lanes.write_sim_boot_limit(root, 108.0)
+    limit = lanetest.read_sim_boot_limit(root)
     if limit != 108.0:
-        fail(f"the boot limit {limit} is not the declared queue limit 108")
+        fail(f"the boot limit {limit} is not the declared 108")
     fake = FakeXcode(dev)
     high = lambda: (limit + 1.0, 0.0, 0.0)  # noqa: E731
     out = io.StringIO()
@@ -1932,7 +1976,7 @@ def sim_boot_waits_for_the_load_limit():
             run_sim("loaded", root, fake, show=False, load=at, wait_s=0.3)
             fail("a boot went ahead with the load exactly at the limit")
         except lanes.LaneError as e:
-            if "at or over the limit" not in str(e):
+            if f"load1 {limit:.1f}, boot limit {limit:g}" not in str(e):
                 fail(f"the at-limit refusal is not the load refusal: {e}")
     if creates(fake):
         fail(f"a boot refused at the load limit still created a simulator: {creates(fake)}")
@@ -2627,10 +2671,10 @@ def steps_cover_what_lanes_build():
     if steps.get("app-wdio") != steps.get("app", []) + ["--features", "wdio"]:
         fail(f"app-wdio is not the app step plus --features wdio: {steps.get('app-wdio')}")
     scripts = json.loads(read(os.path.join(CHECKOUT, "mobile", "package.json")))["scripts"]
-    sim = shlex.split(scripts["ios:build:sim:dev"].split("&&", 1)[1])
+    sim = shlex.split(scripts["ios:build:sim"].split("&&", 1)[1])
     seeded = dict(DECLARED_STEPS["mobile"]).get("ios-sim", [])
     if seeded[:1] != ["pnpm"] or seeded[1:-2] != sim or seeded[-2:] != ["--config", "{override}"]:
-        fail(f"mobile's ios-sim step is not ios:build:sim:dev ({sim}) plus the seed override: "
+        fail(f"mobile's ios-sim step is not production ios:build:sim ({sim}) plus the seed override: "
              f"{seeded}")
 
 
@@ -5867,8 +5911,9 @@ def budget_is_a_share_of_the_cores_by_holders():
         got = lanes.run_budget(holders, cores)
         assert got == want, f"run_budget({holders}, {cores}) = {got}, not {want}"
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
-    for before, want in ((0, 12), (1, 6), (5, 2)):
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
+    for before, want in ((0, 12), (1, 6), (3, 3)):
         leases = held_by(root, before)
         try:
             command, dump = env_probe(root)
@@ -5884,20 +5929,21 @@ def budget_is_a_share_of_the_cores_by_holders():
             assert got == {**{k: str(want) for k in lanes.BUDGET_VARS},
                            "PLAYWRIGHT_WORKERS": str(min(want, 6)),
                            "STRYKER_CONCURRENCY": str(min(want, 4))}, (before, got, notes)
-            assert any(f"holder {before + 1} of 6; budget {want}" in n for n in notes), notes
+            assert any(f"holder {before + 1} of 4; budget {want}" in n for n in notes), notes
         finally:
             for lease in leases:
                 lease.close()
             with lanes.queue_state(root) as state:
                 state["holders"] = []
     # The ruling keeps the slot count: a run never changes it.
-    assert queue_snapshot(root)["settings"]["slots"] == 6
+    assert queue_snapshot(root)["settings"]["slots"] == 4
     assert lanes.QUEUE_DEFAULTS["slots"] == 2, lanes.QUEUE_DEFAULTS
 
 
 def budget_caps_a_higher_caller_value_loudly():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     command, dump = env_probe(root)
     notes = []
     environ = {"PATH": os.environ["PATH"], "CARGO_BUILD_JOBS": "64",
@@ -5935,7 +5981,8 @@ def budget_caps_a_higher_caller_value_loudly():
 
 def history_records_every_field_and_the_peaks():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     loads = iter([(5.0, 4.0, 3.0)] + [(v, v / 2, 1.0) for v in (7.0, 30.0, 9.0)]
                  + [(9.0, 4.5, 1.0)] * 100)
     counts = iter([1, 4, 2] + [2] * 100)
@@ -6010,6 +6057,14 @@ def run_applies_the_lane_env_and_its_target_rules():
         assert (lanes.PDFIUM_DIR_VAR in got) == (set_name == "workspace"), (sub, got)
     # The env line `lanes.py env` prints is the same derivation.
     lines = lanes.env_lines(job, root)
+    foreign_parent = tempfile.mkdtemp(dir=BOX, prefix="foreign-env-")
+    foreign_repo = os.path.join(foreign_parent, "bage")
+    os.mkdir(foreign_repo)
+    git("init", "-q", "-b", "main", cwd=foreign_repo)
+    for foreign in (False, True):
+        repo = foreign_repo if foreign else reap.REPO
+        emitted = lanes.env_lines(job, root, repo=repo, foreign=foreign)
+        assert not any(f"{lanes.JOBS_VAR}=" in line for line in emitted), emitted
     assert f"CARGO_TARGET_DIR={lanes.lane_target(root, job, 'tauri')} " in lines[1], lines
     own = os.path.join(root, "hylla-gate-lane-other")
     notes = []
@@ -6222,7 +6277,8 @@ def run_builds_into_the_lanes_dir_never_its_checkout():
 
 def simulator_boots_take_the_one_boot_slot():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     fake = os.path.join(root, "bin")
     marker = os.path.join(root, "booted")
     write(os.path.join(fake, "xcrun"), f"#!/bin/sh\necho \"$@\" >> {marker}\n")
@@ -6266,7 +6322,7 @@ def simulator_boots_take_the_one_boot_slot():
     created = []
     # The machine's own load is not this case's subject.
     with patch.object(devices, "sim_create", lambda job, **kw: created.append(job) or "UDID"), \
-            patch.object(lanes, "sim_boot_load_limit", lambda cores=None, root=None: float("inf")):
+            patch.object(lanes, "sim_boot_look", lambda root, load1: (True, "clear")):
         assert devices.main(["sim", "create", "devboot", "--device-type", "t", "--runtime", "r",
                              "--boot"]) == 0
     assert created == ["devboot"]
@@ -6274,14 +6330,14 @@ def simulator_boots_take_the_one_boot_slot():
 
 def sim_boot_accepts_load94_under_declared108():
     root = queue_root()
-    lanes.show_queue(root, {"load_limit": 108.0}, out=lambda _: None)
+    lanes.write_sim_boot_limit(root, 108.0)
     with lanes.sim_boot_slot("load94", root, load=lambda: (94.0, 200.0, 200.0), wait_s=0):
         pass
 
 
 def sim_boot_waits_at_load110_over_declared108():
     root = queue_root()
-    lanes.show_queue(root, {"load_limit": 108.0}, out=lambda _: None)
+    lanes.write_sim_boot_limit(root, 108.0)
     notes = io.StringIO()
     with contextlib.redirect_stdout(notes):
         _, error = attempt(lambda: _sim_boot_once(root, 110.0))
@@ -6298,12 +6354,12 @@ def _sim_boot_once(root, current):
 
 def sim_boot_honors_changed_declared_limit():
     root = queue_root()
-    lanes.show_queue(root, {"load_limit": 90.0}, out=lambda _: None)
+    lanes.write_sim_boot_limit(root, 90.0)
     ticks, sleeps = [0.0], []
 
     def change_limit(seconds):
         sleeps.append(seconds)
-        lanes.show_queue(root, {"load_limit": 108.0}, out=lambda _: None)
+        lanes.write_sim_boot_limit(root, 108.0)
         ticks[0] += seconds
 
     with contextlib.redirect_stdout(io.StringIO()):
@@ -6311,7 +6367,7 @@ def sim_boot_honors_changed_declared_limit():
                                  wait_s=1, poll_s=0.1, sleep=change_limit,
                                  clock=lambda: ticks[0]):
             assert sleeps == [0.1], sleeps
-    lanes.show_queue(root, {"load_limit": 90.0}, out=lambda _: None)
+    lanes.write_sim_boot_limit(root, 90.0)
     _, error = attempt(lambda: _sim_boot_once(root, 94.0))
     assert isinstance(error, lanes.LaneError) and "limit 90" in str(error), error
 
@@ -6327,7 +6383,8 @@ def budget_run(root, job, command, cores=4, out=None, environ=None):
 
 def budget_refuses_a_value_the_command_raises_itself():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     marker = os.path.join(root, "must-not-run")
     touch = shlex.join([sys.executable, "-c", f"import pathlib; pathlib.Path({marker!r}).touch()"])
     # Alone on 4 cores the budget is 4: a value of 5 can never be given, so it refuses before the
@@ -6372,7 +6429,8 @@ def budget_refuses_a_value_the_command_raises_itself():
 
 def budget_refuses_tool_flags_over_the_budget():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     marker = os.path.join(root, "ran")
     touch = shlex.join([sys.executable, "-c", f"import pathlib; pathlib.Path({marker!r}).touch()"])
     target = {"CARGO_TARGET_DIR": os.path.join(root, "hylla-gate-lane-flags")}
@@ -6467,7 +6525,8 @@ def runs_and_clears(root, job, command, environ=None):
 
 def budget_refuses_an_unset_or_a_cleared_env():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     touch, _ = budget_marker(root)
     for name in BUDGET_NAMES:
         for command in (["bash", "-c", f"unset {name}; {touch}"],
@@ -6491,7 +6550,8 @@ def budget_refuses_an_unset_or_a_cleared_env():
 
 def budget_covers_libtest_test_threads():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     assert "RUST_TEST_THREADS" in lanes.BUDGET_VARS, lanes.BUDGET_VARS
     command, dump = env_probe(root)
     notes = []
@@ -6516,7 +6576,8 @@ def budget_covers_libtest_test_threads():
 
 def budget_reads_tool_flags_on_any_word():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     touch, _ = budget_marker(root)
     # `false &&` keeps the tool from running; the run still reads the command it names.
     for spell in ("/abs/fake/bin/playwright test --workers {}",
@@ -6540,7 +6601,8 @@ def budget_reads_tool_flags_on_any_word():
 
 def budget_refuses_a_budget_name_it_cannot_read():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     touch, _ = budget_marker(root)
     for line, name in (("CARGO_BUILD_JOBS+=4", "CARGO_BUILD_JOBS"),
                        ("export NEXTEST_TEST_THREADS+=4", "NEXTEST_TEST_THREADS"),
@@ -6566,7 +6628,8 @@ def budget_refuses_an_unreadable_command_naming_a_tool():
     from unittest.mock import patch
 
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     touch, _ = budget_marker(root)
     # An unterminated quote: the shell reader cannot read it, so the flags after the tool are unseen.
     refused_before_the_wait(root, "unreadable",
@@ -6594,12 +6657,14 @@ def budget_refuses_an_unreadable_command_naming_a_tool():
     assert captured == [command], captured
     assert error is None, error
     assert code == 2, (code, diagnostic)
-    assert "syntax error" in diagnostic and "unexpected end of file" in diagnostic, diagnostic
+    # Bash 3.2 adds "syntax error: unexpected end of file"; bash 5.3 prints only the first line.
+    assert "unexpected EOF while looking for matching" in diagnostic, diagnostic
 
 
 def budget_refuses_a_bad_caller_value_before_the_wait():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     touch, marker = budget_marker(root)
 
     def waited():
@@ -6614,7 +6679,8 @@ def budget_refuses_a_bad_caller_value_before_the_wait():
 
 def history_row_is_rewritten_while_the_run_holds_its_slot():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     seen, calls = [], [0]
 
     def procs(pid):
@@ -6659,7 +6725,8 @@ def unreadable_simctl_command_counts_as_a_boot():
 
 def exception_after_admission_records_not_completed():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
 
     def broken(pid):
         raise RuntimeError("sampler broke")
@@ -6691,7 +6758,8 @@ def exception_after_admission_records_not_completed():
 
 def interrupted_wrapper_with_a_live_child_is_not_ended():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     child = []
 
     def interrupt(pid):
@@ -7211,7 +7279,8 @@ DISK_CASES = (fixture_refresh_ignores_host_free_space, real_disk_guard_obeys_dec
 
 def run_named(names):
     """Named cases keep a focused failure separate from unrelated suite prerequisites."""
-    known = {c.__name__: c for c in QUEUE_CASES + BUDGET_CASES + DISK_CASES + STRYKER_CASES}
+    known = {c.__name__: c for c in QUEUE_CASES + BUDGET_CASES + DISK_CASES + STRYKER_CASES
+             + (unsigned_mobile_seed_drops_only_the_signing_team, lane_env_matches_the_seed,)}
     unknown = [n for n in names if n not in known]
     if not names or unknown:
         print(f"lanes_test: --case names no known case: {unknown or 'none given'}; "
@@ -7219,10 +7288,11 @@ def run_named(names):
         return 2
     from unittest.mock import patch
     for name in names:
+        before = len(failures)
         try:
             with patch.object(lanes, "queue_cwd", return_value=BOX), no_target_env():
                 known[name]()
-            print(f"PASS {name}")
+            print(f"{'PASS' if len(failures) == before else 'FAIL'} {name}")
         except SkipTest as e:
             print(f"SKIP {name}: {e}")
         except Exception as e:  # noqa: BLE001 - a crashing case is a failure, never a skip
@@ -7326,6 +7396,7 @@ def main():
                  fixture_refresh_ignores_host_free_space,
                  real_disk_guard_obeys_declared_minimum,
                  short_disk_refused_before_any_write, lane_env_matches_the_seed,
+                 unsigned_mobile_seed_drops_only_the_signing_team,
                  lane_dirs_carry_cargos_tag, lane_has_its_own_graph,
                  baked_paths_are_rebuilt_in_every_clone,
                  baked_rewrite_touches_only_exported_files,

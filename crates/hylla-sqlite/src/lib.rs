@@ -11,8 +11,9 @@
 //!    and the guard then moves into ONE blocking-pool closure: a store
 //!    occupies at most one blocking thread however many callers queue.
 //! 3. The closure cannot await, so a transaction cannot span a yield. One that
-//!    is still open when the closure returns is rolled back, and a success
-//!    reported over it is refused.
+//!    is still open when the closure returns is rolled back. [`Conn::with_conn`]
+//!    refuses success over it; outcome-preserving operations report the cleanup
+//!    fault separately so an earlier committed write is not replayed.
 //! 4. Dropping a caller before its turn runs nothing. Dropping it after its
 //!    turn began lets the closure finish and only then frees the connection,
 //!    so cancellation never leaves half an operation behind.
@@ -88,6 +89,43 @@ pub struct Conn {
     timing: Arc<OperationTiming>,
 }
 
+/// Admission failures stay separate from existing single-connection faults.
+#[derive(Debug, thiserror::Error)]
+pub enum PairError<E> {
+    #[error("a paired database operation requires two distinct connections")]
+    SameConnection,
+    #[error(transparent)]
+    Operation(E),
+}
+
+impl<E: From<Fault>> From<Fault> for PairError<E> {
+    fn from(fault: Fault) -> Self {
+        Self::Operation(E::from(fault))
+    }
+}
+
+/// A successful closure and the independent cleanup of its connection.
+///
+/// Success does not imply a commit: the closure owns that decision. A caller
+/// that committed must keep `value` even if cleanup failed, rather than replay
+/// a write that is already durable.
+#[derive(Debug)]
+pub struct ConnOutcome<T> {
+    pub value: T,
+    pub cleanup: Result<(), Fault>,
+}
+
+/// A successful paired closure and the independent cleanup of each connection.
+///
+/// Success does not imply a commit: the closure owns that decision. A caller
+/// that committed must keep `value` even if cleanup failed, rather than replay
+/// a write that is already durable. Entries follow the caller's gate order.
+#[derive(Debug)]
+pub struct PairOutcome<T> {
+    pub value: T,
+    pub cleanup: [Result<(), Fault>; 2],
+}
+
 #[derive(Default)]
 struct OperationTiming {
     gate_ns: AtomicU64,
@@ -161,6 +199,136 @@ impl Conn {
             gate: Arc::new(Mutex::new(conn)),
             timing: Arc::new(OperationTiming::default()),
         })
+    }
+
+    /// Holds both gates for one synchronous operation, in caller-specified order.
+    ///
+    /// Every participant must use the same order (for example settings, then
+    /// work). This does not make commits to two database files atomic.
+    /// Transactions must end inside the closure. Cleanup faults accompany a
+    /// successful value so a durable write cannot be mistaken for a refusal.
+    ///
+    /// # Errors
+    /// Refuses a shared gate before waiting. Entry cleanup and runtime faults
+    /// prevent execution; otherwise the closure's own error takes precedence.
+    ///
+    /// # Panics
+    /// Resumes the closure's panic after attempting cleanup on both connections.
+    pub async fn with_pair<T, E, F>(
+        &self,
+        second: &Self,
+        operation: F,
+    ) -> Result<PairOutcome<T>, PairError<E>>
+    where
+        F: FnOnce(&mut Connection, &mut Connection) -> Result<T, E> + Send + 'static,
+        T: Send + 'static,
+        E: From<Fault> + Send + 'static,
+    {
+        if Arc::ptr_eq(&self.gate, &second.gate) {
+            return Err(PairError::SameConnection);
+        }
+        let started = std::time::Instant::now();
+        let mut first = Arc::clone(&self.gate).lock_owned().await;
+        self.timing
+            .gate_ns
+            .fetch_add(elapsed_ns(started), Ordering::Relaxed);
+        let started = std::time::Instant::now();
+        let mut second_conn = Arc::clone(&second.gate).lock_owned().await;
+        second
+            .timing
+            .gate_ns
+            .fetch_add(elapsed_ns(started), Ordering::Relaxed);
+        let timings = [Arc::clone(&self.timing), Arc::clone(&second.timing)];
+        let queued = std::time::Instant::now();
+        join(tokio::task::spawn_blocking(move || {
+            for timing in &timings {
+                timing
+                    .queue_ns
+                    .fetch_add(elapsed_ns(queued), Ordering::Relaxed);
+            }
+            // Both checks run even if one fails, so neither connection inherits
+            // a transaction merely because the other connection was unusable.
+            let first_entry = end_stray_transaction(&first);
+            let second_entry = end_stray_transaction(&second_conn);
+            first_entry?;
+            second_entry?;
+            let started = std::time::Instant::now();
+            let outcome =
+                catch_unwind(AssertUnwindSafe(|| operation(&mut first, &mut second_conn)));
+            for timing in &timings {
+                timing
+                    .operation_ns
+                    .fetch_add(elapsed_ns(started), Ordering::Relaxed);
+                if let Some(intervals) = timing
+                    .intervals
+                    .lock()
+                    .expect("operation observation lock")
+                    .as_mut()
+                {
+                    intervals.push((started, std::time::Instant::now()));
+                }
+            }
+            let cleanup = [pair_cleanup(&first), pair_cleanup(&second_conn)];
+            match outcome {
+                Err(panic) => resume_unwind(panic),
+                Ok(Err(failure)) => Err(PairError::Operation(failure)),
+                Ok(Ok(value)) => Ok(PairOutcome { value, cleanup }),
+            }
+        }))
+        .await
+    }
+
+    /// Runs one operation, preserving its successful value beside cleanup faults.
+    ///
+    /// A transaction must begin and end inside `operation`. A cleanup fault
+    /// does not undo an earlier commit and must not be treated as a refusal
+    /// of that commit. An open transaction is rolled back when possible.
+    ///
+    /// # Errors
+    /// Entry cleanup and runtime faults prevent execution; otherwise the
+    /// operation's own error takes precedence over cleanup faults.
+    ///
+    /// # Panics
+    /// Resumes the operation's panic after attempting cleanup.
+    pub async fn with_conn_outcome<T, E, F>(&self, operation: F) -> Result<ConnOutcome<T>, E>
+    where
+        F: FnOnce(&mut Connection) -> Result<T, E> + Send + 'static,
+        T: Send + 'static,
+        E: From<Fault> + Send + 'static,
+    {
+        let started = std::time::Instant::now();
+        let mut conn = Arc::clone(&self.gate).lock_owned().await;
+        self.timing
+            .gate_ns
+            .fetch_add(elapsed_ns(started), Ordering::Relaxed);
+        let queued = std::time::Instant::now();
+        let timing = Arc::clone(&self.timing);
+        join(tokio::task::spawn_blocking(move || {
+            timing
+                .queue_ns
+                .fetch_add(elapsed_ns(queued), Ordering::Relaxed);
+            end_stray_transaction(&conn)?;
+            let started = std::time::Instant::now();
+            let outcome = catch_unwind(AssertUnwindSafe(|| operation(&mut conn)));
+            timing
+                .operation_ns
+                .fetch_add(elapsed_ns(started), Ordering::Relaxed);
+            if let Some(intervals) = timing
+                .intervals
+                .lock()
+                .expect("operation observation lock")
+                .as_mut()
+            {
+                intervals.push((started, std::time::Instant::now()));
+            }
+            let cleanup = pair_cleanup(&conn);
+            match outcome {
+                Err(panic) => resume_unwind(panic),
+                Ok(Err(failure)) => Err(failure),
+                Ok(Ok(value)) => Ok(ConnOutcome { value, cleanup }),
+            }
+        }))
+        .await
     }
 
     /// Runs `operation` on the connection once every earlier caller is done.
@@ -259,6 +427,14 @@ fn end_stray_transaction(conn: &Connection) -> Result<bool, Fault> {
     Ok(true)
 }
 
+fn pair_cleanup(conn: &Connection) -> Result<(), Fault> {
+    if end_stray_transaction(conn)? {
+        Err(Fault::TransactionLeftOpen)
+    } else {
+        Ok(())
+    }
+}
+
 /// Waits for a blocking closure, handing its panic on to the caller.
 async fn join<T, E>(task: JoinHandle<Result<T, E>>) -> Result<T, E>
 where
@@ -274,6 +450,12 @@ where
         },
     }
 }
+
+#[cfg(test)]
+mod outcome_tests;
+
+#[cfg(test)]
+mod paired_tests;
 
 #[cfg(test)]
 mod tests {

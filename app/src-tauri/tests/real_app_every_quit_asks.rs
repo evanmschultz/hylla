@@ -171,6 +171,7 @@ async fn asks_and_cancels_logging(
 ) {
     let bin = real_app::wdio_bin(what);
     let data = short_dir("qa");
+    println!("{what}: fresh launch starting");
     let app = RealApp::launch(&bin, data.path()).await;
     let pid = app.app.pid.expect("the app's pid");
     armed(&app).await;

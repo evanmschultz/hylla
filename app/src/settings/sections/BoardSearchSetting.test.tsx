@@ -39,6 +39,7 @@ const OFF: BoardSearchSettings = {
   embeddings: false,
   keyword_weight: 1,
   vector_weight: 1,
+  search_deadline_ms: 10_000,
 };
 
 const model = (algo_id: string, embedding_dim?: number): ModelSettingWire => ({
@@ -156,6 +157,7 @@ describe("search by meaning, in Settings", () => {
       similarity_threshold: 0.42,
       keyword_weight: 1,
       vector_weight: 1,
+      search_deadline_ms: 10_000,
     });
     expect(screen.queryByRole("alert")).toBeNull();
   });

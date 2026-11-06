@@ -378,6 +378,9 @@ pub struct BoardSearchSettingsDto {
     /// How much the meaning ranking counts in a mixed search, 0.0 to 1.0;
     /// not both 0.
     pub vector_weight: f64,
+    /// A positive search deadline in milliseconds is required.
+    #[serde(default)]
+    pub search_deadline_ms: Option<u64>,
 }
 
 impl BoardSearchSettingsDto {
@@ -388,6 +391,7 @@ impl BoardSearchSettingsDto {
             similarity_threshold: self.similarity_threshold,
             keyword_weight: self.keyword_weight,
             vector_weight: self.vector_weight,
+            search_deadline_ms: self.search_deadline_ms,
         }
     }
 }
@@ -575,6 +579,7 @@ fn settings_dto(s: &BoardSearchSettings) -> BoardSearchSettingsDto {
         similarity_threshold: s.similarity_threshold,
         keyword_weight: s.keyword_weight,
         vector_weight: s.vector_weight,
+        search_deadline_ms: s.search_deadline_ms,
     }
 }
 
@@ -1041,6 +1046,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_declared_deadline_roundtrips_and_invalid_changes_preserve_the_row() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
+        let server = server(&dir, Some(db.clone())).await;
+        let declaration = serde_json::json!({
+            "embeddings": false,
+            "embedding_model": null,
+            "similarity_threshold": null,
+            "keyword_weight": 1.0,
+            "vector_weight": 1.0,
+            "search_deadline_ms": 250
+        });
+        let written = server
+            .run_board_search_settings_set(
+                serde_json::from_value(declaration.clone()).expect("wire declaration"),
+            )
+            .await
+            .expect("set");
+        assert_eq!(written.settings.search_deadline_ms, Some(250));
+        let read = server.run_board_search_settings_get().await.expect("get");
+        assert!(read.found);
+        assert_eq!(read.settings, Some(written.settings));
+        let before = db.setting_get(BOARD_SEARCH_KEY).await.expect("raw row");
+        assert!(before.is_some());
+        assert_eq!(
+            before.as_ref().expect("row").value["search_deadline_ms"],
+            serde_json::json!(250)
+        );
+
+        for deadline in [serde_json::json!(0), serde_json::Value::Null] {
+            let mut invalid = declaration.clone();
+            invalid["search_deadline_ms"] = deadline;
+            let err = server
+                .run_board_search_settings_set(
+                    serde_json::from_value(invalid).expect("wire shape decodes"),
+                )
+                .await
+                .expect_err("invalid deadline");
+            let wire = rmcp::ErrorData::from(err);
+            assert_eq!(wire.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+            let data = wire.data.expect("data");
+            assert_eq!(data["hylla_error"], "invalid-board-search");
+            assert_eq!(data["field"], "search_deadline_ms");
+            assert_eq!(
+                db.setting_get(BOARD_SEARCH_KEY).await.expect("raw row"),
+                before
+            );
+        }
+        for deadline in [serde_json::json!("250"), serde_json::json!(-1)] {
+            let mut invalid = declaration.clone();
+            invalid["search_deadline_ms"] = deadline;
+            assert!(serde_json::from_value::<BoardSearchSettingsDto>(invalid).is_err());
+            assert_eq!(
+                db.setting_get(BOARD_SEARCH_KEY).await.expect("raw row"),
+                before
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn keyword_search_runs_with_the_shipped_setting_and_filters_by_column() {
         let dir = tempfile::tempdir().expect("tempdir");
         let server = server(&dir, Some(seeded().await)).await;
@@ -1248,6 +1315,7 @@ mod tests {
                 similarity_threshold: Some(0.3),
                 keyword_weight: 1.0,
                 vector_weight: 1.0,
+                search_deadline_ms: Some(250),
             })
             .await
             .expect("on");
@@ -1373,6 +1441,7 @@ mod tests {
                 similarity_threshold: Some(0.3),
                 keyword_weight: 1.0,
                 vector_weight: 1.0,
+                search_deadline_ms: Some(250),
             })
             .await
             .expect_err("no models.embed_board declared");
@@ -1398,6 +1467,7 @@ mod tests {
                 similarity_threshold: None,
                 keyword_weight: 0.5,
                 vector_weight: 1.0,
+                search_deadline_ms: Some(250),
             })
             .await
             .expect("off needs no model");
@@ -1414,6 +1484,7 @@ mod tests {
                     similarity_threshold: None,
                     keyword_weight: weight,
                     vector_weight: weight,
+                    search_deadline_ms: Some(250),
                 })
                 .await
                 .expect_err("refused");

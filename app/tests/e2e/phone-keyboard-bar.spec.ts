@@ -9,8 +9,7 @@ import type {
 } from "@playwright/test";
 import { BACKEND, SETTINGS_ROUTES, transitionsDone } from "./a11y-ipc";
 import { AxeBuilder } from "./a11y-scan";
-import { BACKEND_URL } from "./backend";
-import { clearCardDrafts } from "./board-drafts";
+import { ownedLongCard } from "./owned-long-card";
 import { openPinnedBox, recipientWordsSight } from "./card-box";
 import {
   fakeKeyboard,
@@ -38,8 +37,8 @@ import { workWrite, workWrites } from "./work-writes";
  * the devserver does not serve, and the pairing screen through the phone's
  * own native commands. Both are seen on the paired simulator.
  *
- * SEED CONTRACT — reads the long card `fixtures/e2e-seed-board.json` writes
- * for this project's size. It never sends.
+ * Each long-question case owns its card so parallel drafts cannot collide.
+ * It never sends.
  */
 
 const WCAG_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
@@ -164,34 +163,20 @@ async function focusedIn(field: Locator): Promise<boolean> {
   return field.evaluate((el) => el.contains(document.activeElement));
 }
 
-/** The seeded long card for this project's size, by its board id. */
-async function longCardId(page: Page, info: TestInfo): Promise<string> {
-  const viewport = info.project.use.viewport;
-  if (viewport == null) throw new Error("the project declares no viewport");
-  const size = `${viewport.width}x${viewport.height}`;
-  const res = await page.request.get(`${BACKEND_URL}/kanban_board`);
-  expect(res.ok(), `GET /kanban_board → ${res.status()}`).toBe(true);
-  const board = (await res.json()) as {
-    free_cards: { id: string; questions: { answers: unknown[] }[] }[];
-  };
-  const card = board.free_cards.find(
-    (c) => c.id.includes("/e2e-long-") && c.id.endsWith(`-${size}`),
-  );
-  if (card === undefined)
-    throw new Error(
-      `no long card seeded for ${size}; the devserver runs without --seed-board`,
-    );
-  expect(card.questions[0].answers, "the spec never answers it").toEqual([]);
-  // A draft outlives its test: the box starts empty only once it is cleared.
-  await clearCardDrafts(page.request, card.id);
-  return card.id;
+/** Each typing case owns its reply target so parallel drafts cannot collide. */
+async function longCardId(
+  page: Page,
+  info: TestInfo,
+  fixedCase: string,
+): Promise<string> {
+  return (await ownedLongCard(page, info, "bar", fixedCase)).id;
 }
 
 /** A phone text screen: how a person reaches its field, and its keys. */
 type TextScreen = {
   name: string;
   keys: string[];
-  open: (page: Page, info: TestInfo) => Promise<Locator>;
+  open: (page: Page, info: TestInfo, fixedCase: string) => Promise<Locator>;
 };
 
 const SCREENS: TextScreen[] = [
@@ -210,8 +195,8 @@ const SCREENS: TextScreen[] = [
       "Link",
       "Quote",
     ],
-    open: async (page, info) => {
-      const id = await longCardId(page, info);
+    open: async (page, info, fixedCase) => {
+      const id = await longCardId(page, info, fixedCase);
       await page.addInitScript(fakeKeyboard);
       await page.goto("/kanban.html", { waitUntil: "load" });
       const opener = page.locator(`[data-board-card-id="${id}"]`);
@@ -262,7 +247,11 @@ for (const screen of SCREENS) {
     }, info) => {
       phoneAndTabletOnly(info);
       await turn(page, sideways);
-      const field = await screen.open(page, info);
+      const field = await screen.open(
+        page,
+        info,
+        sideways ? "card-sideways" : "card-upright",
+      );
       await expect(keysBar(page)).toHaveCount(0);
 
       // A tap, as a person makes one, not a programmatic focus.
