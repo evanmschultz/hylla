@@ -211,12 +211,24 @@ impl SettingsDb {
     /// The listing's failures, or [`SettingsError::UnreadableDeclaration`]
     /// naming the first row that does not read as its declaration.
     pub async fn declared_layer(&self) -> Result<hylla_config::Layer, SettingsError> {
-        let rows = self.setting_list(None).await?;
+        let rows = self.declaration_rows().await?;
         hylla_config::settings_row_layer(rows.items.into_iter().map(|e| (e.key, e.value))).map_err(
             |source| SettingsError::UnreadableDeclaration {
                 source: Box::new(source),
             },
         )
+    }
+
+    /// Current stored declarations with the host's defaults and environment
+    /// precedence, so changes take effect without a restart.
+    ///
+    /// # Errors
+    /// As [`Self::declared_layer`].
+    pub async fn current_cascade(
+        &self,
+        host: &hylla_config::Cascade,
+    ) -> Result<hylla_config::Cascade, SettingsError> {
+        Ok(host.with_settings_layer(self.declared_layer().await?))
     }
 
     /// [`Self::declared_layer`] with every `models.*` and `providers.*` row
@@ -234,13 +246,20 @@ impl SettingsDb {
         ),
         SettingsError,
     > {
-        let rows = self.setting_list(None).await?;
+        let rows = self.declaration_rows().await?;
         hylla_config::settings_row_layer_leaving_out_unreadable(
             rows.items.into_iter().map(|e| (e.key, e.value)),
         )
         .map_err(|source| SettingsError::UnreadableDeclaration {
             source: Box::new(source),
         })
+    }
+
+    // The projection's own registry defines this read's domain. Operational
+    // rows must not incur hydration or JSON decoding on declaration reads.
+    async fn declaration_rows(&self) -> Result<Listing<SettingEntry>, SettingsError> {
+        let (sql, params) = declaration_query();
+        util::list_drained_params(self.conn(), &sql, params, None, row_to_setting).await
     }
 
     /// Every setting whose key starts with `prefix`, ordered by key and drained.
@@ -274,6 +293,26 @@ impl SettingsDb {
         )
         .await
     }
+}
+
+fn declaration_query() -> (String, Vec<Value>) {
+    let mut selects = Vec::new();
+    let mut params = Vec::new();
+    for prefix in [
+        hylla_config::MODEL_ROW_PREFIX,
+        hylla_config::PROVIDER_ROW_PREFIX,
+    ] {
+        let upper = key_prefix_successor(prefix).expect("nonempty declaration prefix");
+        selects.push(
+            "SELECT key, value, updated_at FROM settings WHERE key >= ? AND key < ?".to_owned(),
+        );
+        params.extend([Value::Text(prefix.to_owned()), Value::Text(upper)]);
+    }
+    for component in hylla_config::COMPONENTS {
+        selects.push("SELECT key, value, updated_at FROM settings WHERE key = ?".to_owned());
+        params.push(Value::Text(component.key.to_owned()));
+    }
+    (format!("{} ORDER BY key", selects.join(" UNION ")), params)
 }
 
 /// A key strictly greater than every key starting with `prefix`, or `None` for
@@ -766,6 +805,240 @@ mod tests {
                 if matches!(source.as_ref(), hylla_config::ConfigError::InvalidSettingsRow { key, .. } if key == "storage")),
             "{err:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn declaration_read_uses_index_and_excludes_operational_history_before_decode() {
+        let dir = tempfile::tempdir().expect("owned file fixture");
+        let db = SettingsDb::open(&settings_path(&dir))
+            .await
+            .expect("real adapter");
+        let mut declarations = Vec::new();
+        for component in hylla_config::COMPONENTS {
+            let value = match component.shipped {
+                Some(shipped) => serde_json::from_str(shipped).expect("shipped component fixture"),
+                None => match component.key {
+                    "board.channel" => json!({"poll_interval_ms": 2000}),
+                    "search.vector" => json!({"mode": "exact"}),
+                    "gdd" => json!({
+                        "wal_dir": "/fixture/wal", "commit_name": "Fixture",
+                        "commit_email": "fixture@example.invalid",
+                    }),
+                    "doc" => json!({"pdfium_lib_path": "/fixture/pdfium"}),
+                    "storage" => json!({"db_path": "/fixture/corpus.db"}),
+                    key => panic!("provide a nonempty declaration fixture for {key}"),
+                },
+            };
+            declarations.push((component.key.to_owned(), value));
+        }
+        declarations.extend([
+            (
+                "models.user_chosen_algorithm".into(),
+                json!({"model": "custom/model"}),
+            ),
+            (
+                "providers.user_chosen_provider".into(),
+                json!({
+                    "base_url": "http://localhost:1", "auth_mode": "none",
+                    "timeout_ms": 5000, "connect_timeout_ms": 2000,
+                }),
+            ),
+        ]);
+        db.setting_set_all(&declarations)
+            .await
+            .expect("all declaration families");
+        db.setting_set("weights", &json!({"ucb_c": 2.0}))
+            .await
+            .expect("current database override");
+        let history = (0..15_000)
+            .map(|i| {
+                (
+                    format!("board.write_embedding.historical-{i:05}"),
+                    json!({"status": "history"}),
+                )
+            })
+            .collect::<Vec<_>>();
+        db.setting_set_all(&history)
+            .await
+            .expect("synthetic history");
+
+        // The oracle drains all rows without using the declaration SQL or its registry.
+        let all_rows = db
+            .setting_list(None)
+            .await
+            .expect("valid full-scan fixture");
+        assert!(!all_rows.truncated);
+        assert_eq!(all_rows.items.len(), declarations.len() + 15_000);
+        let full_scan_layer = hylla_config::settings_row_layer(
+            all_rows.items.into_iter().map(|row| (row.key, row.value)),
+        )
+        .expect("full-scan projection");
+        let environment = hylla_config::Layer::from_pairs(
+            [("HYLLA_WEIGHTS__DECAY_FLOOR".into(), "0.25".into())].into_iter(),
+        );
+        let mut baseline = hylla_config::Cascade::new();
+        hylla_config::push_shipped_defaults(&mut baseline).expect("shipped defaults");
+        baseline.push(full_scan_layer);
+        baseline.push(environment.clone());
+
+        let mut host = hylla_config::Cascade::new();
+        hylla_config::push_shipped_defaults(&mut host).expect("same shipped defaults");
+        host.push(
+            hylla_config::settings_row_layer([
+                ("weights".into(), json!({"ucb_c": 9.0})),
+                (
+                    "models.deleted_algorithm".into(),
+                    json!({"model": "stale/model"}),
+                ),
+            ])
+            .expect("stale host declarations"),
+        );
+        host.push(environment);
+        let current = db
+            .current_cascade(&host)
+            .await
+            .expect("indexed composition");
+        let effective_map = |cascade: &hylla_config::Cascade| {
+            cascade
+                .keys_with_prefix("")
+                .into_iter()
+                .map(|key| {
+                    let resolved = cascade.resolve_raw(&key).expect("enumerated key resolves");
+                    (key, resolved)
+                })
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let expected_effective = effective_map(&baseline);
+        assert_eq!(
+            effective_map(&current),
+            expected_effective,
+            "all effective keys, values and provenance must match full-scan composition"
+        );
+        assert_eq!(current.resolve::<f64>("weights.ucb_c").unwrap().value, 2.0);
+        assert_eq!(
+            current.resolve::<f64>("weights.decay_floor").unwrap().value,
+            0.25
+        );
+        assert!(
+            current
+                .keys_with_prefix("models.deleted_algorithm.")
+                .is_empty()
+        );
+
+        // An ignored row's timestamp must not be decoded either.
+        db.conn()
+            .execute(
+                "UPDATE settings SET updated_at = 'not-a-timestamp' WHERE key >= ?1 AND key < ?2",
+                [
+                    Value::Text("board.write_embedding.".into()),
+                    Value::Text("board.write_embedding/".into()),
+                ],
+            )
+            .await
+            .expect("operational decode canary");
+        assert!(
+            db.setting_list(None).await.is_err(),
+            "full-drain control reaches canary"
+        );
+        let selected = db.declaration_rows().await.expect("declarations only");
+        let mut actual = selected
+            .items
+            .iter()
+            .map(|row| row.key.clone())
+            .collect::<Vec<_>>();
+        let mut expected = declarations
+            .iter()
+            .map(|(key, _)| key.clone())
+            .collect::<Vec<_>>();
+        actual.sort();
+        expected.sort();
+        assert_eq!(actual, expected);
+        assert!(!selected.truncated);
+        let current = db
+            .current_cascade(&host)
+            .await
+            .expect("history cannot change composition");
+        assert_eq!(
+            effective_map(&current),
+            expected_effective,
+            "operational decode canaries cannot alter any composed key or value"
+        );
+        let (sql, params) = declaration_query();
+        let plan = db
+            .conn()
+            .query(&format!("EXPLAIN QUERY PLAN {sql}"), params)
+            .await
+            .expect("indexed plan");
+        let details = plan
+            .map(|row| row.get::<String>(3).seal().unwrap())
+            .collect::<Vec<_>>();
+        assert!(
+            !details
+                .iter()
+                .any(|detail| detail.contains("SCAN settings")),
+            "{details:?}"
+        );
+        assert!(
+            details
+                .iter()
+                .filter(|detail| detail.contains("SEARCH settings") && detail.contains("INDEX"))
+                .count()
+                >= hylla_config::COMPONENTS.len() + 2,
+            "{details:?}"
+        );
+        for key in [
+            "models.user_chosen_algorithm",
+            "providers.user_chosen_provider",
+            "weights",
+        ] {
+            let saved = db.setting_get(key).await.unwrap().unwrap().value;
+            db.setting_set(key, &json!({"not_a_declared_field": true}))
+                .await
+                .unwrap();
+            assert!(
+                matches!(
+                    db.declared_layer().await,
+                    Err(SettingsError::UnreadableDeclaration { .. })
+                ),
+                "{key} must refuse"
+            );
+            db.setting_set(key, &saved).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn current_cascade_refreshes_rows_preserving_environment_and_refusing_malformed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = SettingsDb::open(&settings_path(&dir)).await.expect("open");
+        let mut host = hylla_config::Cascade::new();
+        host.push(hylla_config::Layer::defaults("[weights]\nucb_c = 1.0").unwrap());
+        db.setting_set("weights", &json!({"ucb_c": 2.0}))
+            .await
+            .unwrap();
+        host.push(db.declared_layer().await.unwrap());
+        let stale = host.clone();
+        db.setting_set("weights", &json!({"ucb_c": 3.0}))
+            .await
+            .unwrap();
+        let current = db.current_cascade(&host).await.unwrap();
+        assert_eq!(current.resolve::<f64>("weights.ucb_c").unwrap().value, 3.0);
+        host.push(hylla_config::Layer::from_pairs(
+            [("HYLLA_WEIGHTS__UCB_C".into(), "4.0".into())].into_iter(),
+        ));
+        let current = db.current_cascade(&host).await.unwrap();
+        assert_eq!(current.resolve::<f64>("weights.ucb_c").unwrap().value, 4.0);
+        db.setting_delete("weights").await.unwrap();
+        let current = db.current_cascade(&current).await.unwrap();
+        assert_eq!(current.resolve::<f64>("weights.ucb_c").unwrap().value, 4.0);
+        let current = db.current_cascade(&stale).await.unwrap();
+        assert_eq!(current.resolve::<f64>("weights.ucb_c").unwrap().value, 1.0);
+        db.setting_set("storage", &json!({"db_pth": "/x"}))
+            .await
+            .unwrap();
+        assert!(matches!(
+            db.current_cascade(&host).await,
+            Err(SettingsError::UnreadableDeclaration { .. })
+        ));
     }
 
     /// Every row lands, a stored one replaced, and each reads back as written.
