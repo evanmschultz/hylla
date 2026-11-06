@@ -297,6 +297,7 @@ mod tests {
             similarity_threshold: Some(0.3),
             keyword_weight: 1.0,
             vector_weight: 1.0,
+            search_deadline_ms: Some(30_000),
         })
         .await
         .expect("on");

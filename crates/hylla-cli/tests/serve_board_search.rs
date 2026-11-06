@@ -286,6 +286,7 @@ async fn keyword_modes_follow_missing_removed_and_malformed_models_over_stdio() 
         similarity_threshold: Some(0.3),
         keyword_weight: 1.0,
         vector_weight: 1.0,
+        search_deadline_ms: Some(30_000),
     })
     .await
     .expect("stored on declaration");

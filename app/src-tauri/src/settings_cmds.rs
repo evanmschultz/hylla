@@ -2894,6 +2894,7 @@ mod tests {
                 embeddings: true,
                 embedding_model: Some("embed_board".to_owned()),
                 similarity_threshold: Some(0.3), keyword_weight: 1.0, vector_weight: 1.0,
+                search_deadline_ms: Some(30_000),
             }).await.expect("stored declaration");
             app.manage(state);
             let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
