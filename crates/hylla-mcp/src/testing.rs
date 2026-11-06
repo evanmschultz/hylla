@@ -824,6 +824,18 @@ impl Storage for Faulty {
         self.inner.ensure_work_receipt_schema().await
     }
 
+    async fn work_receipts_metadata_at_current_pin(
+        &self,
+        scope: &Scope,
+        at: Option<Snapshot>,
+        items: Option<&[NodeId]>,
+        recipients: &[String],
+    ) -> Result<(Snapshot, Option<hylla_storage::WorkCurrentMetadata>), StorageError> {
+        self.inner
+            .work_receipts_metadata_at_current_pin(scope, at, items, recipients)
+            .await
+    }
+
     async fn work_receipts_metadata(
         &self,
         scope: &Scope,

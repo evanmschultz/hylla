@@ -90,6 +90,34 @@ async fn question_history_preparation_batches_deduplicates_and_reuses_pairs() {
     assert_eq!(spy.history_pairs.load(Ordering::SeqCst), 1);
 }
 
+#[tokio::test]
+async fn a_fresh_counted_work_opener_initializes_current_metadata_for_another_handle() {
+    let dir = tempfile::tempdir().unwrap();
+    let (work, _) = counted_work(dir.path()).await;
+    assert!(work.head().await.unwrap().current_metadata_available());
+    let other = WorkGraph::from_storage(Arc::new(
+        SqliteStorage::open_local(dir.path().join("work.db"))
+            .await
+            .unwrap(),
+    ))
+    .await
+    .unwrap();
+    let first = work
+        .storage()
+        .work_current_metadata(&Scope::Artifact(
+            ArtifactRef::new("hylla.work", "main").unwrap(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(first.revision, 0);
+    assert!(first.receipts.is_empty());
+    assert!(other.head().await.unwrap().current_metadata_available());
+    assert_eq!(
+        work.high_water().await.unwrap(),
+        other.high_water().await.unwrap()
+    );
+}
+
 #[path = "question_words_measure.rs"]
 mod question_words_measure;
 
@@ -103,6 +131,12 @@ pub(crate) struct CallCount {
     /// Runs once, before the next edge read starts: a write landing between
     /// two reads of one board read.
     before_edges: std::sync::Mutex<Option<futures::future::BoxFuture<'static, ()>>>,
+    after_high_water: std::sync::Mutex<
+        Option<(
+            futures::future::BoxFuture<'static, ()>,
+            tokio::sync::oneshot::Sender<Snapshot>,
+        )>,
+    >,
 }
 
 impl CallCount {
@@ -113,12 +147,23 @@ impl CallCount {
             streams: AtomicUsize::new(0),
             history_pairs: AtomicUsize::new(0),
             before_edges: std::sync::Mutex::new(None),
+            after_high_water: std::sync::Mutex::new(None),
         }
     }
 
     /// Lands `write` before the next edge read begins.
     pub(crate) fn before_next_edges(&self, write: futures::future::BoxFuture<'static, ()>) {
         *self.before_edges.lock().expect("hook") = Some(write);
+    }
+
+    /// The receipt identifies the captured pin, independent of the writer's result.
+    pub(crate) fn after_next_high_water(
+        &self,
+        write: futures::future::BoxFuture<'static, ()>,
+    ) -> tokio::sync::oneshot::Receiver<Snapshot> {
+        let (reached, receipt) = tokio::sync::oneshot::channel();
+        *self.after_high_water.lock().expect("hook") = Some((write, reached));
+        receipt
     }
 
     fn call(&self) {
@@ -259,6 +304,21 @@ impl Storage for CallCount {
         self.history_pairs.fetch_add(pairs.len(), Ordering::SeqCst);
         self.inner.get_node_pairs(scope, pairs).await
     }
+    async fn ensure_work_receipt_schema(&self) -> Result<(), StorageError> {
+        self.inner.ensure_work_receipt_schema().await
+    }
+    async fn work_receipts_metadata_at_current_pin(
+        &self,
+        scope: &Scope,
+        at: Option<Snapshot>,
+        items: Option<&[NodeId]>,
+        recipients: &[String],
+    ) -> Result<(Snapshot, Option<hylla_storage::WorkCurrentMetadata>), StorageError> {
+        self.call();
+        self.inner
+            .work_receipts_metadata_at_current_pin(scope, at, items, recipients)
+            .await
+    }
     async fn work_receipts_metadata(
         &self,
         scope: &Scope,
@@ -269,6 +329,13 @@ impl Storage for CallCount {
         self.inner
             .work_receipts_metadata(scope, items, recipients)
             .await
+    }
+    async fn work_current_metadata(
+        &self,
+        scope: &Scope,
+    ) -> Result<hylla_storage::WorkCurrentMetadata, StorageError> {
+        self.call();
+        self.inner.work_current_metadata(scope).await
     }
     async fn work_metadata_revision(&self, scope: &Scope) -> Result<i64, StorageError> {
         self.call();
@@ -388,7 +455,13 @@ impl Storage for CallCount {
     }
     async fn high_water(&self, scope: &Scope) -> Result<Snapshot, StorageError> {
         self.call();
-        self.inner.high_water(scope).await
+        let at = self.inner.high_water(scope).await?;
+        let hook = self.after_high_water.lock().expect("hook").take();
+        if let Some((write, reached)) = hook {
+            assert!(reached.send(at).is_ok(), "the request pin receipt is held");
+            write.await;
+        }
+        Ok(at)
     }
     async fn search(&self, q: SearchQuery) -> Result<Page<SearchHit>, StorageError> {
         self.inner.search(q).await
@@ -996,6 +1069,7 @@ async fn a_delete_between_the_node_and_edge_reads_is_not_half_seen() {
         "seeded with two comments and a question"
     );
 
+    let old_pin = work.high_water().await.unwrap();
     let path = dir.path().join("work.db");
     let gone = target.clone();
     spy.before_next_edges(Box::pin(async move {
@@ -1020,25 +1094,92 @@ async fn a_delete_between_the_node_and_edge_reads_is_not_half_seen() {
         .iter()
         .find(|card| card.id == target.as_str())
         .unwrap();
-    assert!(historical.receipts_unavailable);
-    assert!(
-        historical.receipts.is_empty(),
-        "old graph content never receives current delivery state"
-    );
-    assert!(
-        historical
-            .comments
-            .iter()
-            .all(|entry| entry.receipts_unavailable && entry.receipts.is_empty())
-    );
-    assert!(
-        historical
-            .questions
-            .iter()
-            .all(|question| question.receipts_unavailable && question.receipts.is_empty())
-    );
+    assert!(!historical.receipts_unavailable);
+    let original = before
+        .free_cards
+        .iter()
+        .find(|card| card.id == target.as_str())
+        .unwrap();
+    assert_eq!(historical.receipts, original.receipts);
+    assert_eq!(historical.comments, original.comments);
+    assert_eq!(historical.questions, original.questions);
+    // The graph pin and delivery state were captured together before the delete.
+    // An explicit later read of that old pin must not attach today's receipts.
+    let current_pin = work.high_water().await.unwrap();
+    assert!(current_pin > old_pin);
+    let old = work.head_at(old_pin).await.unwrap();
+    assert!(!old.current_metadata_available());
     let after = kanban_board(&work, &settings, None).await.unwrap();
     assert_eq!(thread(&after), None, "the next read shows it gone");
+}
+
+#[tokio::test]
+async fn a_receipt_landing_between_graph_reads_is_not_attached_to_the_captured_view() {
+    use crate::work_board::{CardViewedRequest, kanban_board, kanban_card_viewed};
+    let dir = tempfile::tempdir().unwrap();
+    let (work, spy) = counted_work(dir.path()).await;
+    let settings = seeded_settings().await;
+    let card = work
+        .create_card(
+            hylla_work::NewCard {
+                key: "receipt-race".into(),
+                author: author("orchestrator"),
+                title: "Receipt race".into(),
+                column: "todo".into(),
+                body: "Body".into(),
+                to: vec!["developer".into()],
+            },
+            &hylla_work::DeclaredColumns::new(["todo"]).unwrap(),
+        )
+        .await
+        .unwrap();
+    let pin = work.high_water().await.unwrap();
+    let path = dir.path().join("work.db");
+    let id = card.id.to_string();
+    spy.before_next_edges(Box::pin(async move {
+        let other =
+            WorkGraph::from_storage(Arc::new(SqliteStorage::open_local(path).await.unwrap()))
+                .await
+                .unwrap();
+        kanban_card_viewed(
+            &other,
+            &CardViewedRequest {
+                card_id: id.clone(),
+                item_ids: vec![id],
+            },
+            &author("developer"),
+        )
+        .await
+        .unwrap();
+    }));
+    let during = kanban_board(&work, &settings, None).await.unwrap();
+    let held = during
+        .free_cards
+        .iter()
+        .find(|row| row.id == card.id.as_str())
+        .unwrap();
+    assert!(!held.receipts_unavailable);
+    assert!(
+        held.receipts.is_empty(),
+        "metadata was captured before the concurrent acknowledgement"
+    );
+    let after = kanban_board(&work, &settings, None).await.unwrap();
+    let fresh = after
+        .free_cards
+        .iter()
+        .find(|row| row.id == card.id.as_str())
+        .unwrap();
+    assert!(
+        fresh
+            .receipts
+            .iter()
+            .any(|receipt| receipt.to == "developer" && receipt.stage == "received")
+    );
+    assert_eq!(
+        work.high_water().await.unwrap(),
+        pin,
+        "receipts never advance the graph clock"
+    );
 }
 
 /// Every kind of write moves the mark, a write through another handle on the

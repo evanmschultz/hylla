@@ -2261,6 +2261,10 @@ mod tests {
             Inherited::Refuses("validated work receipt projection is not supported"),
         ),
         (
+            "work_receipts_metadata_at_current_pin",
+            Inherited::Refuses("validated work receipt projection is not supported"),
+        ),
+        (
             "work_notices_metadata",
             Inherited::Refuses("validated work receipt projection is not supported"),
         ),
@@ -2500,6 +2504,20 @@ mod tests {
             ),
             (
                 door(
+                    "work_receipts_metadata_at_current_pin",
+                    work_view
+                        .work_receipts_metadata_at_current_pin(
+                            &work_scope,
+                            Some(band),
+                            Some(std::slice::from_ref(&work_node.core.id)),
+                            &["reader".into()],
+                        )
+                        .await,
+                ),
+                "validated work receipt projection is not supported",
+            ),
+            (
+                door(
                     "work_notices_metadata",
                     work_view.work_notices_metadata(&work_scope).await,
                 ),
@@ -2551,7 +2569,7 @@ mod tests {
                                 uuid: "66666666-6666-4666-8666-666666666666".into(),
                                 item: work_node.core.id.clone(),
                                 recipient: "reader".into(),
-                                stage: hylla_storage::WorkReceiptStage::Viewed,
+                                stage: hylla_storage::WorkReceiptStage::Received,
                                 author_id: None,
                                 at: "2026-01-01T00:00:00Z".into(),
                             }],

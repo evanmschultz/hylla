@@ -2991,6 +2991,19 @@ pub trait Storage: Send + Sync {
         Err(StorageError::WorkReceiptProjectionUnsupported)
     }
 
+    /// Captures the graph pin and delivery state in one committed view.
+    /// A supplied stale pin returns no metadata. No item selection means all
+    /// current items; an empty selection means none. No recipients means all.
+    async fn work_receipts_metadata_at_current_pin(
+        &self,
+        _scope: &Scope,
+        _at: Option<Snapshot>,
+        _items: Option<&[NodeId]>,
+        _recipients: &[String],
+    ) -> Result<(Snapshot, Option<crate::WorkCurrentMetadata>), StorageError> {
+        Err(StorageError::WorkReceiptProjectionUnsupported)
+    }
+
     /// Bell state without unrelated delivery receipts.
     async fn work_notices_metadata(
         &self,

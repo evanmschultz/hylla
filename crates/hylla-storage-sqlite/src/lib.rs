@@ -2158,6 +2158,18 @@ impl Storage for SqliteStorage {
             .map_err(StorageError::from)
     }
 
+    async fn work_receipts_metadata_at_current_pin(
+        &self,
+        scope: &Scope,
+        at: Option<Snapshot>,
+        items: Option<&[NodeId]>,
+        recipients: &[String],
+    ) -> Result<(Snapshot, Option<hylla_storage::WorkCurrentMetadata>), StorageError> {
+        SqliteStorage::work_receipts_metadata_at_current_pin(self, scope, at, items, recipients)
+            .await
+            .map_err(StorageError::from)
+    }
+
     async fn work_current_metadata(
         &self,
         scope: &Scope,

@@ -57,7 +57,7 @@ function When({ at }: { at: string }): ReactElement {
 export function DeliveryLine({ item }: { item: Sent }): ReactElement | null {
   const summaryId = useId();
   const { aliases } = useBoardNames();
-  if (item.delivery_metadata === "unavailable") {
+  if (item.receipts_unavailable) {
     return (
       <p
         data-testid="delivery-unavailable"

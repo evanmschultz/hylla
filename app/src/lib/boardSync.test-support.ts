@@ -29,13 +29,18 @@ function contentSeq(card: unknown): number {
  * its text waits for `hylla_kanban_card`.
  */
 function withheld<T extends KanbanFreeCard | KanbanCard>(card: T): T {
-  const entry = (e: KanbanEntry): KanbanEntry => ({ ...e, body: "" });
+  const entry = (e: KanbanEntry): KanbanEntry => ({
+    ...e,
+    receipts_unavailable: e.receipts_unavailable ?? false,
+    body: "",
+  });
   return {
     ...card,
     comments: card.comments.map(entry),
     outcomes: card.outcomes.map(entry),
     questions: card.questions.map((q) => ({
       ...q,
+      receipts_unavailable: q.receipts_unavailable ?? false,
       body: "",
       answers: q.answers.map(entry),
     })),
@@ -99,7 +104,13 @@ export function wholeChanges(
   });
   const board: KanbanBoard = {
     ...given,
-    free_cards: given.free_cards.map(touched).map(withheld),
+    free_cards: given.free_cards
+      .map((card) => ({
+        ...card,
+        receipts_unavailable: card.receipts_unavailable ?? false,
+      }))
+      .map(touched)
+      .map(withheld),
     cards: given.cards.map(touched).map(withheld),
   };
   const orders: Record<string, string[]> = {};

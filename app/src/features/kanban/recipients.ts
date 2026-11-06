@@ -19,7 +19,7 @@ type AnyCard = KanbanCard | KanbanFreeCard;
 
 /** What an item carries about where it went. */
 export interface Sent {
-  delivery_metadata?: "unavailable";
+  receipts_unavailable?: boolean;
   to?: string[];
   sent_at?: string | null;
   receipts?: KanbanReceipt[];

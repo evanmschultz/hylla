@@ -997,6 +997,8 @@ export interface KanbanEntry {
   sent_at?: string | null;
   /** How far it has got with each recipient, in the order recorded. */
   receipts?: KanbanReceipt[];
+  /** No current receipt state was captured for this graph version. */
+  receipts_unavailable?: boolean;
   /** On the answer to a settings request, the person's decision. */
   settings_decision?: KanbanSettingsDecision;
   /** What its text links to, by key; the text is never read for them. */
@@ -1383,6 +1385,8 @@ export interface KanbanQuestion {
   sent_at?: string | null;
   /** As {@link KanbanEntry.receipts}. */
   receipts?: KanbanReceipt[];
+  /** No current receipt state was captured for this graph version. */
+  receipts_unavailable?: boolean;
   /**
    * The settings change this question asks the person to approve; absent on
    * every other question. Only Approve or Deny answers it.
@@ -1795,6 +1799,8 @@ export interface KanbanFreeCard {
   sent_at?: string | null;
   /** As {@link KanbanEntry.receipts}. */
   receipts?: KanbanReceipt[];
+  /** No current receipt state was captured for this graph version. */
+  receipts_unavailable?: boolean;
   /** Pinned to the top of its column in every sort. */
   pinned?: boolean;
   /** Its declared kind; `null` for none. */

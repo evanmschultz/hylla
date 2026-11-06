@@ -901,7 +901,19 @@ impl WorkGraph {
     /// # Errors
     /// Storage failure.
     pub async fn head(&self) -> Result<WorkHead, WorkError> {
-        self.head_at(self.high_water().await?).await
+        match self
+            .storage
+            .work_receipts_metadata_at_current_pin(&self.scope, None, None, &[])
+            .await
+        {
+            Ok((at, metadata)) => self.head_at_with_metadata(at, Ok(metadata)).await,
+            Err(error) => {
+                // Graph reads remain useful; a delivery read still returns this failure.
+                let at = self.high_water().await?;
+                self.head_at_with_metadata(at, Err(Arc::new(WorkError::from(error))))
+                    .await
+            }
+        }
     }
 
     /// Facts of the cards with these ids at the caller's pin, in id order; an id
@@ -1484,16 +1496,11 @@ impl WorkGraph {
         receipt_rows: Option<&mut HashMap<NodeId, Node>>,
     ) -> Result<(Vec<NodeId>, [std::time::Duration; 3], [usize; 2]), WorkError> {
         let started = std::time::Instant::now();
-        if at != self.high_water().await? {
-            return Err(WorkError::CurrentMetadataUnavailable { at });
-        }
         let receipts = self
-            .storage
-            .work_receipts_metadata(&self.scope, &ids, recipients)
-            .await?;
-        if at != self.high_water().await? {
-            return Err(WorkError::CurrentMetadataUnavailable { at });
-        }
+            .metadata_at_current_pin(at, ids.clone(), recipients)
+            .await?
+            .ok_or(WorkError::CurrentMetadataUnavailable { at })?
+            .receipts;
         let edge_time = started.elapsed();
         let node_time = std::time::Duration::ZERO;
         let counts = [0, 0];
@@ -1854,21 +1861,11 @@ impl WorkGraph {
         items: Vec<NodeId>,
         recipients: &[String],
     ) -> Result<Option<hylla_storage::WorkCurrentMetadata>, WorkError> {
-        if at != self.high_water().await? {
-            return Ok(None);
-        }
-        let receipts = self
+        Ok(self
             .storage
-            .work_receipts_metadata(&self.scope, &items, recipients)
-            .await?;
-        if at != self.high_water().await? {
-            return Ok(None);
-        }
-        Ok(Some(hylla_storage::WorkCurrentMetadata {
-            revision: 0,
-            receipts,
-            notices: Vec::new(),
-        }))
+            .work_receipts_metadata_at_current_pin(&self.scope, Some(at), Some(&items), recipients)
+            .await?
+            .1)
     }
 
     /// The current metadata revision is independent of the graph snapshot.
@@ -1883,6 +1880,20 @@ impl WorkGraph {
     /// # Errors
     /// Storage failure.
     pub async fn head_at(&self, at: Snapshot) -> Result<WorkHead, WorkError> {
+        let metadata = self
+            .storage
+            .work_receipts_metadata_at_current_pin(&self.scope, Some(at), None, &[])
+            .await
+            .map(|(_, metadata)| metadata)
+            .map_err(|error| Arc::new(WorkError::from(error)));
+        self.head_at_with_metadata(at, metadata).await
+    }
+
+    async fn head_at_with_metadata(
+        &self,
+        at: Snapshot,
+        metadata: Result<Option<hylla_storage::WorkCurrentMetadata>, Arc<WorkError>>,
+    ) -> Result<WorkHead, WorkError> {
         let pinned = Some(SnapshotPredicate::At(at));
         let nodes: Vec<Node> = self
             .storage
@@ -1926,14 +1937,7 @@ impl WorkGraph {
             .collect();
         let head = WorkHead {
             at,
-            metadata: self
-                .metadata_at_current_pin(
-                    at,
-                    nodes.iter().map(|row| row.core.id.clone()).collect(),
-                    &[],
-                )
-                .await
-                .map_err(Arc::new),
+            metadata,
             scope: self.scope.clone(),
             rows: nodes
                 .into_iter()

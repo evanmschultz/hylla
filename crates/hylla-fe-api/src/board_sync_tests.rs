@@ -403,16 +403,19 @@ fn without_receipts(mut board: KanbanBoard) -> KanbanBoard {
     fn entries(entries: &mut [crate::dto::KanbanEntry]) {
         for entry in entries {
             entry.receipts.clear();
+            entry.receipts_unavailable = false;
         }
     }
     fn questions(questions: &mut [crate::dto::KanbanQuestion]) {
         for question in questions {
             question.receipts.clear();
+            question.receipts_unavailable = false;
             entries(&mut question.answers);
         }
     }
     for card in &mut board.free_cards {
         card.receipts.clear();
+        card.receipts_unavailable = false;
         entries(&mut card.comments);
         entries(&mut card.outcomes);
         questions(&mut card.questions);
@@ -745,16 +748,39 @@ async fn a_write_landing_during_the_read_arrives_on_the_next_ask() {
     let mut reader = Reader::default();
     sync(&mut reader, &work, &settings).await;
 
-    // Landed between the node read and the edge read of the next ask, by a
-    // second handle on the same file, as another process would.
+    // The awaited hook keeps the other handle's commit above the request's
+    // captured high-water pin and before any response hydration.
+    let pinned_at = reader.since;
     let writer = work_on_disk(dir.path()).await;
-    spy.before_next_edges(Box::pin(async move {
+    let (landed, mut committed) = tokio::sync::oneshot::channel();
+    let mut pin_receipt = spy.after_next_high_water(Box::pin(async move {
         let cols = hylla_work::DeclaredColumns::new(["todo", "done"]).unwrap();
-        writer.create_card(new_card("racing"), &cols).await.unwrap();
+        let card = writer.create_card(new_card("racing"), &cols).await.unwrap();
+        assert!(
+            landed.send(card).is_ok(),
+            "the reader awaits the committed card"
+        );
     }));
     let during = kanban_board_since(&work, &settings, None, &reader.ask())
         .await
         .expect("changes");
+    let captured = pin_receipt
+        .try_recv()
+        .expect("the ask reached Storage::high_water and captured its pin");
+    assert_eq!(write_number(captured), pinned_at);
+    let racing = committed
+        .try_recv()
+        .expect("the write landed during this ask");
+    let current = work.node(&racing.id).await.expect("committed card at HEAD");
+    assert_eq!(current.uuid, racing.uuid);
+    assert_eq!(current.body, racing.body);
+    let landed_at = write_number(work.high_water().await.expect("committed write"));
+    assert!(
+        landed_at > pinned_at,
+        "the writer landed above the read pin"
+    );
+    assert_eq!(during.at, pinned_at);
+    assert_eq!(during.since, pinned_at);
     assert!(
         during.free_cards.is_empty(),
         "{:?}",
@@ -765,6 +791,11 @@ async fn a_write_landing_during_the_read_arrives_on_the_next_ask() {
         "the pinned answer is whole at its own write"
     );
     let after = sync(&mut reader, &work, &settings).await;
+    assert_eq!(after.since, pinned_at);
+    assert_eq!(after.at, landed_at);
+    assert_eq!(ids(&after.free_cards), [racing.id.as_str()]);
+    assert_eq!(after.free_cards[0].version, racing.uuid.to_string());
+    assert_eq!(after.free_cards[0].touched_seq, landed_at);
     assert_eq!(
         after
             .free_cards
