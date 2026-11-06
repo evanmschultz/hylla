@@ -47,7 +47,7 @@ impl Path {
                 snapshot: Some(SnapshotPredicate::After(Snapshot::new(0))),
                 ..Default::default()
             }),
-            Self::Nodes | Self::OpenedNodes => node_keyset_read(
+            Self::Nodes | Self::OpenedNodes => ordinary_node_keyset_read(
                 &NodeQuery {
                     scope: Some(scope.clone()),
                     snapshot: Some(match self {
@@ -369,6 +369,81 @@ async fn page(
 
 #[tokio::test]
 async fn ordinary_board_cursor_plans_are_page_local_across_statistics() {
+    assert_page_local_across_statistics(&[
+        Path::IncomingDense,
+        Path::IncomingSparse,
+        Path::Nodes,
+        Path::OpenedNodes,
+        Path::OpenedEdges,
+        Path::Addressed(1),
+        Path::Addressed(2),
+        Path::Addressed(3),
+    ])
+    .await;
+}
+
+#[test]
+fn ordinary_node_pin_disqualifies_only_the_outer_start_term() {
+    let at = Snapshot::committed(3).expect("pin");
+    for snapshot in [
+        None,
+        Some(SnapshotPredicate::At(at)),
+        Some(SnapshotPredicate::At(Snapshot::new(at.value() + 1))),
+        Some(SnapshotPredicate::Before(at)),
+        Some(SnapshotPredicate::AtOrBefore(at)),
+        Some(SnapshotPredicate::After(at)),
+        Some(SnapshotPredicate::AtOrAfter(at)),
+        Some(SnapshotPredicate::ClosedAfter(at)),
+    ] {
+        let q = NodeQuery {
+            scope: Some(Scope::Artifact(
+                ArtifactRef::new("cursor", "main").expect("scope"),
+            )),
+            snapshot,
+            ..Default::default()
+        };
+        let original = node_keyset_read(&q, NODE_COLUMNS);
+        let ordinary = ordinary_node_keyset_read(&q, NODE_COLUMNS);
+        assert_eq!(ordinary.params, original.params, "bindings {snapshot:?}");
+        assert_eq!(ordinary.keys, original.keys, "cursor keys {snapshot:?}");
+        assert_eq!(ordinary.clauses.len(), original.clauses.len());
+        for (actual, expected) in ordinary.clauses.iter().zip(&original.clauses) {
+            if snapshot == Some(SnapshotPredicate::At(at)) && expected == "version_start <= ?" {
+                assert_eq!(actual, "+version_start <= ?");
+            } else {
+                assert_eq!(actual, expected, "membership/successor clause {snapshot:?}");
+            }
+        }
+        if snapshot == Some(SnapshotPredicate::At(at)) {
+            assert!(
+                ordinary
+                    .clauses
+                    .iter()
+                    .any(|clause| clause == "+version_start <= ?")
+            );
+            assert!(
+                ordinary
+                    .clauses
+                    .iter()
+                    .any(|clause| clause.contains("succ.version_start <= ?"))
+            );
+            assert!(
+                ordinary
+                    .params
+                    .iter()
+                    .skip(3)
+                    .all(|value| matches!(value, Value::Integer(_)))
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn ordinary_node_cursor_plans_are_page_local_across_statistics() {
+    assert_page_local_across_statistics(&[Path::Nodes]).await;
+}
+
+async fn assert_page_local_across_statistics(paths: &[Path]) {
     let scope = Scope::Artifact(ArtifactRef::new("cursor", "main").expect("scope"));
     let mut violations = Vec::new();
     for stats in [Stats::Absent, Stats::Fresh, Stats::Stale] {
@@ -405,16 +480,7 @@ async fn ordinary_board_cursor_plans_are_page_local_across_statistics() {
             eprintln!(
                 "cursor settings stats={stats:?} writer={writer} journal/cache/mmap/busy={observed:?}"
             );
-            for path in [
-                Path::IncomingDense,
-                Path::IncomingSparse,
-                Path::Nodes,
-                Path::OpenedNodes,
-                Path::OpenedEdges,
-                Path::Addressed(1),
-                Path::Addressed(2),
-                Path::Addressed(3),
-            ] {
+            for &path in paths {
                 let expected = path.expected();
                 let mut actual = Vec::new();
                 let mut after = None;

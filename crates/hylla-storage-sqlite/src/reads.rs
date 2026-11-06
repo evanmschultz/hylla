@@ -1143,7 +1143,7 @@ impl SqliteStorage {
         q: NodeQuery,
         chunk_rows: NonZeroU32,
     ) -> BoxStream<'static, Result<Node, SqliteError>> {
-        let read = node_keyset_read(&q, NODE_COLUMNS);
+        let read = ordinary_node_keyset_read(&q, NODE_COLUMNS);
         let payload_rows = Arc::clone(&self.reader_payload_rows);
         Box::pin(row_stream(
             self.conn.clone(),
@@ -1166,7 +1166,7 @@ impl SqliteStorage {
     /// predicates come from the same [`node_predicates`] the row read uses, so
     /// the two answers cannot drift.
     pub fn node_ids(&self, q: NodeQuery) -> BoxStream<'static, Result<NodeId, SqliteError>> {
-        let read = node_keyset_read(&q, NODE_ID_COLUMN);
+        let read = ordinary_node_keyset_read(&q, NODE_ID_COLUMN);
         Box::pin(row_stream(
             self.conn.clone(),
             read,
@@ -1209,7 +1209,7 @@ impl SqliteStorage {
         limit: NonZeroU32,
         after: Option<Cursor>,
     ) -> Result<Page<Node>, SqliteError> {
-        let read = node_keyset_read(&q, NODE_COLUMNS);
+        let read = ordinary_node_keyset_read(&q, NODE_COLUMNS);
         let payload_rows = Arc::clone(&self.reader_payload_rows);
         self.keyset_page(
             read,
@@ -2037,6 +2037,32 @@ fn node_keyset_read(q: &NodeQuery, projection: &'static str) -> KeysetRead {
         keys,
         bulk: None,
     }
+}
+
+/// Ordinary node drains need identity-ordered pages rather than a broad temporal
+/// range followed by a sort. Specialized membership and bulk drivers keep their
+/// own planner choices.
+fn ordinary_node_keyset_read(q: &NodeQuery, projection: &'static str) -> KeysetRead {
+    let mut read = node_keyset_read(q, projection);
+    if matches!(q.snapshot, Some(SnapshotPredicate::At(v)) if v.is_committed()) {
+        read.clauses = pinned_start_not_seekable(&read.clauses);
+    }
+    read
+}
+
+/// A pinned outer start bound must not compete with identity-ordered pagination.
+/// Exact clause matching leaves correlated successor range probes seekable.
+fn pinned_start_not_seekable(clauses: &[String]) -> Vec<String> {
+    clauses
+        .iter()
+        .map(|clause| {
+            if clause == "version_start <= ?" {
+                "+version_start <= ?".to_owned()
+            } else {
+                clause.clone()
+            }
+        })
+        .collect()
 }
 
 /// The first string above every string that starts with `prefix`, or `None` when
