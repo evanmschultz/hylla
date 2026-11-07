@@ -315,7 +315,8 @@ impl WorkHead {
 
     /// Automatic questions use current card words while open and answer-time words once answered.
     ///
-    /// Explicit questions preserve their own words.
+    /// Explicit questions preserve their own words. This is the person's
+    /// route; an agent reads [`card_question_words_now`](Self::card_question_words_now).
     ///
     /// # Errors
     /// A missing or malformed question, card or edge.
@@ -341,6 +342,36 @@ impl WorkHead {
                 Ok((Some(title), body))
             }
         }
+    }
+
+    /// The words an agent reads for a question on `card`: an automatic
+    /// question shows the card's words as they are now, even once answered.
+    ///
+    /// The answer-time version may have been written while the card sat in a
+    /// private column, and an agent's sight check sees only the current
+    /// column; the current words are ones the agent may already read. The
+    /// person's route keeps the answer-time words. A sight check on the
+    /// answer-time version, which would let agents see those words where
+    /// allowed, is owed on card srcauth-merge-question-words-leak-2026-11-05.
+    /// Reads no storage and no prepared words, so a view a person's route
+    /// prepared never hands an agent answer-time words.
+    ///
+    /// # Errors
+    /// A missing or malformed question, card or edge.
+    pub fn card_question_words_now(
+        &self,
+        question: &WorkNode,
+        card: &NodeId,
+    ) -> Result<(Option<String>, String), WorkError> {
+        if !self.is_automatic_question(&question.id, card)? {
+            // The stored node, not the caller's copy, which a person's route
+            // may have filled with answer-time words.
+            let own = self.node_ref(&question.id)?;
+            return Ok((own.title.clone(), own.body.clone()));
+        }
+        let current = self.node_ref(card)?;
+        let (title, body) = super::card_question_text(current.title.as_deref(), &current.body)?;
+        Ok((Some(title), body))
     }
 
     /// Whether `question` is the one `card` raised about itself: its single
