@@ -361,6 +361,66 @@ ALLOWED = [
     "for c in a b; do ls -la ${c}/src; done",
 ]
 
+# Commands stay JSON data for the real guard; no search command is executed.
+PATTERN_CASES = [
+    ("rg --files /Users/evanschultz/Developer/hylla/hylla/lanes/wt-helperfe/app/src | "
+     "rg '/[^/]*(Helper|helper|Floating|floating|Drag|Resize)[^/]*$'", "allow"),
+    ("rg --files .claude app | rg '/[^/]*(graphproto|compact)[^/]*$|/graphproto/"
+     "|vite[^/]*config'", "allow"),
+    ("rg --files <paths> | rg '/[^/]*(graphproto|compact)[^/]*$|/graphproto/"
+     "|vite[^/]*config'", "allow"),
+    ("rg '/[^/]*$' src", "allow"),
+    ("grep -R '/[^/]*$' src", "allow"),
+    ("rg -e '/[^/]*$' src", "allow"),
+    ("rg --regexp '/[^/]*$' src", "allow"),
+    ("rg --regexp='/[^/]*$' src", "allow"),
+    ("grep -R -e '/[^/]*$' src", "allow"),
+    ("grep -R --regexp '/[^/]*$' src", "allow"),
+    ("grep -R --regexp='/[^/]*$' src", "allow"),
+    ("rg -f patterns.txt src", "allow"),
+    ("rg --file patterns.txt src", "allow"),
+    ("grep -R -f patterns.txt src", "allow"),
+    ("grep -R --file=patterns.txt src", "allow"),
+    ("rg foo /Users/evanschultz/Documents", "deny"),
+    ("rg -e x ~/Library/Application Support", "deny"),
+    ("rg -e x ~/Library/'Application Support'", "deny"),
+    ("rg --regexp=x ~/Library", "deny"),
+    ("grep -R -e x ~/Library", "deny"),
+    ("grep -R --regexp=x ~/Library", "deny"),
+    ("rg -f patterns.txt ~/Library", "deny"),
+    ("rg --file=patterns.txt ~/Library", "deny"),
+    ("grep -R -f patterns.txt ~/Library", "deny"),
+    ("grep -R --file=patterns.txt ~/Library", "deny"),
+    ("rg -f /Users/evanschultz/Documents/patterns.txt src", "deny"),
+    ("rg --file=/Users/tester/Documents/patterns.txt src", "deny"),
+    ("grep -R -f ~/Documents/patterns.txt src", "deny"),
+    ("grep -R --file=~/Documents/patterns.txt src", "deny"),
+    ("rg --files src", "allow"),
+    ("rg --files ~/Library src", "deny"),
+    ("rg --files src ~/Library", "deny"),
+    ("rg --files -- ~/Library", "deny"),
+    ("rg -- '/[^/]*$' src", "allow"),
+    ("grep -R -- '/[^/]*$' src", "allow"),
+    ("rg -- foo ~/Library", "deny"),
+    ("grep -R -- foo ~/Library", "deny"),
+    ("rg -- -e ~/Library", "deny"),
+    ("grep -R -- -e ~/Library", "deny"),
+    ("rg -e x -- ~/Library", "deny"),
+    ("grep -R -f patterns.txt -- ~/Library", "deny"),
+    ("rg -g '*.ts' -m 1 '/[^/]*$' src", "allow"),
+    ("rg --glob '*.ts' --max-count 1 -e '/[^/]*$' src", "allow"),
+    ("grep -R --include '*.ts' -m 1 '/[^/]*$' src", "allow"),
+    ("rg -g '*.ts' -m 1 foo ~/Library", "deny"),
+    ("grep -R --include '*.ts' -m 1 foo ~/Library", "deny"),
+    # Option values cannot turn a protected operand into the positional pattern.
+    ("rg -e x ~/Library src", "deny"),
+    ("grep -R -f patterns.txt ~/Library src", "deny"),
+    # Explicit privacy paths remain refused even when supplied as patterns.
+    ("rg -e /Users/tester/Documents src", "deny"),
+    ("grep -R --regexp=~/Documents src", "deny"),
+]
+
+
 # A loop variable is bound only where nothing else can change it.
 DENIED_LOOPS = [
     "for f in ~; do du -sh $f; done",
@@ -419,6 +479,11 @@ def main() -> int:
         if got != "allow":
             failures.append(f"should ALLOW: {command!r} -> {got}")
 
+    for command, expected in PATTERN_CASES:
+        got = decide(command)
+        if got != expected:
+            failures.append(f"pattern grammar should {expected.upper()}: {command!r} -> {got}")
+
     # Not a Bash call: this guard has nothing to judge.
     if decide("ls ~/Downloads", tool="Read") != "allow":
         failures.append("should ALLOW: a non-Bash tool")
@@ -444,10 +509,6 @@ def main() -> int:
     for command, names in (
         ("n=0; while [ $n -lt 6 ]; do n=$((n+1)); done", "`test ...` instead of `[ ... ]`"),
         ("python3 -B drive.py click \"//*[@role='tab'][normalize-space(.)='Models']\"", "-f FILE"),
-        ("rg --files .claude app | rg '/[^/]*(graphproto|compact)[^/]*$|/graphproto/"
-         "|vite[^/]*config'", "rg -f FILE"),
-        ("rg --files <paths> | rg '/[^/]*(graphproto|compact)[^/]*$|/graphproto/"
-         "|vite[^/]*config'", "grep -f FILE"),
     ):
         said = reason(command)
         if not said:
@@ -484,7 +545,7 @@ def main() -> int:
     for line in failures:
         print(line)
     total = (len(DENIED_WALKS) + len(DENIED_PRIVACY) + len(DENIED_SUDO) + len(DENIED_HEREDOC)
-             + len(DENIED_LOOPS) + len(ALLOWED))
+             + len(DENIED_LOOPS) + len(ALLOWED) + len(PATTERN_CASES))
     print(f"tcc_guard: {total} cases, {len(failures)} failure(s)")
     return 1 if failures else 0
 
