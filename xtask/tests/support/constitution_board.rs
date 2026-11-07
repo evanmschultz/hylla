@@ -843,7 +843,7 @@ fn board_install_validates_each_transport_field_before_spawning() {
             _ => unreachable!(),
         }
         fs::write(&path, config.to_string()).unwrap();
-        let out = install(&root, &path, "yes\n");
+        let out = install(&root, &path, "");
         refused(
             &out,
             "MCP program/cwd must be absolute and timeout_ms must be positive",

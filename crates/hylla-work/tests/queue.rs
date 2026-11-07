@@ -1,0 +1,6269 @@
+//! What an agent does next and how it is handed over, on real `work.db` files.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use camino::Utf8PathBuf;
+use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
+use hylla_model::NodeId;
+use hylla_settings::{
+    BoardAliases, BoardNames, BoardQueue, QueueState, QueueStateMeans, QueueTrigger, SettingsDb,
+    shipped_board_queue,
+};
+use hylla_test_support::lock::HeldWriteLock;
+use hylla_work::queue_holes::HoleEvidence;
+use hylla_work::{
+    Assignment, AssignmentError, AssignmentSet, Author, Board, DeclaredColumns, NewCard,
+    NewQuestion, NextWork, QueueEventSource, QueueRules, QueueWait, Reader, Sight, WorkEdgeKind,
+    WorkError, WorkGraph, WorkLimits, WorkNode, WorkNodeKind,
+};
+
+fn cascade() -> Cascade {
+    let mut cascade = Cascade::new();
+    cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("storage definition"));
+    cascade.push(Layer::defaults(WORK_LIMITS_DEFAULTS_TOML).expect("limits definition"));
+    cascade
+}
+
+async fn open(dir: &tempfile::TempDir) -> WorkGraph {
+    let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8 path");
+    WorkGraph::open_at(&path, &cascade())
+        .await
+        .expect("open work graph")
+}
+
+fn limits() -> WorkLimits {
+    WorkLimits::resolve(&cascade()).expect("limits")
+}
+
+/// What one call goes by.
+struct Given {
+    queue: BoardQueue,
+    sight: Sight,
+    names: BoardNames,
+}
+
+impl Given {
+    fn rules(&self) -> QueueRules<'_> {
+        QueueRules {
+            queue: &self.queue,
+            sight: &self.sight,
+            names: &self.names,
+        }
+    }
+}
+
+fn names_of(aliases: &[(&str, &str)]) -> BoardNames {
+    BoardNames::new(
+        BoardAliases {
+            aliases: aliases
+                .iter()
+                .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
+                .collect::<BTreeMap<_, _>>(),
+        },
+        Vec::new(),
+    )
+}
+
+/// The shipped queue, with `old-name` an alias of `b-an1`.
+fn given() -> Given {
+    Given {
+        queue: shipped_board_queue().expect("the seed"),
+        sight: Sight::new(Reader::Agent, BTreeSet::new()),
+        names: names_of(&[("old-name", "b-an1")]),
+    }
+}
+
+/// The shipped queue, declaring no event: a write lands the row alone, which
+/// is what a row with no offer looks like whatever left it that way.
+fn quiet() -> Given {
+    let mut quiet = given();
+    quiet.queue.triggers.clear();
+    quiet
+}
+
+/// The shipped queue, read by an agent for whom `column` is private.
+fn hiding(column: &str) -> Given {
+    Given {
+        sight: Sight::new(Reader::Agent, BTreeSet::from([column.to_owned()])),
+        ..given()
+    }
+}
+
+/// Everyone a test assigns to, besides a bound session.
+fn known() -> Vec<String> {
+    [
+        "b-an1", "b-an2", "b-an3", "b-an4", "r0", "r1", "r2", "r3", "r4",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect()
+}
+
+fn orch() -> Author {
+    Author::new("orch").expect("author")
+}
+
+fn columns() -> DeclaredColumns {
+    DeclaredColumns::new(["ready", "running", "backlog", "done", "secret"]).expect("columns")
+}
+
+async fn card_in(work: &WorkGraph, key: &str, column: &str) -> WorkNode {
+    work.create_card(
+        NewCard {
+            key: key.to_owned(),
+            author: orch(),
+            title: format!("Title of {key}"),
+            column: column.to_owned(),
+            body: "body".to_owned(),
+            to: Vec::new(),
+        },
+        &columns(),
+    )
+    .await
+    .expect("card")
+}
+
+async fn card(work: &WorkGraph, key: &str) -> WorkNode {
+    let column = given().queue.eligible_columns[0].clone();
+    card_in(work, key, &column).await
+}
+
+fn state(means: QueueStateMeans) -> String {
+    given()
+        .queue
+        .states
+        .iter()
+        .find(|s| s.means == means)
+        .expect("declared")
+        .name
+        .clone()
+}
+
+fn waiting() -> String {
+    state(QueueStateMeans::Waiting)
+}
+
+fn active() -> String {
+    state(QueueStateMeans::Active)
+}
+
+fn finished() -> String {
+    state(QueueStateMeans::Finished)
+}
+
+fn held() -> String {
+    state(QueueStateMeans::Held)
+}
+
+fn set_of(
+    on: &NodeId,
+    who: Option<&str>,
+    rank: Option<u32>,
+    state: String,
+    blocked_by: Vec<NodeId>,
+) -> AssignmentSet {
+    AssignmentSet {
+        card: on.clone(),
+        duty: None,
+        owner: Some("orch".to_owned()),
+        assignee: who.map(str::to_owned),
+        rank,
+        state,
+        blocked_by,
+        scope: "scope".to_owned(),
+        author: orch(),
+    }
+}
+
+/// A first write that hands nothing over.
+async fn assign(
+    work: &WorkGraph,
+    on: &WorkNode,
+    who: Option<&str>,
+    rank: Option<u32>,
+    blocked_by: Vec<NodeId>,
+) -> Assignment {
+    work.assignment_set(
+        set_of(&on.id, who, rank, waiting(), blocked_by),
+        None,
+        quiet().rules(),
+        &known(),
+        &limits(),
+    )
+    .await
+    .expect("assignment")
+}
+
+/// A first write under the shipped queue.
+async fn assign_live(work: &WorkGraph, on: &WorkNode, who: &str, rank: u32) -> Assignment {
+    work.assignment_set(
+        set_of(&on.id, Some(who), Some(rank), waiting(), Vec::new()),
+        None,
+        given().rules(),
+        &known(),
+        &limits(),
+    )
+    .await
+    .expect("assignment")
+}
+
+/// A write over `was` under the shipped queue, keeping what it does not name.
+async fn rewrite(
+    work: &WorkGraph,
+    was: &Assignment,
+    who: Option<&str>,
+    state: String,
+    blocked_by: Vec<NodeId>,
+) -> Result<Assignment, AssignmentError> {
+    work.assignment_set(
+        set_of(&was.record.card, who, was.record.rank, state, blocked_by),
+        Some(was.version),
+        given().rules(),
+        &known(),
+        &limits(),
+    )
+    .await
+}
+
+async fn report(
+    work: &WorkGraph,
+    who: &str,
+    row: &Assignment,
+    state: String,
+    note: Option<&str>,
+) -> Result<Assignment, WorkError> {
+    work.assignment_report(
+        who,
+        &row.id,
+        row.version,
+        &state,
+        note.map(str::to_owned),
+        given().rules(),
+        &limits(),
+    )
+    .await
+}
+
+async fn start(work: &WorkGraph, who: &str, row: &Assignment) -> Assignment {
+    report(work, who, row, active(), None)
+        .await
+        .expect("started")
+}
+
+/// `row` as it stands now.
+async fn now(work: &WorkGraph, on: &WorkNode) -> Assignment {
+    work.assignment(&on.id, None)
+        .await
+        .expect("read")
+        .expect("there")
+}
+
+/// Started then finished, as its assignee would.
+async fn finish(work: &WorkGraph, who: &str, row: &Assignment) -> Assignment {
+    let started = start(work, who, row).await;
+    report(work, who, &started, finished(), None)
+        .await
+        .expect("finished")
+}
+
+async fn next_of(work: &WorkGraph, who: &str) -> NextWork {
+    work.queue_next(who, given().rules()).await.expect("next")
+}
+
+/// The lines the queue wrote on `on`'s thread, oldest first.
+async fn lines(work: &WorkGraph, on: &WorkNode) -> Vec<WorkNode> {
+    let writer = given().queue.writes_as;
+    let head = work.head().await.expect("head");
+    head.sources_into(&on.id, WorkEdgeKind::On)
+        .iter()
+        .map(|id| head.node(id).expect("node"))
+        .filter(|node| node.kind == WorkNodeKind::Comment && node.author.as_str() == writer)
+        .collect()
+}
+
+/// Every comment addressed to `who` on `on`'s thread, by whatever name it was written.
+async fn told_on(work: &WorkGraph, on: &WorkNode, who: &str) -> Vec<WorkNode> {
+    let head = work.head().await.expect("head");
+    head.sources_into(&on.id, WorkEdgeKind::On)
+        .iter()
+        .map(|id| head.node(id).expect("node"))
+        .filter(|node| node.kind == WorkNodeKind::Comment && node.to == [who])
+        .collect()
+}
+
+/// The event a line's `caused_by` edge names.
+async fn event_of(work: &WorkGraph, line: &WorkNode) -> hylla_work::QueueEvent {
+    let head = work.head().await.expect("head");
+    let edges = head.edges_from(&line.id).expect("edges");
+    let caused: Vec<&hylla_work::WorkEdge> = edges
+        .iter()
+        .filter(|e| e.kind == WorkEdgeKind::CausedBy)
+        .collect();
+    assert_eq!(caused.len(), 1, "one cause: {edges:?}");
+    work.queue_event(&caused[0].to, &given().sight)
+        .await
+        .expect("an event")
+}
+
+/// Every line saying a row stopped, on any card and by whatever name the queue wrote it.
+async fn stop_lines(work: &WorkGraph) -> Vec<WorkNode> {
+    let head = work.head().await.expect("head");
+    head.ids_of(WorkNodeKind::Comment)
+        .iter()
+        .map(|id| head.node(id).expect("node"))
+        .filter(|node| node.body.starts_with("Stop work on"))
+        .collect()
+}
+
+/// A row on `key`'s card that `who` started, with no line ever sent about it.
+async fn started_on(work: &WorkGraph, key: &str, who: &str) -> (WorkNode, Assignment) {
+    let on = card(work, key).await;
+    let row = assign(work, &on, Some(who), Some(1), Vec::new()).await;
+    let started = start(work, who, &row).await;
+    assert!(started.record.offer.is_none(), "control: {started:?}");
+    (on, started)
+}
+
+fn next_id(next: &NextWork) -> &NodeId {
+    match next {
+        NextWork::Next(a) | NextWork::Current(a) => &a.id,
+        NextWork::Waiting(rows) => panic!("waiting: {rows:?}"),
+    }
+}
+
+/// Lowest rank first, and asking twice answers the same and writes nothing.
+#[tokio::test]
+async fn next_takes_the_lowest_rank_and_reserves_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let later = card(&work, "later").await;
+    let sooner = card(&work, "sooner").await;
+    assign(&work, &later, Some("b-an1"), Some(9), Vec::new()).await;
+    let first = assign(&work, &sooner, Some("b-an1"), Some(1), Vec::new()).await;
+    let written = work.high_water().await.expect("mark");
+    for _ in 0..2 {
+        let next = next_of(&work, "b-an1").await;
+        assert!(
+            matches!(&next, NextWork::Next(a) if a.id == first.id),
+            "{next:?}"
+        );
+    }
+    assert_eq!(work.high_water().await.expect("mark"), written, "a read");
+    assert!(lines(&work, &sooner).await.is_empty());
+}
+
+/// Work someone else holds is not offered, and nothing assigned says so.
+#[tokio::test]
+async fn next_says_when_nothing_is_assigned() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let on = card(&work, "theirs").await;
+    assign(&work, &on, Some("b-an2"), Some(1), Vec::new()).await;
+    let next = next_of(&work, "b-an1").await;
+    assert!(
+        matches!(&next, NextWork::Waiting(rows) if rows.is_empty()),
+        "{next:?}"
+    );
+}
+
+/// What it is on now comes before anything ranked lower.
+#[tokio::test]
+async fn next_answers_the_current_work_first() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let on = card(&work, "doing").await;
+    let other = card(&work, "first").await;
+    assign(&work, &other, Some("b-an1"), Some(1), Vec::new()).await;
+    let doing = assign(&work, &on, Some("b-an1"), Some(5), Vec::new()).await;
+    start(&work, "b-an1", &doing).await;
+    let next = next_of(&work, "b-an1").await;
+    assert!(
+        matches!(&next, NextWork::Current(a) if a.id == doing.id),
+        "{next:?}"
+    );
+}
+
+/// Started work whose card is gone, archived or out of its column, or that
+/// gained a blocker since, gives its reason and lets the next work through.
+#[tokio::test]
+async fn started_work_that_cannot_go_on_says_why_and_holds_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let blocker = card(&work, "blocker").await;
+
+    let fates = ["deleted", "archived", "moved", "blocked"];
+    for (i, fate) in fates.into_iter().enumerate() {
+        let who = format!("b-an{}", i + 1);
+        let doing = card(&work, &format!("doing-{fate}")).await;
+        let row = assign(&work, &doing, Some(&who), Some(1), Vec::new()).await;
+        let started = start(&work, &who, &row).await;
+        match fate {
+            "deleted" => {
+                work.delete_card(&doing).await.expect("deleted");
+            }
+            "archived" => {
+                work.archive_card(&doing, orch()).await.expect("archived");
+            }
+            "moved" => {
+                work.move_card(&doing, orch(), "backlog", &columns())
+                    .await
+                    .expect("moved");
+            }
+            _ => {
+                rewrite(
+                    &work,
+                    &started,
+                    Some(&who),
+                    active(),
+                    vec![blocker.id.clone()],
+                )
+                .await
+                .expect("blocked");
+            }
+        }
+        let alone = next_of(&work, &who).await;
+        let NextWork::Waiting(rows) = &alone else {
+            panic!("{fate}: {alone:?}")
+        };
+        assert_eq!(rows.len(), 1, "{fate}: {rows:?}");
+        assert_eq!(rows[0].0.id, row.id, "{fate}");
+        let said = match &rows[0].1 {
+            QueueWait::CardGone => "deleted",
+            QueueWait::Archived => "archived",
+            QueueWait::NotEligible { column } => {
+                assert_eq!(column.as_deref(), Some("backlog"));
+                "moved"
+            }
+            QueueWait::Blocked { .. } => "blocked",
+            other => panic!("{fate}: {other:?}"),
+        };
+        assert_eq!(said, fate);
+
+        let after = card(&work, &format!("after-{fate}")).await;
+        let then = assign(&work, &after, Some(&who), Some(2), Vec::new()).await;
+        let next = next_of(&work, &who).await;
+        assert!(
+            matches!(&next, NextWork::Next(a) if a.id == then.id),
+            "{fate}: {next:?}"
+        );
+    }
+}
+
+/// Prose decides nothing: a typed blocker holds work back, and its finishing
+/// releases it.
+#[tokio::test]
+async fn a_typed_blocker_holds_work_until_it_finishes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let first = card(&work, "first").await;
+    let second = card(&work, "second").await;
+    let blocker = assign(&work, &first, Some("b-an2"), Some(1), Vec::new()).await;
+    let blocked = assign(
+        &work,
+        &second,
+        Some("b-an1"),
+        Some(1),
+        vec![blocker.id.clone()],
+    )
+    .await;
+    let next = next_of(&work, "b-an1").await;
+    let NextWork::Waiting(rows) = &next else {
+        panic!("{next:?}")
+    };
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0.id, blocked.id);
+    assert!(
+        matches!(&rows[0].1, QueueWait::Blocked { by, out_of_sight: 0, gone }
+            if by == &vec![blocker.id.clone()] && gone.is_empty()),
+        "{rows:?}"
+    );
+    finish(&work, "b-an2", &blocker).await;
+    assert_eq!(next_id(&next_of(&work, "b-an1").await), &blocked.id);
+}
+
+/// A card blocks until it reaches a column that releases, and not before.
+#[tokio::test]
+async fn a_card_blocker_releases_only_in_a_declared_column() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let blocker = card(&work, "blocker").await;
+    let held = card(&work, "held").await;
+    let row = assign(
+        &work,
+        &held,
+        Some("b-an1"),
+        Some(1),
+        vec![blocker.id.clone()],
+    )
+    .await;
+
+    let moved = work
+        .move_card(&blocker, orch(), "running", &columns())
+        .await
+        .expect("moved");
+    let next = next_of(&work, "b-an1").await;
+    assert!(
+        matches!(&next, NextWork::Waiting(rows) if matches!(&rows[0].1, QueueWait::Blocked { by, .. } if by == &vec![blocker.id.clone()])),
+        "{next:?}"
+    );
+    work.move_card(&moved, orch(), "done", &columns())
+        .await
+        .expect("moved");
+    assert_eq!(next_id(&next_of(&work, "b-an1").await), &row.id);
+}
+
+/// A question blocks until it is answered.
+#[tokio::test]
+async fn a_question_blocker_releases_when_answered() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let on = card(&work, "asked-on").await;
+    let question = work
+        .ask(
+            &on.id,
+            NewQuestion {
+                key: "which".to_owned(),
+                author: orch(),
+                title: "Which?".to_owned(),
+                body: "which?".to_owned(),
+                refs: Vec::new(),
+                to: Vec::new(),
+                terminal: None,
+            },
+            &limits(),
+            &[],
+        )
+        .await
+        .expect("asked");
+    let held = card(&work, "held").await;
+    let row = assign(
+        &work,
+        &held,
+        Some("b-an1"),
+        Some(1),
+        vec![question.id.clone()],
+    )
+    .await;
+    let next = next_of(&work, "b-an1").await;
+    assert!(
+        matches!(&next, NextWork::Waiting(rows) if matches!(&rows[0].1, QueueWait::Blocked { by, .. } if by == &vec![question.id.clone()])),
+        "{next:?}"
+    );
+    work.answer(&question, orch(), "this")
+        .await
+        .expect("answered");
+    assert_eq!(next_id(&next_of(&work, "b-an1").await), &row.id);
+}
+
+/// A deleted blocker has not finished, so the work still waits, and its reason
+/// says it is gone rather than out of the reader's sight.
+#[tokio::test]
+async fn a_deleted_blocker_is_said_to_be_gone() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let blocker = card(&work, "blocker").await;
+    let held = card(&work, "held").await;
+    let row = assign(
+        &work,
+        &held,
+        Some("b-an1"),
+        Some(1),
+        vec![blocker.id.clone()],
+    )
+    .await;
+    work.delete_card(&blocker).await.expect("deleted");
+    let next = next_of(&work, "b-an1").await;
+    assert!(
+        matches!(&next, NextWork::Waiting(rows) if matches!(
+            &rows[0].1,
+            QueueWait::Blocked { by, out_of_sight: 0, gone }
+                if by.is_empty() && gone == &vec![blocker.id.clone()]
+        )),
+        "{next:?}"
+    );
+    rewrite(&work, &row, Some("b-an1"), waiting(), Vec::new())
+        .await
+        .expect("cleared by naming it no longer");
+    assert_eq!(next_id(&next_of(&work, "b-an1").await), &row.id);
+}
+
+/// An unfinished duty whose card went still holds what waits on it. Its id
+/// embeds the gone card's key, so it is counted and never named. A rewrite that
+/// leaves it out keeps it, or the work would run ahead of a duty still open, and
+/// only finishing that duty ends the wait.
+#[tokio::test]
+async fn an_assignment_blocker_on_a_deleted_card_is_counted_and_kept() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let on = card(&work, "first").await;
+    let blocker = assign(&work, &on, Some("b-an2"), Some(1), Vec::new()).await;
+    let held = card(&work, "held").await;
+    let row = assign(
+        &work,
+        &held,
+        Some("b-an1"),
+        Some(1),
+        vec![blocker.id.clone()],
+    )
+    .await;
+    let before = next_of(&work, "b-an1").await;
+    assert!(
+        matches!(&before, NextWork::Waiting(rows) if matches!(
+            &rows[0].1,
+            QueueWait::Blocked { by, out_of_sight: 0, .. } if by == &vec![blocker.id.clone()]
+        )),
+        "control: named while its card stands: {before:?}"
+    );
+
+    work.delete_card(&on).await.expect("deleted");
+    let next = next_of(&work, "b-an1").await;
+    let NextWork::Waiting(rows) = &next else {
+        panic!("{next:?}")
+    };
+    assert!(
+        matches!(&rows[0].1, QueueWait::Blocked { by, out_of_sight: 1, gone }
+            if by.is_empty() && gone.is_empty()),
+        "{next:?}"
+    );
+    assert!(
+        !format!("{:?}", rows[0].1).contains("first"),
+        "{:?}",
+        rows[0].1
+    );
+
+    let kept = rewrite(&work, &row, Some("b-an1"), waiting(), Vec::new())
+        .await
+        .expect("a new rank");
+    assert_eq!(kept.record.blocked_by, std::slice::from_ref(&blocker.id));
+    assert!(kept.record.offer.is_none(), "still waiting: {kept:?}");
+    assert!(lines(&work, &held).await.is_empty());
+
+    rewrite(&work, &blocker, None, finished(), Vec::new())
+        .await
+        .expect("finished by orch");
+    assert_eq!(next_id(&next_of(&work, "b-an1").await), &row.id);
+    assert_eq!(lines(&work, &held).await.len(), 1, "its finish pushes");
+}
+
+/// A question out of the reader's sight is counted and never named, and a
+/// rewrite by that reader keeps it; one who sees it may drop it.
+#[tokio::test]
+async fn a_question_out_of_sight_is_counted_and_a_rewrite_keeps_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let secret = card_in(&work, "secret-plan", "secret").await;
+    let question = work
+        .ask(
+            &secret.id,
+            NewQuestion {
+                key: "secret-question".to_owned(),
+                author: orch(),
+                title: "Which?".to_owned(),
+                body: "which?".to_owned(),
+                refs: Vec::new(),
+                to: Vec::new(),
+                terminal: None,
+            },
+            &limits(),
+            &[],
+        )
+        .await
+        .expect("asked");
+    let held = card(&work, "held").await;
+    let row = assign(
+        &work,
+        &held,
+        Some("b-an1"),
+        Some(1),
+        vec![question.id.clone()],
+    )
+    .await;
+
+    let seen = next_of(&work, "b-an1").await;
+    assert!(
+        matches!(&seen, NextWork::Waiting(rows) if matches!(
+            &rows[0].1,
+            QueueWait::Blocked { by, out_of_sight: 0, .. } if by == &vec![question.id.clone()]
+        )),
+        "control: {seen:?}"
+    );
+    let hidden = hiding("secret");
+    let next = work
+        .queue_next("b-an1", hidden.rules())
+        .await
+        .expect("next");
+    let NextWork::Waiting(rows) = &next else {
+        panic!("{next:?}")
+    };
+    assert!(
+        matches!(&rows[0].1, QueueWait::Blocked { by, out_of_sight: 1, gone }
+            if by.is_empty() && gone.is_empty()),
+        "{next:?}"
+    );
+    assert!(
+        !format!("{:?}", rows[0].1).contains("secret-question"),
+        "{:?}",
+        rows[0].1
+    );
+
+    let kept = work
+        .assignment_set(
+            set_of(&held.id, Some("b-an1"), Some(2), waiting(), Vec::new()),
+            Some(row.version),
+            hidden.rules(),
+            &known(),
+            &limits(),
+        )
+        .await
+        .expect("a new rank");
+    assert_eq!(kept.record.blocked_by, std::slice::from_ref(&question.id));
+    let dropped = rewrite(&work, &kept, Some("b-an1"), waiting(), Vec::new())
+        .await
+        .expect("by one who sees it");
+    assert!(dropped.record.blocked_by.is_empty(), "{dropped:?}");
+}
+
+/// A private blocker deleted since says nothing of itself to a reader: nothing
+/// left proves it may be named, so no surface prints its id.
+#[tokio::test]
+async fn a_private_blocker_deleted_since_is_still_never_named() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let secret = card_in(&work, "secret-plan", "secret").await;
+    let held = card(&work, "held").await;
+    assign(
+        &work,
+        &held,
+        Some("b-an1"),
+        Some(1),
+        vec![secret.id.clone()],
+    )
+    .await;
+    let hidden = hiding("secret");
+    work.delete_card(&secret).await.expect("deleted");
+    let next = work
+        .queue_next("b-an1", hidden.rules())
+        .await
+        .expect("next");
+    let NextWork::Waiting(rows) = &next else {
+        panic!("{next:?}")
+    };
+    let head = work.head().await.expect("head");
+    assert!(
+        !hylla_work::sees_blocker(&hidden.sight, &head, &secret.id).expect("reads"),
+        "no surface may print its id"
+    );
+    assert!(
+        matches!(&rows[0].1, QueueWait::Blocked { by, out_of_sight: 0, gone }
+            if by.is_empty() && gone.len() == 1),
+        "{next:?}"
+    );
+}
+
+/// Each reason a row cannot be handed over is its own, and a finished row is
+/// no reason at all.
+#[tokio::test]
+async fn each_wait_is_said() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let on = card(&work, "unranked").await;
+    assign(&work, &on, Some("b-an1"), None, Vec::new()).await;
+    let next = next_of(&work, "b-an1").await;
+    assert!(
+        matches!(&next, NextWork::Waiting(rows) if matches!(rows[0].1, QueueWait::NoRank)),
+        "{next:?}"
+    );
+    let on = work.head().await.expect("head").node(&on.id).expect("card");
+    work.archive_card(&on, orch()).await.expect("archive");
+    let next = next_of(&work, "b-an1").await;
+    assert!(
+        matches!(&next, NextWork::Waiting(rows) if matches!(rows[0].1, QueueWait::Archived)),
+        "{next:?}"
+    );
+
+    let out = card_in(&work, "out", "backlog").await;
+    assign(&work, &out, Some("b-an2"), Some(1), Vec::new()).await;
+    let next = next_of(&work, "b-an2").await;
+    assert!(
+        matches!(&next, NextWork::Waiting(rows) if matches!(
+            &rows[0].1,
+            QueueWait::NotEligible { column } if column.as_deref() == Some("backlog")
+        )),
+        "{next:?}"
+    );
+
+    let gone = card(&work, "gone").await;
+    assign(&work, &gone, Some("b-an3"), Some(1), Vec::new()).await;
+    work.delete_card(&gone).await.expect("deleted");
+    let next = next_of(&work, "b-an3").await;
+    assert!(
+        matches!(&next, NextWork::Waiting(rows) if matches!(rows[0].1, QueueWait::CardGone)),
+        "{next:?}"
+    );
+
+    let mut more = quiet();
+    more.queue.states.push(QueueState {
+        name: "parked".to_owned(),
+        means: QueueStateMeans::Waiting,
+    });
+    let parked = card(&work, "parked").await;
+    work.assignment_set(
+        set_of(
+            &parked.id,
+            Some("b-an4"),
+            Some(1),
+            "parked".to_owned(),
+            Vec::new(),
+        ),
+        None,
+        more.rules(),
+        &known(),
+        &limits(),
+    )
+    .await
+    .expect("written while declared");
+    let next = next_of(&work, "b-an4").await;
+    assert!(
+        matches!(&next, NextWork::Waiting(rows) if matches!(
+            &rows[0].1,
+            QueueWait::UndeclaredState { state } if state == "parked"
+        )),
+        "{next:?}"
+    );
+
+    let done_on = card(&work, "finished").await;
+    let row = assign(&work, &done_on, Some("r0"), Some(1), Vec::new()).await;
+    finish(&work, "r0", &row).await;
+    let next = next_of(&work, "r0").await;
+    assert!(
+        matches!(&next, NextWork::Waiting(rows) if rows.is_empty()),
+        "{next:?}"
+    );
+}
+
+/// A card out of the reader's sight gives no row.
+#[tokio::test]
+async fn a_card_the_reader_cannot_see_gives_no_row() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let secret = card_in(&work, "secret", "secret").await;
+    assign(&work, &secret, Some("b-an1"), Some(1), Vec::new()).await;
+    let next = work
+        .queue_next("b-an1", hiding("secret").rules())
+        .await
+        .expect("next");
+    assert!(
+        matches!(&next, NextWork::Waiting(rows) if rows.is_empty()),
+        "{next:?}"
+    );
+    let seen = work
+        .queue_next("b-an1", given().rules())
+        .await
+        .expect("next");
+    assert!(
+        matches!(&seen, NextWork::Waiting(rows) if !rows.is_empty()),
+        "control: {seen:?}"
+    );
+}
+
+/// A real blocker out of sight is counted, never named.
+#[tokio::test]
+async fn a_blocker_out_of_sight_is_counted_and_not_named() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let secret = card_in(&work, "secret-plan", "secret").await;
+    let held = card(&work, "held").await;
+    assign(
+        &work,
+        &held,
+        Some("b-an1"),
+        Some(1),
+        vec![secret.id.clone()],
+    )
+    .await;
+    let next = work
+        .queue_next("b-an1", hiding("secret").rules())
+        .await
+        .expect("next");
+    let NextWork::Waiting(rows) = &next else {
+        panic!("{next:?}")
+    };
+    assert!(
+        matches!(&rows[0].1, QueueWait::Blocked { by, out_of_sight: 1, gone }
+            if by.is_empty() && gone.is_empty()),
+        "{rows:?}"
+    );
+    assert!(
+        !format!("{:?}", rows[0].1).contains("secret-plan"),
+        "{:?}",
+        rows[0].1
+    );
+}
+
+/// A rewrite names what it sees; a blocker its writer cannot see stays, and
+/// one it can see goes when no longer named.
+#[tokio::test]
+async fn a_rewrite_keeps_a_blocker_its_writer_cannot_see() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let secret = card_in(&work, "secret-plan", "secret").await;
+    let open_one = card(&work, "open-one").await;
+    let held = card(&work, "held").await;
+    let row = assign(
+        &work,
+        &held,
+        Some("b-an1"),
+        Some(1),
+        vec![secret.id.clone(), open_one.id.clone()],
+    )
+    .await;
+    let written = work
+        .assignment_set(
+            set_of(&held.id, Some("b-an1"), Some(3), waiting(), Vec::new()),
+            Some(row.version),
+            hiding("secret").rules(),
+            &known(),
+            &limits(),
+        )
+        .await
+        .expect("rank changed");
+    assert_eq!(written.record.blocked_by, std::slice::from_ref(&secret.id));
+    assert_eq!(written.record.rank, Some(3));
+    let next = work
+        .queue_next("b-an1", hiding("secret").rules())
+        .await
+        .expect("next");
+    assert!(
+        matches!(&next, NextWork::Waiting(rows) if matches!(&rows[0].1, QueueWait::Blocked { out_of_sight: 1, .. })),
+        "{next:?}"
+    );
+    let cleared = work
+        .assignment_set(
+            set_of(&held.id, Some("b-an1"), Some(3), waiting(), Vec::new()),
+            Some(written.version),
+            given().rules(),
+            &known(),
+            &limits(),
+        )
+        .await
+        .expect("cleared by one who sees it");
+    assert!(cleared.record.blocked_by.is_empty(), "{cleared:?}");
+}
+
+/// Saying it is free hands the work over once: the offer and its one addressed
+/// line land together, written as the queue, naming their cause.
+#[tokio::test]
+async fn available_hands_over_once_with_one_addressed_line() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let on = card(&work, "work").await;
+    let given_row = assign(&work, &on, Some("b-an1"), Some(1), Vec::new()).await;
+    let offered = work
+        .queue_available("b-an1", given().rules())
+        .await
+        .expect("available");
+    let NextWork::Next(offered) = offered else {
+        panic!("{offered:?}")
+    };
+    assert_eq!(offered.id, given_row.id);
+    assert_ne!(offered.version, given_row.version);
+    let offer = offered.record.offer.clone().expect("the offer");
+    assert_eq!(offer.cause, QueueTrigger::Available);
+    assert_eq!(offer.by, "b-an1");
+    assert_eq!(offer.generation, offered.version, "the version it carried");
+
+    let said = lines(&work, &on).await;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].id, offer.line);
+    assert_eq!(said[0].to, ["b-an1"]);
+    assert_eq!(said[0].author.as_str(), given().queue.writes_as);
+    assert!(
+        said[0].body.contains("hylla_board_next"),
+        "{}",
+        said[0].body
+    );
+    assert!(
+        said[0].body.contains(&offered.version.to_string()),
+        "the line names the generation it hands over: {}",
+        said[0].body
+    );
+
+    let again = work
+        .queue_available("b-an1", given().rules())
+        .await
+        .expect("available");
+    assert!(
+        matches!(&again, NextWork::Next(a) if a.version == offered.version),
+        "{again:?}"
+    );
+    assert_eq!(lines(&work, &on).await.len(), 1, "no second line");
+}
+
+/// Every line's `caused_by` names a recorded event, and that event names what
+/// happened: never the row handed over, for a cause that is not that row.
+#[tokio::test]
+async fn a_line_is_caused_by_a_recorded_event_naming_what_happened() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+
+    let free = card(&work, "free").await;
+    assign(&work, &free, Some("b-an1"), Some(1), Vec::new()).await;
+    let offered = work
+        .queue_available("b-an1", given().rules())
+        .await
+        .expect("available");
+    let said = lines(&work, &free).await;
+    let event = event_of(&work, &said[0]).await;
+    assert_eq!(event.trigger, QueueTrigger::Available);
+    assert_eq!(event.by, "b-an1");
+    assert_eq!(event.source, None, "a word from the agent, on nothing");
+    let NextWork::Next(offered) = offered else {
+        panic!("{offered:?}")
+    };
+    let first_finished = finish(&work, "b-an1", &offered).await;
+    assert_eq!(first_finished.id, offered.id);
+
+    let assigned = card(&work, "assigned").await;
+    let written = assign_live(&work, &assigned, "b-an2", 1).await;
+    let said = lines(&work, &assigned).await;
+    let event = event_of(&work, &said[0]).await;
+    assert_eq!(event.trigger, QueueTrigger::Assigned);
+    assert_eq!(event.by, "orch");
+    assert_eq!(
+        event.source,
+        Some(QueueEventSource {
+            node: written.id.clone(),
+            version: written.version,
+        })
+    );
+
+    let doing = card(&work, "doing").await;
+    let after = card(&work, "after").await;
+    let row = assign(&work, &doing, Some("b-an3"), Some(1), Vec::new()).await;
+    assign(&work, &after, Some("b-an3"), Some(2), Vec::new()).await;
+    let done = finish(&work, "b-an3", &row).await;
+    let said = lines(&work, &after).await;
+    assert_eq!(said.len(), 1, "{said:?}");
+    let event = event_of(&work, &said[0]).await;
+    assert_eq!(event.trigger, QueueTrigger::Finished);
+    assert_eq!(event.by, "b-an3");
+    assert_eq!(
+        event.source,
+        Some(QueueEventSource {
+            node: done.id.clone(),
+            version: done.version,
+        }),
+        "the finished row, not the row handed over"
+    );
+    let offer = now(&work, &after).await.record.offer.expect("offered");
+    let head = work.head().await.expect("head");
+    let caused = head.edges_from(&said[0].id).expect("edges");
+    assert!(
+        caused
+            .iter()
+            .any(|e| e.kind == WorkEdgeKind::CausedBy && e.to == offer.event),
+        "the offer and the line name one event: {caused:?}"
+    );
+}
+
+/// A queue that does not declare an event hands nothing over on that event,
+/// for each event, but still says what is next.
+#[tokio::test]
+async fn an_undeclared_trigger_writes_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let without = |trigger: QueueTrigger| {
+        let mut less = given();
+        less.queue.triggers.retain(|t| *t != trigger);
+        less
+    };
+
+    let on = card(&work, "available").await;
+    let row = assign(&work, &on, Some("b-an1"), Some(1), Vec::new()).await;
+    let next = work
+        .queue_available("b-an1", without(QueueTrigger::Available).rules())
+        .await
+        .expect("available");
+    assert!(
+        matches!(&next, NextWork::Next(a) if a.version == row.version),
+        "{next:?}"
+    );
+    assert!(lines(&work, &on).await.is_empty());
+
+    let on = card(&work, "assigned").await;
+    let row = work
+        .assignment_set(
+            set_of(&on.id, Some("b-an2"), Some(1), waiting(), Vec::new()),
+            None,
+            without(QueueTrigger::Assigned).rules(),
+            &known(),
+            &limits(),
+        )
+        .await
+        .expect("written");
+    assert!(row.record.offer.is_none(), "{row:?}");
+    assert!(lines(&work, &on).await.is_empty());
+
+    let doing = card(&work, "doing").await;
+    let after = card(&work, "after").await;
+    let row = assign(&work, &doing, Some("b-an3"), Some(1), Vec::new()).await;
+    assign(&work, &after, Some("b-an3"), Some(2), Vec::new()).await;
+    let started = start(&work, "b-an3", &row).await;
+    work.assignment_report(
+        "b-an3",
+        &started.id,
+        started.version,
+        &finished(),
+        None,
+        without(QueueTrigger::Finished).rules(),
+        &limits(),
+    )
+    .await
+    .expect("finished");
+    assert!(lines(&work, &after).await.is_empty());
+
+    let blocker = card(&work, "blocker").await;
+    let held = card(&work, "held").await;
+    let blocking = assign(&work, &blocker, Some("r0"), Some(1), Vec::new()).await;
+    assign(&work, &held, Some("r1"), Some(1), vec![blocking.id.clone()]).await;
+    let started = start(&work, "r0", &blocking).await;
+    work.assignment_report(
+        "r0",
+        &started.id,
+        started.version,
+        &finished(),
+        None,
+        without(QueueTrigger::Released).rules(),
+        &limits(),
+    )
+    .await
+    .expect("finished");
+    assert!(lines(&work, &held).await.is_empty());
+
+    let on = card(&work, "moved-on").await;
+    let row = assign(&work, &on, Some("r2"), Some(1), Vec::new()).await;
+    let started = start(&work, "r2", &row).await;
+    let control = work
+        .assignment_set(
+            set_of(&on.id, Some("r3"), Some(1), active(), Vec::new()),
+            Some(started.version),
+            without(QueueTrigger::Assigned).rules(),
+            &known(),
+            &limits(),
+        )
+        .await
+        .expect("reassigned");
+    assert_eq!(control.record.assignee.as_deref(), Some("r3"));
+    assert!(
+        lines(&work, &on).await.is_empty(),
+        "an undeclared event sends neither the stop nor the handover"
+    );
+}
+
+/// Being assigned hands over what becomes next, and nothing lower-ranked while
+/// better work waits. The row and its line land in one write, so a crash
+/// leaves both or neither.
+#[tokio::test]
+async fn being_assigned_hands_over_in_the_same_write() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let first = card(&work, "first").await;
+    let second = card(&work, "second").await;
+    let top = assign_live(&work, &first, "b-an1", 1).await;
+    let offer = top.record.offer.clone().expect("handed over by the write");
+    assert_eq!(offer.cause, QueueTrigger::Assigned);
+    assert_eq!(offer.generation, top.version);
+    assert_eq!(top.author.as_str(), "orch", "the writer wrote this version");
+    let said = lines(&work, &first).await;
+    assert_eq!(said.len(), 1);
+    let head = work.head().await.expect("head");
+    assert_eq!(
+        head.version(&top.id).expect("row").window.version_start,
+        head.version(&said[0].id)
+            .expect("line")
+            .window
+            .version_start,
+        "one write"
+    );
+
+    let lower = assign_live(&work, &second, "b-an1", 5).await;
+    assert!(lower.record.offer.is_none(), "better work is still first");
+    assert!(lines(&work, &second).await.is_empty());
+    assert_eq!(lines(&work, &first).await.len(), 1, "no second line");
+}
+
+/// A row with no offer, whatever left it so, is handed over by the next event
+/// of each kind, through a new handle as after a restart: the correct version,
+/// one line, and the event that really happened as its cause.
+#[tokio::test]
+async fn a_row_with_no_offer_recovers_on_the_next_event() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    {
+        let work = open(&dir).await;
+        for who in ["b-an1", "b-an2", "b-an3", "b-an4"] {
+            let on = card(&work, &format!("stranded-{who}")).await;
+            assign(&work, &on, Some(who), Some(1), Vec::new()).await;
+        }
+    }
+    let work = open(&dir).await;
+    let stranded = |who: &str| {
+        let id = work
+            .id_for(WorkNodeKind::Card, &format!("stranded-{who}"))
+            .expect("id");
+        let head = work.head();
+        async move { head.await.expect("head").node(&id).expect("card") }
+    };
+
+    let on = stranded("b-an1").await;
+    let lower = card(&work, "lower").await;
+    let written = assign_live(&work, &lower, "b-an1", 5).await;
+    assert!(written.record.offer.is_none(), "not next: {written:?}");
+    let row = now(&work, &on).await;
+    let offer = row.record.offer.clone().expect("recovered");
+    assert_eq!(offer.cause, QueueTrigger::Assigned);
+    assert_eq!(offer.generation, row.version);
+    let said = lines(&work, &on).await;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].to, ["b-an1"]);
+    assert_eq!(
+        event_of(&work, &said[0]).await.source.expect("source").node,
+        written.id,
+        "caused by the write that happened"
+    );
+    assert!(lines(&work, &lower).await.is_empty());
+
+    let on = stranded("b-an2").await;
+    work.queue_available("b-an2", given().rules())
+        .await
+        .expect("available");
+    let row = now(&work, &on).await;
+    assert_eq!(
+        row.record.offer.expect("recovered").cause,
+        QueueTrigger::Available
+    );
+    assert_eq!(lines(&work, &on).await.len(), 1);
+
+    let on = stranded("b-an3").await;
+    let row = now(&work, &on).await;
+    let other = card(&work, "other").await;
+    let top = assign(&work, &other, Some("b-an3"), Some(0), Vec::new()).await;
+    finish(&work, "b-an3", &top).await;
+    assert_eq!(row.id, now(&work, &on).await.id);
+    let row = now(&work, &on).await;
+    assert_eq!(
+        row.record.offer.expect("recovered").cause,
+        QueueTrigger::Finished
+    );
+    assert_eq!(lines(&work, &on).await.len(), 1);
+
+    let on = stranded("b-an4").await;
+    let row = now(&work, &on).await;
+    let blocker = card(&work, "blocker-b4").await;
+    let top = rewrite(
+        &work,
+        &row,
+        Some("b-an4"),
+        waiting(),
+        vec![blocker.id.clone()],
+    )
+    .await
+    .expect("blocked");
+    assert!(top.record.offer.is_none());
+    let moved = work
+        .move_card(&blocker, orch(), "done", &columns())
+        .await
+        .expect("moved");
+    let pushed = work
+        .queue_released(&moved.id, "orch", given().rules())
+        .await
+        .expect("released");
+    assert_eq!(pushed.len(), 1, "{pushed:?}");
+    assert_eq!(pushed[0].id, row.id);
+    assert_eq!(
+        pushed[0].record.offer.clone().expect("recovered").cause,
+        QueueTrigger::Released
+    );
+    assert_eq!(lines(&work, &on).await.len(), 1);
+}
+
+/// Finishing hands over the next in the same write, and the report is the
+/// assignee's alone, over the version it read.
+#[tokio::test]
+async fn finishing_hands_over_the_next_and_only_the_assignee_may_report() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let first = card(&work, "first").await;
+    let second = card(&work, "second").await;
+    let row = assign(&work, &first, Some("b-an1"), Some(1), Vec::new()).await;
+    let after = assign(&work, &second, Some("b-an1"), Some(2), Vec::new()).await;
+    let doing = start(&work, "b-an1", &row).await;
+
+    let someone = report(&work, "b-an2", &doing, finished(), None).await;
+    assert!(
+        matches!(someone, Err(WorkError::BadAssignment { .. })),
+        "{someone:?}"
+    );
+    let stale = report(&work, "b-an1", &row, finished(), None).await;
+    assert!(
+        matches!(stale, Err(WorkError::AssignmentDrift { .. })),
+        "{stale:?}"
+    );
+    assert!(
+        lines(&work, &second).await.is_empty(),
+        "a refusal writes nothing"
+    );
+
+    let done = report(&work, "b-an1", &doing, finished(), None)
+        .await
+        .expect("finished");
+    let said = lines(&work, &second).await;
+    assert_eq!(said.len(), 1, "{said:?}");
+    let then = now(&work, &second).await;
+    assert_eq!(then.id, after.id);
+    let offer = then.record.offer.expect("offered");
+    assert_eq!(offer.cause, QueueTrigger::Finished);
+    assert_eq!(offer.line, said[0].id);
+    let head = work.head().await.expect("head");
+    assert_eq!(
+        head.version(&done.id).expect("row").window.version_start,
+        head.version(&said[0].id)
+            .expect("line")
+            .window
+            .version_start,
+        "one write"
+    );
+}
+
+/// A past assignee holds nothing: reassigned, their report is refused however
+/// current the version it names.
+#[tokio::test]
+async fn a_past_assignee_cannot_report() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let on = card(&work, "work").await;
+    let was = assign(&work, &on, Some("b-an1"), Some(1), Vec::new()).await;
+    let moved = work
+        .assignment_set(
+            set_of(&on.id, Some("b-an2"), Some(1), waiting(), Vec::new()),
+            Some(was.version),
+            quiet().rules(),
+            &known(),
+            &limits(),
+        )
+        .await
+        .expect("reassigned");
+    for version in [was.version, moved.version] {
+        let refused = work
+            .assignment_report(
+                "b-an1",
+                &was.id,
+                version,
+                &active(),
+                None,
+                given().rules(),
+                &limits(),
+            )
+            .await;
+        assert!(
+            matches!(refused, Err(WorkError::BadAssignment { .. })),
+            "{refused:?}"
+        );
+    }
+}
+
+/// A stop needs its reason and is held afterward, and hands over the next.
+#[tokio::test]
+async fn a_stop_says_why_and_hands_over_the_next() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let on = card(&work, "work").await;
+    let other = card(&work, "other").await;
+    let row = assign(&work, &on, Some("b-an1"), Some(1), Vec::new()).await;
+    let after = assign(&work, &other, Some("b-an1"), Some(2), Vec::new()).await;
+    let bare = report(&work, "b-an1", &row, held(), None).await;
+    assert!(
+        matches!(bare, Err(WorkError::BadAssignment { .. })),
+        "{bare:?}"
+    );
+    let stopped = report(&work, "b-an1", &row, held(), Some("waits on the disk"))
+        .await
+        .expect("stopped");
+    assert_eq!(stopped.record.note.as_deref(), Some("waits on the disk"));
+    assert_eq!(stopped.record.held_by.as_deref(), Some("b-an1"));
+
+    let then = now(&work, &other).await;
+    assert_eq!(then.id, after.id);
+    assert_eq!(
+        then.record.offer.expect("handed over").cause,
+        QueueTrigger::Finished
+    );
+    assert_eq!(lines(&work, &other).await.len(), 1);
+    assert!(
+        lines(&work, &on).await.is_empty(),
+        "the stopped row is not offered"
+    );
+
+    let last = now(&work, &other).await;
+    report(&work, "b-an1", &last, held(), Some("this too"))
+        .await
+        .expect("stopped too");
+    let next = next_of(&work, "b-an1").await;
+    assert!(
+        matches!(&next, NextWork::Waiting(rows) if matches!(&rows[0].1, QueueWait::Held { .. })),
+        "{next:?}"
+    );
+}
+
+/// A report says what the row may truly become: nothing finishes that never
+/// started or that something still blocks, nothing starts that may not be
+/// handed over, and nothing comes back from finished. A refusal writes nothing.
+#[tokio::test]
+async fn a_report_cannot_make_a_false_state() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let blocker = card(&work, "blocker").await;
+
+    let refused = |result: Result<Assignment, WorkError>, what: &str| match result {
+        Err(WorkError::BadAssignment { .. }) => {}
+        other => panic!("{what}: {other:?}"),
+    };
+
+    let on = card(&work, "never-started").await;
+    let row = assign(&work, &on, Some("b-an1"), Some(1), Vec::new()).await;
+    refused(
+        report(&work, "b-an1", &row, finished(), None).await,
+        "finished, never started",
+    );
+    refused(
+        report(&work, "b-an1", &row, waiting(), None).await,
+        "back to waiting",
+    );
+    assert_eq!(now(&work, &on).await.version, row.version, "wrote nothing");
+
+    let on = card(&work, "blocked").await;
+    let row = assign(&work, &on, Some("b-an2"), Some(1), vec![blocker.id.clone()]).await;
+    refused(
+        report(&work, "b-an2", &row, active(), None).await,
+        "started, blocked",
+    );
+    let stopped = report(&work, "b-an2", &row, held(), Some("why"))
+        .await
+        .expect("a stop needs nothing clear");
+    refused(
+        report(&work, "b-an2", &stopped, active(), None).await,
+        "its own stop clears, but the blocker stands",
+    );
+
+    let on = card(&work, "gained-a-blocker").await;
+    let row = assign(&work, &on, Some("b-an3"), Some(1), Vec::new()).await;
+    let started = start(&work, "b-an3", &row).await;
+    let gained = rewrite(
+        &work,
+        &started,
+        Some("b-an3"),
+        active(),
+        vec![blocker.id.clone()],
+    )
+    .await
+    .expect("orch adds a blocker");
+    refused(
+        report(&work, "b-an3", &gained, finished(), None).await,
+        "finished with an open blocker",
+    );
+
+    let on = card_in(&work, "out", "backlog").await;
+    let row = assign(&work, &on, Some("b-an4"), Some(1), Vec::new()).await;
+    refused(
+        report(&work, "b-an4", &row, active(), None).await,
+        "started in a column nothing is handed out from",
+    );
+
+    let on = card(&work, "finished").await;
+    let row = assign(&work, &on, Some("r0"), Some(1), Vec::new()).await;
+    let done = finish(&work, "r0", &row).await;
+    refused(
+        report(&work, "r0", &done, active(), None).await,
+        "back from finished",
+    );
+    refused(
+        report(&work, "r0", &done, finished(), None).await,
+        "finished twice",
+    );
+
+    // At the current version, so only the row's state can refuse it: this is
+    // what tells a second session beside a live one that it is not the first.
+    let on = card(&work, "started-twice").await;
+    let row = assign(&work, &on, Some("r1"), Some(1), Vec::new()).await;
+    let started = start(&work, "r1", &row).await;
+    refused(
+        report(&work, "r1", &started, active(), None).await,
+        "started twice",
+    );
+    assert_eq!(
+        now(&work, &on).await.version,
+        started.version,
+        "wrote nothing"
+    );
+}
+
+/// An assignee clears its own stop; it cannot touch a hold the orchestrator
+/// set, even one set over a stop of its own. Whoever writes a stop owns it, and
+/// the reason given stays with the stop.
+#[tokio::test]
+async fn an_assignee_cannot_clear_a_hold_set_on_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+
+    let on = card(&work, "embargoed").await;
+    let row = assign(&work, &on, Some("b-an1"), Some(1), Vec::new()).await;
+    let hold = rewrite(&work, &row, Some("b-an1"), held(), Vec::new())
+        .await
+        .expect("held by orch");
+    assert_eq!(hold.record.held_by.as_deref(), Some("orch"));
+    for (state, note) in [
+        (active(), None),
+        (finished(), None),
+        (held(), Some("mine now")),
+    ] {
+        let refused = report(&work, "b-an1", &hold, state.clone(), note).await;
+        assert!(
+            matches!(refused, Err(WorkError::BadAssignment { .. })),
+            "{state}: {refused:?}"
+        );
+    }
+    assert_eq!(now(&work, &on).await.version, hold.version, "wrote nothing");
+    let next = next_of(&work, "b-an1").await;
+    assert!(
+        matches!(&next, NextWork::Waiting(rows) if matches!(
+            &rows[0].1,
+            QueueWait::Held { by: Some(by), .. } if by == "orch"
+        )),
+        "{next:?}"
+    );
+
+    let released = rewrite(&work, &hold, Some("b-an1"), waiting(), Vec::new())
+        .await
+        .expect("orch clears it");
+    assert_eq!(released.record.held_by, None);
+    start(&work, "b-an1", &released).await;
+
+    let on = card(&work, "stopped").await;
+    let row = assign(&work, &on, Some("b-an2"), Some(1), Vec::new()).await;
+    let stopped = report(&work, "b-an2", &row, held(), Some("disk"))
+        .await
+        .expect("stopped");
+    let own = card(&work, "own-stop").await;
+    let own_row = assign(&work, &own, Some("b-an3"), Some(1), Vec::new()).await;
+    let own_stop = report(&work, "b-an3", &own_row, held(), Some("disk"))
+        .await
+        .expect("stopped");
+    let back = report(&work, "b-an3", &own_stop, active(), None)
+        .await
+        .expect("its own stop");
+    assert_eq!(back.record.held_by, None, "control: its own stop clears");
+    assert_eq!(back.record.note, None);
+
+    let embargo = rewrite(&work, &stopped, Some("b-an2"), held(), Vec::new())
+        .await
+        .expect("orch holds it");
+    assert_eq!(embargo.record.held_by.as_deref(), Some("orch"));
+    assert_eq!(embargo.record.note.as_deref(), Some("disk"));
+    let refused = report(&work, "b-an2", &embargo, active(), None).await;
+    assert!(
+        matches!(refused, Err(WorkError::BadAssignment { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(
+        now(&work, &on).await.version,
+        embargo.version,
+        "wrote nothing"
+    );
+}
+
+async fn ask_on(work: &WorkGraph, on: &WorkNode, key: &str) -> WorkNode {
+    work.ask(
+        &on.id,
+        NewQuestion {
+            key: key.to_owned(),
+            author: orch(),
+            title: format!("Approve {key}?"),
+            body: "approve?".to_owned(),
+            refs: Vec::new(),
+            to: Vec::new(),
+            terminal: None,
+        },
+        &limits(),
+        &[],
+    )
+    .await
+    .expect("asked")
+}
+
+/// `hold` stands as orch wrote it, no line went with what just happened, and its
+/// assignee's report is refused whatever it says.
+async fn assert_orch_still_holds(
+    work: &WorkGraph,
+    on: &WorkNode,
+    hold: &Assignment,
+    lines_then: usize,
+    after: &str,
+) {
+    assert_eq!(&now(work, on).await, hold, "{after}: the row changed");
+    assert_eq!(
+        lines(work, on).await.len(),
+        lines_then,
+        "{after}: a line went out"
+    );
+    for (state, note) in [
+        (active(), None),
+        (finished(), None),
+        (held(), Some("mine now")),
+    ] {
+        let refused = report(work, "b-an1", hold, state.clone(), note).await;
+        assert!(
+            matches!(refused, Err(WorkError::BadAssignment { .. })),
+            "{after}, reporting {state}: {refused:?}"
+        );
+    }
+    let next = next_of(work, "b-an1").await;
+    assert!(
+        matches!(&next, NextWork::Waiting(rows) if matches!(
+            &rows[0].1,
+            QueueWait::Held { by: Some(by), .. } if by == "orch"
+        )),
+        "{after}: {next:?}"
+    );
+}
+
+/// The board declares who holds and who hears an escalation, so no name is
+/// compiled in: on a board declaring `lead`, lead sets and lifts a hold, `orch`
+/// is any other writer, and a row with no owner escalates to lead.
+#[tokio::test]
+async fn the_board_declares_who_holds_and_who_hears_an_escalation() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let mut lead = quiet();
+    lead.queue.holds_by = "lead".to_owned();
+    let write = |by: &str, on: &WorkNode, state: String| AssignmentSet {
+        author: Author::new(by).expect("author"),
+        ..set_of(&on.id, Some("b-an1"), Some(1), state, Vec::new())
+    };
+
+    let on = card(&work, "declared-hold").await;
+    let row = work
+        .assignment_set(
+            write("lead", &on, waiting()),
+            None,
+            lead.rules(),
+            &known(),
+            &limits(),
+        )
+        .await
+        .expect("first write");
+    let hold = work
+        .assignment_set(
+            write("lead", &on, held()),
+            Some(row.version),
+            lead.rules(),
+            &known(),
+            &limits(),
+        )
+        .await
+        .expect("lead holds it");
+    assert_eq!(hold.record.held_by.as_deref(), Some("lead"));
+
+    let refused = work
+        .assignment_set(
+            write("orch", &on, waiting()),
+            Some(hold.version),
+            lead.rules(),
+            &known(),
+            &limits(),
+        )
+        .await;
+    assert!(
+        matches!(
+            refused,
+            Err(AssignmentError::Work(WorkError::BadAssignment { .. }))
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(now(&work, &on).await.version, hold.version, "wrote nothing");
+
+    let other = card(&work, "orch-cannot-stop").await;
+    let refused = work
+        .assignment_set(
+            write("orch", &other, held()),
+            None,
+            lead.rules(),
+            &known(),
+            &limits(),
+        )
+        .await;
+    assert!(
+        matches!(
+            refused,
+            Err(AssignmentError::Work(WorkError::BadAssignment { .. }))
+        ),
+        "{refused:?}"
+    );
+
+    let lifted = work
+        .assignment_set(
+            write("lead", &on, waiting()),
+            Some(hold.version),
+            lead.rules(),
+            &known(),
+            &limits(),
+        )
+        .await
+        .expect("lead lifts it");
+    assert_eq!(lifted.record.held_by, None);
+
+    let holes = work
+        .queue_holes(
+            Some(lead.rules()),
+            &Author::new("human").expect("developer"),
+            time::OffsetDateTime::now_utc(),
+            |_, _| panic!("no deleted cards"),
+            |_, _| Ok(HoleEvidence::default()),
+        )
+        .await
+        .expect("holes");
+    let unowned = holes
+        .rows
+        .iter()
+        .find(|row| row.card_key == "orch-cannot-stop")
+        .expect("the card with no assignment shows");
+    assert_eq!(unowned.escalate_to, "lead", "{unowned:?}");
+
+    // A declared alias means its session, at both places the name is read.
+    let mut renamed = quiet();
+    renamed.queue.holds_by = "lead-before".to_owned();
+    renamed.names = names_of(&[("lead-before", "lead")]);
+    let holes = work
+        .queue_holes(
+            Some(renamed.rules()),
+            &Author::new("human").expect("developer"),
+            time::OffsetDateTime::now_utc(),
+            |_, _| panic!("no deleted cards"),
+            |_, _| Ok(HoleEvidence::default()),
+        )
+        .await
+        .expect("holes");
+    let unowned = holes
+        .rows
+        .iter()
+        .find(|row| row.card_key == "orch-cannot-stop")
+        .expect("the card with no assignment shows");
+    assert_eq!(unowned.escalate_to, "lead", "{unowned:?}");
+    let stopped = work
+        .assignment_set(
+            write("lead", &other, held()),
+            None,
+            renamed.rules(),
+            &known(),
+            &limits(),
+        )
+        .await
+        .expect("lead goes by the alias the board declares");
+    assert_eq!(stopped.record.held_by.as_deref(), Some("lead"));
+}
+
+/// A write of `state` on `on`, staffed by `who`, under `by`'s name.
+fn written_by(by: &str, on: &WorkNode, who: &str, state: String) -> AssignmentSet {
+    AssignmentSet {
+        author: Author::new(by).expect("author"),
+        ..set_of(&on.id, Some(who), Some(1), state, Vec::new())
+    }
+}
+
+/// `by`'s write over `hold` is refused because `holder` alone may change it, and
+/// nothing landed.
+async fn assert_only_holder_changes(
+    work: &WorkGraph,
+    on: &WorkNode,
+    hold: &Assignment,
+    by: &str,
+    holder: &str,
+    rules: QueueRules<'_>,
+) {
+    let assignee = hold.record.assignee.as_deref().expect("staffed");
+    for state in [waiting(), active(), finished()] {
+        let refused = work
+            .assignment_set(
+                written_by(by, on, assignee, state.clone()),
+                Some(hold.version),
+                rules,
+                &known(),
+                &limits(),
+            )
+            .await;
+        assert!(
+            matches!(
+                &refused,
+                Err(AssignmentError::Work(WorkError::BadAssignment { reason }))
+                    if reason.contains(&format!("only {holder}"))
+            ),
+            "{by} writing {state}: {refused:?}"
+        );
+    }
+    assert_eq!(now(work, on).await.version, hold.version, "{by} wrote");
+}
+
+/// A declared holder is the only authority over a hold, so changing the
+/// declaration moves the authority and never frees the hold, even with no alias
+/// tying the two names together. An assignee's own stop stays its own.
+#[tokio::test]
+async fn a_hold_stays_held_when_the_board_declares_another_holder() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let on = card(&work, "redeclared-hold").await;
+    let row = assign(&work, &on, Some("b-an1"), Some(1), Vec::new()).await;
+    let hold = rewrite(&work, &row, Some("b-an1"), held(), Vec::new())
+        .await
+        .expect("held by orch");
+    assert_eq!(hold.record.held_by.as_deref(), Some("orch"));
+
+    let mut redeclared = quiet();
+    redeclared.queue.holds_by = "lead".to_owned();
+    for by in ["r1", "orch", "b-an1"] {
+        assert_only_holder_changes(&work, &on, &hold, by, "lead", redeclared.rules()).await;
+    }
+    let reported = work
+        .assignment_report(
+            "b-an1",
+            &hold.id,
+            hold.version,
+            &active(),
+            None,
+            redeclared.rules(),
+            &limits(),
+        )
+        .await;
+    assert!(
+        matches!(reported, Err(WorkError::BadAssignment { .. })),
+        "{reported:?}"
+    );
+    assert_eq!(now(&work, &on).await.version, hold.version, "wrote nothing");
+
+    let lifted = work
+        .assignment_set(
+            written_by("lead", &on, "b-an1", waiting()),
+            Some(hold.version),
+            redeclared.rules(),
+            &known(),
+            &limits(),
+        )
+        .await
+        .expect("the new holder lifts it");
+    assert_eq!(lifted.record.held_by, None);
+
+    let own = card(&work, "own-stop-redeclared").await;
+    let own_row = assign(&work, &own, Some("b-an2"), Some(1), Vec::new()).await;
+    let stopped = report(&work, "b-an2", &own_row, held(), Some("disk"))
+        .await
+        .expect("its own stop");
+    let cleared = work
+        .assignment_report(
+            "b-an2",
+            &stopped.id,
+            stopped.version,
+            &active(),
+            None,
+            redeclared.rules(),
+            &limits(),
+        )
+        .await
+        .expect("control: an assignee clears its own stop");
+    assert_eq!(cleared.record.held_by, None);
+
+    let other = card(&work, "own-stop-overwritten").await;
+    let other_row = assign(&work, &other, Some("b-an3"), Some(1), Vec::new()).await;
+    let stopped = report(&work, "b-an3", &other_row, held(), Some("disk"))
+        .await
+        .expect("its own stop");
+    let overwritten = work
+        .assignment_set(
+            written_by("r1", &other, "b-an3", waiting()),
+            Some(stopped.version),
+            redeclared.rules(),
+            &known(),
+            &limits(),
+        )
+        .await
+        .expect("control: another writer may write over an assignee's own stop");
+    assert_eq!(overwritten.record.held_by, None);
+}
+
+/// A rename does not end what its holder set: the hold follows the session under
+/// its new name, and another writer still cannot touch it.
+#[tokio::test]
+async fn a_hold_under_an_old_name_follows_its_holder_renamed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let on = card(&work, "renamed-hold").await;
+    let mut before = quiet();
+    before.queue.holds_by = "lead-before".to_owned();
+    let row = work
+        .assignment_set(
+            written_by("lead-before", &on, "b-an1", waiting()),
+            None,
+            before.rules(),
+            &known(),
+            &limits(),
+        )
+        .await
+        .expect("first write");
+    let hold = work
+        .assignment_set(
+            written_by("lead-before", &on, "b-an1", held()),
+            Some(row.version),
+            before.rules(),
+            &known(),
+            &limits(),
+        )
+        .await
+        .expect("held under the old name");
+    assert_eq!(hold.record.held_by.as_deref(), Some("lead-before"));
+
+    let mut after = quiet();
+    after.queue.holds_by = "lead".to_owned();
+    after.names = names_of(&[("lead-before", "lead")]);
+    assert_only_holder_changes(&work, &on, &hold, "orch", "lead", after.rules()).await;
+
+    let lifted = work
+        .assignment_set(
+            written_by("lead", &on, "b-an1", waiting()),
+            Some(hold.version),
+            after.rules(),
+            &known(),
+            &limits(),
+        )
+        .await
+        .expect("the holder lifts it under its new name");
+    assert_eq!(lifted.record.held_by, None);
+}
+
+/// The holder staffing its own duty still sets a hold, not an assignee's stop, so
+/// another writer cannot write over it.
+#[tokio::test]
+async fn a_hold_on_the_holders_own_duty_stays_the_holders() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let on = card(&work, "holder-staffs-itself").await;
+    let mut own = quiet();
+    own.queue.holds_by = "b-an1".to_owned();
+    let row = work
+        .assignment_set(
+            written_by("b-an1", &on, "b-an1", waiting()),
+            None,
+            own.rules(),
+            &known(),
+            &limits(),
+        )
+        .await
+        .expect("first write");
+    let hold = work
+        .assignment_set(
+            written_by("b-an1", &on, "b-an1", held()),
+            Some(row.version),
+            own.rules(),
+            &known(),
+            &limits(),
+        )
+        .await
+        .expect("the holder holds it");
+    assert_eq!(hold.record.held_by.as_deref(), Some("b-an1"));
+
+    assert_only_holder_changes(&work, &on, &hold, "r1", "b-an1", own.rules()).await;
+
+    let lifted = work
+        .assignment_set(
+            written_by("b-an1", &on, "b-an1", waiting()),
+            Some(hold.version),
+            own.rules(),
+            &known(),
+            &limits(),
+        )
+        .await
+        .expect("control: the holder lifts it");
+    assert_eq!(lifted.record.held_by, None);
+}
+
+/// An assignee's own stop stays its own after a rename, so the stored old name
+/// and the assignee's old name are both read as the session they mean, and another
+/// writer may still write over it.
+#[tokio::test]
+async fn an_own_stop_under_an_old_name_stays_an_own_stop() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let on = card(&work, "own-stop-renamed").await;
+    let row = assign(&work, &on, Some("b-an2"), Some(1), Vec::new()).await;
+    let stopped = report(&work, "b-an2", &row, held(), Some("disk"))
+        .await
+        .expect("its own stop");
+    assert_eq!(stopped.record.held_by.as_deref(), Some("b-an2"));
+
+    let mut renamed = quiet();
+    renamed.names = names_of(&[("b-an2", "b-new")]);
+    let overwritten = work
+        .assignment_set(
+            written_by("r1", &on, "b-an2", waiting()),
+            Some(stopped.version),
+            renamed.rules(),
+            &known(),
+            &limits(),
+        )
+        .await
+        .expect("another writer may write over an assignee's own stop");
+    assert_eq!(overwritten.record.held_by, None);
+    assert_eq!(overwritten.record.assignee.as_deref(), Some("b-new"));
+}
+
+/// A rename does not turn the holder's stop on its own duty into an assignee's
+/// stop: the stored name means the holder now, so another writer cannot touch it.
+#[tokio::test]
+async fn a_hold_on_the_holders_own_duty_outlives_a_rename() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let on = card(&work, "holder-staffs-itself-renamed").await;
+    let mut before = quiet();
+    before.queue.holds_by = "lead-before".to_owned();
+    let mut staffed = known();
+    staffed.push("lead-before".to_owned());
+    let row = work
+        .assignment_set(
+            written_by("lead-before", &on, "lead-before", waiting()),
+            None,
+            before.rules(),
+            &staffed,
+            &limits(),
+        )
+        .await
+        .expect("first write");
+    let hold = work
+        .assignment_set(
+            written_by("lead-before", &on, "lead-before", held()),
+            Some(row.version),
+            before.rules(),
+            &staffed,
+            &limits(),
+        )
+        .await
+        .expect("held under the old name");
+    assert_eq!(hold.record.held_by.as_deref(), Some("lead-before"));
+    assert_eq!(hold.record.assignee.as_deref(), Some("lead-before"));
+
+    let mut after = quiet();
+    after.queue.holds_by = "lead".to_owned();
+    after.names = names_of(&[("lead-before", "lead")]);
+    assert_only_holder_changes(&work, &on, &hold, "r1", "lead", after.rules()).await;
+}
+
+/// Re-declaring what a state means can leave a stopped row naming no one. That
+/// row cannot be shown to be an assignee's own stop, so only the holder changes
+/// it, as a report already says. The same row under the old meaning is the control.
+#[tokio::test]
+async fn a_stop_naming_no_one_stays_the_holders() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let on = card(&work, "stop-naming-no-one").await;
+    let declaring = |means| {
+        let mut declared = quiet();
+        declared.queue.states.push(QueueState {
+            name: "paused".to_owned(),
+            means,
+        });
+        declared
+    };
+    let before = declaring(QueueStateMeans::Waiting);
+    let after = declaring(QueueStateMeans::Held);
+    let row = work
+        .assignment_set(
+            written_by("r1", &on, "b-an1", "paused".to_owned()),
+            None,
+            before.rules(),
+            &known(),
+            &limits(),
+        )
+        .await
+        .expect("first write");
+    let paused = work
+        .assignment_set(
+            written_by("r2", &on, "b-an1", "paused".to_owned()),
+            Some(row.version),
+            before.rules(),
+            &known(),
+            &limits(),
+        )
+        .await
+        .expect("control: while it means waiting, any writer writes over it");
+    assert_eq!(paused.record.held_by, None);
+
+    for by in ["r1", "b-an1"] {
+        assert_only_holder_changes(&work, &on, &paused, by, "orch", after.rules()).await;
+    }
+    let reported = work
+        .assignment_report(
+            "b-an1",
+            &paused.id,
+            paused.version,
+            &active(),
+            None,
+            after.rules(),
+            &limits(),
+        )
+        .await;
+    assert!(
+        matches!(reported, Err(WorkError::BadAssignment { .. })),
+        "{reported:?}"
+    );
+    assert_eq!(
+        now(&work, &on).await.version,
+        paused.version,
+        "wrote nothing"
+    );
+
+    let lifted = work
+        .assignment_set(
+            written_by("orch", &on, "b-an1", waiting()),
+            Some(paused.version),
+            after.rules(),
+            &known(),
+            &limits(),
+        )
+        .await
+        .expect("the holder lifts it");
+    assert_eq!(lifted.record.held_by, None);
+}
+
+/// An approval is an orch hold, and only orch lifts it. A question blocker means
+/// only "wait until answered", so neither answer lifts it, whichever way it goes.
+/// Nor does a blocker's card or its own card moving, a release said again, or the
+/// settling every queue write does.
+#[tokio::test]
+async fn an_orch_hold_outlives_every_answer_release_and_settle() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let on = card(&work, "approval").await;
+    let asked = card_in(&work, "asked-on", "backlog").await;
+    let said_no = ask_on(&work, &asked, "no").await;
+    let said_yes = ask_on(&work, &asked, "yes").await;
+    let gate = card_in(&work, "gate", "backlog").await;
+
+    // It was handed over first, so it holds an offer that nothing may renew.
+    let row = assign_live(&work, &on, "b-an1", 1).await;
+    assert!(row.record.offer.is_some());
+    let told = lines(&work, &on).await.len();
+    let hold = rewrite(
+        &work,
+        &row,
+        Some("b-an1"),
+        held(),
+        vec![said_no.id.clone(), said_yes.id.clone(), gate.id.clone()],
+    )
+    .await
+    .expect("orch holds it");
+    assert_eq!(hold.record.held_by.as_deref(), Some("orch"));
+    assert_eq!(
+        hold.record.offer, row.record.offer,
+        "settling leaves a held row's offer: the hold says nothing new to its assignee"
+    );
+    assert_orch_still_holds(&work, &on, &hold, told, "the hold").await;
+
+    work.answer(&said_no, orch(), "no").await.expect("answered");
+    let pushed = work
+        .queue_released(&said_no.id, "orch", given().rules())
+        .await
+        .expect("released");
+    assert!(pushed.is_empty(), "{pushed:?}");
+    assert_orch_still_holds(&work, &on, &hold, told, "an answered no").await;
+
+    work.answer(&said_yes, orch(), "yes")
+        .await
+        .expect("answered");
+    let pushed = work
+        .queue_released(&said_yes.id, "orch", given().rules())
+        .await
+        .expect("released");
+    assert!(pushed.is_empty(), "{pushed:?}");
+    assert_orch_still_holds(&work, &on, &hold, told, "an answered yes").await;
+
+    let moved = work
+        .move_card(&gate, orch(), "done", &columns())
+        .await
+        .expect("moved");
+    let pushed = work
+        .queue_released(&moved.id, "orch", given().rules())
+        .await
+        .expect("released");
+    assert!(pushed.is_empty(), "{pushed:?}");
+    assert_orch_still_holds(&work, &on, &hold, told, "a blocker card released").await;
+
+    for (node, what) in [
+        (&said_no.id, "the no said again"),
+        (&said_yes.id, "the yes said again"),
+        (&moved.id, "the card said again"),
+    ] {
+        let pushed = work
+            .queue_released(node, "orch", given().rules())
+            .await
+            .expect("released");
+        assert!(pushed.is_empty(), "{what}: {pushed:?}");
+        assert_orch_still_holds(&work, &on, &hold, told, what).await;
+    }
+
+    // Settling runs on every queue write, whichever row it is about.
+    let free = work
+        .queue_available("b-an1", given().rules())
+        .await
+        .expect("available");
+    assert!(matches!(free, NextWork::Waiting(_)), "{free:?}");
+    assert_orch_still_holds(&work, &on, &hold, told, "its assignee saying free").await;
+    let other = card(&work, "other-work").await;
+    let other_row = assign_live(&work, &other, "b-an2", 1).await;
+    assert_orch_still_holds(&work, &on, &hold, told, "another row assigned").await;
+    finish(&work, "b-an2", &other_row).await;
+    assert_orch_still_holds(&work, &on, &hold, told, "another row finished").await;
+
+    let there = work
+        .move_card(&on, orch(), "running", &columns())
+        .await
+        .expect("moved");
+    work.queue_released(&there.id, "orch", given().rules())
+        .await
+        .expect("released");
+    assert_orch_still_holds(&work, &on, &hold, told, "its card to another column").await;
+    let done = work
+        .move_card(&there, orch(), "done", &columns())
+        .await
+        .expect("moved");
+    work.queue_released(&done.id, "orch", given().rules())
+        .await
+        .expect("released");
+    assert_orch_still_holds(&work, &on, &hold, told, "its card to a released column").await;
+}
+
+/// One card can hold one approval per act. Lifting one leaves the other as it
+/// was, and the lift hands over only the work it freed.
+#[tokio::test]
+async fn lifting_one_hold_leaves_a_second_on_the_same_card() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let on = card(&work, "two-acts").await;
+    let duty = |act: &str, state: String| AssignmentSet {
+        duty: Some(act.to_owned()),
+        ..set_of(&on.id, Some("b-an1"), Some(1), state, Vec::new())
+    };
+    let set = async |act: &str, state: String, base: Option<uuid::Uuid>| {
+        work.assignment_set(duty(act, state), base, given().rules(), &known(), &limits())
+            .await
+            .expect("written")
+    };
+    let ship = set("ship", held(), None).await;
+    let publish = set("publish", held(), None).await;
+    assert_ne!(ship.id, publish.id, "two rows");
+    assert_eq!(publish.record.held_by.as_deref(), Some("orch"));
+    assert!(lines(&work, &on).await.is_empty(), "a hold says nothing");
+
+    let lifted = set("ship", waiting(), Some(ship.version)).await;
+    assert_eq!(lifted.record.held_by, None);
+
+    let still = work
+        .assignment(&on.id, Some("publish"))
+        .await
+        .expect("read")
+        .expect("there");
+    assert_eq!(still, publish, "the second row is exactly as it was");
+    let said = lines(&work, &on).await;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].body.contains(lifted.id.as_str()),
+        "about the lifted row: {}",
+        said[0].body
+    );
+    for (state, note) in [(active(), None), (held(), Some("mine now"))] {
+        let refused = report(&work, "b-an1", &still, state.clone(), note).await;
+        assert!(
+            matches!(refused, Err(WorkError::BadAssignment { .. })),
+            "{state}: {refused:?}"
+        );
+    }
+    let started = start(&work, "b-an1", &lifted).await;
+    assert_eq!(started.record.started_by.as_deref(), Some("b-an1"));
+}
+
+/// Work told to an agent, then held by a blocker it read and went idle on, is
+/// told again by whatever frees it: the blocker's finish, the card reaching a
+/// releasing column, or a rewrite that stops naming it. Once per release.
+#[tokio::test]
+async fn work_offered_then_blocked_is_pushed_again_when_freed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+
+    // A card blocker reaching a releasing column.
+    let on = card(&work, "by-card").await;
+    let gate = card(&work, "gate").await;
+    let row = assign_live(&work, &on, "b-an1", 1).await;
+    let blocked = rewrite(&work, &row, Some("b-an1"), waiting(), vec![gate.id.clone()])
+        .await
+        .expect("blocked");
+    assert!(
+        blocked.record.offer.is_none(),
+        "the old offer is spent: {blocked:?}"
+    );
+    assert_eq!(lines(&work, &on).await.len(), 1, "a stop sends no line");
+    assert!(matches!(
+        next_of(&work, "b-an1").await,
+        NextWork::Waiting(_)
+    ));
+    let moved = work
+        .move_card(&gate, orch(), "done", &columns())
+        .await
+        .expect("moved");
+    let pushed = work
+        .queue_released(&moved.id, "orch", given().rules())
+        .await
+        .expect("released");
+    assert_eq!(pushed.len(), 1, "{pushed:?}");
+    assert_eq!(lines(&work, &on).await.len(), 2, "told again");
+    let offer = now(&work, &on).await.record.offer.expect("offered");
+    assert_eq!(offer.cause, QueueTrigger::Released);
+    let again = work
+        .queue_released(&moved.id, "orch", given().rules())
+        .await
+        .expect("released");
+    assert!(again.is_empty(), "{again:?}");
+    assert_eq!(lines(&work, &on).await.len(), 2, "once per release");
+
+    // The same blocker going back and releasing again holds and frees it again.
+    let back = work
+        .move_card(&moved, orch(), "backlog", &columns())
+        .await
+        .expect("moved back");
+    work.queue_released(&back.id, "orch", given().rules())
+        .await
+        .expect("nothing released");
+    assert!(now(&work, &on).await.record.offer.is_none(), "held again");
+    assert_eq!(lines(&work, &on).await.len(), 2);
+    let done = work
+        .move_card(&back, orch(), "done", &columns())
+        .await
+        .expect("moved");
+    work.queue_released(&done.id, "orch", given().rules())
+        .await
+        .expect("released");
+    assert_eq!(lines(&work, &on).await.len(), 3);
+
+    // An assignment finishing, in its own write.
+    let first = card(&work, "first").await;
+    let duty = assign(&work, &first, Some("b-an2"), Some(1), Vec::new()).await;
+    let on = card(&work, "by-duty").await;
+    let row = assign_live(&work, &on, "b-an3", 1).await;
+    rewrite(&work, &row, Some("b-an3"), waiting(), vec![duty.id.clone()])
+        .await
+        .expect("blocked");
+    finish(&work, "b-an2", &duty).await;
+    assert_eq!(lines(&work, &on).await.len(), 2);
+
+    // A rewrite that stops naming it.
+    let on = card(&work, "by-rewrite").await;
+    let gate = card(&work, "still-open").await;
+    let row = assign_live(&work, &on, "b-an4", 1).await;
+    let blocked = rewrite(&work, &row, Some("b-an4"), waiting(), vec![gate.id.clone()])
+        .await
+        .expect("blocked");
+    let clear = rewrite(&work, &blocked, Some("b-an4"), waiting(), Vec::new())
+        .await
+        .expect("cleared");
+    assert_eq!(
+        clear.record.offer.expect("offered").generation,
+        clear.version
+    );
+    assert_eq!(lines(&work, &on).await.len(), 2);
+}
+
+/// Started work that gains a blocker is held like any other: its agent is told
+/// when it is freed, saying it was started, and a second start stays refused.
+#[tokio::test]
+async fn started_work_blocked_then_freed_says_go_on_and_runs_once() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let on = card(&work, "doing").await;
+    let gate = card(&work, "gate").await;
+    let row = assign_live(&work, &on, "b-an1", 1).await;
+    let started = start(&work, "b-an1", &row).await;
+    let blocked = rewrite(
+        &work,
+        &started,
+        Some("b-an1"),
+        active(),
+        vec![gate.id.clone()],
+    )
+    .await
+    .expect("blocked");
+    assert!(blocked.record.offer.is_none(), "{blocked:?}");
+    let moved = work
+        .move_card(&gate, orch(), "done", &columns())
+        .await
+        .expect("moved");
+    work.queue_released(&moved.id, "orch", given().rules())
+        .await
+        .expect("released");
+    let said = lines(&work, &on).await;
+    assert_eq!(said.len(), 3, "the first, the stop, the way back: {said:?}");
+    assert_eq!(stop_lines(&work).await.len(), 1);
+    assert!(
+        said.iter().any(|l| l.body.contains("already started")),
+        "{said:?}"
+    );
+    let then = now(&work, &on).await;
+    assert!(matches!(next_of(&work, "b-an1").await, NextWork::Current(a) if a.id == then.id));
+    let twice = report(&work, "b-an1", &then, active(), None).await;
+    assert!(
+        matches!(twice, Err(WorkError::BadAssignment { .. })),
+        "{twice:?}"
+    );
+    report(&work, "b-an1", &then, finished(), None)
+        .await
+        .expect("it goes on and finishes");
+}
+
+/// Work whose own card reaches a column work is handed out from is pushed: on a
+/// first write there, and again after the card left that column and came back.
+#[tokio::test]
+async fn work_on_a_card_reaching_an_eligible_column_is_pushed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let eligible = given().queue.eligible_columns[0].clone();
+    let on = card_in(&work, "parked", "backlog").await;
+    let row = assign_live(&work, &on, "b-an1", 1).await;
+    assert!(row.record.offer.is_none(), "{row:?}");
+    let moved = work
+        .move_card(&on, orch(), &eligible, &columns())
+        .await
+        .expect("moved");
+    let pushed = work
+        .queue_released(&moved.id, "orch", given().rules())
+        .await
+        .expect("released");
+    assert_eq!(pushed.len(), 1, "{pushed:?}");
+    let said = lines(&work, &on).await;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].to, ["b-an1"]);
+    let event = event_of(&work, &said[0]).await;
+    assert_eq!(event.trigger, QueueTrigger::Released);
+    assert_eq!(event.source.expect("source").node, moved.id);
+
+    let out = work
+        .move_card(&moved, orch(), "backlog", &columns())
+        .await
+        .expect("moved out");
+    let spent = work
+        .queue_released(&out.id, "orch", given().rules())
+        .await
+        .expect("nothing freed");
+    assert!(spent.is_empty(), "{spent:?}");
+    assert!(now(&work, &on).await.record.offer.is_none(), "stopped");
+    let back = work
+        .move_card(&out, orch(), &eligible, &columns())
+        .await
+        .expect("moved back");
+    work.queue_released(&back.id, "orch", given().rules())
+        .await
+        .expect("released");
+    assert_eq!(lines(&work, &on).await.len(), 2, "told again");
+}
+
+/// An agent told of A, with B next, its own card `a` and `b` in an eligible column.
+async fn an_agent_told_of_a_with_b_next(work: &WorkGraph) -> (WorkNode, WorkNode, Assignment) {
+    let a = card(work, "a").await;
+    let b = card(work, "b").await;
+    assign_live(work, &a, "b-an1", 1).await;
+    let later = assign_live(work, &b, "b-an1", 2).await;
+    assert!(later.record.offer.is_none(), "control: {later:?}");
+    assert_eq!(lines(work, &a).await.len(), 1, "control: told of a");
+    (a, b, later)
+}
+
+/// A card leaving the columns work is handed out from frees its agent for its next
+/// row: nothing else would tell it. One line, about that row, and a release said
+/// again sends no second one.
+#[tokio::test]
+async fn a_card_leaving_eligibility_hands_its_agent_the_next_row_once() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let (a, b, later) = an_agent_told_of_a_with_b_next(&work).await;
+
+    let moved = work
+        .move_card(&a, orch(), "backlog", &columns())
+        .await
+        .expect("moved");
+    let pushed = work
+        .queue_released(&moved.id, "orch", given().rules())
+        .await
+        .expect("released");
+    assert_eq!(pushed.len(), 1, "{pushed:?}");
+    assert_eq!(pushed[0].id, later.id);
+    let said = lines(&work, &b).await;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].to, ["b-an1"]);
+    let event = event_of(&work, &said[0]).await;
+    assert_eq!(event.trigger, QueueTrigger::Released);
+    assert_eq!(event.source.expect("source").node, moved.id);
+    assert_eq!(
+        lines(&work, &a).await.len(),
+        1,
+        "no line about the moved card"
+    );
+    assert_eq!(now(&work, &a).await.record.offer, None, "settled");
+    let next = next_of(&work, "b-an1").await;
+    assert!(
+        matches!(&next, NextWork::Next(row) if row.id == later.id),
+        "{next:?}"
+    );
+
+    let again = work
+        .queue_released(&moved.id, "orch", given().rules())
+        .await
+        .expect("released");
+    assert!(again.is_empty(), "{again:?}");
+    assert_eq!(lines(&work, &b).await.len(), 1, "no second line");
+    assert_eq!(lines(&work, &a).await.len(), 1);
+}
+
+/// Started work whose card leaves stops holding its agent too. The one who started
+/// it is told to stop, since nothing else would reach a session running it, and has
+/// no started row to be told of again.
+#[tokio::test]
+async fn a_started_cards_leaving_hands_its_agent_the_next_row() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let (a, b, later) = an_agent_told_of_a_with_b_next(&work).await;
+    start(&work, "b-an1", &now(&work, &a).await).await;
+
+    let moved = work
+        .move_card(&a, orch(), "backlog", &columns())
+        .await
+        .expect("moved");
+    let pushed = work
+        .queue_released(&moved.id, "orch", given().rules())
+        .await
+        .expect("released");
+    assert_eq!(pushed.len(), 1, "{pushed:?}");
+    assert_eq!(pushed[0].id, later.id);
+    assert_eq!(lines(&work, &b).await.len(), 1);
+    assert_eq!(lines(&work, &a).await.len(), 2, "its line and the stop");
+    assert_eq!(stop_lines(&work).await.len(), 1);
+    let settled = now(&work, &a).await;
+    assert_eq!(settled.record.started_by, None, "{settled:?}");
+    assert_eq!(settled.record.offer, None, "{settled:?}");
+}
+
+/// A queue not declaring the event sends nothing, and the stop still spends what
+/// it stopped, whatever the queue declares.
+#[tokio::test]
+async fn a_card_leaving_sends_nothing_when_released_is_undeclared() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let (a, b, _) = an_agent_told_of_a_with_b_next(&work).await;
+    let mut less = given();
+    less.queue.triggers.retain(|t| *t != QueueTrigger::Released);
+
+    let moved = work
+        .move_card(&a, orch(), "backlog", &columns())
+        .await
+        .expect("moved");
+    let pushed = work
+        .queue_released(&moved.id, "orch", less.rules())
+        .await
+        .expect("released");
+    assert!(pushed.is_empty(), "{pushed:?}");
+    assert!(lines(&work, &b).await.is_empty());
+    assert_eq!(lines(&work, &a).await.len(), 1);
+    assert_eq!(now(&work, &a).await.record.offer, None, "spent");
+}
+
+/// What holds the next row still holds it: a card leaving frees its agent, never
+/// its other work. Neither a stop nor an open blocker sends a line.
+#[tokio::test]
+async fn a_card_leaving_leaves_the_next_rows_hold_and_blocker_standing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let (a, b, later) = an_agent_told_of_a_with_b_next(&work).await;
+    let hold = rewrite(&work, &later, Some("b-an1"), held(), Vec::new())
+        .await
+        .expect("orch holds it");
+    assert_eq!(hold.record.held_by.as_deref(), Some("orch"));
+
+    let moved = work
+        .move_card(&a, orch(), "backlog", &columns())
+        .await
+        .expect("moved");
+    let pushed = work
+        .queue_released(&moved.id, "orch", given().rules())
+        .await
+        .expect("released");
+    assert!(pushed.is_empty(), "{pushed:?}");
+    assert!(lines(&work, &b).await.is_empty());
+    assert_eq!(lines(&work, &a).await.len(), 1);
+    assert_eq!(now(&work, &b).await.version, hold.version, "still held");
+    assert!(
+        matches!(next_of(&work, "b-an1").await, NextWork::Waiting(_)),
+        "nothing to go on with"
+    );
+
+    let first = card(&work, "first").await;
+    let second = card(&work, "second").await;
+    let gate = card_in(&work, "gate", "backlog").await;
+    assign_live(&work, &first, "b-an2", 1).await;
+    assign(
+        &work,
+        &second,
+        Some("b-an2"),
+        Some(2),
+        vec![gate.id.clone()],
+    )
+    .await;
+    let moved = work
+        .move_card(&first, orch(), "backlog", &columns())
+        .await
+        .expect("moved");
+    let pushed = work
+        .queue_released(&moved.id, "orch", given().rules())
+        .await
+        .expect("released");
+    assert!(pushed.is_empty(), "{pushed:?}");
+    assert!(lines(&work, &second).await.is_empty(), "still blocked");
+}
+
+/// An agent told of `lesser`, then of `better`, both on cards in an eligible column.
+async fn an_agent_told_of_lesser_then_better(work: &WorkGraph) -> (WorkNode, WorkNode) {
+    let lesser = card(work, "lesser").await;
+    let better = card(work, "better").await;
+    assign_live(work, &lesser, "b-an1", 5).await;
+    let top = assign_live(work, &better, "b-an1", 1).await;
+    assert!(top.record.offer.is_some(), "control: {top:?}");
+    assert_eq!(lines(work, &lesser).await.len(), 1, "control: told first");
+    (lesser, better)
+}
+
+/// Whichever write first sees that work stopped spends its offer, so that write must
+/// hand its agent the next row, for every kind of write: nothing later can tell the
+/// agent was passed over. The one said free still gets its own row back.
+#[tokio::test]
+async fn any_write_that_stops_work_tells_its_agent_of_what_it_passed_over() {
+    for writer in ["available", "report", "assign", "release"] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open(&dir).await;
+        let (lesser, better) = an_agent_told_of_lesser_then_better(&work).await;
+        let own = card(&work, "own").await;
+        let own_row = assign_live(&work, &own, "b-an2", 1).await;
+        let gate = card(&work, "gate").await;
+        let waits_on = card(&work, "waits-on").await;
+        assign(
+            &work,
+            &waits_on,
+            Some("b-an3"),
+            Some(1),
+            vec![gate.id.clone()],
+        )
+        .await;
+        let moved = work
+            .move_card(&better, orch(), "backlog", &columns())
+            .await
+            .expect("moved with nothing told");
+        assert_eq!(lines(&work, &lesser).await.len(), 1, "{writer}: control");
+
+        match writer {
+            "available" => {
+                let free = work
+                    .queue_available("b-an2", given().rules())
+                    .await
+                    .expect("available");
+                assert_eq!(next_id(&free), &own_row.id, "its own row, no one else's");
+            }
+            "report" => {
+                start(&work, "b-an2", &own_row).await;
+            }
+            "assign" => {
+                let other = card(&work, "other").await;
+                assign_live(&work, &other, "b-an4", 1).await;
+            }
+            _ => {
+                let done = work
+                    .move_card(&gate, orch(), "done", &columns())
+                    .await
+                    .expect("moved");
+                work.queue_released(&done.id, "orch", given().rules())
+                    .await
+                    .expect("released");
+            }
+        }
+
+        let said = lines(&work, &lesser).await;
+        assert_eq!(said.len(), 2, "{writer}: told again: {said:?}");
+        let offer = now(&work, &lesser).await.record.offer.expect("offered");
+        assert_eq!(offer.cause, QueueTrigger::Released, "{writer}");
+        let line = said
+            .iter()
+            .find(|line| line.id == offer.line)
+            .expect("the offer's line");
+        assert_eq!(line.to, ["b-an1"], "{writer}");
+        assert!(line.body.contains("tells orch"), "{writer}: {}", line.body);
+        assert_eq!(
+            now(&work, &better).await.record.offer,
+            None,
+            "{writer}: spent"
+        );
+        assert_eq!(lines(&work, &better).await.len(), 1, "{writer}");
+        assert_eq!(lines(&work, &own).await.len(), 1, "{writer}");
+
+        let again = work
+            .queue_released(&moved.id, "orch", given().rules())
+            .await
+            .expect("released");
+        assert!(again.is_empty(), "{writer}: {again:?}");
+        assert_eq!(lines(&work, &lesser).await.len(), 2, "{writer}: once");
+    }
+}
+
+/// A blocker going back stops the work it held, so that work's agent goes on to its
+/// next row, once. The blocker finishing again tells of the better work.
+#[tokio::test]
+async fn a_blocker_reopened_hands_its_agent_the_next_row() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let gate = card_in(&work, "gate", "done").await;
+    let lesser = card(&work, "lesser").await;
+    let better = card(&work, "better").await;
+    let next = assign_live(&work, &lesser, "b-an1", 5).await;
+    let top = work
+        .assignment_set(
+            set_of(
+                &better.id,
+                Some("b-an1"),
+                Some(1),
+                waiting(),
+                vec![gate.id.clone()],
+            ),
+            None,
+            given().rules(),
+            &known(),
+            &limits(),
+        )
+        .await
+        .expect("assigned");
+    assert!(top.record.offer.is_some(), "control: it has finished");
+    assert_eq!(lines(&work, &lesser).await.len(), 1, "control");
+
+    let back = work
+        .move_card(&gate, orch(), "backlog", &columns())
+        .await
+        .expect("moved back");
+    let pushed = work
+        .queue_released(&back.id, "orch", given().rules())
+        .await
+        .expect("released");
+    assert_eq!(pushed.len(), 1, "{pushed:?}");
+    assert_eq!(pushed[0].id, next.id);
+    assert_eq!(lines(&work, &lesser).await.len(), 2, "told again");
+    assert_eq!(lines(&work, &better).await.len(), 1, "no line about it");
+    assert_eq!(now(&work, &better).await.record.offer, None, "spent");
+
+    let again = work
+        .queue_released(&back.id, "orch", given().rules())
+        .await
+        .expect("released");
+    assert!(again.is_empty(), "{again:?}");
+    assert_eq!(lines(&work, &lesser).await.len(), 2, "once");
+
+    let done = work
+        .move_card(&back, orch(), "done", &columns())
+        .await
+        .expect("moved");
+    work.queue_released(&done.id, "orch", given().rules())
+        .await
+        .expect("released");
+    assert_eq!(lines(&work, &better).await.len(), 2, "told again of it");
+    assert_eq!(lines(&work, &lesser).await.len(), 2);
+}
+
+/// A delete stops work like a move does, by the work's own card, a card blocker or
+/// a question that went with its card. Its agent goes on to its next row, once, and
+/// the line names who hears the agent, since no one wrote the event but the queue.
+#[tokio::test]
+async fn a_delete_hands_the_agent_of_what_it_stopped_the_next_row() {
+    for deleted_is in ["its own card", "a card blocker", "a question blocker"] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open(&dir).await;
+        let settings = seeded_settings(&dir).await;
+        let board = Board::new(&work, &settings);
+        let gate = card_in(&work, "gate", "done").await;
+        let asked_on = card(&work, "asked-on").await;
+        let question = ask_on(&work, &asked_on, "gate-question").await;
+        work.answer(&question, orch(), "this")
+            .await
+            .expect("answered");
+        let lesser = card(&work, "lesser").await;
+        let better = card(&work, "better").await;
+        let next = assign_live(&work, &lesser, "b-an1", 5).await;
+        let (blocked_by, doomed) = match deleted_is {
+            "its own card" => (Vec::new(), better.id.clone()),
+            "a card blocker" => (vec![gate.id.clone()], gate.id.clone()),
+            _ => (vec![question.id.clone()], asked_on.id.clone()),
+        };
+        let top = work
+            .assignment_set(
+                set_of(&better.id, Some("b-an1"), Some(1), waiting(), blocked_by),
+                None,
+                given().rules(),
+                &known(),
+                &limits(),
+            )
+            .await
+            .expect("assigned");
+        assert!(top.record.offer.is_some(), "{deleted_is}: control");
+        assert_eq!(
+            lines(&work, &lesser).await.len(),
+            1,
+            "{deleted_is}: control"
+        );
+
+        let doomed = work.node(&doomed).await.expect("the card");
+        let deleted = work.delete_card(&doomed).await.expect("deleted");
+        board.release_deleted(&deleted).await.expect("settled");
+        let said = lines(&work, &lesser).await;
+        assert_eq!(said.len(), 2, "{deleted_is}: told again: {said:?}");
+        let offer = now(&work, &lesser).await.record.offer.expect("offered");
+        let line = said
+            .iter()
+            .find(|line| line.id == offer.line)
+            .expect("the offer's line");
+        assert_eq!(line.to, ["b-an1"], "{deleted_is}");
+        assert!(
+            line.body.contains("tells orch"),
+            "{deleted_is}: {}",
+            line.body
+        );
+        assert_eq!(event_of(&work, line).await.source, None, "{deleted_is}");
+        let read = next_of(&work, "b-an1").await;
+        assert!(
+            matches!(&read, NextWork::Next(row) if row.id == next.id),
+            "{deleted_is}: {read:?}"
+        );
+
+        board.release_deleted(&deleted).await.expect("said again");
+        assert_eq!(lines(&work, &lesser).await.len(), 2, "{deleted_is}: once");
+    }
+}
+
+/// A next row no line ever told of goes to its agent when a delete stops its better
+/// work, the same as when a move does.
+#[tokio::test]
+async fn a_delete_of_a_told_card_tells_of_a_next_row_never_told() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let settings = seeded_settings(&dir).await;
+    let (a, b, later) = an_agent_told_of_a_with_b_next(&work).await;
+
+    let doomed = work.node(&a.id).await.expect("the card");
+    let deleted = work.delete_card(&doomed).await.expect("deleted");
+    Board::new(&work, &settings)
+        .release_deleted(&deleted)
+        .await
+        .expect("settled");
+    let said = lines(&work, &b).await;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(now(&work, &b).await.id, later.id);
+}
+
+/// Two stopped rows on one card, told before and after the next row: the newest line
+/// is what the agent last heard, whichever row the write reads first. Each order is
+/// run, so neither the first row read nor the last can stand in for the newest.
+#[tokio::test]
+async fn two_duties_stopped_together_go_by_the_newest_line() {
+    for (older, newer) in [("a-duty", "z-duty"), ("z-duty", "a-duty")] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open(&dir).await;
+        let both = card(&work, "both").await;
+        let middle = card(&work, "middle").await;
+        let duty = |act: &str, rank: u32| AssignmentSet {
+            duty: Some(act.to_owned()),
+            ..set_of(&both.id, Some("b-an1"), Some(rank), waiting(), Vec::new())
+        };
+        work.assignment_set(duty(older, 3), None, given().rules(), &known(), &limits())
+            .await
+            .expect("told first");
+        assign_live(&work, &middle, "b-an1", 2).await;
+        work.assignment_set(duty(newer, 1), None, given().rules(), &known(), &limits())
+            .await
+            .expect("told last");
+        assert_eq!(lines(&work, &both).await.len(), 2, "{older}: control");
+        assert_eq!(lines(&work, &middle).await.len(), 1, "{older}: control");
+
+        let moved = work
+            .move_card(&both, orch(), "backlog", &columns())
+            .await
+            .expect("moved");
+        work.queue_released(&moved.id, "orch", given().rules())
+            .await
+            .expect("released");
+        assert_eq!(lines(&work, &middle).await.len(), 2, "{older}: told again");
+        assert_eq!(lines(&work, &both).await.len(), 2, "{older}");
+    }
+}
+
+/// Work stopped that its agent heard of before its next row changes nothing that
+/// agent knows: the next row is the last it heard, so it gets no second line.
+#[tokio::test]
+async fn stopping_older_work_sends_no_line_about_the_next_row_told_since() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let (lesser, better) = an_agent_told_of_lesser_then_better(&work).await;
+    assert_eq!(lines(&work, &better).await.len(), 1, "control");
+
+    let moved = work
+        .move_card(&lesser, orch(), "backlog", &columns())
+        .await
+        .expect("moved");
+    let pushed = work
+        .queue_released(&moved.id, "orch", given().rules())
+        .await
+        .expect("released");
+    assert!(pushed.is_empty(), "{pushed:?}");
+    assert_eq!(now(&work, &lesser).await.record.offer, None, "spent");
+    assert_eq!(lines(&work, &better).await.len(), 1, "no second line");
+    assert_eq!(lines(&work, &lesser).await.len(), 1);
+}
+
+/// Work an agent began with no line about it stops it all the same, and it is told
+/// so. A row told of before it began is what it goes on to, though no line came since.
+#[tokio::test]
+async fn stopping_work_begun_unoffered_tells_of_the_row_told_before_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let lesser = card(&work, "lesser").await;
+    let better = card(&work, "better").await;
+    assign_live(&work, &lesser, "b-an1", 5).await;
+    let row = assign(&work, &better, Some("b-an1"), Some(1), Vec::new()).await;
+    let started = start(&work, "b-an1", &row).await;
+    assert!(started.record.offer.is_none(), "control: {started:?}");
+    assert_eq!(lines(&work, &lesser).await.len(), 1, "control");
+
+    let moved = work
+        .move_card(&better, orch(), "backlog", &columns())
+        .await
+        .expect("moved");
+    let pushed = work
+        .queue_released(&moved.id, "orch", given().rules())
+        .await
+        .expect("released");
+    assert_eq!(pushed.len(), 1, "{pushed:?}");
+    assert_eq!(lines(&work, &lesser).await.len(), 2, "told again");
+    let said = lines(&work, &better).await;
+    assert_eq!(said.len(), 1, "the stop alone: {said:?}");
+    assert!(said[0].body.starts_with("Stop work on"), "{}", said[0].body);
+    assert_eq!(now(&work, &better).await.record.started_by, None);
+}
+
+/// A queue not declaring the event sends nothing on another's write either, and the
+/// row with no offer is handed over by its agent's next event.
+#[tokio::test]
+async fn another_writes_stop_sends_nothing_when_released_is_undeclared() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let (a, b, later) = an_agent_told_of_a_with_b_next(&work).await;
+    let mut less = given();
+    less.queue.triggers.retain(|t| *t != QueueTrigger::Released);
+    work.move_card(&a, orch(), "backlog", &columns())
+        .await
+        .expect("moved");
+
+    work.queue_available("b-an2", less.rules())
+        .await
+        .expect("available");
+    assert_eq!(now(&work, &a).await.record.offer, None, "spent");
+    assert!(lines(&work, &b).await.is_empty());
+
+    let free = work
+        .queue_available("b-an1", given().rules())
+        .await
+        .expect("available");
+    assert_eq!(next_id(&free), &later.id);
+    assert_eq!(lines(&work, &b).await.len(), 1, "its next event");
+}
+
+/// A card leaving hands over only to who it stopped or held. Another agent's next row,
+/// never told, stays silent, though it is owed a line by its own next event.
+#[tokio::test]
+async fn a_strangers_card_leaving_tells_another_agent_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let theirs = card(&work, "theirs").await;
+    let mine = card(&work, "mine").await;
+    assign_live(&work, &theirs, "b-an1", 1).await;
+    let row = assign(&work, &mine, Some("b-an2"), Some(1), Vec::new()).await;
+    assert!(row.record.offer.is_none(), "control: {row:?}");
+
+    let moved = work
+        .move_card(&theirs, orch(), "backlog", &columns())
+        .await
+        .expect("moved");
+    let pushed = work
+        .queue_released(&moved.id, "orch", given().rules())
+        .await
+        .expect("released");
+    assert!(pushed.is_empty(), "{pushed:?}");
+    assert!(lines(&work, &mine).await.is_empty(), "silent");
+    assert_eq!(now(&work, &mine).await.version, row.version);
+
+    work.queue_available("b-an2", given().rules())
+        .await
+        .expect("available");
+    assert_eq!(lines(&work, &mine).await.len(), 1, "control: it was owed");
+}
+
+/// A card moving among the columns work is handed out from stops nothing: its offer
+/// stands and no one is told anything.
+#[tokio::test]
+async fn an_offered_row_moving_between_eligible_columns_sends_no_line() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let (a, b, _) = an_agent_told_of_a_with_b_next(&work).await;
+    let told = now(&work, &a).await;
+    assert_eq!(a.column.as_deref(), Some("ready"), "control");
+
+    let moved = work
+        .move_card(&a, orch(), "running", &columns())
+        .await
+        .expect("moved");
+    let pushed = work
+        .queue_released(&moved.id, "orch", given().rules())
+        .await
+        .expect("released");
+    assert!(pushed.is_empty(), "{pushed:?}");
+    assert_eq!(lines(&work, &a).await.len(), 1, "no second line");
+    assert!(lines(&work, &b).await.is_empty());
+    assert_eq!(now(&work, &a).await.version, told.version, "row untouched");
+}
+
+/// Told of B, then of better A, an agent whose A leaves is told of B again: the
+/// last it heard was A, and the write that stops A is the last to know that.
+#[tokio::test]
+async fn a_card_leaving_tells_again_of_the_work_it_passed_over() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let lesser = card(&work, "lesser").await;
+    let better = card(&work, "better").await;
+    assign_live(&work, &lesser, "b-an1", 5).await;
+    let top = assign_live(&work, &better, "b-an1", 1).await;
+    assert!(top.record.offer.is_some(), "{top:?}");
+    assert_eq!(lines(&work, &lesser).await.len(), 1, "control");
+
+    let moved = work
+        .move_card(&better, orch(), "backlog", &columns())
+        .await
+        .expect("moved");
+    let pushed = work
+        .queue_released(&moved.id, "orch", given().rules())
+        .await
+        .expect("released");
+    assert_eq!(pushed.len(), 1, "{pushed:?}");
+    assert_eq!(lines(&work, &lesser).await.len(), 2, "told again");
+    assert_eq!(lines(&work, &better).await.len(), 1);
+
+    let again = work
+        .queue_released(&moved.id, "orch", given().rules())
+        .await
+        .expect("released");
+    assert!(again.is_empty(), "{again:?}");
+    assert_eq!(lines(&work, &lesser).await.len(), 2, "told once for that");
+}
+
+/// An archive and a restore are the same path as a move: an archive hands over the
+/// next row once, and a restore tells of the better work it brought back.
+#[tokio::test]
+async fn an_archive_hands_over_the_next_row_and_a_restore_tells_of_its_own() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let settings = seeded_settings(&dir).await;
+    let (a, b, later) = an_agent_told_of_a_with_b_next(&work).await;
+    let board = Board::new(&work, &settings);
+
+    let archived = board
+        .archive_outcome(&a, &orch(), true)
+        .await
+        .expect("archived");
+    assert!(archived.changed);
+    assert_eq!(archived.queue_push_failed, None);
+    assert_eq!(lines(&work, &b).await.len(), 1, "the next row");
+    assert_eq!(lines(&work, &a).await.len(), 1, "no line about the archive");
+    let next = next_of(&work, "b-an1").await;
+    assert!(
+        matches!(&next, NextWork::Next(row) if row.id == later.id),
+        "{next:?}"
+    );
+    let again = board
+        .release(&archived.card.id, &orch())
+        .await
+        .expect("released");
+    assert!(again.is_empty(), "{again:?}");
+    assert_eq!(lines(&work, &b).await.len(), 1, "no second line");
+
+    let restored = board
+        .archive_outcome(&archived.card, &orch(), false)
+        .await
+        .expect("restored");
+    assert!(restored.changed);
+    assert_eq!(restored.queue_push_failed, None);
+    assert_eq!(lines(&work, &a).await.len(), 2, "told again");
+    assert_eq!(lines(&work, &b).await.len(), 1);
+    let row = now(&work, &a).await;
+    let next = next_of(&work, "b-an1").await;
+    assert!(
+        matches!(&next, NextWork::Next(top) if top.id == row.id),
+        "{next:?}"
+    );
+}
+
+/// A session that started work no one told it of gets no line for it, whatever
+/// is edited since; one put on running work by someone else does.
+#[tokio::test]
+async fn no_line_tells_an_agent_of_work_it_began_itself() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let on = card(&work, "doing").await;
+    let row = assign(&work, &on, Some("b-an1"), Some(1), Vec::new()).await;
+    let started = start(&work, "b-an1", &row).await;
+    work.queue_available("b-an1", given().rules())
+        .await
+        .expect("available");
+    assert!(lines(&work, &on).await.is_empty(), "it began it");
+
+    let edited = rewrite(&work, &started, Some("b-an1"), active(), Vec::new())
+        .await
+        .expect("orch edits it");
+    assert_eq!(edited.author.as_str(), "orch");
+    work.queue_available("b-an1", given().rules())
+        .await
+        .expect("available");
+    assert!(
+        lines(&work, &on).await.is_empty(),
+        "an edit changes nothing"
+    );
+
+    let by_orch = card(&work, "set-running").await;
+    let quiet_row = assign(&work, &by_orch, Some("b-an2"), Some(1), Vec::new()).await;
+    work.assignment_set(
+        set_of(&by_orch.id, Some("b-an2"), Some(1), active(), Vec::new()),
+        Some(quiet_row.version),
+        quiet().rules(),
+        &known(),
+        &limits(),
+    )
+    .await
+    .expect("set running by orch");
+    work.queue_available("b-an2", given().rules())
+        .await
+        .expect("available");
+    assert_eq!(lines(&work, &by_orch).await.len(), 1, "it did not begin it");
+}
+
+/// Reassigning tells old hands by what they may be running, not by whether a
+/// line reached them: started work always tells them, even when no line ever
+/// did; finished work never does; and work going to no one says so.
+#[tokio::test]
+async fn who_hears_that_work_left_their_hands() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+
+    let on = card(&work, "started-unoffered").await;
+    let row = assign(&work, &on, Some("b-an1"), Some(1), Vec::new()).await;
+    let started = start(&work, "b-an1", &row).await;
+    assert!(started.record.offer.is_none());
+    rewrite(&work, &started, Some("b-an2"), active(), Vec::new())
+        .await
+        .expect("reassigned");
+    let said = lines(&work, &on).await;
+    let to_old: Vec<&WorkNode> = said.iter().filter(|l| l.to == ["b-an1"]).collect();
+    assert_eq!(to_old.len(), 1, "{said:?}");
+    assert!(to_old[0].body.contains("b-an2"), "{}", to_old[0].body);
+
+    let on = card(&work, "finished-offered").await;
+    let row = assign_live(&work, &on, "b-an3", 1).await;
+    let done = finish(&work, "b-an3", &row).await;
+    assert!(done.record.offer.is_some(), "{done:?}");
+    rewrite(&work, &done, Some("b-an4"), waiting(), Vec::new())
+        .await
+        .expect("reopened to new hands");
+    let said = lines(&work, &on).await;
+    assert_eq!(
+        said.iter().filter(|l| l.to == ["b-an3"]).count(),
+        1,
+        "only its first offer: {said:?}"
+    );
+    assert_eq!(
+        said.iter().filter(|l| l.to == ["b-an4"]).count(),
+        1,
+        "{said:?}"
+    );
+
+    let on = card(&work, "to-no-one").await;
+    let row = assign_live(&work, &on, "r0", 1).await;
+    let started = start(&work, "r0", &row).await;
+    rewrite(&work, &started, None, active(), Vec::new())
+        .await
+        .expect("unstaffed");
+    let said = lines(&work, &on).await;
+    assert_eq!(said.len(), 2, "its offer, then the stop: {said:?}");
+    let stop = said
+        .iter()
+        .find(|l| l.body.contains("Stop work"))
+        .expect("told to stop");
+    assert!(stop.body.contains("no one"), "{}", stop.body);
+    assert_eq!(stop.to, ["r0"]);
+}
+
+/// A stored name that later became an alias is still the same hands: an edit
+/// under the new name keeps its offer and sends no line.
+#[tokio::test]
+async fn an_edit_under_a_later_alias_is_the_same_hands() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let on = card(&work, "work").await;
+    let row = assign_live(&work, &on, "b-an2", 1).await;
+    let offer = row.record.offer.clone().expect("offered");
+    let after = Given {
+        names: names_of(&[("b-an2", "b-new")]),
+        ..given()
+    };
+    let edited = work
+        .assignment_set(
+            set_of(&on.id, Some("b-new"), Some(3), waiting(), Vec::new()),
+            Some(row.version),
+            after.rules(),
+            &known(),
+            &limits(),
+        )
+        .await
+        .expect("a new rank");
+    assert_eq!(edited.record.assignee.as_deref(), Some("b-new"));
+    assert_eq!(edited.record.offer, Some(offer), "not a new handover");
+    assert_eq!(
+        lines(&work, &on).await.len(),
+        1,
+        "no stop and no second line"
+    );
+}
+
+/// Work put back in the queue under the same hands is pushed again and forgets
+/// the stop; an edit that does not put it back keeps its offer and sends no line.
+#[tokio::test]
+async fn a_requeue_pushes_again_and_forgets_the_stop() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let on = card(&work, "work").await;
+    let row = assign_live(&work, &on, "b-an1", 1).await;
+    let spent = row.record.offer.clone().expect("offered");
+
+    let edited = work
+        .assignment_set(
+            set_of(&on.id, Some("b-an1"), Some(7), waiting(), Vec::new()),
+            Some(row.version),
+            given().rules(),
+            &known(),
+            &limits(),
+        )
+        .await
+        .expect("a new rank");
+    assert_eq!(
+        edited.record.offer,
+        Some(spent.clone()),
+        "not a new handover"
+    );
+    assert_eq!(lines(&work, &on).await.len(), 1);
+
+    let stopped = report(&work, "b-an1", &edited, held(), Some("waits on the disk"))
+        .await
+        .expect("stopped");
+    let back = rewrite(&work, &stopped, Some("b-an1"), waiting(), Vec::new())
+        .await
+        .expect("requeued");
+    assert_eq!(
+        back.record.note, None,
+        "the stop's reason goes with the stop"
+    );
+    let offer = back.record.offer.clone().expect("offered again");
+    assert_ne!(offer.line, spent.line);
+    assert_eq!(offer.generation, back.version);
+    assert_eq!(lines(&work, &on).await.len(), 2);
+
+    let started = start(&work, "b-an1", &back).await;
+    let done = report(&work, "b-an1", &started, finished(), None)
+        .await
+        .expect("finished");
+    let reopened = rewrite(&work, &done, Some("b-an1"), waiting(), Vec::new())
+        .await
+        .expect("reopened");
+    assert_ne!(reopened.record.offer.expect("offered").line, offer.line);
+    assert_eq!(lines(&work, &on).await.len(), 3);
+}
+
+/// Told of B, then of better A, an agent finishing A is told of B again: the
+/// last it heard was A, and it has no other way to learn it.
+#[tokio::test]
+async fn work_passed_over_by_better_work_is_told_again() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let lesser = card(&work, "lesser").await;
+    let better = card(&work, "better").await;
+    assign_live(&work, &lesser, "b-an1", 5).await;
+    let top = assign_live(&work, &better, "b-an1", 1).await;
+    assert!(top.record.offer.is_some(), "{top:?}");
+    assert_eq!(lines(&work, &lesser).await.len(), 1);
+    finish(&work, "b-an1", &top).await;
+    assert_eq!(lines(&work, &lesser).await.len(), 2);
+    assert_eq!(
+        now(&work, &lesser)
+            .await
+            .record
+            .offer
+            .expect("offered")
+            .cause,
+        QueueTrigger::Finished
+    );
+    work.queue_available("b-an1", given().rules())
+        .await
+        .expect("available");
+    assert_eq!(lines(&work, &lesser).await.len(), 2, "told once for that");
+}
+
+/// Reassigning started work tells the one who held it and the one who now
+/// holds it, in one write. One never told of it is not told it moved.
+#[tokio::test]
+async fn reassigning_tells_the_old_hands_and_the_new() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let on = card(&work, "work").await;
+    let row = assign_live(&work, &on, "b-an1", 1).await;
+    let started = start(&work, "b-an1", &row).await;
+    let moved = rewrite(&work, &started, Some("b-an2"), active(), Vec::new())
+        .await
+        .expect("reassigned");
+    let said = lines(&work, &on).await;
+    assert_eq!(said.len(), 3, "{said:?}");
+    let to_old = said
+        .iter()
+        .filter(|l| l.to == ["b-an1"])
+        .collect::<Vec<_>>();
+    assert_eq!(to_old.len(), 2, "its offer, then that it moved: {said:?}");
+    assert!(
+        to_old.iter().any(|l| l.body.contains("b-an2")),
+        "says who holds it now: {said:?}"
+    );
+    let to_new: Vec<&WorkNode> = said.iter().filter(|l| l.to == ["b-an2"]).collect();
+    assert_eq!(to_new.len(), 1, "{said:?}");
+    assert_eq!(
+        moved.record.offer.clone().expect("offered").line,
+        to_new[0].id
+    );
+    assert!(matches!(next_of(&work, "b-an2").await, NextWork::Current(a) if a.id == row.id));
+    assert!(matches!(next_of(&work, "b-an1").await, NextWork::Waiting(rows) if rows.is_empty()));
+    let head = work.head().await.expect("head");
+    assert_eq!(
+        head.version(&to_new[0].id)
+            .expect("line")
+            .window
+            .version_start,
+        head.version(&moved.id).expect("row").window.version_start,
+        "one write"
+    );
+
+    report(&work, "b-an2", &moved, finished(), None)
+        .await
+        .expect("finished");
+    assert_eq!(
+        lines(&work, &on).await.len(),
+        3,
+        "no line for one's own word"
+    );
+
+    let quiet_on = card(&work, "never-told").await;
+    let quiet_row = assign(&work, &quiet_on, Some("b-an3"), Some(1), Vec::new()).await;
+    rewrite(&work, &quiet_row, Some("b-an4"), waiting(), Vec::new())
+        .await
+        .expect("reassigned");
+    let said = lines(&work, &quiet_on).await;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].to, ["b-an4"]);
+}
+
+/// A name is the one current name it means, wherever it is compared: written
+/// under an alias, or stored before the alias existed.
+#[tokio::test]
+async fn an_alias_reaches_the_same_work_as_its_current_name() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let on = card(&work, "under-an-alias").await;
+    let row = assign_live(&work, &on, "old-name", 1).await;
+    assert_eq!(row.record.assignee.as_deref(), Some("b-an1"));
+    assert_eq!(lines(&work, &on).await[0].to, ["b-an1"]);
+    for who in ["b-an1", "old-name"] {
+        assert_eq!(next_id(&next_of(&work, who).await), &row.id, "{who}");
+    }
+
+    let renamed = card(&work, "before-a-rename").await;
+    let stored = work
+        .assignment_set(
+            set_of(&renamed.id, Some("b-an2"), Some(1), waiting(), Vec::new()),
+            None,
+            quiet().rules(),
+            &known(),
+            &limits(),
+        )
+        .await
+        .expect("written");
+    let after = Given {
+        names: names_of(&[("b-an2", "b-new")]),
+        ..given()
+    };
+    let next = work.queue_next("b-new", after.rules()).await.expect("next");
+    assert_eq!(next_id(&next), &stored.id);
+    let reported = work
+        .assignment_report(
+            "b-new",
+            &stored.id,
+            stored.version,
+            &active(),
+            None,
+            after.rules(),
+            &limits(),
+        )
+        .await
+        .expect("the same session reports");
+    assert_eq!(reported.author.as_str(), "b-new");
+
+    let unknown = work
+        .assignment_set(
+            set_of(&renamed.id, Some("b-an11"), Some(1), waiting(), Vec::new()),
+            Some(reported.version),
+            given().rules(),
+            &known(),
+            &limits(),
+        )
+        .await;
+    assert!(
+        matches!(&unknown, Err(AssignmentError::Work(WorkError::BadAssignment { reason })) if reason.contains("b-an11")),
+        "{unknown:?}"
+    );
+}
+
+/// The queue writes its lines under one name, and a channel hands no session
+/// what it wrote: that name, or an alias of it, is refused as an assignee. A row
+/// that came to mean it later gets no offer no line could reach: that name asking
+/// for the work fails loud, and it reads as ever.
+#[tokio::test]
+async fn the_queues_own_name_cannot_be_handed_work() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let on = card(&work, "work").await;
+    let mut named = known();
+    named.push(given().queue.writes_as);
+    named.push("queue-alias".to_owned());
+    let aliased = Given {
+        names: names_of(&[("queue-alias", given().queue.writes_as.as_str())]),
+        ..given()
+    };
+    for name in [given().queue.writes_as, "queue-alias".to_owned()] {
+        let refused = work
+            .assignment_set(
+                set_of(&on.id, Some(&name), Some(1), waiting(), Vec::new()),
+                None,
+                aliased.rules(),
+                &named,
+                &limits(),
+            )
+            .await;
+        assert!(
+            matches!(
+                &refused,
+                Err(AssignmentError::Work(WorkError::BadAssignment { .. }))
+            ),
+            "{name}: {refused:?}"
+        );
+    }
+    assert_eq!(work.assignments().await.expect("all"), Vec::new());
+
+    let row = assign(&work, &on, Some("b-an1"), Some(1), Vec::new()).await;
+    let mut renamed = given();
+    renamed.queue.writes_as = "b-an1".to_owned();
+    let refused = work.queue_available("b-an1", renamed.rules()).await;
+    assert!(
+        matches!(refused, Err(WorkError::BadAssignment { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(now(&work, &on).await.version, row.version);
+    assert!(work.queue_next("b-an1", renamed.rules()).await.is_ok());
+    let head = work.head().await.expect("head");
+    assert!(head.sources_into(&on.id, WorkEdgeKind::On).is_empty());
+}
+
+/// A blocker's release pushes to the agent it held, once, by the declared
+/// trigger, for each kind of blocker and each route it is released by.
+#[tokio::test]
+async fn a_blockers_release_pushes_to_the_agent_it_held() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+
+    // An assignment finished by its assignee: in the same write.
+    let first = card(&work, "first").await;
+    let held_on = card(&work, "held").await;
+    let blocker = assign(&work, &first, Some("b-an2"), Some(1), Vec::new()).await;
+    let row = assign(
+        &work,
+        &held_on,
+        Some("b-an1"),
+        Some(1),
+        vec![blocker.id.clone()],
+    )
+    .await;
+    let done = finish(&work, "b-an2", &blocker).await;
+    let said = lines(&work, &held_on).await;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].to, ["b-an1"]);
+    let then = now(&work, &held_on).await;
+    assert_eq!(then.id, row.id);
+    assert_eq!(
+        then.record.offer.expect("pushed").cause,
+        QueueTrigger::Released
+    );
+    let event = event_of(&work, &said[0]).await;
+    assert_eq!(event.trigger, QueueTrigger::Released);
+    assert_eq!(
+        event.source,
+        Some(QueueEventSource {
+            node: done.id.clone(),
+            version: done.version,
+        })
+    );
+    let head = work.head().await.expect("head");
+    assert_eq!(
+        head.version(&done.id).expect("row").window.version_start,
+        head.version(&said[0].id)
+            .expect("line")
+            .window
+            .version_start,
+        "one write"
+    );
+    assert!(
+        lines(&work, &first).await.is_empty(),
+        "no line to the reporter"
+    );
+
+    // An assignment the orchestrator finishes.
+    let first = card(&work, "first-orch").await;
+    let held_on = card(&work, "held-orch").await;
+    let blocker = assign(&work, &first, None, Some(1), Vec::new()).await;
+    assign(
+        &work,
+        &held_on,
+        Some("b-an3"),
+        Some(1),
+        vec![blocker.id.clone()],
+    )
+    .await;
+    rewrite(&work, &blocker, None, finished(), Vec::new())
+        .await
+        .expect("finished by orch");
+    assert_eq!(lines(&work, &held_on).await.len(), 1);
+
+    // A card, through any route that moves it, and a question: their write is
+    // done, then the release is called. A second call writes nothing.
+    let blocker = card(&work, "blocker-card").await;
+    let held_on = card(&work, "held-card").await;
+    assign(
+        &work,
+        &held_on,
+        Some("b-an4"),
+        Some(1),
+        vec![blocker.id.clone()],
+    )
+    .await;
+    let early = work
+        .queue_released(&blocker.id, "orch", given().rules())
+        .await
+        .expect("not released yet");
+    assert!(early.is_empty(), "{early:?}");
+    let moved = work
+        .move_card(&blocker, orch(), "done", &columns())
+        .await
+        .expect("moved");
+    let pushed = work
+        .queue_released(&moved.id, "orch", given().rules())
+        .await
+        .expect("released");
+    assert_eq!(pushed.len(), 1);
+    let again = work
+        .queue_released(&moved.id, "orch", given().rules())
+        .await
+        .expect("released");
+    assert!(again.is_empty(), "{again:?}");
+    assert_eq!(lines(&work, &held_on).await.len(), 1);
+    assert_eq!(
+        event_of(&work, &lines(&work, &held_on).await[0])
+            .await
+            .source
+            .expect("source")
+            .node,
+        moved.id
+    );
+
+    let asked_on = card(&work, "asked-on").await;
+    let question = work
+        .ask(
+            &asked_on.id,
+            NewQuestion {
+                key: "which".to_owned(),
+                author: orch(),
+                title: "Which?".to_owned(),
+                body: "which?".to_owned(),
+                refs: Vec::new(),
+                to: Vec::new(),
+                terminal: None,
+            },
+            &limits(),
+            &[],
+        )
+        .await
+        .expect("asked");
+    let held_on = card(&work, "held-question").await;
+    assign(
+        &work,
+        &held_on,
+        Some("r0"),
+        Some(1),
+        vec![question.id.clone()],
+    )
+    .await;
+    work.answer(&question, orch(), "this")
+        .await
+        .expect("answered");
+    let pushed = work
+        .queue_released(&question.id, "orch", given().rules())
+        .await
+        .expect("released");
+    assert_eq!(pushed.len(), 1, "{pushed:?}");
+    assert_eq!(lines(&work, &held_on).await.len(), 1);
+}
+
+/// One release pushes each agent it freed once, each to what it does next.
+#[tokio::test]
+async fn one_release_pushes_each_agent_its_own_next() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let blocker = card(&work, "blocker").await;
+    let a = card(&work, "a").await;
+    let b = card(&work, "b").await;
+    let c = card(&work, "c").await;
+    assign(&work, &a, Some("b-an1"), Some(1), vec![blocker.id.clone()]).await;
+    assign(&work, &b, Some("b-an1"), Some(2), vec![blocker.id.clone()]).await;
+    assign(&work, &c, Some("b-an2"), Some(1), vec![blocker.id.clone()]).await;
+    let moved = work
+        .move_card(&blocker, orch(), "done", &columns())
+        .await
+        .expect("moved");
+    let pushed = work
+        .queue_released(&moved.id, "orch", given().rules())
+        .await
+        .expect("released");
+    assert_eq!(pushed.len(), 2, "{pushed:?}");
+    assert_eq!(lines(&work, &a).await.len(), 1);
+    assert!(
+        lines(&work, &b).await.is_empty(),
+        "b-an1's lower-ranked work"
+    );
+    assert_eq!(lines(&work, &c).await.len(), 1);
+    let head = work.head().await.expect("head");
+    let start = |id: &NodeId| head.version(id).expect("row").window.version_start;
+    assert_eq!(
+        start(&lines(&work, &a).await[0].id),
+        start(&lines(&work, &c).await[0].id),
+        "one write"
+    );
+}
+
+/// The board's move hands over what its move released, reading the declared
+/// row itself; an undeclared row pushes nothing and refuses no move.
+#[tokio::test]
+async fn a_board_move_pushes_what_it_released() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
+    let settings = SettingsDb::open(root.join("settings.db"))
+        .await
+        .expect("settings.db");
+    let declared = hylla_work::board_columns(&settings)
+        .await
+        .expect("columns")
+        .declared()
+        .expect("declared");
+    let make = |key: &'static str| {
+        work.create_card(
+            NewCard {
+                key: key.to_owned(),
+                author: orch(),
+                title: key.to_owned(),
+                column: "ready".to_owned(),
+                body: "body".to_owned(),
+                to: Vec::new(),
+            },
+            &declared,
+        )
+    };
+    let blocker = make("blocker").await.expect("card");
+    let held_on = make("held").await.expect("card");
+    let first_blocker = make("undeclared-blocker").await.expect("card");
+    let first_held = make("undeclared-held").await.expect("card");
+    assign(
+        &work,
+        &held_on,
+        Some("b-an1"),
+        Some(1),
+        vec![blocker.id.clone()],
+    )
+    .await;
+    assign(
+        &work,
+        &first_held,
+        Some("b-an2"),
+        Some(1),
+        vec![first_blocker.id.clone()],
+    )
+    .await;
+
+    let board = Board::new(&work, &settings);
+    let moved = board
+        .place_outcome(&first_blocker, &orch(), "done", None)
+        .await
+        .expect("moved");
+    assert_eq!(moved.queue_push_failed, None);
+    assert!(
+        lines(&work, &first_held).await.is_empty(),
+        "nothing declared"
+    );
+
+    settings.seed_default_board_queue().await.expect("seeded");
+    let moved = board
+        .place_outcome(&blocker, &orch(), "done", None)
+        .await
+        .expect("moved");
+    assert!(moved.changed);
+    assert_eq!(moved.queue_push_failed, None);
+    let said = lines(&work, &held_on).await;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].to, ["b-an1"]);
+    assert_eq!(
+        event_of(&work, &said[0]).await.source.expect("source").node,
+        blocker.id
+    );
+
+    let question_on = make("asked-on").await.expect("card");
+    let question = work
+        .ask(
+            &question_on.id,
+            NewQuestion {
+                key: "q".to_owned(),
+                author: orch(),
+                title: "Q?".to_owned(),
+                body: "q?".to_owned(),
+                refs: Vec::new(),
+                to: Vec::new(),
+                terminal: None,
+            },
+            &limits(),
+            &[],
+        )
+        .await
+        .expect("asked");
+    let held_q = make("held-q").await.expect("card");
+    assign(
+        &work,
+        &held_q,
+        Some("b-an3"),
+        Some(1),
+        vec![question.id.clone()],
+    )
+    .await;
+    work.answer(&question, orch(), "this")
+        .await
+        .expect("answered");
+    let pushed = board
+        .release(&question.id, &orch())
+        .await
+        .expect("released");
+    assert_eq!(pushed.len(), 1, "{pushed:?}");
+    assert_eq!(lines(&work, &held_q).await.len(), 1);
+}
+
+/// A handover's line is thread activity, so a placed card it lands on leaves its
+/// place for the top of its column, as any comment moves it (DL-616 item 1). The
+/// row alone moves nothing, and every other placed card keeps its place.
+#[tokio::test]
+async fn a_handover_moves_a_placed_card_and_no_neighbour() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
+    let settings = SettingsDb::open(root.join("settings.db"))
+        .await
+        .expect("settings.db");
+    let declared = hylla_work::board_columns(&settings)
+        .await
+        .expect("columns")
+        .declared()
+        .expect("declared");
+    let make = |key: &'static str| {
+        work.create_card(
+            NewCard {
+                key: key.to_owned(),
+                author: orch(),
+                title: key.to_owned(),
+                column: "ready".to_owned(),
+                body: "body".to_owned(),
+                to: Vec::new(),
+            },
+            &declared,
+        )
+    };
+    let a = make("a").await.expect("card");
+    let b = make("b").await.expect("card");
+    let c = make("c").await.expect("card");
+    let shown =
+        async || hylla_work::board_order(&work).await.expect("order").columns["ready"].clone();
+    Board::new(&work, &settings)
+        .place(&a, &orch(), "ready", Some(0))
+        .await
+        .expect("placed");
+    assert_eq!(
+        shown().await,
+        [a.id.clone(), c.id.clone(), b.id.clone()],
+        "control: every card placed"
+    );
+
+    assign(&work, &b, Some("b-an1"), Some(1), Vec::new()).await;
+    assert_eq!(
+        shown().await,
+        [a.id.clone(), c.id.clone(), b.id.clone()],
+        "the row alone moves nothing"
+    );
+
+    let parked = now(&work, &b).await;
+    work.queue_available("b-an1", given().rules())
+        .await
+        .expect("available");
+    assert_ne!(now(&work, &b).await.version, parked.version, "handed over");
+    assert_eq!(
+        shown().await,
+        [b.id.clone(), a.id.clone(), c.id.clone()],
+        "its card rose; its neighbours kept their order"
+    );
+}
+
+/// Two handovers racing from one read land once: forced by a rival's lock, so
+/// both read before either can write, and the loser is refused as drift, whole,
+/// with no second line. A round the lock did not force still lands one line.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_handovers_racing_land_once() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let rival = open(&dir).await;
+    let (first, second) = (given(), given());
+    let mut raced = 0;
+    for round in 0..5 {
+        let who = format!("r{round}");
+        let on = card(&work, &format!("race-{round}")).await;
+        assign(&work, &on, Some(&who), Some(1), Vec::new()).await;
+        let lock = HeldWriteLock::take(&dir.path().join("work.db"));
+        let release = async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            lock.release();
+        };
+        let (one, two, ()) = tokio::join!(
+            work.queue_available(&who, first.rules()),
+            rival.queue_available(&who, second.rules()),
+            release,
+        );
+        let mut versions = Vec::new();
+        let mut lost = 0;
+        for result in [one, two] {
+            match result {
+                Ok(NextWork::Next(row)) => versions.push(row.version),
+                Err(WorkError::Drift { .. }) => lost += 1,
+                other => panic!("round {round}: {other:?}"),
+            }
+        }
+        assert_eq!(lines(&work, &on).await.len(), 1, "round {round}");
+        match lost {
+            1 => raced += 1,
+            0 => assert_eq!(versions[0], versions[1], "round {round}: read in turn"),
+            _ => panic!("round {round}: no one landed"),
+        }
+        assert_eq!(
+            now(&work, &on)
+                .await
+                .record
+                .offer
+                .expect("offered")
+                .generation,
+            now(&work, &on).await.version,
+            "round {round}"
+        );
+    }
+    assert!(raced > 0, "no round was a race, so nothing was proven");
+}
+
+/// A rival's write on the next row is no refusal of the report it races: the
+/// report's version still stands, so the report is built again and lands.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rival_on_the_next_row_does_not_refuse_the_report() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let rival = open(&dir).await;
+    let mut retried = 0;
+    for round in 0..5 {
+        let who = format!("r{round}");
+        let doing = card(&work, &format!("doing-{round}")).await;
+        let after = card(&work, &format!("after-{round}")).await;
+        let row = assign(&work, &doing, Some(&who), Some(1), Vec::new()).await;
+        let next_row = assign(&work, &after, Some(&who), Some(2), Vec::new()).await;
+        let started = start(&work, &who, &row).await;
+        let lock = HeldWriteLock::take(&dir.path().join("work.db"));
+        let release = async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            lock.release();
+        };
+        let (edited, reported, ()) = tokio::join!(
+            rewrite(&rival, &next_row, Some(&who), waiting(), Vec::new()),
+            report(&work, &who, &started, finished(), None),
+            release,
+        );
+        let done = reported.expect("the report stands whichever landed first");
+        assert_eq!(done.record.state, finished());
+        match edited {
+            // The rival landed first over a row the report read, so the report
+            // only stands because it was built again.
+            Ok(_) => retried += 1,
+            Err(lost) => assert!(matches!(lost, AssignmentError::Stale { .. }), "{lost:?}"),
+        }
+        assert_eq!(lines(&work, &after).await.len(), 1, "round {round}");
+    }
+    assert!(
+        retried > 0,
+        "no round had the rival land first, so nothing was proven"
+    );
+}
+
+/// Two sessions under one name reporting a start from one version land once, in
+/// any round: the loser is told the row moved, so one run starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_reports_racing_on_one_row_land_once() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let rival = open(&dir).await;
+    for round in 0..5 {
+        let who = format!("r{round}");
+        let on = card(&work, &format!("raced-{round}")).await;
+        let row = assign(&work, &on, Some(&who), Some(1), Vec::new()).await;
+        let lock = HeldWriteLock::take(&dir.path().join("work.db"));
+        let release = async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            lock.release();
+        };
+        let (one, two, ()) = tokio::join!(
+            report(&work, &who, &row, active(), None),
+            report(&rival, &who, &row, active(), None),
+            release,
+        );
+        let won = match (one, two) {
+            (Ok(won), Err(WorkError::AssignmentDrift { current }))
+            | (Err(WorkError::AssignmentDrift { current }), Ok(won)) => {
+                assert_eq!(
+                    current,
+                    Some(won.version.to_string()),
+                    "round {round}: says what is there"
+                );
+                won
+            }
+            other => panic!("round {round}: exactly one lands: {other:?}"),
+        };
+        assert_eq!(now(&work, &on).await.version, won.version, "round {round}");
+    }
+}
+
+/// The queue survives a restart: the offer and the next read are as they were.
+#[tokio::test]
+async fn an_offer_survives_a_reopen() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let on = card(&work, "work").await;
+    assign(&work, &on, Some("b-an1"), Some(1), Vec::new()).await;
+    let offered = work
+        .queue_available("b-an1", given().rules())
+        .await
+        .expect("available");
+    drop(work);
+    let reopened = open(&dir).await;
+    let read = next_of(&reopened, "b-an1").await;
+    assert_eq!(read, offered);
+    assert_eq!(lines(&reopened, &on).await.len(), 1);
+}
+
+/// Changes the stored content of the open row `id`, as another build could have
+/// written it. `change` is a SQL expression over `content`.
+fn store_content(dir: &tempfile::TempDir, id: &str, change: &str) {
+    let plain = rusqlite::Connection::open(dir.path().join("work.db")).expect("plain connection");
+    let changed = plain
+        .execute(
+            &format!(
+                "UPDATE nodes SET content = {change} WHERE node_id = ?1 AND version_end IS NULL"
+            ),
+            [id],
+        )
+        .expect("write the row");
+    assert_eq!(changed, 1, "{id}");
+}
+
+/// A row with a required field gone.
+const MISSING_ITS_TIME: &str = "json_remove(content, '$.assignment.at')";
+
+fn names_row(failed: &WorkError, row: &Assignment) {
+    assert!(
+        matches!(failed, WorkError::Corrupt { id, .. } if *id == row.id),
+        "{failed:?}"
+    );
+}
+
+/// A delete has no business in a row's content: a bad row on another card stops
+/// nothing, and one on the card itself is still named as left. Reading the queue
+/// stays loud and names the row.
+#[tokio::test]
+async fn a_bad_assignment_row_stops_no_delete_and_names_itself_on_a_queue_read() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let free = card(&work, "free").await;
+    let doomed = card(&work, "doomed").await;
+    let own_row = assign(&work, &doomed, Some("b-an1"), Some(1), Vec::new()).await;
+    store_content(&dir, own_row.id.as_str(), MISSING_ITS_TIME);
+
+    let deleted = work.delete_card(&free).await.expect("a delete of its own");
+    assert_eq!(deleted.assignments_left, Vec::<NodeId>::new());
+    let deleted = work.delete_card(&doomed).await.expect("a delete over it");
+    assert_eq!(deleted.assignments_left, std::slice::from_ref(&own_row.id));
+
+    let read = work
+        .queue_next("b-an2", given().rules())
+        .await
+        .expect_err("a queue read is loud");
+    names_row(&read, &own_row);
+}
+
+/// Duties on one card are found by their shared id start, and a card whose id
+/// starts another's takes none of that other card's.
+#[tokio::test]
+async fn a_delete_names_every_duty_on_its_card_and_no_other_cards() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let on = card(&work, "shared").await;
+    let longer = card(&work, "shared.longer").await;
+    let duty = |act: &str| AssignmentSet {
+        duty: Some(act.to_owned()),
+        ..set_of(&on.id, Some("b-an1"), Some(1), waiting(), Vec::new())
+    };
+    let mut expected = Vec::new();
+    for set in [duty("ship"), duty("publish")] {
+        let row = work
+            .assignment_set(set, None, quiet().rules(), &known(), &limits())
+            .await
+            .expect("written");
+        expected.push(row.id);
+    }
+    expected.push(
+        assign(&work, &on, Some("b-an2"), Some(2), Vec::new())
+            .await
+            .id,
+    );
+    expected.sort();
+    let other = assign(&work, &longer, Some("b-an3"), Some(1), Vec::new()).await;
+
+    let deleted = work.delete_card(&on).await.expect("deleted");
+    assert_eq!(deleted.assignments_left, expected);
+    assert!(!deleted.assignments_left.contains(&other.id));
+}
+
+/// One bad row stops no push: it hands over what it can, then says which row it
+/// went without; and with nothing to hand over it still says, and writes nothing.
+#[tokio::test]
+async fn a_bad_assignment_row_stops_no_push_and_the_push_names_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
+    let settings = SettingsDb::open(root.join("settings.db"))
+        .await
+        .expect("settings.db");
+    settings.seed_default_board_queue().await.expect("seeded");
+    let bad_on = card(&work, "bad-on").await;
+    let gate = card(&work, "gate").await;
+    let held_on = card(&work, "held-on").await;
+    let elsewhere = card(&work, "elsewhere").await;
+    let bad = assign(&work, &bad_on, Some("b-an1"), Some(1), Vec::new()).await;
+    let held = assign(
+        &work,
+        &held_on,
+        Some("b-an2"),
+        Some(1),
+        vec![gate.id.clone()],
+    )
+    .await;
+    store_content(&dir, bad.id.as_str(), MISSING_ITS_TIME);
+
+    let moved = work
+        .move_card(&gate, orch(), "done", &columns())
+        .await
+        .expect("moved");
+    let failed = work
+        .queue_released(&moved.id, "orch", given().rules())
+        .await
+        .expect_err("it names the row it went without");
+    names_row(&failed, &bad);
+    assert!(
+        now(&work, &held_on).await.record.offer.is_some(),
+        "the other agent got its work: {held:?}"
+    );
+    assert_eq!(lines(&work, &held_on).await.len(), 1);
+
+    let mark = work.high_water().await.expect("mark");
+    let moved = Board::new(&work, &settings)
+        .place_outcome(&elsewhere, &orch(), "done", None)
+        .await
+        .expect("the move stands");
+    assert!(moved.changed);
+    let said = moved.queue_push_failed.expect("it says so");
+    assert!(said.contains(bad.id.as_str()), "{said}");
+    assert!(work.high_water().await.expect("mark") > mark, "the move");
+    let mark = work.high_water().await.expect("mark");
+    let failed = work
+        .queue_released(&moved.card.id, "orch", given().rules())
+        .await
+        .expect_err("still named");
+    names_row(&failed, &bad);
+    assert_eq!(work.high_water().await.expect("mark"), mark, "no write");
+}
+
+/// A row, an offer and an event from a newer build, with fields this one does not
+/// know, still read. A required field gone is still refused, naming the row.
+#[tokio::test]
+async fn a_row_from_a_newer_build_reads_and_one_missing_a_required_field_does_not() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let on = card(&work, "newer").await;
+    let row = assign_live(&work, &on, "b-an1", 1).await;
+    let offer = row.record.offer.clone().expect("offered");
+    store_content(
+        &dir,
+        row.id.as_str(),
+        "json_set(json_set(content, '$.assignment.later', 'x'), '$.assignment.offer.later', 'x')",
+    );
+    store_content(
+        &dir,
+        offer.event.as_str(),
+        "json_set(content, '$.queue_event.later', 'x')",
+    );
+    let source = QueueEventSource {
+        node: row.id.clone(),
+        version: row.version,
+    };
+    let mut wider = serde_json::to_value(&source).expect("json");
+    wider["later"] = serde_json::json!("x");
+    assert_eq!(
+        serde_json::from_value::<QueueEventSource>(wider).expect("reads"),
+        source
+    );
+
+    assert_eq!(now(&work, &on).await.record, row.record);
+    assert!(matches!(next_of(&work, "b-an1").await, NextWork::Next(_)));
+    work.queue_event(&offer.event, &given().sight)
+        .await
+        .expect("the event reads");
+
+    for path in ["generation", "line", "event"] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open(&dir).await;
+        let on = card(&work, "gaps").await;
+        let row = assign_live(&work, &on, "b-an1", 1).await;
+        store_content(
+            &dir,
+            row.id.as_str(),
+            &format!("json_remove(content, '$.assignment.offer.{path}')"),
+        );
+        let read = work
+            .queue_next("b-an1", given().rules())
+            .await
+            .expect_err(path);
+        names_row(&read, &row);
+    }
+}
+
+/// A release touching no row writes nothing, even over a row an earlier write left
+/// stopped with its offer unspent. The next release that does touch work spends it.
+#[tokio::test]
+async fn an_offer_left_on_stopped_work_waits_for_a_release_that_touches_work() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let on = card(&work, "stopped").await;
+    let free = card(&work, "free").await;
+    let gate = card(&work, "gate").await;
+    let held_on = card(&work, "held-on").await;
+    let row = assign_live(&work, &on, "b-an1", 1).await;
+    assign(
+        &work,
+        &held_on,
+        Some("b-an2"),
+        Some(1),
+        vec![gate.id.clone()],
+    )
+    .await;
+    work.move_card(&on, orch(), "backlog", &columns())
+        .await
+        .expect("moved with nothing told");
+
+    let mark = work.high_water().await.expect("mark");
+    let pushed = work
+        .queue_released(&free.id, "orch", given().rules())
+        .await
+        .expect("nothing to do");
+    assert!(pushed.is_empty(), "{pushed:?}");
+    assert_eq!(work.high_water().await.expect("mark"), mark, "no write");
+    assert_eq!(now(&work, &on).await.record.offer, row.record.offer);
+
+    let moved = work
+        .move_card(&gate, orch(), "done", &columns())
+        .await
+        .expect("moved");
+    work.queue_released(&moved.id, "orch", given().rules())
+        .await
+        .expect("released");
+    assert_eq!(now(&work, &on).await.record.offer, None, "spent");
+}
+
+async fn seeded_settings(dir: &tempfile::TempDir) -> SettingsDb {
+    let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
+    let settings = SettingsDb::open(root.join("settings.db"))
+        .await
+        .expect("settings.db");
+    settings.seed_default_board_queue().await.expect("seeded");
+    settings
+}
+
+/// An archive is a stop the agent's read says, so it goes idle on it, and the
+/// restore is what must tell it again. Said twice, a restore writes nothing.
+#[tokio::test]
+async fn an_archive_spends_the_offer_and_a_restore_tells_the_agent_again() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let settings = seeded_settings(&dir).await;
+    let on = card(&work, "parked").await;
+    let row = assign_live(&work, &on, "b-an1", 1).await;
+    assert!(row.record.offer.is_some(), "control: told once");
+    let board = Board::new(&work, &settings);
+
+    let archived = board
+        .archive_outcome(&on, &orch(), true)
+        .await
+        .expect("archived");
+    assert!(archived.changed);
+    assert_eq!(archived.queue_push_failed, None);
+    assert_eq!(now(&work, &on).await.record.offer, None, "spent");
+    let read = next_of(&work, "b-an1").await;
+    assert!(
+        matches!(&read, NextWork::Waiting(rows) if matches!(&rows[0].1, QueueWait::Archived)),
+        "{read:?}"
+    );
+    assert_eq!(lines(&work, &on).await.len(), 1, "a stop sends no line");
+
+    let restored = board
+        .archive_outcome(&archived.card, &orch(), false)
+        .await
+        .expect("restored");
+    assert!(restored.changed);
+    assert_eq!(restored.queue_push_failed, None);
+    assert_eq!(lines(&work, &on).await.len(), 2, "told again");
+    assert!(now(&work, &on).await.record.offer.is_some());
+
+    let again = board
+        .archive_outcome(&restored.card, &orch(), false)
+        .await
+        .expect("as asked already");
+    assert!(!again.changed);
+    assert_eq!(lines(&work, &on).await.len(), 2);
+}
+
+/// A blocker deleted is a stop the agent's read says. Its delete spends the offer,
+/// so the write that stops naming it tells the agent again, for a card and for a
+/// question that went with its card.
+#[tokio::test]
+async fn a_delete_spends_the_offer_it_stopped_so_clearing_it_tells_the_agent() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let settings = seeded_settings(&dir).await;
+    let board = Board::new(&work, &settings);
+
+    let gate = card_in(&work, "gate", "done").await;
+    let asked_on = card(&work, "asked-on").await;
+    let question = ask_on(&work, &asked_on, "gate-question").await;
+    work.answer(&question, orch(), "this")
+        .await
+        .expect("answered");
+    for (key, who, blocker, doomed) in [
+        ("on-card", "b-an1", &gate.id, &gate.id),
+        ("on-question", "b-an2", &question.id, &asked_on.id),
+    ] {
+        let on = card(&work, key).await;
+        let row = assign_live(&work, &on, who, 1).await;
+        let named = rewrite(&work, &row, Some(who), waiting(), vec![blocker.clone()])
+            .await
+            .expect("named");
+        assert!(named.record.offer.is_some(), "control: it has finished");
+        assert_eq!(lines(&work, &on).await.len(), 1);
+
+        let doomed = work.node(doomed).await.expect("the card");
+        let deleted = work.delete_card(&doomed).await.expect("deleted");
+        board.release_deleted(&deleted).await.expect("settled");
+        assert_eq!(now(&work, &on).await.record.offer, None, "{key}: spent");
+        let read = next_of(&work, who).await;
+        assert!(matches!(&read, NextWork::Waiting(_)), "{key}: {read:?}");
+        assert_eq!(lines(&work, &on).await.len(), 1, "{key}: no line yet");
+
+        rewrite(
+            &work,
+            &now(&work, &on).await,
+            Some(who),
+            waiting(),
+            Vec::new(),
+        )
+        .await
+        .expect("cleared");
+        assert_eq!(lines(&work, &on).await.len(), 2, "{key}: told again");
+    }
+}
+
+/// A row waiting on a bad row keeps no other agent from its work: its blocker is
+/// counted, never named, and the push names the bad row once it has gone on.
+#[tokio::test]
+async fn a_row_blocked_by_a_bad_row_stops_no_other_agents_push() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let bad_on = card(&work, "bad-on").await;
+    let waiting_on = card(&work, "waiting-on").await;
+    let gate = card(&work, "gate").await;
+    let held_on = card(&work, "held-on").await;
+    let bad = assign(&work, &bad_on, Some("b-an1"), Some(1), Vec::new()).await;
+    let bad = finish(&work, "b-an1", &bad).await;
+    let offered = work
+        .assignment_set(
+            set_of(
+                &waiting_on.id,
+                Some("b-an2"),
+                Some(1),
+                waiting(),
+                vec![bad.id.clone()],
+            ),
+            None,
+            given().rules(),
+            &known(),
+            &limits(),
+        )
+        .await
+        .expect("assigned");
+    assert!(offered.record.offer.is_some(), "control: it has finished");
+    assign(
+        &work,
+        &held_on,
+        Some("b-an3"),
+        Some(1),
+        vec![gate.id.clone()],
+    )
+    .await;
+    store_content(&dir, bad.id.as_str(), MISSING_ITS_TIME);
+
+    let moved = work
+        .move_card(&gate, orch(), "done", &columns())
+        .await
+        .expect("moved");
+    let failed = work
+        .queue_released(&moved.id, "orch", given().rules())
+        .await
+        .expect_err("it names the row it went without");
+    names_row(&failed, &bad);
+    assert_eq!(lines(&work, &held_on).await.len(), 1, "the other agent's");
+    assert!(now(&work, &held_on).await.record.offer.is_some());
+    assert_eq!(
+        now(&work, &waiting_on).await.record.offer,
+        None,
+        "a bad row cannot say it finished"
+    );
+}
+
+/// Aliases can make the queue's writer and holder one name with no write of either
+/// row refusing it: an alias landing first, then the seed. The holder would hear
+/// nothing, so every push says so, whichever came first, and the write stands.
+#[tokio::test]
+async fn a_queue_its_aliases_make_deaf_says_so_on_every_push_however_it_landed() {
+    let collapse = BoardAliases {
+        aliases: BTreeMap::from([("queue".to_owned(), "orch".to_owned())]),
+    };
+    for seed_first in [true, false] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open(&dir).await;
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
+        let settings = SettingsDb::open(root.join("settings.db"))
+            .await
+            .expect("settings.db");
+        if seed_first {
+            settings.seed_default_board_queue().await.expect("seeded");
+            settings
+                .setting_set(
+                    hylla_settings::BOARD_ALIASES_KEY,
+                    &serde_json::json!({"aliases": {"queue": "orch"}}),
+                )
+                .await
+                .expect("the row, as no alias write would take it");
+        } else {
+            settings
+                .board_aliases_set(&collapse)
+                .await
+                .expect("nothing to collapse yet");
+            settings.seed_default_board_queue().await.expect("seeded");
+        }
+        let on = card(&work, "work").await;
+        let board = Board::new(&work, &settings);
+        let refused = board
+            .release(&on.id, &orch())
+            .await
+            .expect_err("deaf holder");
+        assert!(
+            refused.to_string().contains("mean one name"),
+            "{seed_first}: {refused}"
+        );
+        let moved = board
+            .place_outcome(&on, &orch(), "done", None)
+            .await
+            .expect("the move stands");
+        assert!(moved.changed, "{seed_first}");
+        let said = moved.queue_push_failed.expect("it says so");
+        assert!(said.contains("mean one name"), "{seed_first}: {said}");
+    }
+}
+
+/// A line is read by agents, so whichever write sends it goes by what an agent sees:
+/// work on a card gone private is not what its agent goes on to, for every kind of
+/// write. With the column public, the same writes tell of that card, the control.
+#[tokio::test]
+async fn no_line_lands_on_a_private_card() {
+    for hidden in [true, false] {
+        for writer in ["available", "report", "assign", "release"] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let work = open(&dir).await;
+            let lesser = card_in(&work, "lesser", "running").await;
+            let better = card_in(&work, "better", "running").await;
+            assign_live(&work, &lesser, "b-an1", 5).await;
+            let top = assign_live(&work, &better, "b-an1", 2).await;
+            assert!(top.record.offer.is_some(), "control: {top:?}");
+            let secret = card(&work, "secret-work").await;
+            assign(&work, &secret, Some("b-an1"), Some(1), Vec::new()).await;
+            let own = card_in(&work, "own", "running").await;
+            let own_row = assign_live(&work, &own, "b-an2", 1).await;
+            let gate = card_in(&work, "gate", "running").await;
+            let waits_on = card_in(&work, "waits-on", "running").await;
+            assign(
+                &work,
+                &waits_on,
+                Some("b-an3"),
+                Some(1),
+                vec![gate.id.clone()],
+            )
+            .await;
+            work.move_card(&better, orch(), "backlog", &columns())
+                .await
+                .expect("moved");
+
+            let by = if hidden { hiding("ready") } else { given() };
+            match writer {
+                "available" => {
+                    work.queue_available("b-an2", by.rules())
+                        .await
+                        .expect("available");
+                }
+                "report" => {
+                    work.assignment_report(
+                        "b-an2",
+                        &own_row.id,
+                        own_row.version,
+                        &active(),
+                        None,
+                        by.rules(),
+                        &limits(),
+                    )
+                    .await
+                    .expect("reported");
+                }
+                "assign" => {
+                    let other = card_in(&work, "other", "running").await;
+                    work.assignment_set(
+                        set_of(&other.id, Some("b-an4"), Some(1), waiting(), Vec::new()),
+                        None,
+                        by.rules(),
+                        &known(),
+                        &limits(),
+                    )
+                    .await
+                    .expect("assigned");
+                }
+                _ => {
+                    let done = work
+                        .move_card(&gate, orch(), "done", &columns())
+                        .await
+                        .expect("moved");
+                    work.queue_released(&done.id, "orch", by.rules())
+                        .await
+                        .expect("released");
+                }
+            }
+
+            let on_secret = lines(&work, &secret).await;
+            let on_lesser = lines(&work, &lesser).await;
+            if hidden {
+                assert!(on_secret.is_empty(), "{writer}: {on_secret:?}");
+                assert_eq!(on_lesser.len(), 2, "{writer}: told again: {on_lesser:?}");
+                assert!(
+                    on_lesser.iter().all(|l| !l.body.contains("secret-work")),
+                    "{writer}: {on_lesser:?}"
+                );
+            } else {
+                assert_eq!(on_secret.len(), 1, "{writer}: control: {on_secret:?}");
+                assert_eq!(on_lesser.len(), 1, "{writer}: control: {on_lesser:?}");
+            }
+        }
+    }
+}
+
+/// A queue write says what to send to agents, so a person's sight, which sees every
+/// card, is refused before anything lands. An agent's passes, the control.
+#[tokio::test]
+async fn a_queue_write_refuses_a_person_sight() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let on = card(&work, "work").await;
+    let row = assign(&work, &on, Some("b-an1"), Some(1), Vec::new()).await;
+    let person = Given {
+        sight: Sight::person(),
+        ..given()
+    };
+
+    let set = work
+        .assignment_set(
+            set_of(&on.id, Some("b-an1"), Some(2), waiting(), Vec::new()),
+            Some(row.version),
+            person.rules(),
+            &known(),
+            &limits(),
+        )
+        .await;
+    assert!(
+        matches!(
+            &set,
+            Err(AssignmentError::Work(WorkError::BadAssignment { .. }))
+        ),
+        "{set:?}"
+    );
+    let reported = work
+        .assignment_report(
+            "b-an1",
+            &row.id,
+            row.version,
+            &active(),
+            None,
+            person.rules(),
+            &limits(),
+        )
+        .await;
+    assert!(
+        matches!(&reported, Err(WorkError::BadAssignment { .. })),
+        "{reported:?}"
+    );
+    let available = work.queue_available("b-an1", person.rules()).await;
+    assert!(
+        matches!(&available, Err(WorkError::BadAssignment { .. })),
+        "{available:?}"
+    );
+    let released = work.queue_released(&on.id, "orch", person.rules()).await;
+    assert!(
+        matches!(&released, Err(WorkError::BadAssignment { .. })),
+        "{released:?}"
+    );
+    assert_eq!(now(&work, &on).await.version, row.version, "wrote nothing");
+    assert!(lines(&work, &on).await.is_empty(), "wrote nothing");
+
+    work.queue_available("b-an1", given().rules())
+        .await
+        .expect("the control");
+    assert_eq!(lines(&work, &on).await.len(), 1, "the control");
+}
+
+/// An event's source id embeds its card's key, so a read gives it only to who may
+/// see that card now: shown while public, withheld once private, and withheld once
+/// gone, when nothing left proves it was not private.
+#[tokio::test]
+async fn a_queue_event_read_never_names_a_private_source() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let gate = card(&work, "secret-gate").await;
+    let waits = card(&work, "waits").await;
+    assign(&work, &waits, Some("b-an1"), Some(1), vec![gate.id.clone()]).await;
+    let done = work
+        .move_card(&gate, orch(), "done", &columns())
+        .await
+        .expect("moved");
+    work.queue_released(&done.id, "orch", given().rules())
+        .await
+        .expect("released");
+    let offer = now(&work, &waits).await.record.offer.expect("offered");
+
+    let public = work
+        .queue_event(&offer.event, &given().sight)
+        .await
+        .expect("the event");
+    assert_eq!(public.source.expect("the control").node, done.id);
+    let private = work
+        .queue_event(&offer.event, &hiding("done").sight)
+        .await
+        .expect("the event");
+    assert_eq!(private.source, None);
+    assert_eq!(private.trigger, QueueTrigger::Released, "the rest reads");
+    assert!(
+        !format!("{private:?}").contains("secret-gate"),
+        "{private:?}"
+    );
+
+    work.delete_card(&done).await.expect("deleted");
+    let gone = work
+        .queue_event(&offer.event, &given().sight)
+        .await
+        .expect("the event");
+    assert_eq!(gone.source, None);
+}
+
+/// A row written while its card was out of the writer's sight gets no line from that
+/// write, and a later read by a sight taking it in writes nothing either: its line
+/// waits for its assignee's next event. A real flip of a column is
+/// [`a_real_column_flip_writes_nothing_and_sends_nothing`].
+#[tokio::test]
+async fn a_row_out_of_a_writers_sight_waits_for_the_next_event() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let on = card(&work, "was-private").await;
+    let hidden = hiding("ready");
+    let row = work
+        .assignment_set(
+            set_of(&on.id, Some("b-an1"), Some(1), waiting(), Vec::new()),
+            None,
+            hidden.rules(),
+            &known(),
+            &limits(),
+        )
+        .await
+        .expect("assigned");
+    assert!(row.record.offer.is_none(), "out of sight: {row:?}");
+    assert!(lines(&work, &on).await.is_empty(), "control");
+
+    let read = next_of(&work, "b-an1").await;
+    assert_eq!(next_id(&read), &row.id, "reads at once");
+    assert_eq!(now(&work, &on).await.version, row.version, "wrote nothing");
+    assert!(lines(&work, &on).await.is_empty(), "sent nothing");
+
+    work.queue_available("b-an1", given().rules())
+        .await
+        .expect("available");
+    assert_eq!(lines(&work, &on).await.len(), 1, "its next event");
+}
+
+/// A row whose assignee has come to mean the queue's own name can never get a line,
+/// and that is the row's defect alone: it stays that assignee's, and no one else's
+/// write fails over it. Only that name asking for work itself still fails loud.
+#[tokio::test]
+async fn a_row_the_queues_name_holds_stops_no_one_else() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let mut renamed = given();
+    renamed.queue.writes_as = "b-an1".to_owned();
+
+    let stopped = card(&work, "stopped").await;
+    assign_live(&work, &stopped, "b-an1", 1).await;
+    let moved = work
+        .move_card(&stopped, orch(), "backlog", &columns())
+        .await
+        .expect("moved");
+    let pushed = work
+        .queue_released(&moved.id, "orch", renamed.rules())
+        .await
+        .expect("a release stands");
+    assert!(pushed.is_empty(), "{pushed:?}");
+    assert_eq!(now(&work, &stopped).await.record.offer, None, "spent");
+    assert_eq!(
+        told_on(&work, &stopped, "b-an1").await.len(),
+        1,
+        "no second line, by whatever name it would be written"
+    );
+
+    let theirs = card(&work, "theirs").await;
+    let row = assign(&work, &theirs, Some("b-an2"), Some(1), Vec::new()).await;
+    let free = work
+        .queue_available("b-an2", renamed.rules())
+        .await
+        .expect("another's available stands");
+    assert_eq!(next_id(&free), &row.id);
+    let handed = now(&work, &theirs).await;
+    assert!(handed.record.offer.is_some(), "{handed:?}");
+    work.assignment_report(
+        "b-an2",
+        &handed.id,
+        handed.version,
+        &active(),
+        None,
+        renamed.rules(),
+        &limits(),
+    )
+    .await
+    .expect("another's report stands");
+
+    let moving = card(&work, "moving").await;
+    let told = assign_live(&work, &moving, "b-an1", 1).await;
+    assert!(told.record.offer.is_some(), "control: {told:?}");
+    work.assignment_set(
+        set_of(&moving.id, Some("b-an3"), Some(1), waiting(), Vec::new()),
+        Some(told.version),
+        renamed.rules(),
+        &known(),
+        &limits(),
+    )
+    .await
+    .expect("a reassign stands");
+    let head = work.head().await.expect("head");
+    let to_old: Vec<WorkNode> = head
+        .sources_into(&moving.id, WorkEdgeKind::On)
+        .iter()
+        .map(|id| head.node(id).expect("node"))
+        .filter(|node| node.kind == WorkNodeKind::Comment && node.to == ["b-an1"])
+        .collect();
+    assert_eq!(to_old.len(), 1, "only the first line: {to_old:?}");
+
+    let finishing = card(&work, "finishing").await;
+    let open_row = assign_live(&work, &finishing, "b-an1", 1).await;
+    work.assignment_set(
+        set_of(
+            &finishing.id,
+            Some("b-an1"),
+            Some(1),
+            finished(),
+            Vec::new(),
+        ),
+        Some(open_row.version),
+        renamed.rules(),
+        &known(),
+        &limits(),
+    )
+    .await
+    .expect("orch's finish stands");
+
+    work.queue_next("b-an1", renamed.rules())
+        .await
+        .expect("its row still reads");
+}
+
+/// Work its holder is running that stops tells that session once, and only that:
+/// whether it was started by a report or handed over running, the line is no handover
+/// of next work. A replay sends nothing, and a real new stop sends again.
+#[tokio::test]
+async fn a_stopped_started_row_tells_its_holder_once() {
+    for how in ["started", "handed over running"] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open(&dir).await;
+        let doing = card(&work, "doing").await;
+        let later = card(&work, "later").await;
+        let next = assign(&work, &later, Some("b-an1"), Some(5), Vec::new()).await;
+        let row = if how == "started" {
+            let row = assign(&work, &doing, Some("b-an1"), Some(1), Vec::new()).await;
+            start(&work, "b-an1", &row).await
+        } else {
+            let row = work
+                .assignment_set(
+                    set_of(&doing.id, Some("b-an1"), Some(1), active(), Vec::new()),
+                    None,
+                    given().rules(),
+                    &known(),
+                    &limits(),
+                )
+                .await
+                .expect("set running");
+            assert!(row.record.offer.is_some(), "control: {row:?}");
+            row
+        };
+        assert!(stop_lines(&work).await.is_empty(), "{how}: control");
+
+        let moved = work
+            .move_card(&doing, orch(), "backlog", &columns())
+            .await
+            .expect("moved");
+        let pushed = work
+            .queue_released(&moved.id, "orch", given().rules())
+            .await
+            .expect("released");
+        assert_eq!(pushed.len(), 1, "{how}: next work alone: {pushed:?}");
+        assert_eq!(pushed[0].id, next.id, "{how}");
+
+        let said = stop_lines(&work).await;
+        assert_eq!(said.len(), 1, "{how}: {said:?}");
+        assert_eq!(said[0].to, ["b-an1"], "{how}");
+        assert!(said[0].body.contains(row.id.as_str()), "{}", said[0].body);
+        assert!(said[0].body.contains("Title of doing"), "{}", said[0].body);
+        assert!(said[0].body.contains("backlog"), "{}", said[0].body);
+        assert!(!said[0].body.contains("Some("), "{}", said[0].body);
+        assert!(said[0].body.contains("tells orch"), "{}", said[0].body);
+        let offer = now(&work, &later).await.record.offer.expect("offered");
+        assert_ne!(offer.line, said[0].id, "{how}: no push of next work");
+        assert_eq!(now(&work, &doing).await.record.offer, None, "{how}");
+
+        let again = work
+            .queue_released(&moved.id, "orch", given().rules())
+            .await
+            .expect("released");
+        assert!(again.is_empty(), "{how}: {again:?}");
+        assert_eq!(stop_lines(&work).await.len(), 1, "{how}: a replay");
+
+        let back = work
+            .move_card(&moved, orch(), "ready", &columns())
+            .await
+            .expect("moved back");
+        work.queue_released(&back.id, "orch", given().rules())
+            .await
+            .expect("released");
+        assert_eq!(stop_lines(&work).await.len(), 1, "{how}: no stop yet");
+        let away = work
+            .move_card(&back, orch(), "backlog", &columns())
+            .await
+            .expect("moved away");
+        work.queue_released(&away.id, "orch", given().rules())
+            .await
+            .expect("released");
+        assert_eq!(stop_lines(&work).await.len(), 2, "{how}: a new stop");
+    }
+}
+
+/// A line sits on its card, so a card private or gone takes none, and what its holder
+/// knows comes from its next read. The stop is still spent, and nothing names the card.
+#[tokio::test]
+async fn a_stop_line_needs_a_visible_card() {
+    for fate in ["private", "deleted"] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open(&dir).await;
+        let (on, _) = started_on(&work, "secret-work", "b-an1").await;
+        if fate == "private" {
+            let hidden = work
+                .move_card(&on, orch(), "secret", &columns())
+                .await
+                .expect("moved");
+            work.queue_released(&hidden.id, "orch", hiding("secret").rules())
+                .await
+                .expect("released");
+        } else {
+            work.delete_card(&on).await.expect("deleted");
+            work.queue_released(&on.id, "orch", given().rules())
+                .await
+                .expect("released");
+        }
+        assert!(stop_lines(&work).await.is_empty(), "{fate}");
+        let head = work.head().await.expect("head");
+        for id in head.ids_of(WorkNodeKind::Comment) {
+            let body = head.node(&id).expect("node").body;
+            assert!(!body.contains("secret-work"), "{fate}: {body}");
+        }
+        let settled = work
+            .assignments()
+            .await
+            .expect("all")
+            .pop()
+            .expect("its row");
+        assert_eq!(settled.record.started_by, None, "{fate}: spent");
+    }
+}
+
+/// The stop line goes under the declared event: undeclared, the stop is spent and
+/// nothing is sent, and saying the release again sends nothing later.
+#[tokio::test]
+async fn a_stop_line_is_not_sent_when_released_is_undeclared() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let (on, _) = started_on(&work, "doing", "b-an1").await;
+    let mut less = given();
+    less.queue.triggers.retain(|t| *t != QueueTrigger::Released);
+    let moved = work
+        .move_card(&on, orch(), "backlog", &columns())
+        .await
+        .expect("moved");
+    work.queue_released(&moved.id, "orch", less.rules())
+        .await
+        .expect("released");
+    assert!(stop_lines(&work).await.is_empty());
+    assert_eq!(now(&work, &on).await.record.started_by, None, "spent");
+
+    work.queue_released(&moved.id, "orch", given().rules())
+        .await
+        .expect("released");
+    assert!(stop_lines(&work).await.is_empty(), "already spent");
+}
+
+/// A holder that has come to mean the queue's own name could never read the line, so
+/// none is written, and the write stands.
+#[tokio::test]
+async fn a_stop_line_skips_the_queues_name() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let (on, _) = started_on(&work, "doing", "b-an1").await;
+    let mut renamed = given();
+    renamed.queue.writes_as = "b-an1".to_owned();
+    let moved = work
+        .move_card(&on, orch(), "backlog", &columns())
+        .await
+        .expect("moved");
+    work.queue_released(&moved.id, "orch", renamed.rules())
+        .await
+        .expect("the release stands");
+    assert!(stop_lines(&work).await.is_empty());
+    assert_eq!(now(&work, &on).await.record.started_by, None, "spent");
+}
+
+/// The holder writing a stop or a finish over running work stops it as surely as a
+/// move does, and settling cannot see it, since the row no longer runs. An assignee's
+/// own word, a row not yet begun and a reassign each say nothing of a stop.
+#[tokio::test]
+async fn an_orch_hold_over_started_work_tells_its_holder() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+
+    let (on_hold, started) = started_on(&work, "hold", "b-an1").await;
+    let hold = rewrite(&work, &started, Some("b-an1"), held(), Vec::new())
+        .await
+        .expect("held");
+    let said = stop_lines(&work).await;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].to, ["b-an1"]);
+    assert!(said[0].body.contains(&held()), "{}", said[0].body);
+    rewrite(&work, &hold, Some("b-an1"), held(), Vec::new())
+        .await
+        .expect("held again");
+    assert_eq!(stop_lines(&work).await.len(), 1, "a replay");
+    assert_eq!(lines(&work, &on_hold).await.len(), 1);
+
+    let (_, started) = started_on(&work, "finish", "b-an2").await;
+    rewrite(&work, &started, Some("b-an2"), finished(), Vec::new())
+        .await
+        .expect("finished");
+    let said = stop_lines(&work).await;
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said.iter().any(|l| l.to == ["b-an2"]), "{said:?}");
+
+    let (_, own) = started_on(&work, "own", "b-an3").await;
+    report(&work, "b-an3", &own, held(), Some("waits on the disk"))
+        .await
+        .expect("its own stop");
+    assert_eq!(stop_lines(&work).await.len(), 2, "its own word");
+
+    let unbegun = card(&work, "unbegun").await;
+    let told = assign_live(&work, &unbegun, "b-an4", 1).await;
+    assert!(told.record.offer.is_some(), "control: {told:?}");
+    rewrite(&work, &told, Some("b-an4"), held(), Vec::new())
+        .await
+        .expect("held");
+    assert_eq!(stop_lines(&work).await.len(), 2, "not begun");
+
+    let (on_moved, started) = started_on(&work, "reassigned", "r0").await;
+    rewrite(&work, &started, Some("r1"), active(), Vec::new())
+        .await
+        .expect("reassigned");
+    assert_eq!(stop_lines(&work).await.len(), 2, "the other line says it");
+    let said = lines(&work, &on_moved).await;
+    assert!(
+        said.iter()
+            .any(|l| l.to == ["r0"] && l.body.contains("no longer yours")),
+        "{said:?}"
+    );
+
+    let mine = card(&work, "mine").await;
+    let mut named = known();
+    named.push("orch".to_owned());
+    let row = work
+        .assignment_set(
+            set_of(&mine.id, Some("orch"), Some(1), waiting(), Vec::new()),
+            None,
+            quiet().rules(),
+            &named,
+            &limits(),
+        )
+        .await
+        .expect("orch's own row");
+    let started = start(&work, "orch", &row).await;
+    work.assignment_set(
+        set_of(&mine.id, Some("orch"), Some(1), held(), Vec::new()),
+        Some(started.version),
+        given().rules(),
+        &named,
+        &limits(),
+    )
+    .await
+    .expect("orch stops its own");
+    assert_eq!(stop_lines(&work).await.len(), 2, "its writer's own stop");
+}
+
+/// A session named the queue's writer holding a stopped row and a free unoffered one
+/// is truly owed work, and no line can reach it. Neither orch's release nor another
+/// session's assignment fails over that, and it gets nothing. Under a writer that is
+/// not its name, the same writes tell it, the control.
+#[tokio::test]
+async fn work_truly_owed_to_the_queues_name_fails_no_one_elses_write() {
+    for writer in ["release", "assign"] {
+        for deaf in [true, false] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let work = open(&dir).await;
+            let mut rules = given();
+            if deaf {
+                rules.queue.writes_as = "b-an1".to_owned();
+            }
+            let stopped = card(&work, "stopped").await;
+            assign_live(&work, &stopped, "b-an1", 1).await;
+            let owed = card(&work, "owed").await;
+            assign(&work, &owed, Some("b-an1"), Some(2), Vec::new()).await;
+            work.move_card(&stopped, orch(), "backlog", &columns())
+                .await
+                .expect("moved");
+
+            if writer == "release" {
+                work.queue_released(&stopped.id, "orch", rules.rules())
+                    .await
+                    .expect("orch's release stands");
+            } else {
+                let theirs = card(&work, "theirs").await;
+                work.assignment_set(
+                    set_of(&theirs.id, Some("b-an2"), Some(1), waiting(), Vec::new()),
+                    None,
+                    rules.rules(),
+                    &known(),
+                    &limits(),
+                )
+                .await
+                .expect("the other session's assignment stands");
+            }
+
+            let what = format!("{writer}, deaf {deaf}");
+            let row = now(&work, &owed).await;
+            assert_eq!(row.record.offer.is_none(), deaf, "{what}: {row:?}");
+            assert_eq!(
+                told_on(&work, &owed, "b-an1").await.len(),
+                usize::from(!deaf),
+                "{what}"
+            );
+            assert_eq!(
+                now(&work, &stopped).await.record.offer,
+                None,
+                "{what}: spent"
+            );
+        }
+    }
+}
+
+/// That name asking for its own work fails loud only when a line would have carried
+/// some: with its event undeclared, or with nothing owed, the call just answers.
+#[tokio::test]
+async fn the_queues_own_name_asking_fails_only_when_a_line_was_owed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let on = card(&work, "work").await;
+    let row = assign(&work, &on, Some("b-an1"), Some(1), Vec::new()).await;
+    let renamed = || {
+        let mut named = given();
+        named.queue.writes_as = "b-an1".to_owned();
+        named
+    };
+
+    let mut undeclared = renamed();
+    undeclared
+        .queue
+        .triggers
+        .retain(|t| *t != QueueTrigger::Available);
+    work.queue_available("b-an1", undeclared.rules())
+        .await
+        .expect("no event, so no refusal");
+    let refused = work.queue_available("b-an1", renamed().rules()).await;
+    assert!(
+        matches!(refused, Err(WorkError::BadAssignment { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(now(&work, &on).await.version, row.version, "wrote nothing");
+
+    rewrite(&work, &row, Some("b-an1"), held(), Vec::new())
+        .await
+        .expect("held");
+    work.queue_available("b-an1", renamed().rules())
+        .await
+        .expect("nothing owed, so no refusal");
+    assert!(told_on(&work, &on, "b-an1").await.is_empty());
+}
+
+/// A stop written over running work on a card now private takes no line, since the
+/// line would land where agents read and name that card. On a public card the same
+/// writes send one, the control.
+#[tokio::test]
+async fn an_orch_stop_over_a_private_card_sends_no_line() {
+    for state in [held(), finished(), waiting()] {
+        for hidden in [true, false] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let work = open(&dir).await;
+            let (on, started) = started_on(&work, "secret-work", "b-an1").await;
+            let by = if hidden { hiding("ready") } else { given() };
+            work.assignment_set(
+                set_of(&on.id, Some("b-an1"), Some(1), state.clone(), Vec::new()),
+                Some(started.version),
+                by.rules(),
+                &known(),
+                &limits(),
+            )
+            .await
+            .expect("the write stands");
+            let said = stop_lines(&work).await;
+            assert_eq!(said.len(), usize::from(!hidden), "{state}: {said:?}");
+            if hidden {
+                let head = work.head().await.expect("head");
+                for id in head.ids_of(WorkNodeKind::Comment) {
+                    let body = head.node(&id).expect("node").body;
+                    assert!(!body.contains("secret-work"), "{state}: {body}");
+                }
+            }
+        }
+    }
+}
+
+/// A move that stopped a row already told its holder and spent the stop, so a write
+/// taking that row out of its active state afterwards says nothing more.
+#[tokio::test]
+async fn a_stop_already_spent_is_not_said_again() {
+    for state in [held(), finished(), waiting()] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open(&dir).await;
+        let (on, _) = started_on(&work, "doing", "b-an1").await;
+        let moved = work
+            .move_card(&on, orch(), "backlog", &columns())
+            .await
+            .expect("moved");
+        work.queue_released(&moved.id, "orch", given().rules())
+            .await
+            .expect("released");
+        assert_eq!(stop_lines(&work).await.len(), 1, "{state}: control");
+        let settled = now(&work, &on).await;
+        assert_eq!(settled.record.state, active(), "{state}: {settled:?}");
+        assert_eq!(settled.record.offer, None, "{state}: {settled:?}");
+        assert_eq!(settled.record.started_by, None, "{state}: {settled:?}");
+
+        rewrite(&work, &settled, Some("b-an1"), state.clone(), Vec::new())
+            .await
+            .expect("written");
+        assert_eq!(stop_lines(&work).await.len(), 1, "{state}: no second line");
+    }
+}
+
+/// A column turning private or public really changes what an agent sees, and writes
+/// no row and sends no line: `settings.db` alone changes. What it brought into sight
+/// is told by the assignee's next event, here its serve's own look.
+#[tokio::test]
+async fn a_real_column_flip_writes_nothing_and_sends_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let settings = seeded_settings(&dir).await;
+    hylla_work::board_columns(&settings)
+        .await
+        .expect("seed columns");
+    settings
+        .vocab_column_declare("flip", 99)
+        .await
+        .expect("the column");
+    let mut rules = given();
+    rules.queue.eligible_columns.push("flip".to_owned());
+    let declared = DeclaredColumns::new(["flip"]).expect("columns");
+    let mut in_flip = Vec::new();
+    for key in ["waiting-row", "started-row"] {
+        let on = work
+            .create_card(
+                NewCard {
+                    key: key.to_owned(),
+                    author: orch(),
+                    title: format!("Title of {key}"),
+                    column: "flip".to_owned(),
+                    body: "body".to_owned(),
+                    to: Vec::new(),
+                },
+                &declared,
+            )
+            .await
+            .expect("card");
+        in_flip.push(on);
+    }
+    let (on, running) = (&in_flip[0], &in_flip[1]);
+    let row = assign(&work, on, Some("b-an1"), Some(2), Vec::new()).await;
+    let other = assign(&work, running, Some("b-an2"), Some(1), Vec::new()).await;
+    let started = work
+        .assignment_report(
+            "b-an2",
+            &other.id,
+            other.version,
+            &active(),
+            None,
+            rules.rules(),
+            &limits(),
+        )
+        .await
+        .expect("started");
+
+    let board = Board::new(&work, &settings);
+    for private in [true, false] {
+        let mark = work.high_water().await.expect("mark");
+        board
+            .change_column(
+                &hylla_work::ColumnChange::Private {
+                    name: "flip".to_owned(),
+                    private,
+                },
+                &orch(),
+            )
+            .await
+            .expect("flipped");
+        let now_declared = hylla_work::board_columns(&settings).await.expect("columns");
+        let sight = Sight::of(Reader::Agent, &now_declared);
+        assert_eq!(
+            sight.sees_place(hylla_work::Place::Card {
+                column: Some("flip")
+            }),
+            !private,
+            "control: the flip took"
+        );
+        assert_eq!(work.high_water().await.expect("mark"), mark, "{private}");
+        assert_eq!(now(&work, on).await.version, row.version, "{private}");
+        assert_eq!(
+            now(&work, running).await.version,
+            started.version,
+            "{private}"
+        );
+        assert!(told_on(&work, on, "b-an1").await.is_empty(), "{private}");
+        assert!(stop_lines(&work).await.is_empty(), "{private}");
+    }
+
+    let handed = work
+        .queue_owed_check("b-an1", rules.rules())
+        .await
+        .expect("look")
+        .expect("told at last");
+    assert_eq!(handed.id, row.id);
+    assert_eq!(told_on(&work, on, "b-an1").await.len(), 1);
+}
+
+/// Another writer putting started work back to wait stops it as surely as a hold, and
+/// the session would go on working otherwise, so it hears the same line, once. Work not
+/// begun and work changing hands have their own lines and none of this one.
+#[tokio::test]
+async fn an_orch_requeue_over_started_work_tells_its_holder() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+
+    let (_, started) = started_on(&work, "unoffered", "b-an1").await;
+    rewrite(&work, &started, Some("b-an1"), waiting(), Vec::new())
+        .await
+        .expect("requeued");
+    let said = stop_lines(&work).await;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].to, ["b-an1"]);
+    assert!(said[0].body.contains(&waiting()), "{}", said[0].body);
+    assert!(
+        said[0].body.contains(started.id.as_str()),
+        "{}",
+        said[0].body
+    );
+
+    let offered = card(&work, "offered").await;
+    let told = assign_live(&work, &offered, "b-an2", 1).await;
+    let running = start(&work, "b-an2", &told).await;
+    let back = rewrite(&work, &running, Some("b-an2"), waiting(), Vec::new())
+        .await
+        .expect("requeued");
+    let said = stop_lines(&work).await;
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said.iter().any(|l| l.to == ["b-an2"]), "{said:?}");
+    assert_eq!(back.record.started_by, None, "it is no longer running");
+    assert_eq!(
+        lines(&work, &offered).await.len(),
+        2,
+        "its line and the stop"
+    );
+
+    let unbegun = card(&work, "unbegun").await;
+    let told = assign_live(&work, &unbegun, "b-an3", 1).await;
+    rewrite(&work, &told, Some("b-an3"), waiting(), Vec::new())
+        .await
+        .expect("edited");
+    assert_eq!(stop_lines(&work).await.len(), 2, "not begun");
+
+    let (_, passing) = started_on(&work, "passing", "r0").await;
+    rewrite(&work, &passing, Some("r1"), waiting(), Vec::new())
+        .await
+        .expect("reassigned");
+    assert_eq!(stop_lines(&work).await.len(), 2, "the other line says it");
+}
+
+/// A session whose own write moved its own row's card made that stop, so a stop line
+/// would only tell it what it just did, under its old name too. Its next work still
+/// reaches it, and the stop is still spent.
+#[tokio::test]
+async fn a_session_moving_its_own_card_gets_no_stop_line_for_that_row() {
+    for by in ["b-an1", "old-name"] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open(&dir).await;
+        let (on, _) = started_on(&work, "doing", "b-an1").await;
+        let later = card(&work, "later").await;
+        let next = assign(&work, &later, Some("b-an1"), Some(5), Vec::new()).await;
+        let moved = work
+            .move_card(
+                &on,
+                Author::new("b-an1").expect("author"),
+                "done",
+                &columns(),
+            )
+            .await
+            .expect("moved");
+
+        let pushed = work
+            .queue_released(&moved.id, by, given().rules())
+            .await
+            .expect("released");
+        assert!(stop_lines(&work).await.is_empty(), "{by}");
+        assert_eq!(pushed.len(), 1, "{by}: {pushed:?}");
+        assert_eq!(pushed[0].id, next.id, "{by}");
+        assert_eq!(now(&work, &on).await.record.started_by, None, "{by}");
+    }
+}
+
+/// The silence is only for a session's own row on the card its own write released.
+/// Another session's duty on that card still hears, and so does a session whose write
+/// released some other card its running work waits on.
+#[tokio::test]
+async fn every_other_route_still_sends_a_stop_line() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let shared = card(&work, "shared").await;
+    let first = assign(&work, &shared, Some("b-an1"), Some(1), Vec::new()).await;
+    start(&work, "b-an1", &first).await;
+    let second = work
+        .assignment_set(
+            AssignmentSet {
+                duty: Some("second".to_owned()),
+                ..set_of(&shared.id, Some("b-an2"), Some(1), waiting(), Vec::new())
+            },
+            None,
+            quiet().rules(),
+            &known(),
+            &limits(),
+        )
+        .await
+        .expect("a second duty");
+    start(&work, "b-an2", &second).await;
+    let moved = work
+        .move_card(
+            &shared,
+            Author::new("b-an1").expect("author"),
+            "done",
+            &columns(),
+        )
+        .await
+        .expect("moved");
+    work.queue_released(&moved.id, "b-an1", given().rules())
+        .await
+        .expect("released");
+    let said = stop_lines(&work).await;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].to, ["b-an2"], "{said:?}");
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let gate = card_in(&work, "gate", "done").await;
+    let doing = card(&work, "doing").await;
+    let row = assign(&work, &doing, Some("b-an1"), Some(1), vec![gate.id.clone()]).await;
+    start(&work, "b-an1", &row).await;
+    let reopened = work
+        .move_card(
+            &gate,
+            Author::new("b-an1").expect("author"),
+            "backlog",
+            &columns(),
+        )
+        .await
+        .expect("moved");
+    work.queue_released(&reopened.id, "b-an1", given().rules())
+        .await
+        .expect("released");
+    let said = stop_lines(&work).await;
+    assert_eq!(said.len(), 1, "another card's release: {said:?}");
+    assert_eq!(said[0].to, ["b-an1"], "{said:?}");
+}
+
+/// A serve's look hands over a row with no offer once, saying truly what happened:
+/// its own event, by the session, about no node. A second look writes nothing.
+#[tokio::test]
+async fn a_look_hands_over_what_is_owed_once_and_says_what_happened() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let on = card(&work, "work").await;
+    let row = assign(&work, &on, Some("b-an1"), Some(1), Vec::new()).await;
+
+    let handed = work
+        .queue_owed_check("old-name", given().rules())
+        .await
+        .expect("look")
+        .expect("handed over");
+    assert_eq!(handed.id, row.id);
+    let offer = handed.record.offer.expect("offered");
+    assert_eq!(offer.cause, QueueTrigger::OwedCheck);
+    assert_eq!(offer.by, "b-an1");
+    let said = lines(&work, &on).await;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].to, ["b-an1"]);
+    assert_eq!(said[0].id, offer.line);
+    let event = event_of(&work, &said[0]).await;
+    assert_eq!(event.trigger, QueueTrigger::OwedCheck);
+    assert_eq!(event.by, "b-an1");
+    assert_eq!(event.source, None);
+
+    let mark = work.high_water().await.expect("mark");
+    let again = work
+        .queue_owed_check("b-an1", given().rules())
+        .await
+        .expect("look");
+    assert_eq!(again, None);
+    assert_eq!(
+        work.high_water().await.expect("mark"),
+        mark,
+        "no second line"
+    );
+}
+
+/// Work put in a session's hands already running with no line says so, and a row a
+/// newer line passed over is told again: the owed rule decides a look, as it does
+/// every other event.
+#[tokio::test]
+async fn a_look_goes_by_the_owed_rule_for_running_and_passed_over_work() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let running = card(&work, "running").await;
+    work.assignment_set(
+        set_of(&running.id, Some("b-an2"), Some(1), active(), Vec::new()),
+        None,
+        quiet().rules(),
+        &known(),
+        &limits(),
+    )
+    .await
+    .expect("set running");
+    let handed = work
+        .queue_owed_check("b-an2", given().rules())
+        .await
+        .expect("look")
+        .expect("told");
+    assert_eq!(
+        handed.record.offer.expect("offered").cause,
+        QueueTrigger::OwedCheck
+    );
+    let said = lines(&work, &running).await;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].body.contains("already started"), "{}", said[0].body);
+
+    let (lesser, better) = an_agent_told_of_lesser_then_better(&work).await;
+    let top = now(&work, &better).await;
+    let top = work
+        .assignment_report(
+            "b-an1",
+            &top.id,
+            top.version,
+            &active(),
+            None,
+            quiet().rules(),
+            &limits(),
+        )
+        .await
+        .expect("started");
+    work.assignment_report(
+        "b-an1",
+        &top.id,
+        top.version,
+        &finished(),
+        None,
+        quiet().rules(),
+        &limits(),
+    )
+    .await
+    .expect("finished, under a queue declaring no event");
+    assert_eq!(
+        lines(&work, &lesser).await.len(),
+        1,
+        "control: not told yet"
+    );
+    let handed = work
+        .queue_owed_check("b-an1", given().rules())
+        .await
+        .expect("look")
+        .expect("told again");
+    assert_eq!(handed.record.card, lesser.id);
+    assert_eq!(lines(&work, &lesser).await.len(), 2);
+}
+
+/// Each way a look owes nothing: it writes nothing, and reads no head. What the rows
+/// alone answer costs the rows alone. What needs a card or a blocker costs those, which
+/// is far less than the board.
+#[tokio::test]
+async fn a_look_with_nothing_owed_writes_nothing_and_reads_no_head() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    for index in 0..40 {
+        card(&work, &format!("pad-{index}")).await;
+    }
+    let told = card(&work, "told").await;
+    assign_live(&work, &told, "b-an1", 1).await;
+    started_on(&work, "started", "b-an2").await;
+    let on_hold = card(&work, "on-hold").await;
+    let row = assign(&work, &on_hold, Some("b-an3"), Some(1), Vec::new()).await;
+    rewrite(&work, &row, Some("b-an3"), held(), Vec::new())
+        .await
+        .expect("held");
+    let done = card(&work, "finished").await;
+    let row = assign(&work, &done, Some("r0"), Some(1), Vec::new()).await;
+    finish(&work, "r0", &row).await;
+    let unranked = card(&work, "unranked").await;
+    assign(&work, &unranked, Some("r3"), None, Vec::new()).await;
+    let gate = card(&work, "gate").await;
+    let blocked = card(&work, "blocked").await;
+    assign(&work, &blocked, Some("r1"), Some(1), vec![gate.id.clone()]).await;
+    let out = card_in(&work, "out", "backlog").await;
+    assign(&work, &out, Some("r2"), Some(1), Vec::new()).await;
+
+    let payload = || work.reader_payload_row_count().expect("the file's counter");
+    let marks = || {
+        work.reader_high_water_query_count()
+            .expect("the file's counter")
+    };
+    let commits = || work.cas_commit_count().expect("the file's counter");
+    let (rows_before, marks_before) = (payload(), marks());
+    work.head().await.expect("head");
+    let whole_board = payload() - rows_before;
+    assert!(marks() > marks_before, "control: a head reads its mark");
+
+    for (who, rows_alone) in [
+        ("b-an1", true),
+        ("b-an2", true),
+        ("b-an3", true),
+        ("r0", true),
+        ("r3", true),
+        ("r1", false),
+        ("r2", false),
+    ] {
+        let (rows, read_marks, wrote) = (payload(), marks(), commits());
+        let handed = work
+            .queue_owed_check(who, given().rules())
+            .await
+            .expect("look");
+        assert_eq!(handed, None, "{who}");
+        assert_eq!(commits(), wrote, "{who}: wrote nothing");
+        let cost = payload() - rows;
+        assert!(cost < whole_board / 2, "{who}: {cost} of {whole_board}");
+        if rows_alone {
+            assert_eq!(marks(), read_marks, "{who}: the rows alone");
+        }
+    }
+}
+
+/// An undeclared event and the queue's own name get nothing, however owed. A card out
+/// of sight gets no line, and with it back in sight the same look tells, the control.
+#[tokio::test]
+async fn a_look_sends_nothing_undeclared_or_out_of_reach() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let on = card(&work, "work").await;
+    let row = assign(&work, &on, Some("b-an1"), Some(1), Vec::new()).await;
+
+    let mut undeclared = given();
+    undeclared
+        .queue
+        .triggers
+        .retain(|t| *t != QueueTrigger::OwedCheck);
+    let mut renamed = given();
+    renamed.queue.writes_as = "b-an1".to_owned();
+    let hidden = hiding("ready");
+    for (what, rules) in [
+        ("undeclared", &undeclared),
+        ("the queue's name", &renamed),
+        ("out of sight", &hidden),
+    ] {
+        let handed = work
+            .queue_owed_check("b-an1", rules.rules())
+            .await
+            .expect("no failure");
+        assert_eq!(handed, None, "{what}");
+        assert_eq!(now(&work, &on).await.version, row.version, "{what}");
+        assert!(told_on(&work, &on, "b-an1").await.is_empty(), "{what}");
+    }
+
+    let person = Given {
+        sight: Sight::person(),
+        ..given()
+    };
+    let refused = work.queue_owed_check("b-an1", person.rules()).await;
+    assert!(
+        matches!(&refused, Err(WorkError::BadAssignment { .. })),
+        "{refused:?}"
+    );
+
+    work.queue_owed_check("b-an1", given().rules())
+        .await
+        .expect("look")
+        .expect("the control");
+    assert_eq!(told_on(&work, &on, "b-an1").await.len(), 1);
+}
+
+/// A look at `who` under the shipped queue.
+async fn look(work: &WorkGraph, who: &str) -> Option<Assignment> {
+    work.queue_owed_check(who, given().rules())
+        .await
+        .expect("look")
+}
+
+/// `row` was told by a look, in one line on `on`, and another look adds nothing.
+async fn told_by_a_look(work: &WorkGraph, who: &str, on: &WorkNode, row: &Assignment) {
+    let handed = look(work, who)
+        .await
+        .expect("told once its blocker finished");
+    assert_eq!(handed.id, row.id);
+    assert_eq!(
+        handed.record.offer.expect("offered").cause,
+        QueueTrigger::OwedCheck
+    );
+    assert_eq!(lines(work, on).await.len(), 1);
+    assert_eq!(look(work, who).await, None, "no second line");
+    assert_eq!(lines(work, on).await.len(), 1);
+}
+
+/// A blocker card reaching a releasing column frees the row, and no one else tells it
+/// when the move itself pushed nothing.
+#[tokio::test]
+async fn a_look_tells_a_row_whose_blocking_card_reached_a_released_column() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let gate = card(&work, "gate").await;
+    let on = card(&work, "held").await;
+    let row = assign(&work, &on, Some("b-an1"), Some(1), vec![gate.id.clone()]).await;
+    assert_eq!(
+        look(&work, "b-an1").await,
+        None,
+        "control: the gate is open"
+    );
+    work.move_card(&gate, orch(), "done", &columns())
+        .await
+        .expect("moved");
+    told_by_a_look(&work, "b-an1", &on, &row).await;
+}
+
+/// An answer frees the row a question held.
+#[tokio::test]
+async fn a_look_tells_a_row_whose_blocking_question_was_answered() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let asked_on = card(&work, "asked-on").await;
+    let question = work
+        .ask(
+            &asked_on.id,
+            NewQuestion {
+                key: "which".to_owned(),
+                author: orch(),
+                title: "Which?".to_owned(),
+                body: "which?".to_owned(),
+                refs: Vec::new(),
+                to: Vec::new(),
+                terminal: None,
+            },
+            &limits(),
+            &[],
+        )
+        .await
+        .expect("asked");
+    let on = card(&work, "held").await;
+    let row = assign(
+        &work,
+        &on,
+        Some("b-an1"),
+        Some(1),
+        vec![question.id.clone()],
+    )
+    .await;
+    assert_eq!(look(&work, "b-an1").await, None, "control: not answered");
+    work.answer(&question, orch(), "this")
+        .await
+        .expect("answered");
+    told_by_a_look(&work, "b-an1", &on, &row).await;
+}
+
+/// A finished duty frees the row it held, under a queue whose finish pushed nothing.
+#[tokio::test]
+async fn a_look_tells_a_row_whose_blocking_assignment_finished() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let first = card(&work, "first").await;
+    let blocker = assign(&work, &first, Some("b-an2"), Some(1), Vec::new()).await;
+    let on = card(&work, "held").await;
+    let row = assign(&work, &on, Some("b-an1"), Some(1), vec![blocker.id.clone()]).await;
+    assert_eq!(look(&work, "b-an1").await, None, "control: not finished");
+    let quietly = async |row: &Assignment, state: String| {
+        work.assignment_report(
+            "b-an2",
+            &row.id,
+            row.version,
+            &state,
+            None,
+            quiet().rules(),
+            &limits(),
+        )
+        .await
+        .expect("reported")
+    };
+    let started = quietly(&blocker, active()).await;
+    quietly(&started, finished()).await;
+    told_by_a_look(&work, "b-an1", &on, &row).await;
+}
+
+/// A step of a run holds its column in its body, so only its `step_of` edge says it
+/// stands in a releasing column. A step still open holds its row, the control.
+#[tokio::test]
+async fn a_look_tells_a_row_whose_blocking_step_stands_in_a_released_column() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let step = async |key: &str, column: &str| {
+        let run = work
+            .create(
+                hylla_work::NewWorkNode {
+                    kind: WorkNodeKind::Run,
+                    key: format!("run-{key}"),
+                    author: orch(),
+                    body: "wf".to_owned(),
+                    to: Vec::new(),
+                },
+                &[],
+            )
+            .await
+            .expect("run");
+        work.create(
+            hylla_work::NewWorkNode {
+                kind: WorkNodeKind::Card,
+                key: format!("run-{key}:{key}"),
+                author: orch(),
+                body: column.to_owned(),
+                to: Vec::new(),
+            },
+            &[(WorkEdgeKind::StepOf, run.id.clone())],
+        )
+        .await
+        .expect("step")
+    };
+    let open_step = step("open-step", "running").await;
+    let waits = card(&work, "waits").await;
+    assign(
+        &work,
+        &waits,
+        Some("b-an2"),
+        Some(1),
+        vec![open_step.id.clone()],
+    )
+    .await;
+    assert_eq!(
+        look(&work, "b-an2").await,
+        None,
+        "control: its step is open"
+    );
+
+    let done_step = step("done-step", "done").await;
+    let on = card(&work, "held").await;
+    let row = assign(
+        &work,
+        &on,
+        Some("b-an1"),
+        Some(1),
+        vec![done_step.id.clone()],
+    )
+    .await;
+    told_by_a_look(&work, "b-an1", &on, &row).await;
+}
+
+/// Two serves looking at once for one session send one line and one offer. Both read
+/// before either can write, forced by a rival's lock. The loser's write is refused as
+/// drift, and it reads again and finds nothing owed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_looks_racing_send_one_line_and_one_offer() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let rival = open(&dir).await;
+    let (first, second) = (given(), given());
+    for round in 0..5 {
+        let who = format!("r{round}");
+        let on = card(&work, &format!("race-{round}")).await;
+        assign(&work, &on, Some(&who), Some(1), Vec::new()).await;
+        let lock = HeldWriteLock::take(&dir.path().join("work.db"));
+        let release = async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            lock.release();
+        };
+        let (one, two, ()) = tokio::join!(
+            work.queue_owed_check(&who, first.rules()),
+            rival.queue_owed_check(&who, second.rules()),
+            release,
+        );
+        let won = match (
+            one.expect("a lost race reads again"),
+            two.expect("a lost race reads again"),
+        ) {
+            (Some(won), None) | (None, Some(won)) => won,
+            other => panic!("round {round}: exactly one tells: {other:?}"),
+        };
+        let said = lines(&work, &on).await;
+        assert_eq!(said.len(), 1, "round {round}: {said:?}");
+        let stands = now(&work, &on).await;
+        assert_eq!(stands.version, won.version, "round {round}");
+        assert_eq!(
+            stands.record.offer.expect("offered").line,
+            said[0].id,
+            "round {round}"
+        );
+    }
+}
+
+/// A look racing an orch hold, both reading before either can write. Whichever lands
+/// first, a row that ends held carries no line. A look that lands first refuses the
+/// hold as stale, so the hold was never over a row the line spoke of.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_look_racing_a_hold_sends_no_line_on_the_held_row() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let rival = open(&dir).await;
+    let rules = given();
+    for round in 0..5 {
+        let who = format!("r{round}");
+        let on = card(&work, &format!("race-{round}")).await;
+        let row = assign(&work, &on, Some(&who), Some(1), Vec::new()).await;
+        let lock = HeldWriteLock::take(&dir.path().join("work.db"));
+        let release = async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            lock.release();
+        };
+        let (hold, looked, ()) = tokio::join!(
+            rewrite(&rival, &row, Some(&who), held(), Vec::new()),
+            work.queue_owed_check(&who, rules.rules()),
+            release,
+        );
+        let looked = looked.expect("a lost race reads again");
+        match hold {
+            Ok(written) => {
+                assert_eq!(looked, None, "round {round}");
+                assert_eq!(written.record.state, held(), "round {round}");
+                assert_eq!(now(&work, &on).await.record.offer, None, "round {round}");
+                assert!(lines(&work, &on).await.is_empty(), "round {round}");
+            }
+            Err(AssignmentError::Stale { .. }) => {
+                let told = looked.expect("the look landed first");
+                assert_eq!(told.id, row.id, "round {round}");
+                assert_eq!(lines(&work, &on).await.len(), 1, "round {round}");
+            }
+            Err(other) => panic!("round {round}: {other:?}"),
+        }
+    }
+}
+
+/// A session that began a row holds its key already. Hiding the row when its card goes out
+/// of sight would leave it no word to stop and no way to say it finished. A row only
+/// waiting there is the control: the same steps leave its assignee nothing.
+#[tokio::test]
+async fn a_row_begun_stays_with_its_assignee_when_its_card_goes_out_of_sight() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    // A row starts only where work is handed out, so its card stood in sight then.
+    let column = given().queue.eligible_columns[0].clone();
+    let begun_on = card_in(&work, "begun-key", &column).await;
+    let row = assign(&work, &begun_on, Some("b-an1"), Some(1), Vec::new()).await;
+    let started = start(&work, "b-an1", &row).await;
+    let unbegun_on = card_in(&work, "unbegun-key", &column).await;
+    let unbegun = assign(&work, &unbegun_on, Some("b-an2"), Some(1), Vec::new()).await;
+    work.delete_card(&begun_on).await.expect("deleted");
+    work.delete_card(&unbegun_on).await.expect("deleted");
+    let hidden = hiding(&column);
+
+    let control = work
+        .queue_next("b-an2", hidden.rules())
+        .await
+        .expect("next");
+    assert!(
+        matches!(&control, NextWork::Waiting(rows) if rows.is_empty()),
+        "control: a row not begun leaves: {control:?}"
+    );
+    let refused = work
+        .assignment_report(
+            "b-an2",
+            &unbegun.id,
+            unbegun.version,
+            &active(),
+            None,
+            hidden.rules(),
+            &limits(),
+        )
+        .await
+        .expect_err("control: a report on a row not begun is refused");
+    assert!(
+        matches!(&refused, WorkError::BadAssignment { reason }
+            if reason.contains("holds no such assignment")),
+        "{refused:?}"
+    );
+
+    let read = work
+        .queue_next("b-an1", hidden.rules())
+        .await
+        .expect("next");
+    let current = match read {
+        NextWork::Waiting(rows) if rows.len() == 1 && rows[0].0.id == started.id => {
+            rows[0].0.clone()
+        }
+        other => panic!("the row stays: {other:?}"),
+    };
+    let done = work
+        .assignment_report(
+            "b-an1",
+            &current.id,
+            current.version,
+            &finished(),
+            None,
+            hidden.rules(),
+            &limits(),
+        )
+        .await
+        .expect("it can say it finished");
+    assert_eq!(done.record.state, finished());
+}
+
+/// A row on a card deleted from a column the reader may not see is nothing to its own
+/// assignee: no read returns it and a report on it reads as a report on no row, whatever
+/// version it names. A row deleted in sight stays, and the same row reads under a sight
+/// that takes in that column, the controls.
+#[tokio::test]
+async fn a_row_on_a_card_deleted_out_of_sight_is_nothing_to_its_assignee() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let secret = card_in(&work, "secret-key", "secret").await;
+    let hidden_row = assign(&work, &secret, Some("b-an1"), Some(1), Vec::new()).await;
+    let public = card_in(&work, "public-key", "backlog").await;
+    let shown_row = assign(&work, &public, Some("b-an1"), Some(2), Vec::new()).await;
+    work.delete_card(&secret).await.expect("deleted");
+    work.delete_card(&public).await.expect("deleted");
+    let lines_before = work
+        .head()
+        .await
+        .expect("head")
+        .ids_of(WorkNodeKind::Comment);
+
+    let hidden = hiding("secret");
+    let only_shown = |next: &NextWork| match next {
+        NextWork::Waiting(rows) => {
+            rows.len() == 1
+                && rows[0].0.id == shown_row.id
+                && matches!(rows[0].1, QueueWait::CardGone)
+        }
+        _ => false,
+    };
+    let read = work
+        .queue_next("b-an1", hidden.rules())
+        .await
+        .expect("next");
+    assert!(only_shown(&read), "{read:?}");
+    let free = work
+        .queue_available("b-an1", hidden.rules())
+        .await
+        .expect("available");
+    assert!(only_shown(&free), "{free:?}");
+    let seen = work
+        .queue_next("b-an1", given().rules())
+        .await
+        .expect("next");
+    assert!(
+        matches!(&seen, NextWork::Waiting(rows) if rows.len() == 2),
+        "control: in sight: {seen:?}"
+    );
+
+    let word = async |id: &NodeId, version: uuid::Uuid| {
+        work.assignment_report(
+            "b-an1",
+            id,
+            version,
+            &active(),
+            None,
+            hidden.rules(),
+            &limits(),
+        )
+        .await
+        .expect_err("refused")
+        .to_string()
+    };
+    let nothing = word(
+        &work
+            .id_for(WorkNodeKind::Assignment, "no-such-row")
+            .expect("an id"),
+        hidden_row.version,
+    )
+    .await;
+    assert_eq!(word(&hidden_row.id, hidden_row.version).await, nothing);
+    assert_eq!(
+        word(&hidden_row.id, uuid::Uuid::new_v4()).await,
+        nothing,
+        "a version cannot probe it"
+    );
+    assert_ne!(
+        word(&shown_row.id, shown_row.version).await,
+        nothing,
+        "control: a row it holds says why it cannot start"
+    );
+    assert_eq!(
+        work.head()
+            .await
+            .expect("head")
+            .ids_of(WorkNodeKind::Comment),
+        lines_before,
+        "no line went"
+    );
+}
+
+/// What only the queue's holder may do to a row that cannot be read, on a real file. A
+/// new version finishes it, carrying only what its id says. Its old bytes stay closed,
+/// the row reads from then on, and what waited on it is told by the release.
+#[allow(clippy::too_many_lines)]
+#[tokio::test]
+async fn a_bad_row_is_finished_by_its_holder_and_keeps_its_old_bytes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let on = card(&work, "bad-on").await;
+    let duty = "a.b/c";
+    let bad = work
+        .assignment_set(
+            AssignmentSet {
+                duty: Some(duty.to_owned()),
+                ..set_of(&on.id, Some("b-an1"), Some(1), waiting(), Vec::new())
+            },
+            None,
+            quiet().rules(),
+            &known(),
+            &limits(),
+        )
+        .await
+        .expect("written");
+    let other = card(&work, "other").await;
+    let good = assign(&work, &other, Some("b-an2"), Some(1), Vec::new()).await;
+    let waits_on = card(&work, "waits-on").await;
+    assign(
+        &work,
+        &waits_on,
+        Some("b-an3"),
+        Some(1),
+        vec![bad.id.clone()],
+    )
+    .await;
+    store_content(&dir, bad.id.as_str(), MISSING_ITS_TIME);
+    let rules = given();
+    let done = finished();
+
+    let refused = |outcome: Result<Option<Assignment>, WorkError>, what: &str| {
+        assert!(
+            matches!(outcome, Err(WorkError::BadAssignment { .. })),
+            "{what}: {outcome:?}"
+        );
+    };
+    refused(
+        work.repair_bad_row(&bad.id, &waiting(), orch(), rules.rules())
+            .await,
+        "a state that does not finish",
+    );
+    refused(
+        work.repair_bad_row(
+            &bad.id,
+            &done,
+            Author::new("b-an2").expect("author"),
+            rules.rules(),
+        )
+        .await,
+        "another writer",
+    );
+    let person = Given {
+        sight: Sight::person(),
+        ..given()
+    };
+    refused(
+        work.repair_bad_row(&bad.id, &done, orch(), person.rules())
+            .await,
+        "a person's sight",
+    );
+    let nothing = work
+        .id_for(WorkNodeKind::Assignment, "no-such-row")
+        .expect("an id");
+    for (what, id) in [
+        ("a row that reads", &good.id),
+        ("no row", &nothing),
+        ("a card", &on.id),
+    ] {
+        assert_eq!(
+            work.repair_bad_row(id, &done, orch(), rules.rules())
+                .await
+                .expect("one answer"),
+            None,
+            "{what}"
+        );
+    }
+    names_row(
+        &work
+            .queue_next("b-an2", rules.rules())
+            .await
+            .expect_err("control: the row still stops the queue"),
+        &bad,
+    );
+
+    let plain = rusqlite::Connection::open(dir.path().join("work.db")).expect("plain connection");
+    let open_bytes = |plain: &rusqlite::Connection| -> String {
+        plain
+            .query_row(
+                "SELECT content FROM nodes WHERE node_id = ?1 AND version_end IS NULL",
+                [bad.id.as_str()],
+                |row| row.get(0),
+            )
+            .expect("the open row")
+    };
+    let bytes = open_bytes(&plain);
+    let repaired = work
+        .repair_bad_row(&bad.id, &done, orch(), rules.rules())
+        .await
+        .expect("the repair")
+        .expect("the row");
+    assert_eq!(repaired.id, bad.id);
+    assert_eq!(repaired.record.card, on.id);
+    assert_eq!(repaired.record.duty.as_deref(), Some(duty));
+    assert_eq!(repaired.record.state, done);
+    for empty in [
+        &repaired.record.owner,
+        &repaired.record.assignee,
+        &repaired.record.note,
+        &repaired.record.held_by,
+        &repaired.record.started_by,
+    ] {
+        assert_eq!(empty, &None, "{repaired:?}");
+    }
+    assert_eq!(repaired.record.rank, None);
+    assert_eq!(repaired.record.offer, None);
+    assert!(repaired.record.blocked_by.is_empty());
+    assert_eq!(repaired.scope, "");
+    assert_eq!(repaired.author.as_str(), "orch");
+    assert_ne!(open_bytes(&plain), bytes, "a new version stands");
+    let at_bad_write: serde_json::Value = serde_json::from_str(&bytes).expect("still JSON");
+    assert!(
+        at_bad_write["assignment"].get("at").is_none(),
+        "control: these are the bytes that could not be read: {bytes}"
+    );
+    let mut closed_read = plain
+        .prepare("SELECT content FROM nodes WHERE node_id = ?1 AND version_end IS NOT NULL")
+        .expect("the read");
+    let closed: Vec<String> = closed_read
+        .query_map([bad.id.as_str()], |row| row.get(0))
+        .expect("the history")
+        .collect::<Result<_, _>>()
+        .expect("each version");
+    assert_eq!(closed, [bytes], "the old bytes stay, closed");
+
+    let read = work
+        .assignment(&on.id, Some(duty))
+        .await
+        .expect("it reads")
+        .expect("there");
+    assert_eq!(read, repaired);
+    assert_eq!(
+        work.repair_bad_row(&bad.id, &done, orch(), rules.rules())
+            .await
+            .expect("one answer"),
+        None,
+        "it reads now"
+    );
+    assert_eq!(next_id(&next_of(&work, "b-an2").await), &good.id);
+
+    assert_eq!(now(&work, &waits_on).await.record.offer, None, "not yet");
+    let told = work
+        .queue_released(&repaired.id, "orch", rules.rules())
+        .await
+        .expect("released");
+    assert_eq!(told.len(), 1, "{told:?}");
+    let offer = now(&work, &waits_on).await.record.offer.expect("told");
+    assert_eq!(offer.cause, QueueTrigger::Released);
+    assert_eq!(lines(&work, &waits_on).await.len(), 1);
+
+    let again = work
+        .assignment_set(
+            AssignmentSet {
+                duty: Some(duty.to_owned()),
+                ..set_of(&on.id, Some("b-an1"), Some(1), waiting(), Vec::new())
+            },
+            Some(read.version),
+            given().rules(),
+            &known(),
+            &limits(),
+        )
+        .await
+        .expect("an ordinary row from then on");
+    assert_eq!(again.record.assignee.as_deref(), Some("b-an1"));
+}
+
+/// One bad row stops no look: the session gets its work, and the look says which row
+/// it went without, so the serve can say so loudly.
+#[tokio::test]
+async fn a_bad_row_stops_no_look_and_the_look_names_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let on = card(&work, "work").await;
+    assign(&work, &on, Some("b-an1"), Some(1), Vec::new()).await;
+    let bad_on = card(&work, "bad-on").await;
+    let bad = assign(&work, &bad_on, Some("b-an2"), Some(1), Vec::new()).await;
+    store_content(&dir, bad.id.as_str(), MISSING_ITS_TIME);
+
+    let failed = work
+        .queue_owed_check("b-an1", given().rules())
+        .await
+        .expect_err("it names the row it went without");
+    names_row(&failed, &bad);
+    assert!(now(&work, &on).await.record.offer.is_some());
+    assert_eq!(lines(&work, &on).await.len(), 1);
+}
