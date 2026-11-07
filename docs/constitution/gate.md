@@ -353,9 +353,15 @@ keeps the slot; queue output and timeout errors name the PIDs with that slot fil
       refused connection) and for a poll that only the clock ended (`app/tests/real-app/webdriver.ts`).
     A wrong value after a stall is real: no report can tell it from a bug, so such a test is fixed
     to wait on what it checks.
-- Whether the recipe narrows a lane's e2e to its mapped specs (DL-602 item 1) is state: read
-  `xtask/src/gate_map.rs` and the recipe below. Until it does, whoever runs the gate narrows by hand
-  and names it in the result.
+- The map narrows a spec-only change (DL-602 item 1). When every e2e cause is a top-level
+  `app/tests/e2e/*.spec.ts`, `ci-job changed` runs those specs and the settled-summary ledger spec.
+  The ledger spec lists every spec file, so it always joins.
+  - The specs run at desktop width, on both the WebKit and the Chromium desktop projects.
+  - `board-poll` runs in the quiet config. `board-send` also runs in the stale config.
+  - Any shared path runs the whole tier: a helper, a file in a folder under `app/tests/e2e/`, a
+    config, a setup file, front-end source, the devserver, or a path the map cannot place.
+  - The plan prints the specs as `GATE_E2E_SPECS`. The recipe's `GATE_HEAVY=e2e` and plain
+    `ci-job e2e` stay whole.
 - **A tool suite re-runs only when it writes a whole case report** (`lanetest.run_cases`); today
   these are the four real-desktop suites (`lanes_declare`, `lanes_pair`, `lanes_click`,
   `lanes_real_tier`). A case is a timeout only when it raised `lanetest.BoundExpired`, with no
@@ -961,6 +967,16 @@ What the code cannot say for itself:
   names match it, so a rename changes what runs with no error. `ci-job lint` holds the name to a
   WebKit project of
   `app/playwright.config.ts`.
+  - Under `ci-job changed` with narrowed specs, the main line runs on two desktop-width
+    projects: `webkit-1280x800` and `desktop-1280x800` (Chromium). It adds one file filter per
+    listed spec, the settled-summary ledger spec included. Each project runs only the listed
+    files its own `testMatch` admits. If neither project admits any, Playwright fails with "No
+    tests found".
+  - `board-poll` never runs in the main config. It runs in `-c playwright.quiet.config.ts` on
+    `desktop-1280x800`. `board-send` also runs in `-c playwright.stale.config.ts` on
+    `desktop-1280x800`.
+  - A listed spec not on disk is named and dropped. The warm-entry configs run whole. The job
+    prints its narrowing first.
 - `e2e-full` is split into `E2E_FULL_SHARDS` hosted jobs, because the whole matrix on one 2-core
   runner does not fit in the 90-minute job limit. Each shard runs its part of every config
   (`--shard=<i>/<n>`, from `XTASK_CI_E2E_SHARD`); together they run every test. `e2e` is one
