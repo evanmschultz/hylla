@@ -257,6 +257,7 @@ fn build_safe_client(
     allow_private: bool,
     pinned: &[(String, Vec<IpAddr>)],
 ) -> Result<reqwest::Client, String> {
+    // No total, read or DNS deadline and no cancel yet; fix before AI chat is enabled; card a31-http-deadlines-before-chat-2026-11-07.
     let mut builder = reqwest::Client::builder().connect_timeout(Duration::from_secs(10));
     // Pin reqwest's resolver to the IPs we just classified. Without this,
     // reqwest's own DNS lookup could return a different (private/metadata) IP
@@ -284,6 +285,7 @@ fn build_safe_client(
         .map_err(|e| e.to_string())
 }
 
+// Redirect hops and the system proxy are not pinned or classified yet; fix before AI chat is enabled; card a32-redirect-proxy-before-chat-2026-11-07.
 /// A redirect is a new request the caller never classified, so it gets the
 /// same host checks the first request did.
 fn redirect_allowed(
