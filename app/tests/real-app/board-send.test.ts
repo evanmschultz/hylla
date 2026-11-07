@@ -2,7 +2,15 @@ import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+} from "vitest";
 import { cliEnv, serveFolder, workWrite, workWrites } from "../e2e/work-writes";
 import { WebDriver } from "./webdriver";
 
@@ -389,8 +397,101 @@ describe.skipIf(!declared)(
       );
     }
 
-    /** A card the orchestrator made, which the builder then commented on. */
-    function mint(what: string): { key: string; id: string } {
+    type ObservedNotice = { notice: Record<string, unknown>; count: number };
+    const expectedNotices = new Map<string, Record<string, unknown>>();
+    const expectedFixtureNotices = new Map<string, Record<string, unknown>>();
+    const matchingAutomaticNotices = (
+      notices: ObservedNotice[],
+      expected: Record<string, unknown>,
+    ) =>
+      notices.filter(({ notice }) =>
+        [
+          "questionId",
+          "source",
+          "agent",
+          "kind",
+          "title",
+          "tabId",
+          "leafId",
+        ].every((field) => notice[field] === expected[field]),
+      );
+
+    const observedNotices = () =>
+      wd.nativeInput(
+        path.join(DATA as string, "comment-notice-observation.json"),
+        { kind: "observed_notices" },
+      );
+
+    async function commentNotice(
+      commentId: string,
+      author: string,
+      title: string,
+      kind: "comment" | "question" = "comment",
+    ): Promise<void> {
+      const expected = {
+        questionId: commentId,
+        source: "terminal",
+        kind,
+        agent: author,
+        title,
+        tabId: 0,
+        leafId: 0,
+      };
+      expectedNotices.set(commentId, expected);
+      await wd.until(`persisted notice for ${commentId}`, async () => {
+        const report = await observedNotices();
+        if (report.error || !Array.isArray(report.notices))
+          throw new Error(
+            `Malformed notice observation: ${JSON.stringify(report)}`,
+          );
+        const matching = matchingAutomaticNotices(
+          report.notices as ObservedNotice[],
+          expected,
+        );
+        if (matching.length === 0) return null;
+        expect(matching).toHaveLength(1);
+        expect(matching[0].count).toBe(1);
+        expect(matching[0].notice).toMatchObject(expected);
+        expect(matching[0].notice.origin).toEqual(expect.any(String));
+        expect(matching[0].notice.id).toEqual(expect.any(String));
+        expectedNotices.set(commentId, {
+          ...expected,
+          origin: matching[0].notice.origin,
+        });
+        return true;
+      });
+    }
+
+    async function questionNotice(
+      cardId: unknown,
+      questionId: unknown,
+    ): Promise<void> {
+      expect(cardId).toEqual(expect.any(String));
+      expect(questionId).toEqual(expect.any(String));
+      const read = await wd.invoke("hylla_kanban_card", { cardId });
+      if (!("ok" in read)) throw new Error(JSON.stringify(read));
+      const card = (
+        read.ok as {
+          free_card: {
+            questions: { id: string; author: string; title: string | null }[];
+          };
+        }
+      ).free_card;
+      const questions = card.questions.filter(
+        (question) => question.id === questionId,
+      );
+      expect(questions).toHaveLength(1);
+      const question = questions[0];
+      await commentNotice(
+        question.id,
+        question.author,
+        question.title || "A new question",
+        "question",
+      );
+    }
+
+    /** A seed must finish notifying before the next case can observe metadata. */
+    async function mint(what: string): Promise<{ key: string; id: string }> {
       const key = `realapp-send-${what}-${stamp}`;
       const card = workWrite("hylla_card_create", {
         card_id: key,
@@ -399,7 +500,7 @@ describe.skipIf(!declared)(
         title: `Real app send ${what}`,
         body: "Minted by board-send.test.ts.",
       }) as { node_id: string };
-      workWrites(
+      const [comment] = workWrites(
         [
           [
             "hylla_card_comment",
@@ -407,7 +508,9 @@ describe.skipIf(!declared)(
           ],
         ],
         { cardKey: key, agentId: BUILDER },
-      );
+      ) as { node_id: string }[];
+      expect(comment.node_id).toEqual(expect.any(String));
+      await commentNotice(comment.node_id, BUILDER, `Real app send ${what}`);
       return { key, id: card.node_id };
     }
 
@@ -427,6 +530,79 @@ describe.skipIf(!declared)(
       );
     }, 120_000);
 
+    beforeEach(async () => {
+      expectedNotices.clear();
+      expectedFixtureNotices.clear();
+      await wd.until(
+        "the notice bridge's first successful board read",
+        async () =>
+          (await wd.run<boolean>(
+            'return document.documentElement.hasAttribute("data-notices-baseline-ready")',
+          ))
+            ? true
+            : null,
+      );
+      expect(
+        await wd.nativeInput(
+          path.join(DATA as string, "comment-notice-observation.json"),
+          { kind: "observe_notices", limit: 256 },
+        ),
+      ).toEqual({ armed: true });
+    }, 40_000);
+
+    afterEach(async () => {
+      try {
+        const report = await observedNotices();
+        if (report.error || !Array.isArray(report.notices))
+          throw new Error(
+            `Malformed notice observation: ${JSON.stringify(report)}`,
+          );
+        const notices = report.notices as ObservedNotice[];
+        console.log(
+          "persisted notice identities",
+          notices.map(({ notice, count }) => ({
+            id: notice.id,
+            title: notice.title,
+            questionId: notice.questionId,
+            count,
+          })),
+        );
+        for (const { notice, count } of notices) {
+          expect(count, `persistence count for notice ${notice.id}`).toBe(1);
+        }
+        for (const [identity, expected] of expectedNotices) {
+          const matching = matchingAutomaticNotices(notices, expected);
+          expect(
+            matching,
+            `successful persistence for ${identity}`,
+          ).toHaveLength(1);
+          expect(matching[0].count, `persistence count for ${identity}`).toBe(
+            1,
+          );
+          expect(matching[0].notice).toMatchObject(expected);
+        }
+        for (const [identity, expected] of expectedFixtureNotices) {
+          const matching = notices.filter(
+            ({ notice }) => notice.id === identity,
+          );
+          expect(matching, `explicit fixture notice ${identity}`).toHaveLength(
+            1,
+          );
+          expect(matching[0].count).toBe(1);
+          expect(matching[0].notice).toMatchObject(expected);
+        }
+      } finally {
+        expectedNotices.clear();
+        expectedFixtureNotices.clear();
+        expect(
+          await wd.nativeInput(
+            path.join(DATA as string, "comment-notice-observation.json"),
+            { kind: "stop_observing_notices" },
+          ),
+        ).toEqual({ stopped: true });
+      }
+    });
+
     afterAll(async () => {
       channel?.stop();
       await wd?.close();
@@ -436,7 +612,7 @@ describe.skipIf(!declared)(
 
     it("keeps a long refused-retry reason in the native safety scroll region", async () => {
       // UI handling of uncertain transport, not commit uncertainty: the armed first call writes nothing.
-      const card = mint("long-retry-reason");
+      const card = await mint("long-retry-reason");
       const text = `Long native retry ${stamp}`;
       const names = Array.from(
         { length: 80 },
@@ -456,6 +632,7 @@ describe.skipIf(!declared)(
           result.structuredContent ??
           JSON.parse(result.content?.[0]?.text ?? "null");
         expect(proposal.status).toBe("waiting_for_approval");
+        await questionNotice(proposal.card_node_id, proposal.question_id);
         const answer = await wd.invoke("hylla_card_answer", {
           request: {
             card_id: proposal.card_node_id,
@@ -584,7 +761,7 @@ describe.skipIf(!declared)(
     }, 180_000);
 
     it("keeps an uncertain comment while its thread read is held and recovers on release", async () => {
-      const card = mint("uncertain-retry");
+      const card = await mint("uncertain-retry");
       await openCard(card.id, "kanban-comment-form");
       const before = await wd.invoke("hylla_board_sync_settings");
       if (!("ok" in before)) throw new Error(JSON.stringify(before));
@@ -614,6 +791,7 @@ describe.skipIf(!declared)(
           typeof proposal.question_id !== "string"
         )
           throw new Error(JSON.stringify(proposal));
+        await questionNotice(proposal.card_node_id, proposal.question_id);
         const approved = await wd.invoke("hylla_card_answer", {
           request: {
             card_id: proposal.card_node_id,
@@ -1138,7 +1316,7 @@ describe.skipIf(!declared)(
       moved = false,
       forbidden = false,
     ) {
-      const card = mint(
+      const card = await mint(
         `failed-thread-${isolated}${moved ? "-moved" : ""}${forbidden ? "-forbidden" : ""}`,
       );
       await openCard(card.id, "kanban-comment-form");
@@ -1237,7 +1415,7 @@ describe.skipIf(!declared)(
             ).toBe(true);
           };
           if (isolated) await metadataFence("start");
-          workWrites(
+          const [comment] = workWrites(
             [
               [
                 "hylla_card_comment",
@@ -1245,7 +1423,8 @@ describe.skipIf(!declared)(
               ],
             ],
             { cardKey: card.key, agentId: BUILDER },
-          );
+          ) as { node_id: string }[];
+          expect(comment.node_id).toEqual(expect.any(String));
           expect(
             await observeHost(
               async () =>
@@ -1288,6 +1467,17 @@ describe.skipIf(!declared)(
             if (!ownRead.comments.length)
               throw new Error("Missing committed fixture comment identity");
             fixtureNotice = await wd.run<string>("return crypto.randomUUID()");
+            expectedFixtureNotices.set(fixtureNotice, {
+              id: fixtureNotice,
+              questionId: ownRead.comments[0].id,
+              source: "terminal",
+              agent: BUILDER,
+              kind: "comment",
+              title: "Recovery fixture notice",
+              tabId: 0,
+              leafId: 0,
+              origin: null,
+            });
             const added = await wd.invoke("hylla_bell_add", {
               notice: {
                 id: fixtureNotice,
@@ -1402,6 +1592,11 @@ describe.skipIf(!declared)(
               )
               .then((ok) => (ok ? true : null)),
           );
+          await commentNotice(
+            comment.node_id,
+            BUILDER,
+            `Real app send failed-thread-${isolated}${moved ? "-moved" : ""}${forbidden ? "-forbidden" : ""}`,
+          );
           const markAtRecovery = await wd.invoke("hylla_kanban_board_mark");
           if (!("ok" in markAtRecovery))
             throw new Error(JSON.stringify(markAtRecovery));
@@ -1498,6 +1693,13 @@ describe.skipIf(!declared)(
               }),
             );
             await metadataFence("stop");
+            if (offender) {
+              await commentNotice(
+                offender.id,
+                BUILDER,
+                `Real app send failed-thread-${isolated}-moved-forbidden`,
+              );
+            }
           }
         } finally {
           if (moved) {
@@ -1530,7 +1732,7 @@ describe.skipIf(!declared)(
     }
 
     it("keeps a long definite refusal capped with Send reachable", async () => {
-      const card = mint("long-refusal");
+      const card = await mint("long-refusal");
       const text = `Retained definite refusal ${stamp}`;
       const unknownNames = Array.from(
         { length: 40 },
@@ -1718,7 +1920,7 @@ describe.skipIf(!declared)(
     }, 180_000);
 
     it("keeps a real draft clash whole in narrow layouts", async () => {
-      const card = mint("draft-clash");
+      const card = await mint("draft-clash");
       await openCard(card.id, "kanban-comment-form");
       const originalSize = await wd.size();
       const mine = `Local draft ${stamp}`;
@@ -1808,7 +2010,7 @@ describe.skipIf(!declared)(
     }, 180_000);
 
     it("starts the comment box at the card's own recipients, and the card says Delivered, then Received once acknowledged", async () => {
-      const card = mint("comment");
+      const card = await mint("comment");
       await openCard(card.id, "kanban-comment-form");
       // The orchestrator's card names no one, so a reply starts with its
       // author ticked (card 98ade94c item 4).
@@ -1880,7 +2082,7 @@ describe.skipIf(!declared)(
       const short = `realapp-valv${stamp}`;
       const other = await Channel.start(short);
       try {
-        const card = mint("accent");
+        const card = await mint("accent");
         await openCard(card.id, "kanban-comment-form");
         await startsWithOrchestrator();
         const inThread = (text: string) =>
@@ -1949,7 +2151,7 @@ describe.skipIf(!declared)(
     }, 180_000);
 
     it("Respond addresses one, Respond all the others who wrote, and the Tab order runs entry, Respond, then each chip's ×, Add and the box", async () => {
-      const card = mint("respond");
+      const card = await mint("respond");
       await openCard(card.id, "kanban-comment-form");
       const built = `[...document.querySelectorAll('[data-testid="kanban-card-detail"] [data-entry-id]')].find((x) => (x.textContent ?? "").includes("Built it."))`;
 
@@ -2115,7 +2317,7 @@ describe.skipIf(!declared)(
     }, 180_000);
 
     it("Respond all, then Expand: the board moves to the main area with who it goes to and the text kept", async () => {
-      const card = mint("expand");
+      const card = await mint("expand");
       await openCard(card.id, "kanban-comment-form");
       const built = `[...document.querySelectorAll('[data-testid="kanban-card-detail"] [data-entry-id]')].find((x) => (x.textContent ?? "").includes("Built it."))`;
       await mark(
@@ -2284,12 +2486,13 @@ describe.skipIf(!declared)(
         title: "Real app send ask",
         body: "Minted by board-send.test.ts.",
       }) as { node_id: string };
-      workWrite("hylla_question_ask", {
+      const question = workWrite("hylla_question_ask", {
         card_id: key,
         author: BUILDER,
         title: "Ship it?",
         body: "Say yes or no.",
-      });
+      }) as { node_id: string };
+      await commentNotice(question.node_id, BUILDER, "Ship it?", "question");
       await openCard(asked.node_id, "kanban-answer-form");
       await wd.until("the reply's To", async () =>
         JSON.stringify(await chips("kanban-answer-form")) ===

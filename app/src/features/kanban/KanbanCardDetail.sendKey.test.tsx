@@ -265,12 +265,18 @@ async function link(form: HTMLElement, title: string): Promise<void> {
     name: "Link to",
   })) as HTMLInputElement;
   fireEvent.change(input, { target: { value: title } });
-  await waitFor(() =>
+  // The same title can be on the old page while this query still waits.
+  await waitFor(() => {
+    expect(
+      within(form)
+        .getByRole("listbox", { name: "What you can link" })
+        .getAttribute("aria-busy"),
+    ).not.toBe("true");
     expect(
       document.getElementById(input.getAttribute("aria-activedescendant") ?? "")
         ?.textContent,
-    ).toContain(title),
-  );
+    ).toContain(title);
+  });
   fireEvent.keyDown(input, { key: "Enter" });
   await waitFor(() =>
     expect(

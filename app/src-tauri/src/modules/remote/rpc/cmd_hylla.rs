@@ -1604,6 +1604,43 @@ mod tests {
                 "a card not on the board reads empty: {r:?}"
             );
             pairs.push(("hylla_kanban_card", r, d));
+            let work = hylla::test_runner_work(root.path()).await;
+            let card = work
+                .create_card(
+                    hylla_fe_api::NewCard {
+                        key: "viewed-parity".into(),
+                        author: hylla_fe_api::Author::new("orch").expect("author"),
+                        title: "Shown".into(),
+                        column: "ready".into(),
+                        body: "Actual body".into(),
+                        to: vec![hylla::DEVELOPER.into()],
+                    },
+                    &hylla_fe_api::DeclaredColumns::new(["ready"]).expect("columns"),
+                )
+                .await
+                .expect("viewed parity card");
+            let viewed = json!({"card_id": card.id, "item_ids": [card.id]});
+            let mark = work.high_water().await.expect("before viewed");
+            let r = p
+                .call("hylla_card_viewed", json!({"request": viewed}))
+                .await;
+            let d = seen(settings_cmds::hylla_card_viewed(st(), from(&viewed)).await);
+            assert_eq!(
+                r.as_ref().map(|v| v["received"].clone()),
+                Ok(json!([card.id]))
+            );
+            pairs.push(("hylla_card_viewed", r, d));
+            let receipts = work
+                .receipts_of(std::slice::from_ref(&card.id))
+                .await
+                .expect("viewed receipts");
+            assert_eq!(receipts[&card.id].len(), 1);
+            assert_eq!(receipts[&card.id][0].to, hylla::DEVELOPER);
+            assert_eq!(
+                receipts[&card.id][0].stage,
+                hylla_work::ReceiptStage::Received
+            );
+            assert_eq!(work.high_water().await.expect("after viewed"), mark);
             // The lazy board's reads: the light list, the Archived lane on
             // opening, and how often to ask; the phone's answers are the desktop's.
             let whole = json!({"since": 0});

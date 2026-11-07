@@ -1,4 +1,8 @@
-import type { KanbanBoard, KanbanBoardChanges } from "@/lib/hylla";
+import type {
+  KanbanBoard,
+  KanbanBoardChanges,
+  KanbanReceipt,
+} from "@/lib/hylla";
 import { describe, expect, it } from "vitest";
 import vectors from "./board-sync-vectors.json";
 import { applyChanges, boardDigest, boardOf, digestOf } from "./boardSync";
@@ -24,7 +28,7 @@ describe("the test desktop's board answers", () => {
   });
 
   it("merges receipt replacements for every item kind and prunes removed cards", () => {
-    const receipt = {
+    const receipt: KanbanReceipt = {
       to: "developer",
       stage: "received",
       at: "2026-11-06T00:00:00Z",
@@ -62,7 +66,7 @@ describe("the test desktop's board answers", () => {
     ];
     for (const card of cards) {
       for (const entry of [
-        card,
+        ...("run_id" in card ? [] : [card]),
         ...card.comments,
         ...card.outcomes,
         ...card.questions.flatMap((question) => [

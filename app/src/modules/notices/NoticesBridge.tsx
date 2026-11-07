@@ -305,6 +305,12 @@ export function NoticesBridge({
           if (!drafted.has(c.id)) onComment(c, ctxRef);
         }
         knownComments = new Set(comments.map((c) => c.id));
+        if (alive) {
+          document.documentElement.setAttribute(
+            "data-notices-baseline-ready",
+            "",
+          );
+        }
       } catch (e) {
         if (known === null) failedBeforeBaseline = true;
         console.error("[hylla] notices: reading the board failed:", e);
@@ -315,6 +321,7 @@ export function NoticesBridge({
     const changed = listen(NOTICES_CHANGED_EVENT, () => void tick());
     return () => {
       alive = false;
+      document.documentElement.removeAttribute("data-notices-baseline-ready");
       if (timer !== undefined) clearTimeout(timer);
       void changed.then((stop) => stop()).catch(() => undefined);
     };

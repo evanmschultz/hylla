@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use background::free_port;
 pub use background::Reaped;
+use futures_util::FutureExt;
 
 /// This package's dir as the test runner names it (`background::manifest_dir`).
 pub fn manifest_dir() -> std::path::PathBuf {
@@ -659,6 +660,16 @@ async fn require_visible(app: &RealApp, test: &str) {
     }
 }
 
+pub fn isolated_recovery_cases(specs: &[&str], case: Option<&str>) -> usize {
+    if case.is_some_and(|name| name.contains("isolated=true")) {
+        1
+    } else if case.is_none() && specs.contains(&"tests/real-app/board-send.test.ts") {
+        3
+    } else {
+        0
+    }
+}
+
 async fn run_specs_in(
     test: &str,
     specs: &[&str],
@@ -675,7 +686,8 @@ async fn run_specs_in(
     // The specs open a session of their own.
     let base = app.base().to_owned();
     let mut running = app.end().await;
-    let metadata_observer = if case.is_some_and(|name| name.contains("isolated=true")) {
+    let isolated_cases = isolated_recovery_cases(specs, case);
+    let metadata_observer = if isolated_cases > 0 {
         let mut declaration = hylla_config::Cascade::new();
         for defaults in [
             hylla_config::STORAGE_WRITE_DEFAULTS_TOML,
@@ -685,33 +697,75 @@ async fn run_specs_in(
         }
         let path = camino::Utf8PathBuf::from_path_buf(data.join("work.db"))
             .expect("owned observer work path");
-        let graph = hylla_work::WorkGraph::open_at(&path, &declaration)
-            .await
-            .expect("live metadata observer graph");
-        let (finished, receiver) = tokio::sync::oneshot::channel();
+        let (finished, mut receiver) = tokio::sync::oneshot::channel();
         let data = data.to_owned();
         Some((
             finished,
-            tokio::spawn(recovery_oracle::collect_metadata(graph, data, receiver)),
+            tokio::spawn(async move {
+                let mut intervals = Vec::new();
+                for _ in 0..isolated_cases {
+                    let observe = async {
+                        // Each stop fence belongs to one case, not the next interval.
+                        loop {
+                            match std::fs::read_to_string(data.join("recovery-metadata-phase")) {
+                                Ok(phase) if phase == "start" => break,
+                                Ok(_) => {}
+                                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                                Err(error) => panic!("metadata observation phase: {error}"),
+                            }
+                            tokio::time::sleep(Duration::from_millis(1)).await;
+                        }
+                        let graph = hylla_work::WorkGraph::open_at(&path, &declaration)
+                            .await
+                            .expect("live metadata observer graph");
+                        let (_stop, stopped) = tokio::sync::oneshot::channel();
+                        let checkpoints =
+                            recovery_oracle::collect_metadata(graph, data.clone(), stopped).await;
+                        let evidence: serde_json::Value = serde_json::from_slice(
+                            &std::fs::read(data.join("isolated-recovery-evidence.json"))
+                                .expect("isolated observation evidence"),
+                        )
+                        .expect("typed evidence JSON");
+                        (evidence, checkpoints)
+                    };
+                    tokio::select! {
+                        interval = observe => intervals.push(interval),
+                        _ = &mut receiver => panic!("actual recovery omitted metadata fences"),
+                    }
+                }
+                intervals
+            }),
         ))
     } else {
         None
     };
-    let ran = Specs {
+    let run = Specs {
         test,
         specs,
         bin: &bin,
         data,
         env,
         writer,
-    }
-    .run_selected(&base, running.home(), case)
-    .await;
+    };
+    let ran = std::panic::AssertUnwindSafe(run.run_selected(&base, running.home(), case))
+        .catch_unwind()
+        .await;
     // A spec that timed out on an app that had died would otherwise read as
     // the page's fault.
     let still = running.alive();
     let gone = (!still && ending == Ending::Runs).then(|| running.exit_report());
     running.stop();
+    // Join even after setup failure so no collector outlives its owned app or data.
+    let intervals = if let Some((finished, observer)) = metadata_observer {
+        let _ = finished.send(()); // A completed collector has already closed the receiver.
+        Some(observer.await)
+    } else {
+        None
+    };
+    let ran = match ran {
+        Ok(ran) => ran,
+        Err(payload) => std::panic::resume_unwind(payload),
+    };
     if let Some(gone) = gone {
         panic!("while the specs ran, {gone}");
     }
@@ -719,89 +773,105 @@ async fn run_specs_in(
         !(still && ending == Ending::Quits),
         "{test}: the specs were to end the app, and it still ran"
     );
-    let checkpoints = if let Some((finished, observer)) = metadata_observer {
-        let _ = finished.send(()); // The collector may already have acknowledged its stop fence.
-        Some(observer.await.expect("live metadata collection failed"))
-    } else {
-        None
-    };
     // Browser/setup failures cannot satisfy the negative observer control.
     if let Some(case) = case {
         ran.check_case(specs[0], case);
     } else {
         ran.check();
     }
-    if case.is_some_and(|name| name.contains("isolated=true")) {
-        let mut declaration = hylla_config::Cascade::new();
-        declaration.push(
-            hylla_config::Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML)
-                .expect("storage defaults"),
+    if let Some(intervals) = intervals {
+        let intervals = intervals.expect("live metadata collection failed");
+        assert_eq!(
+            intervals.len(),
+            isolated_cases,
+            "isolated recovery intervals"
         );
-        declaration.push(
-            hylla_config::Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML)
-                .expect("work defaults"),
-        );
-        let path =
-            camino::Utf8PathBuf::from_path_buf(data.join("work.db")).expect("owned work path");
-        let graph = hylla_work::WorkGraph::open_at(&path, &declaration)
-            .await
-            .expect("owned diagnostic graph");
-        let evidence: serde_json::Value = serde_json::from_slice(
-            &std::fs::read(data.join("isolated-recovery-evidence.json"))
-                .expect("isolated observation evidence"),
-        )
-        .expect("typed evidence JSON");
-        if case.is_some_and(|name| name.contains("across fixture notice")) {
+        for (index, (evidence, checkpoints)) in intervals.into_iter().enumerate() {
+            let forbidden = case.map_or(index == 2, |name| {
+                name.contains("with a forbidden committed comment")
+            });
+            let held = case.map_or(index > 0, |name| name.contains("across fixture notice"));
             assert_eq!(
-                evidence.get("hold_error"),
-                Some(&serde_json::Value::Null),
-                "native hold evidence overflow or collection failure"
+                evidence.get("offender").is_some(),
+                forbidden,
+                "negative control identity"
             );
-            let hold: Vec<comment_hold::Evidence> =
-                serde_json::from_value(evidence["hold"].clone()).expect("native hold evidence");
-            println!("native recovery hold evidence: {}", evidence["hold"]);
-            comment_hold::require_explicit_release(
-                &hold,
-                evidence["card"].as_str().expect("fixture card"),
-                evidence["hold_id"].as_str().expect("fixture hold"),
-            )
-            .expect("native explicit release cause");
-        }
-        let forbidden =
-            case.is_some_and(|name| name.contains("with a forbidden committed comment"));
-        if forbidden {
-            recovery_oracle::require_committed_offender(&graph, &evidence).await;
-        }
-        let offender = evidence["offender"]["id"].as_str().map(str::to_owned);
-        // Keep the actual observer call shared: omitting it must make the negative fail.
-        let checkpoints = checkpoints.expect("isolated live metadata checkpoints");
-        let observed = tokio::spawn(async move {
-            recovery_oracle::check_recovery_with_checkpoints(&graph, &evidence, &checkpoints).await;
-        })
-        .await;
-        if forbidden {
-            let rejected = observed.expect_err("observer accepted forbidden committed change");
-            assert!(
-                rejected.is_panic(),
-                "observer task did not panic: {rejected}"
+            assert_eq!(
+                evidence.get("hold_id").is_some(),
+                held,
+                "native hold identity"
             );
-            let payload = rejected.into_panic();
-            let text = payload
-                .downcast_ref::<String>()
-                .map(String::as_str)
-                .or_else(|| payload.downcast_ref::<&str>().copied())
-                .expect("observer assertion text");
-            assert!(
-                text.contains("non-Notice added during recovery")
-                    && text.contains(offender.as_deref().expect("offender identity")),
-                "unexpected observer rejection: {text}"
-            );
-        } else if let Err(error) = observed {
-            if error.is_panic() {
-                std::panic::resume_unwind(error.into_panic());
-            }
-            panic!("observer task failed: {error}");
+            check_isolated_recovery(data, evidence, checkpoints).await;
         }
+    }
+}
+
+async fn check_isolated_recovery(
+    data: &Path,
+    evidence: serde_json::Value,
+    checkpoints: Vec<recovery_oracle::MetadataCheckpoint>,
+) {
+    let mut declaration = hylla_config::Cascade::new();
+    declaration.push(
+        hylla_config::Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML)
+            .expect("storage defaults"),
+    );
+    declaration.push(
+        hylla_config::Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML)
+            .expect("work defaults"),
+    );
+    let path = camino::Utf8PathBuf::from_path_buf(data.join("work.db")).expect("owned work path");
+    let graph = hylla_work::WorkGraph::open_at(&path, &declaration)
+        .await
+        .expect("owned diagnostic graph");
+    if evidence.get("hold_id").is_some() {
+        assert_eq!(
+            evidence.get("hold_error"),
+            Some(&serde_json::Value::Null),
+            "native hold evidence overflow or collection failure"
+        );
+        let hold: Vec<comment_hold::Evidence> =
+            serde_json::from_value(evidence["hold"].clone()).expect("native hold evidence");
+        println!("native recovery hold evidence: {}", evidence["hold"]);
+        comment_hold::require_explicit_release(
+            &hold,
+            evidence["card"].as_str().expect("fixture card"),
+            evidence["hold_id"].as_str().expect("fixture hold"),
+        )
+        .expect("native explicit release cause");
+    }
+    let forbidden = evidence.get("offender").is_some();
+    if forbidden {
+        recovery_oracle::require_committed_offender(&graph, &evidence).await;
+    }
+    let offender = evidence["offender"]["id"].as_str().map(str::to_owned);
+    // Keep the actual observer call shared: omitting it must make the negative fail.
+    let observed = tokio::spawn(async move {
+        recovery_oracle::check_recovery_with_checkpoints(&graph, &evidence, &checkpoints).await;
+    })
+    .await;
+    if forbidden {
+        let rejected = observed.expect_err("observer accepted forbidden committed change");
+        assert!(
+            rejected.is_panic(),
+            "observer task did not panic: {rejected}"
+        );
+        let payload = rejected.into_panic();
+        let text = payload
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| payload.downcast_ref::<&str>().copied())
+            .expect("observer assertion text");
+        assert!(
+            text.contains("non-Notice added during recovery")
+                && text.contains(offender.as_deref().expect("offender identity")),
+            "unexpected observer rejection: {text}"
+        );
+    } else if let Err(error) = observed {
+        if error.is_panic() {
+            std::panic::resume_unwind(error.into_panic());
+        }
+        panic!("observer task failed: {error}");
     }
 }
 
@@ -1029,6 +1099,25 @@ impl Ran {
             "{passed} of {total} passed; every one must run and pass"
         );
         for spec in &specs {
+            if spec == "tests/real-app/board-send.test.ts" {
+                let files = summary["testResults"].as_array().expect("spec results");
+                let file = files
+                    .iter()
+                    .find(|file| {
+                        file["name"]
+                            .as_str()
+                            .is_some_and(|name| name.ends_with(spec))
+                    })
+                    .expect("board-send result");
+                assert_eq!(
+                    file["assertionResults"]
+                        .as_array()
+                        .expect("board-send cases")
+                        .len(),
+                    14,
+                    "board-send must run all 14 causal-fenced cases"
+                );
+            }
             assert!(
                 summary["testResults"].as_array().is_some_and(|files| files
                     .iter()

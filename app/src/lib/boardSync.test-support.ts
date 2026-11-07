@@ -124,7 +124,7 @@ export function wholeChanges(
   const receiptMetadata = Object.fromEntries(
     [...board.free_cards, ...board.cards]
       .flatMap((card) => [
-        card,
+        { id: card.id, receipts: "run_id" in card ? [] : card.receipts },
         ...card.comments,
         ...card.outcomes,
         ...card.questions.flatMap((question) => [

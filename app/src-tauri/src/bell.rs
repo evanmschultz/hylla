@@ -121,7 +121,10 @@ pub(crate) async fn add(
         })
         .await
         .map_err(|e| e.to_string())?;
-    Ok(notice.into())
+    let notice = notice.into();
+    #[cfg(all(feature = "wdio", target_os = "macos"))]
+    crate::wdio_native::notice_persisted(&notice);
+    Ok(notice)
 }
 
 /// Marks these notices seen; returns how many it marked.

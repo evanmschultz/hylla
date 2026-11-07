@@ -63,6 +63,32 @@ fn a_page_that_is_not_visible_is_refused_before_any_spec() {
     );
 }
 
+#[test]
+fn aggregate_and_selected_recovery_cases_require_live_metadata_observation() {
+    let board_send = ["tests/real-app/board-send.test.ts"];
+    assert_eq!(real_app::isolated_recovery_cases(&board_send, None), 3);
+    for case in [
+        "recovers a failed held-thread read without another write or reopening; isolated=true",
+        "recovers a failed held-thread read across fixture notice creation and retirement; isolated=true",
+        "recovers a failed held-thread read across fixture notice creation and retirement with a forbidden committed comment; isolated=true",
+    ] {
+        assert_eq!(real_app::isolated_recovery_cases(&board_send, Some(case)), 1);
+    }
+    for case in [
+        "recovers a failed held-thread read without another write or reopening; isolated=false",
+        "sends a comment",
+    ] {
+        assert_eq!(
+            real_app::isolated_recovery_cases(&board_send, Some(case)),
+            0
+        );
+    }
+    assert_eq!(
+        real_app::isolated_recovery_cases(&["tests/real-app/board.test.ts"], None),
+        0
+    );
+}
+
 /// What `f` panicked with.
 fn panic_text(f: impl FnOnce()) -> String {
     let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).expect_err("it panics");

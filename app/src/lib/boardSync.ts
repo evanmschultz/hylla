@@ -54,7 +54,7 @@ export function withReceiptMetadata<T extends KanbanFreeCard | KanbanCard>(
   metadata: Record<string, KanbanReceipt[]>,
 ): T {
   const receipts = <E extends { id: string }>(entry: E) =>
-    Object.hasOwn(metadata, entry.id)
+    Object.prototype.hasOwnProperty.call(metadata, entry.id)
       ? { ...entry, receipts: metadata[entry.id], receipts_unavailable: false }
       : entry;
   return {

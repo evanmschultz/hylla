@@ -20,7 +20,74 @@
 //! through a private pasteboard (`use_private_pasteboard`), and a test puts its
 //! text, file or picture there.
 
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
+
+#[derive(Default)]
+struct NoticeObservation {
+    limit: usize,
+    notices: std::collections::BTreeMap<String, (crate::bell::BellNotice, u64)>,
+    error: Option<String>,
+}
+
+static NOTICE_OBSERVATION: Mutex<Option<NoticeObservation>> = Mutex::new(None);
+
+/// Successful writes remain observable after the open card retires the notice.
+pub(crate) fn notice_persisted(notice: &crate::bell::BellNotice) {
+    let mut slot = NOTICE_OBSERVATION.lock().expect("notice observation lock");
+    let Some(observation) = slot.as_mut() else {
+        return;
+    };
+    observation.record(notice);
+}
+
+impl NoticeObservation {
+    fn record(&mut self, notice: &crate::bell::BellNotice) {
+        let identity = &notice.id;
+        if let Some((_, count)) = self.notices.get_mut(identity) {
+            match count.checked_add(1) {
+                Some(next) => *count = next,
+                None => self.error = Some("notice persistence count overflow".into()),
+            }
+        } else if self.notices.len() == self.limit {
+            self.error = Some(format!(
+                "notice observation exceeded {} identities",
+                self.limit
+            ));
+        } else {
+            self.notices.insert(identity.clone(), (notice.clone(), 1));
+        }
+    }
+}
+
+fn notice_observation(input: &Input) -> serde_json::Value {
+    let mut slot = NOTICE_OBSERVATION.lock().expect("notice observation lock");
+    match input {
+        Input::ObserveNotices { limit } => {
+            if slot.is_some() || *limit == 0 {
+                return serde_json::json!({ "error": "notice observer already armed or empty limit" });
+            }
+            *slot = Some(NoticeObservation {
+                limit: *limit,
+                ..Default::default()
+            });
+            serde_json::json!({ "armed": true })
+        }
+        Input::ObservedNotices => match slot.as_ref() {
+            Some(observation) => serde_json::json!({
+                "notices": observation.notices.values().map(|(notice, count)|
+                    serde_json::json!({ "notice": notice, "count": count })
+                ).collect::<Vec<_>>(),
+                "error": observation.error,
+            }),
+            None => serde_json::json!({ "error": "notice observer is not armed" }),
+        },
+        Input::StopObservingNotices => {
+            *slot = None;
+            serde_json::json!({ "stopped": true })
+        }
+        _ => unreachable!("notice observation route"),
+    }
+}
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
@@ -78,7 +145,10 @@ const SHIFT: usize = 1 << 17;
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Input {
     /// A Cmd chord: `chars` is what the key types, `key_code` its virtual key.
-    CommandKey { chars: String, key_code: u16 },
+    CommandKey {
+        chars: String,
+        key_code: u16,
+    },
     /// One key with no modifier, pressed and let go in the webview window
     /// `window`: a trusted key, so the page's own default actions run, as
     /// Enter submitting the form its text box is in.
@@ -118,11 +188,23 @@ enum Input {
     /// The main window given another frame by something outside the app, as
     /// a window manager tiling a window that comes back from the Dock does.
     /// In AppKit's points, origin at the bottom left of the main screen.
-    SetFrame { x: f64, y: f64, w: f64, h: f64 },
+    SetFrame {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+    },
     /// What AppKit says of the app's windows: whether the app is active, and
     /// for each webview window, front to back, its label and whether it is
     /// minimised, visible and key.
     WindowState,
+    /// Current persisted notices, before a webview can retire its local copy.
+    WorkNotices,
+    ObserveNotices {
+        limit: usize,
+    },
+    ObservedNotices,
+    StopObservingNotices,
     /// One step of a primary-button drag at a point given in the page's CSS
     /// pixels: the button going down, the mouse moving with it held, or the
     /// button coming up. Each step is its own request, so the page handles one
@@ -181,13 +263,19 @@ enum Input {
         device_pixel_ratio: f64,
     },
     /// The private pasteboard (`use_private_pasteboard`) now holds `text`.
-    PutText { text: String },
+    PutText {
+        text: String,
+    },
     /// The private pasteboard now holds what Finder's Copy of the file at
     /// `path` holds: its file URL, its name as text, and its icon.
-    PutFileCopy { path: String },
+    PutFileCopy {
+        path: String,
+    },
     /// The private pasteboard now holds the PNG at `png` as a picture with no
     /// file: what a screenshot taken to the clipboard leaves.
-    PutPicture { png: String },
+    PutPicture {
+        png: String,
+    },
     /// The private pasteboard's text and types.
     ReadPasteboard,
 }
@@ -677,6 +765,32 @@ pub fn install(app: &AppHandle) {
                 return;
             }
         };
+        if matches!(
+            &request.input,
+            Input::ObserveNotices { .. } | Input::ObservedNotices | Input::StopObservingNotices
+        ) {
+            let answer = notice_observation(&request.input);
+            if let Err(error) = std::fs::write(&request.report, answer.to_string()) {
+                log::error!("wdio native input: observation report not written: {error}");
+            }
+            return;
+        }
+        if matches!(&request.input, Input::WorkNotices) {
+            let inner = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                let answer = match inner.try_state::<crate::hylla::HyllaState>() {
+                    Some(state) => match crate::bell::list(state.work()).await {
+                        Ok(notices) => serde_json::json!({ "notices": notices }),
+                        Err(error) => serde_json::json!({ "error": error }),
+                    },
+                    None => serde_json::json!({ "error": "work graph is not managed" }),
+                };
+                if let Err(error) = std::fs::write(&request.report, answer.to_string()) {
+                    log::error!("wdio native input: notice report not written: {error}");
+                }
+            });
+            return;
+        }
         let inner = handle.clone();
         if let Err(e) = handle.run_on_main_thread(move || {
             let answer = deliver(&inner, &request.input);
@@ -1274,6 +1388,12 @@ fn deliver(app: &AppHandle, input: &Input) -> serde_json::Value {
                     "frame": [now.origin.x, now.origin.y, now.size.width, now.size.height],
                 });
             }
+            Input::WorkNotices
+            | Input::ObserveNotices { .. }
+            | Input::ObservedNotices
+            | Input::StopObservingNotices => {
+                return serde_json::json!({ "error": "notice reads require the async fixture route" });
+            }
             Input::WindowState => return window_state(app, ns_app, active.as_bool()),
             Input::CommandKey { chars, key_code } => {
                 let event = |kind: usize| command_key(kind, chars, *key_code, uptime, number);
@@ -1452,7 +1572,87 @@ fn deliver(app: &AppHandle, input: &Input) -> serde_json::Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{chord_is, COMMAND, SHIFT};
+    use super::{chord_is, NoticeObservation, COMMAND, SHIFT};
+
+    fn observed_notice(id: &str, title: &str) -> crate::bell::BellNotice {
+        crate::bell::BellNotice {
+            id: id.into(),
+            source: hylla_fe_api::BellSource::Terminal,
+            agent: "builder".into(),
+            kind: hylla_fe_api::BellKind::Comment,
+            tab_id: 0,
+            leaf_id: 0,
+            session: None,
+            shell_pid: None,
+            title: Some(title.into()),
+            question_id: Some("same-comment".into()),
+            origin: Some("page".into()),
+            at: "2026-01-01T00:00:00Z".into(),
+            read: false,
+        }
+    }
+
+    #[test]
+    fn notices_for_one_comment_keep_their_own_identity_and_first_payload() {
+        let mut observation = NoticeObservation {
+            limit: 4,
+            ..Default::default()
+        };
+        let automatic = observed_notice("automatic", "Card title");
+        let mut explicit = observed_notice("explicit", "Recovery fixture notice");
+        explicit.origin = None;
+        observation.record(&automatic);
+        observation.record(&explicit);
+        assert_eq!(observation.notices.len(), 2);
+        assert_eq!(observation.notices["automatic"], (automatic.clone(), 1));
+        assert_eq!(observation.notices["explicit"], (explicit, 1));
+
+        let mut rewritten = automatic.clone();
+        rewritten.title = Some("Changed payload".into());
+        observation.record(&rewritten);
+        assert_eq!(observation.notices["automatic"], (automatic, 2));
+        assert!(observation.error.is_none());
+    }
+
+    #[test]
+    fn duplicate_automatic_notices_remain_two_observable_identities() {
+        let mut observation = NoticeObservation {
+            limit: 2,
+            ..Default::default()
+        };
+        let first = observed_notice("automatic-1", "Card title");
+        let mut second = first.clone();
+        second.id = "automatic-2".into();
+        observation.record(&first);
+        observation.record(&second);
+        assert_eq!(observation.notices.len(), 2);
+        assert_eq!(observation.notices["automatic-1"], (first, 1));
+        assert_eq!(observation.notices["automatic-2"], (second, 1));
+    }
+
+    #[test]
+    fn observation_limits_and_count_overflow_fail_loudly() {
+        let mut observation = NoticeObservation {
+            limit: 1,
+            ..Default::default()
+        };
+        let notice = observed_notice("automatic", "Card title");
+        observation.record(&notice);
+        observation.record(&observed_notice("explicit", "Recovery fixture notice"));
+        assert_eq!(
+            observation.error.as_deref(),
+            Some("notice observation exceeded 1 identities")
+        );
+        assert_eq!(observation.notices.len(), 1);
+        observation.error = None;
+        observation.notices.get_mut(&notice.id).unwrap().1 = u64::MAX;
+        observation.record(&notice);
+        assert_eq!(
+            observation.error.as_deref(),
+            Some("notice persistence count overflow")
+        );
+        assert_eq!(observation.notices[&notice.id].1, u64::MAX);
+    }
 
     #[test]
     fn a_shift_chord_matches_either_way_appkit_stores_it_and_nothing_else() {
