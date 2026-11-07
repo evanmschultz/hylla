@@ -598,6 +598,18 @@ pub async fn run_specs_on(test: &str, specs: &[&str], data: &Path, env: &[(&str,
     run_specs_in(test, specs, data, env, Writer::None, Ending::Runs, None).await;
 }
 
+/// [`run_specs_on`], with `writer` given what it needs, as [`run_specs_as`]
+/// gives it: for specs that read a seeded board an orchestrator also writes.
+pub async fn run_specs_on_as(
+    test: &str,
+    specs: &[&str],
+    data: &Path,
+    env: &[(&str, &Path)],
+    writer: Writer,
+) {
+    run_specs_in(test, specs, data, env, writer, Ending::Runs, None).await;
+}
+
 /// [`run_specs`] for specs that end the app themselves, as an install's
 /// update does: the app must be gone when they finish. They are given its data
 /// directory as `HYLLA_REALAPP_DATA_DIR`.

@@ -277,6 +277,15 @@ export function changedElsewhere(e: unknown): boolean {
 }
 
 /**
+ * Whether `e` says the board read a draft call and refused it, so no retry
+ * can land it: a device says why rather than wait for a board it already
+ * reached. Branches on the backend's field, never its words.
+ */
+export function draftRefused(e: unknown): boolean {
+  return e instanceof HyllaClientError && e.body?.draft_refused === true;
+}
+
+/**
  * The node a write's key already holds, when `e` refuses the write for that
  * reason; otherwise `null`. A refusal that names no node is not this one: a
  * caller cannot treat what it cannot point at as saved. Branches on the
@@ -2545,9 +2554,11 @@ class HyllaTransportClient implements HyllaClient {
   async kanbanDraftGet(target: DraftTarget): Promise<KanbanDraft | null> {
     const t = this.transport;
     const request = target;
-    return t.kind === "tauri"
-      ? tauriInvoke("hylla_draft_get", { request })
-      : httpRequest(t.baseUrl, "/draft_get", { body: request });
+    return refusedInWords(() =>
+      t.kind === "tauri"
+        ? tauriInvoke("hylla_draft_get", { request })
+        : httpRequest(t.baseUrl, "/draft_get", { body: request }),
+    );
   }
 
   /** Saves the person's draft over the version `base` this device read. */
@@ -2562,9 +2573,12 @@ class HyllaTransportClient implements HyllaClient {
       ...draft,
       ...(base === null ? {} : { base }),
     };
-    return t.kind === "tauri"
-      ? tauriInvoke("hylla_draft_save", { request })
-      : httpRequest(t.baseUrl, "/draft_save", { body: request });
+    // A refusal reads in the board's own words on both legs.
+    return refusedInWords(() =>
+      t.kind === "tauri"
+        ? tauriInvoke("hylla_draft_save", { request })
+        : httpRequest(t.baseUrl, "/draft_save", { body: request }),
+    );
   }
 
   /** Removes the person's draft, as this device last read it. */
@@ -2574,9 +2588,11 @@ class HyllaTransportClient implements HyllaClient {
   ): Promise<DraftClearOutcome> {
     const t = this.transport;
     const request = { ...target, base };
-    return t.kind === "tauri"
-      ? tauriInvoke("hylla_draft_clear", { request })
-      : httpRequest(t.baseUrl, "/draft_clear", { body: request });
+    return refusedInWords(() =>
+      t.kind === "tauri"
+        ? tauriInvoke("hylla_draft_clear", { request })
+        : httpRequest(t.baseUrl, "/draft_clear", { body: request }),
+    );
   }
 
   /** Sets a card's kind or colour; an empty string clears one. */

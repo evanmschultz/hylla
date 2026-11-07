@@ -229,6 +229,45 @@ for (const build of ["desktop", "phone"] as const) {
       );
     });
 
+    it("a refused draft on a card then deleted says one thing: the deletion", async () => {
+      const board = new DraftBoard();
+      const { d } = panel(card(), board);
+      const form = screen.getByTestId("kanban-comment-form");
+      await waitFor(() =>
+        expect(d.calls("hylla_draft_get").length).toBeGreaterThan(0),
+      );
+      board.refusal = "this draft was refused for a reason the board names";
+      fireEvent.change(box("kanban-comment-form"), {
+        target: { value: "Refused words" },
+      });
+      const refused = await within(form).findByTestId(
+        "draft-refused",
+        {},
+        { timeout: 3000 },
+      );
+      expect(within(form).getAllByRole("alert")).toEqual([refused]);
+      board.deleteCard();
+      fireEvent.change(box("kanban-comment-form"), {
+        target: { value: "Refused words, on a card now gone" },
+      });
+      const gone = await within(form).findByTestId(
+        "draft-card-gone",
+        {},
+        { timeout: 3000 },
+      );
+      // The deletion notice says the words stay here, and Send's held line
+      // says nothing can be sent: no refusal is said beside them.
+      expect(within(form).queryByTestId("draft-refused")).toBe(null);
+      expect(within(form).queryAllByRole("alert")).toEqual([]);
+      expect(gone.textContent).toContain("Your words are still here");
+      expect(within(form).getByTestId("composer-held").textContent).toBe(
+        "This card was deleted, so nothing can be sent to it.",
+      );
+      expect(box("kanban-comment-form").value).toBe(
+        "Refused words, on a card now gone",
+      );
+    });
+
     it("an archived card is said over the box, the words kept, and no unreached board said", async () => {
       const board = new DraftBoard();
       board.put({ card_id: CARD }, "Begun", ["planner"]);

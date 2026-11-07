@@ -7,7 +7,8 @@
 //! `atpicker.test.ts` ("@" picks who a text goes to, `[[` one kind at a time,
 //! a card's own recipients changed after it is made) and `board-control.test.ts`
 //! (moves by key and by AppKit's mouse, pins, archives, the card's menu opened
-//! on the press). An
+//! on the press), and `draft-refused.test.ts` (what a comment box says when
+//! the board will not keep its draft), on a board seeded with a run's card. An
 //! orchestrator changes the board beside the person through `hylla serve` on
 //! the app's own data dir, with the app binary as the CLI.
 //!
@@ -280,6 +281,76 @@ async fn real_app_board_column_readiness_passes_against_the_real_desktop() {
         "real_app_board_column_readiness_passes_against_the_real_desktop",
         "tests/real-app/board-control.test.ts",
         "board control on the real desktop app new cards start on top, newest first",
+        Writer::Orchestrator,
+    )
+    .await;
+}
+
+/// The run and step `draft-refused.test.ts` opens (`RUN_STEP` there).
+const DRAFT_RUN: &str = "realapp-draft-run";
+const DRAFT_RUN_STEP: &str = "draft-refusal-step";
+
+/// One run with one step's card, in `data_dir`'s `work.db`, written as a
+/// run's projection writes it (`hylla_runtime::work_projection`): a card with
+/// no board column, its column in its body. No surface makes one without
+/// declaring and running a workflow, so it is seeded before the app starts.
+async fn seed_run_card(data_dir: &std::path::Path) {
+    use camino::Utf8PathBuf;
+    use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
+    use hylla_work::{Author, NewWorkNode, WorkEdgeKind, WorkGraph, WorkNodeKind};
+
+    let mut cascade = Cascade::new();
+    cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("storage definition"));
+    cascade.push(Layer::defaults(WORK_LIMITS_DEFAULTS_TOML).expect("limits definition"));
+    let path = Utf8PathBuf::from_path_buf(data_dir.join("work.db")).expect("utf8 path");
+    let work = WorkGraph::open_at(&path, &cascade)
+        .await
+        .expect("open work.db");
+    let author = || Author::new("orchestrator").expect("author");
+    let run = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Run,
+                key: DRAFT_RUN.to_owned(),
+                author: author(),
+                body: "draft-refusal".to_owned(),
+                to: Vec::new(),
+            },
+            &[],
+        )
+        .await
+        .expect("seed the run");
+    work.create(
+        NewWorkNode {
+            kind: WorkNodeKind::Card,
+            key: hylla_runtime::work_projection::card_key(DRAFT_RUN, DRAFT_RUN_STEP),
+            author: author(),
+            // A shipped column, so the run's card is drawn on the board.
+            body: "running".to_owned(),
+            to: Vec::new(),
+        },
+        &[(WorkEdgeKind::StepOf, run.id.clone())],
+    )
+    .await
+    .expect("seed the run's card");
+}
+
+/// `draft-refused.test.ts`: what a comment box says when the board will not
+/// keep its draft (a card deleted from outside, a run's card) and, as the
+/// control, when it does. Its own app, on a board seeded with a run's card.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_draft_refusal_said_on_the_real_desktop() {
+    let test = "real_app_draft_refusal_said_on_the_real_desktop";
+    // Before anything is seeded, so a missing binary is NOT RUN, not a seed.
+    real_app::wdio_bin(test);
+    let data = tempfile::tempdir().expect("data dir");
+    seed_run_card(data.path()).await;
+    real_app::run_specs_on_as(
+        test,
+        &["tests/real-app/draft-refused.test.ts"],
+        data.path(),
+        &[],
         Writer::Orchestrator,
     )
     .await;

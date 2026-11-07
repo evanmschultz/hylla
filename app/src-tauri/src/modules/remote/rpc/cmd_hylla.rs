@@ -1794,19 +1794,24 @@ mod tests {
             pairs.push(("hylla_board_tag", r, d));
             let none = json!({"card_id": "hylla.work@main/card/no-such-card"});
             let r = p.call("hylla_draft_get", json!({"request": none})).await;
-            let d = seen(settings_cmds::hylla_draft_get(st(), from(&none)).await);
+            let d = seen_typed(settings_cmds::hylla_draft_get(st(), from(&none)).await);
             assert_eq!(r, Ok(json!(null)));
             pairs.push(("hylla_draft_get", r, d));
             let save =
                 json!({"card_id": "hylla.work@main/card/no-such-card", "text": "x", "to": []});
             let r = p.call("hylla_draft_save", json!({"request": save})).await;
-            let d = seen(settings_cmds::hylla_draft_save(st(), from(&save)).await);
+            let d = seen_typed(settings_cmds::hylla_draft_save(st(), from(&save)).await);
             assert!(matches!(&r, Err(m) if m.contains("no-such-card")), "{r:?}");
+            // A refusal carries the field a device branches on, so it stops
+            // trying again rather than wait for a board it already reached.
+            let refused: Value =
+                serde_json::from_str(r.as_ref().expect_err("refused")).expect("json");
+            assert_eq!(refused["draft_refused"], json!(true), "{refused}");
             pairs.push(("hylla_draft_save", r, d));
             let clear =
                 json!({"card_id": "hylla.work@main/card/no-such-card", "base": "no-such-version"});
             let r = p.call("hylla_draft_clear", json!({"request": clear})).await;
-            let d = seen(settings_cmds::hylla_draft_clear(st(), from(&clear)).await);
+            let d = seen_typed(settings_cmds::hylla_draft_clear(st(), from(&clear)).await);
             assert!(
                 matches!(&r, Err(m) if m.contains("no-such-version")),
                 "{r:?}"
@@ -4211,11 +4216,12 @@ mod tests {
         assert_eq!(r["outcome"], json!("saved"), "{r}");
     }
 
-    /// A draft at the declared size, made of text the wire must escape and
-    /// four-byte characters, crosses the phone link in parts and reads back
-    /// whole; one character more is refused, and nothing is kept for it.
+    /// A draft far over the declared body limit, made of text the wire must
+    /// escape and four-byte characters, crosses the phone link and reads back
+    /// whole, and a longer one saved over it does too: what the person writes
+    /// is never cut.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_draft_at_the_size_limit_crosses_the_phone_link_whole() {
+    async fn a_draft_over_the_body_limit_crosses_the_phone_link_whole() {
         let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let app = tauri::test::mock_app();
@@ -4249,8 +4255,8 @@ mod tests {
             )
             .await
             .expect("an agent's card");
-        let text: String = "\"\\\u{1}\u{1F600}".repeat(5_000);
-        assert_eq!(text.chars().count(), 20_000);
+        let text: String = "\"\\\u{1}\u{1F600}".repeat(15_000);
+        assert_eq!(text.chars().count(), 60_000);
         let saved = p
             .call(
                 "hylla_draft_save",
@@ -4274,13 +4280,14 @@ mod tests {
 
         let more = format!("{text}x");
         let version = saved["draft"]["version"].as_str().expect("version");
-        let over = p
+        let further = p
             .call(
                 "hylla_draft_save",
                 json!({"request": {"card_id": card.id.as_str(), "text": more, "to": [], "base": version}}),
             )
-            .await;
-        assert!(over.is_err(), "one character over is refused: {over:?}");
+            .await
+            .expect("a longer save lands");
+        assert_eq!(further["outcome"], json!("saved"), "{further}");
         let kept = p
             .call(
                 "hylla_draft_get",
@@ -4290,8 +4297,8 @@ mod tests {
             .expect("read");
         assert_eq!(
             kept["text"].as_str(),
-            Some(text.as_str()),
-            "the kept text stays"
+            Some(more.as_str()),
+            "the longer text reads back whole"
         );
     }
 
