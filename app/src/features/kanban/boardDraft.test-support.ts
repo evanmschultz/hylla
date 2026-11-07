@@ -47,6 +47,12 @@ export class DraftBoard {
   gone = false;
   /** Set while the card is archived: a save is refused, nothing written. */
   archived = false;
+  /**
+   * Set to refuse every save in these words, as the desktop refuses one it
+   * read: its error body marked `draft_refused` (`hylla_fe_api`'s
+   * `DraftApiError::wire_body`), nothing written.
+   */
+  refusal: string | null = null;
 
   /** Removes a draft, as another device does once it sends it. */
   deleteDraft(target: DraftTarget): void {
@@ -118,6 +124,9 @@ export class DraftBoard {
         this.check();
         const r = request as Record<string, unknown>;
         if (this.gone) return { outcome: "gone" };
+        if (this.refusal !== null) {
+          throw { error: this.refusal, draft_refused: true };
+        }
         // The words `hylla_work::DraftError::Archived` says, as the desktop
         // answers them (`crates/hylla-fe-api/src/drafts.rs` proves the wire).
         if (this.archived) {

@@ -109,6 +109,7 @@ describe("the notices beside a draft, as a card's box says them", () => {
     unsaved: null,
     gone: false,
     archived: null,
+    refused: null,
     keepMine: () => {},
     takeTheirs: () => {},
     sent: async () => {},
@@ -153,6 +154,23 @@ describe("the notices beside a draft, as a card's box says them", () => {
       />,
     );
     expect(shown()).toEqual(["draft-clash", "draft-card-archived"]);
+  });
+
+  it("says a refusal loudly as an error, and nothing about reaching the board", () => {
+    render(
+      <DraftConflict
+        draft={state({
+          unsaved: "the link is down",
+          refused: "the board said no",
+        })}
+      />,
+    );
+    expect(shown()).toEqual(["draft-refused"]);
+    const notice = screen.getByTestId("draft-refused");
+    expect(notice.getAttribute("role")).toBe("alert");
+    expect(notice.getAttribute("data-tone")).toBe("error");
+    expect(notice.textContent).toContain("the board said no");
+    expect(notice.textContent).toContain("Your other devices do not have them");
   });
 });
 
@@ -616,5 +634,41 @@ describe("a comment draft on the board (DL-738)", () => {
     expect(d.calls("hylla_draft_save")).toHaveLength(tries);
     expect(typed()).toBe("Words for a card, more still");
     expect(screen.queryByTestId("draft-clash")).toBe(null);
+  }, 10_000);
+
+  it("says loudly when the board refuses the words, keeps them, and never retries them as an unreached board", async () => {
+    const { board, d } = setUp();
+    render(<Box client={d.client} />);
+    await waitFor(() => expect(d.calls("hylla_draft_get")).toHaveLength(1));
+    board.refusal = "this draft was refused for a reason the board names";
+    fireEvent.change(box(), { target: { value: "Words the board refuses" } });
+    const notice = await screen.findByTestId("draft-refused");
+    expect(notice.getAttribute("role")).toBe("alert");
+    expect(notice.textContent).toContain(
+      "this draft was refused for a reason the board names",
+    );
+    // A board that answered was reached: nothing says otherwise.
+    expect(screen.queryByTestId("draft-unsaved")).toBeNull();
+    expect(screen.queryByText(/once the board can/)).toBeNull();
+    expect(typed()).toBe("Words the board refuses");
+    expect(board.read(TARGET)).toBeUndefined();
+    // No retry loop: the same words are not tried again.
+    const tries = d.calls("hylla_draft_save").length;
+    await act(() => new Promise((r) => setTimeout(r, 3500)));
+    expect(d.calls("hylla_draft_save")).toHaveLength(tries);
+    expect(screen.getByTestId("draft-refused")).toBeTruthy();
+    // New words are offered again; once taken, the refusal goes.
+    board.refusal = null;
+    fireEvent.change(box(), {
+      target: { value: "Words the board refuses, then takes" },
+    });
+    await waitFor(() =>
+      expect(board.read(TARGET)?.text).toBe(
+        "Words the board refuses, then takes",
+      ),
+    );
+    await waitFor(() =>
+      expect(screen.queryByTestId("draft-refused")).toBeNull(),
+    );
   }, 10_000);
 });

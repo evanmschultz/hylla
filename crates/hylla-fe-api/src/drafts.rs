@@ -503,6 +503,34 @@ mod tests {
         assert!(matches!(saved, DraftSaveOutcome::Saved { .. }), "{saved:?}");
     }
 
+    /// A draft far over the declared body limit saves and reads back whole:
+    /// what the person writes is never cut, and their send has no limit, so
+    /// the copy that keeps it until then has none either.
+    #[tokio::test]
+    async fn a_draft_over_the_body_limit_saves_and_reads_back_whole() {
+        let work = work().await;
+        let limits = limits();
+        let card = card(&work).await;
+        let long = "x".repeat(60_000);
+        assert!(long.chars().count() > limits.body_max_chars());
+        let saved = kanban_draft_save(&work, &limits, save(&card, &long, None))
+            .await
+            .expect("a long draft is not refused");
+        assert!(matches!(saved, DraftSaveOutcome::Saved { .. }), "{saved:?}");
+        let read = kanban_draft_get(
+            &work,
+            &DraftTargetRequest {
+                card_id: card.clone(),
+                question_id: None,
+            },
+        )
+        .await
+        .expect("read")
+        .expect("kept");
+        assert_eq!(read.text.chars().count(), 60_000);
+        assert_eq!(read.text, long);
+    }
+
     /// A target that is no card, a question not on the card, or a version
     /// that is none is the caller's to put right, and writes nothing.
     #[tokio::test]

@@ -7951,6 +7951,69 @@ mod tests {
         }
     }
 
+    /// A card moved into a column that asks carries its whole stored text
+    /// into its question, however long the person wrote it; its title is
+    /// still checked.
+    #[tokio::test]
+    async fn a_card_question_carries_a_body_over_the_limit_whole() {
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
+            .await
+            .expect("open");
+        let work = WorkGraph::from_storage(Arc::new(storage))
+            .await
+            .expect("schema");
+        let author = || Author::new("orch").expect("author");
+        let columns = DeclaredColumns::new(["todo", "ask"]).expect("columns");
+        let long = "x".repeat(60_000);
+        let card = work
+            .create_card(
+                NewCard {
+                    key: "c".into(),
+                    author: author(),
+                    title: "Pick one".into(),
+                    column: "todo".into(),
+                    body: long.clone(),
+                    to: Vec::new(),
+                },
+                &columns,
+            )
+            .await
+            .expect("card");
+        let moved = work
+            .move_card(&card, author(), "ask", &columns)
+            .await
+            .expect("move");
+        let asked = work
+            .ask_about_card(&moved, author(), &limits(), None)
+            .await
+            .expect("a long card is asked about");
+        assert_eq!(asked.body.chars().count(), 60_000);
+        assert_eq!(asked.body, long);
+
+        let titled = work
+            .create_card(
+                NewCard {
+                    key: "t".into(),
+                    author: author(),
+                    title: "a title over ten".into(),
+                    column: "todo".into(),
+                    body: "b".into(),
+                    to: Vec::new(),
+                },
+                &columns,
+            )
+            .await
+            .expect("card");
+        let moved = work
+            .move_card(&titled, author(), "ask", &columns)
+            .await
+            .expect("move");
+        assert!(matches!(
+            work.ask_about_card(&moved, author(), &limits(), None).await,
+            Err(WorkError::TooLong { field: "title", .. })
+        ));
+    }
+
     /// A card's question about itself hangs on it and names it as its cause;
     /// it is the card's open question until answered, and one arrival asks once.
     #[tokio::test]
