@@ -243,6 +243,39 @@ pub fn record_scoped(
     Ok(Some(stamp.path))
 }
 
+/// Cooperative completion evidence is separate from reusable tier-cache stamps.
+pub fn completion_identity(root: &Path) -> Result<serde_json::Value> {
+    let tree = clean_tree(root)?.map_err(anyhow::Error::msg)?;
+    let head = ci_job::git(root, &["rev-parse", "HEAD"])?.context("no HEAD")?;
+    let base = ci_job::git(root, &["rev-parse", "--verify", "origin/main^{commit}"])?
+        .context("changed-job receipt needs origin/main")?;
+    Ok(serde_json::json!({"head": head, "tree": tree, "base": base}))
+}
+
+pub fn record_changed(
+    root: &Path,
+    before: &serde_json::Value,
+    scope: &serde_json::Value,
+    jobs: &[&str],
+) -> Result<PathBuf> {
+    if completion_identity(root)? != *before {
+        bail!("changed-job receipt: HEAD, tree or origin/main moved during the run");
+    }
+    let head = before["head"].as_str().context("receipt has no HEAD")?;
+    let parent = dir(root)?;
+    std::fs::create_dir_all(&parent)?;
+    let path = parent.join(format!("{head}.changed.json"));
+    let tmp = parent.join(format!(".{head}.changed.{}.tmp", std::process::id()));
+    let doc = serde_json::json!({
+        "schema": 1, "command": "ci-job changed", "head": head,
+        "tree": before["tree"], "base": before["base"], "scope": scope,
+        "jobs": jobs, "quiet_before": true, "quiet_after": true,
+    });
+    std::fs::write(&tmp, serde_json::to_string_pretty(&doc)? + "\n")?;
+    std::fs::rename(&tmp, &path)?;
+    Ok(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -278,6 +311,34 @@ mod tests {
 
     fn tiers(t: &[&str]) -> Vec<String> {
         t.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn completion_receipt_binds_clean_head_tree_and_base_without_changing_tier_cache() {
+        let d = repo();
+        let root = d.path();
+        git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        let before = completion_identity(root).unwrap();
+        let tree = before["tree"].as_str().unwrap();
+        record(root, tree, "g", &tiers(&["tests"])).unwrap();
+        let cache = dir(root).unwrap().join(format!("{tree}.json"));
+        let original = std::fs::read(&cache).unwrap();
+        let scope = serde_json::json!({"merge_base": before["base"]});
+        let path = record_changed(root, &before, &scope, &["test"]).unwrap();
+        let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(doc["head"], before["head"]);
+        assert_eq!(doc["jobs"], serde_json::json!(["test"]));
+        assert_eq!(std::fs::read(cache).unwrap(), original);
+        std::fs::write(root.join("a.txt"), "dirty\n").unwrap();
+        assert!(record_changed(root, &before, &scope, &["test"]).is_err());
+        git(root, &["commit", "-qam", "moved"]);
+        assert!(record_changed(root, &before, &scope, &["test"]).is_err());
+        assert!(
+            record_changed(root, &completion_identity(root).unwrap(), &scope, &["test"]).is_ok()
+        );
+        let now = completion_identity(root).unwrap();
+        git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        assert!(record_changed(root, &now, &scope, &["test"]).is_err());
     }
 
     /// A clean tree records and reads back; a second commit with the same tree reads the same
