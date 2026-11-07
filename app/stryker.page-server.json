@@ -1,0 +1,12 @@
+{
+  "mutate": ["tests/page-server.mjs"],
+  "testRunner": "command",
+  "coverageAnalysis": "off",
+  "commandRunner": {
+    "command": "pnpm exec vitest run --config tests/page-server.vitest.config.ts"
+  },
+  "tsconfigFile": "tests/page-server.no-tsconfig.json",
+  "reporters": ["clear-text", "progress"],
+  "incremental": false,
+  "tempDirName": ".stryker/page-server"
+}

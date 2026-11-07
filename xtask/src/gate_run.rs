@@ -882,6 +882,39 @@ fn stamp_heads(root: &Path, dir: &Path, name: &str) -> Option<Result<Vec<String>
     if !dir.join(name).exists() {
         return None;
     }
+    if let Some(head) = name.strip_suffix(".changed.json") {
+        let receipt = || -> Result<Option<Vec<String>>> {
+            let Some(bytes) = read_present(&dir.join(name))? else {
+                return Ok(None);
+            };
+            let doc: serde_json::Value = serde_json::from_slice(&bytes)?;
+            let object_id = |s: &str| {
+                (s.len() == 40 || s.len() == 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
+            };
+            if !object_id(head)
+                || doc["schema"] != 1
+                || doc["command"] != "ci-job changed"
+                || doc["head"].as_str() != Some(head)
+                || !["tree", "base"]
+                    .iter()
+                    .all(|key| doc[*key].as_str().is_some_and(object_id))
+                || !doc["scope"].is_object()
+                || !doc["jobs"].as_array().is_some_and(|jobs| {
+                    jobs.iter()
+                        .all(|job| job.as_str().is_some_and(|s| !s.is_empty()))
+                })
+                || doc["quiet_before"] != true
+                || doc["quiet_after"] != true
+            {
+                bail!("{name}: invalid schema 1 changed-job receipt");
+            }
+            Ok(Some(vec![head.to_owned()]))
+        };
+        return match receipt() {
+            Ok(heads) => heads.map(Ok),
+            Err(e) => Some(Err(format!("{e:#}"))),
+        };
+    }
     let tree = name.strip_suffix(".json").unwrap_or(name);
     Some(match gate_stamp::load(root, tree) {
         Ok(Some(s)) => Ok(s.passes.into_iter().map(|p| p.head).collect()),
@@ -1198,6 +1231,7 @@ fn parts_of(t: Tier) -> Vec<String> {
         | Tier::Doctests
         | Tier::Coverage
         | Tier::Size
+        | Tier::FeatureChecks
         | Tier::Foundation
         | Tier::TauriClippy
         | Tier::TauriTest
@@ -3093,6 +3127,83 @@ mod tests {
         assert!(names_in(&root.join("no-such-dir")).unwrap().is_empty());
         // A store that cannot be listed is an error, never an empty store.
         assert!(names_in(&root.join("a.txt")).is_err());
+    }
+
+    #[test]
+    fn prune_on_a_real_checkout_keeps_live_and_malformed_changed_receipts() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("repo");
+        std::fs::create_dir(&root).unwrap();
+        git(&root, &["init", "-q", "-b", "main"]);
+        git(&root, &["commit", "-q", "--allow-empty", "-m", "main"]);
+        let main = git(&root, &["rev-parse", "HEAD"]);
+        git(&root, &["commit", "-q", "--allow-empty", "-m", "dead"]);
+        let dead = git(&root, &["rev-parse", "HEAD"]);
+        git(&root, &["commit", "-q", "--allow-empty", "-m", "tagged"]);
+        let tagged = git(&root, &["rev-parse", "HEAD"]);
+        git(&root, &["tag", "-a", "-m", "kept", "kept"]);
+        git(&root, &["reset", "-q", "--hard", &main]);
+        let lane = d.path().join("lane");
+        git(
+            &root,
+            &["worktree", "add", "-q", "--detach", lane.to_str().unwrap()],
+        );
+        git(&lane, &["commit", "-q", "--allow-empty", "-m", "gated"]);
+        let ancestor = git(&lane, &["rev-parse", "HEAD"]);
+        git(&lane, &["commit", "-q", "--allow-empty", "-m", "fix"]);
+        let tip = git(&lane, &["rev-parse", "HEAD"]);
+        let tree = git(&root, &["rev-parse", "HEAD^{tree}"]);
+        let stamps = gate_stamp::dir(&root).unwrap();
+        std::fs::create_dir_all(&stamps).unwrap();
+        let receipt = |head: &str| {
+            serde_json::json!({
+                "schema": 1, "command": "ci-job changed", "head": head,
+                "tree": tree, "base": main, "scope": {}, "jobs": ["test"],
+                "quiet_before": true, "quiet_after": true,
+            })
+        };
+        let path = |head: &str| stamps.join(format!("{head}.changed.json"));
+        for head in [&main, &tagged, &ancestor, &tip, &dead] {
+            std::fs::write(path(head), receipt(head).to_string()).unwrap();
+        }
+        let malformed = "a".repeat(40);
+        std::fs::write(path(&malformed), "{").unwrap();
+        let mismatch = "b".repeat(40);
+        std::fs::write(path(&mismatch), receipt(&dead).to_string()).unwrap();
+        let mut invalid = Vec::new();
+        for (i, (key, value)) in [
+            ("schema", serde_json::json!(2)),
+            ("command", serde_json::json!("gate")),
+            ("tree", serde_json::json!("bad")),
+            ("base", serde_json::Value::Null),
+            ("scope", serde_json::Value::Null),
+            ("jobs", serde_json::json!([1])),
+            ("quiet_before", serde_json::json!(false)),
+            ("quiet_after", serde_json::json!(false)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let head = format!("{i:040x}");
+            let mut doc = receipt(&head);
+            doc[key] = value;
+            std::fs::write(path(&head), doc.to_string()).unwrap();
+            invalid.push(head);
+        }
+        let before = names_in(&stamps).unwrap();
+        prune(&root, true).unwrap();
+        assert_eq!(names_in(&stamps).unwrap(), before);
+        prune(&root, false).unwrap();
+        assert!(
+            !path(&dead).exists(),
+            "an unreachable receipt must be pruned"
+        );
+        for head in [&main, &tagged, &ancestor, &tip, &malformed, &mismatch] {
+            assert!(path(head).exists(), "must keep {head}");
+        }
+        for head in invalid {
+            assert!(path(&head).exists(), "must keep malformed receipt {head}");
+        }
     }
 
     #[test]

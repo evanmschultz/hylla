@@ -1,10 +1,8 @@
-"""Land a finished lane: commit it, merge it, reap it.
+"""Land a clean, committed lane: merge it, reap it.
 
-His standing rule is one sequence per finished unit — checks, merge, delete the
-branch AND its worktree, push — run the moment the unit is done rather than
-batched. Doing that by hand eight times in a day produced a real failure: main
-still held uncommitted copies of the files being landed, so the merge aborted
-with "would be overwritten". This refuses that case up front instead.
+Landing carries reviewed commits, never loose work. Commit intended changes before
+landing so staged, unstaged and untracked bytes cannot enter main by accident.
+Main must also have no loose changes to paths the merge writes.
 
     python3 -B land.py <lane> -m "type(scope): subject"
     python3 -B land.py <lane> --check      # report readiness, change nothing
@@ -19,8 +17,8 @@ main and pushes nothing; `land.py pr` then carries every landing since the last 
 It refuses unless the §2.1 gate recorded GATE_RESULT: PASS on local main's exact head (the stamp
 in `<git common dir>/hylla-gate-stamps/`, DL-675 item 4); this tool does not run the gate. It pushes
 branch `land/<sha12>` at that head with --no-verify (DL-436 item 2), opens a pull request into main,
-and waits, bounded by --timeout, until the check `ci-result` has passed on exactly that SHA and no
-required check is pending or red. It merges with `gh pr merge --merge --match-head-commit <sha>`
+and waits, bounded by --timeout, until GitHub's required checks pass on that SHA. Until release,
+it also requires the distinct `ci-job changed` completion receipt for the current origin/main base. It merges with `gh pr merge --merge --match-head-commit <sha>`
 (never --auto, never --admin), confirms the request is MERGED with no auto-merge left on and that
 the remote's main holds the head, then fast-forwards local main and deletes the batch branch. Any
 step that fails stops the run naming its command; none falls back to pushing main. A re-run reuses
@@ -33,10 +31,9 @@ tip that was checked, since `branch -d` asks the lagging `main`. Its one build d
 `<name>-gate-lane-<lane>` (`reap.lane_prefix`), cleaned from that repository's own checkout; a
 same-named Hylla lane's build dirs and test runtime are not its to touch.
 
-A LANE WHOSE WORK IS ALREADY COMMITTED LANDS THE SAME WAY: `-m` on a clean lane whose branch holds
-commits main lacks skips the stage and commit and merges, reaps and rebuilds as for any landing.
-So does a `work/<lane>` branch whose worktree is already gone. Committing is how work leaves the
-"parked" count, so refusing a committed lane is what stranded it.
+ONLY COMMITTED WORK LANDS: `-m` supplies the merge subject, not permission to stage or commit.
+A clean lane whose branch holds commits main lacks merges, reaps and rebuilds main's graph.
+So does a `work/<lane>` branch whose worktree is already gone.
 
 EVERY PATH THAT REMOVES A LANE DROPS ITS DISPOSITION (`lane.<lane>.*` in the common git config,
 `worktrees.record_mint`), so a later lane of the same name starts with none: this one, and
@@ -46,8 +43,8 @@ branch holds unmerged work. The sweep is the backstop for a lane removed by hand
 
 REFUSES rather than guesses:
   · a lane with nothing to commit and no commit main lacks
-  · a lane whose formatting is dirty — the commit hook denies it anyway, and
-    failing here names the cause instead of leaving it to the hook
+  · a lane holding staged, unstaged or untracked work, naming every path
+  · a lane whose committed Rust does not pass rustfmt
   · main holding uncommitted changes to any path the lane also touches, which
     is the merge-abort case
   · a commit subject that is not a conventional one-liner under 72 chars
@@ -56,11 +53,9 @@ REFUSES rather than guesses:
     A lock naming a dead pid is stale and is lifted; the owner landing its own
     lane is the owner acting
 
-A landing never passes --no-verify: its commit hooks are the point. Only `pr`'s pushes do, since
-DL-436 item 2 retired the pre-push hook's run. The landing commit and the merge set
-GRAPHIFY_SKIP_HOOK=1 and nothing else does: the post-commit graph block would rebuild a lane
-about to be deleted, detached and by absolute path, recreating the deleted lane's folder, and the
-post-merge one would rebuild main in the background while this rebuilds it in the foreground.
+A landing never stages or commits lane files. Its merge sets GRAPHIFY_SKIP_HOOK=1 because
+main's graph is rebuilt in the foreground, not by a competing post-merge hook.
+Only `pr`'s pushes pass --no-verify; the local gate and pull request checks guard publication.
 
 A LANDING ENDS BY REBUILDING MAIN'S GRAPH (`lanegraph.rebuild`), waited for and bounded; a failed
 rebuild exits 1 after the merge and reap, naming the step.
@@ -82,6 +77,7 @@ reap refuses and names the files that differ.
 """
 
 import argparse
+import fcntl
 import json
 import os
 import re
@@ -101,6 +97,7 @@ import reap as reaptool  # noqa: E402  (`reap` is this module's own verb)
 import lanegraph  # noqa: E402
 import lanetest  # noqa: E402
 import worktrees  # noqa: E402
+import laneclaim  # noqa: E402
 
 # The main checkout as git records it, so a lane's copy of this tool lands through main.
 REPO = Path(worktrees.primary_checkout(Path(__file__).resolve().parents[2]))
@@ -113,8 +110,7 @@ def run(args: list[str], cwd: Path, env: dict | None = None) -> subprocess.Compl
     return subprocess.run(args, cwd=cwd, capture_output=True, text=True, env=env)
 
 
-# The lane is deleted seconds after its last commit, so graphify's post-commit rebuild of it is
-# pure waste — and, run detached with absolute paths, it recreates the deleted lane's folder.
+# The foreground rebuild owns main's graph; hooks must not start a competing rebuild.
 NO_GRAPH_REBUILD = {**os.environ, "GRAPHIFY_SKIP_HOOK": "1"}
 
 
@@ -135,6 +131,106 @@ def changed_paths(cwd: Path) -> set[str]:
         if len(line) > 3:
             paths.add(line[3:].strip().split(" -> ")[-1])
     return paths
+
+
+def landing_dirty_paths(cwd: Path) -> set[str]:
+    """Keep exact names and both rename endpoints; status must not refresh the index."""
+    try:
+        done = subprocess.run(
+            ["git", "status", "--porcelain=v1", "-z", "--untracked-files=all",
+             "--ignore-submodules=none"], cwd=cwd, capture_output=True,
+            env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"})
+    except OSError as error:
+        raise Refusal(f"git status in {cwd} could not run: {error}") from error
+    if done.returncode:
+        raise Refusal(f"git status in {cwd} failed (exit {done.returncode}): "
+                      f"{os.fsdecode(done.stderr or done.stdout)}; cannot verify clean landing")
+    if not done.stdout:
+        return set()
+    fields = done.stdout.split(b"\0")
+    if fields.pop() != b"":
+        raise Refusal(f"git status in {cwd} returned unterminated status")
+    paths, index = set(), 0
+    while index < len(fields):
+        record = fields[index]
+        index += 1
+        if (len(record) < 4 or record[2:3] != b" " or
+                any(code not in b" MADRCUT?!" for code in record[:2])):
+            raise Refusal(f"git status in {cwd} returned malformed status: {record!r}")
+        paths.add(os.fsdecode(record[3:]))
+        if b"R" in record[:2] or b"C" in record[:2]:
+            if index == len(fields) or not fields[index]:
+                raise Refusal(f"git status in {cwd} omitted a rename/copy source")
+            paths.add(os.fsdecode(fields[index]))
+            index += 1
+    return paths
+
+
+def require_clean_landing(lane: Path) -> None:
+    if dirty := landing_dirty_paths(lane):
+        raise Refusal("lane holds uncommitted changes; commit intended work before landing: "
+                      + ", ".join(sorted(dirty)))
+
+
+# Index writers normally finish quickly; a stale lock must not hold landing indefinitely.
+INDEX_LOCK_WAIT_S = 30.0
+# Polling avoids process-owner guesses and leaves short index writes room to finish.
+INDEX_LOCK_POLL_S = 0.1
+
+
+def wait_before_local_merge(cwd: Path, source: str) -> None:
+    """Wait only for an existing lock, without running or repairing a failed merge."""
+    def read_git(*args: str) -> str:
+        try:
+            done = run(["git", "rev-parse", *args], cwd, NO_GRAPH_REBUILD)
+        except OSError as error:
+            raise Refusal(f"cannot check merge state in {cwd}: {error}") from error
+        if done.returncode or not done.stdout.strip():
+            raise Refusal(f"cannot check merge state in {cwd}: "
+                          f"{(done.stderr or done.stdout).strip()}")
+        return done.stdout.strip()
+
+    def git_path(name: str) -> Path:
+        path = Path(read_git("--path-format=absolute", "--git-path", name))
+        return path if path.is_absolute() else cwd / path
+
+    # Resolve the index itself: GIT_INDEX_FILE relocates it, not the literal index.lock path.
+    lock = Path(str(git_path("index")) + ".lock")
+    if not os.path.lexists(lock):
+        return
+    started = time.monotonic()
+    attempts = 0
+
+    def diagnostic() -> str:
+        return (f"index lock {lock}; elapsed {time.monotonic() - started:.3f}s; "
+                f"attempts {attempts}")
+
+    state_paths = tuple(git_path(name) for name in (
+        "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply",
+        "sequencer"))
+
+    def snapshot() -> tuple:
+        return (read_git("--verify", "HEAD^{commit}"),
+                read_git("--verify", f"{source}^{{commit}}"),
+                landing_dirty_paths(cwd),
+                tuple(os.path.lexists(path) for path in state_paths))
+
+    before = snapshot()
+    if any(before[3]):
+        raise Refusal(f"operation in progress before merge; {diagnostic()}")
+    print(f"waiting before merge: {diagnostic()}", flush=True)
+    while os.path.lexists(lock):
+        left = INDEX_LOCK_WAIT_S - (time.monotonic() - started)
+        if left <= 0:
+            raise Refusal(f"timed out before merge; {diagnostic()}")
+        attempts += 1
+        time.sleep(min(INDEX_LOCK_POLL_S, left))
+    after = snapshot()
+    changed = [name for name, old, new in zip(
+        ("HEAD", "source OID", "cleanliness", "in-progress state"), before, after) if old != new]
+    if changed:
+        raise Refusal(f"merge state drift during wait ({', '.join(changed)}); {diagnostic()}")
+    print(f"ok wait before merge: {diagnostic()}", flush=True)
 
 
 def subject_problem(subject: str) -> str | None:
@@ -266,6 +362,150 @@ def owner_refusal(lane: Path) -> str | None:
             "from that session, or once that process has ended")
 
 
+def _claim_identity(pid):
+    ident = lanetest.identity(pid)
+    executable = lanetest.executable(pid) if ident else None
+    if not ident or not executable:
+        raise Refusal(f"cannot verify handover process {pid}")
+    return {"pid": pid, "start": ident[0], "executable": executable}
+
+
+def _claim_ancestry(pid):
+    result = []
+    while pid > 1 and pid not in result:
+        result.append(pid)
+        parent = lanetest._ps("-o", "ppid=", "-p", str(pid))
+        if parent.returncode or not parent.stdout.strip().isdigit():
+            raise Refusal(f"cannot verify ancestry of {pid}")
+        pid = int(parent.stdout.strip())
+    return result
+
+
+def _claim_snapshot(lane, claim, selected, root, state):
+    import lanes
+
+    job = claim["job"]
+    worktrees._check_job(job)
+    if lane != lane.resolve() or lane != LANES.resolve() / (PREFIX + job):
+        raise Refusal("handover path is not the canonical job path")
+    lanes.validate_queue_state(state, os.path.join(root, lanes.QUEUE_STATE))
+    runs = []
+    for kind in ("holders", "waiters", "simulators"):
+        for row in state.get(kind, []):
+            if row["job"] == job:
+                runs.append(row)
+    # Retained records are deliberately not pruned: unknown and stale bindings need review.
+    testdir = Path(root) / (lanetest.TESTDIR_PREFIX + job)
+    runs.extend(lanetest.records(str(testdir)))
+    try:
+        with (testdir / "agents.json").open() as source:
+            agents = json.load(source)
+        if not isinstance(agents, dict) or agents:
+            raise Refusal("lane has retained or unknown agent run bindings")
+    except FileNotFoundError:
+        pass  # No runtime directory or holder file means no recorded agent binding.
+    head = run(["git", "rev-parse", "--verify", "HEAD"], lane)
+    if head.returncode:
+        raise Refusal("cannot verify handover HEAD")
+    target = _claim_identity(selected["pid"])
+    if target != selected or target["pid"] not in _ancestry():
+        raise Refusal("selected orchestrator is not the verified caller or its ancestor")
+    return {"job": job, "path": str(lane), "lock_reason": lock_reason(lane),
+            "head": head.stdout.strip(), "clean": not changed_paths(lane), "runs": runs,
+            "owner": _claim_identity(claim["owner"]["pid"]), "target": target,
+            "owner_ancestry": _claim_ancestry(claim["owner"]["pid"]),
+            "target_ancestry": _claim_ancestry(target["pid"]),
+            "selected_orchestrator": selected}
+
+
+def emit_claim(lane: Path, job: str, selected_pid: int, *, until: float) -> str:
+    """Emit a cooperative no-more-writes attestation, not proof of confinement."""
+    import lanes
+
+    try:
+        worktrees._check_job(job)
+        reason = lock_reason(lane)
+        owner = worktrees._PID.search(reason or "")
+        ancestry = _claim_ancestry(os.getpid())
+        if not owner or int(owner.group(1)) not in ancestry:
+            raise Refusal("claim emission requires the locked owner in caller ancestry")
+        selected = _claim_identity(selected_pid)
+        root = reaptool._root(None)
+        try:
+            with open(os.path.join(root, lanes.QUEUE_STATE)) as source:
+                state = json.load(source)
+        except FileNotFoundError:
+            state = {"settings": dict(lanes.QUEUE_DEFAULTS), "holders": [], "waiters": []}
+        snapshot = _claim_snapshot(
+            lane, {"job": job, "owner": {"pid": int(owner.group(1))}},
+            selected, root, state)
+        snapshot["owner_ancestry"] = ancestry
+        return laneclaim.emit(snapshot, now=time.time(), until=until)
+    except (laneclaim.ClaimError, worktrees.WorktreeError, lanetest.LaneTestError,
+            lanes.LaneError, reaptool.ReapError, OSError, ValueError, KeyError, TypeError) as exc:
+        raise Refusal(f"claim emission refused: {exc}") from exc
+
+
+def transfer_claim(lane: Path, payload: str, observed: dict, *, now=None):
+    """Consume a cooperative no-writes attestation, not a sandbox guarantee.
+
+    The selected identity comes from the orchestrator's observations, never a session label.
+    The stable ownership and admission locks exclude cooperating ownership/run changes.
+    """
+    import lanes
+
+    try:
+        claim = laneclaim.parse(payload)
+        selected = observed["selected_orchestrator"]
+        root = reaptool._root(None)
+        with worktrees._locked(str(REPO)):
+            with open(os.path.join(root, lanes.QUEUE_LOCK), "a+") as queue_lock:
+                fcntl.flock(queue_lock, fcntl.LOCK_EX)
+                try:
+                    with open(os.path.join(root, lanes.QUEUE_STATE)) as source:
+                        state = json.load(source)
+                except FileNotFoundError:
+                    state = {"settings": dict(lanes.QUEUE_DEFAULTS), "holders": [], "waiters": []}
+                fresh = _claim_snapshot(lane, claim, selected, root, state)
+                laneclaim.validate(payload, fresh, now=time.time() if now is None else now)
+                # Re-read immediately before publication; a changed premise leaves the old lock intact.
+                again = _claim_snapshot(lane, claim, selected, root, state)
+                laneclaim.validate(payload, again, now=time.time() if now is None else now)
+                location = run(["git", "rev-parse", "--path-format=absolute", "--git-path", "locked"], lane)
+                if location.returncode:
+                    raise Refusal("cannot locate handover ownership lock")
+                lock = Path(location.stdout.strip())
+                if lock.read_text().rstrip("\n") != fresh["lock_reason"]:
+                    raise Refusal("handover ownership lock changed")
+                # Replace the reason atomically: no unlocked interval and no rollback unlock shortcut.
+                temporary = None
+                try:
+                    with tempfile.NamedTemporaryFile(mode="w", dir=lock.parent,
+                                                     prefix="handover-", delete=False) as output:
+                        temporary = Path(output.name)
+                        output.write(worktrees.lock_reason(claim["job"], selected["pid"]) + "\n")
+                        output.flush()
+                        os.fsync(output.fileno())
+                    final = _claim_snapshot(lane, claim, selected, root, state)
+                    laneclaim.validate(payload, final, now=time.time() if now is None else now)
+                    if lock.read_text().rstrip("\n") != fresh["lock_reason"]:
+                        raise Refusal("handover ownership lock changed before publication")
+                    os.replace(temporary, lock)
+                    temporary = None
+                finally:
+                    if temporary is not None:
+                        primary = sys.exception()
+                        try:
+                            temporary.unlink()
+                        except OSError as cleanup:
+                            if primary is None:
+                                raise
+                            raise Refusal(f"{primary}; temporary cleanup failed: {cleanup}") from primary
+    except (laneclaim.ClaimError, worktrees.WorktreeError, lanetest.LaneTestError,
+            lanes.LaneError, reaptool.ReapError, OSError, ValueError, KeyError, TypeError) as exc:
+        raise Refusal(f"handover refused: {exc}") from exc
+
+
 def branch_paths(branch: str) -> set[str]:
     """Paths the branch changes since it left main: what its merge writes into main's tree. A
     branch that does not exist changes nothing; a diff that fails is a refusal."""
@@ -288,8 +528,7 @@ def ahead_of_main(branch: str) -> int:
 
 
 def readiness(lane_name: str) -> tuple[list[str], set[str]]:
-    """(problems, paths): paths are the lane's uncommitted ones, or, for a lane whose work is
-    already committed (or a branch whose worktree is gone), the ones its branch changes."""
+    """(problems, paths) for committed work; loose lane files always refuse landing."""
     lane = LANES / f"{PREFIX}{lane_name}"
     branch = f"{BRANCH_PREFIX}{lane_name}"
     problems: list[str] = []
@@ -308,12 +547,10 @@ def readiness(lane_name: str) -> tuple[list[str], set[str]]:
     if owned := owner_refusal(lane):
         problems.append(owned)
 
-    lane_paths = changed_paths(lane)
-    if not lane_paths:
-        if ahead_of_main(branch):
-            lane_paths = branch_paths(branch)
-        else:
-            problems.append("lane has nothing to commit and no commit main lacks")
+    require_clean_landing(lane)
+    lane_paths = branch_paths(branch)
+    if not ahead_of_main(branch):
+        problems.append("lane has nothing to commit and no commit main lacks")
 
     fmt = run(["cargo", "fmt", "--all", "--", "--check"], lane)
     if fmt.returncode != 0:
@@ -541,34 +778,61 @@ def remove_worktree(lane: Path, ref: str | None = None) -> int:
     if owned := owner_refusal(lane):
         print(f"FAILED at {step}: {owned}", file=sys.stderr)
         return 1
+    if os.path.lexists(lane):
+        try:
+            worktrees.preserve_browser_evidence(str(REPO), str(lane),
+                                                lane.name[len(PREFIX):])
+        except worktrees.WorktreeError as error:
+            print(f"FAILED at {step}: {error}", file=sys.stderr)
+            return 1
     # `lanes.py new` locks every lane so `recover` can read its owner, and a single --force does
     # not remove a locked worktree. An unlock that fails (lane not locked, already deregistered)
     # changes nothing; the remove below is what decides.
-    run(["git", "worktree", "unlock", str(lane)], REPO)
+    reason = next((entry.get("locked", "") for entry in worktrees.list_lanes(str(REPO))
+                   if entry["worktree"] == str(lane)), "")
+
+    def relock():
+        entry = next((entry for entry in worktrees.list_lanes(str(REPO))
+                      if entry["worktree"] == str(lane)), None)
+        if entry is not None and entry.get("locked") != reason:
+            worktrees._git(str(REPO), "worktree", "lock", "--reason", reason, str(lane))
+
     cmd = ["git", "worktree", "remove", "--force", str(lane)]
-    done = run(cmd, REPO)
-    if done.returncode == 0:
-        print(f"ok {step}")
-        return 0
-    err = done.stderr.strip() or done.stdout.strip()
-    if "not empty" in err:
-        shutil.rmtree(lane / GENERATED, ignore_errors=True)
+    try:
+        run(["git", "worktree", "unlock", str(lane)], REPO)
         done = run(cmd, REPO)
         if done.returncode == 0:
-            print(f"ok {step} (after regenerated output)")
+            print(f"ok {step}")
             return 0
         err = done.stderr.strip() or done.stdout.strip()
-    if "is not a working tree" in err:
-        if os.path.lexists(lane) and not (_only_generated(lane) and _drop_generated_lane(lane)):
-            if ref is not None and lane.is_dir():
-                return recover_deregistered(lane, ref)
-            held = sorted(p.name for p in lane.iterdir()) if lane.is_dir() else ["<not a dir>"]
-            print(f"FAILED at {step}: deregistered but still holds {held}", file=sys.stderr)
-            return 1
-        print(f"ok {step} (already deregistered)")
-        return 0
-    print(f"FAILED at {step}: {err}", file=sys.stderr)
-    return 1
+        if "not empty" in err:
+            shutil.rmtree(lane / GENERATED, ignore_errors=True)
+            done = run(cmd, REPO)
+            if done.returncode == 0:
+                print(f"ok {step} (after regenerated output)")
+                return 0
+            err = done.stderr.strip() or done.stdout.strip()
+        if "is not a working tree" in err:
+            if os.path.lexists(lane) and not (_only_generated(lane) and _drop_generated_lane(lane)):
+                if ref is not None and lane.is_dir():
+                    return recover_deregistered(lane, ref)
+                held = sorted(p.name for p in lane.iterdir()) if lane.is_dir() else ["<not a dir>"]
+                print(f"FAILED at {step}: deregistered but still holds {held}", file=sys.stderr)
+                return 1
+            print(f"ok {step} (already deregistered)")
+            return 0
+        print(f"FAILED at {step}: {err}", file=sys.stderr)
+        return 1
+    finally:
+        primary = sys.exception()
+        try:
+            relock()
+        except BaseException as error:
+            if primary is None:
+                raise
+            message = f"FAILED at {step}: cannot restore lock on {lane}: {error}"
+            primary.add_note(message)
+            print(message, file=sys.stderr)
 
 
 def delete_branch(branch: str, tip: str | None) -> int:
@@ -728,6 +992,7 @@ def discard(job: str, lane: Path, branch: str) -> int:
         for r in refusals:
             print(f"REFUSE: {r}", file=sys.stderr)
         return 1
+    assert tip is not None  # The refusal above protects both reap and the recovery message.
     if rc := reap(lane, branch, tip=tip):
         return rc
     print(f"discarded {branch} (unmerged, tip {tip[:12]}); tag {tag} keeps it: recover with "
@@ -865,6 +1130,15 @@ def card_key_problem(key: str) -> str | None:
     return None
 
 
+MERGE_NARROWING = ("XTASK_CI_TEST_SHARD", "XTASK_CI_E2E_SHARD",
+                   "XTASK_CI_FRONTEND_UNIT_SHARD", "XTASK_CI_TEST_PACKAGES")
+
+
+def unnarrowed_scope(scope: object) -> bool:
+    return (isinstance(scope, dict) and isinstance(scope.get("environment"), dict) and
+            all(scope["environment"].get(key) is None for key in MERGE_NARROWING))
+
+
 def scope_key(scope: object) -> dict | None:
     """The part of a gate scope that decides whether a PASS tested the plan's tiers. The
     environment is left out, as `gate-run` leaves it out of a tier's definition (it is a part of
@@ -875,11 +1149,7 @@ def scope_key(scope: object) -> dict | None:
 
 
 def light_plan_refusal(sha: str, on_head: list[dict], base_ref: str) -> str | None:
-    """Refuse unless the PASSes recorded on `sha` hold every tier the light plan for its tree
-    against `base_ref` runs, counting only a PASS run on that plan's own scope: a pass from a
-    narrower base tested fewer packages under the same tier names. The light plan leaves e2e to
-    the pull request's CI, which is exactly what an e2e waiver allows, so only e2e goes unproved
-    here."""
+    """Match both local checkpoints to the current plan, not just familiar tier names."""
     root = scratch_root()
     if root is None:
         return "no scratch root is declared, so `gate-plan` has no build dir to run in"
@@ -905,15 +1175,45 @@ def light_plan_refusal(sha: str, on_head: list[dict], base_ref: str) -> str | No
         planned = None
     if planned is None:
         return f"`{' '.join(argv)}` printed a GATE_STAMP_SCOPE that is not one JSON object"
-    recorded = {t for p in on_head if scope_key(p.get("scope")) == planned
-                and isinstance(p.get("tiers"), list) for t in p["tiers"] if isinstance(t, str)}
+    if planned.get("backend_base") != commit_of("origin/main"):
+        return "the gate plan base no longer equals origin/main"
+    try:
+        job_lines = [shlex.split(line.split("=", 1)[1]) for line in lines
+                     if line.startswith("GATE_SELECTED_JOBS=")]
+        jobs = json.loads(job_lines[0][0]) if len(job_lines) == 1 and len(job_lines[0]) == 1 else None
+        if not isinstance(jobs, list) or not all(isinstance(j, str) for j in jobs):
+            return "gate-plan gave no selected job list"
+        common = step("read receipt store", ["git", "rev-parse", "--path-format=absolute",
+                                             "--git-common-dir"], REPO).stdout.strip()
+        receipt = json.loads((Path(common) / GATE_STAMP_DIR / f"{sha}.changed.json").read_text())
+        tree = step("read receipt tree", ["git", "rev-parse", f"{sha}^{{tree}}"], REPO).stdout.strip()
+    except (OSError, ValueError, IndexError) as error:
+        return f"no readable ci-job changed completion receipt: {error}"
+    if not isinstance(receipt, dict):
+        return "ci-job changed receipt is not a JSON object"
+    for field, expected in (("schema", 1), ("command", "ci-job changed"), ("head", sha),
+                            ("tree", tree), ("base", commit_of("origin/main")), ("jobs", jobs)):
+        if receipt.get(field) != expected:
+            return f"ci-job changed receipt has wrong {field}"
+    for field in ("quiet_before", "quiet_after"):
+        if receipt.get(field) is not True:
+            return f"ci-job changed receipt lacks {field}"
+    if not unnarrowed_scope(receipt.get("scope")):
+        return "ci-job changed receipt has a narrowing override"
+    if scope_key(receipt.get("scope")) != planned:
+        return "ci-job changed receipt has wrong scope"
+    matching = [p for p in on_head if scope_key(p.get("scope")) == planned
+                and unnarrowed_scope(p.get("scope")) and isinstance(p.get("tiers"), list)]
+    if not matching:
+        return "no recipe PASS covers the current base and selected scope"
+    recorded = {t for p in matching for t in p["tiers"] if isinstance(t, str)}
     runs = [m.group(1).replace("_", "-") for line in lines
             if (m := PLAN_RUN.fullmatch(line.strip())) and m.group(2) == "1"]
     missing = [t for t in runs if t not in recorded]
     if missing:
         return (f"the gate's PASS on {sha[:12]} lacks {', '.join(missing)}, which the plan "
                 f"against {base_ref} runs; only a PASS on that plan's scope (GATE_STAMP_SCOPE, "
-                "environment aside) counts, and an e2e waiver waives only e2e")
+                "environment aside, with no narrowing override) counts")
     return None
 
 
@@ -969,13 +1269,7 @@ def step(name: str, cmd: list[str], cwd: Path, env: dict | None = None,
 
 def gate_pass_refusal(sha: str, base_ref: str | None = None,
                       e2e_waiver: str | None = None) -> str | None:
-    """Refuse unless the exact commit has a gate PASS that includes full local e2e evidence.
-
-    A matching tree alone cannot prove that the commit being sent passed the local matrix.
-    Legacy records lack the scope needed to trust their tier names. Under an e2e waiver the
-    full e2e evidence is not asked for, but the PASSes on the exact commit must still hold every
-    tier the light plan against `base_ref` runs.
-    """
+    """A matching tree alone cannot prove that both checkpoints covered this commit's scope."""
     tree = run(["git", "rev-parse", f"{sha}^{{tree}}"], REPO)
     common = run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], REPO)
     if tree.returncode or common.returncode:
@@ -998,17 +1292,10 @@ def gate_pass_refusal(sha: str, base_ref: str | None = None,
     if sha not in heads:
         seen = ", ".join(sorted({str(h)[:12] for h in heads})) or "none"
         return (f"the gate passed this tree on {seen}, never on {sha[:12]} itself; {how}")
-    if e2e_waiver is not None:
-        on_head = [p for p in passes if isinstance(p, dict) and p.get("head") == sha]
-        if base_ref is None:
-            return "an e2e waiver needs the base the plan compares against"
-        return light_plan_refusal(sha, on_head, base_ref)
-    if not any(isinstance(p, dict) and p.get("head") == sha
-               and isinstance(p.get("tiers"), list) and "e2e-full" in p["tiers"]
-               for p in passes):
-        return (f"no e2e-full PASS is recorded on {sha[:12]}; run the full local gate with "
-                f"GATE_HEAVY=e2e until GATE_RESULT: PASS before opening a pull request")
-    return None
+    if base_ref is None:
+        return "both local receipts need the origin/main base"
+    on_head = [p for p in passes if isinstance(p, dict) and p.get("head") == sha]
+    return light_plan_refusal(sha, on_head, base_ref)
 
 
 def gate_flakes(sha: str) -> list[str]:
@@ -1092,48 +1379,33 @@ def _gh_json(name: str, cmd: list[str], deadline: float, ok: tuple[int, ...] = (
 
 
 def checks_verdict(head: str, sha: str, runs: list, required: list) -> tuple[str, str]:
-    """('pass' | 'wait' | 'fail', why) for one look at the pull request.
-
-    `runs` are the check runs GitHub holds for `sha` named ROLLUP_CHECK; `required` is `gh pr
-    checks --required` as name and bucket. Pass needs the roll-up's latest run on exactly `sha`
-    completed with success and no required check pending or red."""
+    """Judge only required checks, after verifying the pull request still carries this head."""
     if head != sha:
         return "fail", (f"the pull request's head is {head[:12]}, not the landed {sha[:12]}; "
                         "something pushed to the batch branch")
-    mine = [r for r in runs if isinstance(r, dict) and r.get("name") == ROLLUP_CHECK
-            and r.get("head_sha") == sha]
-    if not mine:
-        return "wait", f"`{ROLLUP_CHECK}` has not been reported on {sha[:12]} yet"
-    latest = max(mine, key=lambda r: r.get("id") or 0)
-    if latest.get("status") != "completed":
-        return "wait", f"`{ROLLUP_CHECK}` is {latest.get('status')} on {sha[:12]}"
-    if latest.get("conclusion") != "success":
-        return "fail", f"`{ROLLUP_CHECK}` ended {latest.get('conclusion')} on {sha[:12]}"
+    if not required:
+        return "wait", "required checks have not been reported yet"
+    if any(not isinstance(c, dict) or c.get("bucket") not in
+           ("pass", "fail", "cancel", "pending", "skipping") for c in required):
+        return "fail", "required checks returned an unknown result"
     red = [c.get("name") for c in required if c.get("bucket") in ("fail", "cancel")]
     if red:
         return "fail", f"required check(s) failed: {', '.join(map(str, red))}"
     pending = [c.get("name") for c in required if c.get("bucket") == "pending"]
     if pending:
         return "wait", f"required check(s) still running: {', '.join(map(str, pending))}"
-    return "pass", f"`{ROLLUP_CHECK}` passed on {sha[:12]} and no required check is pending or red"
+    return "pass", f"required checks passed on {sha[:12]}"
 
 
 def wait_for_checks(url: str, sha: str, timeout: float, interval: int) -> None:
-    """Block until `ROLLUP_CHECK` has passed on exactly `sha` and every required check is done
-    and green; raise on a failure, a moved head, or the timeout, leaving the request unmerged.
-
-    Each look reads the head through `gh pr view`, the roll-up through the commit's own check runs
-    (so it is that SHA's, not whatever the request shows), and the required checks through `gh pr
-    checks --required`. A check not reported yet is waited for, never read as green."""
+    """A required check not reported yet is waited for, never read as green."""
     deadline = time.monotonic() + timeout
-    api = (f"repos/{{owner}}/{{repo}}/commits/{sha}/check-runs?check_name={ROLLUP_CHECK}"
-           "&per_page=100")
     why = "nothing read yet"
     while True:
         try:
             view = _gh_json("read the pull request's head",
                             ["gh", "pr", "view", url, "--json", "headRefOid"], deadline)
-            runs = _gh_json(f"read {ROLLUP_CHECK} on {sha[:12]}", ["gh", "api", api], deadline)
+            runs = None
             # `gh pr checks` exits 8 while checks are pending and 1 when one failed; the JSON
             # it prints says which, so both are read rather than raised.
             required = _gh_json("read the required checks",
@@ -1237,24 +1509,19 @@ def pr_land(remote: str, base: str, timeout: float, interval: int,
 
 def _pr_land(remote: str, base: str, timeout: float, interval: int,
              gate_run: str | None, e2e_waiver: str | None = None) -> int:
-    if e2e_waiver is not None and (bad := card_key_problem(e2e_waiver)):
-        print(f"REFUSE: {bad}", file=sys.stderr)
-        return 1
+    if gate_run is not None or e2e_waiver is not None:
+        raise Refusal("until release, a chain or waiver cannot replace either local receipt")
     head = step("read the checked-out branch", ["git", "symbolic-ref", "--short", "HEAD"],
                 REPO).stdout.strip()
     if head != base:
         raise StepFailed(f"FAILED at read the checked-out branch: {REPO} is on {head!r}, not "
                          f"{base!r}; the pull request carries local {base}")
-    if e2e_waiver is not None:
-        # The light plan that checks a waived stamp is computed from the working tree, so a
-        # change not in the commit would make it judge bytes the pull request does not carry.
-        dirty = step("read the working tree", ["git", "status", "--porcelain"], REPO).stdout
-        if dirty.strip():
-            shown = "; ".join(dirty.splitlines()[:5])
-            print(f"REFUSE: under an e2e waiver the working tree is not clean ({shown}); the "
-                  "plan the waiver checks against reads the working tree, not the commit, so "
-                  "commit or remove the changes first", file=sys.stderr)
-            return 1
+    require_clean_landing(REPO)
+    narrowing = [key for key in MERGE_NARROWING if key in os.environ]
+    if narrowing:
+        raise Refusal("merge proof refuses environment overrides: " + ", ".join(narrowing))
+    if remote != "origin" or base != "main":
+        raise Refusal("local merge receipts require origin/main")
     step(f"fetch {remote}/{base}", ["git", "fetch", "--quiet", remote, base], REPO)
     upstream = f"refs/remotes/{remote}/{base}"
     sha = step(f"read local {base}", ["git", "rev-parse", "--verify", f"refs/heads/{base}"],
@@ -1273,15 +1540,10 @@ def _pr_land(remote: str, base: str, timeout: float, interval: int,
         return 1
     chain = None
     if why := gate_pass_refusal(sha, f"{remote}/{base}", e2e_waiver):
-        if gate_run is None:
-            print(f"REFUSE: {why}; or, after a fix, land on a gate-run chain with --gate-run "
-                  "<digest> (the GATE_RUN= line `cargo xtask gate-run record` printed)",
-                  file=sys.stderr)
-            return 1
-        if refused := chain_refusal(sha, gate_run, f"{remote}/{base}", e2e_waiver):
-            print(f"REFUSE: {refused}", file=sys.stderr)
-            return 1
-        chain = gate_run
+        print(f"REFUSE: {why}; run the gate recipe and ci-job changed --base origin/main "
+              "on this clean HEAD; a chain or waiver cannot replace either receipt",
+              file=sys.stderr)
+        return 1
     flakes = gate_flakes(sha) if chain is None else []
     if chain is None:
         print(f"ok the gate passed {sha[:12]}"
@@ -1297,6 +1559,11 @@ def _pr_land(remote: str, base: str, timeout: float, interval: int,
 
     # --no-verify: DL-436 item 2 retires the pre-push hook's run; the local gate above is the
     # first check and the pull request's CI the second.
+    require_clean_landing(REPO)
+    if commit_of("HEAD") != sha:
+        raise Refusal("merge proof changed before push: HEAD moved")
+    if why := gate_pass_refusal(sha, "origin/main"):
+        raise Refusal(f"merge proof changed before push: {why}")
     step(f"push the batch branch {batch}",
          ["git", "push", "--no-verify", "--quiet", remote, f"{sha}:refs/heads/{batch}"], REPO,
          NO_GRAPH_REBUILD)
@@ -1345,6 +1612,7 @@ def _pr_land(remote: str, base: str, timeout: float, interval: int,
                          f"exited {merged.returncode})")
     before = step(f"read local {base}'s tree", ["git", "rev-parse", f"{sha}^{{tree}}"],
                   REPO).stdout.strip()
+    wait_before_local_merge(REPO, upstream)
     step(f"fast-forward local {base}", ["git", "merge", "--ff-only", "--quiet", upstream], REPO,
          NO_GRAPH_REBUILD)
     print(f"ok fast-forward {base} to {remote}/{base}")
@@ -1398,6 +1666,16 @@ def main() -> int:
     ap.add_argument("lane")
     ap.add_argument("-m", "--message")
     ap.add_argument("--check", action="store_true")
+    ap.add_argument("--emit-claim", action="store_true",
+                    help="emit cooperative claim JSON without transferring ownership or landing")
+    ap.add_argument("--no-more-writes", action="store_true",
+                    help="explicit cooperative attestation that the builder will write no more")
+    ap.add_argument("--claim-until", type=float, metavar="TIMESTAMP",
+                    help="declared claim expiry as a Unix timestamp")
+    ap.add_argument("--transfer-claim", metavar="FILE",
+                    help="consume the builder's cooperative no-writes claim; do not land")
+    ap.add_argument("--select-orchestrator", type=int, metavar="PID",
+                    help="explicitly select this caller or an ancestor, verified at transfer")
     ap.add_argument("--reap", action="store_true", help="delete an already-merged lane")
     ap.add_argument("--discard", action="store_true",
                     help=f"delete an UNMERGED lane whose tip tag {ARCHIVE_PREFIX}<lane> holds")
@@ -1432,6 +1710,24 @@ def main() -> int:
     branch_name = f"{BRANCH_PREFIX}{args.lane}"
 
     try:
+        if args.emit_claim or args.no_more_writes or args.claim_until is not None:
+            if (not args.emit_claim or not args.no_more_writes or args.claim_until is None or
+                    args.select_orchestrator is None or args.transfer_claim or args.message or
+                    args.check or args.reap or args.discard or args.repo or args.base):
+                raise Refusal("emission needs --emit-claim --no-more-writes "
+                              "--claim-until and --select-orchestrator only")
+            print(emit_claim(lane_dir, args.lane, args.select_orchestrator,
+                             until=args.claim_until))
+            return 0
+        if args.transfer_claim or args.select_orchestrator is not None:
+            if (not args.transfer_claim or args.select_orchestrator is None or
+                    args.message or args.check or args.reap or args.discard or args.repo or args.base):
+                raise Refusal("handover needs --transfer-claim and --select-orchestrator only")
+            selected = _claim_identity(args.select_orchestrator)
+            transfer_claim(lane_dir, Path(args.transfer_claim).read_text(),
+                           {"selected_orchestrator": selected})
+            print("ok cooperative lane ownership transferred")
+            return 0
         return _main(args, lane_dir, branch_name, base, prefix)
     except Refusal as e:
         print(f"REFUSE: {e}", file=sys.stderr)
@@ -1490,21 +1786,23 @@ def _main(args, lane_dir: Path, branch_name: str, base: str = "main",
 
     lane = LANES / f"{PREFIX}{args.lane}"
     branch = f"{BRANCH_PREFIX}{args.lane}"
-    steps = []
-    if (lane / ".git").exists() and changed_paths(lane):
-        steps += [("stage", ["git", "add", "-A"], lane),
-                  ("commit", ["git", "commit", "-q", "-m", args.message], lane)]
-    else:
-        print(f"ok nothing to commit: {branch} already holds the work")
-    steps.append(("merge", ["git", "merge", "--no-ff", branch, "-m", f"merge: {args.message}"],
-                  REPO))
+    # Readiness can run format/content checks; refuse edits made during those checks too.
+    if (lane / ".git").exists():
+        require_clean_landing(lane)
+    print(f"ok nothing to commit: {branch} already holds the work")
+    steps = [("merge", ["git", "merge", "--no-ff", branch, "-m", f"merge: {args.message}"],
+              REPO)]
     for step, cmd, cwd in steps:
+        wait_before_local_merge(cwd, branch)
         done = run(cmd, cwd, NO_GRAPH_REBUILD)
         if done.returncode != 0:
             print(f"FAILED at {step}: {done.stderr.strip() or done.stdout.strip()}", file=sys.stderr)
             return 1
         print(f"ok {step}")
 
+    # A merge hook can write lane files; never reap those uncommitted bytes.
+    if (lane / ".git").exists():
+        require_clean_landing(lane)
     if rc := reap(lane, branch):
         return rc
     print(run(["git", "log", "--oneline", "-1"], REPO).stdout.strip())

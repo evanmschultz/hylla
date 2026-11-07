@@ -9,6 +9,9 @@ use std::process::{Command, Output, Stdio};
 
 use serde_json::{Value, json};
 
+#[path = "support/constitution_board.rs"]
+mod board_install;
+
 /// The launch-line variable naming the session's role.
 const ROLE_VAR: &str = "XTASK_ROLE";
 const ORCH_RULE: &str = "orch-git";
@@ -91,13 +94,49 @@ fn run(mut cmd: Command, stdin: &str, env: &[(&str, &str)]) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn xtask");
-    child
-        .stdin
-        .take()
-        .expect("stdin")
-        .write_all(stdin.as_bytes())
-        .expect("write stdin");
-    child.wait_with_output().expect("wait xtask")
+    let mut pipe = child.stdin.take().expect("stdin");
+    let write_result = pipe.write_all(stdin.as_bytes());
+    drop(pipe);
+    let out = child.wait_with_output().expect("wait xtask");
+    if let Err(error) = write_result {
+        panic!(
+            "write stdin: {error}; exit {:?}: {}",
+            out.status.code(),
+            text(&out)
+        );
+    }
+    out
+}
+
+#[test]
+fn run_retains_child_diagnostics_when_stdin_write_fails() {
+    // Exceed pipe capacity so rejection cannot race a successful buffered write.
+    let input = "x".repeat(1024 * 1024);
+    let panic = std::panic::catch_unwind(|| {
+        let mut cmd = Command::new("sh");
+        cmd.args([
+            "-c",
+            "exec 0<&-; printf 'rejection stdout\\n'; printf 'immediate rejection diagnostic\\n' >&2; exit 23",
+        ]);
+        run(cmd, &input, &[])
+    })
+    .expect_err("a failed stdin write must still fail the helper");
+    let message = panic
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| panic.downcast_ref::<&str>().copied())
+        .expect("panic text");
+    for expected in [
+        "write stdin:",
+        "exit Some(23)",
+        "rejection stdout",
+        "immediate rejection diagnostic",
+    ] {
+        assert!(
+            message.contains(expected),
+            "missing {expected:?}: {message}"
+        );
+    }
 }
 
 fn text(out: &Output) -> String {
@@ -125,6 +164,10 @@ fn installed(root: &Path) {
 
 /// Runs the installed hook binary as Claude Code would: stdin JSON, project dir and role in env.
 fn hook(root: &Path, role: Option<&str>) -> (Value, String) {
+    hook_event(root, role, "startup")
+}
+
+fn hook_event(root: &Path, role: Option<&str>, source: &str) -> (Value, String) {
     let bin = root.join(".claude/constitution/bin/constitution-hook");
     let mut cmd = Command::new(&bin);
     cmd.args(["constitution", "hook"]).current_dir(root);
@@ -134,7 +177,7 @@ fn hook(root: &Path, role: Option<&str>) -> (Value, String) {
     }
     let out = run(
         cmd,
-        r#"{"hook_event_name":"SessionStart","source":"startup"}"#,
+        &json!({"hook_event_name":"SessionStart","source":source}).to_string(),
         &env,
     );
     assert!(

@@ -41,6 +41,7 @@ import argparse
 import ctypes
 import errno
 import getpass
+import hashlib
 import json
 import os
 import plistlib
@@ -292,6 +293,133 @@ def rename_excl(src: Path, dst: Path, renamex_np) -> None:
         raise OSError(err, f"renamex_np {src}: {os.strerror(err)}")
 
 
+@dataclass(frozen=True)
+class CopyManifest:
+    entries: dict[str, tuple]
+    excluded: dict[str, str]
+
+
+def inventory(root: Path) -> CopyManifest:
+    """Read independently of the copier so omitted or changed bytes cannot pass publication."""
+    entries, excluded = {}, {}
+
+    def failed(error):
+        raise error
+
+    for here, dirs, files, fd in os.fwalk(root, onerror=failed, follow_symlinks=False):
+        relative = Path(here).relative_to(root)
+        folder = os.fstat(fd)
+        if not folder.st_mode & 0o444 or not folder.st_mode & 0o111:
+            raise InstallError(f"the backup: unreadable directory {here}; nothing was changed")
+        if Path(here).resolve(strict=True) != Path(here):
+            raise InstallError(f"the backup: directory changed at {here}; nothing was changed")
+        entries[str(relative)] = ("directory", stat.S_IMODE(folder.st_mode))
+        for name in sorted(dirs + files):
+            path = Path(here) / name
+            key = str(relative / name)
+            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            mode = info.st_mode
+            if key == CONTROL_TOKEN and stat.S_ISREG(mode):
+                excluded[key] = "launch control credential; reminted at launch"
+            elif stat.S_ISSOCK(mode):
+                excluded[key] = "live socket; reminted at launch"
+            elif stat.S_ISDIR(mode):
+                continue
+            elif stat.S_ISLNK(mode):
+                link = os.readlink(name, dir_fd=fd)
+                try:
+                    resolved = path.resolve(strict=True)
+                except (OSError, RuntimeError) as error:
+                    raise InstallError(f"the backup: invalid link {path}: {error}") from error
+                if Path(link).is_absolute() or not resolved.is_relative_to(root):
+                    raise InstallError(f"the backup: external or absolute link {path}")
+                if info != os.stat(name, dir_fd=fd, follow_symlinks=False):
+                    raise InstallError(f"the backup: link changed at {path}")
+                entries[key] = ("link", link)
+            elif stat.S_ISREG(mode):
+                opened = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+                with os.fdopen(opened, "rb") as stream:
+                    before = os.fstat(stream.fileno())
+                    if (before.st_dev, before.st_ino) != (info.st_dev, info.st_ino):
+                        raise InstallError(f"the backup: file changed at {path}")
+                    digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                    after = os.fstat(stream.fileno())
+                    if (before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
+                            after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+                        raise InstallError(f"the backup: file changed while reading {path}")
+                entries[key] = ("file", stat.S_IMODE(mode), before.st_size, digest)
+            else:
+                raise InstallError(f"the backup: {path} is neither a file, a folder nor a "
+                                   "link, and a backup does not skip what it cannot copy; "
+                                   "nothing was changed")
+    # Links to an omitted endpoint would become dangling in the published copy.
+    for key, entry in entries.items():
+        if entry[0] == "link":
+            resolved = (root / key).resolve(strict=True)
+            if str(resolved.relative_to(root)) not in entries:
+                raise InstallError(f"the backup: link {root / key} points to excluded runtime data")
+    return CopyManifest(entries, excluded)
+
+
+def checked_copy(data_dir: Path, target: Path) -> CopyManifest:
+    """Publish only a checked tree; this does not establish database consistency."""
+    source_arg, target_arg = Path(data_dir).absolute(), Path(target).absolute()
+    try:
+        data_dir = source_arg.resolve(strict=True)
+        target = target_arg.parent.resolve(strict=True) / target_arg.name
+    except OSError as error:
+        raise InstallError(f"the backup: cannot resolve copy roots: {error}") from error
+    if source_arg != data_dir or target_arg != target:
+        raise InstallError("the backup: aliased copy roots are refused; nothing was changed")
+    if target.is_relative_to(data_dir) or data_dir.is_relative_to(target):
+        raise InstallError("the backup: source and destination overlap; nothing was changed")
+    if os.path.lexists(target):
+        raise InstallError(f"the backup: {target} already exists; nothing was changed")
+    if not data_dir.is_dir():
+        raise InstallError(f"the backup: {data_dir} is not a folder; nothing was changed")
+    clonefile, renamex_np = _clonefile(), _renamex_np()
+    if clonefile is None or renamex_np is None:
+        raise InstallError("the backup: this system has no clonefile(2) or renamex_np(2); "
+                           "nothing was changed")
+    staged = target.with_name(f"{target.name}.partial-{os.getpid()}")
+    try:
+        os.mkdir(staged, 0o700)
+    except OSError as error:
+        raise InstallError(f"the backup could not start ({error}); existing partial stage "
+                           f"{staged} is not reused or removed; nothing was changed") from error
+    try:
+        manifest = inventory(data_dir)
+        for key, entry in manifest.entries.items():
+            if key == ".":
+                continue
+            src, dst = data_dir / key, staged / key
+            if entry[0] == "directory":
+                os.mkdir(dst, 0o700)
+                os.chmod(dst, 0o700)
+            else:
+                clone(src, dst, clonefile)
+        # Population needs owner write access even when the source tree is read-only.
+        directories = [(key, entry[1]) for key, entry in manifest.entries.items()
+                       if entry[0] == "directory"]
+        for key, mode in sorted(directories, key=lambda row: len(Path(row[0]).parts),
+                                reverse=True):
+            os.chmod(staged / key, mode)
+        if inventory(data_dir) != manifest:
+            raise InstallError("the backup: source manifest changed; nothing was published")
+        copied = inventory(staged)
+        if copied.entries != manifest.entries or copied.excluded:
+            raise InstallError("the backup: staged manifest differs; nothing was published")
+        rename_excl(staged, target, renamex_np)
+    except (InstallError, OSError) as error:
+        try:
+            shutil.rmtree(staged)
+        except OSError as cleanup:
+            raise InstallError(f"the backup failed ({error}); partial stage remains at "
+                               f"{staged}: {cleanup}; nothing was published") from error
+        raise InstallError(f"the backup failed ({error}); nothing was changed") from error
+    return manifest
+
+
 def backup(data_dir: Path, now: datetime | None = None, label: str = "backup") -> Path:
     """Clones `data_dir` to a sibling `<name>-backup-<UTC stamp>` and returns it.
 
@@ -300,51 +428,18 @@ def backup(data_dir: Path, now: datetime | None = None, label: str = "backup") -
     file, a folder nor a link is refused, since a backup that silently skips it is not one. The
     clone is built under a `.partial-<pid>` name and renamed in only when whole, and never over
     anything at the target, so a failure leaves no backup and nothing else changed."""
+    original = Path(data_dir).absolute()
     data_dir = Path(os.path.realpath(data_dir))
+    # macOS exposes /var through /private/var; a named data-root link is not that platform alias.
+    if original.is_symlink():
+        raise InstallError("the backup: aliased source root is refused; nothing was changed")
     if not data_dir.is_dir():
         raise InstallError(f"the backup: {data_dir} is not a folder; nothing was changed")
     stamp = (now or datetime.now(timezone.utc)).strftime("%Y%m%dT%H%M%S%fZ")
     target = data_dir.with_name(f"{data_dir.name}-backup-{stamp}")
-    clonefile, renamex_np = _clonefile(), _renamex_np()
-    if clonefile is None or renamex_np is None:
-        raise InstallError("the backup: this system has no clonefile(2) or renamex_np(2); "
-                           "nothing was changed")
-    staged = target.with_name(f"{target.name}.partial-{os.getpid()}")
-    try:
-        os.mkdir(staged, 0o700)
-    except OSError as e:
-        raise InstallError(f"the backup could not start ({e}); nothing was changed") from e
-    left_out = []
-    try:
-        for here, dirs, files in os.walk(data_dir):
-            rel = Path(here).relative_to(data_dir)
-            for name in sorted(dirs):
-                src = Path(here) / name
-                if src.is_symlink():
-                    clone(src, staged / rel / name, clonefile)
-                else:
-                    os.mkdir(staged / rel / name, stat.S_IMODE(src.lstat().st_mode))
-            dirs[:] = [d for d in dirs if not (Path(here) / d).is_symlink()]
-            for name in sorted(files):
-                src = Path(here) / name
-                mode = src.lstat().st_mode
-                if name == CONTROL_TOKEN or stat.S_ISSOCK(mode):
-                    left_out.append(str(rel / name))
-                    continue
-                if not (stat.S_ISREG(mode) or stat.S_ISLNK(mode)):
-                    raise InstallError(f"the backup: {src} is neither a file, a folder nor a "
-                                       "link, and a backup does not skip what it cannot copy; "
-                                       "nothing was changed")
-                clone(src, staged / rel / name, clonefile)
-        rename_excl(staged, target, renamex_np)
-    except InstallError:
-        shutil.rmtree(staged, ignore_errors=True)
-        raise
-    except OSError as e:
-        shutil.rmtree(staged, ignore_errors=True)
-        raise InstallError(f"the backup failed ({e}); nothing was changed") from e
+    manifest = checked_copy(data_dir, target)
     log(f"{label}: {target}")
-    log(f"left out of the backup: {', '.join(left_out) or 'nothing'}")
+    log(f"left out of the backup: {', '.join(manifest.excluded) or 'nothing'}")
     return target
 
 

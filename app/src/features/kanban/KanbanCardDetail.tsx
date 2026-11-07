@@ -174,7 +174,6 @@ import {
   Composer,
   focusComposerBox,
   namesInWords,
-  newKey,
   type SendFailure,
   SendRefused,
   sendFailure,
@@ -240,6 +239,7 @@ import {
   SettingsRequestView,
 } from "./SettingsRequest";
 import { othersCommentsOn } from "./seen";
+import { type SendContent, sameSendContent, useSendKeys } from "./sendKeys";
 import { leavesTooLittleRoom, useCardHeader } from "./useCardHeader";
 import { WritesOffNote } from "./WritesOff";
 
@@ -330,7 +330,7 @@ function EntryHead({
       >
         <p
           data-entry-by=""
-          className="min-w-0 flex-[1_1_3rem] text-small wrap-anywhere text-muted-foreground"
+          className="min-w-0 flex-[1_1_auto] text-small wrap-anywhere text-muted-foreground"
         >
           {children}
         </p>
@@ -352,11 +352,13 @@ function EntryHead({
       arrowLeads
     >
       {/* A name of one word, an agent's id among them, breaks anywhere
-          rather than running out of its room. Room for a short name first,
-          or the controls take the next line. */}
+          rather than running out of its room. As wide as its words: a short
+          line keeps the controls beside it; one too long for both sends the
+          controls to the next line and has the whole line itself, never
+          squeezed to a sliver. */}
       <p
         data-entry-by=""
-        className="min-w-0 flex-[1_1_3rem] text-small wrap-anywhere text-muted-foreground"
+        className="min-w-0 flex-[1_1_auto] text-small wrap-anywhere text-muted-foreground"
       >
         {children}
       </p>
@@ -463,6 +465,7 @@ function Entry({
 
 /** What an entry's Respond and Respond all do. */
 interface Respond {
+  unavailable: boolean;
   one: () => void;
   /** Who Respond all addresses, and what it does; absent when it says nothing more. */
   all?: { names: string[]; run: () => void };
@@ -491,6 +494,7 @@ function RespondButtons({
         data-respond="one"
         // The visible word first, so a voice command that says it still works.
         aria-label={`Respond to ${author}`}
+        aria-disabled={respond.unavailable || undefined}
         onMouseDown={(e) => e.preventDefault()}
         onClick={respond.one}
       >
@@ -504,6 +508,7 @@ function RespondButtons({
           data-reply-button=""
           data-respond="all"
           aria-label={`Respond all: ${respond.all.names.join(", ")}`}
+          aria-disabled={respond.unavailable || undefined}
           onMouseDown={(e) => e.preventDefault()}
           onClick={respond.all.run}
         >
@@ -627,9 +632,9 @@ export function refusalReason(message: string): string {
 /**
  * Each state belongs to one attempt. `checking` is a send that got no reply:
  * it timed out, or the link dropped after it left. The desktop may still have
- * recorded it, so the board is read again before anything turns red, and
- * `reads` and `misses` are the board's counts then. `boardError` is set when
- * the wait ended on a board read failing rather than landing.
+ * recorded it, so its question is read before anything turns red. The board's
+ * counts wake that check after a link recovers. `boardError` says why an
+ * authoritative read failed.
  */
 type AnswerState =
   | { kind: "idle" }
@@ -733,13 +738,14 @@ function AnswerForm({
   cardId,
   cardTitle,
   question,
+  threadHeld,
+  threadStale,
   headingId,
   client,
   onAnswered,
   onStale,
   reads,
   misses,
-  boardError,
   boxRef,
   dock,
   defaultTo,
@@ -751,6 +757,8 @@ function AnswerForm({
   /** The card's title, as a link to one of its own comments names it. */
   cardTitle: string;
   question: KanbanQuestion;
+  threadHeld: boolean;
+  threadStale: boolean;
   /** Who the reply goes to unless the person picks otherwise. */
   defaultTo: readonly string[];
   /** Who a pick kept on the device goes to on the card as it is now. */
@@ -787,7 +795,7 @@ function AnswerForm({
   const [text, setText, draftSent] = useFieldDraft(
     answerDraftKey(cardId, question.id),
   );
-  const closed = question.answers.length > 0;
+  const closed = threadHeld && question.answers.length > 0;
   const [state, setState] = useState<AnswerState>({ kind: "idle" });
   // Files saved on the desktop for this reply, sent with it.
   const [files, setFiles] = useState<SavedAttachment[]>([]);
@@ -831,22 +839,37 @@ function AnswerForm({
   // Which of the two is on its way, for its button's words.
   const [deciding, setDeciding] = useState<CardDecision | null>(null);
   // The server refuses a blank answer too; refusing here spares the round trip.
-  const sendable = (asks || text.trim() !== "") && !sending;
+  const sendable =
+    threadHeld && !threadStale && (asks || text.trim() !== "") && !sending;
 
-  // A read after the timeout that leaves this box on screen is the answer: the
-  // board does not hold it. One that holds it unmounts this form instead.
-  // A read that failed with the link up ends the wait too: the board may stay
-  // unreadable, and waiting on it would hold the box locked indefinitely.
-  if (state.kind === "checking" && reads !== state.reads) {
-    setState({ kind: "failed", message: state.message, unsure: true });
-  } else if (state.kind === "checking" && misses !== state.misses) {
-    setState({
-      kind: "failed",
-      message: state.message,
-      unsure: true,
-      boardError: boardError ?? undefined,
-    });
-  }
+  useEffect(() => {
+    if (state.kind !== "checking") return;
+    if (reads === state.reads && misses === state.misses) return;
+    let current = true;
+    // A light board read cannot establish what this question's thread holds.
+    void client.kanbanCard(cardId).then(
+      (read) => {
+        if (!current) return;
+        const card = read.free_card ?? read.card;
+        const answered = card?.questions.find((q) => q.id === question.id)
+          ?.answers.length;
+        if (answered) onStale?.();
+        else setState({ kind: "failed", message: state.message, unsure: true });
+      },
+      (err: unknown) => {
+        if (!current) return;
+        setState({
+          kind: "failed",
+          message: state.message,
+          unsure: true,
+          boardError: err instanceof Error ? err.message : String(err),
+        });
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [state, client, cardId, question.id, reads, misses, onStale]);
 
   // A tap, the click WebKit may still send after it and the keyboard chord
   // can all land before the render that disables Send: the first one sends,
@@ -1423,13 +1446,15 @@ export function questionShown(
   question: KanbanQuestion,
   card: { title: string; body: string | null },
 ): { headline: string | null; detail: string | null } {
+  if (question.error) return { headline: null, detail: null };
   const { headline, detail } = questionText(question);
-  if (question.title === null && sameWords(question.body, card.body)) {
+  const body = card.body?.trim() ? card.body : card.title;
+  if (question.title === null && sameWords(question.body, body)) {
     return { headline: null, detail: null };
   }
   return {
     headline: sameWords(headline, card.title) ? null : headline,
-    detail: sameWords(detail, card.body) ? null : detail,
+    detail: sameWords(detail, body) ? null : detail,
   };
 }
 
@@ -1577,7 +1602,12 @@ function QuestionItem({
           : `rounded-md border px-4 py-3 ${linked || replying ? "border-primary" : ""}`
       }`}
     >
-      {headline !== null ? (
+      {question.error ? (
+        <Alert role="alert" data-tone="error">
+          <AlertDescription>{question.error}</AlertDescription>
+        </Alert>
+      ) : null}
+      {headline !== null && !question.error ? (
         // A heading of the card's own, as its sections' are: the questions
         // lead the card, under no section of their own.
         <h3 id={headingId} className="text-section break-words">
@@ -1610,7 +1640,8 @@ function QuestionItem({
         // Nothing under the line to fold: the line is only words.
         foldable={hasBody}
       >
-        Question · {open ? "Open" : "Closed"} · asked by {question.author}
+        Question · {question.error ? "Unreadable" : open ? "Open" : "Closed"} ·
+        asked by {question.author}
       </EntryHead>
       {/* Folded, as a comment is: what it asks and who asked stay. */}
       <div
@@ -1781,6 +1812,9 @@ const CARD_DELETED_HELD =
 function CommentForm({
   cardId,
   cardTitle,
+  reads,
+  misses,
+  threadReady,
   client,
   onSaved,
   onSending,
@@ -1794,8 +1828,15 @@ function CommentForm({
   /** The card's title, as a link to one of its own comments names it. */
   cardTitle: string;
   client: HyllaClient;
+  reads: number;
+  misses: number;
+  threadReady: boolean;
   /** The comment landed, as this node, to `sentTo`, so the board is stale. */
-  onSaved: (nodeId: string, sentTo: readonly string[]) => void;
+  onSaved: (
+    nodeId: string,
+    sentTo: readonly string[],
+    keepEditor?: boolean,
+  ) => void;
   /**
    * A send started: what was said about the last one no longer holds, and
    * "Comment saved." above a refusal would say the opposite of what happened.
@@ -1828,12 +1869,120 @@ function CommentForm({
     links,
     setLinks,
   });
-  // Kept until the comment is saved, so sending again never saves it twice.
-  const [key, setKey] = useState(newKey);
+  const keys = useSendKeys();
+  const [uncertain, setUncertain] = useState<
+    {
+      key: string;
+      content: SendContent;
+      reads: number;
+      misses: number;
+    }[]
+  >([]);
+  const failureAttempt = useRef<string | null>(null);
+  const [recheckFailure, setRecheckFailure] = useState<{
+    keys: string[];
+    detail: string;
+  } | null>(null);
+  useEffect(() => {
+    setRecheckFailure((previous) => {
+      if (previous === null) return null;
+      const keys = previous.keys.filter((key) =>
+        uncertain.some((attempt) => attempt.key === key),
+      );
+      if (keys.length === previous.keys.length) return previous;
+      return keys.length === 0 ? null : { ...previous, keys };
+    });
+  }, [uncertain]);
+  const latest = useRef({
+    text,
+    to,
+    files: files.map((file) => file.path),
+    links: linksInText(text, links),
+  });
+  latest.current = {
+    text,
+    to,
+    files: files.map((file) => file.path),
+    links: linksInText(text, links),
+  };
+  const counts = useRef({ reads, misses });
+  counts.current = { reads, misses };
   const [sending, setSending] = useState(false);
   const [failure, setFailure] = useState<SendFailure | null>(null);
   const inFlight = useRef(false);
-  const sendable = text.trim() !== "" && !sending;
+  const sendable = threadReady && text.trim() !== "" && !sending;
+  useEffect(() => {
+    if (sending) return;
+    const eligible = uncertain.filter(
+      (attempt) => reads !== attempt.reads || misses !== attempt.misses,
+    );
+    if (eligible.length === 0) return;
+    let current = true;
+    void client.kanbanCard(cardId).then(
+      (read) => {
+        if (!current || inFlight.current) return;
+        const card = read.free_card ?? read.card;
+        const confirmed = eligible.flatMap((attempt) => {
+          const nodeId = `hylla.work@main/comment/${attempt.key}`;
+          const found = card?.comments.find(
+            (comment) =>
+              comment.id === nodeId && comment.body === attempt.content.text,
+          );
+          return found !== undefined &&
+            keys.confirm(attempt.content, attempt.key)
+            ? [{ attempt, nodeId: found.id }]
+            : [];
+        });
+        const cleared = confirmed.find(({ attempt }) =>
+          sameSendContent(latest.current, attempt.content),
+        );
+        if (cleared !== undefined) {
+          draftSent();
+          void board.sent();
+          setText("");
+          setFiles([]);
+          setLinks([]);
+        }
+        const done = new Set(confirmed.map(({ attempt }) => attempt.key));
+        const checked = new Set(eligible.map((attempt) => attempt.key));
+        setRecheckFailure((previous) => {
+          if (previous === null) return null;
+          const keys = previous.keys.filter((key) => !checked.has(key));
+          return keys.length === 0 ? null : { ...previous, keys };
+        });
+        setUncertain((held) =>
+          held
+            .filter((attempt) => !done.has(attempt.key))
+            .map((attempt) =>
+              checked.has(attempt.key)
+                ? { ...attempt, reads, misses }
+                : attempt,
+            ),
+        );
+        if (
+          failureAttempt.current !== null &&
+          done.has(failureAttempt.current)
+        ) {
+          failureAttempt.current = null;
+          setFailure(null);
+        }
+        for (const match of confirmed) {
+          onSaved(match.nodeId, match.attempt.content.to, match !== cleared);
+        }
+      },
+      (error: unknown) => {
+        if (!current || inFlight.current) return;
+        const detail = error instanceof Error ? error.message : String(error);
+        setRecheckFailure({
+          keys: eligible.map((attempt) => attempt.key),
+          detail,
+        });
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [uncertain, reads, misses, sending, client, cardId]);
   const send = async (): Promise<void> => {
     if (inFlight.current || !sendable || board.gone) return;
     if (to.length === 0) return;
@@ -1842,25 +1991,62 @@ function CommentForm({
     setFailure(null);
     onSending();
     const sentTo = [...to];
+    const paths = files.map((f) => f.path);
+    const sentLinks = linksInText(text, links);
+    const content = { text, to: sentTo, files: paths, links: sentLinks };
+    const startedCounts = { ...counts.current };
+    const previousAttempt = uncertain.find((attempt) =>
+      sameSendContent(attempt.content, content),
+    );
+    let attemptedKey: string | null = null;
     try {
-      const made = await client.kanbanCardComment(
-        cardId,
-        key,
-        text,
-        sentTo,
-        files.map((f) => f.path),
-        [],
-        linksInText(text, links),
+      const nodeId = await keys.send(content, async (key) => {
+        attemptedKey = key;
+        return (
+          await client.kanbanCardComment(
+            cardId,
+            key,
+            text,
+            sentTo,
+            paths,
+            [],
+            sentLinks,
+          )
+        ).node_id;
+      });
+      setUncertain((held) =>
+        held.filter((attempt) => attempt.key !== attemptedKey),
       );
+      failureAttempt.current = null;
       draftSent();
       void board.sent();
       setText("");
       setFiles([]);
       setLinks([]);
-      setKey(newKey());
-      onSaved(made.node_id, sentTo);
+      onSaved(nodeId, sentTo);
     } catch (err) {
-      setFailure(sendFailure(err));
+      const failed = sendFailure(err);
+      const stillUncertain =
+        previousAttempt !== undefined &&
+        !(err instanceof HyllaClientError && err.body?.already_saved === true);
+      setFailure(
+        stillUncertain
+          ? {
+              ...failed,
+              unsure: true,
+              ...(!failed.unsure ? { retryRefused: failed.message } : {}),
+            }
+          : failed,
+      );
+      failureAttempt.current = attemptedKey;
+      const key = attemptedKey;
+      if (key !== null) {
+        const attempt = previousAttempt ?? { key, content, ...startedCounts };
+        setUncertain((held) => [
+          ...held.filter((previous) => previous.key !== key),
+          ...(failed.unsure || stillUncertain ? [attempt] : []),
+        ]);
+      }
     } finally {
       inFlight.current = false;
       setSending(false);
@@ -1870,7 +2056,7 @@ function CommentForm({
     <Composer
       client={client}
       testId="kanban-comment-form"
-      sendKey={key}
+      sendKey={keys.filesKey}
       label="Comment"
       fold={dock.fold}
       dropRegion={dock.dropRegion}
@@ -1893,14 +2079,40 @@ function CommentForm({
       maxLines={COMPOSER_MAX_LINES}
       linking={{ links, setLinks, cardId, cardTitle }}
       refused={
-        (failure !== null || board.clash !== null || notKept(board)) && (
+        (failure !== null ||
+          recheckFailure !== null ||
+          board.clash !== null ||
+          notKept(board)) && (
           <>
             <DraftClashNotice draft={board} />
             <DraftNotKeptNotice draft={board} />
+            {recheckFailure !== null &&
+              (failure === null ||
+                !recheckFailure.keys.includes(
+                  failureAttempt.current ?? "",
+                )) && (
+                <Alert variant="destructive" data-tone="error">
+                  <AlertTitle>Comment confirmation failed</AlertTitle>
+                  <AlertDescription>
+                    Hylla still cannot tell if an earlier comment was saved.{" "}
+                    {recheckFailure.detail}
+                  </AlertDescription>
+                </Alert>
+              )}
             {failure !== null && (
               <SendRefused
                 what="Comment"
-                failure={failure}
+                failure={
+                  recheckFailure !== null &&
+                  recheckFailure.keys.includes(failureAttempt.current ?? "")
+                    ? {
+                        ...failure,
+                        detail: [failure.detail, recheckFailure.detail]
+                          .filter(Boolean)
+                          .join("\n"),
+                      }
+                    : failure
+                }
                 onDismiss={() => setFailure(null)}
               />
             )}
@@ -1998,7 +2210,9 @@ function useArrivingComments(
       entryIn(scroller, newest)?.scrollIntoView?.({ block: "nearest" });
   }, [cardId, othersKey, scroller]);
   useLayoutEffect(() => {
-    if (scroller !== null) atEnd.current = nearEnd(scroller);
+    // A held thread's temporary notice adds room, not a reader scroll.
+    if (scroller !== null && card?.thread_stale !== true)
+      atEnd.current = nearEnd(scroller);
   });
   const mine =
     arrivals !== null && arrivals.cardId === cardId ? arrivals : null;
@@ -3126,9 +3340,11 @@ function replyTarget(
   linked: string | null,
   sent: Readonly<Record<string, KanbanEntry>>,
 ): KanbanQuestion | null {
-  const open = (q: KanbanQuestion) => q.answers.length === 0 && !(q.id in sent);
+  const open = (q: KanbanQuestion) =>
+    !q.error && q.answers.length === 0 && !(q.id in sent);
   const takes = (q: KanbanQuestion | undefined): q is KanbanQuestion =>
     q !== undefined &&
+    !q.error &&
     (open(q) || strandedOn(q, readFieldDraft(answerDraftKey(card.id, q.id))));
   const find = (id: string) => card.questions.find((q) => q.id === id);
   const here = (on: BoxOn | null): on is BoxOn =>
@@ -3471,11 +3687,14 @@ export function KanbanCardDetail({
     const all = respondAllTo(writers, person, names);
     // The box opening takes room from the thread: what is answered stays
     // in sight above it.
+    const unavailable = card?.thread_stale === true;
     const answer = (to: string[]) => {
+      if (unavailable) return;
       pick(null, to);
       entryIn(cardBody, entry.id)?.scrollIntoView?.({ block: "nearest" });
     };
     return {
+      unavailable,
       one: () => answer(respondTo(entry.author, names)),
       all: respondAllDiffers(writers, entry.author, person, names)
         ? { names: all, run: () => answer(all) }
@@ -3592,43 +3811,60 @@ export function KanbanCardDetail({
     setActionFailure(null);
     setActionUnderway(null);
   }, [cardId]);
-  // A move the desktop answered, shown until the board's next read holds it:
-  // the card as the move left it, so its status and a second move are right.
+  // The changes the desktop answered, shown until the board's next read holds
+  // them: the card as the last one left it, so its status and the next change
+  // are right. A board read formed before the last change can land after it,
+  // so one that shows a version these changes passed through is older than
+  // the last, and is not shown.
   const [moved, setMoved] = useState<{
-    from: string;
+    /** Every board version the changes went on from, oldest first. */
+    passed: readonly string[];
     outcome: CardChangeOutcome;
     /** The card it went under, `null` for none; absent when unchanged. */
     parent?: string | null;
+    pinned?: boolean;
   } | null>(null);
-  const shownCard: DetailCard | null =
+  const keeps =
     card !== null &&
     isBoardCard(card) &&
     moved !== null &&
     moved.outcome.card_id === card.id &&
-    moved.from === card.version
+    moved.passed.includes(card.version);
+  // Any other version wins at once: the board holds the last change, or
+  // another writer changed the card since.
+  if (moved !== null && card !== null && !keeps) setMoved(null);
+  const shownCard: DetailCard | null =
+    keeps && card !== null && isBoardCard(card) && moved !== null
       ? {
           ...card,
           version: moved.outcome.version,
           column: moved.outcome.column,
-          pinned: moved.outcome.pinned ?? card.pinned,
+          pinned: moved.pinned ?? card.pinned,
           parent:
             moved.parent === undefined
               ? card.parent
               : (moved.parent ?? undefined),
         }
       : card;
-  // Keyed to the version the board showed, so the board's next read, which
-  // holds the move, replaces it.
   const afterMove = (
     outcome: CardChangeOutcome,
     words?: string,
     parent?: string | null,
   ): void => {
     if (card === null || !isBoardCard(card)) return;
-    // A change that landed makes an earlier refusal stale: it may name a
-    // reason the person has just put right.
     setActionFailure(null);
-    setMoved({ from: card.version, outcome, parent });
+    // The card the change was made on: the last kept change's, while the
+    // board still shows a version it passed.
+    const before = keeps ? moved : null;
+    setMoved({
+      passed: [
+        ...(before?.passed ?? [card.version]),
+        ...(before === null ? [] : [before.outcome.version]),
+      ],
+      outcome,
+      parent: parent !== undefined ? parent : before?.parent,
+      pinned: outcome.pinned ?? before?.pinned,
+    });
     setSaved({
       cardId: card.id,
       text: words ?? `Moved to ${columnLabel(columns, outcome.column)}.`,
@@ -3637,8 +3873,9 @@ export function KanbanCardDetail({
   };
   // Whether the card still holds a question this reader could answer.
   const answerable =
-    card?.questions.some((q) => q.answers.length === 0 && !(q.id in sent)) ??
-    false;
+    card?.questions.some(
+      (q) => !q.error && q.answers.length === 0 && !(q.id in sent),
+    ) ?? false;
   // Back on the board, as an unarchive puts it: a later leaving is told anew.
   useEffect(() => {
     if (!gone) setKeptId(null);
@@ -3711,6 +3948,7 @@ export function KanbanCardDetail({
       const question = heading?.getBoundingClientRect();
       return {
         height: cardBody.clientHeight,
+        scrollTop: cardBody.scrollTop,
         dockHeight: dock.getBoundingClientRect().height,
         questionVisible:
           question !== undefined &&
@@ -3729,7 +3967,18 @@ export function KanbanCardDetail({
     };
     const observer = new ResizeObserver(() => {
       const now = measure();
-      if (now.height < before.height && now.dockHeight > before.dockHeight) {
+      const clampedTop = Math.max(
+        0,
+        Math.min(before.scrollTop, cardBody.scrollHeight - now.height),
+      );
+      // A newer reveal wins even when its scroll event has not arrived.
+      const samePlace =
+        now.scrollTop === before.scrollTop || now.scrollTop === clampedTop;
+      if (
+        samePlace &&
+        now.height < before.height &&
+        now.dockHeight > before.dockHeight
+      ) {
         if (heading !== null && before.questionVisible) {
           const body = cardBody.getBoundingClientRect();
           const question = heading.getBoundingClientRect();
@@ -3815,14 +4064,13 @@ export function KanbanCardDetail({
 
   if (card === null) return null;
   const title = isBoardCard(card) ? card.title : card.step_key;
-  // The bar's title: one line cut short until it is pressed, then whole
-  // (DL-607 item 1). The press is the title itself; the bar draws no arrow.
-  // Its room: on a narrow bar whatever the controls leave, so the one ⋯
-  // stays on its row; on a wide one at least 12rem, so the view's controls
-  // take the line under it before they squeeze the title to a word; pressed,
-  // as wide as its words, at least 12rem or the row beside back, so a long
-  // title takes the row and the controls the line under it, and a short one
-  // keeps them beside it.
+  // Folded, the bar is ONE line (DL-607 item 1: it never wraps before it is
+  // pressed). On a narrow bar the title takes whatever the controls leave,
+  // cut short, and a press shows it whole; on a wide one it keeps at least
+  // 12rem, so the view's controls take the line under it before they squeeze
+  // the title to a word. Pressed, it is as wide as its words, at least 12rem
+  // or the row beside back, so a long title takes the row and the controls
+  // the line under it.
   const cardTitle = (
     <h2
       id={titleId}
@@ -4452,12 +4700,24 @@ export function KanbanCardDetail({
                   className="py-1"
                 />
               )}
+              {card.thread_stale === true && (
+                <p
+                  role="status"
+                  data-testid="kanban-thread-stale"
+                  className="py-1 text-body text-muted-foreground"
+                >
+                  Updating this card's thread. Your text is kept. Sending waits
+                  for the latest thread.
+                </p>
+              )}
               {replyTo !== null ? (
                 <AnswerForm
                   key={replyTo.id}
                   cardId={card.id}
                   cardTitle={title}
                   question={replyTo}
+                  threadHeld={threadHeld}
+                  threadStale={card.thread_stale === true}
                   headingId={replyName?.id ?? titleId}
                   client={client}
                   onAnswered={(outcome, text, to, said) =>
@@ -4484,6 +4744,9 @@ export function KanbanCardDetail({
                   key={card.id}
                   cardId={card.id}
                   cardTitle={title}
+                  threadReady={threadHeld && card.thread_stale !== true}
+                  reads={reads}
+                  misses={misses}
                   client={client}
                   boxRef={dockBox}
                   dock={dock()}
@@ -4491,10 +4754,10 @@ export function KanbanCardDetail({
                   setTo={(names) => setCommentTo(card, names)}
                   choices={choices}
                   onSending={() => setSaved(null)}
-                  onSaved={(nodeId, sentTo) => {
-                    // The next comment starts where a reply starts again, in
-                    // the order the person put them in.
-                    setCommentTo(card, nextAfterSend(startTo, sentTo));
+                  onSaved={(nodeId, sentTo, keepEditor) => {
+                    // A late confirmation must not change the newer editor's recipients.
+                    if (!keepEditor)
+                      setCommentTo(card, nextAfterSend(startTo, sentTo));
                     setSaved({ cardId: card.id, text: "Comment saved." });
                     // Said in the header, which a short window folded for the
                     // writing.

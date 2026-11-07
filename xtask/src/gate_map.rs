@@ -38,6 +38,7 @@ pub enum Tier {
     Doctests,
     Coverage,
     Size,
+    FeatureChecks,
     Foundation,
     ToolSuites,
     FrontendStatic,
@@ -53,7 +54,7 @@ pub enum Tier {
 }
 
 impl Tier {
-    pub const ALL: [Tier; 22] = [
+    pub const ALL: [Tier; 23] = [
         Tier::OwnedPins,
         Tier::Lint,
         Tier::LocalOnly,
@@ -64,6 +65,7 @@ impl Tier {
         Tier::Doctests,
         Tier::Coverage,
         Tier::Size,
+        Tier::FeatureChecks,
         Tier::Foundation,
         Tier::ToolSuites,
         Tier::FrontendStatic,
@@ -90,6 +92,7 @@ impl Tier {
             Tier::Doctests => "doctests",
             Tier::Coverage => "coverage",
             Tier::Size => "size",
+            Tier::FeatureChecks => "feature-checks",
             Tier::Foundation => "foundation",
             Tier::ToolSuites => "tool-suites",
             Tier::FrontendStatic => "frontend-static",
@@ -120,6 +123,7 @@ impl Tier {
             Tier::GateTests => "only prose or front end changed",
             Tier::Doctests => "no changed path reaches a workspace package with a library",
             Tier::Size => "no changed path reaches hylla-cli",
+            Tier::FeatureChecks => "no changed path reaches hylla-fe-api",
             Tier::Foundation => "no changed path reaches hylla-foundation",
             Tier::ToolSuites => {
                 "no changed path is dev tooling, the gate recipe, or what declare and pair drive \
@@ -520,6 +524,24 @@ pub const RULES: &[Rule] = &[
         pat: Pat::File("app/tests/vite-warm-entry.ts"),
         effects: &[T(Tier::FrontendStatic), T(Tier::E2e)],
         why: "the Playwright Vite entry warm-up",
+    },
+    Rule {
+        pat: Pat::File("app/tests/page-server.mjs"),
+        effects: &[
+            T(Tier::FrontendStatic),
+            VitestRelated(Project::App),
+            T(Tier::E2e),
+        ],
+        why: "the browser tier's page-server lifetime owner",
+    },
+    Rule {
+        pat: Pat::Under("app/tests/fixtures/page-server-exit/"),
+        effects: &[
+            T(Tier::FrontendStatic),
+            VitestRelated(Project::App),
+            T(Tier::E2e),
+        ],
+        why: "the page-server exit and normal-teardown controls",
     },
     Rule {
         pat: Pat::File("app/tests/owned-process.ts"),
@@ -1039,6 +1061,10 @@ pub const LOCAL_ONLY: &[(Tier, &str)] = &[
         "the nightly coverage workflow, not a pull request",
     ),
     (Tier::Size, "a report that never fails"),
+    (
+        Tier::FeatureChecks,
+        "one crate's feature gates, which no shipped build narrows to",
+    ),
     (
         Tier::ToolSuites,
         "they drive this Mac's lanes and devices (DL-533 item 5)",
@@ -1607,6 +1633,7 @@ pub fn plan_with(
                 Tier::Tests => (!tested.is_empty()).then(|| format!("reaches {}", list(&tested))),
                 Tier::Doctests => (!libs.is_empty()).then(|| format!("reaches {}", list(&libs))),
                 Tier::Size => has(CLI).then(|| format!("reaches {CLI}")),
+                Tier::FeatureChecks => has(FE_API).then(|| format!("reaches {FE_API}")),
                 Tier::Foundation => has(FOUNDATION).then(|| format!("reaches {FOUNDATION}")),
                 Tier::TauriClippy | Tier::TauriTest => {
                     (!desktop.is_empty()).then(|| format!("reaches {}", desktop.join(", ")))
@@ -2166,6 +2193,20 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
                     .context("gate-plan: no shell backend commit")?
             )
         );
+        let hosted = hosted_selection(&p);
+        let selected_jobs: Vec<_> = ci_job::per_push_jobs()
+            .into_iter()
+            .filter(|job| {
+                !hosted
+                    .iter()
+                    .any(|(name, decision)| *name == job.name && decision.is_err())
+            })
+            .map(|job| job.name)
+            .collect();
+        println!(
+            "GATE_SELECTED_JOBS={}",
+            sh_quote(&serde_json::to_string(&selected_jobs)?)
+        );
         println!(
             "GATE_STAMP_SCOPE={}",
             sh_quote(&serde_json::to_string(&scope)?)
@@ -2208,6 +2249,9 @@ pub(crate) fn stamp_scope(pkgs: &Packages, p: &Plan, merge_base: &str) -> serde_
         "NEXTEST_PROFILE",
         "CI",
         "XTASK_CI_E2E_SHARD",
+        "XTASK_CI_TEST_SHARD",
+        "XTASK_CI_FRONTEND_UNIT_SHARD",
+        "XTASK_CI_TEST_PACKAGES",
     ]
     .into_iter()
     .map(|key| (key, std::env::var(key).ok()))
@@ -2331,7 +2375,7 @@ mod tests {
             "{got:?}"
         );
         // A dependency of the changed crate's dependents is not a dependent.
-        for not in ["hylla-model", "hylla-storage", "hylla-remote-link", "xtask"] {
+        for not in ["hylla-model", "hylla-storage", "hylla-remote-link"] {
             assert!(!got.contains(not), "{not} selected: {got:?}");
         }
         assert!(
@@ -2448,6 +2492,26 @@ mod tests {
     }
 
     #[test]
+    fn every_tier_names_why_it_skips() {
+        for t in Tier::ALL {
+            assert!(!t.selected_by().trim().is_empty(), "{}", t.name());
+        }
+    }
+
+    #[test]
+    fn feature_checks_run_only_when_a_change_reaches_fe_api() {
+        let pkgs = real();
+        let runs = |path| run_set(&of(&pkgs, &[path])).contains("feature-checks");
+        assert!(runs("crates/hylla-fe-api/src/lib.rs"));
+        assert!(runs("crates/hylla-fe-api/Cargo.toml"));
+        // A dependency can break a gated module as surely as the crate can.
+        assert!(runs("crates/hylla-work/src/lib.rs"));
+        // What depends on it cannot change how it builds.
+        assert!(!runs("crates/hylla-cli/src/main.rs"));
+        assert!(!runs("app/src/app/App.tsx"));
+    }
+
+    #[test]
     fn a_tauri_only_change_skips_the_workspace_tiers() {
         let pkgs = real();
         let p = of(&pkgs, &["app/src-tauri/src/lib.rs"]);
@@ -2469,6 +2533,7 @@ mod tests {
             "doctests",
             "coverage",
             "size",
+            "feature-checks",
             "foundation",
             "mobile-test",
             "e2e",
@@ -2838,6 +2903,78 @@ mod tests {
             partition.contains("cargo nextest run \"${GATE_TEST_SCOPE[@]}\" --all-features "),
             "{partition}"
         );
+    }
+
+    #[test]
+    fn the_recipe_requires_the_queue_thread_budget_before_heavy_work() {
+        let recipe = recipe();
+        let preflight = recipe.split("export PATH=").next().unwrap();
+        assert!(!preflight.contains("$("), "preflight must precede commands");
+        let partitions = recipe
+            .split_once("if runs tests; then\n")
+            .unwrap()
+            .1
+            .split_once("\nfi\n")
+            .unwrap()
+            .0;
+        let script = format!(
+            "{preflight}\nstep() {{ shift; \"$@\"; }}\n\
+             GATE_PARTITIONS=1\nGATE_TARGET=/unused\n\
+             GATE_TEST_SCOPE=(--workspace)\n{partitions}\nGATE_DONE=1\n"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let cargo = dir.path().join("cargo");
+        std::fs::write(&cargo, "#!/bin/sh\nprintf '<%s>\\n' \"$@\"\n").unwrap();
+        let mut permissions = std::fs::metadata(&cargo).unwrap().permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
+        std::fs::set_permissions(&cargo, permissions).unwrap();
+        let path = format!(
+            "{}:{}",
+            dir.path().display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        for budget in [
+            None,
+            Some(""),
+            Some("nope"),
+            Some("-1"),
+            Some("0"),
+            Some("00"),
+            Some("1"),
+            Some("4"),
+            Some("12"),
+        ] {
+            let mut command = Command::new("bash");
+            command
+                .args(["-c", &script])
+                .env("PATH", &path)
+                .env_remove("BASH_ENV")
+                .env_remove("NEXTEST_TEST_THREADS");
+            if let Some(budget) = budget {
+                command.env("NEXTEST_TEST_THREADS", budget);
+            }
+            let output = command.output().unwrap();
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            if matches!(budget, Some("1" | "4" | "12")) {
+                assert!(output.status.success(), "{budget:?}: {stdout}{stderr}");
+                let threads: Vec<_> = stdout
+                    .lines()
+                    .filter(|line| line.starts_with("<--test-threads"))
+                    .collect();
+                assert_eq!(threads, [format!("<--test-threads={}>", budget.unwrap())]);
+                assert!(stdout.contains("<nextest>\n<run>"), "{stdout}");
+                assert!(!stdout.contains("GATE_RESULT: FAIL"), "{stdout}");
+            } else {
+                assert!(!output.status.success(), "{budget:?}: {stdout}{stderr}");
+                assert!(
+                    stderr.contains("NEXTEST_TEST_THREADS must be a positive integer"),
+                    "{stderr}"
+                );
+                assert!(stdout.contains("GATE_RESULT: FAIL"), "{stdout}");
+                assert!(!stdout.contains("<"), "heavy command ran: {stdout}");
+            }
+        }
     }
 
     /// The one bash block in gate.md that prints the gate's verdict.
@@ -3725,6 +3862,19 @@ mod tests {
         for file in ["app/tests/global-setup.ts", "app/tests/stale-setup.ts"] {
             let plan = of(&pkgs, &[file]);
             assert!(run_set(&plan).contains("e2e"), "{file}");
+        }
+    }
+
+    #[test]
+    fn page_server_owner_changes_run_e2e() {
+        let pkgs = real();
+        for file in [
+            "app/tests/page-server.mjs",
+            "app/tests/fixtures/page-server-exit/server.mjs",
+        ] {
+            let plan = of(&pkgs, &[file]);
+            assert!(run_set(&plan).contains("e2e"), "{file}");
+            assert!(plan.everything.is_none());
         }
     }
 

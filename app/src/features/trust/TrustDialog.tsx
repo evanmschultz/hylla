@@ -24,32 +24,50 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import type { HyllaClient } from "@/lib/hylla";
+import { type HyllaClient, HyllaClientError } from "@/lib/hylla";
 import * as React from "react";
 import { denyFolder, dismissAction, grantFolder } from "./gate";
 import type { TrustPendingAction } from "./store";
 import { useTrustStore } from "./store";
 
-/** Props: the live client and the caller's error surface. */
+/** A failed answer, as a person reads it. */
+interface SaveProblem {
+  title: string;
+  words: string;
+}
+
+/**
+ * A save that ran out of time may still land, so saying it failed would be
+ * wrong; only a real refusal says so, in its own words.
+ */
+function saveProblem(err: unknown): SaveProblem {
+  if (err instanceof HyllaClientError && err.timeoutMs !== undefined) {
+    return {
+      title: "Your answer may not have been saved",
+      words:
+        "The app is slow to answer. Try again, or check Settings > Trusted folders.",
+    };
+  }
+  return {
+    title: "Couldn't save your answer",
+    words: err instanceof Error ? err.message : String(err),
+  };
+}
+
+/** Props: the live client. A failed answer shows here, in the open dialog. */
 export interface TrustDialogProps {
   /** Live client — the persist and clear target. */
   client: HyllaClient;
-  /** Surface for a failed answer (never console-only). */
-  onError: (message: string) => void;
 }
 
 /** Renders the pending decision, or nothing when the queue is empty. */
-export function TrustDialog({
-  client,
-  onError,
-}: TrustDialogProps): React.ReactElement {
+export function TrustDialog({ client }: TrustDialogProps): React.ReactElement {
   const head = useTrustStore((s) => s.queue[0] ?? null);
   return (
     <TrustDecision
       key={head?.instanceId ?? "empty"}
       head={head}
       client={client}
-      onError={onError}
     />
   );
 }
@@ -62,13 +80,12 @@ interface TrustDecisionProps extends TrustDialogProps {
 function TrustDecision({
   head,
   client,
-  onError,
 }: TrustDecisionProps): React.ReactElement {
   const [busy, setBusy] = React.useState(false);
   // Set and read in the same tick, before any await: a double click lands
   // before React applies `disabled`, and the state value alone is stale there.
   const resolvingRef = React.useRef(false);
-  const [problem, setProblem] = React.useState<string | null>(null);
+  const [problem, setProblem] = React.useState<SaveProblem | null>(null);
 
   const answer = React.useCallback(
     async (
@@ -81,14 +98,12 @@ function TrustDecision({
       try {
         await act(client, head);
       } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e);
-        setProblem(msg);
-        onError(msg);
+        setProblem(saveProblem(e));
         resolvingRef.current = false;
         setBusy(false);
       }
     },
-    [client, head, onError],
+    [client, head],
   );
 
   return (
@@ -128,8 +143,8 @@ function TrustDecision({
               data-tone="error"
               data-testid="trust-persist-error"
             >
-              <AlertTitle>Couldn&apos;t save your answer</AlertTitle>
-              <AlertDescription>{problem}</AlertDescription>
+              <AlertTitle>{problem.title}</AlertTitle>
+              <AlertDescription>{problem.words}</AlertDescription>
             </Alert>
           )}
 
