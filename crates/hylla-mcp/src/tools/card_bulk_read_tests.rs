@@ -196,8 +196,11 @@ impl Rig {
         let corpus = hylla_storage_sqlite::SqliteStorage::open_in_memory()
             .await
             .expect("corpus");
+        let mut limits = Cascade::new();
+        limits.push(Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML).expect("definition"));
         HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(corpus))
             .with_notify(hylla_config::NotifyConfig::Disabled)
+            .with_work_limits(hylla_work::WorkLimits::resolve(&limits).expect("limits"))
             .with_work(work)
             .with_card_pin(
                 CardPin::from_optional_parts(Some(card.into()), Some("agent-a".into()))

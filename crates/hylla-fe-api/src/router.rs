@@ -389,7 +389,7 @@ pub fn router(state: RouterState) -> Router {
 impl From<crate::drafts::DraftApiError> for SettingsHttpError {
     fn from(e: crate::drafts::DraftApiError) -> Self {
         match e {
-            crate::drafts::DraftApiError::Refused(said) => SettingsHttpError::Bad(said),
+            crate::drafts::DraftApiError::Refused(said) => SettingsHttpError::DraftRefused(said),
             crate::drafts::DraftApiError::Work(inner) => {
                 SettingsHttpError::Internal(inner.to_string())
             }
@@ -1827,6 +1827,10 @@ enum SettingsHttpError {
     /// Caller-supplied wire token outside the known set OR a malformed request
     /// body → 400 typed body.
     Bad(String),
+    /// The board read a draft request and refused it → 400, its body marked
+    /// `"draft_refused": true` as the desktop's own leg marks it, so a device
+    /// stops trying again rather than read it as a board it cannot reach.
+    DraftRefused(String),
     /// Well-formed DELETE against an absent row (harness name / prompt key) → 404;
     /// keeps "not found" out of the malformed-`Bad` bucket per REST semantics.
     NotFound(String),
@@ -2007,8 +2011,11 @@ impl IntoResponse for SettingsHttpError {
             self,
             SettingsHttpError::Settings(SettingsError::ConceptAnalogyPolicyChanged { .. })
         );
+        let draft_refused = matches!(self, SettingsHttpError::DraftRefused(_));
         let (status, msg) = match self {
-            SettingsHttpError::Bad(m) => (StatusCode::BAD_REQUEST, m),
+            SettingsHttpError::Bad(m) | SettingsHttpError::DraftRefused(m) => {
+                (StatusCode::BAD_REQUEST, m)
+            }
             SettingsHttpError::NotFound(m) => (StatusCode::NOT_FOUND, m),
             SettingsHttpError::Conflict(m) => (StatusCode::CONFLICT, m),
             SettingsHttpError::Internal(m) => (StatusCode::INTERNAL_SERVER_ERROR, m),
@@ -2188,6 +2195,8 @@ impl IntoResponse for SettingsHttpError {
         // A client branches on the field, never on the words.
         let body = if changed_elsewhere {
             serde_json::json!({ "error": msg, "changed_elsewhere": true })
+        } else if draft_refused {
+            serde_json::json!({ "error": msg, "draft_refused": true })
         } else {
             serde_json::json!({ "error": msg })
         };
@@ -8044,6 +8053,38 @@ mod tests {
             .await
             .expect("body");
         String::from_utf8(bytes.to_vec()).expect("utf8 body")
+    }
+
+    /// A draft the board refused crosses as a 400 whose body carries
+    /// `"draft_refused": true`, as the desktop's own leg sends it; a failed
+    /// read or write does not, so a device tells the two apart by the field.
+    #[tokio::test]
+    async fn a_refused_draft_is_marked_on_the_wire_and_a_failure_is_not() {
+        let refused = SettingsHttpError::from(crate::drafts::DraftApiError::Refused(
+            "hylla.work@main/card/none is not on the board".to_owned(),
+        ))
+        .into_response();
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+        let wire: serde_json::Value =
+            serde_json::from_str(&body_text(refused).await).expect("json");
+        assert_eq!(
+            wire,
+            crate::drafts::DraftApiError::Refused(
+                "hylla.work@main/card/none is not on the board".to_owned()
+            )
+            .wire_body(),
+            "both legs send one body"
+        );
+        assert_eq!(wire["draft_refused"], serde_json::json!(true), "{wire}");
+
+        let failed =
+            SettingsHttpError::from(crate::drafts::DraftApiError::Work(WorkError::Clock {
+                reason: "no clock".to_owned(),
+            }))
+            .into_response();
+        assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let wire: serde_json::Value = serde_json::from_str(&body_text(failed).await).expect("json");
+        assert!(wire.get("draft_refused").is_none(), "{wire}");
     }
 
     /// A single-agent definition at the current schema version; `id` and `name`

@@ -128,14 +128,31 @@ pub enum DraftClearOutcome {
 /// A draft call refused or failed.
 #[derive(Debug, thiserror::Error)]
 pub enum DraftApiError {
-    /// An id that names no card or question, a question not on the card,
-    /// text over the declared limit or a name a reader could not tell apart:
-    /// the caller's to put right. Nothing was written.
+    /// An id that names no card or question, a question not on the card, or
+    /// a name a reader could not tell apart: the caller's to put right.
+    /// Nothing was written.
     #[error("{0}")]
     Refused(String),
     /// Reading or writing `work.db` failed.
     #[error(transparent)]
     Work(WorkError),
+}
+
+impl DraftApiError {
+    /// The error as every host sends it: its words, and `"draft_refused":
+    /// true` when the board read the request and refused it. A device stops
+    /// trying again on a refusal, which no retry can change, and says why;
+    /// it branches on the field, never on the words.
+    #[must_use]
+    pub fn wire_body(&self) -> serde_json::Value {
+        match self {
+            Self::Refused(_) => serde_json::json!({
+                "error": self.to_string(),
+                "draft_refused": true,
+            }),
+            Self::Work(_) => serde_json::json!({ "error": self.to_string() }),
+        }
+    }
 }
 
 impl From<WorkError> for DraftApiError {
@@ -244,11 +261,13 @@ pub async fn kanban_draft_get(
 
 /// Saves the person's draft over the version the device read; a card
 /// deleted since is answered [`DraftSaveOutcome::Gone`], an archived one
-/// [`DraftSaveOutcome::Archived`].
+/// [`DraftSaveOutcome::Archived`]. A draft holds text of any length: what the
+/// person writes is never cut, and their send carries no length limit, so
+/// neither may the copy that keeps it safe until then.
 ///
 /// # Errors
 /// [`DraftApiError::Refused`] for a target that is no card, a question not
-/// on it, text over `limits` or a bad name; storage failure.
+/// on it, or a bad name; storage failure.
 pub async fn kanban_draft_save(
     work: &WorkGraph,
     limits: &WorkLimits,
@@ -261,7 +280,8 @@ pub async fn kanban_draft_save(
         to: request.to,
         links: request.links.into_iter().map(link_in).collect(),
     };
-    match work.draft_save(&target, content, base, limits).await {
+    let person = limits.without_body_limit();
+    match work.draft_save(&target, content, base, &person).await {
         Ok(draft) => Ok(DraftSaveOutcome::Saved {
             draft: shown(draft),
         }),
@@ -501,6 +521,34 @@ mod tests {
             .await
             .expect("answered");
         assert!(matches!(saved, DraftSaveOutcome::Saved { .. }), "{saved:?}");
+    }
+
+    /// A draft far over the declared body limit saves and reads back whole:
+    /// what the person writes is never cut, and their send has no limit, so
+    /// the copy that keeps it until then has none either.
+    #[tokio::test]
+    async fn a_draft_over_the_body_limit_saves_and_reads_back_whole() {
+        let work = work().await;
+        let limits = limits();
+        let card = card(&work).await;
+        let long = "x".repeat(60_000);
+        assert!(long.chars().count() > limits.body_max_chars());
+        let saved = kanban_draft_save(&work, &limits, save(&card, &long, None))
+            .await
+            .expect("a long draft is not refused");
+        assert!(matches!(saved, DraftSaveOutcome::Saved { .. }), "{saved:?}");
+        let read = kanban_draft_get(
+            &work,
+            &DraftTargetRequest {
+                card_id: card.clone(),
+                question_id: None,
+            },
+        )
+        .await
+        .expect("read")
+        .expect("kept");
+        assert_eq!(read.text.chars().count(), 60_000);
+        assert_eq!(read.text, long);
     }
 
     /// A target that is no card, a question not on the card, or a version

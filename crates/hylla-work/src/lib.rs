@@ -1221,6 +1221,18 @@ impl WorkLimits {
         Ok(())
     }
 
+    /// These limits with no bound on a body's length; the title, key and
+    /// blank checks stay. For the person's own writes in the app, which are
+    /// never cut, and for text already stored that a write only carries over.
+    /// The declared body limit governs what an agent writes.
+    #[must_use]
+    pub fn without_body_limit(self) -> Self {
+        Self {
+            body_max_chars: usize::MAX,
+            ..self
+        }
+    }
+
     /// The most characters a title may hold.
     #[must_use]
     pub fn title_max_chars(&self) -> usize {
@@ -1262,6 +1274,20 @@ impl WorkLimits {
     /// [`WorkError::TooLong`].
     pub fn check_key(&self, key: &str) -> Result<(), WorkError> {
         Self::within("key", key, self.key_max_chars)
+    }
+}
+
+/// The setting that declares `field`'s limit. Titles and caller-chosen keys
+/// have their own; every other field is text a body limit governs, whatever
+/// the caller names it (body, answer, draft, note, scope, reason, ...).
+fn limit_setting(field: &str) -> &'static str {
+    use hylla_config::work_limits::{
+        WORK_BODY_MAX_CHARS_KEY, WORK_KEY_MAX_CHARS_KEY, WORK_TITLE_MAX_CHARS_KEY,
+    };
+    match field {
+        "title" => WORK_TITLE_MAX_CHARS_KEY,
+        "key" => WORK_KEY_MAX_CHARS_KEY,
+        _ => WORK_BODY_MAX_CHARS_KEY,
     }
 }
 
@@ -1596,8 +1622,12 @@ pub enum WorkError {
         /// The blank field.
         field: &'static str,
     },
-    /// A field was longer than its declared limit.
-    #[error("{field} is {chars} characters; the declared limit is {max}")]
+    /// A field was longer than its declared limit. The message names the
+    /// setting that declares it, so a caller knows what to raise.
+    #[error(
+        "{field} is {chars} characters; the declared limit is {max} (setting {setting})",
+        setting = limit_setting(.field)
+    )]
     TooLong {
         /// The field.
         field: &'static str,
@@ -3862,7 +3892,10 @@ impl WorkGraph {
             terminal,
         };
         let caused_by = vec![(WorkEdgeKind::CausedBy, card.id.clone())];
-        self.insert_question(card.id.clone(), caused_by, new, limits, &[], None)
+        // The question carries the card's stored text over; the person may
+        // have written it at any length, and a move never cuts it.
+        let limits = limits.without_body_limit();
+        self.insert_question(card.id.clone(), caused_by, new, &limits, &[], None)
             .await
     }
 
@@ -7938,6 +7971,29 @@ mod tests {
         assert!(limits().check_key("ééééé").is_ok());
     }
 
+    /// A refusal names the setting to raise, so a CLI user can raise it;
+    /// every body-like field is governed by the body setting.
+    #[test]
+    fn a_field_over_its_limit_names_the_setting_that_declares_it() {
+        let title = limits().check_title("elevenchars").unwrap_err().to_string();
+        assert!(
+            title.contains("the declared limit is 10 (setting work.limits.title_max_chars)"),
+            "{title}"
+        );
+        for field in ["body", "answer", "draft", "note", "scope", "reason"] {
+            let body = limits()
+                .check_body(field, &"x".repeat(21))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                body.contains("the declared limit is 20 (setting work.limits.body_max_chars)"),
+                "{field}: {body}"
+            );
+        }
+        let key = limits().check_key("sixchr").unwrap_err().to_string();
+        assert!(key.contains("(setting work.limits.key_max_chars)"), "{key}");
+    }
+
     #[test]
     fn an_empty_body_is_refused() {
         for body in ["", "  \n"] {
@@ -7949,6 +8005,97 @@ mod tests {
                 "{body:?}"
             );
         }
+    }
+
+    /// The person's limits drop only the body bound: a title, key or blank
+    /// body is refused exactly as the declared limits refuse it.
+    #[test]
+    fn without_a_body_limit_only_the_body_bound_goes() {
+        let person = limits().without_body_limit();
+        assert!(person.check_body("body", &"x".repeat(60_000)).is_ok());
+        assert!(matches!(
+            person.check_body("body", " "),
+            Err(WorkError::EmptyBody { field: "body" })
+        ));
+        assert!(matches!(
+            person.check_title("elevenchars"),
+            Err(WorkError::TooLong {
+                field: "title",
+                max: 10,
+                ..
+            })
+        ));
+        assert!(matches!(
+            person.check_title("a\nb"),
+            Err(WorkError::BadTitle { .. })
+        ));
+        assert!(matches!(
+            person.check_key("sixchr"),
+            Err(WorkError::TooLong { field: "key", .. })
+        ));
+    }
+
+    /// A card moved into a column that asks carries its whole stored text
+    /// into its question, however long the person wrote it; its title is
+    /// still checked.
+    #[tokio::test]
+    async fn a_card_question_carries_a_body_over_the_limit_whole() {
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
+            .await
+            .expect("open");
+        let work = WorkGraph::from_storage(Arc::new(storage))
+            .await
+            .expect("schema");
+        let author = || Author::new("orch").expect("author");
+        let columns = DeclaredColumns::new(["todo", "ask"]).expect("columns");
+        let long = "x".repeat(60_000);
+        let card = work
+            .create_card(
+                NewCard {
+                    key: "c".into(),
+                    author: author(),
+                    title: "Pick one".into(),
+                    column: "todo".into(),
+                    body: long.clone(),
+                    to: Vec::new(),
+                },
+                &columns,
+            )
+            .await
+            .expect("card");
+        let moved = work
+            .move_card(&card, author(), "ask", &columns)
+            .await
+            .expect("move");
+        let asked = work
+            .ask_about_card(&moved, author(), &limits(), None)
+            .await
+            .expect("a long card is asked about");
+        assert_eq!(asked.body.chars().count(), 60_000);
+        assert_eq!(asked.body, long);
+
+        let titled = work
+            .create_card(
+                NewCard {
+                    key: "t".into(),
+                    author: author(),
+                    title: "a title over ten".into(),
+                    column: "todo".into(),
+                    body: "b".into(),
+                    to: Vec::new(),
+                },
+                &columns,
+            )
+            .await
+            .expect("card");
+        let moved = work
+            .move_card(&titled, author(), "ask", &columns)
+            .await
+            .expect("move");
+        assert!(matches!(
+            work.ask_about_card(&moved, author(), &limits(), None).await,
+            Err(WorkError::TooLong { field: "title", .. })
+        ));
     }
 
     /// A card's question about itself hangs on it and names it as its cause;
