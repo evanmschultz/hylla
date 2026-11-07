@@ -18,6 +18,7 @@ import os
 import re
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -164,6 +165,8 @@ class World:
         self.new = root / "build" / "Hylla.app"
         self.data = root / "data"
         self.data.mkdir()
+        with sqlite3.connect(self.data / "settings.db") as db:
+            db.execute("PRAGMA user_version = 1")
         self.state = root / "state.json"
         self.procs: list[subprocess.Popen] = []
         self.recorders: list[tuple[subprocess.Popen, Path]] = []
@@ -360,7 +363,8 @@ def an_older_build_running_is_refused_and_nothing_changes(w: World):
     w.old_build_running()
     run = w.run()
     assert run.returncode == 1, run.stdout + run.stderr
-    assert "older build" in run.stdout and "Nothing was changed" in run.stdout, run.stdout
+    assert "is running" in run.stdout and "Nothing was changed" in run.stdout, run.stdout
+    assert "older build" not in run.stdout.lower(), run.stdout
     assert (w.app / "marker").read_text() == "old"
     assert not any(c[0] == "handover" for c in w.read_state()["calls"])
 
@@ -387,8 +391,8 @@ def an_older_app_beside_a_service_run_as_the_app_is_still_refused(w: World):
     app = w.old_build_running()
     run = w.run()
     assert run.returncode == 1, run.stdout + run.stderr
-    assert f"is running (pid {app.pid})" in run.stdout and "older build" in run.stdout, \
-        run.stdout
+    assert f"is running (pid {app.pid})" in run.stdout, run.stdout
+    assert "older build" not in run.stdout.lower(), run.stdout
     assert f"{service.pid}" not in run.stdout.split("is running (pid")[1].split(")")[0], run.stdout
     assert (w.app / "marker").read_text() == "old"
     assert not any(c[0] == "handover" for c in w.read_state()["calls"])
@@ -496,27 +500,26 @@ def backup_only_clones_the_data_without_the_token_or_any_socket(w: World):
         sessions.close()
 
 
-def an_install_backs_up_before_the_quit_and_again_after_it(w: World):
+def an_install_publishes_one_verified_postquit_backup_before_swap(w: World):
     w.daemon()
     sessions = fill_data(w)
     try:
         w.running_app()
         run = w.run()
         assert run.returncode == 0, run.stdout + run.stderr
-        found = backups_of(w)
-        assert len(found) == 2, f"{len(found)} backup(s): {found}\n{run.stdout}"
-        first, second = found
-        for backup in found:
-            assert (backup / "hylla.db").read_bytes() == b"corpus" * 1000
-            assert not (backup / "app-control.token").exists(), f"{backup} holds the token"
-        # The first is taken while the app runs, the second once it has quit.
-        assert not (first / "app.quit").exists(), "the first backup was taken after the quit"
-        assert (second / "app.quit").exists(), "the second backup was taken before the quit"
-        said = run.stdout.find(f"backup: {os.path.realpath(first)}")
+        backup = the_backup(w, run)
+        assert (backup / "hylla.db").read_bytes() == b"corpus" * 1000
+        assert (backup / "app.quit").exists(), "the backup preceded the app's final write"
+        expected = {key: value for key, value in tree(w.data).items()
+                    if key not in ("app-control.token", "app-control.sock", "sessions.sock")}
+        assert tree(backup) == expected, "the postquit backup lost data or copied runtime state"
+        # Inventory requires canonical roots; temporary paths can retain a platform alias.
+        assert tool_module().inventory(backup.resolve(strict=True)).entries == \
+            tool_module().inventory(w.data.resolve(strict=True)).entries
         asked = run.stdout.find("is quitting for the update")
-        consistent = run.stdout.find(f"backup (consistent, app quit): {os.path.realpath(second)}")
+        consistent = run.stdout.find(f"backup (consistent, app quit): {os.path.realpath(backup)}")
         installed = run.stdout.find("stable_install: installed ")
-        assert 0 <= said < asked < consistent < installed, run.stdout
+        assert 0 <= asked < consistent < installed, run.stdout
     finally:
         sessions.close()
 
@@ -528,8 +531,8 @@ def tool_module():
 
 
 def a_failed_consistent_backup_reopens_the_old_app_and_stops(w: World):
-    """Backup 2 fails once the app has quit: the old app is opened again, unchanged, and nothing
-    is installed. Run in this process so `open` is recorded at the boundary, never run."""
+    """A failed postquit copy must reopen the unchanged app, not install unprotected data.
+    Record `open` at the external boundary so no real app starts."""
     import contextlib
     import io
 
@@ -570,7 +573,7 @@ def a_failed_consistent_backup_reopens_the_old_app_and_stops(w: World):
     assert (w.app / "marker").read_text() == "old"
     assert w.leftovers() == [], w.leftovers()
     assert not any(c[0] == "handover" for c in w.read_state()["calls"])
-    assert len(backups_of(w)) == 1 and not any(".partial-" in p.name for p in w.root.iterdir()), \
+    assert backups_of(w) == [] and not any(".partial-" in p.name for p in w.root.iterdir()), \
         sorted(p.name for p in w.root.iterdir())
 
 
@@ -585,9 +588,12 @@ def a_failed_consistent_backup_without_launch_says_the_app_stays_closed(w: World
     assert "nothing was installed" in run.stdout, run.stdout
     assert (w.app / "marker").read_text() == "old"
     assert not any(c[0] == "handover" for c in w.read_state()["calls"])
+    assert (w.data / "app.quit").exists(), "the failing copy preceded quit"
+    assert backups_of(w) == [] and w.leftovers() == []
+    assert not any(".partial-" in p.name for p in w.root.iterdir())
 
 
-def a_failed_backup_stops_the_install_before_any_quit(w: World):
+def an_unreadable_postquit_copy_leaves_the_old_bundle_and_no_backup(w: World):
     w.daemon()
     (w.data / "hylla.db").write_bytes(b"corpus")
     unreadable = w.data / "unreadable.db"
@@ -599,7 +605,12 @@ def a_failed_backup_stops_the_install_before_any_quit(w: World):
         assert run.returncode == 1, run.stdout + run.stderr
         assert "FAILED: the backup" in run.stdout and "nothing was changed" in run.stdout, \
             run.stdout
-        assert app.poll() is None and not (w.data / "app.asked").exists(), "the app was asked"
+        assert app.wait(timeout=10) == 0, "the app did not quit before the copy"
+        assert (w.data / "app.asked").exists() and (w.data / "app.quit").exists()
+        assert "the old app is left closed (--no-launch)" in run.stdout, run.stdout
+        assert "nothing was installed" in run.stdout, run.stdout
+        assert not any(c[0] == "handover" for c in w.read_state()["calls"])
+        assert w.leftovers() == [], w.leftovers()
         assert (w.app / "marker").read_text() == "old"
         assert backups_of(w) == [] and not any(".partial-" in p.name for p in w.root.iterdir()), \
             sorted(p.name for p in w.root.iterdir())
@@ -722,7 +733,7 @@ def copy_checks() -> int:
         assert not list(root.glob("data-backup-*")), list(root.iterdir())
         assert tree(source) == before, "source changed"
 
-    def accepted(root, source):
+    def accepted(_root, source):
         (source / "empty").mkdir()
         (source / "link").symlink_to("unknown.bin")
         result = tool.backup(source)
@@ -926,12 +937,337 @@ def copy_checks() -> int:
     return int(bool(failures))
 
 
+def data_root_checks() -> int:
+    """A supplied folder needs provenance before any install side effect is allowed."""
+    from contextlib import ExitStack
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    import sqlite3
+
+    tool = tool_module()
+    failures = []
+    for has_settings in (True, False):
+        name = "accepted settings database" if has_settings else "refuse unproven folder"
+        with tempfile.TemporaryDirectory(prefix="data-root-check-") as tmp:
+            root = Path(tmp).resolve()
+            data = root / "supplied-data"
+            data.mkdir()
+            (data / "unrelated.bin").write_bytes(b"not proof of an installed app")
+            if has_settings:
+                # DataDirs keeps settings.db here even when the corpus path is overridden.
+                with sqlite3.connect(data / "settings.db") as db:
+                    db.execute("PRAGMA user_version = 1")
+            app, new = root / "old.app", root / "new.app"
+            for bundle in (app, new):
+                macos = bundle / "Contents" / "MacOS"
+                macos.mkdir(parents=True)
+                (bundle / "Contents" / "Info.plist").write_bytes(_plist("Hylla"))
+                (macos / tool.DAEMON_PROGRAM).write_bytes(b"fixture; never executed")
+            before = tree(root)
+            args = SimpleNamespace(app=app, new=new, data_dir=data, ask_ms=100,
+                                   notice_ms=0, unsaved_wait_s=1, quit_timeout_s=1,
+                                   move_ms=100, launch=False)
+            try:
+                with ExitStack() as stack:
+                    # Provenance must pass before lifecycle queries, without copying live data.
+                    validated = stack.enter_context(patch.object(
+                        tool, "ask_daemon", side_effect=tool.InstallError(
+                            "test boundary: validated root reached daemon query")))
+                    backed_up = stack.enter_context(patch.object(
+                        tool, "backup", side_effect=AssertionError("pre-quit backup reached")))
+                    forbidden = [stack.enter_context(patch.object(
+                        tool, method, side_effect=AssertionError(f"{method} reached")))
+                        for method in ("update_now", "app_running", "swap")]
+                    forbidden.append(stack.enter_context(patch.object(
+                        tool.subprocess, "run", side_effect=AssertionError("process operation reached"))))
+                    forbidden.append(stack.enter_context(patch.object(
+                        tool.shutil, "rmtree", side_effect=AssertionError("removal reached"))))
+                    try:
+                        tool.install(args)
+                    except tool.InstallError as error:
+                        message = str(error)
+                    else:
+                        raise AssertionError("install returned past the guarded boundary")
+                    for operation in forbidden:
+                        operation.assert_not_called()
+                    backed_up.assert_not_called()
+                    if has_settings:
+                        validated.assert_called_once_with(
+                            new / "Contents" / "MacOS" / tool.DAEMON_PROGRAM,
+                            "identify", data, args.ask_ms)
+                        assert message == "test boundary: validated root reached daemon query", message
+                    else:
+                        validated.assert_not_called()
+                        assert str(data) in message and "settings.db" in message, message
+                        assert "no terminals" not in message.lower(), message
+                assert tree(root) == before, "the narrow check changed disposable state"
+            except AssertionError as error:
+                failures.append(f"{name}: {error}")
+    for failure in failures:
+        print(failure)
+    print(f"data root checks: 2 cases, {len(failures)} failure(s)")
+    return int(bool(failures))
+
+
+def install_copy_checks() -> int:
+    """Disposable writers exercise the real copier; lifecycle calls never reach an app."""
+    from contextlib import ExitStack, redirect_stdout
+    from io import StringIO
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    import select
+    import sqlite3
+
+    tool = tool_module()
+    failures = []
+    modes = ("checked-copy accepted control", "pre-quit writer", "quiet install ordering",
+             "post-quit daemon writer", "post-quit corrupt copy")
+    writer_code = (
+        "import pathlib, sys\n"
+        "path = pathlib.Path(sys.argv[1])\n"
+        "for line in sys.stdin:\n"
+        "    if line.strip() == 'quit': break\n"
+        "    path.write_bytes(line.encode())\n"
+        "    print('written', flush=True)\n"
+    )
+    for mode in modes:
+        with tempfile.TemporaryDirectory(prefix="install-copy-check-") as tmp:
+            root = Path(tmp).resolve()
+            data = root / "data"
+            data.mkdir()
+            with sqlite3.connect(data / "settings.db") as db:
+                db.execute("PRAGMA user_version = 1")
+            payload = data / "writer.bin"
+            payload.write_bytes(b"before quit")
+            app, new = root / "old.app", root / "new.app"
+            for bundle, marker in ((app, b"old"), (new, b"new")):
+                macos = bundle / "Contents" / "MacOS"
+                macos.mkdir(parents=True)
+                (bundle / "Contents" / "Info.plist").write_bytes(_plist("Hylla"))
+                (macos / tool.DAEMON_PROGRAM).write_bytes(b"fixture; never executed")
+                (bundle / "marker").write_bytes(marker)
+            bundles_before = tree(app), tree(new)
+            if mode == "checked-copy accepted control":
+                try:
+                    target = root / "accepted-copy"
+                    before = tree(data)
+                    manifest = tool.checked_copy(data, target)
+                    assert tree(target) == before and tree(data) == before
+                    assert manifest.entries == tool.inventory(data).entries
+                    assert (tree(app), tree(new)) == bundles_before
+                except (AssertionError, tool.InstallError) as error:
+                    failures.append(f"{mode}: {error}")
+                continue
+            args = SimpleNamespace(app=app, new=new, data_dir=data, ask_ms=100,
+                                   notice_ms=0, unsaved_wait_s=1, quit_timeout_s=1,
+                                   move_ms=100, launch=False)
+            events = []
+            quit_seen = False
+            quit_requested = False
+            app_probes = 0
+            fixture_app_pid = 12345
+            mutations = 0
+            real_clone = tool.clone
+            writer = subprocess.Popen(
+                [sys.executable, "-I", "-B", "-c", writer_code, str(payload)],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True)
+
+            def write_payload(value):
+                assert writer.poll() is None, "fixture writer exited"
+                assert writer.stdin is not None, "fixture writer has no input pipe"
+                assert writer.stdout is not None, "fixture writer has no acknowledgement pipe"
+                writer.stdin.write(value + "\n")
+                writer.stdin.flush()
+                assert select.select([writer.stdout], [], [], 5)[0], "writer did not acknowledge"
+                assert writer.stdout.readline() == "written\n", "writer failed"
+                assert payload.read_bytes() == (value + "\n").encode()
+
+            def clone_with_writer(src, dst, clonefile):
+                nonlocal mutations
+                real_clone(src, dst, clonefile)
+                events.append("clone after quit" if quit_seen else "clone before quit")
+                if src == payload:
+                    if ((mode == "pre-quit writer" and not quit_seen)
+                            or (mode == "post-quit daemon writer" and quit_seen)):
+                        mutations += 1
+                        write_payload(f"writer mutation {mutations}")
+                    elif mode == "post-quit corrupt copy" and quit_seen:
+                        dst.write_bytes(b"corrupt staged bytes")
+
+            def quit_app(*_args):
+                nonlocal quit_requested
+                assert not quit_requested, "quit requested twice"
+                quit_requested = True
+                events.append("quit requested")
+                return {"pid": fixture_app_pid, "notice_shown": True}
+
+            def lifecycle_alive(pid):
+                nonlocal app_probes, quit_seen
+                if pid == writer.pid:
+                    return writer.poll() is None
+                assert pid == fixture_app_pid and quit_requested, (pid, events)
+                app_probes += 1
+                assert app_probes <= 2, "app wait exceeded its deterministic lifecycle"
+                if app_probes == 1:
+                    events.append("app still running")
+                    return True
+                write_payload("last app write")
+                quit_seen = True
+                events.append("quit")
+                return False
+
+            def daemon_query(_program, action, _data, _timeout):
+                if action == "identify":
+                    return {"pid": writer.pid, "exe": str(app / "Contents/MacOS" /
+                                                          tool.DAEMON_PROGRAM)}
+                assert action == "list", action
+                return []
+
+            def swap_boundary(*_args):
+                events.append("swap")
+                assert quit_seen, "swap preceded quit"
+                assert "clone before quit" not in events, events
+                found = sorted(root.glob("data-backup-*"))
+                assert len(found) == 1, found
+                assert tool.inventory(found[0]).entries == tool.inventory(data).entries
+                assert tree(found[0]) == tree(data), "published bytes differ at swap"
+                assert (found[0] / "writer.bin").read_bytes() == b"last app write\n"
+                raise tool.InstallError("test boundary: verified copy before swap")
+
+            output = StringIO()
+            try:
+                with ExitStack() as stack:
+                    stack.enter_context(patch.object(tool, "clone", clone_with_writer))
+                    stack.enter_context(patch.object(tool, "ask_daemon", daemon_query))
+                    stack.enter_context(patch.object(tool, "update_now", quit_app))
+                    stack.enter_context(patch.object(tool, "alive", lifecycle_alive))
+                    stack.enter_context(patch.object(tool, "app_running", side_effect=AssertionError(
+                        "acknowledged quit must use the app wait route")))
+                    swapped = stack.enter_context(patch.object(tool, "swap", side_effect=swap_boundary))
+                    stack.enter_context(patch.object(
+                        tool.subprocess, "run", side_effect=AssertionError("process operation reached")))
+                    with redirect_stdout(output):
+                        try:
+                            result = tool.install(args)
+                        except tool.InstallError as error:
+                            assert str(error) == "test boundary: verified copy before swap", str(error)
+                            result = 0
+                    said = output.getvalue()
+                    assert quit_requested and quit_seen, "live pre-quit copy stopped the install before quit"
+                    assert app_probes == 2, "install did not wait through the external app lifecycle"
+                    assert events.index("quit requested") < events.index("app still running") < events.index("quit")
+                    assert "clone before quit" not in events, events
+                    assert "clone after quit" in events, events
+                    if mode in ("pre-quit writer", "quiet install ordering"):
+                        assert result == 0, said
+                        swapped.assert_called_once_with(app, new)
+                        assert events.index("quit") < events.index("clone after quit") < events.index("swap")
+                        assert mutations == 0, mutations
+                    else:
+                        assert result == 1, said
+                        swapped.assert_not_called()
+                        assert "FAILED:" in said and "nothing was installed" in said, said
+                        diagnostic = ("source manifest changed" if mode == "post-quit daemon writer"
+                                      else "staged manifest differs")
+                        assert diagnostic in said, said
+                        assert not list(root.glob("data-backup-*")), list(root.iterdir())
+                        if mode == "post-quit daemon writer":
+                            assert mutations == 1 and writer.poll() is None
+                    assert (tree(app), tree(new)) == bundles_before, "bundles changed"
+                    assert not list(root.glob("*.partial-*")), list(root.iterdir())
+            except (AssertionError, tool.InstallError) as error:
+                failures.append(f"{mode}: {error}")
+            finally:
+                # Only this Popen child is eligible for forced cleanup if EOF cannot stop it.
+                try:
+                    writer.communicate(timeout=5)
+                    if writer.returncode != 0:
+                        failures.append(f"{mode}: fixture writer failed ({writer.returncode})")
+                except (subprocess.TimeoutExpired, OSError, ValueError) as error:
+                    failures.append(f"{mode}: fixture writer cleanup failed: {error}")
+                    try:
+                        if writer.poll() is None:
+                            writer.terminate()
+                        writer.communicate(timeout=2)
+                    except (subprocess.TimeoutExpired, OSError, ValueError):
+                        if writer.poll() is None:
+                            writer.kill()
+                        writer.wait(timeout=2)
+                    finally:
+                        for pipe in (writer.stdin, writer.stdout, writer.stderr):
+                            if pipe is not None:
+                                pipe.close()
+                assert writer.poll() is not None, "fixture writer was not reaped"
+    for failure in failures:
+        print(failure)
+    print(f"install copy checks: {len(modes)} cases, {len(failures)} failure(s)")
+    return int(bool(failures))
+
+
+def endpoint_checks() -> int:
+    """An unavailable endpoint proves no build age and grants no install permission."""
+    from contextlib import ExitStack
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    tool = tool_module()
+    with tempfile.TemporaryDirectory(prefix="endpoint-check-") as tmp:
+        root = Path(tmp)
+        app, new, data = root / "old.app", root / "new.app", root / "data"
+        data.mkdir()
+        with sqlite3.connect(data / "settings.db") as db:
+            db.execute("PRAGMA user_version = 1")
+        before = tree(data)
+        assert tool.update_now(data, 0, 1, 1) is None
+        assert tree(data) == before, "missing endpoint changed its root"
+        args = SimpleNamespace(app=app, new=new, data_dir=data, ask_ms=100,
+                               notice_ms=0, unsaved_wait_s=1)
+        # No backup, daemon, process listing or bundle operation may escape this narrow branch.
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(tool, "main_executable", side_effect=lambda b: b / "main"))
+            stack.enter_context(patch.object(tool, "program_of", return_value=Path(sys.executable)))
+            backed_up = stack.enter_context(patch.object(tool, "backup"))
+            stack.enter_context(patch.object(tool, "ask_daemon", return_value=None))
+            stack.enter_context(patch.object(tool, "app_running", return_value=[12345]))
+            swapped = stack.enter_context(patch.object(tool, "swap", side_effect=AssertionError("bundle swap reached")))
+            stack.enter_context(patch.object(tool.subprocess, "run", side_effect=AssertionError("process operation reached")))
+            try:
+                tool.install(args)
+            except tool.InstallError as error:
+                message = str(error)
+            else:
+                raise AssertionError("a running app with an unavailable endpoint was not refused")
+            swapped.assert_not_called()
+            backed_up.assert_not_called()
+        assert "is running" in message and "Nothing was changed" in message, message
+        assert str(data / tool.CONTROL_SOCKET) in message, message
+        assert "older build" not in message.lower(), message
+        assert tree(data) == before, "refusal changed disposable state"
+    print("endpoint checks: 1 case, 0 failures")
+    return 0
+
+
 def main() -> int:
+    if sys.argv[1:] == ["--install-copy-checks"]:
+        return install_copy_checks()
+    if sys.argv[1:] == ["--data-root-checks"]:
+        return data_root_checks()
+    if sys.argv[1:] == ["--endpoint-checks"]:
+        return endpoint_checks()
     if sys.argv[1:] == ["--copy-checks"]:
         return copy_checks()
     failures: list[str] = []
+    if data_root_checks():
+        failures.append("supplied data root provenance checks failed")
+    try:
+        endpoint_checks()
+    except AssertionError as error:
+        failures.append(f"endpoint refusal diagnosis: {error}")
     if copy_checks():
         failures.append("fixture copy safety checks failed")
+    if install_copy_checks():
+        failures.append("install copy ordering checks failed")
     cases = [every_shell_moves, a_daemon_run_as_the_app_moves_to_its_own_program,
              a_lost_shell_fails_loudly_and_keeps_the_old_bundle, a_failed_handover_fails_loudly,
              an_older_build_running_is_refused_and_nothing_changes,
@@ -940,10 +1276,10 @@ def main() -> int:
              an_update_waits_while_the_person_saves, a_person_who_says_not_now_changes_nothing,
              no_app_and_no_daemon_installs, a_new_build_without_a_daemon_program_is_refused,
              backup_only_clones_the_data_without_the_token_or_any_socket,
-             an_install_backs_up_before_the_quit_and_again_after_it,
+             an_install_publishes_one_verified_postquit_backup_before_swap,
              a_failed_consistent_backup_reopens_the_old_app_and_stops,
              a_failed_consistent_backup_without_launch_says_the_app_stays_closed,
-             a_failed_backup_stops_the_install_before_any_quit,
+             an_unreadable_postquit_copy_leaves_the_old_bundle_and_no_backup,
              a_file_it_cannot_copy_fails_the_backup_rather_than_being_skipped,
              a_backup_never_replaces_a_target_made_while_it_copies,
              a_backup_never_reuses_a_target]

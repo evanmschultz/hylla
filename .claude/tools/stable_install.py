@@ -1,25 +1,30 @@
 """Install a new Hylla build over an installed one without ending a single terminal.
 
     python3 -B .claude/tools/stable_install.py --app /Applications/Hylla.app \\
-        --new <built>/Hylla.app --data-dir "<the installed app's data directory>"
+        --new <built>/Hylla.app --data-dir "$HOME/Library/Application Support/io.hylla.app"
+
+Use the installed app's actual data directory if it overrides that release default.
 
 What it does, in order, and the one thing it never does:
 
-0. Backs up the data directory, before anything is asked to quit: an APFS clone beside it,
-   `<name>-backup-<UTC stamp>`, without the control token or any socket. A failed backup stops
-   here with nothing changed; `--backup-only` makes the backup, prints its path and stops.
+0. Requires a data folder with a regular `settings.db` before any lifecycle request. This marker
+   is necessary, but does not prove that the folder belongs to the installed app.
+   `--backup-only` instead makes a checked APFS clone, prints its path and stops without asking
+   anything to quit. A changing source fails loudly; a checked copy alone is not proof of
+   database consistency.
 1. Reads which daemon holds the terminals and every desktop shell it holds, through the NEW
    install's own daemon program (`identify`, `list`), which starts nothing.
 2. Asks the running app to "update now" over its own socket, with this launch's token. The app
    says "Updating Hylla...", naming this tool, and quits without the quit question, recording
    that this tool asked; every quit a person starts still asks. With a file unsaved the app
    asks the person and waits, and so does this (`--unsaved-wait-s`); the person may say not now,
-   which stops this with nothing changed. A running app with no such socket is an older build:
+   which stops this with nothing changed. If a running app's update endpoint is unavailable,
    this stops and says to quit it by hand.
 3. Waits for the app to be gone, then checks the daemon and every shell are still there, and
-   backs up the data directory again. With the app quit nothing writes mid-copy, so this second
-   backup is the consistent one. If it fails, the old app is opened again unchanged (unless
-   `--no-launch`) and nothing is installed.
+   makes one verified backup beside the data directory: `<name>-backup-<UTC stamp>`, without
+   the control token or any socket. App exit does not stop daemon writes; a source change or
+   a mismatched copy fails loudly before the bundle swap. If the backup fails, the old app is
+   opened again unchanged (unless `--no-launch`) and nothing is installed.
 4. Swaps the bundle whole: the new one is copied beside the old with `ditto`, the old renamed
    aside, the new renamed in. A file a running process maps is never written over: macOS kills
    a process whose code is overwritten in place, and the daemon is such a process.
@@ -445,14 +450,21 @@ def backup(data_dir: Path, now: datetime | None = None, label: str = "backup") -
 
 def install(args) -> int:
     app, new, data = Path(args.app), Path(args.new), Path(args.data_dir)
+    try:
+        folder_mode = data.lstat().st_mode
+        settings_mode = (data / "settings.db").lstat().st_mode
+    except OSError as error:
+        raise InstallError(f"the supplied data directory {data} requires a regular settings.db: "
+                           f"{error}; nothing was changed") from error
+    if not stat.S_ISDIR(folder_mode) or not stat.S_ISREG(settings_mode):
+        raise InstallError(f"the supplied data directory {data} must be a folder with a regular "
+                           "settings.db, not a link or special file; nothing was changed")
+    # This marker is necessary, not proof that the supplied root belongs to the installed app.
     old_exe = main_executable(app)
     main_executable(new)
     new_program = program_of(new)
     if not new_program.is_file():
         raise InstallError(f"{new} carries no {DAEMON_PROGRAM}; it cannot hold the terminals")
-    # Before anything asks the app to quit: a failed backup stops here, with nothing changed.
-    backup(data)
-
     identity = ask_daemon(new_program, "identify", data, args.ask_ms)
     old = daemon_of(identity) if identity else None
     before = [] if old is None else running_shells(
@@ -469,8 +481,8 @@ def install(args) -> int:
         running = app_running(old_exe, frozenset() if old is None else frozenset({old.pid}))
         if running:
             raise InstallError(
-                f"{app} is running (pid {', '.join(map(str, running))}) and has no update "
-                f"socket at {data / CONTROL_SOCKET}: it is an older build. Quit it yourself "
+                f"{app} is running (pid {', '.join(map(str, running))}) and its update "
+                f"endpoint at {data / CONTROL_SOCKET} is unavailable. Quit it yourself "
                 "(it will ask), then run this again. Nothing was changed.")
         log("the app is not running")
     else:
@@ -488,7 +500,7 @@ def install(args) -> int:
         if lost:
             raise InstallError(f"the quit ended {lost}; nothing was changed")
 
-    # The app has quit, so nothing writes its databases mid-copy: this is the consistent backup.
+    # The daemon stays live; checked_copy must still reject concurrent writes or a bad copy.
     try:
         backup(data, label="backup (consistent, app quit)")
     except InstallError as e:
