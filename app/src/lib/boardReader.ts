@@ -23,6 +23,7 @@ import {
   type BoardCopy,
   boardOf,
   digestOf,
+  withReceiptMetadata,
 } from "@/lib/boardSync";
 import type {
   HyllaClient,
@@ -320,14 +321,22 @@ export class BoardReader {
           w.touched_seq !== c.touched_seq
         )
       )
-        return { ...w, position: c.position };
-      return {
+        return copy.receiptMetadata === undefined
+          ? { ...w, position: c.position }
+          : withReceiptMetadata(
+              { ...w, position: c.position },
+              copy.receiptMetadata,
+            );
+      const retained = {
         ...c,
         questions: w.questions,
         comments: w.comments,
         thread_held: w.thread_held,
         thread_stale: true,
       };
+      return copy.receiptMetadata === undefined
+        ? retained
+        : withReceiptMetadata(retained, copy.receiptMetadata);
     };
     return {
       ...board,

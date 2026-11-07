@@ -7256,7 +7256,7 @@ mod tests {
                 }
                 vec![fixture.edge(&receipt.id, WorkEdgeKind::ReceiptOf, &target, window)]
             };
-            row.core.content = Some(serde_json::to_string(&payload).expect("serialize").into());
+            row.core.content = Some(serde_json::to_string(&payload).expect("serialize"));
             store
                 .apply(ChangeSet {
                     scope: fixture.scope.clone(),

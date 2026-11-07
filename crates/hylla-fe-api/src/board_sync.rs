@@ -292,6 +292,70 @@ pub async fn kanban_board_since(
     let people = board_people(settings).await?;
     let people_now = fingerprint(people_fingerprint(&people));
 
+    // Never trust token ids as a storage selection: only current board facts
+    // and their thread edges can name items this reader holds.
+    let board_cards: Vec<NodeId> = on_board.iter().map(|(id, _)| id.clone()).collect();
+    let items = work.board_receipt_items_at(&board_cards, at).await?;
+    let mut metadata_revision = work.metadata_revision().await?;
+    let revision_changed = held.metadata_revision != Some(metadata_revision);
+    let selected: Vec<NodeId> = items
+        .iter()
+        .filter(|id| revision_changed || !held.receipt_items.contains_key(id.as_str()))
+        .cloned()
+        .collect();
+    let mut receipt_items: BTreeMap<String, String> = items
+        .iter()
+        .filter_map(|id| {
+            held.receipt_items
+                .get(id.as_str())
+                .map(|print| (id.to_string(), print.clone()))
+        })
+        .collect();
+    let receipt_metadata = if revision_changed || !selected.is_empty() {
+        // The revision and selected receipts share one storage capture. A later
+        // receipt write remains above this token even with a still graph clock.
+        let metadata = work.receipt_metadata_at(at, &selected).await?;
+        let mut current: BTreeMap<String, Vec<crate::dto::KanbanReceipt>> = selected
+            .iter()
+            .map(|id| (id.to_string(), Vec::new()))
+            .collect();
+        for row in metadata.receipts {
+            current
+                .entry(row.item.to_string())
+                .or_default()
+                .push(crate::dto::KanbanReceipt {
+                    to: row.recipient,
+                    stage: row.stage.as_str().to_owned(),
+                    at: row.at,
+                });
+        }
+        let mut changed = BTreeMap::new();
+        for (id, receipts) in current {
+            let names: Vec<String> = receipts
+                .iter()
+                .flat_map(|receipt| {
+                    [
+                        receipt.to.clone(),
+                        receipt.stage.clone(),
+                        receipt.at.to_string(),
+                    ]
+                })
+                .collect();
+            let print = fingerprint(names_fingerprint(&names));
+            if held.receipt_items.get(&id) != Some(&print) {
+                changed.insert(id.clone(), receipts);
+            }
+            receipt_items.insert(id, print);
+        }
+        // When only new items were selected, do not acknowledge a concurrent
+        // revision change for existing items whose receipts were not captured.
+        if revision_changed || selected.len() == items.len() {
+            metadata_revision = metadata.revision;
+        }
+        (!changed.is_empty() || whole).then_some(changed)
+    } else {
+        None
+    };
     let differs = |held: &Option<String>, now: &String| held.as_ref() != Some(now);
     Ok(KanbanBoardChanges {
         at: write_number(at),
@@ -321,7 +385,10 @@ pub async fn kanban_board_since(
             sessions: people.sessions,
             aliases: people.aliases,
         }),
+        receipt_metadata,
         held: KanbanBoardHeld {
+            metadata_revision: Some(metadata_revision),
+            receipt_items,
             columns: Some(columns_now),
             orders: orders_now,
             runs: Some(runs_now),

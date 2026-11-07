@@ -1844,6 +1844,10 @@ export interface KanbanFreeCard {
 
 /** The fingerprints of the board's declarations a reader holds. */
 export interface KanbanBoardHeld {
+  /** Independent current receipt/notice clock; never a graph write. */
+  metadata_revision?: number | null;
+  /** Per-item receipt fingerprints, limited to the current board copy. */
+  receipt_items?: Record<string, string>;
   columns?: string | null;
   /** Each column's "Your order", by column name. */
   orders?: Record<string, string>;
@@ -1910,6 +1914,8 @@ export interface KanbanBoardChanges {
   looks: KanbanBoardLooks | null;
   /** Absent from a desktop that sends none. */
   people?: KanbanBoardPeople | null;
+  /** Changed-item replacements; [] clears one item, absent items stay unchanged. */
+  receipt_metadata?: Record<string, KanbanReceipt[]> | null;
   held: KanbanBoardHeld;
 }
 

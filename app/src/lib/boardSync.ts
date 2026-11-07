@@ -19,6 +19,7 @@ import type {
   KanbanColumn,
   KanbanFreeCard,
   KanbanRun,
+  KanbanReceipt,
 } from "@/lib/hylla";
 
 /** What a reader keeps between asks; plain JSON, so it can be saved as is. */
@@ -44,6 +45,27 @@ export interface BoardCopy {
   archivedCount: number;
   /** The desktop's digest at `at`, which this copy matched when it was made. */
   digest: string;
+  receiptMetadata?: Record<string, KanbanReceipt[]>;
+}
+
+/** Apply only delivery state, preserving held thread text and graph revisions. */
+export function withReceiptMetadata<T extends KanbanFreeCard | KanbanCard>(
+  card: T,
+  metadata: Record<string, KanbanReceipt[]>,
+): T {
+  const receipts = <E extends { id: string }>(entry: E) =>
+    Object.hasOwn(metadata, entry.id)
+      ? { ...entry, receipts: metadata[entry.id], receipts_unavailable: false }
+      : entry;
+  return {
+    ...receipts(card),
+    comments: card.comments.map(receipts),
+    outcomes: card.outcomes.map(receipts),
+    questions: card.questions.map((question) => ({
+      ...receipts(question),
+      answers: question.answers.map(receipts),
+    })),
+  };
 }
 
 /** The ask a reader holding `copy` sends; nothing held asks for everything. */
@@ -82,6 +104,29 @@ export function applyChanges(
   }
   for (const card of changes.free_cards) free[card.id] = card;
   for (const card of changes.cards) runCards[card.id] = card;
+  const mergedReceipts = {
+    ...(base?.receiptMetadata ?? {}),
+    ...(changes.receipt_metadata ?? {}),
+  };
+  const heldItems = new Set<string>();
+  for (const card of [...Object.values(free), ...Object.values(runCards)]) {
+    heldItems.add(card.id);
+    for (const entry of [...card.comments, ...card.outcomes])
+      heldItems.add(entry.id);
+    for (const question of card.questions) {
+      heldItems.add(question.id);
+      for (const answer of question.answers) heldItems.add(answer.id);
+    }
+  }
+  const receiptMetadata = Object.fromEntries(
+    Object.entries(mergedReceipts).filter(([id]) => heldItems.has(id)),
+  );
+  if (Object.keys(receiptMetadata).length > 0) {
+    for (const [id, card] of Object.entries(free))
+      free[id] = withReceiptMetadata(card, receiptMetadata);
+    for (const [id, card] of Object.entries(runCards))
+      runCards[id] = withReceiptMetadata(card, receiptMetadata);
+  }
   return {
     storeId: changes.store_id,
     at: changes.at,
@@ -97,6 +142,7 @@ export function applyChanges(
     people: changes.people ?? base?.people,
     archivedCount: changes.archived_count,
     digest: changes.ids_digest,
+    receiptMetadata,
   };
 }
 

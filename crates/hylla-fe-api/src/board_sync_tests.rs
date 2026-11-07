@@ -25,6 +25,51 @@ async fn work_on_disk(dir: &std::path::Path) -> WorkGraph {
         .expect("schema")
 }
 
+async fn work_on_disk_with_file_read_diagnostics(dir: &std::path::Path) -> WorkGraph {
+    let path = camino::Utf8PathBuf::from_path_buf(dir.join("work.db")).expect("utf8 path");
+    let mut cascade = hylla_config::Cascade::new();
+    cascade.push(
+        hylla_config::Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML)
+            .expect("write policy"),
+    );
+    cascade.push(
+        hylla_config::Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML)
+            .expect("work limits"),
+    );
+    WorkGraph::open_at(&path, &cascade)
+        .await
+        .expect("file work graph")
+}
+
+async fn graph_rows(work: &WorkGraph) -> (Vec<String>, Vec<String>) {
+    use futures::TryStreamExt;
+    use hylla_model::{EdgeQuery, NodeQuery, Snapshot, SnapshotPredicate};
+
+    let mut nodes: Vec<String> = work
+        .storage()
+        .nodes(NodeQuery {
+            snapshot: Some(SnapshotPredicate::AtOrAfter(Snapshot::new(0))),
+            ..NodeQuery::default()
+        })
+        .map_ok(|row| serde_json::to_string(&row).unwrap())
+        .try_collect()
+        .await
+        .unwrap();
+    let mut edges: Vec<String> = work
+        .storage()
+        .edges(EdgeQuery {
+            snapshot: Some(SnapshotPredicate::AtOrAfter(Snapshot::new(0))),
+            ..EdgeQuery::default()
+        })
+        .map_ok(|row| serde_json::to_string(&row).unwrap())
+        .try_collect()
+        .await
+        .unwrap();
+    nodes.sort();
+    edges.sort();
+    (nodes, edges)
+}
+
 async fn settings() -> SettingsDb {
     let settings = SettingsDb::open_in_memory().await.expect("settings");
     settings.vocab_column_declare("todo", 1000).await.unwrap();
@@ -64,6 +109,218 @@ fn new_card(key: &str) -> hylla_work::NewCard {
         body: format!("{key} body"),
         to: Vec::new(),
     }
+}
+
+#[tokio::test]
+async fn receipt_only_sync_keeps_graph_clock_and_carries_exact_current_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = work_on_disk(dir.path()).await;
+    let settings = settings().await;
+    let columns = hylla_work::DeclaredColumns::new(["todo"]).unwrap();
+    let card = work
+        .create_card(new_card("receipt-sync"), &columns)
+        .await
+        .unwrap();
+    let mut addressed = comment("receipt-sync-item", "Read these words");
+    addressed.to = vec!["developer".into()];
+    let item = work
+        .create(addressed, &[(WorkEdgeKind::On, card.id.clone())])
+        .await
+        .unwrap();
+    let first = kanban_board_since(&work, &settings, None, &KanbanBoardSinceRequest::default())
+        .await
+        .unwrap();
+    let graph = work.high_water().await.unwrap();
+    let rows_before = graph_rows(&work).await;
+    assert!(!rows_before.0.is_empty() && !rows_before.1.is_empty());
+    let revision = work.metadata_revision().await.unwrap();
+    let mark = crate::work_board::kanban_board_mark(&work, &settings)
+        .await
+        .unwrap();
+    crate::work_board::kanban_card_viewed(
+        &work,
+        &crate::work_board::CardViewedRequest {
+            card_id: card.id.to_string(),
+            item_ids: vec![item.id.to_string()],
+        },
+        &Author::new("developer").unwrap(),
+    )
+    .await
+    .unwrap();
+    let request = KanbanBoardSinceRequest {
+        since: first.at,
+        store_id: Some(first.store_id),
+        held: first.held,
+    };
+    let next = kanban_board_since(&work, &settings, None, &request)
+        .await
+        .unwrap();
+    assert_eq!(work.high_water().await.unwrap(), graph);
+    assert_eq!(graph_rows(&work).await, rows_before);
+    assert_eq!(next.at, first.at);
+    assert_eq!(next.ids_digest, first.ids_digest);
+    assert!(next.cards.is_empty() && next.free_cards.is_empty());
+    assert_eq!(next.held.metadata_revision, Some(revision + 1));
+    assert_ne!(
+        crate::work_board::kanban_board_mark(&work, &settings)
+            .await
+            .unwrap()
+            .mark,
+        mark.mark
+    );
+    let receipts = next.receipt_metadata.as_ref().unwrap();
+    assert_eq!(receipts.len(), 1);
+    let actual = &receipts[item.id.as_str()];
+    assert_eq!(actual.len(), 1);
+    assert_eq!(actual[0].to, "developer");
+    assert_eq!(actual[0].stage, "received");
+    assert_eq!(
+        actual[0].at,
+        work.receipts_of(std::slice::from_ref(&item.id))
+            .await
+            .unwrap()[&item.id][0]
+            .at
+    );
+    let unchanged = kanban_board_since(
+        &work,
+        &settings,
+        None,
+        &KanbanBoardSinceRequest {
+            held: next.held,
+            ..request
+        },
+    )
+    .await
+    .unwrap();
+    assert!(unchanged.receipt_metadata.is_none());
+}
+
+#[tokio::test]
+async fn receipt_sync_bounds_history_prunes_tokens_and_refreshes_new_items() {
+    use hylla_storage_sqlite::read_diagnostics::ReadEvent;
+    let dir = tempfile::tempdir().unwrap();
+    let work = work_on_disk_with_file_read_diagnostics(dir.path()).await;
+    let settings = settings().await;
+    let columns = hylla_work::DeclaredColumns::new(["todo"]).unwrap();
+    let card = work
+        .create_card(new_card("held-receipts"), &columns)
+        .await
+        .unwrap();
+    let mut addressed = comment("held-item", "held words");
+    addressed.to = vec!["developer".into()];
+    let item = work
+        .create(addressed, &[(WorkEdgeKind::On, card.id.clone())])
+        .await
+        .unwrap();
+    let first = kanban_board_since(&work, &settings, None, &KanbanBoardSinceRequest::default())
+        .await
+        .unwrap();
+    let held_len = first.held.receipt_items.len();
+    let diagnostics = work.read_diagnostics().unwrap();
+    diagnostics.enable(true);
+    let mut request = KanbanBoardSinceRequest {
+        since: first.at,
+        store_id: Some(first.store_id),
+        held: first.held,
+    };
+    // A forged item is neither a selection nor a retained token entry.
+    request
+        .held
+        .receipt_items
+        .insert("hylla.work@main/card/forged".into(), "forged".into());
+    let before = diagnostics.total(ReadEvent::MetadataReceipt);
+    let unchanged = kanban_board_since(&work, &settings, None, &request)
+        .await
+        .unwrap();
+    assert_eq!(diagnostics.total(ReadEvent::MetadataReceipt), before);
+    assert!(unchanged.receipt_metadata.is_none());
+    assert_eq!(unchanged.held.receipt_items.len(), held_len);
+    request.held = unchanged.held;
+    for i in 0..128 {
+        let other = work
+            .create_card(new_card(&format!("unrelated-{i}")), &columns)
+            .await
+            .unwrap();
+        let mut message = comment(&format!("unrelated-item-{i}"), "unrelated words");
+        message.to = vec!["developer".into()];
+        let message = work
+            .create(message, &[(WorkEdgeKind::On, other.id.clone())])
+            .await
+            .unwrap();
+        crate::work_board::kanban_card_viewed(
+            &work,
+            &crate::work_board::CardViewedRequest {
+                card_id: other.id.to_string(),
+                item_ids: vec![message.id.to_string()],
+            },
+            &Author::new("developer").unwrap(),
+        )
+        .await
+        .unwrap();
+        let shown = work.node(&other.id).await.unwrap().uuid.to_string();
+        kanban_card_archive(&work, &settings, other.id.as_str(), &shown, true, evan())
+            .await
+            .unwrap();
+    }
+    let before = diagnostics.total(ReadEvent::MetadataReceipt);
+    let unrelated = kanban_board_since(&work, &settings, None, &request)
+        .await
+        .unwrap();
+    assert_eq!(diagnostics.total(ReadEvent::MetadataReceipt), before);
+    assert!(unrelated.receipt_metadata.is_none());
+    assert_eq!(unrelated.held.receipt_items.len(), held_len);
+    request.since = unrelated.at;
+    request.held = unrelated.held;
+    crate::work_board::kanban_card_viewed(
+        &work,
+        &crate::work_board::CardViewedRequest {
+            card_id: card.id.to_string(),
+            item_ids: vec![item.id.to_string()],
+        },
+        &Author::new("developer").unwrap(),
+    )
+    .await
+    .unwrap();
+    let before = diagnostics.total(ReadEvent::MetadataReceipt);
+    let changed = kanban_board_since(&work, &settings, None, &request)
+        .await
+        .unwrap();
+    assert_eq!(diagnostics.total(ReadEvent::MetadataReceipt) - before, 1);
+    assert_eq!(changed.receipt_metadata.as_ref().unwrap().len(), 1);
+    assert_eq!(
+        changed.receipt_metadata.as_ref().unwrap()[item.id.as_str()][0].stage,
+        "received"
+    );
+    assert!(serde_json::to_vec(&changed.receipt_metadata).unwrap().len() < 1024);
+    assert_eq!(changed.held.receipt_items.len(), held_len);
+    request.since = changed.at;
+    request.held = changed.held;
+    let revision = request.held.metadata_revision;
+    let added = work
+        .create(
+            comment("new-held-item", "new words"),
+            &[(WorkEdgeKind::On, card.id.clone())],
+        )
+        .await
+        .unwrap();
+    let new_item = kanban_board_since(&work, &settings, None, &request)
+        .await
+        .unwrap();
+    assert_eq!(new_item.held.metadata_revision, revision);
+    assert_eq!(new_item.receipt_metadata.as_ref().unwrap().len(), 1);
+    assert!(new_item.receipt_metadata.as_ref().unwrap()[added.id.as_str()].is_empty());
+    assert!(new_item.held.receipt_items.contains_key(item.id.as_str()));
+    request.since = new_item.at;
+    request.held = new_item.held;
+    let shown = work.node(&card.id).await.unwrap().uuid.to_string();
+    kanban_card_archive(&work, &settings, card.id.as_str(), &shown, true, evan())
+        .await
+        .unwrap();
+    let removed = kanban_board_since(&work, &settings, None, &request)
+        .await
+        .unwrap();
+    assert!(removed.held.receipt_items.is_empty());
+    assert!(serde_json::to_vec(&removed.held).unwrap().len() < 2048);
 }
 
 #[tokio::test]
@@ -1210,7 +1467,23 @@ async fn the_test_desktops_whole_answer_is_held_to_the_real_one() {
         .expect("changes");
     assert!(!changes.free_cards.is_empty() && !changes.cards.is_empty());
     let mut both = serde_json::json!({ "board": board, "changes": changes });
-    steady(&mut both, &mut BTreeMap::new());
+    // Receipt map keys contain random identities too; normalize them against
+    // the canonical card entries without changing the naming of card values.
+    let receipt_metadata = both["changes"]["receipt_metadata"].take();
+    let receipt_items = both["changes"]["held"]["receipt_items"].take();
+    let mut names = BTreeMap::new();
+    steady(&mut both, &mut names);
+    let mut normalize_keys = |map: serde_json::Value| {
+        let mut normalized = serde_json::Map::new();
+        for (id, rows) in map.as_object().expect("receipt map") {
+            let mut id = serde_json::Value::String(id.clone());
+            steady(&mut id, &mut names);
+            normalized.insert(id.as_str().unwrap().to_owned(), rows.clone());
+        }
+        serde_json::Value::Object(normalized)
+    };
+    both["changes"]["receipt_metadata"] = normalize_keys(receipt_metadata);
+    both["changes"]["held"]["receipt_items"] = normalize_keys(receipt_items);
     // The digest over the steady ids, so the vectors hold one board, not two;
     // the digest's own bytes are pinned on both sides on their own.
     let pairs: Vec<(String, i64)> = ["free_cards", "cards"]

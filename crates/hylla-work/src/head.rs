@@ -2044,6 +2044,63 @@ impl WorkGraph {
             .map(|metadata| Arc::new(metadata.into())))
     }
 
+    /// Board item identities from thread edges alone, without discussion bodies.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub async fn board_receipt_items_at(
+        &self,
+        cards: &[NodeId],
+        at: Snapshot,
+    ) -> Result<Vec<NodeId>, WorkError> {
+        let entries: Vec<Edge> = self
+            .storage
+            .edges_by_ids_at(
+                &self.scope,
+                cards,
+                true,
+                &[WorkEdgeKind::On.as_str().to_owned()],
+                at,
+            )
+            .try_collect()
+            .await?;
+        let mut items: BTreeSet<NodeId> = cards.iter().cloned().collect();
+        items.extend(entries.iter().map(|edge| edge.from.clone()));
+        let questions: Vec<NodeId> = entries
+            .iter()
+            .filter(|edge| WorkNodeKind::of_id(&edge.from) == Some(WorkNodeKind::Question))
+            .map(|edge| edge.from.clone())
+            .collect();
+        let answers: Vec<Edge> = self
+            .storage
+            .edges_by_ids_at(
+                &self.scope,
+                &questions,
+                true,
+                &[WorkEdgeKind::Answers.as_str().to_owned()],
+                at,
+            )
+            .try_collect()
+            .await?;
+        items.extend(answers.into_iter().map(|edge| edge.from));
+        Ok(items.into_iter().collect())
+    }
+
+    /// Captures only selected receipt state and its revision together.
+    /// # Errors
+    /// Storage failure, or a graph pin that is no longer current.
+    pub async fn receipt_metadata_at(
+        &self,
+        at: Snapshot,
+        items: &[NodeId],
+    ) -> Result<hylla_storage::WorkCurrentMetadata, WorkError> {
+        self.storage
+            .work_receipts_metadata_at_current_pin(&self.scope, Some(at), Some(items), &[])
+            .await?
+            .1
+            .ok_or(WorkError::CurrentMetadataUnavailable { at })
+    }
+
     /// The current metadata revision is independent of the graph snapshot.
     /// # Errors
     /// Storage failure.

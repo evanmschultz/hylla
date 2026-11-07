@@ -184,6 +184,61 @@ describe("BoardReader", () => {
     clearMocks();
   });
 
+  it("syncs receipt-only changes into compact and held cards without reopening or rereading threads", async () => {
+    const b = backend();
+    const reader = new BoardReader(b.client);
+    const w = watching(reader);
+    await vi.advanceTimersByTimeAsync(0);
+    const release = reader.hold(ID("k"));
+    await vi.advanceTimersByTimeAsync(0);
+    const before = w.last().board?.free_cards[0];
+    expect(before?.comments[0].body).toBe("the words of First");
+    const receipt = {
+      to: "builder",
+      stage: "received",
+      at: "2026-11-06T00:00:00Z",
+    };
+    b.world.mark = "1:m1";
+    b.nextAnswer("hylla_kanban_board_since", (args) => ({
+      ...b.answer(args.request as KanbanBoardSinceRequest),
+      receipt_metadata: { [ID("k")]: [receipt], [`${ID("k")}/c`]: [receipt] },
+      held: { metadata_revision: 1 },
+    }));
+    await vi.advanceTimersByTimeAsync(POLL);
+    const shown = w.last().board?.free_cards[0];
+    expect(shown?.receipts).toEqual([receipt]);
+    expect(shown?.comments[0]).toMatchObject({
+      body: "the words of First",
+      receipts: [receipt],
+      receipts_unavailable: false,
+    });
+    expect(shown?.touched_seq).toBe(before?.touched_seq);
+    expect(shown?.version).toBe(before?.version);
+    expect(b.cardReads()).toBe(1);
+    expect(b.asks()).toEqual([0, 1]);
+    b.world.mark = "1:m2";
+    b.nextAnswer("hylla_kanban_board_since", (args) => ({
+      ...b.answer(args.request as KanbanBoardSinceRequest),
+      receipt_metadata: { [ID("k")]: [] },
+      held: { metadata_revision: 2 },
+    }));
+    await vi.advanceTimersByTimeAsync(POLL);
+    expect(w.last().board?.free_cards[0].receipts).toEqual([]);
+    expect(w.last().board?.free_cards[0].comments[0]).toMatchObject({
+      body: "the words of First",
+      receipts: [receipt],
+    });
+    expect(b.cardReads()).toBe(1);
+    release();
+    await reader.refresh();
+    expect(w.last().board?.free_cards[0].comments[0]).toMatchObject({
+      body: "",
+      receipts: [receipt],
+    });
+    expect(b.cardReads()).toBe(1);
+    w.stop();
+  });
+
   it("reads the light list once, then only the mark while nothing changes, at the declared cadence", async () => {
     const b = backend();
     b.world.poll = 2500;

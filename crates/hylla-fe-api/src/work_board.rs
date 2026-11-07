@@ -2132,7 +2132,7 @@ pub(crate) fn names_fingerprint(names: &[String]) -> u64 {
 }
 
 /// What a reader polls instead of the board: it changes whenever a board read
-/// would return something different, and costs two small reads.
+/// would return something different, without reading card threads.
 ///
 /// # Errors
 /// A settings or storage failure.
@@ -2156,9 +2156,10 @@ pub async fn kanban_board_mark(
     // decision recorded moves the mark as a write does.
     let (decisions, newest) = settings.settings_decisions_mark().await?;
     let written = work.high_water().await?;
+    let metadata_revision = work.metadata_revision().await?;
     Ok(KanbanBoardMark {
         mark: format!(
-            "{}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{decisions}.{newest}",
+            "{}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{decisions}.{newest}:m{metadata_revision}",
             write_number(written),
             columns_fingerprint(&columns),
             names_fingerprint(&recipients),

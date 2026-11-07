@@ -1558,6 +1558,12 @@ pub struct KanbanCardRead {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KanbanBoardHeld {
+    /// The independent current-metadata revision, never a graph write number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata_revision: Option<i64>,
+    /// Receipt fingerprints for the board items held by this reader.
+    #[serde(default)]
+    pub receipt_items: std::collections::BTreeMap<String, String>,
     /// The declared columns, their order lists aside.
     #[serde(default)]
     pub columns: Option<String>,
@@ -1675,6 +1681,10 @@ pub struct KanbanBoardChanges {
     pub looks: Option<KanbanBoardLooks>,
     /// Who the pickers offer, when it differs.
     pub people: Option<KanbanBoardPeople>,
+    /// Replacements for changed items only. An empty list clears that item's
+    /// receipts; absent items and `None` leave held receipt state unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt_metadata: Option<std::collections::BTreeMap<String, Vec<KanbanReceipt>>>,
     /// The fingerprints of everything above, for the reader's next ask.
     pub held: KanbanBoardHeld,
 }

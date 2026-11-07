@@ -13,12 +13,75 @@ describe("the test desktop's board answers", () => {
 
   it("answers a board whole exactly as the desktop does", () => {
     const stood = wholeChanges(board, real.store_id);
-    // `at` counts the stand-in's own asks; `held` is empty because it answers
-    // every ask whole, so a reader of it never holds a fingerprint.
+    // The stand-in counts its own asks and has no declaration fingerprints.
     const { at: _a, held: _h, ...want } = real;
     const { at: _b, held: stoodHeld, ...got } = stood;
     expect(got).toEqual(want);
-    expect(stoodHeld).toEqual({});
+    expect(stoodHeld).toEqual({
+      metadata_revision: 0,
+      receipt_items: real.held.receipt_items,
+    });
+  });
+
+  it("merges receipt replacements for every item kind and prunes removed cards", () => {
+    const receipt = {
+      to: "developer",
+      stage: "received",
+      at: "2026-11-06T00:00:00Z",
+    };
+    const first = applyChanges(null, real);
+    const patch = (
+      copy: typeof first,
+      metadata: KanbanBoardChanges["receipt_metadata"],
+    ) =>
+      applyChanges(copy, {
+        ...real,
+        since: copy.at,
+        cards: [],
+        free_cards: [],
+        receipt_metadata: metadata,
+      });
+    const itemIds = Object.keys(real.receipt_metadata ?? {});
+    expect(itemIds.some((id) => id.includes("/answer/"))).toBe(true);
+    expect(itemIds.some((id) => id.includes("/question/"))).toBe(true);
+    expect(itemIds.some((id) => id.includes("/outcome/"))).toBe(true);
+    const marked = patch(
+      first,
+      Object.fromEntries(itemIds.map((id) => [id, [receipt]])),
+    );
+    const clearedId = itemIds[0];
+    const cleared = patch(marked, { [clearedId]: [] });
+    for (const id of itemIds) {
+      expect(cleared.receiptMetadata?.[id]).toEqual(
+        id === clearedId ? [] : [receipt],
+      );
+    }
+    const cards = [
+      ...Object.values(cleared.free),
+      ...Object.values(cleared.runCards),
+    ];
+    for (const card of cards) {
+      for (const entry of [
+        card,
+        ...card.comments,
+        ...card.outcomes,
+        ...card.questions.flatMap((question) => [
+          question,
+          ...question.answers,
+        ]),
+      ]) {
+        expect(entry.receipts).toEqual(entry.id === clearedId ? [] : [receipt]);
+      }
+    }
+    const empty = applyChanges(cleared, {
+      ...real,
+      since: cleared.at,
+      cards: [],
+      free_cards: [],
+      receipt_metadata: null,
+      removed: cards.map((card) => card.id),
+    });
+    expect(empty.receiptMetadata).toEqual({});
   });
 
   it("lets the production reader match the desktop's digest", () => {

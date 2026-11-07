@@ -121,6 +121,33 @@ export function wholeChanges(
       .map((c) => c.id);
     orders[column.name] = column.order ?? placed;
   }
+  const receiptMetadata = Object.fromEntries(
+    [...board.free_cards, ...board.cards]
+      .flatMap((card) => [
+        card,
+        ...card.comments,
+        ...card.outcomes,
+        ...card.questions.flatMap((question) => [
+          question,
+          ...question.answers,
+        ]),
+      ])
+      .map((item) => [item.id, item.receipts ?? []]),
+  );
+  const receiptItems = Object.fromEntries(
+    Object.entries(receiptMetadata).map(([id, rows]) => {
+      let hash = 0xcbf29ce484222325n;
+      for (const row of rows) {
+        for (const field of [row.to, row.stage, row.at]) {
+          for (const byte of [...new TextEncoder().encode(field), 0]) {
+            hash =
+              ((hash ^ BigInt(byte)) * 0x100000001b3n) & ((1n << 64n) - 1n);
+          }
+        }
+      }
+      return [id, hash.toString(16).padStart(16, "0")];
+    }),
+  );
   return {
     at,
     since: 0,
@@ -154,6 +181,7 @@ export function wholeChanges(
       sessions: board.sessions ?? [],
       aliases: board.aliases ?? {},
     },
-    held: {},
+    receipt_metadata: receiptMetadata,
+    held: { metadata_revision: 0, receipt_items: receiptItems },
   };
 }

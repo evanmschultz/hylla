@@ -8,10 +8,10 @@ use std::time::Instant;
 #[derive(Default)]
 pub struct ReadDiagnostics {
     enabled: AtomicBool,
-    counts: [AtomicU64; 7],
+    counts: [AtomicU64; 8],
 }
 
-/// Events count execution attempts at the call site, not returned rows.
+/// Store-local calls, mapped rows and SQLite virtual-machine work.
 #[derive(Clone, Copy)]
 pub enum ReadEvent {
     IdSeek,
@@ -21,6 +21,8 @@ pub enum ReadEvent {
     ReceiptsCall,
     ReceiptsOfCall,
     ReceiptConversion,
+    /// SQLite steps in the pinned receipt query, including rows it filters out.
+    MetadataReceiptVmStep,
 }
 
 impl ReadDiagnostics {
@@ -33,6 +35,15 @@ impl ReadDiagnostics {
     pub fn count(&self, event: ReadEvent) {
         if self.enabled.load(Ordering::Relaxed) {
             self.counts[event as usize].fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Publishes SQLite's statement work only while this store is observed.
+    pub(crate) fn statement_steps(&self, statement: &rusqlite::Statement<'_>) {
+        if self.enabled.load(Ordering::Relaxed) {
+            let steps = statement.get_status(rusqlite::StatementStatus::VmStep);
+            self.counts[ReadEvent::MetadataReceiptVmStep as usize]
+                .fetch_add(steps as u64, Ordering::Relaxed);
         }
     }
 
@@ -50,7 +61,7 @@ impl ReadDiagnostics {
         self.counts[event as usize].load(Ordering::Relaxed)
     }
 
-    fn snapshot(&self) -> [u64; 7] {
+    fn snapshot(&self) -> [u64; 8] {
         std::array::from_fn(|i| self.counts[i].load(Ordering::Relaxed))
     }
 
@@ -89,16 +100,16 @@ impl Drop for ReadCounter<'_> {
 pub struct ReadPhase {
     diagnostics: Arc<ReadDiagnostics>,
     name: &'static str,
-    before: [u64; 7],
+    before: [u64; 8],
     started: Instant,
 }
 
 impl Drop for ReadPhase {
     fn drop(&mut self) {
         let after = self.diagnostics.snapshot();
-        let delta: [u64; 7] = std::array::from_fn(|i| after[i] - self.before[i]);
+        let delta: [u64; 8] = std::array::from_fn(|i| after[i] - self.before[i]);
         eprintln!(
-            "board read phase={} elapsed={:?} id_seek={} facts_sql={} metadata_sql={} metadata_receipts={} receipts_calls={} receipts_of_calls={} receipt_conversions={}",
+            "board read phase={} elapsed={:?} id_seek={} facts_sql={} metadata_sql={} metadata_receipts={} receipts_calls={} receipts_of_calls={} receipt_conversions={} receipt_vm_steps={}",
             self.name,
             self.started.elapsed(),
             delta[0],
@@ -108,6 +119,7 @@ impl Drop for ReadPhase {
             delta[4],
             delta[5],
             delta[6],
+            delta[7],
         );
     }
 }
@@ -121,9 +133,8 @@ mod tests {
         let diagnostics = ReadDiagnostics::default();
         diagnostics.enable(true);
         let mut counter = diagnostics.counter(ReadEvent::ReceiptConversion).unwrap();
-        let mut receipts = (0..5).map(move |row| {
+        let mut receipts = (0..5).inspect(move |_| {
             counter.count();
-            row
         });
         assert_eq!(diagnostics.snapshot()[6], 0);
         assert_eq!(receipts.next(), Some(0));
@@ -138,6 +149,6 @@ mod tests {
         let diagnostics = ReadDiagnostics::default();
         assert!(diagnostics.counter(ReadEvent::ReceiptConversion).is_none());
         diagnostics.count(ReadEvent::ReceiptConversion);
-        assert_eq!(diagnostics.snapshot(), [0; 7]);
+        assert_eq!(diagnostics.snapshot(), [0; 8]);
     }
 }
