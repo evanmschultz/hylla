@@ -3926,6 +3926,25 @@ mod tests {
         }
     }
 
+    /// The settled-summary ledger must judge every spec file, so a lane that adds one has to reach
+    /// a run of the ledger before main. The map sees paths only, never added against modified, and
+    /// the e2e tier is not narrowed per spec: any spec path selects the hosted `e2e` job, which runs
+    /// the whole of `ci_job::E2E_PR_PROJECT`. Whether that project holds the ledger is
+    /// `ci_job::tests::the_pull_request_project_runs_the_settled_summary_ledger`.
+    #[test]
+    fn a_new_e2e_spec_selects_the_hosted_e2e_job_and_a_rust_only_change_does_not() {
+        let pkgs = real();
+        let added = of(&pkgs, &["app/tests/e2e/new-thing.spec.ts"]);
+        assert!(added.everything.is_none(), "{:?}", added.everything);
+        assert!(run_set(&added).contains("e2e"), "{:?}", run_set(&added));
+        assert_eq!(outputs(&pkgs, &added)["e2e"], "true");
+
+        let rust = of(&pkgs, &["app/src-tauri/src/lib.rs"]);
+        assert!(rust.everything.is_none(), "{:?}", rust.everything);
+        assert!(!run_set(&rust).contains("e2e"), "{:?}", run_set(&rust));
+        assert_eq!(outputs(&pkgs, &rust)["e2e"], "false");
+    }
+
     /// DL-675 item 2 for the security scans: a pull request runs them only when it changes what
     /// they read, or when the map cannot place a path; the daily run is another event and runs them.
     #[test]

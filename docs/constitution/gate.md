@@ -961,6 +961,9 @@ What the code cannot say for itself:
   names match it, so a rename changes what runs with no error. `ci-job lint` holds the name to a
   WebKit project of
   `app/playwright.config.ts`.
+  That project also runs the settled-summary ledger spec (`settled-summary.spec.ts`), because the
+  ledger fails a spec file with no disposition and this is the only hosted browser run a lane's change
+  reaches before main. `ci-job lint` refuses a WebKit `testMatch` that does not name it.
 - `e2e-full` is split into `E2E_FULL_SHARDS` hosted jobs, because the whole matrix on one 2-core
   runner does not fit in the 90-minute job limit. Each shard runs its part of every config
   (`--shard=<i>/<n>`, from `XTASK_CI_E2E_SHARD`); together they run every test. `e2e` is one
