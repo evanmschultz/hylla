@@ -1,4 +1,5 @@
 import type { Page } from "@playwright/test";
+import { collectConsoleErrors } from "./console-collectors";
 import { expect, test } from "./strict-page";
 import { installSettingsIpc } from "./tauri-ipc-mock";
 
@@ -48,10 +49,9 @@ test("an unmocked command rejects by name and logs a console error", async ({
 }) => {
   // Anchored: only this exact line passes strict-page; any other error fails.
   browserErrors.expect(new RegExp(`^${UNMOCKED_LOG}$`));
-  const logged: string[] = [];
-  page.on("console", (message) => {
-    if (message.type() === "error") logged.push(message.text());
-  });
+  // The shared collector, so the positive controls in console-errors.spec.ts
+  // range this listener too; attached before navigation so no line is missed.
+  const logged = collectConsoleErrors(page);
   await installSettingsIpc(page, { answers: {} });
   await openHost(page);
 
