@@ -155,6 +155,19 @@ impl From<hylla_config::BoardSearchError> for BoardSearchRefusal {
 
 impl From<SettingsError> for BoardSearchRefusal {
     fn from(e: SettingsError) -> Self {
+        if let SettingsError::UnreadableDeclaration { source } = &e {
+            if let ConfigError::InvalidSettingsRow { key, detail } = source.as_ref() {
+                if key.starts_with(hylla_config::MODEL_ROW_PREFIX)
+                    || key.starts_with(hylla_config::PROVIDER_ROW_PREFIX)
+                {
+                    return ContentRuntimeError::DeclarationRowUnreadable {
+                        key: key.clone(),
+                        reason: detail.clone(),
+                    }
+                    .into();
+                }
+            }
+        }
         Self::Settings(Box::new(e))
     }
 }
