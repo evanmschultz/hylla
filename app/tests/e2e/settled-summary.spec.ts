@@ -369,6 +369,8 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "status-bar-path.spec.ts": "not-readiness",
   "steady.ts": "not-readiness",
   "strict-page.ts": "not-readiness",
+  "tauri-ipc-mock.spec.ts": "not-readiness",
+  "tauri-ipc-mock.ts": "not-readiness",
   "tauri-shell-bridge.spec.ts": "not-readiness",
   "tauri-shell-bridge.ts": "not-readiness",
   "tauri-stub.ts": "not-readiness",

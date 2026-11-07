@@ -6039,6 +6039,71 @@ def history_records_every_field_and_the_peaks():
     assert len(notes) == 4 and "job hist" in notes[1] and "peak load1 30.0" in notes[1], notes
 
 
+def lane_tool_paths_preserve_precedence_and_shell_quoting():
+    from unittest.mock import patch
+    import shlex
+
+    root = queue_root()
+    foreign_parent = tempfile.mkdtemp(dir=BOX, prefix="foreign-path-env-")
+    foreign_repo = os.path.join(foreign_parent, "bage")
+    os.mkdir(foreign_repo)
+    git("init", "-q", "-b", "main", cwd=foreign_repo)
+    home = os.path.join(BOX, "home with 'quotes' $literal")
+    cargo = os.path.join(home, ".cargo", "bin")
+    go = os.path.join(home, "go", "bin")
+    govm = os.path.join(home, ".govm", "shim")
+    local = os.path.join(home, ".local", "bin")
+    python = "/opt/homebrew/opt/python@3.14/libexec/bin"
+    cases = (
+        ([python, "/usr/bin"],
+         [cargo, python, "/usr/bin", go, govm, local,
+          "/opt/homebrew/bin", "/bin", "/usr/sbin", "/sbin"]),
+        ([cargo, python, go, govm, local,
+          "/opt/homebrew/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"],
+         [cargo, python, go, govm, local,
+          "/opt/homebrew/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]),
+        ([python, go, cargo, "/sbin", govm, "/usr/bin", local],
+         [cargo, python, go, "/sbin", govm, "/usr/bin", local,
+          "/opt/homebrew/bin", "/bin", "/usr/sbin"]),
+        ([python, "", "/usr/bin", "/usr/bin"],
+         [cargo, python, "", "/usr/bin", "/usr/bin", go, govm, local,
+          "/opt/homebrew/bin", "/bin", "/usr/sbin", "/sbin"]),
+        ([""], [cargo, "", go, govm, local,
+                "/opt/homebrew/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]),
+    )
+    git_executable = shutil.which("git")
+    assert git_executable is not None, "Git is required for real repository resolution"
+    real_run = subprocess.run
+
+    def resolved_git(argv, *args, **kwargs):
+        # Empty PATH is test data, not the search path for the prerequisite Git executable.
+        if argv[0] == "git":
+            argv = [git_executable, *argv[1:]]
+        return real_run(argv, *args, **kwargs)
+
+    with patch.object(lanes, "CARGO_BIN", cargo):
+        for before, after in cases:
+            path = os.pathsep.join(before)
+            expected = os.pathsep.join(after)
+            assert lanes.tool_path(path, home=home) == expected
+            assert lanes.tool_path(expected, home=home) == expected
+            with patch.dict(os.environ, {"HOME": home}):
+                runtime = lanes.run_env("envjob", BOX, root,
+                                        environ={"PATH": path}, out=lambda _: None)
+                assert runtime["PATH"] == expected, runtime
+                with patch.dict(os.environ, {"PATH": path}), \
+                        patch.object(subprocess, "run", side_effect=resolved_git):
+                    for foreign in (False, True):
+                        repo = foreign_repo if foreign else reap.REPO
+                        emitted = lanes.env_lines("envjob", root, repo=repo,
+                                                  foreign=foreign)
+                        tokens = shlex.split(emitted[0])
+                        assert tokens[:2] == ["export", "PATH=" + expected], emitted[0]
+                main = lanes.run_env("envjob", BOX, root, main=True,
+                                     environ={"PATH": path}, out=lambda _: None)
+                assert main["PATH"] == expected, main
+
+
 def run_applies_the_lane_env_and_its_target_rules():
     root = queue_root()
     job = "envjob"
@@ -6084,7 +6149,7 @@ def run_applies_the_lane_env_and_its_target_rules():
     assert f"{reap.SCRATCH_VAR}={root}" in lines[0], lines
     notes = []
     got = lanes.run_env(job, BOX, root, main=True, environ={"PATH": "/usr/bin"}, out=notes.append)
-    assert got == {"PATH": "/usr/bin", reap.SCRATCH_VAR: root} \
+    assert got == {"PATH": lanes.tool_path("/usr/bin"), reap.SCRATCH_VAR: root} \
         and "no lane env applied" in notes[0], (got, notes)
 
 
@@ -7259,6 +7324,7 @@ BUDGET_CASES = (budget_is_a_share_of_the_cores_by_holders, budget_caps_a_higher_
                 exception_after_admission_records_not_completed,
                 interrupted_wrapper_with_a_live_child_is_not_ended,
                 history_records_every_field_and_the_peaks,
+                lane_tool_paths_preserve_precedence_and_shell_quoting,
                 run_applies_the_lane_env_and_its_target_rules,
                 run_mutants_uses_the_shared_target_fence,
                 run_mutants_refuses_foreign_lane_target,
