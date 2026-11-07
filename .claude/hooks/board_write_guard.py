@@ -33,9 +33,13 @@ BOARD_TOOLS = {
     "hylla_board_pending": READ,
     "hylla_settings_board_delivery_get": READ,
     "hylla_settings_board_catchup_get": READ,
+    "hylla_board_next": READ,
+    "hylla_board_holes": READ,
+    "hylla_board_queue": READ,
     "hylla_settings_board_search_get": READ,
     "hylla_settings_board_sync_get": READ,
     "hylla_settings_board_sessions_get": READ,
+    "hylla_settings_board_queue_get": READ,
     "hylla_board_search": KEYWORD_READ,
     "hylla_card_create": WRITE,
     "hylla_card_comment": WRITE,
@@ -47,6 +51,9 @@ BOARD_TOOLS = {
     "hylla_card_move": WRITE,
     "hylla_card_pin": WRITE,
     "hylla_card_edit": WRITE,
+    "hylla_assignment_set": WRITE,
+    "hylla_assignment_report": WRITE,
+    "hylla_board_available": WRITE,
     "hylla_card_style": WRITE,
     "hylla_card_reparent": WRITE,
     "hylla_card_archive": WRITE,
@@ -62,6 +69,7 @@ BOARD_TOOLS = {
     "hylla_settings_board_search_set": WRITE,
     "hylla_settings_board_sync_set": WRITE,
     "hylla_settings_board_sessions_set": WRITE,
+    "hylla_settings_board_queue_set": WRITE,
 }
 
 

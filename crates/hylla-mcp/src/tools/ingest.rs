@@ -744,6 +744,15 @@ impl Storage for StorageAdapter {
         self.0.nodes_by_ids_at(scope, ids, at)
     }
 
+    fn node_versions_by_ids_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        at: hylla_model::Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        self.0.node_versions_by_ids_at(scope, ids, at)
+    }
+
     fn work_validation_nodes_at(
         &self,
         scope: &Scope,
@@ -1091,6 +1100,14 @@ impl Storage for StorageAdapter {
 
     fn node_ids(&self, q: NodeQuery) -> BoxStream<'_, Result<NodeId, StorageError>> {
         self.0.node_ids(q)
+    }
+
+    fn open_nodes_with_id_prefix(
+        &self,
+        scope: &hylla_model::Scope,
+        prefix: &str,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        self.0.open_nodes_with_id_prefix(scope, prefix)
     }
 
     fn vector(&self) -> Option<&dyn VectorIndex> {

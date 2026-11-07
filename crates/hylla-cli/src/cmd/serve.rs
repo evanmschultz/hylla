@@ -529,7 +529,7 @@ async fn build_server(env: &common::HostEnv, args: &ServeArgs) -> anyhow::Result
     // finished before any agent reads the board, so the agent that asked is
     // answered. It is tried once: a failure is logged and never stops the
     // serve, because every board read shows the decision from settings.db.
-    if let Err(e) = hylla_work::settings_request::finish_decided(
+    match hylla_work::settings_request::finish_decided(
         &work,
         &settings,
         &hylla_work::Author::new(hylla_work::DEVELOPER)
@@ -537,11 +537,20 @@ async fn build_server(env: &common::HostEnv, args: &ServeArgs) -> anyhow::Result
     )
     .await
     {
-        tracing::warn!(
+        Ok(finished) => {
+            if let Some(reason) = finished.queue_push_failed {
+                tracing::error!(
+                    %reason,
+                    "a settings decision's answer landed but what it released was not pushed; \
+                     each agent it held is handed its work by its next event"
+                );
+            }
+        }
+        Err(e) => tracing::warn!(
             error = %e,
             "a settings decision is recorded but its card's row could not be updated yet; \
              board reads show the decision"
-        );
+        ),
     }
     // Meaning search an approval turned on whose index the deciding host
     // never made (it stopped first): made once here, so a meaning search is
@@ -719,6 +728,7 @@ async fn build_server(env: &common::HostEnv, args: &ServeArgs) -> anyhow::Result
         Some(pin) => server.with_card_pin(pin),
         None => server,
     };
+    let server = server.with_board_sessions_dir(dirs.board_sessions().path.into_std_path_buf());
     let server = match board_channel {
         Some(channel) => server.with_board_channel(channel),
         None => server,

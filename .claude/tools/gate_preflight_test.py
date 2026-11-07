@@ -1,6 +1,7 @@
 """PR preflight controls without a push, a Cargo process or a repository mutation."""
 import importlib.util
 import json
+import shlex
 from pathlib import Path
 import subprocess
 import tempfile
@@ -8,43 +9,126 @@ import unittest
 from unittest.mock import patch
 
 SPEC = importlib.util.spec_from_file_location("gate_land", Path(__file__).with_name("land.py"))
+if SPEC is None or SPEC.loader is None:
+    raise RuntimeError("cannot load the production landing module")
 land = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(land)
 
 
 class GatePreflight(unittest.TestCase):
-    def refusal(self, passes, schema=2):
+    HOW = ("run the §2.1 gate (docs/constitution/gate.md) on local main at this commit, clean, "
+           "until GATE_RESULT: PASS")
+
+    def refusal(self, passes=None, schema=2, base_ref: str | None = "origin/main", changed_fields=None,
+                gate_raw=None, changed_raw=None, missing_changed=False):
         with tempfile.TemporaryDirectory() as tmp:
-            tree, head = "a" * 40, "b" * 40
+            tree, head, base = "a" * 40, "b" * 40, "d" * 40
+            scope = {"backend_base": base, "merge_base": base, "environment": {}}
+            if passes is None:
+                passes = [{"head": head, "gate": "g", "tiers": ["lint", "tests"]}]
+            passes = [{"scope": scope, **passed} for passed in passes]
             folder = Path(tmp) / land.GATE_STAMP_DIR
             folder.mkdir()
-            (folder / f"{tree}.json").write_text(json.dumps(
+            gate_path = folder / f"{tree}.json"
+            gate_path.write_text(gate_raw if gate_raw is not None else json.dumps(
                 {"schema": schema, "tree": tree, "passes": passes}))
-            def git(args, cwd):
-                value = tree if args[1] == "rev-parse" and args[-1].endswith("^{tree}") else tmp
-                return subprocess.CompletedProcess(args, 0, value + "\n", "")
-            with patch.object(land, "run", side_effect=git):
-                return land.gate_pass_refusal(head)
+            changed_path = folder / f"{head}.changed.json"
+            receipt = {"schema": 1, "command": "ci-job changed", "head": head, "tree": tree,
+                       "base": base, "jobs": ["lint", "tests"], "scope": scope,
+                       "quiet_before": True, "quiet_after": True, **(changed_fields or {})}
+            if not missing_changed:
+                changed_path.write_text(changed_raw if changed_raw is not None else
+                                        json.dumps(receipt))
+            plan = ("GATE_PLAN_DONE=1\nGATE_RUN_lint=1\nGATE_RUN_tests=1\n"
+                    f"GATE_STAMP_SCOPE={shlex.quote(json.dumps(scope))}\n"
+                    f"GATE_SELECTED_JOBS={shlex.quote(json.dumps(['lint', 'tests']))}\n")
 
-    def test_light_pass_is_not_full_e2e(self):
-        self.assertIn("e2e-full", self.refusal([
-            {"head": "b" * 40, "gate": "g", "tiers": ["lint", "tests"]}]))
+            def run(args, cwd, env=None):
+                if args == ["git", "rev-parse", f"{head}^{{tree}}"]:
+                    value = tree + "\n"
+                elif args == ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]:
+                    value = tmp + "\n"
+                elif args == land.PLAN_QUEUE + land.GATE_PLAN + ["--base", "origin/main"]:
+                    value = plan
+                else:
+                    self.fail(f"unexpected command: {args!r}")
+                return subprocess.CompletedProcess(args, 0, value, "")
 
-    def test_ordinary_e2e_is_not_full_e2e(self):
-        self.assertIn("e2e-full", self.refusal([
-            {"head": "b" * 40, "gate": "g", "tiers": ["e2e"]}]))
+            with patch.object(land, "run", side_effect=run), \
+                    patch.object(land, "scratch_root", return_value=Path(tmp)), \
+                    patch.object(land, "commit_of", return_value=base) as commit:
+                result = land.gate_pass_refusal(head, base_ref)
+                for call in commit.call_args_list:
+                    self.assertEqual(call.args, ("origin/main",))
+            if result is not None:
+                result = result.replace(str(gate_path), "<gate record>")
+                result = result.replace(str(changed_path), "<changed receipt>")
+            return result
 
-    def test_full_e2e_requires_exact_head(self):
-        self.assertIsNotNone(self.refusal([
-            {"head": "c" * 40, "gate": "g", "tiers": ["e2e-full"]}]))
+    def test_recipe_and_changed_receipt_positive_control(self):
+        self.assertIsNone(self.refusal())
 
-    def test_full_e2e_positive_control(self):
-        self.assertIsNone(self.refusal([
-            {"head": "b" * 40, "gate": "g", "tiers": ["e2e-full"]}]))
+    def test_missing_base_is_refused(self):
+        self.assertEqual(self.refusal(base_ref=None),
+                         "both local receipts need the origin/main base")
+
+    def test_e2e_evidence_cannot_replace_selected_recipe_tiers(self):
+        for tiers in (["e2e"], ["e2e-full"]):
+            with self.subTest(tiers=tiers):
+                self.assertEqual(self.refusal([
+                    {"head": "b" * 40, "gate": "g", "tiers": tiers}]),
+                    f"the gate's PASS on {'b' * 12} lacks lint, tests, which the plan "
+                    "against origin/main runs; only a PASS on that plan's scope "
+                    "(GATE_STAMP_SCOPE, environment aside, with no narrowing override) counts")
+
+    def test_recipe_requires_exact_head(self):
+        self.assertEqual(self.refusal([
+            {"head": "c" * 40, "gate": "g", "tiers": ["lint", "tests"]}]),
+            f"the gate passed this tree on {'c' * 12}, never on {'b' * 12} itself; {self.HOW}")
 
     def test_legacy_stamp_is_refused(self):
-        self.assertIsNotNone(self.refusal([
-            {"head": "b" * 40, "gate": "g", "tiers": ["e2e-full"]}], schema=1))
+        self.assertEqual(self.refusal(schema=1),
+                         f"the gate record <gate record> is not a record of tree "
+                         f"{'a' * 40}; {self.HOW}")
+
+    def test_changed_receipt_fields_are_required(self):
+        for field, value in (("schema", 2), ("command", "ci-job test"), ("head", "c" * 40),
+                             ("tree", "c" * 40), ("base", "c" * 40), ("jobs", [])):
+            with self.subTest(field=field):
+                self.assertEqual(self.refusal(changed_fields={field: value}),
+                                 f"ci-job changed receipt has wrong {field}")
+        for field in ("quiet_before", "quiet_after"):
+            with self.subTest(field=field):
+                self.assertEqual(self.refusal(changed_fields={field: False}),
+                                 f"ci-job changed receipt lacks {field}")
+
+    def test_missing_changed_receipt_is_refused(self):
+        self.assertEqual(self.refusal(missing_changed=True),
+                         "no readable ci-job changed completion receipt: "
+                         "[Errno 2] No such file or directory: '<changed receipt>'")
+
+    def test_changed_receipt_scope_must_match_without_narrowing(self):
+        self.assertEqual(self.refusal(changed_fields={"scope": {"environment": {}}}),
+                         "ci-job changed receipt has wrong scope")
+        self.assertEqual(self.refusal(changed_fields={
+            "scope": {"environment": {"XTASK_CI_TEST_SHARD": ""}}}),
+            "ci-job changed receipt has a narrowing override")
+
+    def test_recipe_scope_must_match_without_narrowing(self):
+        for scope in ({"environment": {}},
+                      {"backend_base": "d" * 40, "merge_base": "d" * 40,
+                       "environment": {"XTASK_CI_TEST_PACKAGES": "xtask"}}):
+            with self.subTest(scope=scope):
+                self.assertEqual(self.refusal([{
+                    "head": "b" * 40, "tiers": ["lint", "tests"], "scope": scope}]),
+                    "no recipe PASS covers the current base and selected scope")
+
+    def test_malformed_records_reach_the_read_guard(self):
+        error = "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+        self.assertEqual(self.refusal(gate_raw="{"),
+                         f"the gate record <gate record> cannot be read ({error}); {self.HOW}")
+        self.assertEqual(self.refusal(changed_raw="{"),
+                         f"no readable ci-job changed completion receipt: {error}")
 
     def flakes(self, passes):
         with tempfile.TemporaryDirectory() as tmp:
@@ -82,16 +166,12 @@ class GatePreflight(unittest.TestCase):
         self.assertIn("2 load flake(s)", body)
         self.assertIn("- `e2e x`\n- `vitest-app y`", body)
 
-    def test_non_object_record_is_refused(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            folder = Path(tmp) / land.GATE_STAMP_DIR
-            folder.mkdir()
-            (folder / f"{'a' * 40}.json").write_text("[]")
-            with patch.object(land, "run", side_effect=[
-                subprocess.CompletedProcess([], 0, "a" * 40, ""),
-                subprocess.CompletedProcess([], 0, tmp, ""),
-            ]):
-                self.assertIsNotNone(land.gate_pass_refusal("b" * 40))
+    def test_non_object_records_reach_the_shape_guard(self):
+        self.assertEqual(self.refusal(gate_raw="[]"),
+                         f"the gate record <gate record> is not a record of tree "
+                         f"{'a' * 40}; {self.HOW}")
+        self.assertEqual(self.refusal(changed_raw="[]"),
+                         "ci-job changed receipt is not a JSON object")
 
 
 class RecipeEvidence(unittest.TestCase):

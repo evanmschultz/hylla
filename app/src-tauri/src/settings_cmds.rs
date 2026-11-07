@@ -38,8 +38,8 @@ use hylla_config::{AlgoModelSetting, ProviderSetting};
 use hylla_fe_api::board_control;
 use hylla_fe_api::board_search::BoardSearchRefusalWire;
 use hylla_fe_api::work_board::{
-    kanban_board, kanban_board_mark, kanban_card_archive, kanban_card_delete, kanban_card_move,
-    kanban_card_now,
+    kanban_board, kanban_board_mark, kanban_card_archive, kanban_card_delete_settled,
+    kanban_card_move, kanban_card_now,
 };
 use hylla_fe_api::{
     ArchivedLaneRequest, Author, BoardColumnRequest, BoardTagRequest, CardArchiveRequest,
@@ -611,8 +611,9 @@ pub async fn hylla_card_delete(
     request: CardDeleteRequest,
 ) -> Result<CardDeleteOutcome, String> {
     let _request = state.board_request()?;
-    kanban_card_delete(
+    kanban_card_delete_settled(
         state.work(),
+        state.settings(),
         &request.card_id,
         &request.card_version,
         &request.thread,

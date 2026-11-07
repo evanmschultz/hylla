@@ -616,6 +616,18 @@ async fn card_change(
     let done = |action: &str, key: &str, line: String, after: &WorkNode| {
         BoardReport::new(action, line, card_json(key, after))
     };
+    let archive_report =
+        |action: &str, key: &str, mut line: String, outcome: &hylla_work::MoveOutcome| {
+            let mut result = card_json(key, &outcome.card);
+            if let Some(failed) = &outcome.queue_push_failed {
+                result["queue_push_failed"] = json!(failed);
+                line.push_str(&format!(
+                    "; what it released was not pushed, so each agent it held waits for its \
+                     next event: {failed}"
+                ));
+            }
+            BoardReport::new(action, line, result)
+        };
     Ok(match action {
         CardAction::Move {
             card: key,
@@ -630,11 +642,18 @@ async fn card_change(
             let mut result = card_json(&key, &outcome.card);
             result["actor"] = json!(outcome.actor.as_str());
             result["changed"] = json!(outcome.changed);
-            let line = if outcome.changed {
+            let mut line = if outcome.changed {
                 format!("{key} is in {column}")
             } else {
                 format!("{key} is unchanged in {column}")
             };
+            if let Some(failed) = &outcome.queue_push_failed {
+                result["queue_push_failed"] = json!(failed);
+                line.push_str(&format!(
+                    "; what it released was not pushed, so each agent it held waits for its \
+                     next event: {failed}"
+                ));
+            }
             BoardReport::new("card move", line, result)
         }
         CardAction::Pin {
@@ -658,16 +677,16 @@ async fn card_change(
             author: by,
         } => {
             let read = card(&s.work, &key).await?;
-            let after = board.archive(&read, &author(&by)?, true).await?;
-            done("card archive", &key, format!("{key} is archived"), &after)
+            let outcome = board.archive_outcome(&read, &author(&by)?, true).await?;
+            archive_report("card archive", &key, format!("{key} is archived"), &outcome)
         }
         CardAction::Restore {
             card: key,
             author: by,
         } => {
             let read = card(&s.work, &key).await?;
-            let after = board.archive(&read, &author(&by)?, false).await?;
-            done("card restore", &key, format!("{key} is restored"), &after)
+            let outcome = board.archive_outcome(&read, &author(&by)?, false).await?;
+            archive_report("card restore", &key, format!("{key} is restored"), &outcome)
         }
         CardAction::Edit {
             card: key,

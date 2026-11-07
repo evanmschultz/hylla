@@ -268,9 +268,10 @@ impl hylla_skill::GraphSource for StorageSource<'_> {
 /// writes `advance_working`, `advance_working_set`, `promote_working` and
 /// `abandon_working_band`, and the working-band READ `max_working_seq_in_band`
 /// ([`StorageError::WorkingAdvanceUnsupported`]). PINNED BY PROJECTION:
-/// `node_ids`, whose default maps `Storage::nodes` — i.e. THIS view's
-/// pin-forcing override — so the ids it streams are already the pinned rows'
-/// and an override would duplicate the pin at a second site.
+/// `node_ids` and `open_nodes_with_id_prefix`, whose defaults map
+/// `Storage::nodes` — i.e. THIS view's pin-forcing override — so what they
+/// stream is already the pinned rows and an override would duplicate the pin at
+/// a second site.
 ///
 /// This set is the one whose safety lives in a FOREIGN crate: a default flipped
 /// to a fabricating `Ok` — the shape overridden above for the two band reads —
@@ -2229,6 +2230,7 @@ mod tests {
             Inherited::Refuses("work-embedding-job-unsupported"),
         ),
         ("node_ids", Inherited::PinnedByProjection),
+        ("open_nodes_with_id_prefix", Inherited::PinnedByProjection),
         (
             "work_recipient_removals",
             Inherited::Refuses("work-board-read-unsupported"),
@@ -2257,6 +2259,10 @@ mod tests {
         ),
         (
             "nodes_by_ids_at",
+            Inherited::Refuses("node-identity-read-unsupported"),
+        ),
+        (
+            "node_versions_by_ids_at",
             Inherited::Refuses("node-identity-read-unsupported"),
         ),
         (
@@ -2374,6 +2380,10 @@ mod tests {
         .await;
         let bulk_nodes: Result<Vec<_>, _> = futures::TryStreamExt::try_collect(
             view.nodes_by_ids_at(&scope, std::slice::from_ref(&probe.core.id), band),
+        )
+        .await;
+        let node_versions: Result<Vec<_>, _> = futures::TryStreamExt::try_collect(
+            view.node_versions_by_ids_at(&scope, std::slice::from_ref(&probe.core.id), band),
         )
         .await;
         let validation_nodes: Result<Vec<_>, _> = futures::TryStreamExt::try_collect(
@@ -2637,6 +2647,10 @@ mod tests {
             ),
             (
                 door("nodes_by_ids_at", bulk_nodes),
+                "node-identity-read-unsupported",
+            ),
+            (
+                door("node_versions_by_ids_at", node_versions),
                 "node-identity-read-unsupported",
             ),
             (
@@ -2979,6 +2993,19 @@ mod tests {
         assert_eq!(
             via_view, pinned_ids,
             "`node_ids` inherits the pin from the `nodes` override it projects"
+        );
+        // The same default read with no prefix narrowing: an empty prefix takes
+        // every row, so the answer differs from HEAD only by the pin.
+        let mut via_prefix: Vec<String> = view
+            .open_nodes_with_id_prefix(&scope, "")
+            .map_ok(|n| n.core.id.to_string())
+            .try_collect()
+            .await
+            .expect("`open_nodes_with_id_prefix` ANSWERS through the view rather than refusing");
+        via_prefix.sort();
+        assert_eq!(
+            via_prefix, pinned_ids,
+            "`open_nodes_with_id_prefix` inherits the pin from the `nodes` override it filters"
         );
 
         // Control: the INNER store answers two of these, so the refusals above
