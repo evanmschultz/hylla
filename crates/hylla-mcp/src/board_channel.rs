@@ -223,6 +223,17 @@ pub enum BoardChannelError {
         plain_cause(.0)
     )]
     Send(ServiceError),
+    /// Neither failure may hide the other when recording the successful send prefix fails.
+    #[error(
+        "board channel could not send an event: {}; it also could not record delivered events in \
+         work.db: {}; the serve ends so the session can reconnect (/mcp)",
+        plain_cause(.send),
+        one_line(.receipt)
+    )]
+    SendAndReceipt {
+        send: Box<ServiceError>,
+        receipt: Box<WorkError>,
+    },
     /// The channel is on but this serve holds no work graph to watch.
     #[error("board channel is on, but this serve has no work.db to watch")]
     NoWorkGraph,
@@ -1304,16 +1315,33 @@ impl Watcher {
         &mut self,
         event: &ChannelEvent,
     ) -> Result<(), BoardChannelError> {
-        self.delivered_batch(std::slice::from_ref(event)).await
+        Ok(self.delivered_batch(std::slice::from_ref(event)).await?)
     }
 
-    async fn delivered_batch(&mut self, events: &[ChannelEvent]) -> Result<(), BoardChannelError> {
+    async fn delivered_batch(&mut self, events: &[ChannelEvent]) -> Result<(), WorkError> {
         let items: Vec<_> = events.iter().map(|event| event.item.clone()).collect();
         self.work
             .record_receipts(&items, &self.channel.author, ReceiptStage::Delivered)
             .await?;
         self.sent.extend(items);
         Ok(())
+    }
+
+    async fn finish_delivery(
+        &mut self,
+        handed: &[ChannelEvent],
+        send_error: Option<ServiceError>,
+    ) -> Result<(), BoardChannelError> {
+        let receipt = self.delivered_batch(handed).await;
+        match (send_error, receipt) {
+            (Some(send), Err(receipt)) => Err(BoardChannelError::SendAndReceipt {
+                send: Box::new(send),
+                receipt: Box::new(receipt),
+            }),
+            (None, Err(error)) => Err(BoardChannelError::Work(error)),
+            (None | Some(ServiceError::TransportClosed), Ok(())) => Ok(()),
+            (Some(error), Ok(())) => Err(BoardChannelError::Send(error)),
+        }
     }
 
     fn replace_pending(
@@ -1367,21 +1395,28 @@ impl Watcher {
             let fresh = self.poll().await?;
             self.replace_pending(&mut pending, before, fresh);
             let mut handed = Vec::new();
+            let mut send_error = None;
             let started = std::time::Instant::now();
             while !pending.is_empty() {
                 let event = pending.remove(0);
                 let replay = event.replay;
                 match peer.send_notification(event.notification()).await {
                     Ok(()) => handed.push(event),
-                    Err(ServiceError::TransportClosed) => return Ok(()),
-                    Err(other) => return Err(BoardChannelError::Send(other)),
+                    Err(error) => {
+                        send_error = Some(error);
+                        break;
+                    }
                 }
                 // Replay yields at each item so a new message gets the next poll.
                 if replay || started.elapsed() >= self.channel.poll_interval {
                     break;
                 }
             }
-            self.delivered_batch(&handed).await?;
+            let stopped = send_error.is_some();
+            self.finish_delivery(&handed, send_error).await?;
+            if stopped {
+                return Ok(());
+            }
         }
     }
 }
@@ -1889,6 +1924,204 @@ mod tests {
             pending.is_empty(),
             "private items must not remain in replay backlog"
         );
+    }
+
+    const ONE_BATCH_TICK: Duration = Duration::from_millis(200);
+
+    struct PrefixFailureTransport {
+        writes: tokio::sync::mpsc::UnboundedSender<serde_json::Value>,
+        attempted: Arc<std::sync::atomic::AtomicUsize>,
+        closed: Option<Arc<tokio::sync::Notify>>,
+    }
+
+    impl rmcp::transport::Transport<RoleServer> for PrefixFailureTransport {
+        type Error = std::io::Error;
+
+        fn send(
+            &mut self,
+            item: rmcp::service::TxJsonRpcMessage<RoleServer>,
+        ) -> impl std::future::Future<Output = Result<(), Self::Error>> + Send + 'static {
+            let attempt = self
+                .attempted
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let writes = self.writes.clone();
+            let closing = self.closed.is_some();
+            if attempt > 0 {
+                if let Some(closed) = &self.closed {
+                    closed.notify_one();
+                }
+            }
+            async move {
+                if attempt == 0 {
+                    writes
+                        .send(serde_json::to_value(item).expect("wire notification"))
+                        .expect("client receiver");
+                    Ok(())
+                } else if closing {
+                    std::future::pending().await
+                } else {
+                    Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+                }
+            }
+        }
+
+        async fn receive(&mut self) -> Option<rmcp::service::RxJsonRpcMessage<RoleServer>> {
+            if let Some(closed) = &self.closed {
+                closed.notified().await;
+                None
+            } else {
+                std::future::pending().await
+            }
+        }
+
+        async fn close(&mut self) -> Result<(), Self::Error> {
+            Ok(())
+        }
+    }
+
+    async fn assert_failed_send_prefix(closing: bool) {
+        let dir = tempfile::tempdir().expect("owned fixture");
+        let work = work(&dir).await;
+        let on = card(&work, "late-parent", "developer", &[]).await;
+        let mut items = Vec::new();
+        for key in ["late-a", "late-b", "late-c"] {
+            items.push(comment(&work, &on, key, "developer", &["orchestrator"]).await);
+        }
+        let watcher = Watcher::start(
+            BoardChannel::new(ONE_BATCH_TICK, author("orchestrator"), None),
+            Arc::clone(&work),
+            None,
+        );
+        let corpus = hylla_storage_sqlite::SqliteStorage::open_in_memory()
+            .await
+            .expect("corpus");
+        let server = crate::HyllaServer::new(crate::ScopeBinding::unrestricted(), Arc::new(corpus));
+        let (writes, mut reads) = tokio::sync::mpsc::unbounded_channel();
+        let attempted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let running = rmcp::service::serve_directly(
+            server,
+            PrefixFailureTransport {
+                writes,
+                attempted: Arc::clone(&attempted),
+                closed: closing.then(|| Arc::new(tokio::sync::Notify::new())),
+            },
+            None,
+        );
+        let revision = work.metadata_revision().await.expect("revision");
+        let result =
+            tokio::time::timeout(Duration::from_secs(15), watcher.run(running.peer().clone()))
+                .await
+                .expect("watcher terminates");
+        if closing {
+            assert!(result.is_ok(), "normal transport close: {result:?}");
+        } else {
+            assert!(
+                matches!(
+                    result,
+                    Err(BoardChannelError::Send(ServiceError::TransportSend(_)))
+                ),
+                "{result:?}"
+            );
+        }
+        let forwarded = reads.recv().await.expect("A reached client");
+        assert_eq!(forwarded["method"], CHANNEL_METHOD);
+        assert_eq!(forwarded["params"]["meta"]["item_id"], items[0].id.as_str());
+        assert_eq!(
+            attempted.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "B attempted, C untouched"
+        );
+        assert!(reads.try_recv().is_err(), "only A on wire");
+        running.cancel().await.expect("end owned service");
+        assert_eq!(
+            work.metadata_revision().await.expect("revision") - revision,
+            1,
+            "one receipt batch"
+        );
+        let receipts = work
+            .receipts_of(&items.iter().map(|item| item.id.clone()).collect::<Vec<_>>())
+            .await
+            .expect("receipts");
+        for (index, item) in items.iter().enumerate() {
+            assert_eq!(
+                receipts.get(&item.id).map_or(0, Vec::len),
+                usize::from(index == 0)
+            );
+        }
+        let mut next = Watcher::start(channel(None), Arc::clone(&work), None);
+        let events = next.poll().await.expect("reconnect");
+        assert_eq!(events.len(), 3, "Delivered is not Received");
+        for (index, item) in items.iter().enumerate() {
+            let event = events
+                .iter()
+                .find(|event| event.item == item.id)
+                .expect("still due");
+            assert_eq!(event.replay, index == 0, "only A delivered");
+        }
+        work.record_receipt(
+            &items[0].id,
+            &author("orchestrator"),
+            ReceiptStage::Received,
+        )
+        .await
+        .expect("ack A");
+        let mut acknowledged = Watcher::start(channel(None), work, None);
+        let events = acknowledged.poll().await.expect("after ack");
+        assert_eq!(events.len(), 2);
+        assert!(
+            events
+                .iter()
+                .all(|event| event.item != items[0].id && !event.replay)
+        );
+    }
+
+    #[tokio::test]
+    async fn late_send_failure_keeps_only_the_successful_prefix_delivered() {
+        assert_failed_send_prefix(false).await;
+    }
+
+    #[tokio::test]
+    async fn closed_send_flushes_the_successful_prefix_before_returning() {
+        assert_failed_send_prefix(true).await;
+    }
+
+    #[tokio::test]
+    async fn a_send_and_receipt_failure_preserve_both_typed_causes() {
+        let dir = tempfile::tempdir().expect("owned fixture");
+        let work = work(&dir).await;
+        card(&work, "dual-prefix", "developer", &["orchestrator"]).await;
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+        let mut handed = watcher.poll().await.expect("poll");
+        handed[0].item = handed[0].item.piece(99);
+        let BoardChannelError::Send(broken_pipe) = failed_send(Box::new(std::io::Error::from(
+            std::io::ErrorKind::BrokenPipe,
+        ))) else {
+            panic!("send fixture");
+        };
+        let revision = work.metadata_revision().await.expect("revision");
+        for send in [ServiceError::TransportClosed, broken_pipe] {
+            let result = watcher.finish_delivery(&handed, Some(send)).await;
+            assert!(
+                matches!(
+                    &result,
+                    Err(BoardChannelError::SendAndReceipt { send, receipt })
+                        if matches!(**send, ServiceError::TransportClosed | ServiceError::TransportSend(_))
+                        && matches!(**receipt, WorkError::Storage(hylla_storage::StorageError::NodeNotFound { .. }))
+                ),
+                "{result:?}"
+            );
+            assert!(
+                watcher.sent.is_empty(),
+                "failed receipts must not suppress replay"
+            );
+            assert_eq!(work.metadata_revision().await.expect("revision"), revision);
+        }
+        assert!(matches!(
+            watcher.finish_delivery(&handed, None).await,
+            Err(BoardChannelError::Work(WorkError::Storage(
+                hylla_storage::StorageError::NodeNotFound { .. }
+            )))
+        ));
     }
 
     #[tokio::test]
@@ -3744,10 +3977,46 @@ mod tests {
             .place(&draft, &developer, "ready", None)
             .await
             .expect("sent");
-        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), Some(settings));
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), Some(settings.clone()));
         let events = take(&mut watcher).await;
-        let kinds: Vec<&str> = events.iter().map(|e| e.meta["kind"].as_str()).collect();
-        assert_eq!(events.len(), 1, "told more than once: {kinds:?} {events:?}");
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].meta["kind"], "board_change");
+        assert_eq!(events[0].meta["action"], "moved");
+        assert_eq!(
+            events[0].content,
+            "developer changed idea \"An idea\":\nMoved from Drafts to Ready.\n\nAn idea\nthe draft text"
+        );
+        let reveal = events[0].item.clone();
+        let mut replay = Watcher::start(channel(None), Arc::clone(&work), Some(settings.clone()));
+        let replayed = take(&mut replay).await;
+        assert_eq!(replayed.len(), 1, "{replayed:?}");
+        assert_eq!(replayed[0].item, reveal);
+        work.record_receipt(&reveal, &author("orchestrator"), ReceiptStage::Received)
+            .await
+            .expect("received reveal only");
+        let mut fresh = Watcher::start(channel(None), Arc::clone(&work), Some(settings.clone()));
+        assert!(
+            take(&mut fresh).await.is_empty(),
+            "received reveal must not resurrect card"
+        );
+        let comment = work
+            .create_entry(
+                NewWorkNode {
+                    kind: WorkNodeKind::Comment,
+                    key: "later-message".into(),
+                    author: developer,
+                    body: "later ordinary message".into(),
+                    to: names(&["orchestrator"]),
+                },
+                &[(WorkEdgeKind::On, draft.id.clone())],
+                hylla_work::EntryMeta::default(),
+            )
+            .await
+            .expect("later comment");
+        let mut later = Watcher::start(channel(None), Arc::clone(&work), Some(settings));
+        let events = take(&mut later).await;
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].item, comment.id);
     }
 
     /// The person's unsent comment, naming the orchestrator, is the person's

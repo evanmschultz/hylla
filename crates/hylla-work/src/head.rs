@@ -1802,7 +1802,8 @@ impl WorkGraph {
         mut receipt_rows: HashMap<NodeId, Node>,
         recipients: &[String],
     ) -> Result<WorkHead, WorkError> {
-        let delivery_candidates = threads.is_none().then(|| pending.iter().cloned().collect());
+        let delivery_candidates: Option<std::collections::HashSet<NodeId>> =
+            threads.is_none().then(|| pending.iter().cloned().collect());
         let in_thread = |id: &NodeId| threads.is_some_and(|threads| threads.contains(id));
         let mut rows = HashMap::new();
         let mut edges = Vec::new();
@@ -1931,6 +1932,48 @@ impl WorkGraph {
                     .or_default()
                     .push(edge);
             }
+            // Reveal provenance suppresses the original card even when its line is not a
+            // delivery candidate because of receipt filtering or pagination.
+            let cards: Vec<_> = frontier
+                .iter()
+                .filter(|id| {
+                    delivery_candidates
+                        .as_ref()
+                        .is_some_and(|ids| ids.contains(*id))
+                        && WorkNodeKind::of_id(id) == Some(WorkNodeKind::Card)
+                })
+                .cloned()
+                .collect();
+            let incoming: Vec<Edge> = self
+                .storage
+                .edges_by_ids_at(&self.scope, &cards, true, &["on".into()], at)
+                .try_collect()
+                .await?;
+            let line_ids: Vec<_> = incoming
+                .iter()
+                .filter(|edge| WorkNodeKind::of_id(&edge.from) == Some(WorkNodeKind::Comment))
+                .map(|edge| edge.from.clone())
+                .collect();
+            let metadata: Vec<Node> = self
+                .storage
+                .work_validation_nodes_at(&self.scope, &line_ids, at)
+                .try_collect()
+                .await?;
+            let mut reveals = std::collections::HashSet::new();
+            for row in metadata {
+                if matches!(
+                    decode(&row)?.change,
+                    Some(crate::BoardChange::Moved { revealed: true, .. })
+                ) {
+                    reveals.insert(row.core.id.clone());
+                    support.push(row.core.id.clone());
+                }
+            }
+            edges.extend(
+                incoming
+                    .into_iter()
+                    .filter(|edge| reveals.contains(&edge.from)),
+            );
             let questions: Vec<_> = frontier
                 .iter()
                 .filter(|id| {
