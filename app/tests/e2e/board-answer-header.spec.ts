@@ -328,7 +328,10 @@ test.describe("answering a board question (live devserver)", () => {
         height: Math.round(height / zoom),
       };
       await settingsPage.setViewportSize(viewport);
-      const key = `e2e-header-tip-${testInfo.project.name}-${height}-${zoom}-${testInfo.retry}-${Date.now().toString(36)}`;
+      // Cases sharing height and zoom run at once in other workers, so the
+      // clock alone can repeat; testId (hex, unique per case, project and
+      // repeat) keeps each card its own.
+      const key = `e2e-header-tip-${testInfo.project.name}-${height}-${zoom}-${testInfo.testId}-${testInfo.retry}-${Date.now().toString(36)}`;
       const distinct = fixture !== "duplicate-words control";
       const author = overflow
         ? "e2e-metadata-scroll-accessibility-review-orchestrator"
@@ -1812,7 +1815,9 @@ test.describe("answering a board question (live devserver)", () => {
           "e2e-frontend-build-team",
         ];
         if (twoLines) {
-          const key = `e2e-wrap-${testInfo.project.name}-${zoom}-${Date.now().toString(36)}`;
+          // The canonical run repeats each case in parallel; testId differs
+          // per repeat where the clock may not.
+          const key = `e2e-wrap-${testInfo.project.name}-${zoom}-${testInfo.testId}-${Date.now().toString(36)}`;
           const made = workWrite("hylla_card_create", {
             card_id: key,
             author: "e2e-orchestrator",
@@ -2066,7 +2071,9 @@ test.describe("answering a board question (live devserver)", () => {
             "one phone per engine",
           );
           const errors = collectBrowserErrors(page);
-          const key = `e2e-resize-${testInfo.project.name}-${zoom}-${questionMode}-${away}-${Date.now().toString(36)}`;
+          // The canonical run repeats each case in parallel; testId differs
+          // per repeat where the clock may not.
+          const key = `e2e-resize-${testInfo.project.name}-${zoom}-${questionMode}-${away}-${testInfo.testId}-${Date.now().toString(36)}`;
           const made = workWrite("hylla_card_create", {
             card_id: key,
             author: "e2e-orchestrator",
@@ -2305,7 +2312,9 @@ test.describe("answering a board question (live devserver)", () => {
     const errors = collectBrowserErrors(page);
     const ASKED = "Which padding?";
     const TYPED = "Four pixels on every side.";
-    const key = `e2e-closed-typing-${testInfo.project.name}-${Date.now().toString(36)}`;
+    // The canonical run repeats each case in parallel; testId differs per
+    // repeat where the clock may not.
+    const key = `e2e-closed-typing-${testInfo.project.name}-${testInfo.testId}-${Date.now().toString(36)}`;
     const card = workWrite("hylla_card_create", {
       card_id: key,
       author: "e2e-orchestrator",
@@ -2757,7 +2766,9 @@ test.describe("answering a board question (live devserver)", () => {
   }, testInfo) => {
     const errors = collectBrowserErrors(page);
     const project = testInfo.project.name;
-    const key = `e2e-own-words-${project}-${Date.now().toString(36)}`;
+    // The canonical run repeats each case in parallel; testId differs per
+    // repeat where the clock may not.
+    const key = `e2e-own-words-${project}-${testInfo.testId}-${Date.now().toString(36)}`;
     const TITLE = `Pick the retry policy ${project}`;
     const BODY = "The embedding step fails loud when the provider is down.";
     const card = workWrite("hylla_card_create", {
