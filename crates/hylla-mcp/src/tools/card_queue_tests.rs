@@ -203,6 +203,125 @@ impl Board {
     }
 }
 
+/// Queue DTOs expose assignment text, not thread text. A hidden duty must leave
+/// all four replies, while visible work must still reach each real handler.
+#[tokio::test]
+async fn queue_tools_hide_private_assignments_beside_visible_controls() {
+    let board = Board::new().await;
+    let visible = board.card("visible-duty-card", "ready").await;
+    let hidden = board.card("PRIVATE-card", "vault").await;
+    board.card("visible-unassigned-card", "ready").await;
+    let visible_row = board
+        .assign(&visible, Some("visible-duty"), "b-x", Vec::new(), None)
+        .await;
+    let hidden_row = board
+        .assign(&hidden, Some("PRIVATE-duty"), "b-x", Vec::new(), None)
+        .await;
+    let work = board.work().await;
+    let mut declaration = shipped_board_queue().expect("the seed");
+    declaration.triggers.clear();
+    let sight = Sight::new(Reader::Agent, BTreeSet::new());
+    let names = no_aliases();
+    // Missing ownership is a finding even outside the queue's eligible columns.
+    for row in [&visible_row, &hidden_row] {
+        work.assignment_set(
+            hylla_work::AssignmentSet {
+                card: row.record.card.clone(),
+                duty: row.record.duty.clone(),
+                owner: None,
+                assignee: row.record.assignee.clone(),
+                rank: row.record.rank,
+                state: row.record.state.clone(),
+                blocked_by: row.record.blocked_by.clone(),
+                scope: row.scope.clone(),
+                author: Author::new("orch").expect("author"),
+            },
+            Some(row.version),
+            QueueRules {
+                queue: &declaration,
+                sight: &sight,
+                names: &names,
+            },
+            &["b-x".to_owned()],
+            &limits(),
+        )
+        .await
+        .expect("an accepted unowned assignment");
+    }
+    let stored = work
+        .assignment(&hidden.id, Some("PRIVATE-duty"))
+        .await
+        .expect("stored private assignment")
+        .expect("the negative assertion has a real hidden row");
+    assert_eq!(stored.id, hidden_row.id);
+    assert_eq!(stored.record.duty.as_deref(), Some("PRIVATE-duty"));
+    assert_eq!(stored.record.owner, None, "the hidden row is unowned");
+    assert!(!stored.scope.is_empty(), "the hidden row holds real text");
+
+    let serve = board.serve_as("b-x", None).await;
+    let next = serve.run_board_next().await.expect("next");
+    let available = serve.run_board_available().await.expect("available");
+    for (route, answer) in [
+        ("hylla_board_next", next),
+        ("hylla_board_available", available),
+    ] {
+        let assignment = answer.assignment.as_ref().expect("visible work is offered");
+        assert_eq!(
+            assignment.assignment_id.as_deref(),
+            Some(visible_row.id.as_str())
+        );
+        assert_eq!(
+            assignment.scope.as_deref(),
+            Some(visible_row.scope.as_str())
+        );
+        let text = serde_json::to_string(&answer).expect("json");
+        assert!(!text.contains("PRIVATE-"), "{route}: {text}");
+    }
+
+    let queue = serve
+        .run_board_queue(BoardQueueParams::default())
+        .await
+        .expect("queue");
+    assert_eq!(queue.rows.len(), 1, "{queue:?}");
+    assert_eq!(queue.rows[0].assignment_id, visible_row.id.to_string());
+    assert_eq!(queue.rows[0].duty.as_deref(), Some("visible-duty"));
+    assert!(!queue.truncated, "the private row is not a remaining page");
+    let text = serde_json::to_string(&queue).expect("json");
+    assert!(!text.contains("PRIVATE-"), "hylla_board_queue: {text}");
+
+    let holes = serve.run_board_holes().await.expect("holes");
+    let unowned: Vec<_> = holes
+        .rows
+        .iter()
+        .filter(|row| row.state == "unowned")
+        .collect();
+    assert_eq!(
+        unowned.len(),
+        1,
+        "only the visible defect is returned: {holes:?}"
+    );
+    assert_eq!(unowned[0].card_id, "visible-duty-card");
+    assert_eq!(
+        unowned[0].assignment_id.as_deref(),
+        Some(visible_row.id.as_str())
+    );
+    assert_eq!(unowned[0].duty.as_deref(), Some("visible-duty"));
+    assert_eq!(unowned[0].owner, None);
+    assert!(
+        holes
+            .rows
+            .iter()
+            .any(|row| { row.card_id == "visible-unassigned-card" && row.state == "unassigned" }),
+        "the visible unassigned control must be found: {holes:?}"
+    );
+    assert!(
+        holes.hidden_rows.is_empty(),
+        "a live private card has no close handle"
+    );
+    let text = serde_json::to_string(&holes).expect("json");
+    assert!(!text.contains("PRIVATE-"), "hylla_board_holes: {text}");
+}
+
 async fn next_write(work: &WorkGraph) -> Snapshot {
     Snapshot::committed(work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1)
         .expect("next")

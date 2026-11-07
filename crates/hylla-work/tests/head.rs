@@ -483,11 +483,14 @@ async fn automatic_question_words_follow_only_the_open_question_at_the_snapshot(
     let open = work.head().await.unwrap();
     let mut retained = open.clone();
     retained
-        .prepare_card_question_words(std::slice::from_ref(&edited.id))
+        .prepare_card_question_words(
+            &hylla_work::Sight::person(),
+            std::slice::from_ref(&edited.id),
+        )
         .await
         .unwrap();
     assert_eq!(
-        open.card_question_words(&question, &edited.id)
+        open.card_question_words(&hylla_work::Sight::person(), &question, &edited.id)
             .await
             .unwrap(),
         (Some("Changed choice".into()), "Changed choice".into())
@@ -512,19 +515,22 @@ async fn automatic_question_words_follow_only_the_open_question_at_the_snapshot(
     retained.refresh(&work, answered.at()).await.unwrap();
     let mut prepared = answered.clone();
     prepared
-        .prepare_card_question_words(std::slice::from_ref(&edited.id))
+        .prepare_card_question_words(
+            &hylla_work::Sight::person(),
+            std::slice::from_ref(&edited.id),
+        )
         .await
         .unwrap();
     for view in [&answered, &targeted, &retained, &prepared] {
         assert_eq!(
-            view.card_question_words(&question, &edited.id)
+            view.card_question_words(&hylla_work::Sight::person(), &question, &edited.id)
                 .await
                 .unwrap(),
             (Some("Changed choice".into()), "Changed choice".into())
         );
     }
     assert_eq!(
-        open.card_question_words(&question, &edited.id)
+        open.card_question_words(&hylla_work::Sight::person(), &question, &edited.id)
             .await
             .unwrap(),
         (Some("Changed choice".into()), "Changed choice".into())
@@ -582,12 +588,17 @@ async fn malformed_answer_does_not_poison_an_unrelated_card_read() {
     ));
     let mut prepared = head.clone();
     prepared
-        .prepare_card_question_words(&[good.id.clone(), bad.id.clone()])
+        .prepare_card_question_words(
+            &hylla_work::Sight::person(),
+            &[good.id.clone(), bad.id.clone()],
+        )
         .await
         .unwrap();
     assert_eq!(prepared.node(&good.id).unwrap().body, "body");
     assert!(matches!(
-        prepared.card_question_words(&question, &bad.id).await,
+        prepared
+            .card_question_words(&hylla_work::Sight::person(), &question, &bad.id)
+            .await,
         Err(WorkError::QuestionRead { .. })
     ));
 }
@@ -631,7 +642,7 @@ async fn automatic_question_uses_the_earliest_of_two_answer_rows() {
     .unwrap();
     let head = work.head().await.unwrap();
     assert_eq!(
-        head.card_question_words(&question, &original.id)
+        head.card_question_words(&hylla_work::Sight::person(), &question, &original.id)
             .await
             .unwrap(),
         (original.title.clone(), original.body.clone())
@@ -687,16 +698,19 @@ async fn automatic_question_keeps_card_words_before_the_answer_write() {
     let mut head = work.head_at(at).await.unwrap();
     assert_eq!(head.node(&original.id).unwrap().body, "Outcome words");
     assert_eq!(
-        head.card_question_words(&question, &original.id)
+        head.card_question_words(&hylla_work::Sight::person(), &question, &original.id)
             .await
             .unwrap(),
         (original.title.clone(), original.body.clone())
     );
-    head.prepare_card_question_words(std::slice::from_ref(&original.id))
-        .await
-        .unwrap();
+    head.prepare_card_question_words(
+        &hylla_work::Sight::person(),
+        std::slice::from_ref(&original.id),
+    )
+    .await
+    .unwrap();
     assert_eq!(
-        head.card_question_words(&question, &original.id)
+        head.card_question_words(&hylla_work::Sight::person(), &question, &original.id)
             .await
             .unwrap(),
         (original.title.clone(), original.body.clone())
@@ -736,7 +750,8 @@ async fn automatic_question_requires_ownership_and_one_cause() {
         let head = work.head().await.unwrap();
         assert!(
             matches!(
-                head.card_question_words(&question, &a.id).await,
+                head.card_question_words(&hylla_work::Sight::person(), &question, &a.id)
+                    .await,
                 Err(WorkError::Corrupt { .. })
             ),
             "{key}"
@@ -1556,8 +1571,29 @@ async fn receipt_backfill_ignores_foreign_scope_but_rejects_local_misplaced_reco
     }
 }
 
+/// The gate's size: a tenth of the measured board, with every row kind on it. Its scan
+/// has to cross the store's read chunks, which a board of a few cards never does, or the
+/// count says nothing of a drain that loses or repeats a row where two chunks meet.
 #[tokio::test]
+async fn receipt_projection_backfill_scans_a_sized_board_once() {
+    let scanned = receipt_backfill_over(290).await;
+    assert!(
+        scanned > 4096,
+        "the scan crosses the store's read chunks: {scanned}"
+    );
+}
+
+/// The measure behind that size. It prints the cost of a realistic board and takes
+/// a third of the test limit alone, so it runs only when asked for by name.
+#[tokio::test]
+#[ignore = "a measure of a realistic board, too slow for the gate under load"]
 async fn receipt_projection_backfill_reports_realistic_board_cost() {
+    receipt_backfill_over(2900).await;
+}
+
+/// A sized fixture must exercise chunk boundaries without imposing the full-board
+/// measure's cost on every gate run.
+async fn receipt_backfill_over(cards: usize) -> u64 {
     use futures::TryStreamExt;
     use hylla_model::{
         ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, NodeIdBuilder, Scope, Snapshot,
@@ -1601,7 +1637,7 @@ async fn receipt_projection_backfill_reports_realistic_board_cost() {
     };
     let mut history = [Vec::new(), Vec::new()];
     let mut serial = 10000_u64;
-    for index in 0..2900 {
+    for index in 0..cards {
         for (kind, template) in [("card", &card_row), ("receipt", &receipt_row)] {
             let mut row = template.clone();
             row.core.id = if kind == "receipt" {
@@ -1752,14 +1788,16 @@ async fn receipt_projection_backfill_reports_realistic_board_cost() {
         .try_collect()
         .await
         .expect("legacy payload census");
+    let expected_rows = cards * 44 + 2;
     assert_eq!(
         legacy_rows.len(),
-        127602,
+        expected_rows,
         "all card history, comments and receipts are present"
     );
     let census_rows = store.reader_payload_row_count() - before;
     assert_eq!(
-        census_rows, 127602,
+        census_rows,
+        u64::try_from(expected_rows).expect("fits"),
         "the cost oracle sees real payload rows"
     );
     eprintln!(
@@ -1774,14 +1812,14 @@ async fn receipt_projection_backfill_reports_realistic_board_cost() {
     let elapsed = started.elapsed();
     let migration_payload_rows = store.reader_payload_row_count() - migration_before;
     assert!(
-        migration_payload_rows <= 127603,
+        migration_payload_rows <= u64::try_from(expected_rows + 1).expect("fits"),
         "migration payload cost regressed: {migration_payload_rows}"
     );
     let current = store
         .work_current_metadata(&scope)
         .await
         .expect("migrated receipts");
-    assert_eq!(current.receipts.len(), 89901);
+    assert_eq!(current.receipts.len(), cards * 31 + 1);
     assert!(
         work.nodes_of(WorkNodeKind::Receipt)
             .await
@@ -1806,8 +1844,14 @@ async fn receipt_projection_backfill_reports_realistic_board_cost() {
     );
     assert_eq!(store.reader_payload_row_count(), before);
     eprintln!(
-        "receipt backfill cards=2901 card_history_versions=5800 comments=29000 receipts=89901 generated_receipt_edges=89900 card_body_bytes=2048 payload_rows={scanned} elapsed={elapsed:?}; repeat_payload_rows=0"
+        "receipt backfill cards={} card_history_versions={} comments={} receipts={} generated_receipt_edges={} card_body_bytes=2048 payload_rows={scanned} elapsed={elapsed:?}; repeat_payload_rows=0",
+        cards + 1,
+        cards * 2,
+        cards * 10,
+        cards * 31 + 1,
+        cards * 31,
     );
+    scanned
 }
 
 #[tokio::test]

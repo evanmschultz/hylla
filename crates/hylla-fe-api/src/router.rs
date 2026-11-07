@@ -2014,9 +2014,8 @@ impl From<WorkflowStartError> for SettingsHttpError {
                 | DeclaredRunError::Work(_)
                 | DeclaredRunError::Runtime(_)
                 | DeclaredRunError::Unaudited { .. }
-                | DeclaredRunError::FailedUnaudited { .. } => {
-                    SettingsHttpError::Internal(e.to_string())
-                }
+                | DeclaredRunError::FailedUnaudited { .. }
+                | DeclaredRunError::Unprojected(_) => SettingsHttpError::Internal(e.to_string()),
             },
         }
     }
