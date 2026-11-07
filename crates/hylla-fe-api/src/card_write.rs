@@ -1457,6 +1457,176 @@ mod tests {
         );
     }
 
+    /// Two cards drafted in a column that is the person's alone: one with
+    /// builder unticked, one that never held builder, the control. With `sent`
+    /// each leaves by a move; without it the column turns public and no card
+    /// moves, so no sending line exists to read a removal from.
+    async fn drafted_with_builder_unticked(
+        work: &WorkGraph,
+        settings: &SettingsDb,
+        sent: bool,
+    ) -> (String, String) {
+        settings
+            .board_recipients_set(&hylla_settings::BoardRecipients {
+                default: to(&[DEFAULT, "builder"]),
+            })
+            .await
+            .expect("recipients");
+        settings
+            .board_column_add("ideas", Some("Ideas"))
+            .await
+            .expect("add");
+        settings
+            .board_column_set_private("ideas", true)
+            .await
+            .expect("private");
+        let board = hylla_work::Board::new(work, settings);
+        let mut cards = Vec::new();
+        for (key, names, untick) in [
+            ("k-off", vec!["builder", DEFAULT], true),
+            ("k-control", vec![DEFAULT], false),
+        ] {
+            let made = card_create(
+                work,
+                settings,
+                &person(),
+                serde_json::from_value(serde_json::json!({
+                    "key": key, "title": format!("Card {key}"), "column": "ideas", "to": names,
+                }))
+                .expect("decodes"),
+            )
+            .await
+            .expect("a private card");
+            let mut node = work
+                .node(&crate::parse_node_id(&made.card_id).expect("id"))
+                .await
+                .expect("the card");
+            if untick {
+                node = board
+                    .set_recipients(&node, &person(), to(&[DEFAULT]))
+                    .await
+                    .expect("builder unticked");
+            }
+            if sent {
+                board
+                    .place(&node, &person(), "todo", None)
+                    .await
+                    .expect("sent");
+            }
+            cards.push(made.card_id);
+        }
+        if !sent {
+            settings
+                .board_column_set_private("ideas", false)
+                .await
+                .expect("public");
+        }
+        let control = cards.pop().expect("the control");
+        let off = cards.pop().expect("the card that took builder off");
+        (off, control)
+    }
+
+    /// Whom a comment naming no one on `card_id` goes to.
+    async fn unpicked_comment(
+        work: &WorkGraph,
+        settings: &SettingsDb,
+        card_id: &str,
+        key: &str,
+    ) -> Vec<String> {
+        let said = card_comment(
+            work,
+            settings,
+            &person(),
+            serde_json::from_value(serde_json::json!({
+                "card_id": card_id, "key": key, "text": "unpicked",
+            }))
+            .expect("a comment with no `to` decodes"),
+        )
+        .await
+        .expect("comment");
+        let card = kanban_card(work, card_id)
+            .await
+            .expect("read")
+            .free_card
+            .expect("card");
+        card.comments
+            .iter()
+            .find(|c| c.id == said.node_id)
+            .expect("the comment")
+            .to
+            .clone()
+    }
+
+    /// A line's fixed words name no one, and the person's route keeps the
+    /// names that later writes read back.
+    async fn assert_person_reads_the_names(work: &WorkGraph, card_id: &str) {
+        let card = kanban_card(work, card_id)
+            .await
+            .expect("read")
+            .free_card
+            .expect("card");
+        let line = card
+            .comments
+            .iter()
+            .find(|c| {
+                c.change
+                    .as_ref()
+                    .is_some_and(|change| change["action"] == "recipients")
+            })
+            .expect("the recipients line");
+        assert_eq!(line.body, "Changed who it goes to.");
+        assert_eq!(
+            line.change,
+            Some(serde_json::json!({"action": "recipients", "removed": ["builder"]})),
+            "the person's route keeps the names"
+        );
+    }
+
+    /// A default unticked in a column that is the person's alone stays off the
+    /// card once it is sent (DL-694 item 1), though the line's words name no
+    /// one. The control sends the same way with no default ever taken off.
+    #[tokio::test]
+    async fn an_unpicked_comment_leaves_out_a_default_unticked_in_a_private_column() {
+        let (work, settings) = (work().await, settings().await);
+        let (off, control) = drafted_with_builder_unticked(&work, &settings, true).await;
+        assert_eq!(
+            unpicked_comment(&work, &settings, &off, "c-off").await,
+            to(&[DEFAULT]),
+            "builder hears nothing more here"
+        );
+        assert_person_reads_the_names(&work, &off).await;
+        assert_eq!(
+            unpicked_comment(&work, &settings, &control, "c-control").await,
+            to(&[DEFAULT, "builder"]),
+            "no default was taken off this card"
+        );
+    }
+
+    /// The same when the column turns public and the card never moves: the
+    /// line is all that records the removal, and its words do not.
+    #[tokio::test]
+    async fn an_unpicked_comment_leaves_out_a_default_unticked_in_a_column_turned_public() {
+        let (work, settings) = (work().await, settings().await);
+        let (off, control) = drafted_with_builder_unticked(&work, &settings, false).await;
+        let card = kanban_card(&work, &off)
+            .await
+            .expect("read")
+            .free_card
+            .expect("card");
+        assert_eq!(card.column, "ideas", "the card never moved");
+        assert_eq!(
+            unpicked_comment(&work, &settings, &off, "c-off").await,
+            to(&[DEFAULT]),
+            "builder hears nothing more here"
+        );
+        assert_person_reads_the_names(&work, &off).await;
+        assert_eq!(
+            unpicked_comment(&work, &settings, &control, "c-control").await,
+            to(&[DEFAULT, "builder"]),
+            "no default was taken off this card"
+        );
+    }
+
     /// A card the person makes in a column that is theirs alone, and a
     /// comment on it, name no one when the client names no one: nothing in
     /// it reaches anyone until it leaves (DL-574 item 3). The same writes in
@@ -1518,6 +1688,71 @@ mod tests {
             .free_card
             .expect("card");
         assert_eq!(card.to, to(&[DEFAULT]), "an open column still sends");
+    }
+
+    /// Limit: a pick is the person's own choice, so a comment written in a
+    /// private column keeps it, and whoever it names reads it once the card is
+    /// sent, though the card itself does not go to them.
+    #[tokio::test]
+    async fn a_comment_with_a_pick_in_a_private_column_keeps_it_after_sending_limit() {
+        let (work, settings) = (work().await, settings().await);
+        settings
+            .board_recipients_set(&hylla_settings::BoardRecipients {
+                default: to(&[DEFAULT, "builder"]),
+            })
+            .await
+            .expect("recipients");
+        settings
+            .board_column_add("ideas", Some("Ideas"))
+            .await
+            .expect("add");
+        settings
+            .board_column_set_private("ideas", true)
+            .await
+            .expect("private");
+        let made = card_create(
+            &work,
+            &settings,
+            &person(),
+            create("k-picked", "Picked", "ideas", Vec::new()),
+        )
+        .await
+        .expect("a private card");
+        let said = card_comment(
+            &work,
+            &settings,
+            &person(),
+            comment_to(&made.card_id, "c-picked", &["builder"]),
+        )
+        .await
+        .expect("a comment with a pick");
+        let comment = crate::parse_node_id(&said.node_id).expect("id");
+        let card_id = crate::parse_node_id(&made.card_id).expect("id");
+        let node = work.node(&card_id).await.expect("the card");
+        assert_eq!(node.to, to(&[DEFAULT]), "the pick is the comment's alone");
+        assert_eq!(
+            work.node(&comment).await.expect("the comment").to,
+            to(&["builder"]),
+            "stored as picked while private"
+        );
+        hylla_work::Board::new(&work, &settings)
+            .place(&node, &person(), "todo", None)
+            .await
+            .expect("sent");
+        assert_eq!(
+            work.node(&card_id)
+                .await
+                .expect("the card")
+                .column
+                .as_deref(),
+            Some("todo"),
+            "the card left the private column"
+        );
+        assert_eq!(
+            work.node(&comment).await.expect("the comment").to,
+            to(&["builder"]),
+            "sending leaves the pick as stored"
+        );
     }
 
     /// With no default recipient left once the person is set aside, a write

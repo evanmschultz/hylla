@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use hylla_model::{NodeId, Snapshot};
 use hylla_settings::SettingsDb;
-use hylla_work::{Author, WorkGraph, WorkNodeKind};
+use hylla_work::{Author, Sight, WorkGraph, WorkNodeKind};
 
 use crate::dto::{
     BoardSyncDecl, KanbanArchivedPage, KanbanBoardChanges, KanbanBoardHeld, KanbanBoardLooks,
@@ -174,7 +174,9 @@ pub async fn kanban_board_since(
             reached.push(id);
         }
     }
-    view.head.prepare_card_question_words(&reached).await?;
+    view.head
+        .prepare_card_question_words(&Sight::person(), &reached)
+        .await?;
     let mut cards = Vec::new();
     let mut free_cards = Vec::new();
     let mut archived = Vec::new();

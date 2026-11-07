@@ -406,7 +406,27 @@ async fn search_board_reading(
     let setup = async {
         let current = if mode != SearchMode::Keyword && declarations.refresh() {
             match (settings, cascade) {
-                (Some(settings), Some(cascade)) => Some(settings.current_cascade(cascade).await?),
+                (Some(settings), Some(cascade)) => {
+                    Some(settings.current_cascade(cascade).await.map_err(|error| {
+                        // Strict refresh reports only its first unreadable row. An
+                        // unrelated earlier row must keep its settings refusal.
+                        if let SettingsError::UnreadableDeclaration { source } = &error
+                            && let ConfigError::InvalidSettingsRow { key, detail } = source.as_ref()
+                            && setting
+                                .as_ref()
+                                .and_then(BoardSearchSettings::embedding_algo)
+                                .is_some_and(|algo| key == &format!("models.{algo}"))
+                        {
+                            return BoardSearchRefusal::from(
+                                ContentRuntimeError::DeclarationRowUnreadable {
+                                    key: key.clone(),
+                                    reason: detail.clone(),
+                                },
+                            );
+                        }
+                        BoardSearchRefusal::from(error)
+                    })?)
+                }
                 _ => None,
             }
         } else {

@@ -498,6 +498,123 @@ async fn attached_keyword_fixture_with_tokenizer(
 }
 
 #[tokio::test]
+async fn selected_unreadable_model_refresh_is_typed_and_unrelated_rows_stay_settings_errors() {
+    use hylla_config::ConfigError;
+    use hylla_ingest::ContentRuntimeError;
+    use hylla_settings::SettingsError;
+
+    let dir = tempfile::tempdir().expect("owned databases");
+    let work = board(&dir, 1).await;
+    let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("UTF-8");
+    let db = SettingsDb::open(&path)
+        .await
+        .expect("real settings adapter");
+    let mut setting = hylla_settings::shipped_board_search().expect("shipped setting");
+    setting.embeddings = true;
+    setting.embedding_model = Some("chosen_after_startup".into());
+    setting.similarity_threshold = Some(0.3);
+    db.board_search_set(&setting)
+        .await
+        .expect("current selector");
+    let host = cascade();
+    db.setting_set(
+        "models.chosen_after_startup",
+        &serde_json::json!({"model": "fx/valid"}),
+    )
+    .await
+    .expect("seed selected row metadata");
+    let raw = rusqlite::Connection::open(&path).expect("owned raw-row boundary");
+    raw.execute(
+        "UPDATE settings SET value = ?2 WHERE key = ?1",
+        rusqlite::params!["models.chosen_after_startup", r#"{"model": []}"#],
+    )
+    .expect("malformed selected declaration");
+    let expected = match db.current_cascade(&host).await.expect_err("strict reader") {
+        SettingsError::UnreadableDeclaration { source } => match *source {
+            ConfigError::InvalidSettingsRow { key, detail } => (key, detail),
+            error => panic!("unexpected parser error: {error}"),
+        },
+        error => panic!("unexpected settings error: {error}"),
+    };
+    for mode in [SearchMode::Vector, SearchMode::Mixed] {
+        let error = search_board_as_declared(&work, Some(&db), Some(&host), asking(mode))
+            .await
+            .expect_err("selected malformed model refuses");
+        assert!(error.is_caller_error());
+        match error {
+            BoardSearchRefusal::Model(error) => match *error {
+                ContentRuntimeError::DeclarationRowUnreadable { key, reason } => {
+                    assert_eq!((key, reason), expected);
+                }
+                error => panic!("unexpected model error: {error}"),
+            },
+            error => panic!("unexpected refusal: {error}"),
+        }
+    }
+    let keyword =
+        search_board_as_declared(&work, Some(&db), Some(&host), asking(SearchMode::Keyword))
+            .await
+            .expect("keyword does not need model declarations");
+    assert_eq!(keyword.matched, 1);
+
+    // The strict reader's first error cannot establish anything about later rows.
+    db.setting_set(
+        "models.aaa_unrelated",
+        &serde_json::json!({"model": "fx/valid"}),
+    )
+    .await
+    .expect("seed unrelated row metadata");
+    raw.execute(
+        "UPDATE settings SET value = ?2 WHERE key = ?1",
+        rusqlite::params!["models.aaa_unrelated", r#"{"model": false}"#],
+    )
+    .expect("earlier unrelated malformed declaration");
+    for mode in [SearchMode::Vector, SearchMode::Mixed] {
+        let error = search_board_as_declared(&work, Some(&db), Some(&host), asking(mode))
+            .await
+            .expect_err("strict refresh must not use stale declarations");
+        assert!(matches!(&error, BoardSearchRefusal::Settings(error)
+            if matches!(error.as_ref(), SettingsError::UnreadableDeclaration { source }
+                if matches!(source.as_ref(), ConfigError::InvalidSettingsRow { key, .. }
+                    if key == "models.aaa_unrelated"))));
+    }
+}
+
+#[tokio::test]
+async fn valid_model_changed_after_startup_is_used_by_meaning_search() {
+    use hylla_work::{BoardEmbedder, BoardVectors, WorkError};
+
+    let (_dir, work, db, host, calls) = attached_keyword_fixture_with_tokenizer(true).await;
+    BoardVectors::open(
+        &work,
+        &host,
+        BoardEmbedder::resolve(&host, "embed_board").expect("startup model"),
+        0.3,
+    )
+    .await
+    .expect("existing 16-wide index");
+    db.setting_set(
+        "models.embed_board",
+        &serde_json::json!({
+            "model": "fx/changed-after-startup", "embedding_dim": 8,
+            "max_input_tokens": 8192, "tokenizer": "cl100k_base",
+            "max_batch_tokens": 100000, "max_batch_items": 1,
+        }),
+    )
+    .await
+    .expect("valid changed model");
+    for mode in [SearchMode::Vector, SearchMode::Mixed] {
+        let error = search_board_as_declared(&work, Some(&db), Some(&host), asking(mode))
+            .await
+            .expect_err("current width conflicts with existing index");
+        assert!(matches!(error, BoardSearchRefusal::Work(error)
+            if matches!(*error, WorkError::VectorWidthMismatch { index, model }
+                if index.get() == 16 && model.get() == 8)));
+    }
+    assert!(calls.lock().expect("HTTP calls").is_empty());
+}
+
+#[tokio::test]
 async fn attached_host_malformed_board_search_keeps_keyword_hits_without_provider_calls() {
     let (_dir, work, db, declared, calls) = attached_keyword_fixture_with_tokenizer(true).await;
     let control = search_board_as_declared(

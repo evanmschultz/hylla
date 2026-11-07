@@ -2023,7 +2023,8 @@ impl From<WorkflowStartError> for SettingsHttpError {
                     | DeclaredRunError::DriveAndShutdown { .. }
                     | DeclaredRunError::Runtime(_)
                     | DeclaredRunError::Unaudited { .. }
-                    | DeclaredRunError::FailedUnaudited { .. } => {
+                    | DeclaredRunError::FailedUnaudited { .. }
+                    | DeclaredRunError::Unprojected(_) => {
                         SettingsHttpError::Internal(e.to_string())
                     }
                 }
@@ -8326,6 +8327,48 @@ mod tests {
             source: decode,
         };
         assert_eq!(status(corrupt), StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    #[test]
+    fn workflow_run_unprojected_and_report_shutdown_are_internal_with_or_without_cleanup() {
+        use hylla_runtime::run::UnprojectedRun;
+        let report = || hylla_workflow::RunReport {
+            run_id: "finished-run".to_owned(),
+            status: hylla_workflow::RunStatus::Completed,
+            output: serde_json::json!({}),
+            content_hash: "0123456789abcdef".to_owned(),
+            error: None,
+            suspended: None,
+        };
+        let shutdown = || hylla_work::BoardWriteEmbedFailure::Failed {
+            reason: "shutdown-http-sentinel".to_owned(),
+        };
+        for wrapped in [false, true] {
+            for primary in [
+                DeclaredRunError::Unprojected(Box::new(UnprojectedRun {
+                    report: report(),
+                    error: hylla_runtime::RuntimeError::Engine(
+                        hylla_workflow::EngineError::EmptyRunField { field: "branch" },
+                    ),
+                })),
+                DeclaredRunError::ReportShutdown {
+                    report: Box::new(report()),
+                    shutdown: shutdown(),
+                },
+            ] {
+                let error = if wrapped {
+                    DeclaredRunError::DriveAndShutdown {
+                        primary: Box::new(primary),
+                        shutdown: shutdown(),
+                    }
+                } else {
+                    primary
+                };
+                let response = SettingsHttpError::from(WorkflowStartError::Run(Box::new(error)))
+                    .into_response();
+                assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            }
+        }
     }
 
     #[tokio::test]
