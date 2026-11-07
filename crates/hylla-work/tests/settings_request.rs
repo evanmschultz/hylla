@@ -940,7 +940,7 @@ async fn a_delayed_settings_answer_preserves_explicit_question_words() {
     );
     assert_eq!(
         before
-            .card_question_words(&question, &card.id)
+            .card_question_words(&hylla_work::Sight::person(), &question, &card.id)
             .await
             .unwrap(),
         (question.title.clone(), question.body.clone())
@@ -952,7 +952,7 @@ async fn a_delayed_settings_answer_preserves_explicit_question_words() {
     assert_ne!(after.node(&card.id).unwrap().body, edited.body);
     assert_eq!(
         after
-            .card_question_words(&question, &card.id)
+            .card_question_words(&hylla_work::Sight::person(), &question, &card.id)
             .await
             .unwrap(),
         (question.title.clone(), question.body.clone())
@@ -1028,7 +1028,7 @@ async fn automatic_provenance_on_a_delayed_settings_answer_pins_before_settlemen
     let before = w.work.head().await.unwrap();
     assert_eq!(
         before
-            .card_question_words(&question, &card.id)
+            .card_question_words(&hylla_work::Sight::person(), &question, &card.id)
             .await
             .unwrap(),
         (edited.title.clone(), edited.body.clone())
@@ -1040,7 +1040,7 @@ async fn automatic_provenance_on_a_delayed_settings_answer_pins_before_settlemen
     assert_ne!(after.node(&card.id).unwrap().body, edited.body);
     assert_eq!(
         after
-            .card_question_words(&question, &card.id)
+            .card_question_words(&hylla_work::Sight::person(), &question, &card.id)
             .await
             .unwrap(),
         (edited.title.clone(), edited.body.clone())
