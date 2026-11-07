@@ -1671,7 +1671,7 @@ impl WorkGraph {
     ) -> Result<(Vec<NodeId>, [std::time::Duration; 3], [usize; 2]), WorkError> {
         let started = std::time::Instant::now();
         let receipts = self
-            .metadata_at_current_pin(at, ids.clone(), recipients)
+            .recipient_metadata_at_current_pin(at, ids.clone(), recipients)
             .await?
             .ok_or(WorkError::CurrentMetadataUnavailable { at })?;
         let edge_time = started.elapsed();
@@ -1768,6 +1768,17 @@ impl WorkGraph {
         let head = self
             .support_head_with_receipts_at(ids, None, at, previous, receipt_rows, recipients)
             .await?;
+        if let Err(source) = &head.metadata {
+            if let WorkError::CurrentMetadataPinChanged { at, current } = source.as_ref() {
+                return Err(WorkError::CurrentMetadataPinChanged {
+                    at: *at,
+                    current: *current,
+                });
+            }
+        }
+        if !recipients.is_empty() {
+            head.captured_receipts()?;
+        }
         Ok((head, projection, started.elapsed()))
     }
 
@@ -2012,10 +2023,18 @@ impl WorkGraph {
             at,
             metadata: if delivery_candidates.is_some() && recipients.is_empty() {
                 Ok(None)
-            } else {
+            } else if recipients.is_empty() {
                 self.metadata_at_current_pin(at, rows.keys().cloned().collect(), recipients)
                     .await
                     .map_err(Arc::new)
+            } else {
+                self.recipient_metadata_at_current_pin(
+                    at,
+                    rows.keys().cloned().collect(),
+                    recipients,
+                )
+                .await
+                .map_err(Arc::new)
             },
             scope: self.scope.clone(),
             rows,
@@ -2028,6 +2047,22 @@ impl WorkGraph {
             question_words: HashMap::new(),
             diagnostics: self.read_diagnostics(),
         })
+    }
+
+    async fn recipient_metadata_at_current_pin(
+        &self,
+        at: Snapshot,
+        items: Vec<NodeId>,
+        recipients: &[String],
+    ) -> Result<Option<Arc<CapturedReceipts>>, WorkError> {
+        let (current, metadata) = self
+            .storage
+            .work_receipts_metadata_at_current_pin(&self.scope, Some(at), Some(&items), recipients)
+            .await?;
+        if current != at {
+            return Err(WorkError::CurrentMetadataPinChanged { at, current });
+        }
+        Ok(metadata.map(|metadata| Arc::new(metadata.into())))
     }
 
     async fn metadata_at_current_pin(

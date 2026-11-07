@@ -1439,6 +1439,9 @@ pub enum WorkError {
     /// Current metadata has no historical interpretation at this graph pin.
     #[error("current receipt and notice metadata unavailable at graph snapshot {at:?}")]
     CurrentMetadataUnavailable { at: Snapshot },
+    /// The atomic capture observed a different graph pin, so its reader must start again.
+    #[error("receipt capture at {at:?} was invalidated by graph snapshot {current:?}")]
+    CurrentMetadataPinChanged { at: Snapshot, current: Snapshot },
     /// These records must use the current metadata write path.
     #[error("{kind:?} is metadata, not a graph node")]
     MetadataOnlyKind { kind: WorkNodeKind },

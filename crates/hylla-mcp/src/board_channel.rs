@@ -937,6 +937,8 @@ pub(crate) struct Watcher {
     sent: HashSet<NodeId>,
     rows_read: usize,
     view: Option<WorkHead>,
+    /// A failed capture invalidates retained events without completing any sample.
+    capture_invalidated: bool,
     #[cfg(test)]
     stages_us: [u128; 3],
     /// When this session last marked its name as still connected.
@@ -1019,6 +1021,7 @@ impl Watcher {
             sent: HashSet::new(),
             rows_read: 0,
             view: None,
+            capture_invalidated: false,
             #[cfg(test)]
             stages_us: [0; 3],
             marked: None,
@@ -1163,6 +1166,7 @@ impl Watcher {
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = ()>,
     {
+        self.capture_invalidated = false;
         // Sample before reading. A commit during any read then invalidates the
         // next tick, rather than being mistaken for state already processed.
         let settings_token = match &self.settings {
@@ -1215,10 +1219,18 @@ impl Watcher {
                 vec![self.channel.author.as_str().to_owned()],
             ),
         };
-        let (mut head, projection, hydration) = self
+        let (mut head, projection, hydration) = match self
             .work
             .recipient_head_cached_at(&names, written, self.view.as_ref())
-            .await?;
+            .await
+        {
+            Ok(captured) => captured,
+            Err(WorkError::CurrentMetadataPinChanged { .. }) => {
+                self.capture_invalidated = true;
+                return Ok(Vec::new());
+            }
+            Err(error) => return Err(error.into()),
+        };
         #[cfg(test)]
         {
             self.stages_us[0] = projection.as_micros();
@@ -1314,11 +1326,12 @@ impl Watcher {
         ),
         fresh: Vec<ChannelEvent>,
     ) {
-        if (
-            self.last,
-            self.eligibility_completed,
-            self.metadata_completed,
-        ) != before
+        if self.capture_invalidated
+            || (
+                self.last,
+                self.eligibility_completed,
+                self.metadata_completed,
+            ) != before
             || !fresh.is_empty()
         {
             *pending = fresh;
@@ -2164,6 +2177,273 @@ mod tests {
             before_settings,
             "idle dispatches no settings connection queries; token SQL is excluded"
         );
+    }
+
+    #[tokio::test]
+    async fn polling_gate_capture_drift_discards_pending_and_recovers_next_tick() {
+        for capture in [1, 2] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let reader = work(&dir).await;
+            let rival = work(&dir).await;
+            let held = card(&rival, "held", "developer", &["orchestrator"]).await;
+            let storage = Arc::new(crate::testing::Faulty::over(Arc::clone(reader.storage())));
+            let wrapped = Arc::new(
+                WorkGraph::from_storage(storage.clone())
+                    .await
+                    .expect("reader"),
+            );
+            let mut watcher = Watcher::start(channel(None), wrapped, None);
+            let mut pending = watcher.poll().await.expect("retain replay");
+            assert_eq!(pending.len(), 1);
+            let before = (
+                watcher.last,
+                watcher.eligibility_completed,
+                watcher.metadata_completed,
+            );
+            let work_completed = watcher.work_completed;
+            let rows_read = watcher.rows_read;
+            let trigger = card(&rival, "trigger", "developer", &["orchestrator"]).await;
+            let committed = Arc::new(std::sync::Mutex::new(None));
+            let output = Arc::clone(&committed);
+            let held_id = held.id.clone();
+            *storage.before_metadata_capture.lock().unwrap() = Some((
+                capture,
+                Box::pin(async move {
+                    rival
+                        .record_receipts(
+                            &[held_id],
+                            &author("orchestrator"),
+                            ReceiptStage::Received,
+                        )
+                        .await
+                        .expect("ack on second connection");
+                    let new = card(&rival, "boundary", "developer", &["orchestrator"]).await;
+                    *output.lock().unwrap() = Some(new.id);
+                    Ok(())
+                }),
+            ));
+            let fresh = watcher.poll().await.expect("drift does not end watcher");
+            assert!(fresh.is_empty(), "failed capture must publish no events");
+            assert!(
+                watcher.capture_invalidated,
+                "capture {capture} must detect drift"
+            );
+            assert!(committed.lock().unwrap().is_some(), "boundary hook ran");
+            assert_eq!(
+                (
+                    watcher.last,
+                    watcher.eligibility_completed,
+                    watcher.metadata_completed
+                ),
+                before
+            );
+            assert_eq!(watcher.work_completed, work_completed);
+            assert_eq!(watcher.rows_read, rows_read);
+            assert_eq!(watcher.view.as_ref().unwrap().at(), before.0.unwrap());
+            watcher.replace_pending(&mut pending, before, fresh);
+            assert!(pending.is_empty(), "no retained stale event may be sent");
+            assert!(
+                watcher.sent.is_empty(),
+                "discarded events write no delivery receipt"
+            );
+            let next = watcher.poll().await.expect("declared next tick recovers");
+            let ids: HashSet<_> = next.iter().map(|event| event.item.clone()).collect();
+            assert_eq!(
+                ids,
+                HashSet::from([trigger.id, committed.lock().unwrap().clone().unwrap()])
+            );
+            assert!(
+                !ids.contains(&held.id),
+                "acknowledged held item stays withheld"
+            );
+            let stable = watcher.read_calls;
+            assert!(watcher.poll().await.expect("unchanged tick").is_empty());
+            assert_eq!(watcher.read_calls.head, stable.head);
+        }
+    }
+
+    #[tokio::test]
+    async fn polling_gate_same_pin_missing_metadata_stays_loud() {
+        for capture in [1, 2] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let reader = work(&dir).await;
+            card(&reader, "waiting", "developer", &["orchestrator"]).await;
+            let storage = Arc::new(crate::testing::Faulty::over(Arc::clone(reader.storage())));
+            let wrapped = Arc::new(
+                WorkGraph::from_storage(storage.clone())
+                    .await
+                    .expect("reader"),
+            );
+            let mut watcher = Watcher::start(channel(None), wrapped, None);
+            let pin = reader.high_water().await.expect("pin");
+            *storage.missing_metadata_capture.lock().unwrap() = Some(capture);
+            let error = watcher
+                .poll()
+                .await
+                .expect_err("same-pin absence is not capture drift");
+            assert!(
+                matches!(error,
+                    BoardChannelError::Work(WorkError::CurrentMetadataUnavailable { at }) if at == pin
+                ),
+                "{error:?}"
+            );
+            assert_eq!(reader.high_water().await.expect("same pin"), pin);
+            assert!(watcher.last.is_none());
+            assert!(watcher.work_completed.is_none());
+            assert!(watcher.eligibility_completed.is_none());
+            assert!(watcher.metadata_completed.is_none());
+            assert_eq!(watcher.poll().await.expect("accepted control").len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn polling_gate_run_capture_drift_survives_to_next_declared_tick() {
+        for capture in [1, 2] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let reader = work(&dir).await;
+            let rival = work(&dir).await;
+            let mut held = Vec::new();
+            for key in ["held-a", "held-b", "held-c"] {
+                held.push(card(&rival, key, "developer", &["orchestrator"]).await.id);
+            }
+            rival
+                .record_receipts(&held, &author("orchestrator"), ReceiptStage::Delivered)
+                .await
+                .expect("replay fixture receipts");
+            let storage = Arc::new(crate::testing::Faulty::over(Arc::clone(reader.storage())));
+            let wrapped = Arc::new(
+                WorkGraph::from_storage(storage.clone())
+                    .await
+                    .expect("reader"),
+            );
+            let interval = Duration::from_millis(100);
+            let watcher = Watcher::start(
+                BoardChannel::new(interval, author("orchestrator"), None),
+                wrapped,
+                None,
+            );
+            let (running, mut client) = crate::tests_session_end::served().await;
+            let mut watch = Box::pin(watcher.run(running.peer().clone()));
+            let exercise = async {
+                let first = client.line().await.expect("first replay");
+                assert_eq!(first["method"], CHANNEL_METHOD);
+                // Replays yield after one item, leaving two events in the real run loop.
+                let (committed_tx, committed_rx) = tokio::sync::oneshot::channel();
+                let ids = held.clone();
+                *storage.before_metadata_capture.lock().unwrap() = Some((
+                    capture,
+                    Box::pin(async move {
+                        rival
+                            .record_receipts(&ids, &author("orchestrator"), ReceiptStage::Received)
+                            .await
+                            .expect("ack on second SQLite handle");
+                        let next = card(&rival, "next-tick", "developer", &["orchestrator"]).await;
+                        committed_tx
+                            .send((next.id, tokio::time::Instant::now()))
+                            .expect("observer");
+                        Ok(())
+                    }),
+                ));
+                // A graph change forces both candidate and final capture paths.
+                let trigger = card(&reader, "trigger", "developer", &["orchestrator"]).await;
+                let (next, invalidated_at) = committed_rx.await.expect("capture boundary reached");
+                let event = client
+                    .line()
+                    .await
+                    .expect("next declared tick processes work");
+                let elapsed = invalidated_at.elapsed();
+                assert!(
+                    elapsed >= interval,
+                    "invalid attempt emitted a stale queued event: {event}"
+                );
+                assert!(
+                    elapsed < interval * 4,
+                    "recovery exceeded declared cadence: {elapsed:?}"
+                );
+                assert_eq!(event["method"], CHANNEL_METHOD);
+                assert!(
+                    !held
+                        .iter()
+                        .any(|id| event["params"]["meta"]["item_id"] == id.to_string()),
+                    "acknowledged replay escaped the retained queue: {event}"
+                );
+                let second = client.line().await.expect("both new items processed");
+                let delivered: HashSet<_> = [event, second]
+                    .into_iter()
+                    .map(|event| {
+                        event["params"]["meta"]["item_id"]
+                            .as_str()
+                            .expect("item id")
+                            .to_owned()
+                    })
+                    .collect();
+                assert_eq!(
+                    delivered,
+                    HashSet::from([next.to_string(), trigger.id.to_string()])
+                );
+                assert!(held.iter().all(|id| !delivered.contains(&id.to_string())));
+            };
+            tokio::select! {
+                result = &mut watch => panic!("watcher ended during capture recovery: {result:?}"),
+                result = tokio::time::timeout(Duration::from_secs(10), exercise) => {
+                    result.expect("bounded real transport recovery");
+                }
+            }
+            // This bounded recovery test owns the watcher future. Drop it after the exercise:
+            // a quiet watcher observes transport closure only on a send, so this fixture does
+            // not claim that peer shutdown alone makes every watcher return.
+            drop(watch);
+            running.cancellation_token().cancel();
+            running.waiting().await.expect("transport shutdown");
+        }
+    }
+
+    #[tokio::test]
+    async fn polling_gate_capture_storage_error_stays_loud() {
+        for capture in [1, 2] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let reader = work(&dir).await;
+            card(&reader, "waiting", "developer", &["orchestrator"]).await;
+            let storage = Arc::new(crate::testing::Faulty::over(Arc::clone(reader.storage())));
+            let wrapped = Arc::new(
+                WorkGraph::from_storage(storage.clone())
+                    .await
+                    .expect("reader"),
+            );
+            let mut watcher = Watcher::start(channel(None), wrapped, None);
+            *storage.before_metadata_capture.lock().unwrap() = Some((
+                capture,
+                Box::pin(async {
+                    Err(hylla_storage::StorageError::ReadOnlyView {
+                        method: "capture-control",
+                    })
+                }),
+            ));
+            let error = match watcher.poll().await {
+                Err(BoardChannelError::Work(error)) => error,
+                _ => panic!("storage error must end the watcher"),
+            };
+            match error {
+                WorkError::Storage(hylla_storage::StorageError::ReadOnlyView { method }) => {
+                    assert_eq!(method, "capture-control");
+                }
+                WorkError::MetadataRead { source } => assert!(matches!(
+                    source.as_ref(),
+                    WorkError::Storage(hylla_storage::StorageError::ReadOnlyView {
+                        method: "capture-control"
+                    })
+                )),
+                other => panic!("wrong error: {other:?}"),
+            }
+            assert!(!watcher.capture_invalidated);
+            assert!(watcher.last.is_none());
+            assert!(watcher.work_completed.is_none());
+            assert!(watcher.metadata_completed.is_none());
+            assert_eq!(
+                watcher.poll().await.expect("unchanged pin control").len(),
+                1
+            );
+        }
     }
 
     #[tokio::test]

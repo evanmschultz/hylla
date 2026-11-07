@@ -307,6 +307,15 @@ pub(crate) struct Faulty {
     /// A writer at one selected payload read can change settings between pending batches.
     pub(crate) before_selected_node:
         std::sync::Mutex<Option<(NodeId, futures::future::BoxFuture<'static, ()>)>>,
+    /// Missing metadata at an unchanged pin must remain a loud adapter failure.
+    pub(crate) missing_metadata_capture: std::sync::Mutex<Option<usize>>,
+    /// One selected atomic capture can wait for a second connection's commit.
+    pub(crate) before_metadata_capture: std::sync::Mutex<
+        Option<(
+            usize,
+            futures::future::BoxFuture<'static, Result<(), StorageError>>,
+        )>,
+    >,
 }
 
 /// A call armed by a test and taken by the first read that reaches it, so the
@@ -336,6 +345,8 @@ impl Faulty {
             bulk_reads: std::sync::atomic::AtomicUsize::new(0),
             tracked_node_reads: std::sync::Mutex::new(None),
             before_selected_node: std::sync::Mutex::new(None),
+            before_metadata_capture: std::sync::Mutex::new(None),
+            missing_metadata_capture: std::sync::Mutex::new(None),
         }
     }
 }
@@ -843,9 +854,39 @@ impl Storage for Faulty {
         items: Option<&[NodeId]>,
         recipients: &[String],
     ) -> Result<(Snapshot, Option<hylla_storage::WorkCurrentMetadata>), StorageError> {
-        self.inner
+        let hook = {
+            let mut armed = self.before_metadata_capture.lock().unwrap();
+            match armed.as_mut() {
+                Some((remaining, _)) if *remaining > 1 => {
+                    *remaining -= 1;
+                    None
+                }
+                Some(_) => armed.take().map(|(_, hook)| hook),
+                None => None,
+            }
+        };
+        if let Some(hook) = hook {
+            hook.await?;
+        }
+        let (current, metadata) = self
+            .inner
             .work_receipts_metadata_at_current_pin(scope, at, items, recipients)
-            .await
+            .await?;
+        let missing = {
+            let mut armed = self.missing_metadata_capture.lock().unwrap();
+            match armed.as_mut() {
+                Some(remaining) if *remaining > 1 => {
+                    *remaining -= 1;
+                    false
+                }
+                Some(_) => {
+                    armed.take();
+                    true
+                }
+                None => false,
+            }
+        };
+        Ok((current, if missing { None } else { metadata }))
     }
 
     async fn work_receipts_metadata(
