@@ -831,7 +831,9 @@ pub const REGISTRY: &[ToolSpec] = &[
                   begins), vector (nearest meaning, only cards at or above the model's declared \
                   similarity threshold) or mixed (both, fused by the declared keyword and vector \
                   weights). Each card says why it matched. Every match is returned unless limit \
-                  pages them; filtered counts what was left out.",
+                  pages them; filtered counts what was left out, except a keyword hit only on a \
+                  row's stored metadata (such as its author, recipients or ids), which is neither returned nor \
+                  counted.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -945,7 +947,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_card_history",
-        summary: "Orch-only: every stored version of a board card, oldest first, with who wrote each and the write it was made at.",
+        summary: "Orch-only: a board card's stored versions, oldest first, with who wrote each and the write it was made at. A version whose column is private is left out whole, and withheld counts what this read left out. Privacy is the column's flag read now: a column made public later shows its old versions, and withheld 0 does not mean nothing private was ever written.",
         category: ToolCategory::Work,
         mutating: false,
         authority: AuthorityClass::Sm,
@@ -993,7 +995,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_card_delete",
-        summary: "Orch-only: deletes a board card with its comments, questions, answers and outcomes. No board read returns them afterwards; their history stays readable at earlier snapshots. Refused while another card or node points at the card or its thread, and as drift when the card's version or thread is not the one the caller read.",
+        summary: "Orch-only: deletes a board card with its comments, questions, answers and outcomes. No board read returns them afterwards; their history stays readable at earlier snapshots. Refused while another card or node points at the card or its thread. Refused as drift when the card changed since the caller read it, or the thread leaves out an entry. Refused by its own code for a version the card never had, or a thread naming an entry twice, naming one not on the card, or empty while the card has entries.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
