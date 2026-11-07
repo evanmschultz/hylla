@@ -657,6 +657,8 @@ async fn seed_shipped(settings: &SettingsDb) -> Result<(), BoxError> {
     settings.seed_default_board_sync().await?;
     // Insert-if-absent: how long a session stays in the recipient picker.
     settings.seed_default_board_sessions().await?;
+    // Insert-if-absent: without it a person's move hands no agent its work.
+    settings.seed_default_board_queue().await?;
     Ok(())
 }
 
@@ -891,6 +893,29 @@ mod tests {
         fn make_writer(&self) -> Self::Writer {
             self.clone()
         }
+    }
+
+    /// This host declares the board's queue as it declares its sessions, so a person's
+    /// move here hands work over as it does on every other host, and a person's own
+    /// declaration outlives a restart. The control is a store this host never seeded.
+    #[tokio::test]
+    async fn the_startup_seed_declares_the_boards_sessions_and_queue() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        assert_eq!(settings.board_queue().await.expect("read"), None, "control");
+        seed_shipped(&settings).await.expect("first start");
+        assert!(settings.board_sessions().await.expect("read").is_some());
+        let mut queue = settings
+            .board_queue()
+            .await
+            .expect("read")
+            .expect("declared");
+        queue.quiet_seconds += 60;
+        settings
+            .setting_set("board.queue", &serde_json::to_value(&queue).expect("json"))
+            .await
+            .expect("the person's edit");
+        seed_shipped(&settings).await.expect("restart");
+        assert_eq!(settings.board_queue().await.expect("read"), Some(queue));
     }
 
     /// A restart over a kept language-server edit and a kept route edit names both at WARN,
