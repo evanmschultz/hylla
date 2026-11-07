@@ -61,6 +61,119 @@ fn card(key: &str) -> NewCard {
 }
 
 #[tokio::test]
+async fn selected_card_keeps_reveal_provenance_outside_delivery_candidates() {
+    use hylla_work::{Board, BoardChange, ReceiptStage};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let settings = hylla_settings::SettingsDb::open_in_memory()
+        .await
+        .expect("settings");
+    let declared = hylla_work::board_columns(&settings)
+        .await
+        .expect("columns")
+        .declared()
+        .expect("declared");
+    let mut input = card("revealed-support");
+    input.author = who(hylla_work::DEVELOPER);
+    input.column = "drafts".into();
+    input.to = vec!["reader".into()];
+    let item = work.create_card(input, &declared).await.expect("draft");
+    Board::new(&work, &settings)
+        .place(&item, &who(hylla_work::DEVELOPER), "ready", None)
+        .await
+        .expect("reveal");
+    let outcome = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Outcome,
+                key: "reveal-outcome".into(),
+                author: who("orch"),
+                body: "Full outcome rendering text".into(),
+                to: Vec::new(),
+            },
+            &[(WorkEdgeKind::On, item.id.clone())],
+        )
+        .await
+        .expect("outcome");
+    let pin = work.high_water().await.expect("pin");
+    let full = work.head_at(pin).await.expect("full head");
+    let thread = work
+        .card_thread_head_at(&item.id, pin)
+        .await
+        .expect("thread with outcome and reveal");
+    assert_eq!(
+        thread.node(&outcome.id).expect("outcome").body,
+        outcome.body
+    );
+    let reveal = full
+        .sources_into(&item.id, WorkEdgeKind::On)
+        .into_iter()
+        .find(|id| {
+            matches!(
+                full.node(id).expect("line").change,
+                Some(BoardChange::Moved { revealed: true, .. })
+            )
+        })
+        .expect("reveal id");
+    work.record_receipt(&reveal, &who("reader"), ReceiptStage::Received)
+        .await
+        .expect("received");
+    let later = work.high_water().await.expect("later pin");
+    let ordinary = work
+        .create_card(
+            NewCard {
+                key: "no-reveal-control".into(),
+                author: who("writer"),
+                title: "Ordinary".into(),
+                column: "ready".into(),
+                body: "ordinary body".into(),
+                to: vec!["reader".into()],
+            },
+            &declared,
+        )
+        .await
+        .expect("ordinary control");
+    let control = work
+        .recipient_items_head_at(
+            vec![ordinary.id.clone()],
+            work.high_water().await.expect("control pin"),
+        )
+        .await
+        .expect("control head");
+    assert!(control.is_delivery_candidate(&ordinary.id));
+    assert!(
+        control
+            .sources_into(&ordinary.id, WorkEdgeKind::On)
+            .is_empty()
+    );
+    for pin in [pin, later] {
+        // Selecting the card alone models a page or internal batch that excludes its reveal.
+        let selected = work
+            .recipient_items_head_at(vec![item.id.clone()], pin)
+            .await
+            .expect("selected head");
+        assert!(selected.is_delivery_candidate(&item.id));
+        assert!(!selected.is_delivery_candidate(&reveal));
+        assert!(
+            selected
+                .sources_into(&item.id, WorkEdgeKind::On)
+                .contains(&reveal)
+        );
+        let line = selected.node(&reveal).expect("same-pin provenance");
+        assert!(matches!(
+            line.change,
+            Some(BoardChange::Moved { revealed: true, .. })
+        ));
+        assert_eq!(line.to, vec!["reader".to_owned()]);
+        assert_eq!(line.body, full.node(&reveal).expect("full reveal").body);
+        assert!(
+            !line.body.is_empty(),
+            "provenance retains its rendering text"
+        );
+    }
+}
+
+#[tokio::test]
 async fn node_version_at_keeps_identity_and_history_at_each_pin_after_reopen() {
     let dir = tempfile::tempdir().unwrap();
     let work = open(&dir).await;

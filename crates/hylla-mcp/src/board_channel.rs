@@ -1891,6 +1891,251 @@ mod tests {
         );
     }
 
+    /// Long enough that the run loop hands every due item in one batch, so a failure on
+    /// the second send meets an unrecorded first one rather than a tick that already
+    /// recorded it alone.
+    const ONE_BATCH_TICK: Duration = Duration::from_millis(200);
+
+    /// The client accepts one complete notification, then refuses the next write.
+    struct LateFailureTransport {
+        writes: tokio::sync::mpsc::UnboundedSender<serde_json::Value>,
+        attempted: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl rmcp::transport::Transport<RoleServer> for LateFailureTransport {
+        type Error = std::io::Error;
+
+        fn send(
+            &mut self,
+            item: rmcp::service::TxJsonRpcMessage<RoleServer>,
+        ) -> impl std::future::Future<Output = Result<(), Self::Error>> + Send + 'static {
+            let attempt = self
+                .attempted
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let writes = self.writes.clone();
+            async move {
+                if attempt == 0 {
+                    writes
+                        .send(serde_json::to_value(item).expect("wire notification"))
+                        .expect("client holds its receiver");
+                    Ok(())
+                } else {
+                    Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+                }
+            }
+        }
+
+        async fn receive(&mut self) -> Option<rmcp::service::RxJsonRpcMessage<RoleServer>> {
+            std::future::pending().await
+        }
+
+        async fn close(&mut self) -> Result<(), Self::Error> {
+            Ok(())
+        }
+    }
+
+    /// The client accepts one complete notification; the next write never completes and
+    /// the input stream ends, so the service loop quits and the peer sees the transport
+    /// closed with that write still unsent.
+    struct ClosingTransport {
+        writes: tokio::sync::mpsc::UnboundedSender<serde_json::Value>,
+        attempted: Arc<std::sync::atomic::AtomicUsize>,
+        closed: Arc<tokio::sync::Notify>,
+    }
+
+    impl rmcp::transport::Transport<RoleServer> for ClosingTransport {
+        type Error = std::io::Error;
+
+        fn send(
+            &mut self,
+            item: rmcp::service::TxJsonRpcMessage<RoleServer>,
+        ) -> impl std::future::Future<Output = Result<(), Self::Error>> + Send + 'static {
+            let attempt = self
+                .attempted
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let writes = self.writes.clone();
+            if attempt > 0 {
+                self.closed.notify_one();
+            }
+            async move {
+                if attempt == 0 {
+                    writes
+                        .send(serde_json::to_value(item).expect("wire notification"))
+                        .expect("client holds its receiver");
+                    Ok(())
+                } else {
+                    std::future::pending().await
+                }
+            }
+        }
+
+        async fn receive(&mut self) -> Option<rmcp::service::RxJsonRpcMessage<RoleServer>> {
+            self.closed.notified().await;
+            None
+        }
+
+        async fn close(&mut self) -> Result<(), Self::Error> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn late_send_failure_keeps_only_the_successful_prefix_delivered() {
+        let dir = tempfile::tempdir().expect("owned fixture");
+        let work = work(&dir).await;
+        let on = card(&work, "late-parent", "developer", &[]).await;
+        let mut items = Vec::new();
+        for key in ["late-a", "late-b", "late-c"] {
+            items.push(comment(&work, &on, key, "developer", &["orchestrator"]).await);
+        }
+        let watcher = Watcher::start(
+            BoardChannel::new(ONE_BATCH_TICK, author("orchestrator"), None),
+            Arc::clone(&work),
+            None,
+        );
+        let corpus = hylla_storage_sqlite::SqliteStorage::open_in_memory()
+            .await
+            .expect("corpus");
+        let server = crate::HyllaServer::new(crate::ScopeBinding::unrestricted(), Arc::new(corpus));
+        let (writes, mut reads) = tokio::sync::mpsc::unbounded_channel();
+        let attempted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let running = rmcp::service::serve_directly(
+            server,
+            LateFailureTransport {
+                writes,
+                attempted: Arc::clone(&attempted),
+            },
+            None,
+        );
+        let revision = work.metadata_revision().await.expect("metadata revision");
+        let result =
+            tokio::time::timeout(Duration::from_secs(5), watcher.run(running.peer().clone()))
+                .await
+                .expect("watcher terminates");
+        assert!(
+            matches!(
+                result,
+                Err(BoardChannelError::Send(ServiceError::TransportSend(_)))
+            ),
+            "{result:?}"
+        );
+        let forwarded = reads.recv().await.expect("A reached the client");
+        assert_eq!(forwarded["method"], CHANNEL_METHOD);
+        assert_eq!(forwarded["params"]["meta"]["item_id"], items[0].id.as_str());
+        assert_eq!(
+            attempted.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "C must not be attempted"
+        );
+        assert!(reads.try_recv().is_err(), "only A was forwarded");
+        running.cancel().await.expect("end owned service");
+        assert_eq!(
+            work.metadata_revision().await.expect("metadata revision") - revision,
+            1,
+            "successful prefix is one receipt batch"
+        );
+        let mut next = Watcher::start(channel(None), Arc::clone(&work), None);
+        let events = next.poll().await.expect("reconnect");
+        assert_eq!(events.len(), 3, "Delivered is not Received");
+        for (index, item) in items.iter().enumerate() {
+            let event = events
+                .iter()
+                .find(|event| event.item == item.id)
+                .expect("still due");
+            assert_eq!(event.replay, index == 0, "only A has a Delivered receipt");
+        }
+        work.record_receipt(
+            &items[0].id,
+            &author("orchestrator"),
+            ReceiptStage::Received,
+        )
+        .await
+        .expect("ack A");
+        let mut acknowledged = Watcher::start(channel(None), work, None);
+        let events = acknowledged.poll().await.expect("after ack");
+        assert_eq!(events.len(), 2);
+        assert!(
+            events
+                .iter()
+                .all(|event| event.item != items[0].id && !event.replay)
+        );
+    }
+
+    #[tokio::test]
+    async fn closed_send_flushes_the_successful_prefix_before_returning() {
+        let dir = tempfile::tempdir().expect("owned fixture");
+        let work = work(&dir).await;
+        let item = card(&work, "closed-prefix", "developer", &["orchestrator"]).await;
+        let unsent = comment(
+            &work,
+            &item,
+            "closed-unsent",
+            "developer",
+            &["orchestrator"],
+        )
+        .await;
+        let watcher = Watcher::start(
+            BoardChannel::new(ONE_BATCH_TICK, author("orchestrator"), None),
+            Arc::clone(&work),
+            None,
+        );
+        let corpus = hylla_storage_sqlite::SqliteStorage::open_in_memory()
+            .await
+            .expect("corpus");
+        let server = crate::HyllaServer::new(crate::ScopeBinding::unrestricted(), Arc::new(corpus));
+        let (writes, mut reads) = tokio::sync::mpsc::unbounded_channel();
+        let attempted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let running = rmcp::service::serve_directly(
+            server,
+            ClosingTransport {
+                writes,
+                attempted: Arc::clone(&attempted),
+                closed: Arc::new(tokio::sync::Notify::new()),
+            },
+            None,
+        );
+        let revision = work.metadata_revision().await.expect("metadata revision");
+        let result =
+            tokio::time::timeout(Duration::from_secs(15), watcher.run(running.peer().clone()))
+                .await
+                .expect("watcher terminates");
+        assert!(
+            result.is_ok(),
+            "a closed transport is a normal end: {result:?}"
+        );
+        let forwarded = reads.recv().await.expect("the card reached the client");
+        assert_eq!(forwarded["method"], CHANNEL_METHOD);
+        assert_eq!(forwarded["params"]["meta"]["item_id"], item.id.as_str());
+        assert_eq!(
+            attempted.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "the comment was attempted and never completed"
+        );
+        assert!(reads.try_recv().is_err(), "only the card was forwarded");
+        running.cancel().await.expect("end owned service");
+        assert_eq!(
+            work.metadata_revision().await.expect("metadata revision") - revision,
+            1,
+            "the sent prefix is flushed as one receipt batch"
+        );
+        let mut next = Watcher::start(channel(None), work, None);
+        let replay = next.poll().await.expect("reconnect");
+        assert_eq!(replay.len(), 2, "Delivered is not Received: {replay:?}");
+        let sent = replay
+            .iter()
+            .find(|event| event.item == item.id)
+            .expect("sent card still due");
+        assert!(sent.replay, "the sent card has a Delivered receipt");
+        let pending = replay
+            .iter()
+            .find(|event| event.item == unsent.id)
+            .expect("unsent comment still due");
+        assert!(
+            !pending.replay,
+            "the unsent comment must not be marked Delivered"
+        );
+    }
+
     #[tokio::test]
     async fn delivered_batch_has_one_committed_snapshot() {
         let dir = tempfile::tempdir().expect("owned fixture");
@@ -3744,10 +3989,46 @@ mod tests {
             .place(&draft, &developer, "ready", None)
             .await
             .expect("sent");
-        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), Some(settings));
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), Some(settings.clone()));
         let events = take(&mut watcher).await;
-        let kinds: Vec<&str> = events.iter().map(|e| e.meta["kind"].as_str()).collect();
-        assert_eq!(events.len(), 1, "told more than once: {kinds:?} {events:?}");
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].meta["kind"], "board_change");
+        assert_eq!(events[0].meta["action"], "moved");
+        assert_eq!(
+            events[0].content,
+            "developer changed idea \"An idea\":\nMoved from Drafts to Ready.\n\nAn idea\nthe draft text"
+        );
+        let reveal = events[0].item.clone();
+        let mut replay = Watcher::start(channel(None), Arc::clone(&work), Some(settings.clone()));
+        let replayed = take(&mut replay).await;
+        assert_eq!(replayed.len(), 1, "{replayed:?}");
+        assert_eq!(replayed[0].item, reveal);
+        work.record_receipt(&reveal, &author("orchestrator"), ReceiptStage::Received)
+            .await
+            .expect("received reveal only");
+        let mut fresh = Watcher::start(channel(None), Arc::clone(&work), Some(settings.clone()));
+        assert!(
+            take(&mut fresh).await.is_empty(),
+            "received reveal must not resurrect card"
+        );
+        let comment = work
+            .create_entry(
+                NewWorkNode {
+                    kind: WorkNodeKind::Comment,
+                    key: "later-message".into(),
+                    author: developer,
+                    body: "later ordinary message".into(),
+                    to: names(&["orchestrator"]),
+                },
+                &[(WorkEdgeKind::On, draft.id.clone())],
+                hylla_work::EntryMeta::default(),
+            )
+            .await
+            .expect("later comment");
+        let mut later = Watcher::start(channel(None), Arc::clone(&work), Some(settings));
+        let events = take(&mut later).await;
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].item, comment.id);
     }
 
     /// The person's unsent comment, naming the orchestrator, is the person's

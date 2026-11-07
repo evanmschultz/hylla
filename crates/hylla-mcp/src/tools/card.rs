@@ -10516,6 +10516,136 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pending_pages_never_resurrect_a_revealed_card() {
+        let dir = tempfile::tempdir().expect("fixture");
+        let work = work_graph(&dir).await;
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
+        let declared = hylla_work::board_columns(&settings)
+            .await
+            .expect("columns")
+            .declared()
+            .expect("declared");
+        let developer = Author::new("developer").expect("author");
+        let draft = work
+            .create_card(
+                hylla_work::NewCard {
+                    key: "paged-reveal".into(),
+                    author: developer.clone(),
+                    title: "Paged reveal".into(),
+                    column: "drafts".into(),
+                    body: "whole draft".into(),
+                    to: vec!["reader".into()],
+                },
+                &declared,
+            )
+            .await
+            .expect("draft");
+        hylla_work::Board::new(&work, &settings)
+            .place(&draft, &developer, "ready", None)
+            .await
+            .expect("reveal");
+        let head = work
+            .head_at(work.high_water().await.expect("pin"))
+            .await
+            .expect("head");
+        let reveal = head
+            .sources_into(&draft.id, WorkEdgeKind::On)
+            .into_iter()
+            .find(|id| {
+                matches!(
+                    head.node(id).expect("line").change,
+                    Some(hylla_work::BoardChange::Moved { revealed: true, .. })
+                )
+            })
+            .expect("reveal id");
+        let ordinary = work
+            .create_card(
+                hylla_work::NewCard {
+                    key: "ordinary-addressed-card".into(),
+                    author: developer.clone(),
+                    title: "Ordinary card".into(),
+                    column: "ready".into(),
+                    body: "no matching reveal".into(),
+                    to: vec!["reader".into()],
+                },
+                &declared,
+            )
+            .await
+            .expect("ordinary addressed card");
+        let mut expected =
+            std::collections::BTreeSet::from([reveal.to_string(), ordinary.id.to_string()]);
+        for index in 0..3 {
+            let comment = work
+                .create(
+                    NewWorkNode {
+                        kind: WorkNodeKind::Comment,
+                        key: format!("paged-control-{index}"),
+                        author: developer.clone(),
+                        body: "ordinary addressed message".into(),
+                        to: vec!["reader".into()],
+                    },
+                    &[(WorkEdgeKind::On, draft.id.clone())],
+                )
+                .await
+                .expect("comment");
+            expected.insert(comment.id.to_string());
+        }
+        let bound = server(Some(work), None).await.with_board_channel(
+            crate::board_channel::BoardChannel::new(
+                std::time::Duration::from_millis(1),
+                Author::new("reader").expect("reader"),
+                None,
+            ),
+        );
+        for received in [false, true] {
+            if received {
+                bound
+                    .work_for("test")
+                    .expect("work")
+                    .record_receipt(
+                        &reveal,
+                        &Author::new("reader").expect("reader"),
+                        hylla_work::ReceiptStage::Received,
+                    )
+                    .await
+                    .expect("received reveal only");
+                expected.remove(&reveal.to_string());
+            }
+            let mut cursor = None;
+            let mut seen = std::collections::BTreeSet::new();
+            loop {
+                let page = bound
+                    .run_board_pending(BoardPendingParams {
+                        limit: Some(1),
+                        cursor,
+                    })
+                    .await
+                    .expect("page");
+                assert!(
+                    !page.truncated || page.items.len() == 1,
+                    "underfilled truncated page"
+                );
+                for item in page.items {
+                    assert_ne!(
+                        item.item_id,
+                        draft.id.to_string(),
+                        "whole-card reveal already carries the card"
+                    );
+                    assert!(seen.insert(item.item_id), "duplicate page item");
+                }
+                if !page.truncated {
+                    break;
+                }
+                cursor = page.next_cursor;
+                assert!(cursor.is_some());
+            }
+            assert_eq!(seen, expected);
+        }
+    }
+
+    #[tokio::test]
     async fn pending_page_hydrates_only_until_eligible_lookahead() {
         let dir = tempfile::tempdir().expect("fixture");
         let work = work_graph(&dir).await;
