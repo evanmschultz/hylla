@@ -420,7 +420,7 @@ async fn run_on(s: &Stores, args: BoardArgs) -> anyhow::Result<BoardReport> {
                 }),
             ))
         }
-        BoardAction::Column { action } => column(&s, &board, action).await,
+        BoardAction::Column { action } => column(s, &board, action).await,
         BoardAction::Archived { shown } => {
             let lane = s.settings.board_archived_lane_set(shown == "show").await?;
             Ok(BoardReport::new(
@@ -458,9 +458,9 @@ async fn run_on(s: &Stores, args: BoardArgs) -> anyhow::Result<BoardReport> {
                 ))
             }
         },
-        BoardAction::Kind { action } => tag(&s, "kind", action).await,
-        BoardAction::Label { action } => tag(&s, "label", action).await,
-        BoardAction::Card { action } => card_change(&s, &board, action).await,
+        BoardAction::Kind { action } => tag(s, "kind", action).await,
+        BoardAction::Label { action } => tag(s, "label", action).await,
+        BoardAction::Card { action } => card_change(s, &board, action).await,
         BoardAction::Order => {
             let order = board.order().await?;
             let mut line = String::new();
@@ -710,8 +710,7 @@ async fn card_change(
                 && let Some(failure) = &report.failure
             {
                 line.push_str(&format!(
-                    "\nSaved. Its meaning search is not ready: {}",
-                    failure
+                    "\nSaved. Its meaning search is not ready: {failure}"
                 ));
             }
             BoardReport::new("card edit", line, result)

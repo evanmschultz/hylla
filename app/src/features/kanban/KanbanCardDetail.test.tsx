@@ -273,7 +273,7 @@ describe("saved meaning-search warnings", () => {
     expect(warning.textContent).toContain("Saved. Meaning search is not ready");
     const details = warning.querySelector("details");
     expect(details?.open).toBe(false);
-    fireEvent.click(screen.getByText("Show meaning-search problems"));
+    fireEvent.click(within(warning).getByText("Show meaning-search status"));
     expect(details?.open).toBe(true);
     expect(warning.textContent).toContain(
       "The declared provider is unavailable.",
