@@ -2,6 +2,12 @@ import type { Page } from "@playwright/test";
 import { AxeBuilder } from "./a11y-scan";
 import { collectBrowserErrors } from "./console-collectors";
 import { expect, test } from "./strict-page";
+import {
+  type IpcPage,
+  installSettingsIpc,
+  reads,
+  SETTINGS_WINDOW,
+} from "./tauri-ipc-mock";
 import { noticesUndeclared } from "./tauri-shell-bridge";
 
 /**
@@ -22,96 +28,52 @@ import { noticesUndeclared } from "./tauri-shell-bridge";
 const BACKEND = process.env.HYLLA_FE_API_ADDR ?? "127.0.0.1:4952";
 
 async function installTauriMock(page: Page): Promise<void> {
-  const notices = noticesUndeclared();
-  await page.addInitScript(
-    ({ backend, notices }) => {
-      const w = window as unknown as {
-        __TAURI_INTERNALS__?: Record<string, unknown>;
-        __TAURI_EVENT_PLUGIN_INTERNALS__?: Record<string, unknown>;
-      };
-      w.__TAURI_INTERNALS__ = w.__TAURI_INTERNALS__ ?? {};
-      w.__TAURI_EVENT_PLUGIN_INTERNALS__ =
-        w.__TAURI_EVENT_PLUGIN_INTERNALS__ ?? {};
-      w.__TAURI_INTERNALS__.metadata = {
-        currentWindow: { label: "settings" },
-        currentWebview: { windowLabel: "settings", label: "settings" },
-      };
-      const base = `http://${backend}`;
-      const get = async (path: string) => {
-        const res = await fetch(`${base}${path}`);
-        if (!res.ok) throw `${res.status} ${await res.text()}`;
-        return res.json();
-      };
-      const callbacks = new Map<number, (data: unknown) => unknown>();
-      w.__TAURI_INTERNALS__.invoke = async (
-        cmd: string,
-        payload?: Record<string, unknown>,
-      ) => {
-        switch (cmd) {
-          case "hylla_board_delivery_settings_get":
-            return (await get("/board_delivery_settings")).settings;
-          case "hylla_kanban_board":
-            return get("/kanban_board");
-          case "hylla_board_search_settings_get":
-            return (await get("/board_search_settings")).settings;
-          case "hylla_board_search_settings_set": {
-            const res = await fetch(`${base}/board_search_settings`, {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify(payload?.settings),
-            });
-            // The command's refusal crosses the IPC boundary as the same
-            // object the devserver answers: its words, kind and field.
-            if (!res.ok) {
-              const text = await res.text();
-              let refusal: unknown;
-              try {
-                refusal = JSON.parse(text);
-              } catch {
-                throw text;
-              }
-              throw refusal;
-            }
-            return res.json();
-          }
-          case "hylla_model_settings_list":
-            return get("/model_settings");
-          case "hylla_attachment_limits_get":
-            return (await get("/attachment_limits")).limits;
-          // The settings store loads on mount.
-          case "hylla_app_store_entries":
-          case "pty_list_shells":
-          case "wsl_list_distros":
-            return [];
-          case "hylla_notices_get":
-            return notices;
-          // The bell reads the notices the desktop keeps; none kept here.
-          case "hylla_bell_list":
-            return [];
-          default:
-            return null;
-        }
-      };
-      w.__TAURI_INTERNALS__.transformCallback = (
-        cb?: (data: unknown) => unknown,
-        once = false,
-      ) => {
-        const id = Math.floor(Math.random() * 2 ** 31);
-        callbacks.set(id, (data: unknown) => {
-          if (once) callbacks.delete(id);
-          return cb?.(data);
-        });
-        return id;
-      };
-      w.__TAURI_INTERNALS__.unregisterCallback = (id: number) =>
-        callbacks.delete(id);
-      w.__TAURI_INTERNALS__.runCallback = (id: number, data: unknown) =>
-        callbacks.get(id)?.(data);
-      w.__TAURI_INTERNALS__.callbacks = callbacks;
-      w.__TAURI_EVENT_PLUGIN_INTERNALS__.unregisterListener = () => {};
+  await installSettingsIpc(page, {
+    origin: `http://${BACKEND}`,
+    answers: {
+      ...SETTINGS_WINDOW,
+      ...reads(
+        "hylla_board_delivery_settings_get",
+        "hylla_kanban_board",
+        "hylla_board_search_settings_get",
+        "hylla_model_settings_list",
+        "hylla_attachment_limits_get",
+      ),
+      // The Board tab's sessions row reads this; `null` is the desktop's
+      // answer when no row is declared, and no assertion here reads that row.
+      hylla_board_sessions_get: { value: null },
+      hylla_app_store_entries: { value: [] },
+      pty_list_shells: { value: [] },
+      wsl_list_distros: { value: [] },
+      hylla_notices_get: { value: noticesUndeclared() },
+      // The bell reads the notices the desktop keeps; none kept here.
+      hylla_bell_list: { value: [] },
     },
-    { backend: BACKEND, notices },
-  );
+  });
+  await page.addInitScript((base: string) => {
+    (window as unknown as IpcPage).__e2eIpc.handle({
+      hylla_board_search_settings_set: async (payload) => {
+        const res = await fetch(`${base}/board_search_settings`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(payload?.settings),
+        });
+        // The command's refusal crosses the IPC boundary as the same
+        // object the devserver answers: its words, kind and field.
+        if (!res.ok) {
+          const text = await res.text();
+          let refusal: unknown;
+          try {
+            refusal = JSON.parse(text);
+          } catch {
+            throw text;
+          }
+          throw refusal;
+        }
+        return res.json();
+      },
+    });
+  }, `http://${BACKEND}`);
 }
 
 async function declared(page: Page): Promise<unknown> {

@@ -1513,6 +1513,14 @@ impl SqliteStorage {
         self.conn.read_timing()
     }
 
+    /// Cumulative writer gate, blocking-pool queue and operation elapsed time.
+    /// A rising queue time shows a write's closure began on the blocking pool;
+    /// a rising operation time shows it ended, whoever still waits for it.
+    #[must_use]
+    pub fn write_timing(&self) -> hylla_sqlite::OperationTimingSnapshot {
+        self.conn.write_timing()
+    }
+
     /// Cumulative reader high-water aggregate statement dispatches, including
     /// nested head reads and retries. Excludes write-side checks and token probes.
     /// Clones share counts; independent opens do not. Saturates at `u64::MAX`.
@@ -1988,6 +1996,18 @@ impl Storage for SqliteStorage {
         ))
     }
 
+    fn node_versions_by_ids_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        Box::pin(futures::StreamExt::map(
+            SqliteStorage::node_versions_by_ids_at(self, scope, ids, at),
+            |row| row.map_err(StorageError::from),
+        ))
+    }
+
     fn work_validation_nodes_at(
         &self,
         scope: &Scope,
@@ -2190,6 +2210,19 @@ impl Storage for SqliteStorage {
     fn node_ids(&self, q: NodeQuery) -> BoxStream<'_, Result<NodeId, StorageError>> {
         Box::pin(futures::StreamExt::map(
             SqliteStorage::node_ids(self, q),
+            |r| r.map_err(StorageError::from),
+        ))
+    }
+
+    // Overrides the trait's whole-scope default: the primary key leads with the
+    // id inside a scope, so this seeks the range and never touches another row.
+    fn open_nodes_with_id_prefix(
+        &self,
+        scope: &Scope,
+        prefix: &str,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        Box::pin(futures::StreamExt::map(
+            SqliteStorage::open_nodes_with_id_prefix(self, scope, prefix),
             |r| r.map_err(StorageError::from),
         ))
     }

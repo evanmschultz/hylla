@@ -1834,18 +1834,33 @@ def build_graph(lane, job):
     _say(f"ok graph: {nodes} nodes in {secs:.0f}s")
 
 
+def tool_path(path, home=None):
+    """Keep caller tool precedence while supplying local CI's required tool directories."""
+    home = os.path.expanduser("~") if home is None else home
+    entries = path.split(os.pathsep)
+    entries = [CARGO_BIN] + [entry for entry in entries if entry != CARGO_BIN]
+    required = [os.path.join(home, *relative)
+                for relative in (("go", "bin"), (".govm", "shim"), (".local", "bin"))]
+    required.extend(("/opt/homebrew/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"))
+    for directory in required:
+        if directory not in entries:
+            entries.append(directory)
+    return os.pathsep.join(entries)
+
+
 def env_lines(job, root=None, repo=None, foreign=False):
     root = reap._root(root)
+    path = shlex.quote(tool_path(os.environ.get("PATH", "")))
     shared = " ".join(f"{k}={v}" for k, v in PROFILE_ENV.items())
     if foreign:
-        return [f"export PATH={CARGO_BIN}:$PATH CARGO_TARGET_DIR={foreign_target(root, job, repo)} "
+        return [f"export PATH={path} CARGO_TARGET_DIR={foreign_target(root, job, repo)} "
                 f"{shared}",
                 "# cold build: no seed for another repository; lanes.py run sets the job budget",
                 "# " + lanegraph.query_line(_lane_path(repo, job))]
     def pairs(set_name):
         return " ".join(f"{k}={v}" for k, v in
                         lane_vars(job, set_name, root, repo, jobs=False).items())
-    lines = [f"export PATH={CARGO_BIN}:$PATH {pairs('workspace')}"]
+    lines = [f"export PATH={path} {pairs('workspace')}"]
     for s in ("tauri", "mobile"):
         lines.append(f"# {s}: {pairs(s)}")
     lines.append("# lanes.py run sets the job budget at admission")
@@ -4577,6 +4592,7 @@ def run_env(job, cwd, root, main=False, environ=None, out=_say, repo=None):
             raise LaneError(f"run {job}: {name}={value!r} is outside the scratch root {real_root}; "
                             "a build there is invisible to `reap.py sweep`. Unset it or point it "
                             "under the root; refusing before the command starts")
+    env["PATH"] = tool_path(env.get("PATH", ""))
     if main:
         env[reap.SCRATCH_VAR] = root
         out(f"run --main {job}: no lane env applied (main has none) beyond the scratch root; a "
@@ -4596,8 +4612,6 @@ def run_env(job, cwd, root, main=False, environ=None, out=_say, repo=None):
         if have is not None and have != value:
             out(f"run {job}: {name}={have} replaced by the lane's {value}")
         env[name] = value
-    if env.get("PATH", "").split(os.pathsep)[0] != CARGO_BIN:
-        env["PATH"] = CARGO_BIN + os.pathsep + env.get("PATH", "")
     out(f"run {job}: lane env applied ({set_name} set, `lanes.py env {job}`)")
     return env
 
