@@ -1651,8 +1651,9 @@ describe.skipIf(!declared)(
           () =>
             wd.run<string | null>(
               `const q = document.querySelector(arguments[0]);
+               const list = document.querySelector('[data-link-picker] [role="listbox"]');
                const o = q && document.getElementById(q.getAttribute("aria-activedescendant") ?? "");
-               return o && o.textContent.includes(arguments[1]) ? o.textContent : null;`,
+               return list && list.getAttribute('aria-busy') !== 'true' && o && o.textContent.includes(arguments[1]) ? o.textContent : null;`,
               query,
               name,
             ),
