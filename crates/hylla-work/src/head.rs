@@ -1768,13 +1768,13 @@ impl WorkGraph {
         let head = self
             .support_head_with_receipts_at(ids, None, at, previous, receipt_rows, recipients)
             .await?;
-        if let Err(source) = &head.metadata {
-            if let WorkError::CurrentMetadataPinChanged { at, current } = source.as_ref() {
-                return Err(WorkError::CurrentMetadataPinChanged {
-                    at: *at,
-                    current: *current,
-                });
-            }
+        if let Err(source) = &head.metadata
+            && let WorkError::CurrentMetadataPinChanged { at, current } = source.as_ref()
+        {
+            return Err(WorkError::CurrentMetadataPinChanged {
+                at: *at,
+                current: *current,
+            });
         }
         if !recipients.is_empty() {
             head.captured_receipts()?;
@@ -2122,6 +2122,33 @@ impl WorkGraph {
             .map(|metadata| Arc::new(metadata.into())))
     }
 
+    /// Validates held identities without walking unchanged card discussions.
+    /// # Errors
+    /// Storage failure or an adapter without indexed membership support.
+    pub async fn board_receipt_members_at(
+        &self,
+        cards: &[NodeId],
+        held: &[NodeId],
+        at: Snapshot,
+    ) -> Result<Vec<(NodeId, NodeId)>, WorkError> {
+        Ok(self
+            .storage
+            .work_board_receipt_members_at(&self.scope, cards, held, at)
+            .await?)
+    }
+
+    /// Captures the board mark without reading delivery rows.
+    /// # Errors
+    /// Storage failure or missing current metadata; no separate-read fallback.
+    pub async fn board_metadata_mark(&self) -> Result<(Snapshot, i64), WorkError> {
+        let (at, metadata) = self
+            .storage
+            .work_receipts_metadata_at_current_pin(&self.scope, None, Some(&[]), &[])
+            .await?;
+        let metadata = metadata.ok_or(WorkError::CurrentMetadataUnavailable { at })?;
+        Ok((at, metadata.revision))
+    }
+
     /// Board item identities from thread edges alone, without discussion bodies.
     ///
     /// # Errors
@@ -2131,6 +2158,32 @@ impl WorkGraph {
         cards: &[NodeId],
         at: Snapshot,
     ) -> Result<Vec<NodeId>, WorkError> {
+        Ok(self
+            .board_receipt_items_by_card_at(cards, at)
+            .await?
+            .into_values()
+            .flatten()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect())
+    }
+
+    /// Board item identities grouped by their thread edges, without node payloads.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub async fn board_receipt_items_by_card_at(
+        &self,
+        cards: &[NodeId],
+        at: Snapshot,
+    ) -> Result<BTreeMap<NodeId, BTreeSet<NodeId>>, WorkError> {
+        let mut by_card: BTreeMap<NodeId, BTreeSet<NodeId>> = cards
+            .iter()
+            .map(|card| (card.clone(), BTreeSet::from([card.clone()])))
+            .collect();
+        if cards.is_empty() {
+            return Ok(by_card);
+        }
         let entries: Vec<Edge> = self
             .storage
             .edges_by_ids_at(
@@ -2142,13 +2195,16 @@ impl WorkGraph {
             )
             .try_collect()
             .await?;
-        let mut items: BTreeSet<NodeId> = cards.iter().cloned().collect();
-        items.extend(entries.iter().map(|edge| edge.from.clone()));
-        let questions: Vec<NodeId> = entries
-            .iter()
-            .filter(|edge| WorkNodeKind::of_id(&edge.from) == Some(WorkNodeKind::Question))
-            .map(|edge| edge.from.clone())
-            .collect();
+        let mut question_cards: BTreeMap<NodeId, BTreeSet<NodeId>> = BTreeMap::new();
+        for edge in entries {
+            if let Some(items) = by_card.get_mut(&edge.to) {
+                items.insert(edge.from.clone());
+                if WorkNodeKind::of_id(&edge.from) == Some(WorkNodeKind::Question) {
+                    question_cards.entry(edge.from).or_default().insert(edge.to);
+                }
+            }
+        }
+        let questions: Vec<NodeId> = question_cards.keys().cloned().collect();
         let answers: Vec<Edge> = self
             .storage
             .edges_by_ids_at(
@@ -2160,8 +2216,16 @@ impl WorkGraph {
             )
             .try_collect()
             .await?;
-        items.extend(answers.into_iter().map(|edge| edge.from));
-        Ok(items.into_iter().collect())
+        for edge in answers {
+            if let Some(owners) = question_cards.get(&edge.to) {
+                for card in owners {
+                    if let Some(items) = by_card.get_mut(card) {
+                        items.insert(edge.from.clone());
+                    }
+                }
+            }
+        }
+        Ok(by_card)
     }
 
     /// Captures only selected receipt state and its revision together.

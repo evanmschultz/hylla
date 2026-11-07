@@ -8,6 +8,8 @@ use std::time::Instant;
 #[derive(Default)]
 pub struct ReadDiagnostics {
     enabled: AtomicBool,
+    membership_plan_reported: AtomicBool,
+    unavailable_vm_counts: AtomicU64,
     counts: [AtomicU64; 8],
 }
 
@@ -41,9 +43,58 @@ impl ReadDiagnostics {
     /// Publishes SQLite's statement work only while this store is observed.
     pub(crate) fn statement_steps(&self, statement: &rusqlite::Statement<'_>) {
         if self.enabled.load(Ordering::Relaxed) {
-            let steps = statement.get_status(rusqlite::StatementStatus::VmStep);
-            self.counts[ReadEvent::MetadataReceiptVmStep as usize]
-                .fetch_add(steps as u64, Ordering::Relaxed);
+            self.record_statement_steps(statement.get_status(rusqlite::StatementStatus::VmStep));
+        }
+    }
+
+    fn record_statement_steps(&self, steps: i32) {
+        match u64::try_from(steps) {
+            Ok(steps) => {
+                self.counts[ReadEvent::MetadataReceiptVmStep as usize]
+                    .fetch_add(steps, Ordering::Relaxed);
+            }
+            Err(_) => {
+                self.unavailable_vm_counts.fetch_add(1, Ordering::Relaxed);
+                eprintln!(
+                    "board read receipt_vm_steps=unavailable reason=negative_sqlite_counter raw={steps}; accumulated VM total is incomplete"
+                );
+            }
+        }
+    }
+
+    /// One plan per observed store bounds output without truncating the fixed query's plan.
+    pub(crate) fn membership_plan<P: rusqlite::Params>(
+        &self,
+        conn: &rusqlite::Connection,
+        sql: &str,
+        params: P,
+    ) {
+        if !self.enabled.load(Ordering::Relaxed)
+            || self.membership_plan_reported.swap(true, Ordering::Relaxed)
+        {
+            return;
+        }
+        let report = || -> rusqlite::Result<()> {
+            let mut statement = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+            let mut rows = statement.query(params)?;
+            eprintln!("board read membership bound EXPLAIN QUERY PLAN begin");
+            while let Some(row) = rows.next()? {
+                let id: i64 = row.get(0)?;
+                let parent: i64 = row.get(1)?;
+                let auxiliary: i64 = row.get(2)?;
+                let detail: String = row.get(3)?;
+                eprintln!(
+                    "board read membership plan id={id} parent={parent} auxiliary={auxiliary} detail={detail}"
+                );
+            }
+            eprintln!("board read membership bound EXPLAIN QUERY PLAN end");
+            Ok(())
+        };
+        if report().is_err() {
+            // Diagnostics must not reject an otherwise valid board read or expose bound data.
+            eprintln!(
+                "board read membership EXPLAIN QUERY PLAN unavailable: diagnostic failed; any preceding plan is incomplete"
+            );
         }
     }
 
@@ -56,7 +107,7 @@ impl ReadDiagnostics {
         })
     }
 
-    /// The published total includes local counters only after they are dropped.
+    /// Local counters publish on drop. VM totals exclude loudly reported unavailable samples.
     pub fn total(&self, event: ReadEvent) -> u64 {
         self.counts[event as usize].load(Ordering::Relaxed)
     }
@@ -71,6 +122,7 @@ impl ReadDiagnostics {
             diagnostics: Arc::clone(self),
             name,
             before: self.snapshot(),
+            unavailable_vm_before: self.unavailable_vm_counts.load(Ordering::Relaxed),
             started: Instant::now(),
         })
     }
@@ -101,6 +153,7 @@ pub struct ReadPhase {
     diagnostics: Arc<ReadDiagnostics>,
     name: &'static str,
     before: [u64; 8],
+    unavailable_vm_before: u64,
     started: Instant,
 }
 
@@ -108,6 +161,19 @@ impl Drop for ReadPhase {
     fn drop(&mut self) {
         let after = self.diagnostics.snapshot();
         let delta: [u64; 8] = std::array::from_fn(|i| after[i] - self.before[i]);
+        let unavailable_vm = self
+            .diagnostics
+            .unavailable_vm_counts
+            .load(Ordering::Relaxed)
+            - self.unavailable_vm_before;
+        let vm_steps = if unavailable_vm == 0 {
+            delta[7].to_string()
+        } else {
+            format!(
+                "unavailable(known_steps={},unavailable_samples={unavailable_vm})",
+                delta[7]
+            )
+        };
         eprintln!(
             "board read phase={} elapsed={:?} id_seek={} facts_sql={} metadata_sql={} metadata_receipts={} receipts_calls={} receipts_of_calls={} receipt_conversions={} receipt_vm_steps={}",
             self.name,
@@ -119,7 +185,7 @@ impl Drop for ReadPhase {
             delta[4],
             delta[5],
             delta[6],
-            delta[7],
+            vm_steps,
         );
     }
 }
@@ -142,6 +208,26 @@ mod tests {
         assert_eq!(diagnostics.snapshot()[6], 0);
         drop(receipts);
         assert_eq!(diagnostics.snapshot()[6], 2);
+    }
+
+    #[test]
+    fn negative_vm_samples_are_unavailable_without_corrupting_known_counts() {
+        let diagnostics = ReadDiagnostics::default();
+        diagnostics.record_statement_steps(0);
+        diagnostics.record_statement_steps(i32::MAX);
+        diagnostics.record_statement_steps(-1);
+        diagnostics.record_statement_steps(i32::MIN);
+        diagnostics.record_statement_steps(17);
+        assert_eq!(
+            diagnostics.total(ReadEvent::MetadataReceiptVmStep),
+            i32::MAX as u64 + 17
+        );
+        assert_eq!(
+            diagnostics
+                .unavailable_vm_counts
+                .load(std::sync::atomic::Ordering::Relaxed),
+            2
+        );
     }
 
     #[test]

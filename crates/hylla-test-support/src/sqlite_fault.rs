@@ -22,6 +22,19 @@ pub fn truncate_wal(path: &Path) {
     assert_eq!(blocked, 0, "the checkpoint must complete");
 }
 
+/// Reports the committed WAL and checkpointed frame counts after a measured interval.
+///
+/// # Panics
+/// If the owned fixture cannot be opened or its checkpoint state cannot be read.
+pub fn checkpoint_status(path: &Path) -> (i64, i64, i64) {
+    rusqlite::Connection::open(path)
+        .expect("open owned fixture for checkpoint status")
+        .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .expect("fixture checkpoint status")
+}
+
 /// Runs one statement on a database file from a connection of its own, as damage
 /// the store's own writes would never make. The rows it changed.
 ///

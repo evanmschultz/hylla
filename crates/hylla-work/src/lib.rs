@@ -5015,7 +5015,12 @@ impl WorkGraph {
         build: impl Fn(Snapshot) -> Result<(ChangeSet, CasExpectation), WorkError>,
     ) -> Result<(Snapshot, Result<ApplyReport, StorageError>), WorkError> {
         let retry = WriteRetry::new(self.lock);
+        let mut cas_retries = 0_u64;
         loop {
+            hylla_storage_sqlite::apply::placed_move_diagnostics::record(
+                "land_forward.build.begin",
+                || format!("cas_retries={cas_retries}"),
+            );
             let mut at = self.next_snapshot().await?;
             let (mut changes, mut expect) = build(at)?;
             // A row the write advances must land past the version it was read
@@ -5032,6 +5037,26 @@ impl WorkGraph {
                 at = Snapshot::committed(read_at.value() / Snapshot::SCALE + 1)?;
                 (changes, expect) = build(at)?;
             }
+            hylla_storage_sqlite::apply::placed_move_diagnostics::record(
+                "land_forward.apply.begin",
+                || {
+                    format!(
+                        "cas_retries={cas_retries} nodes={:?} edges={}",
+                        changes
+                            .nodes
+                            .iter()
+                            .map(|node| (
+                                node.core.kind.as_str(),
+                                node.core
+                                    .content
+                                    .as_ref()
+                                    .map_or(0, |content| content.len()),
+                            ))
+                            .collect::<Vec<_>>(),
+                        changes.edges.len(),
+                    )
+                },
+            );
             let receipt_batch = !changes.nodes.is_empty()
                 && changes
                     .nodes
@@ -5087,11 +5112,23 @@ impl WorkGraph {
                     result => result,
                 }
             };
+            hylla_storage_sqlite::apply::placed_move_diagnostics::record(
+                "land_forward.apply.end",
+                || {
+                    format!(
+                        "cas_retries={cas_retries} ok={} cas_drift={}",
+                        landed.is_ok(),
+                        matches!(&landed, Err(StorageError::CasDrift { .. })),
+                    )
+                },
+            );
             match landed {
                 Err(StorageError::CasDrift {
                     cause: CasDriftCause::StaleSnapshot,
                     ..
-                }) if retry.again() => {}
+                }) if retry.again() => {
+                    cas_retries += 1;
+                }
                 landed => return Ok((at, landed)),
             }
         }
@@ -5568,7 +5605,27 @@ impl WorkGraph {
             next
         };
         for write in orders {
+            hylla_storage_sqlite::apply::placed_move_diagnostics::record(
+                "order.materialize.begin",
+                || {
+                    format!(
+                        "present={} cards={}",
+                        write.read.is_some(),
+                        write.cards.len()
+                    )
+                },
+            );
             let read = self.order_node(&write, &line.author).await?;
+            hylla_storage_sqlite::apply::placed_move_diagnostics::record(
+                "order.materialize.end",
+                || {
+                    format!(
+                        "present={} cards={}",
+                        write.read.is_some(),
+                        write.cards.len()
+                    )
+                },
+            );
             let mut next = read.clone();
             next.order = Some(write.cards);
             next.author = line.author.clone();
@@ -5675,7 +5732,12 @@ impl WorkGraph {
             None => self.column_guard(column, columns).await?,
         };
         let retry = WriteRetry::new(self.lock);
+        let mut column_retries = 0_u64;
         loop {
+            hylla_storage_sqlite::apply::placed_move_diagnostics::record(
+                "land_into.attempt",
+                || format!("column_retries={column_retries}"),
+            );
             let landed = self
                 .land_revisions(
                     revisions.clone(),
@@ -5692,6 +5754,7 @@ impl WorkGraph {
                     if !retry.again() {
                         return Err(drift);
                     }
+                    column_retries += 1;
                 }
                 other => return other,
             }
@@ -5730,6 +5793,10 @@ impl WorkGraph {
         moves: Option<&EdgeMoves>,
         guard: Option<(&ColumnGuard, &Author)>,
     ) -> Result<(), WorkError> {
+        hylla_storage_sqlite::apply::placed_move_diagnostics::record(
+            "land_revisions.begin",
+            || format!("revisions={} riders={}", revisions.len(), riders.len()),
+        );
         // Only a revised node may move its edges, and only beside a node the
         // write creates, which is what lets the write carry edges at all.
         if let Some(moves) = moves
@@ -6877,6 +6944,10 @@ impl WorkGraph {
         recipient: &Author,
         stage: ReceiptStage,
     ) -> Result<Vec<ReceiptWrite>, WorkError> {
+        // Idle delivery polls must not resolve identities or acquire a writer lock.
+        if items.is_empty() {
+            return Ok(Vec::new());
+        }
         let name = recipient.as_str().to_owned();
         check_recipients(std::slice::from_ref(&name))?;
         let mut unique = BTreeSet::new();

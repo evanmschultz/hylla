@@ -3226,6 +3226,10 @@ async fn what_a_session_and_the_person_write_stores_each_writers_id() {
     assert_eq!(row.author.id(), Some(orch.as_str()), "{row:?}");
 
     let from_person = fixture.comment(CARD, "c-person", "thanks", &[ASKER]).await;
+    let mark = work
+        .high_water()
+        .await
+        .expect("mark after the person's comment");
     serve.next_event();
     await_receipt(&work, &from_person, ReceiptStage::Delivered).await;
     let person = work
@@ -3244,8 +3248,39 @@ async fn what_a_session_and_the_person_write_stores_each_writers_id() {
         .into_values()
         .next()
         .expect("one item")[0];
-    let receipt_row = work.node(&receipt.id).await.expect("receipt row");
-    assert_eq!(receipt_row.author.id(), Some(orch.as_str()));
+    let scope = hylla_model::Scope::Artifact(
+        hylla_model::ArtifactRef::new("hylla.work", "main").expect("work scope"),
+    );
+    let metadata = work
+        .storage()
+        .work_current_metadata(&scope)
+        .await
+        .expect("persisted current receipt metadata");
+    let item_id = hylla_fe_api::parse_node_id(&from_person).expect("item id");
+    let matching = metadata
+        .receipts
+        .iter()
+        .filter(|row| {
+            row.id == receipt.id
+                && row.item == item_id
+                && row.recipient == ASKER
+                && row.stage == ReceiptStage::Delivered
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(matching.len(), 1, "{matching:?}");
+    assert_eq!(matching[0].author_id.as_deref(), Some(orch.as_str()));
+    assert!(matches!(
+        work.node(&receipt.id).await,
+        Err(hylla_work::WorkError::Storage(
+            hylla_storage::StorageError::NodeNotFound { .. }
+        ))
+    ));
+    assert_eq!(
+        work.high_water()
+            .await
+            .expect("receipt leaves the graph pin unchanged"),
+        mark
+    );
     serve.finish();
 }
 

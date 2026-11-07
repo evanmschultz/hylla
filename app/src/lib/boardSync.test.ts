@@ -27,6 +27,24 @@ describe("the test desktop's board answers", () => {
     });
   });
 
+  it("returns per-card completeness hints unchanged for the next poll", () => {
+    const held = {
+      ...real.held,
+      receipt_cards: { "server-card": "public-identity-digest" },
+    };
+    const copy = applyChanges(null, { ...real, held });
+    expect(copy.held.receipt_cards).toEqual(held.receipt_cards);
+    const next = applyChanges(copy, {
+      ...real,
+      since: copy.at,
+      cards: [],
+      free_cards: [],
+      receipt_metadata: undefined,
+      held,
+    });
+    expect(next.held).toEqual(held);
+  });
+
   it("merges receipt replacements for every item kind and prunes removed cards", () => {
     const receipt: KanbanReceipt = {
       to: "developer",

@@ -9,11 +9,10 @@ pub struct MetadataCheckpoint {
 
 /// The live caller must fence its recovery interval before metadata can disappear.
 pub async fn collect_metadata(
-    graph: hylla_work::WorkGraph,
+    mut journal: MetadataJournal,
     data: std::path::PathBuf,
     mut finished: tokio::sync::oneshot::Receiver<()>,
 ) -> Vec<MetadataCheckpoint> {
-    let mut checkpoints = Vec::new();
     let mut started = false;
     loop {
         let phase = match std::fs::read_to_string(data.join("recovery-metadata-phase")) {
@@ -21,25 +20,17 @@ pub async fn collect_metadata(
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
             Err(error) => panic!("metadata observation phase: {error}"),
         };
-        if phase == "start" || phase == "stop" {
-            let checkpoint = metadata_checkpoint(&graph).await;
-            if checkpoints.last().is_none_or(|last: &MetadataCheckpoint| {
-                last.revision != checkpoint.revision
-                    || last.notices != checkpoint.notices
-                    || last.receipts != checkpoint.receipts
-            }) {
-                checkpoints.push(checkpoint);
-            }
-            assert!(
-                checkpoints.len() <= 4096,
-                "metadata observation exceeds fixture bound; not inspected"
-            );
+        if phase == "start" && !started {
+            journal.start();
             started = true;
             std::fs::write(data.join("recovery-metadata-ack"), &phase)
                 .expect("metadata observation acknowledgement");
-            if phase == "stop" {
-                return checkpoints;
-            }
+        } else if phase == "stop" {
+            assert!(started, "metadata stop fence before start");
+            let checkpoints = journal.stop();
+            std::fs::write(data.join("recovery-metadata-ack"), &phase)
+                .expect("metadata observation acknowledgement");
+            return checkpoints;
         }
         tokio::select! {
             _ = &mut finished => {
@@ -47,6 +38,134 @@ pub async fn collect_metadata(
             }
             _ = tokio::time::sleep(std::time::Duration::from_millis(1)) => {}
         }
+    }
+}
+
+// Persistent triggers, not connection-local hooks, also observe the app and CLI writers.
+// Every production metadata writer bumps its revision after the payload write.
+pub struct MetadataJournal {
+    conn: rusqlite::Connection,
+}
+
+impl MetadataJournal {
+    pub fn install(path: &std::path::Path) -> Self {
+        let mut conn = rusqlite::Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+        )
+        .expect("open existing owned fixture work.db");
+        conn.busy_timeout(std::time::Duration::from_secs(5))
+            .expect("fixture journal lock bound");
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .expect("fixture journal installation lock");
+        tx.execute_batch(
+            "CREATE TABLE fixture_metadata_capture(active INTEGER NOT NULL);
+             INSERT INTO fixture_metadata_capture VALUES(0);
+             CREATE TABLE fixture_metadata_journal(
+                 sequence INTEGER PRIMARY KEY, revision INTEGER NOT NULL,
+                 notices TEXT NOT NULL, receipts TEXT NOT NULL);
+             CREATE VIEW fixture_metadata_payload AS
+             SELECT revision,
+               (SELECT json_group_array(json_object('id',id,'uuid',uuid,'key',key,'record',json(record)))
+                FROM (SELECT * FROM work_current_notices
+                      WHERE scope_kind='artifact' AND artifact_id='hylla.work' AND branch='main'
+                      ORDER BY id)) AS notices,
+               (SELECT json_group_array(json_object('id',id,'uuid',uuid,'item',item,
+                       'recipient',recipient,'stage',stage,'author_id',author_id,'at',at))
+                FROM (SELECT * FROM work_current_receipts
+                      WHERE scope_kind='artifact' AND artifact_id='hylla.work' AND branch='main'
+                      ORDER BY id)) AS receipts
+             FROM work_current_metadata
+             WHERE scope_kind='artifact' AND artifact_id='hylla.work' AND branch='main' AND format=1;
+             CREATE TRIGGER fixture_metadata_bound BEFORE INSERT ON fixture_metadata_journal
+             BEGIN
+               SELECT CASE WHEN (SELECT count(*) FROM fixture_metadata_journal)>=4096
+                 OR (SELECT coalesce(sum(length(CAST(notices AS BLOB))+length(CAST(receipts AS BLOB))),0)
+                     FROM fixture_metadata_journal)
+                    +length(CAST(NEW.notices AS BLOB))+length(CAST(NEW.receipts AS BLOB))>67108864
+                 THEN RAISE(ABORT,'metadata observation exceeds fixture bound; not inspected') END;
+             END;
+             CREATE TRIGGER fixture_metadata_revision AFTER UPDATE OF revision ON work_current_metadata
+             WHEN NEW.scope_kind='artifact' AND NEW.artifact_id='hylla.work' AND NEW.branch='main'
+               AND (SELECT active FROM fixture_metadata_capture)=1
+             BEGIN
+               INSERT INTO fixture_metadata_journal(revision,notices,receipts)
+                 SELECT revision,notices,receipts FROM fixture_metadata_payload;
+             END;",
+        )
+        .expect("install transaction-coupled fixture journal");
+        tx.commit().expect("commit fixture journal installation");
+        Self { conn }
+    }
+
+    fn start(&mut self) {
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .expect("metadata start fence lock");
+        assert_eq!(
+            tx.execute(
+                "INSERT INTO fixture_metadata_journal(revision,notices,receipts)
+             SELECT revision,notices,receipts FROM fixture_metadata_payload",
+                [],
+            )
+            .expect("complete baseline payload"),
+            1,
+            "initialized metadata scope"
+        );
+        tx.execute("UPDATE fixture_metadata_capture SET active=1", [])
+            .expect("enable fixture capture");
+        tx.commit().expect("commit exact metadata start fence");
+    }
+
+    fn stop(&mut self) -> Vec<MetadataCheckpoint> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .expect("metadata stop fence lock");
+        // Keep an unrevisioned endpoint change visible to the unchanged oracle too.
+        tx.execute_batch(
+            "INSERT INTO fixture_metadata_journal(revision,notices,receipts)
+             SELECT revision,notices,receipts FROM fixture_metadata_payload p
+             WHERE NOT EXISTS(SELECT 1 FROM fixture_metadata_journal j
+               WHERE j.sequence=(SELECT max(sequence) FROM fixture_metadata_journal)
+               AND j.revision=p.revision AND j.notices=p.notices AND j.receipts=p.receipts);
+             UPDATE fixture_metadata_capture SET active=0;",
+        )
+        .expect("complete metadata stop payload");
+        let mut checkpoints = Vec::new();
+        {
+            let mut stmt = tx.prepare(
+                "SELECT revision,notices,receipts FROM fixture_metadata_journal ORDER BY sequence",
+            ).expect("ordered committed fixture journal");
+            let mut rows = stmt.query([]).expect("committed fixture payloads");
+            while let Some(row) = rows.next().expect("journal row") {
+                let notices: String = row.get(1).expect("full notice JSON");
+                let notices: Vec<hylla_storage::WorkNoticeMetadata> =
+                    serde_json::from_str(&notices).expect("typed complete notice rows");
+                let receipts: String = row.get(2).expect("full receipt JSON");
+                checkpoints.push(checkpoint_from_metadata(
+                    hylla_storage::WorkCurrentMetadata {
+                        revision: row.get(0).expect("captured revision"),
+                        notices,
+                        receipts: serde_json::from_str(&receipts)
+                            .expect("typed complete receipt rows"),
+                    },
+                ));
+            }
+        }
+        assert!(!checkpoints.is_empty(), "missing journal baseline");
+        tx.execute_batch(
+            "DROP TRIGGER fixture_metadata_revision;
+             DROP TRIGGER fixture_metadata_bound;
+             DROP VIEW fixture_metadata_payload;
+             DROP TABLE fixture_metadata_journal;
+             DROP TABLE fixture_metadata_capture;",
+        )
+        .expect("end owned fixture capture");
+        tx.commit().expect("commit exact metadata stop fence");
+        checkpoints
     }
 }
 
@@ -59,6 +178,10 @@ pub async fn metadata_checkpoint(graph: &hylla_work::WorkGraph) -> MetadataCheck
         .work_current_metadata(&scope)
         .await
         .expect("coherent current metadata checkpoint");
+    checkpoint_from_metadata(metadata)
+}
+
+fn checkpoint_from_metadata(metadata: hylla_storage::WorkCurrentMetadata) -> MetadataCheckpoint {
     let mut notices: Vec<_> = metadata
         .notices
         .into_iter()
@@ -506,7 +629,7 @@ mod final_anchor_controls {
     }
 
     #[tokio::test]
-    async fn live_caller_rejects_transient_foreign_notice_or_missing_revision() {
+    async fn live_caller_rejects_transient_foreign_notice_by_identity() {
         let (dir, graph) = graph().await;
         let own = comment(&graph, "live-fixture-comment").await;
         let foreign = comment(&graph, "live-foreign-comment").await;
@@ -521,11 +644,12 @@ mod final_anchor_controls {
         }
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("observer path");
-        let observer_graph = WorkGraph::open_at(&path, &declaration)
+        let _observer_graph = WorkGraph::open_at(&path, &declaration)
             .await
             .expect("independent live reader");
+        let journal = super::MetadataJournal::install(path.as_std_path());
         let observer = tokio::spawn(super::collect_metadata(
-            observer_graph,
+            journal,
             dir.path().to_owned(),
             receiver,
         ));
@@ -559,24 +683,137 @@ mod final_anchor_controls {
         assert!(checkpoints.first().expect("baseline").notices.is_empty());
         assert!(checkpoints.last().expect("final").notices.is_empty());
         assert_eq!(band(&graph).await, first, "metadata preserves graph floor");
-        // A sampled transient must reject its foreign identity; an unsampled
-        // transient must reject the missing revision instead of passing endpoints.
-        let first_change = checkpoints
-            .windows(2)
-            .find(|pair| pair[1].revision != pair[0].revision)
-            .expect("transient metadata revisions captured or explicitly missing");
-        let missed = first_change[1].revision - first_change[0].revision > 1;
+        assert_eq!(checkpoints.len(), 3, "both transient commits captured");
+        assert_eq!(checkpoints[1].notices[0].key, key);
         rejects_with_checkpoints(
             graph,
             json!({ "failure": first, "recovery": first, "comments": [own] }),
             checkpoints,
-            if missed {
-                "missing intermediate metadata checkpoint"
-            } else {
-                "Notice is not for fixture comment"
-            },
+            "Notice is not for fixture comment",
         )
         .await;
+    }
+
+    #[tokio::test]
+    async fn journal_captures_add_clear_with_drain_suspended_and_gap_still_rejects() {
+        let (dir, graph) = graph().await;
+        let own = comment(&graph, "journal-fixture-comment").await;
+        let first = band(&graph).await;
+        let mut journal = super::MetadataJournal::install(&dir.path().join("work.db"));
+        journal.start();
+        let baseline = metadata_checkpoint(&graph).await;
+        // No journal read occurs between these real, independently committed writes.
+        let key = notice(&graph, &own).await;
+        let added = metadata_checkpoint(&graph).await;
+        assert_eq!(graph.notices_clear(&[key]).await.expect("clear"), 1);
+        let retired = metadata_checkpoint(&graph).await;
+        let checkpoints = journal.stop();
+        assert_eq!(checkpoints.len(), 3);
+        for (captured, actual) in checkpoints.iter().zip([&baseline, &added, &retired]) {
+            assert_eq!(captured.revision, actual.revision);
+            assert_eq!(captured.notices, actual.notices);
+            assert_eq!(captured.receipts, actual.receipts);
+        }
+        check_recovery_with_checkpoints(
+            &graph,
+            &json!({ "failure": first, "recovery": first, "comments": [own.clone()] }),
+            &checkpoints,
+        )
+        .await;
+        let mut dropped = checkpoints;
+        dropped.remove(1);
+        rejects_with_checkpoints(
+            graph,
+            json!({ "failure": first, "recovery": first, "comments": [own] }),
+            dropped,
+            "missing intermediate metadata checkpoint",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn journal_captures_complete_receipt_payload() {
+        let (dir, graph) = graph().await;
+        let own = comment(&graph, "journal-receipt-comment").await;
+        let first = band(&graph).await;
+        let mut journal = super::MetadataJournal::install(&dir.path().join("work.db"));
+        journal.start();
+        let id = serde_json::from_value(json!(own)).expect("comment node id");
+        graph
+            .record_receipt(
+                &id,
+                &Author::new("developer").expect("recipient"),
+                hylla_work::ReceiptStage::Received,
+            )
+            .await
+            .expect("real receipt writer");
+        let current = metadata_checkpoint(&graph).await;
+        let checkpoints = journal.stop();
+        assert_eq!(checkpoints.len(), 2);
+        assert_eq!(checkpoints[1].receipts, current.receipts);
+        assert_eq!(checkpoints[1].receipts.len(), 1);
+        check_recovery_with_checkpoints(
+            &graph,
+            &json!({ "failure": first, "recovery": first,
+                     "comments": [own.clone()], "receipt_items": [own] }),
+            &checkpoints,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn journal_overflow_is_loud_and_does_not_truncate() {
+        let (dir, _graph) = graph().await;
+        let mut journal = super::MetadataJournal::install(&dir.path().join("work.db"));
+        journal.start();
+        let tx = journal.conn.transaction().expect("owned bound control");
+        let error = tx.execute_batch(
+            "WITH RECURSIVE copies(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM copies WHERE n<4096)
+             INSERT INTO fixture_metadata_journal(revision,notices,receipts)
+             SELECT p.revision,p.notices,p.receipts FROM fixture_metadata_payload p,copies;",
+        ).expect_err("overflow must refuse, never truncate");
+        let overflow = error.to_string();
+        assert!(overflow.contains("metadata observation exceeds fixture bound"));
+        tx.rollback().expect("rollback bound control");
+        assert_eq!(
+            journal.stop().len(),
+            1,
+            "baseline survives refused overflow"
+        );
+    }
+
+    #[tokio::test]
+    async fn journal_rollback_leaves_no_committed_checkpoint() {
+        let (dir, graph) = graph().await;
+        let own = comment(&graph, "rollback-comment").await;
+        let key = notice(&graph, &own).await;
+        let baseline = metadata_checkpoint(&graph).await;
+        let path = dir.path().join("work.db");
+        let mut journal = super::MetadataJournal::install(&path);
+        journal.start();
+        let mut writer = rusqlite::Connection::open(&path).expect("independent fixture writer");
+        let tx = writer.transaction().expect("rollback transaction");
+        assert_eq!(
+            tx.execute(
+                "DELETE FROM work_current_notices WHERE key=?",
+                [key.to_string()]
+            )
+            .expect("transactional clear"),
+            1
+        );
+        tx.execute("UPDATE work_current_metadata SET revision=revision+1 WHERE scope_kind='artifact' AND artifact_id='hylla.work' AND branch='main'", []).expect("transactional revision");
+        let captured: i64 = tx
+            .query_row("SELECT count(*) FROM fixture_metadata_journal", [], |row| {
+                row.get(0)
+            })
+            .expect("journal inside transaction");
+        assert_eq!(captured, 2, "trigger ran before rollback");
+        tx.rollback().expect("explicit rollback");
+        let checkpoints = journal.stop();
+        assert_eq!(checkpoints.len(), 1, "rolled-back revision must not escape");
+        assert_eq!(checkpoints[0].revision, baseline.revision);
+        assert_eq!(checkpoints[0].notices, baseline.notices);
+        assert_eq!(checkpoints[0].receipts, baseline.receipts);
     }
 
     #[tokio::test]

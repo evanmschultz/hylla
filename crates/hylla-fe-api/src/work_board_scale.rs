@@ -330,6 +330,18 @@ impl Storage for CallCount {
             .work_receipts_metadata(scope, items, recipients)
             .await
     }
+    async fn work_board_receipt_members_at(
+        &self,
+        scope: &Scope,
+        cards: &[NodeId],
+        held: &[NodeId],
+        at: Snapshot,
+    ) -> Result<Vec<(NodeId, NodeId)>, StorageError> {
+        self.call();
+        self.inner
+            .work_board_receipt_members_at(scope, cards, held, at)
+            .await
+    }
     async fn work_current_metadata(
         &self,
         scope: &Scope,

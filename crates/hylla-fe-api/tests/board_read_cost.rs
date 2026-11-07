@@ -1,8 +1,8 @@
 //! Selected-card hydration on the shared desktop and phone fe-api path.
 //!
-//! Direct fe-api calls do not prove IPC, phone transport or latency. The real
-//! adapter counts payload rows and mapped edge rows, not compact facts, SQLite VM
-//! work or settings.
+//! Direct fe-api calls measure backend poll latency, not IPC or phone transport.
+//! The real adapter also counts payload rows and mapped edge rows, not compact
+//! facts, SQLite VM work or settings.
 
 #![cfg(feature = "work-board")]
 
@@ -49,7 +49,7 @@ async fn one_comment_after_a_whole_answer(
     settings: &SettingsDb,
     target: &NodeId,
 ) -> (KanbanBoardChanges, KanbanBoardSinceRequest) {
-    // Limit diagnostic overhead and output to the whole-answer baseline.
+    // Keep baseline counters separate from the measured poll.
     let diagnostics = work
         .read_diagnostics()
         .expect("real SQLite read diagnostics");
@@ -197,14 +197,30 @@ async fn a_poll_after_one_comment_maps_no_board_wide_edges() {
         preparation_started.elapsed()
     );
 
+    let diagnostics = work
+        .read_diagnostics()
+        .expect("real SQLite read diagnostics");
+    diagnostics.enable(true);
+    eprintln!(
+        "poll edge start: held_items={} held_cards={}",
+        ask.held.receipt_items.len(),
+        ask.held.receipt_cards.len()
+    );
     let before = edges(work);
     let poll_started = Instant::now();
     let changes = kanban_board_since(work, &settings, None, &ask)
         .await
         .expect("changes");
     let poll_elapsed = poll_started.elapsed();
+    diagnostics.enable(false);
     let poll_edges = edges(work) - before;
     eprintln!("poll edge timing: kanban_board_since={poll_elapsed:?}");
+    // Row counts cannot see repeated scope-only SQLite index walks. Leave ample
+    // scheduling headroom while keeping an incremental poll below a whole-board wait.
+    assert!(
+        poll_elapsed < std::time::Duration::from_secs(2),
+        "one-comment incremental poll exceeded the 2s backend tripwire: {poll_elapsed:?}"
+    );
     assert_eq!(
         changes
             .free_cards

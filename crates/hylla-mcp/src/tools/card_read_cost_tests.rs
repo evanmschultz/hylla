@@ -132,8 +132,40 @@ async fn the_named_tools_write_nothing() {
     // A move that lands in the board's large column, with an order row of every card
     // there: the one measured here that writes.
     hylla_test_support::sqlite_fault::truncate_wal(path.as_std_path());
-    let (landed, landed_written) =
-        written_by(server.run_card_move(move_to("move-newer", COLUMN, 0))).await;
+    let wal_path = std::path::PathBuf::from(format!("{path}-wal"));
+    let wal_before = std::fs::metadata(&wal_path)
+        .expect("truncated fixture WAL")
+        .len();
+    assert_eq!(
+        wal_before, 0,
+        "the measurement starts after a complete WAL truncate"
+    );
+    use hylla_storage_sqlite::apply::placed_move_diagnostics;
+    placed_move_diagnostics::begin(logical_bytes_written);
+    let before = logical_bytes_written();
+    let landed = server.run_card_move(move_to("move-newer", COLUMN, 0)).await;
+    let after = logical_bytes_written();
+    let landed_written = after - before;
+    let samples = placed_move_diagnostics::finish();
+    let wal_after = std::fs::metadata(&wal_path)
+        .expect("measured fixture WAL")
+        .len();
+    let checkpoint = hylla_test_support::sqlite_fault::checkpoint_status(path.as_std_path());
+    eprintln!(
+        "placed_move wal_bytes_before={wal_before} wal_bytes_after={wal_after} post_interval_passive_checkpoint={checkpoint:?}"
+    );
+    let mut previous = before;
+    for sample in samples {
+        eprintln!(
+            "placed_move stage={} bytes={} cumulative={} {}",
+            sample.stage,
+            sample.bytes - previous,
+            sample.bytes - before,
+            sample.detail,
+        );
+        previous = sample.bytes;
+    }
+    eprintln!("placed_move stage=tool.tail bytes={}", after - previous);
     assert!(landed.expect("the move").changed, "the move must land");
     eprintln!("placed_move logical_bytes_written={landed_written} limit={WRITE_LIMIT}");
     assert!(

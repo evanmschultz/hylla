@@ -241,7 +241,10 @@ pub enum BoardChannelError {
 
 impl From<WorkError> for BoardChannelError {
     fn from(error: WorkError) -> Self {
-        Self::Work(error)
+        match error {
+            WorkError::AuthorId { source, .. } => Self::Settings(*source),
+            other => Self::Work(other),
+        }
     }
 }
 
@@ -1338,7 +1341,7 @@ impl Watcher {
                 send: Box::new(send),
                 receipt: Box::new(receipt),
             }),
-            (None, Err(error)) => Err(BoardChannelError::Work(error)),
+            (None, Err(error)) => Err(BoardChannelError::from(error)),
             (None | Some(ServiceError::TransportClosed), Ok(())) => Ok(()),
             (Some(error), Ok(())) => Err(BoardChannelError::Send(error)),
         }
@@ -5716,6 +5719,130 @@ mod tests {
                 error,
             ),
         ))
+    }
+
+    #[test]
+    fn writer_id_conversion_preserves_the_settings_source_chain() {
+        let source = hylla_settings::SettingsError::from(
+            serde_json::from_str::<serde_json::Value>("not json").expect_err("JSON source"),
+        );
+        let expected = std::error::Error::source(&source)
+            .expect("backend source")
+            .to_string();
+        let converted = BoardChannelError::from(WorkError::AuthorId {
+            name: "orchestrator".to_owned(),
+            source: Box::new(source),
+        });
+        let BoardChannelError::Settings(settings) = converted else {
+            panic!("writer-id failures belong to settings.db");
+        };
+        assert_eq!(
+            std::error::Error::source(&settings)
+                .expect("backend source remains available")
+                .to_string(),
+            expected
+        );
+    }
+
+    #[tokio::test]
+    async fn a_nonempty_receipt_with_a_corrupt_writer_id_names_only_settings_db() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work_path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8");
+        let work = WorkGraph::open_at(&work_path, &cascade())
+            .await
+            .expect("work");
+        let on = card(
+            &work,
+            "receipt-author-origin",
+            "developer",
+            &["orchestrator"],
+        )
+        .await;
+        let settings = polling_settings(&dir).await;
+        settings
+            .seed_default_board_aliases()
+            .await
+            .expect("aliases");
+        let work = Arc::new(work.with_author_ids(settings.clone()));
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+        let handed = watcher.poll().await.expect("delivery candidates");
+        assert!(handed.iter().any(|event| event.item == on.id));
+        settings
+            .setting_set("board.author.orch", &serde_json::json!({"uuid": 17}))
+            .await
+            .expect("malformed writer id");
+        let mark = work.high_water().await.expect("mark");
+        let revision = work.metadata_revision().await.expect("revision");
+        let error = watcher
+            .finish_delivery(&handed, None)
+            .await
+            .expect_err("writer id corruption must refuse the nonempty batch");
+        let text = error.to_string();
+        assert!(
+            matches!(
+                &error,
+                BoardChannelError::Settings(hylla_settings::SettingsError::CorruptRow(reason))
+                    if reason.contains("board.author.orch")
+            ),
+            "{error:?}"
+        );
+        assert_eq!(text.matches("settings.db").count(), 1, "{text}");
+        assert!(!text.contains("work.db"), "{text}");
+        assert!(
+            text.ends_with("the serve ends so the session can reconnect (/mcp)"),
+            "{text}"
+        );
+        assert!(
+            std::error::Error::source(&error).is_none(),
+            "the CLI must not repeat the cause"
+        );
+        assert_eq!(work.high_water().await.expect("unchanged mark"), mark);
+        assert_eq!(
+            work.metadata_revision().await.expect("unchanged revision"),
+            revision
+        );
+    }
+
+    #[tokio::test]
+    async fn a_nonempty_receipt_with_a_corrupt_work_item_still_names_work_db() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let on = card(&work, "receipt-work-origin", "developer", &[]).await;
+        let scope = hylla_model::Scope::Artifact(
+            hylla_model::ArtifactRef::new("hylla.work", "main").expect("scope"),
+        );
+        let mut row = work.storage().get_node(&scope, &on.id).await.expect("row");
+        let at = Snapshot::committed(
+            work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1,
+        )
+        .expect("next");
+        row.version = hylla_model::SnapshotWindow::open(at);
+        row.core.content = Some("not a payload".into());
+        work.storage()
+            .apply(hylla_model::ChangeSet {
+                scope,
+                nodes: vec![row],
+                edges: Vec::new(),
+                evict_file_paths: Vec::new(),
+            })
+            .await
+            .expect("malformed work payload");
+        let error = BoardChannelError::from(
+            work.record_receipts(
+                std::slice::from_ref(&on.id),
+                &author("orchestrator"),
+                ReceiptStage::Delivered,
+            )
+            .await
+            .expect_err("work corruption must refuse the nonempty batch"),
+        );
+        let text = error.to_string();
+        assert!(
+            matches!(&error, BoardChannelError::Work(WorkError::Corrupt { id, .. }) if id == &on.id),
+            "{error:?}"
+        );
+        assert_eq!(text.matches("work.db").count(), 1, "{text}");
+        assert!(!text.contains("settings.db"), "{text}");
     }
 
     /// A failed `work.db` or `settings.db` read leaves one line: the cause's own words once, its

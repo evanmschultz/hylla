@@ -604,6 +604,98 @@ fn request_projection_bookkeeping(
         && after.get(5) == after.get(4)
 }
 
+/// Approval pushes write one receipt per question in a separate changed batch.
+/// No other current metadata write belongs to an approval request.
+fn request_current_metadata(table: &str, line: &str, diffs: &[RowDiff], ids: &[String]) -> bool {
+    if !matches!(table, "work_current_metadata" | "work_current_receipts") {
+        return false;
+    }
+    let mut receipts = BTreeSet::new();
+    for (table, line) in diffs {
+        if table == "work_current_notices" {
+            return false;
+        }
+        if table != "work_current_receipts" {
+            continue;
+        }
+        let row = cells(line);
+        let Some(item) = row.get(5).and_then(Value::as_str) else {
+            return false;
+        };
+        let expected = format!(
+            "hylla.work@main/receipt/{}.developer.pushed",
+            item.replace('%', "%25")
+                .replace('/', "%2F")
+                .replace('.', "%2E")
+        );
+        let valid = line.starts_with('+')
+            && row.len() == 10
+            && on_board(&row)
+            && ids.iter().any(|id| id == item)
+            && row.get(3).and_then(Value::as_str) == Some(expected.as_str())
+            && row
+                .get(4)
+                .and_then(Value::as_str)
+                .is_some_and(|uuid| hylla_storage::validate_work_embedding_uuid(uuid).is_ok())
+            && row.get(6).and_then(Value::as_str) == Some("developer")
+            && row.get(7).and_then(Value::as_str) == Some("pushed")
+            && row.get(8).is_some_and(|author| {
+                author.is_null()
+                    || author.as_str().is_some_and(|uuid| {
+                        hylla_storage::validate_work_embedding_uuid(uuid).is_ok()
+                    })
+            })
+            && row
+                .get(9)
+                .and_then(Value::as_str)
+                .is_some_and(hylla_model::is_rfc3339_timestamp)
+            && diffs.iter().any(|(table, line)| {
+                let node = cells(line);
+                table == "nodes"
+                    && line.starts_with('+')
+                    && on_board(&node)
+                    && node.get(NODE_ID).and_then(Value::as_str) == Some(item)
+                    && node.get(NODE_KIND).and_then(Value::as_str) == Some("work.question")
+                    && node.get(VERSION_END) == Some(&Value::Null)
+            });
+        if !valid || !receipts.insert(item.to_owned()) {
+            return false;
+        }
+    }
+    if receipts.is_empty() {
+        return false;
+    }
+    let metadata: Vec<_> = diffs
+        .iter()
+        .filter(|(table, _)| table == "work_current_metadata")
+        .collect();
+    if metadata.len() != 2 {
+        return false;
+    }
+    let Some((_, before)) = metadata.iter().find(|(_, line)| line.starts_with('-')) else {
+        return false;
+    };
+    let Some((_, after)) = metadata.iter().find(|(_, line)| line.starts_with('+')) else {
+        return false;
+    };
+    let before = cells(before);
+    let after = cells(after);
+    let paired = before.len() == 6
+        && after.len() == 6
+        && before.get(1..4) == Some(&BOARD_SCOPE.map(|part| json!(part))[..])
+        && before
+            .first()
+            .and_then(Value::as_str)
+            .is_some_and(|uuid| !uuid.is_empty())
+        && before.get(4) == Some(&json!(1))
+        && same_but(&before, &after, &[5])
+        && before.get(5).and_then(Value::as_i64).is_some_and(|start| {
+            start >= 0
+                && start.checked_add(receipts.len() as i64) == after.get(5).and_then(Value::as_i64)
+        });
+    paired && diffs.iter().any(|(t, l)| t == table && l == line)
+}
+
 /// The board's own bookkeeping for the write the request made, matched
 /// exactly: the `snapshots` row of a snapshot the request's own rows opened,
 /// and a column's node versioned in that same write, which changes nothing
@@ -618,6 +710,9 @@ fn request_bookkeeping(
     ids: &[String],
 ) -> bool {
     let row = cells(line);
+    if matches!(table, "work_current_metadata" | "work_current_receipts") {
+        return request_current_metadata(table, line, diffs, ids);
+    }
     if matches!(
         table,
         "work_addressed_projection_state" | "work_addressed_versions" | "work_addressed_routes"
@@ -1024,6 +1119,162 @@ fn answer_of(response: &Value) -> Answer {
     Answer::Done
 }
 
+fn stray_rows<'a>(file: &str, diffs: &'a [RowDiff], answer: &Answer) -> Vec<&'a RowDiff> {
+    match answer {
+        Answer::Asked(request) => {
+            let ids = request_ids(request, diffs);
+            let windows = request_windows(&ids, diffs);
+            diffs
+                .iter()
+                .filter(|(table, line)| {
+                    if matches!(
+                        table.as_str(),
+                        "work_current_metadata" | "work_current_receipts" | "work_current_notices"
+                    ) {
+                        return file != "work.db"
+                            || !request_current_metadata(table, line, diffs, request);
+                    }
+                    !belongs_to_request(line, &ids)
+                        && !(file == "work.db"
+                            && request_bookkeeping(table, line, diffs, &windows, &ids))
+                })
+                .collect()
+        }
+        Answer::Failed => diffs.iter().collect(),
+        Answer::Done => Vec::new(),
+    }
+}
+
+#[test]
+fn current_metadata_requires_only_new_request_pushes_and_exact_revision_progress() {
+    let ids = vec!["hylla.work@main/question/request".to_owned()];
+    let item = &ids[0];
+    let mut question = vec![Value::Null; ROW_UUID + 1];
+    for (index, value) in BOARD_SCOPE.into_iter().enumerate() {
+        question[index] = json!(value);
+    }
+    question[NODE_ID] = json!(item);
+    question[NODE_KIND] = json!("work.question");
+    question[VERSION_START] = json!(1_000_000);
+    let receipt_id = format!(
+        "hylla.work@main/receipt/{}.developer.pushed",
+        item.replace('/', "%2F").replace('.', "%2E")
+    );
+    let row = |table: &str, sign: char, value: Value| (table.to_owned(), format!("{sign}{value}"));
+    let valid = vec![
+        row("nodes", '+', json!(question)),
+        row(
+            "work_current_receipts",
+            '+',
+            json!([
+                "artifact",
+                "hylla.work",
+                "main",
+                receipt_id,
+                "0b5e1d8e-3c41-4a5e-9a51-7f0c2d9e6b11",
+                item,
+                "developer",
+                "pushed",
+                "4f3e2d1c-0b9a-4876-9543-210fedcba987",
+                "2026-10-14T00:00:00.000Z"
+            ]),
+        ),
+        row(
+            "work_current_metadata",
+            '-',
+            json!(["metadata-uuid", "artifact", "hylla.work", "main", 1, 7]),
+        ),
+        row(
+            "work_current_metadata",
+            '+',
+            json!(["metadata-uuid", "artifact", "hylla.work", "main", 1, 8]),
+        ),
+    ];
+    let asked = Answer::Asked(ids.clone());
+    assert!(stray_rows("work.db", &valid, &asked).is_empty());
+    assert_eq!(
+        stray_rows("work.db", &valid, &Answer::Failed).len(),
+        valid.len()
+    );
+    let change = |diffs: &mut Vec<RowDiff>, index: usize, column: usize, value: Value| {
+        let mut values = cells(&diffs[index].1);
+        values[column] = value;
+        let sign = diffs[index].1.chars().next().expect("sign");
+        diffs[index].1 = format!("{sign}{}", json!(values));
+    };
+    for (name, index, column, value) in [
+        ("revision reset", 3, 5, json!(0)),
+        ("unjustified jump", 3, 5, json!(9)),
+        ("no progress", 3, 5, json!(7)),
+        ("negative revision", 2, 5, json!(-1)),
+        ("metadata identity", 3, 0, json!("other-uuid")),
+        ("metadata scope", 3, 3, json!("other")),
+        ("metadata format", 3, 4, json!(2)),
+        ("foreign receipt", 1, 5, json!("foreign")),
+        (
+            "substring receipt",
+            1,
+            5,
+            json!(format!("prefix-{item}-suffix")),
+        ),
+        ("receipt identity", 1, 3, json!("wrong")),
+        ("receipt scope", 1, 2, json!("other")),
+        ("receipt recipient", 1, 6, json!("other")),
+        ("receipt stage", 1, 7, json!("received")),
+        ("receipt uuid", 1, 4, json!("invalid")),
+        ("receipt author", 1, 8, json!("invalid")),
+        ("receipt timestamp", 1, 9, json!("invalid")),
+        ("not a question", 0, NODE_KIND, json!("work.card")),
+    ] {
+        let mut bad = valid.clone();
+        change(&mut bad, index, column, value);
+        assert!(!stray_rows("work.db", &bad, &asked).is_empty(), "{name}");
+    }
+    for missing in [0, 1, 2, 3] {
+        let mut bad = valid.clone();
+        bad.remove(missing);
+        assert!(
+            !stray_rows("work.db", &bad, &asked).is_empty(),
+            "missing row {missing}"
+        );
+    }
+    let second_item = "hylla.work@main/question/second";
+    let mut two = valid.clone();
+    let mut second_question = cells(&valid[0].1);
+    second_question[NODE_ID] = json!(second_item);
+    two.push(row("nodes", '+', json!(second_question)));
+    let mut second_receipt = cells(&valid[1].1);
+    second_receipt[3] = json!(format!(
+        "hylla.work@main/receipt/{}.developer.pushed",
+        second_item.replace('/', "%2F").replace('.', "%2E")
+    ));
+    second_receipt[4] = json!("9c0d7f1a-2b3e-4c5d-8e9f-0a1b2c3d4e5f");
+    second_receipt[5] = json!(second_item);
+    two.push(row("work_current_receipts", '+', json!(second_receipt)));
+    change(&mut two, 3, 5, json!(9));
+    let two_asked = Answer::Asked(vec![item.clone(), second_item.to_owned()]);
+    assert!(stray_rows("work.db", &two, &two_asked).is_empty());
+    change(&mut two, 3, 5, json!(10));
+    assert!(!stray_rows("work.db", &two, &two_asked).is_empty());
+    let mut altered = valid.clone();
+    altered.push(row("work_current_receipts", '-', json!(cells(&valid[1].1))));
+    assert!(!stray_rows("work.db", &altered, &asked).is_empty());
+    let mut notice = valid.clone();
+    notice.push(row("work_current_notices", '+', json!([item])));
+    assert!(!stray_rows("work.db", &notice, &asked).is_empty());
+    let mut wrong_format = valid.clone();
+    change(&mut wrong_format, 2, 4, json!(2));
+    change(&mut wrong_format, 3, 4, json!(2));
+    assert!(!stray_rows("work.db", &wrong_format, &asked).is_empty());
+    let mut wrong_scope = valid.clone();
+    change(&mut wrong_scope, 2, 2, json!("foreign"));
+    change(&mut wrong_scope, 3, 2, json!("foreign"));
+    assert!(!stray_rows("work.db", &wrong_scope, &asked).is_empty());
+    let mut duplicate = valid.clone();
+    duplicate.push(valid[1].clone());
+    assert!(!stray_rows("work.db", &duplicate, &asked).is_empty());
+}
+
 /// One call the oracle makes.
 #[derive(Debug, Clone)]
 struct Call {
@@ -1135,22 +1386,7 @@ fn judge(
             Answer::Done => {}
         }
         for (file, diffs) in changed.iter().filter(|(f, _)| f.as_str() != "settings.db") {
-            let stray: Vec<&RowDiff> = match &answer {
-                Answer::Asked(ids) => {
-                    let ids = request_ids(ids, diffs);
-                    let windows = request_windows(&ids, diffs);
-                    diffs
-                        .iter()
-                        .filter(|(table, line)| {
-                            !belongs_to_request(line, &ids)
-                                && !(file.as_str() == "work.db"
-                                    && request_bookkeeping(table, line, diffs, &windows, &ids))
-                        })
-                        .collect()
-                }
-                Answer::Failed => diffs.iter().collect(),
-                Answer::Done => Vec::new(),
-            };
+            let stray = stray_rows(file, diffs, &answer);
             if stray.is_empty() {
                 continue;
             }

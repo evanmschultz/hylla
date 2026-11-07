@@ -776,6 +776,12 @@
         "hylla.work@main/outcome/v-first-o": "cbf29ce484222325",
         "hylla.work@main/question/v-first-q": "cbf29ce484222325"
       },
+      "receipt_cards": {
+        "hylla.work@main/card/v-child": "identities:hylla.work@main/card/v-child",
+        "hylla.work@main/card/v-first": "identities:hylla.work@main/card/v-first",
+        "hylla.work@main/card/v-moved": "identities:hylla.work@main/card/v-moved",
+        "hylla.work@main/card/v-run:step%3A0": "identities:hylla.work@main/card/v-run:step%3A0"
+      },
       "columns": "b9a1d8fb70fea42e",
       "orders": {
         "backlog": "cbf29ce484222325",

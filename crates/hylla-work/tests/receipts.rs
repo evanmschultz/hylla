@@ -25,6 +25,96 @@ async fn open(dir: &tempfile::TempDir) -> WorkGraph {
 }
 
 #[tokio::test]
+async fn empty_receipt_batch_does_not_resolve_a_corrupt_writer_id() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let settings = hylla_settings::SettingsDb::open(
+        Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8"),
+    )
+    .await
+    .expect("settings");
+    settings
+        .seed_default_board_aliases()
+        .await
+        .expect("aliases");
+    settings
+        .setting_set("board.author.orch", &serde_json::json!({"uuid": 17}))
+        .await
+        .expect("malformed writer id");
+    let work = open(&dir).await;
+    let on = card(&work, "empty-corrupt-author", &[]).await;
+    let work = work.with_author_ids(settings);
+    let mark = work.high_water().await.expect("mark");
+    let revision = work.metadata_revision().await.expect("revision");
+    for stage in [ReceiptStage::Delivered, ReceiptStage::Received] {
+        assert!(
+            work.record_receipts(&[], &who("orchestrator"), stage)
+                .await
+                .expect("empty batch needs no writer identity")
+                .is_empty()
+        );
+        let error = work
+            .record_receipts(std::slice::from_ref(&on.id), &who("orchestrator"), stage)
+            .await
+            .expect_err("nonempty batch must resolve the writer identity");
+        assert!(matches!(
+            error,
+            WorkError::AuthorId { source, .. }
+                if matches!(*source, hylla_settings::SettingsError::CorruptRow(_))
+        ));
+    }
+    assert_eq!(work.high_water().await.expect("unchanged mark"), mark);
+    assert_eq!(
+        work.metadata_revision().await.expect("unchanged revision"),
+        revision
+    );
+    assert!(
+        work.receipts_of(&[on.id])
+            .await
+            .expect("receipts")
+            .values()
+            .all(Vec::is_empty)
+    );
+}
+
+#[tokio::test]
+async fn empty_receipt_batch_does_not_acquire_a_work_writer_lock() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let on = card(&work, "empty-held-writer", &[]).await;
+    let mark = work.high_water().await.expect("mark");
+    let revision = work.metadata_revision().await.expect("revision");
+    let writer = rusqlite::Connection::open(dir.path().join("work.db")).expect("writer");
+    writer
+        .execute_batch("BEGIN IMMEDIATE")
+        .expect("held writer");
+    for stage in [ReceiptStage::Delivered, ReceiptStage::Received] {
+        assert!(
+            work.record_receipts(&[], &who("orchestrator"), stage)
+                .await
+                .expect("empty batch must not need the held writer lock")
+                .is_empty()
+        );
+    }
+    writer.execute_batch("ROLLBACK").expect("release writer");
+    assert_eq!(work.high_water().await.expect("unchanged mark"), mark);
+    assert_eq!(
+        work.metadata_revision().await.expect("unchanged revision"),
+        revision
+    );
+    assert!(
+        work.record_receipt(&on.id, &who("orchestrator"), ReceiptStage::Delivered)
+            .await
+            .expect("nonempty control after releasing the lock")
+            .written
+    );
+    assert_eq!(
+        work.metadata_revision().await.expect("written revision"),
+        revision + 1
+    );
+    assert_eq!(work.high_water().await.expect("metadata only"), mark);
+}
+
+#[tokio::test]
 async fn receipt_batches_are_atomic_idempotent_and_converge_when_overlapping() {
     let dir = tempfile::tempdir().expect("tempdir");
     let work = open(&dir).await;

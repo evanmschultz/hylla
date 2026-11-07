@@ -1848,6 +1848,8 @@ export interface KanbanBoardHeld {
   metadata_revision?: number | null;
   /** Per-item receipt fingerprints, limited to the current board copy. */
   receipt_items?: Record<string, string>;
+  /** Public per-card identity digests detect accidental loss, not forgery. */
+  receipt_cards?: Record<string, string>;
   columns?: string | null;
   /** Each column's "Your order", by column name. */
   orders?: Record<string, string>;

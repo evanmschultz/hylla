@@ -3006,6 +3006,18 @@ pub trait Storage: Send + Sync {
         Err(StorageError::WorkReceiptProjectionUnsupported)
     }
 
+    /// Returns validated `(item, card)` pairs for server-selected cards at a pin.
+    /// Implementations must seek by held identity, not enumerate every card's thread.
+    async fn work_board_receipt_members_at(
+        &self,
+        _scope: &Scope,
+        _cards: &[NodeId],
+        _held: &[NodeId],
+        _at: Snapshot,
+    ) -> Result<Vec<(NodeId, NodeId)>, StorageError> {
+        Err(StorageError::WorkReceiptProjectionUnsupported)
+    }
+
     /// Captures the graph pin and delivery state in one committed view.
     /// A supplied stale pin returns no metadata. No item selection means all
     /// current items; an empty selection means none. No recipients means all.

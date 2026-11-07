@@ -34,6 +34,66 @@ use crate::{
     scope_columns,
 };
 
+/// Process-isolated test support. Samples stay in memory until the caller has
+/// taken its final byte count; no measured stage writes diagnostic output.
+pub mod placed_move_diagnostics {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[derive(Debug)]
+    pub struct Sample {
+        pub stage: &'static str,
+        pub bytes: u64,
+        pub detail: String,
+    }
+
+    struct Capture {
+        counter: fn() -> u64,
+        samples: Vec<Sample>,
+    }
+
+    static CAPTURE: Mutex<Option<Capture>> = Mutex::new(None);
+    static ENABLED: AtomicBool = AtomicBool::new(false);
+
+    /// The counter is process-wide, so only an isolated test may enable capture.
+    pub fn begin(counter: fn() -> u64) {
+        let mut capture = CAPTURE.lock().expect("placed-move diagnostics lock");
+        assert!(capture.is_none(), "placed-move capture already active");
+        *capture = Some(Capture {
+            counter,
+            samples: Vec::new(),
+        });
+        ENABLED.store(true, Ordering::Relaxed);
+    }
+
+    /// Disabled capture takes no sample and builds no detail payload.
+    pub fn record(stage: &'static str, detail: impl FnOnce() -> String) {
+        if !ENABLED.load(Ordering::Relaxed) {
+            return;
+        }
+        let mut capture = CAPTURE.lock().expect("placed-move diagnostics lock");
+        if let Some(capture) = capture.as_mut() {
+            let bytes = (capture.counter)();
+            capture.samples.push(Sample {
+                stage,
+                bytes,
+                detail: detail(),
+            });
+        }
+    }
+
+    /// Call only after the final measured counter read, before printing samples.
+    pub fn finish() -> Vec<Sample> {
+        ENABLED.store(false, Ordering::Relaxed);
+        CAPTURE
+            .lock()
+            .expect("placed-move diagnostics lock")
+            .take()
+            .expect("placed-move capture active")
+            .samples
+    }
+}
+
 /// One structurally retired node plus the exact snapshot that closes its
 /// durable embedding window.
 ///
@@ -1166,7 +1226,9 @@ impl SqliteStorage {
                 &closed_ids,
             )?;
         }
+        placed_move_diagnostics::record("sqlite.cas.before_commit", || String::new());
         tx.commit()?;
+        placed_move_diagnostics::record("sqlite.cas.after_commit", || String::new());
         self.cas_commits
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(report)

@@ -715,12 +715,14 @@ async fn run_specs_in(
                             }
                             tokio::time::sleep(Duration::from_millis(1)).await;
                         }
-                        let graph = hylla_work::WorkGraph::open_at(&path, &declaration)
+                        let _graph = hylla_work::WorkGraph::open_at(&path, &declaration)
                             .await
                             .expect("live metadata observer graph");
+                        // The caller cannot write inside the interval until start is acknowledged.
+                        let journal = recovery_oracle::MetadataJournal::install(path.as_std_path());
                         let (_stop, stopped) = tokio::sync::oneshot::channel();
                         let checkpoints =
-                            recovery_oracle::collect_metadata(graph, data.clone(), stopped).await;
+                            recovery_oracle::collect_metadata(journal, data.clone(), stopped).await;
                         let evidence: serde_json::Value = serde_json::from_slice(
                             &std::fs::read(data.join("isolated-recovery-evidence.json"))
                                 .expect("isolated observation evidence"),

@@ -2155,8 +2155,7 @@ pub async fn kanban_board_mark(
     // A decision shows on the board before `work.db` holds its answer, so a
     // decision recorded moves the mark as a write does.
     let (decisions, newest) = settings.settings_decisions_mark().await?;
-    let written = work.high_water().await?;
-    let metadata_revision = work.metadata_revision().await?;
+    let (written, metadata_revision) = work.board_metadata_mark().await?;
     Ok(KanbanBoardMark {
         mark: format!(
             "{}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{decisions}.{newest}:m{metadata_revision}",

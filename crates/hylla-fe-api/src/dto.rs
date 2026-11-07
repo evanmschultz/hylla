@@ -1564,6 +1564,11 @@ pub struct KanbanBoardHeld {
     /// Receipt fingerprints for the board items held by this reader.
     #[serde(default)]
     pub receipt_items: std::collections::BTreeMap<String, String>,
+    /// Per-card identity digests detect accidental token loss, not forgery.
+    /// These public, unkeyed hints grant no access. A malicious self-consistent
+    /// subset can hide only its own view; server membership still validates ids.
+    #[serde(default)]
+    pub receipt_cards: std::collections::BTreeMap<String, String>,
     /// The declared columns, their order lists aside.
     #[serde(default)]
     pub columns: Option<String>,

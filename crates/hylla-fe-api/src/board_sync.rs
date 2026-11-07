@@ -134,6 +134,16 @@ pub async fn kanban_board_since(
     person: Option<&Author>,
     request: &KanbanBoardSinceRequest,
 ) -> Result<KanbanBoardChanges, KanbanBoardError> {
+    kanban_board_since_observed(work, settings, person, request, || {}).await
+}
+
+async fn kanban_board_since_observed(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    person: Option<&Author>,
+    request: &KanbanBoardSinceRequest,
+    mut identity_discovery: impl FnMut(),
+) -> Result<KanbanBoardChanges, KanbanBoardError> {
     let diagnostics = work.read_diagnostics();
     let _total_phase = diagnostics
         .as_ref()
@@ -292,10 +302,90 @@ pub async fn kanban_board_since(
     let people = board_people(settings).await?;
     let people_now = fingerprint(people_fingerprint(&people));
 
-    // Never trust token ids as a storage selection: only current board facts
-    // and their thread edges can name items this reader holds.
+    // Only server-validated membership contributes to a card's completeness.
     let board_cards: Vec<NodeId> = on_board.iter().map(|(id, _)| id.clone()).collect();
-    let items = work.board_receipt_items_at(&board_cards, at).await?;
+    let held_ids: Vec<NodeId> = held
+        .receipt_items
+        .keys()
+        .filter_map(|id| serde_json::from_value(serde_json::Value::String(id.clone())).ok())
+        .collect();
+    let mut by_card: BTreeMap<NodeId, BTreeSet<NodeId>> = board_cards
+        .iter()
+        .map(|id| (id.clone(), BTreeSet::new()))
+        .collect();
+    let membership_phase = diagnostics
+        .as_ref()
+        .and_then(|d| d.phase("board_receipt_membership"));
+    if membership_phase.is_some() {
+        eprintln!(
+            "board receipt membership start: held_items={} cards={}",
+            held_ids.len(),
+            board_cards.len()
+        );
+    }
+    let membership = work
+        .board_receipt_members_at(&board_cards, &held_ids, at)
+        .await?;
+    if membership_phase.is_some() {
+        eprintln!(
+            "board receipt membership complete: pairs={}",
+            membership.len()
+        );
+    }
+    drop(membership_phase);
+    for (item, card) in membership {
+        if let Some(items) = by_card.get_mut(&card) {
+            items.insert(item);
+        }
+    }
+    let hydrated: BTreeSet<NodeId> = reached.iter().map(|fact| fact.id.clone()).collect();
+    let mut receipt_cards = BTreeMap::new();
+    let mut items = BTreeSet::new();
+    let digest_phase = diagnostics
+        .as_ref()
+        .and_then(|d| d.phase("board_receipt_card_digests"));
+    if digest_phase.is_some() {
+        eprintln!("board receipt card digests start: cards={}", by_card.len());
+    }
+    let identity_digest =
+        |members: &BTreeSet<NodeId>| board_digest(members.iter().map(|id| (id.as_str(), 0)));
+    let incomplete: Vec<NodeId> = by_card
+        .iter()
+        .filter(|(card, members)| {
+            hydrated.contains(*card)
+                || !members.contains(*card)
+                || held.receipt_cards.get(card.as_str()) != Some(&identity_digest(members))
+        })
+        .map(|(card, _)| card.clone())
+        .collect();
+    let discovery_calls = usize::from(!incomplete.is_empty());
+    if !incomplete.is_empty() {
+        if digest_phase.is_some() {
+            eprintln!("board receipt card discovery start");
+        }
+        identity_discovery();
+        let discovered = work.board_receipt_items_by_card_at(&incomplete, at).await?;
+        for (card, found) in discovered {
+            if let Some(members) = by_card.get_mut(&card) {
+                members.extend(found);
+            }
+        }
+    }
+    for (card, members) in &mut by_card {
+        // Roots come from the current server selection, never the held token.
+        members.insert(card.clone());
+        receipt_cards.insert(card.to_string(), identity_digest(members));
+        items.extend(members.iter().cloned());
+    }
+    if digest_phase.is_some() {
+        eprintln!(
+            "board receipt card digests complete: cards={} discovery_calls={} items={}",
+            receipt_cards.len(),
+            discovery_calls,
+            items.len()
+        );
+    }
+    drop(digest_phase);
     let mut metadata_revision = work.metadata_revision().await?;
     let revision_changed = held.metadata_revision != Some(metadata_revision);
     let selected: Vec<NodeId> = items
@@ -314,7 +404,23 @@ pub async fn kanban_board_since(
     let receipt_metadata = if revision_changed || !selected.is_empty() {
         // The revision and selected receipts share one storage capture. A later
         // receipt write remains above this token even with a still graph clock.
+        let capture_phase = diagnostics
+            .as_ref()
+            .and_then(|d| d.phase("board_receipt_metadata_capture"));
+        if capture_phase.is_some() {
+            eprintln!(
+                "board receipt metadata capture start: selected={}",
+                selected.len()
+            );
+        }
         let metadata = work.receipt_metadata_at(at, &selected).await?;
+        if capture_phase.is_some() {
+            eprintln!(
+                "board receipt metadata capture complete: rows={}",
+                metadata.receipts.len()
+            );
+        }
+        drop(capture_phase);
         let mut current: BTreeMap<String, Vec<crate::dto::KanbanReceipt>> = selected
             .iter()
             .map(|id| (id.to_string(), Vec::new()))
@@ -356,6 +462,14 @@ pub async fn kanban_board_since(
     } else {
         None
     };
+    if _total_phase.is_some() {
+        eprintln!(
+            "board read complete: cards={} receipt_cards={} receipt_items={}",
+            on_board.len(),
+            receipt_cards.len(),
+            receipt_items.len()
+        );
+    }
     let differs = |held: &Option<String>, now: &String| held.as_ref() != Some(now);
     Ok(KanbanBoardChanges {
         at: write_number(at),
@@ -389,6 +503,7 @@ pub async fn kanban_board_since(
         held: KanbanBoardHeld {
             metadata_revision: Some(metadata_revision),
             receipt_items,
+            receipt_cards,
             columns: Some(columns_now),
             orders: orders_now,
             runs: Some(runs_now),

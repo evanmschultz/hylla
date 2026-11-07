@@ -461,10 +461,23 @@ impl<'a> Board<'a> {
         line: ChangeLine,
         columns: &BoardColumns,
     ) -> Result<WorkNode, BoardControlError> {
-        Ok(self
+        hylla_storage_sqlite::apply::placed_move_diagnostics::record("board.write.begin", || {
+            format!(
+                "orders={:?}",
+                orders
+                    .iter()
+                    .map(|order| (order.read.is_some(), order.cards.len()))
+                    .collect::<Vec<_>>()
+            )
+        });
+        let result = self
             .work
             .change_card(card, change, orders, line, &columns.declared()?)
-            .await?)
+            .await;
+        hylla_storage_sqlite::apply::placed_move_diagnostics::record("board.write.end", || {
+            format!("ok={}", result.is_ok())
+        });
+        Ok(result?)
     }
 
     /// The column a board card is in, refusing a run's card.
@@ -524,6 +537,9 @@ impl<'a> Board<'a> {
             changed,
             queue_push_failed: None,
         };
+        hylla_storage_sqlite::apply::placed_move_diagnostics::record("board.place.begin", || {
+            format!("position={position:?}")
+        });
         let from = Self::column_of(card)?.to_owned();
         let columns = board_columns(self.settings).await?;
         columns.get(column)?;

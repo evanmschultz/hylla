@@ -124,7 +124,16 @@ impl Serve {
     }
 
     fn send(&mut self, msg: &Value) {
-        send_line(self.stdin.as_mut().expect("stdin open"), msg);
+        let sent = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            send_line(self.stdin.as_mut().expect("stdin open"), msg);
+        }));
+        if sent.is_err() {
+            let status = self.child.try_wait().expect("read owned serve exit status");
+            panic!(
+                "send to owned hylla serve failed; child status={status:?}; stderr:\n{}",
+                self.io.stderr_so_far()
+            );
+        }
     }
 
     fn recv(&mut self) -> Value {

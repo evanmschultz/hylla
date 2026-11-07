@@ -445,7 +445,76 @@ pub(crate) fn ensure_schema(conn: &mut Connection) -> Result<(), SqliteError> {
     Ok(())
 }
 
+// The held identity drives every seek. Driving from cards would revisit their
+// entire discussion on every unchanged poll.
+const BOARD_RECEIPT_MEMBERS_SQL: &str = "
+WITH cards AS MATERIALIZED (SELECT value AS id FROM json_each(?4)),
+held AS MATERIALIZED (
+    SELECT DISTINCT h.value AS id, n.kind FROM json_each(?5) h
+    CROSS JOIN nodes n
+    WHERE n.scope_kind=?1 AND n.artifact_id=?2 AND n.branch=?3
+      AND n.node_id=h.value AND +n.version_start<=?6
+      AND (n.version_end IS NULL OR n.version_end>?6)
+)
+SELECT id, id AS card FROM held
+WHERE kind='work.card' AND id IN (SELECT id FROM cards)
+UNION
+SELECT h.id, e.to_id FROM held h CROSS JOIN edges e
+WHERE h.kind IN ('work.comment','work.outcome','work.question')
+  AND e.scope_kind=?1 AND e.artifact_id=?2 AND e.branch=?3
+  AND e.from_id=h.id AND +e.relation_kind='on'
+  AND +e.version_start<=?6 AND (e.version_end IS NULL OR e.version_end>?6)
+  AND +e.to_id IN (SELECT id FROM cards)
+UNION
+SELECT h.id, e.to_id FROM held h CROSS JOIN edges a CROSS JOIN edges e
+WHERE h.kind='work.answer'
+  AND a.scope_kind=?1 AND a.artifact_id=?2 AND a.branch=?3
+  AND a.from_id=h.id AND +a.relation_kind='answers'
+  AND +a.version_start<=?6 AND (a.version_end IS NULL OR a.version_end>?6)
+  AND EXISTS (
+    SELECT 1 FROM nodes q
+    WHERE q.scope_kind=?1 AND q.artifact_id=?2 AND q.branch=?3
+      AND q.node_id=a.to_id AND q.kind='work.question'
+      AND +q.version_start<=?6 AND (q.version_end IS NULL OR q.version_end>?6))
+  AND e.scope_kind=?1 AND e.artifact_id=?2 AND e.branch=?3
+  AND e.from_id=a.to_id AND +e.relation_kind='on'
+  AND +e.version_start<=?6 AND (e.version_end IS NULL OR e.version_end>?6)
+  AND +e.to_id IN (SELECT id FROM cards)
+ORDER BY 1, 2";
+
 impl SqliteStorage {
+    pub async fn work_board_receipt_members_at(
+        &self,
+        scope: &Scope,
+        cards: &[hylla_model::NodeId],
+        held: &[hylla_model::NodeId],
+        at: hylla_model::Snapshot,
+    ) -> Result<Vec<(hylla_model::NodeId, hylla_model::NodeId)>, SqliteError> {
+        let scope = scope.clone();
+        let cards = serde_json::to_string(cards).map_err(|e| corrupt(e.to_string()))?;
+        let held = serde_json::to_string(held).map_err(|e| corrupt(e.to_string()))?;
+        let diagnostics = std::sync::Arc::clone(&self.read_diagnostics);
+        self.conn
+            .with_read(move |conn| {
+                let (kind, artifact, branch) = scope_columns(&scope);
+                let bindings = (kind, artifact, branch, &cards, &held, at.value());
+                if held != "[]" {
+                    diagnostics.membership_plan(conn, BOARD_RECEIPT_MEMBERS_SQL, bindings);
+                }
+                let mut stmt = conn.prepare(BOARD_RECEIPT_MEMBERS_SQL)?;
+                diagnostics.count(crate::read_diagnostics::ReadEvent::MetadataStatement);
+                let mut rows = stmt.query(bindings)?;
+                let mut members = Vec::new();
+                while let Some(row) = rows.next()? {
+                    members.push((node_id(row.get(0)?)?, node_id(row.get(1)?)?));
+                }
+                drop(rows);
+                diagnostics.statement_steps(&stmt);
+                Ok(members)
+            })
+            .await
+    }
+
     pub async fn work_notices_metadata(
         &self,
         scope: &Scope,
@@ -671,6 +740,354 @@ impl SqliteStorage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn board_receipt_membership_matches_independent_expected_sets_at_scope_and_pin() {
+        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        storage.conn.with_conn(|conn| {
+            for (artifact, branch, key, kind) in [
+                ("hylla.work", "main", "card/c", "work.card"),
+                ("hylla.work", "main", "comment/c", "work.comment"),
+                ("hylla.work", "main", "outcome/o", "work.outcome"),
+                ("hylla.work", "main", "question/q", "work.question"),
+                ("hylla.work", "main", "answer/a", "work.answer"),
+                ("hylla.work", "main", "comment/closed", "work.comment"),
+                ("hylla.work", "main", "comment/new", "work.comment"),
+                ("hylla.work", "main", "answer/closed", "work.answer"),
+                ("hylla.work", "main", "comment/cross-scope-edge", "work.comment"),
+                ("other", "main", "comment/foreign", "work.comment"),
+                ("hylla.work", "other", "comment/branch", "work.comment"),
+            ] {
+                conn.execute("INSERT INTO nodes(scope_kind,artifact_id,branch,node_id,kind,name,version_start) VALUES('artifact',?,?,?,?,?,1)",
+                    (artifact, branch, format!("hylla.work@main/{key}"), kind, key))?;
+            }
+            for (artifact, branch, from, to, relation, start, end) in [
+                ("hylla.work", "main", "comment/c", "card/c", "on", 1, None),
+                ("hylla.work", "main", "outcome/o", "card/c", "on", 1, None),
+                ("hylla.work", "main", "question/q", "card/c", "on", 1, None),
+                ("hylla.work", "main", "answer/a", "question/q", "answers", 1, None),
+                ("hylla.work", "main", "comment/closed", "card/c", "on", 1, Some(5)),
+                ("hylla.work", "main", "comment/new", "card/c", "on", 6, None),
+                ("hylla.work", "main", "answer/closed", "question/q", "answers", 1, Some(5)),
+                ("other", "main", "comment/foreign", "card/c", "on", 1, None),
+                ("other", "main", "comment/cross-scope-edge", "card/c", "on", 1, None),
+                ("hylla.work", "other", "comment/branch", "card/c", "on", 1, None),
+            ] {
+                conn.execute("INSERT INTO edges(scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,version_start,version_end) VALUES('artifact',?,?,?,?,'dependency',?,'test',1,'extracted',?,?)",
+                    (artifact, branch, format!("hylla.work@main/{from}"), format!("hylla.work@main/{to}"), relation, start, end))?;
+            }
+            Ok(())
+        }).await.unwrap();
+        let id = |key: &str| node_id(format!("hylla.work@main/{key}")).unwrap();
+        let scope = Scope::Artifact(hylla_model::ArtifactRef::new("hylla.work", "main").unwrap());
+        let held: Vec<_> = [
+            "card/c",
+            "comment/c",
+            "outcome/o",
+            "question/q",
+            "answer/a",
+            "comment/closed",
+            "comment/new",
+            "answer/closed",
+            "comment/foreign",
+            "comment/branch",
+            "comment/cross-scope-edge",
+            "card/forged",
+        ]
+        .into_iter()
+        .map(id)
+        .collect();
+        for (pin, keys) in [
+            (
+                4,
+                vec![
+                    "card/c",
+                    "comment/c",
+                    "outcome/o",
+                    "question/q",
+                    "answer/a",
+                    "comment/closed",
+                    "answer/closed",
+                ],
+            ),
+            (
+                5,
+                vec!["card/c", "comment/c", "outcome/o", "question/q", "answer/a"],
+            ),
+            (
+                6,
+                vec![
+                    "card/c",
+                    "comment/c",
+                    "outcome/o",
+                    "question/q",
+                    "answer/a",
+                    "comment/new",
+                ],
+            ),
+        ] {
+            let mut expected: Vec<_> = keys
+                .into_iter()
+                .map(|key| (id(key), id("card/c")))
+                .collect();
+            expected.sort();
+            assert_eq!(
+                storage
+                    .work_board_receipt_members_at(
+                        &scope,
+                        &[id("card/c")],
+                        &held,
+                        hylla_model::Snapshot::new(pin)
+                    )
+                    .await
+                    .unwrap(),
+                expected
+            );
+        }
+        assert!(
+            storage
+                .work_board_receipt_members_at(&scope, &[], &held, hylla_model::Snapshot::new(6))
+                .await
+                .unwrap()
+                .is_empty(),
+            "archived cards removed by the server selection prune their entire thread"
+        );
+    }
+
+    #[tokio::test]
+    async fn board_receipt_membership_vm_work_does_not_walk_unheld_discussion() {
+        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        storage.conn.with_conn(|conn| {
+            conn.execute_batch("INSERT INTO nodes(scope_kind,artifact_id,branch,node_id,kind,name,version_start) VALUES('artifact','hylla.work','main','hylla.work@main/comment/held','work.comment','held',1);
+                INSERT INTO edges(scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,version_start) VALUES('artifact','hylla.work','main','hylla.work@main/comment/held','hylla.work@main/card/c','dependency','on','test',1,'extracted',1);")?;
+            let mut costs = Vec::new();
+            for count in [16, 4096] {
+                conn.execute_batch(&format!("WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<{count}) INSERT OR IGNORE INTO edges(scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,version_start) SELECT 'artifact','hylla.work','main','unheld-'||n,'hylla.work@main/card/c','dependency','on','test',1,'extracted',1 FROM seq;"))?;
+                let mut stmt = conn.prepare(BOARD_RECEIPT_MEMBERS_SQL)?;
+                let members = stmt.query_map(("artifact", "hylla.work", "main", "[\"hylla.work@main/card/c\"]", "[\"hylla.work@main/comment/held\"]", 2), |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?.collect::<Result<Vec<_>, _>>()?;
+                assert_eq!(members, vec![("hylla.work@main/comment/held".to_owned(), "hylla.work@main/card/c".to_owned())]);
+                costs.push((stmt.get_status(rusqlite::StatementStatus::VmStep), stmt.get_status(rusqlite::StatementStatus::FullscanStep)));
+            }
+            assert_eq!(costs[0], costs[1], "unchanged membership must not walk the card's growing discussion: {costs:?}");
+            eprintln!("receipt membership (VM, fullscan)={costs:?}");
+            Ok(())
+        }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn board_receipt_membership_relation_disqualification_plan_and_vm_diagnostic() {
+        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        storage.conn.with_conn(|conn| {
+            let mut held = Vec::new();
+            let mut owners = Vec::new();
+            let cards: Vec<_> = (0..256)
+                .map(|card| format!("hylla.work@main/card/diagnostic-{card:03}"))
+                .collect();
+            {
+                let tx = conn.transaction()?;
+                let mut node = tx.prepare("INSERT INTO nodes(scope_kind,artifact_id,branch,node_id,kind,name,version_start,version_end) VALUES('artifact','hylla.work','main',?1,?2,?1,1,?3)")?;
+                let mut edge = tx.prepare("INSERT INTO edges(scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,version_start,version_end) VALUES('artifact','hylla.work','main',?1,?2,'dependency',?3,'test',1,'extracted',1,?4)")?;
+                for card in &cards {
+                    node.execute((card, "work.card", None::<i64>))?;
+                    held.push(card.clone());
+                    owners.push(card.clone());
+                    for thread in 0..5 {
+                        let comment = format!("{card}-comment-{thread}");
+                        let question = format!("{card}-question-{thread}");
+                        let answer = format!("{card}-answer-{thread}");
+                        for (id, kind) in [
+                            (&comment, "work.comment"),
+                            (&question, "work.question"),
+                            (&answer, "work.answer"),
+                        ] {
+                            node.execute((id, kind, None::<i64>))?;
+                            held.push(id.clone());
+                            owners.push(card.clone());
+                        }
+                        edge.execute((&comment, card, "on", None::<i64>))?;
+                        edge.execute((&question, card, "on", None::<i64>))?;
+                        edge.execute((&answer, &question, "answers", None::<i64>))?;
+                    }
+                }
+                // Unheld open and closed threads keep the index population fixed
+                // while the bound selections change. Closed rows end at the pin.
+                for (card_index, card) in cards.iter().enumerate() {
+                    for (state, end) in [("open", None), ("closed", Some(2_i64))] {
+                        let comment = format!("hylla.work@main/comment/unheld-{state}-{card_index:03}");
+                        let question = format!("hylla.work@main/question/unheld-{state}-{card_index:03}");
+                        let answer = format!("hylla.work@main/answer/unheld-{state}-{card_index:03}");
+                        for (id, kind) in [
+                            (&comment, "work.comment"),
+                            (&question, "work.question"),
+                            (&answer, "work.answer"),
+                        ] {
+                            node.execute((id, kind, end))?;
+                        }
+                        edge.execute((&comment, card, "on", end))?;
+                        edge.execute((&question, card, "on", end))?;
+                        edge.execute((&answer, &question, "answers", end))?;
+                    }
+                }
+                drop(edge);
+                drop(node);
+                tx.commit()?;
+            }
+            assert_eq!(held.len(), 4096);
+            assert_eq!(BOARD_RECEIPT_MEMBERS_SQL.matches("e.relation_kind='on'").count(), 2);
+            assert_eq!(BOARD_RECEIPT_MEMBERS_SQL.matches("a.relation_kind='answers'").count(), 1);
+            let candidate = BOARD_RECEIPT_MEMBERS_SQL
+                .replace("+e.relation_kind='on'", "e.relation_kind='on'")
+                .replace("+a.relation_kind='answers'", "a.relation_kind='answers'");
+            // A crossed-axis sweep avoids paying for the largest held set three
+            // times. Both alternatives always drain the same finite graph.
+            let shapes = [(1, 256), (16, 256), (256, 256), (4096, 256), (256, 1), (256, 16)];
+            eprintln!("receipt relation diagnostic: nodes=5632 edges=5376; held=4096 (256 cards, 1280 each comments/questions/answers); unheld=1536 (768 open, 768 closed); pin=2; shapes={shapes:?}; no performance threshold");
+            for (held_count, card_count) in shapes {
+                let cards_json = serde_json::to_string(&cards[..card_count]).unwrap();
+                let held_json = serde_json::to_string(&held[..held_count]).unwrap();
+                let mut expected: Vec<_> = held[..held_count].iter()
+                    .zip(&owners[..held_count])
+                    .filter(|(_, card)| cards[..card_count].contains(card))
+                    .map(|(item, card)| (item.clone(), card.clone()))
+                    .collect();
+                expected.sort();
+                let mut alternatives = Vec::new();
+                for (label, sql) in [("current-unary-plus", BOARD_RECEIPT_MEMBERS_SQL), ("alternative-without-relation-plus", candidate.as_str())] {
+                    let bindings = ("artifact", "hylla.work", "main", &cards_json, &held_json, 2_i64);
+                    let mut explain = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+                    let plan = explain.query_map(bindings, |row| {
+                        Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?, row.get::<_, String>(3)?))
+                    })?.collect::<Result<Vec<_>, _>>()?;
+                    eprintln!("receipt relation {label}: held={held_count} cards={card_count} bound EXPLAIN QUERY PLAN={plan:#?}");
+                    let mut stmt = conn.prepare(sql)?;
+                    let members = stmt.query_map(bindings, |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    })?.collect::<Result<Vec<_>, _>>()?;
+                    let vm = stmt.get_status(rusqlite::StatementStatus::VmStep);
+                    let fullscan = stmt.get_status(rusqlite::StatementStatus::FullscanStep);
+                    eprintln!("receipt relation {label}: held={held_count} cards={card_count} rows={} VmStep={vm} FullscanStep={fullscan}", members.len());
+                    assert_eq!(members, expected, "{label}: held={held_count} cards={card_count}");
+                    alternatives.push(members);
+                }
+                assert_eq!(alternatives[0], alternatives[1], "exact (item, card) equality: held={held_count} cards={card_count}");
+            }
+            Ok(())
+        }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn board_receipt_membership_large_unanalyzed_board_seeks_each_held_source() {
+        let dir = tempfile::tempdir().expect("owned board fixture");
+        let storage = SqliteStorage::open_local(dir.path().join("work.db"))
+            .await
+            .expect("file adapter");
+        storage.ensure_schema().await.unwrap();
+        storage.ensure_work_receipt_schema().await.unwrap();
+        storage.conn.with_conn(|conn| {
+            // Match settled_board's graph population and skew. Its fresh store has
+            // no ANALYZE statistics; adding them would hide the partial-covering-index trap.
+            let cards: Vec<_> = (0..1500)
+                .map(|i| format!("hylla.work@main/card/{i:036}"))
+                .collect();
+            let mut held = cards.clone();
+            let mut expected: Vec<_> = cards.iter().map(|id| (id.clone(), id.clone())).collect();
+            {
+                let tx = conn.transaction()?;
+                let mut node = tx.prepare("INSERT INTO nodes(scope_kind,artifact_id,branch,node_id,kind,name,version_start) VALUES('artifact','hylla.work','main',?1,?2,?1,1)")?;
+                let mut edge = tx.prepare("INSERT INTO edges(scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,version_start) VALUES('artifact','hylla.work','main',?1,?2,'dependency',?3,'test',1,'extracted',1)")?;
+                for card in &cards {
+                    node.execute((card, "work.card"))?;
+                }
+                for i in 0..26563 {
+                    let comment = format!("hylla.work@main/comment/{i:049}");
+                    let card = &cards[if i % 2 == 0 { 0 } else { (i / 2) % cards.len() }];
+                    node.execute((&comment, "work.comment"))?;
+                    edge.execute((&comment, card, "on"))?;
+                    held.push(comment.clone());
+                    expected.push((comment, card.clone()));
+                }
+                for i in 0..201 {
+                    let question = format!("hylla.work@main/question/{i:036}");
+                    let answer = format!("hylla.work@main/answer/{i:036}");
+                    let card = &cards[i % cards.len()];
+                    node.execute((&question, "work.question"))?;
+                    node.execute((&answer, "work.answer"))?;
+                    edge.execute((&question, card, "on"))?;
+                    edge.execute((&answer, &question, "answers"))?;
+                    held.extend([question.clone(), answer.clone()]);
+                    expected.extend([(question, card.clone()), (answer, card.clone())]);
+                }
+                drop(edge);
+                drop(node);
+                tx.commit()?;
+            }
+            assert_eq!(held.len(), 28465);
+            let has_stats: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='sqlite_stat1')",
+                [], |row| row.get(0),
+            )?;
+            assert!(!has_stats, "fresh settled-board planner state must stay unanalyzed");
+            let cards_json = serde_json::to_string(&cards).unwrap();
+            let held_json = serde_json::to_string(&held).unwrap();
+            let bindings = ("artifact", "hylla.work", "main", &cards_json, &held_json, 2_i64);
+            let alternative = BOARD_RECEIPT_MEMBERS_SQL
+                .replace("+e.relation_kind='on'", "e.relation_kind='on'")
+                .replace("+a.relation_kind='answers'", "a.relation_kind='answers'");
+            let explain = |sql: &str| -> Result<Vec<String>, rusqlite::Error> {
+                conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?
+                    .query_map(bindings, |row| row.get(3))?
+                    .collect()
+            };
+            let old_plan = explain(&alternative)?;
+            for index in ["idx_work_on_into", "idx_work_answers_into"] {
+                assert!(old_plan.iter().any(|step| step.contains(index)
+                    && !step.contains("from_id=?")),
+                    "negative control must expose a scope-only reverse-index seek on {index}: {old_plan:#?}");
+            }
+            // EXPLAIN is enough for the slow control. Draining it would turn a
+            // planner regression guard into a board-wide repeated scan itself.
+            let current_plan = explain(BOARD_RECEIPT_MEMBERS_SQL)?;
+            let source_seeks: Vec<_> = current_plan.iter()
+                .filter(|step| step.starts_with("SEARCH e ") || step.starts_with("SEARCH a "))
+                .collect();
+            assert_eq!(source_seeks.len(), 3, "all three membership edge legs: {current_plan:#?}");
+            assert!(source_seeks.iter().all(|step| step.contains("sqlite_autoindex_edges_")
+                && step.contains("scope_kind=? AND artifact_id=? AND branch=? AND from_id=?")),
+                "each held source must drive a primary-key seek: {current_plan:#?}");
+            let mut stmt = conn.prepare(BOARD_RECEIPT_MEMBERS_SQL)?;
+            let actual = stmt.query_map(bindings, |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?.collect::<Result<Vec<_>, _>>()?;
+            expected.sort();
+            assert_eq!(actual, expected, "fixture ownership, independent of either SQL alternative");
+            let vm = stmt.get_status(rusqlite::StatementStatus::VmStep);
+            assert!(vm > 0 && vm < 4_000_000,
+                "28,465 held items must stay source-bounded, not scan each reverse index: VmStep={vm}");
+            eprintln!("large receipt membership: held={} VmStep={vm} current={current_plan:#?} alternative={old_plan:#?}", held.len());
+            Ok(())
+        }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn board_mark_empty_selection_captures_pin_and_revision_without_receipts() {
+        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        storage.ensure_work_receipt_schema().await.unwrap();
+        let scope = Scope::Artifact(hylla_model::ArtifactRef::new("hylla.work", "main").unwrap());
+        let pin = storage.high_water(&scope).await.unwrap();
+        let revision = storage.work_metadata_revision(&scope).await.unwrap();
+        let (captured, metadata) = storage
+            .work_receipts_metadata_at_current_pin(&scope, None, Some(&[]), &[])
+            .await
+            .unwrap();
+        let metadata = metadata.expect("mark metadata is required");
+        assert_eq!(captured, pin);
+        assert_eq!(metadata.revision, revision);
+        assert!(metadata.receipts.is_empty() && metadata.notices.is_empty());
+    }
 
     async fn legacy_store(vectors: bool) -> SqliteStorage {
         let storage = SqliteStorage::open_in_memory().await.expect("open");

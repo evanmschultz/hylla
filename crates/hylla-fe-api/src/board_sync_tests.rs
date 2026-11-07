@@ -195,6 +195,447 @@ async fn receipt_only_sync_keeps_graph_clock_and_carries_exact_current_metadata(
     assert!(unchanged.receipt_metadata.is_none());
 }
 
+#[derive(Clone, Copy)]
+enum MissingReceiptIdentity {
+    Root,
+    All,
+    Thread,
+}
+
+async fn metadata_only_sync_recovers_receipt_identities(missing: MissingReceiptIdentity) {
+    let dir = tempfile::tempdir().unwrap();
+    let work = work_on_disk(dir.path()).await;
+    let settings = settings().await;
+    let columns = hylla_work::DeclaredColumns::new(["todo"]).unwrap();
+    let mut declared = new_card("receipt-identity-recovery");
+    declared.to = vec!["developer".into()];
+    let card = work.create_card(declared, &columns).await.unwrap();
+    let mut addressed = comment("receipt-identity-thread", "Read this item");
+    addressed.to = vec!["developer".into()];
+    let item = work
+        .create(addressed, &[(WorkEdgeKind::On, card.id.clone())])
+        .await
+        .unwrap();
+    let first = kanban_board_since(&work, &settings, None, &KanbanBoardSinceRequest::default())
+        .await
+        .unwrap();
+    let expected_ids = std::collections::BTreeSet::from([card.id.to_string(), item.id.to_string()]);
+    assert_eq!(
+        first
+            .held
+            .receipt_items
+            .keys()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>(),
+        expected_ids
+    );
+    let mut request = KanbanBoardSinceRequest {
+        since: first.at,
+        store_id: Some(first.store_id.clone()),
+        held: first.held.clone(),
+    };
+    let changed_id = match missing {
+        MissingReceiptIdentity::Root => {
+            assert!(
+                request
+                    .held
+                    .receipt_items
+                    .remove(card.id.as_str())
+                    .is_some()
+            );
+            &card.id
+        }
+        MissingReceiptIdentity::All => {
+            request.held.receipt_items = Default::default();
+            &item.id
+        }
+        MissingReceiptIdentity::Thread => {
+            assert!(
+                request
+                    .held
+                    .receipt_items
+                    .remove(item.id.as_str())
+                    .is_some()
+            );
+            assert!(request.held.receipt_items.contains_key(card.id.as_str()));
+            &item.id
+        }
+    };
+    let omitted_ids: std::collections::BTreeSet<_> = expected_ids
+        .iter()
+        .filter(|id| !request.held.receipt_items.contains_key(*id))
+        .cloned()
+        .collect();
+    let graph = work.high_water().await.unwrap();
+    let rows_before = graph_rows(&work).await;
+    let revision = work.metadata_revision().await.unwrap();
+    crate::work_board::kanban_card_viewed(
+        &work,
+        &crate::work_board::CardViewedRequest {
+            card_id: card.id.to_string(),
+            item_ids: vec![changed_id.to_string()],
+        },
+        &Author::new("developer").unwrap(),
+    )
+    .await
+    .unwrap();
+    let stored = work
+        .receipts_of(std::slice::from_ref(changed_id))
+        .await
+        .unwrap();
+    let stored = &stored[changed_id];
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].to, "developer");
+    assert_eq!(stored[0].stage, ReceiptStage::Received);
+    assert_eq!(work.metadata_revision().await.unwrap(), revision + 1);
+    assert_eq!(work.high_water().await.unwrap(), graph);
+    assert_eq!(graph_rows(&work).await, rows_before);
+
+    let next = kanban_board_since(&work, &settings, None, &request)
+        .await
+        .unwrap();
+    assert_eq!(
+        next.since, first.at,
+        "recover identities in a delta, not a reload"
+    );
+    assert_eq!(next.at, first.at);
+    assert_eq!(next.store_id, first.store_id);
+    assert_eq!(next.ids_digest, first.ids_digest);
+    assert!(next.cards.is_empty() && next.free_cards.is_empty());
+    assert!(next.removed.is_empty() && next.archived.is_empty());
+    assert_eq!(next.held.metadata_revision, Some(revision + 1));
+    let receipts = next
+        .receipt_metadata
+        .as_ref()
+        .expect("recovered receipt metadata");
+    assert_eq!(
+        receipts
+            .keys()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>(),
+        omitted_ids,
+        "each missing identity needs current metadata, including empty receipts"
+    );
+    let actual = &receipts[changed_id.as_str()];
+    assert_eq!(actual.len(), 1);
+    assert_eq!(actual[0].to, stored[0].to);
+    assert_eq!(actual[0].stage, "received");
+    assert_eq!(actual[0].at, stored[0].at);
+    for (id, rows) in receipts {
+        if id != changed_id.as_str() {
+            assert!(rows.is_empty(), "the other item has no receipt");
+        }
+    }
+    assert_eq!(
+        next.held
+            .receipt_items
+            .keys()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>(),
+        expected_ids
+    );
+    let whole = kanban_board_since(&work, &settings, None, &KanbanBoardSinceRequest::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        next.held.receipt_items, whole.held.receipt_items,
+        "recovered tokens must match canonical current receipt identities"
+    );
+    request.held = next.held;
+    let unchanged = kanban_board_since(&work, &settings, None, &request)
+        .await
+        .unwrap();
+    assert!(unchanged.receipt_metadata.is_none());
+    assert_eq!(unchanged.held.receipt_items, whole.held.receipt_items);
+    assert_eq!(unchanged.held.receipt_cards, whole.held.receipt_cards);
+    assert_eq!(work.high_water().await.unwrap(), graph);
+    assert_eq!(graph_rows(&work).await, rows_before);
+}
+
+#[tokio::test]
+async fn metadata_only_root_receipt_restores_omitted_root_identity() {
+    metadata_only_sync_recovers_receipt_identities(MissingReceiptIdentity::Root).await;
+}
+
+#[tokio::test]
+async fn metadata_only_thread_receipt_recovers_default_receipt_identities() {
+    metadata_only_sync_recovers_receipt_identities(MissingReceiptIdentity::All).await;
+}
+
+#[tokio::test]
+async fn metadata_only_thread_receipt_restores_identity_when_root_is_held() {
+    metadata_only_sync_recovers_receipt_identities(MissingReceiptIdentity::Thread).await;
+}
+
+#[tokio::test]
+async fn unchanged_receipt_poll_checks_membership_without_thread_payload_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = work_on_disk_with_file_read_diagnostics(dir.path()).await;
+    let settings = settings().await;
+    let columns = hylla_work::DeclaredColumns::new(["todo"]).unwrap();
+    let card = work
+        .create_card(new_card("membership-poll"), &columns)
+        .await
+        .unwrap();
+    let mut expected = std::collections::BTreeSet::from([card.id.to_string()]);
+    for i in 0..96 {
+        let entry = work
+            .create(
+                comment(&format!("membership-entry-{i}"), "unchanged discussion"),
+                &[(WorkEdgeKind::On, card.id.clone())],
+            )
+            .await
+            .unwrap();
+        expected.insert(entry.id.to_string());
+    }
+    let first = kanban_board_since(&work, &settings, None, &KanbanBoardSinceRequest::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        first
+            .held
+            .receipt_items
+            .keys()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>(),
+        expected
+    );
+    let request = KanbanBoardSinceRequest {
+        since: first.at,
+        store_id: Some(first.store_id),
+        held: first.held,
+    };
+    let without_held = KanbanBoardSinceRequest {
+        since: request.since,
+        store_id: request.store_id.clone(),
+        held: KanbanBoardHeld::default(),
+    };
+    // Full Edge rows distinguish thread discovery from identity-only membership
+    // checks. This observer does not measure SQL rows scanned or node payloads.
+    let before = work.reader_edge_row_count().expect("real observer");
+    let control = kanban_board_since(&work, &settings, None, &without_held)
+        .await
+        .unwrap();
+    let control_rows = work.reader_edge_row_count().unwrap() - before;
+    assert!(control.cards.is_empty() && control.free_cards.is_empty());
+    let before = work.reader_edge_row_count().unwrap();
+    let unchanged = kanban_board_since(&work, &settings, None, &request)
+        .await
+        .unwrap();
+    let held_rows = work.reader_edge_row_count().unwrap() - before;
+    assert!(
+        held_rows < control_rows,
+        "complete tokens must avoid the necessary default-token discovery"
+    );
+    assert!(unchanged.cards.is_empty() && unchanged.free_cards.is_empty());
+    assert!(unchanged.receipt_metadata.is_none());
+    assert_eq!(
+        unchanged
+            .held
+            .receipt_items
+            .keys()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>(),
+        expected
+    );
+}
+
+#[tokio::test]
+async fn receipt_identity_recovery_batches_all_incomplete_cards_once() {
+    use std::collections::BTreeSet;
+
+    for count in [1, 8] {
+        let dir = tempfile::tempdir().unwrap();
+        let work = work_on_disk(dir.path()).await;
+        let settings = settings().await;
+        let columns = hylla_work::DeclaredColumns::new(["todo"]).unwrap();
+        let mut expected_cards = BTreeMap::new();
+        let mut missing = Vec::new();
+        for i in 0..count {
+            let card = work
+                .create_card(new_card(&format!("batch-{i}")), &columns)
+                .await
+                .unwrap();
+            let entry = work
+                .create(
+                    comment(&format!("unrelated-name-{i}"), "discussion"),
+                    &[(WorkEdgeKind::On, card.id.clone())],
+                )
+                .await
+                .unwrap();
+            let question = work
+                .create(
+                    NewWorkNode {
+                        kind: WorkNodeKind::Question,
+                        key: format!("separate-question-{i}"),
+                        author: evan(),
+                        body: "Which way?".into(),
+                        to: Vec::new(),
+                    },
+                    &[(WorkEdgeKind::On, card.id.clone())],
+                )
+                .await
+                .unwrap();
+            let answer = work.answer(&question, evan(), "This way.").await.unwrap();
+            let expected = BTreeSet::from([
+                card.id.to_string(),
+                entry.id.to_string(),
+                question.id.to_string(),
+                answer.id.to_string(),
+            ]);
+            expected_cards.insert(
+                card.id.to_string(),
+                board_digest(expected.iter().map(|id| (id.as_str(), 0))),
+            );
+            missing.push(entry.id.to_string());
+        }
+        let mut calls = 0;
+        let first = kanban_board_since_observed(
+            &work,
+            &settings,
+            None,
+            &KanbanBoardSinceRequest::default(),
+            || calls += 1,
+        )
+        .await
+        .unwrap();
+        assert_eq!(calls, 1, "all newly hydrated cards share discovery");
+        assert_eq!(first.held.receipt_cards, expected_cards);
+        let request = KanbanBoardSinceRequest {
+            since: first.at,
+            store_id: Some(first.store_id.clone()),
+            held: first.held.clone(),
+        };
+        for mode in 0..3 {
+            let mut damaged = request.clone();
+            match mode {
+                0 => damaged.held = KanbanBoardHeld::default(),
+                1 => {
+                    for id in &missing {
+                        damaged.held.receipt_items.remove(id);
+                    }
+                }
+                _ => damaged.held.receipt_cards.clear(),
+            }
+            calls = 0;
+            let recovered =
+                kanban_board_since_observed(&work, &settings, None, &damaged, || calls += 1)
+                    .await
+                    .unwrap();
+            assert_eq!(
+                calls, 1,
+                "{count} incomplete cards need one discovery, mode {mode}"
+            );
+            assert!(recovered.cards.is_empty() && recovered.free_cards.is_empty());
+            assert_eq!(recovered.at, first.at);
+            assert_eq!(recovered.held, first.held);
+        }
+        calls = 0;
+        let unchanged =
+            kanban_board_since_observed(&work, &settings, None, &request, || calls += 1)
+                .await
+                .unwrap();
+        assert_eq!(calls, 0, "complete unchanged cards need no discovery");
+        assert!(unchanged.cards.is_empty() && unchanged.free_cards.is_empty());
+        assert!(unchanged.receipt_metadata.is_none());
+        assert_eq!(unchanged.held, first.held);
+    }
+}
+
+#[tokio::test]
+async fn receipt_identity_recovery_discovers_only_the_incomplete_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = work_on_disk_with_file_read_diagnostics(dir.path()).await;
+    let settings = settings().await;
+    let columns = hylla_work::DeclaredColumns::new(["todo"]).unwrap();
+    let affected = work
+        .create_card(new_card("affected"), &columns)
+        .await
+        .unwrap();
+    let intact = work
+        .create_card(new_card("intact"), &columns)
+        .await
+        .unwrap();
+    let lost = work
+        .create(
+            comment("lost", "missing identity"),
+            &[(WorkEdgeKind::On, affected.id.clone())],
+        )
+        .await
+        .unwrap();
+    let mut costs = Vec::new();
+    for size in [8, 96] {
+        for i in 0..size {
+            work.create(
+                comment(&format!("intact-{size}-{i}"), "unrelated discussion"),
+                &[(WorkEdgeKind::On, intact.id.clone())],
+            )
+            .await
+            .unwrap();
+        }
+        let first = kanban_board_since(&work, &settings, None, &KanbanBoardSinceRequest::default())
+            .await
+            .unwrap();
+        let mut request = KanbanBoardSinceRequest {
+            since: first.at,
+            store_id: Some(first.store_id),
+            held: first.held.clone(),
+        };
+        // Compare full Edge materialization, not identity projection rows or SQL
+        // scan work, so unrelated thread discovery cannot hide behind payload-free reads.
+        let before = work.reader_edge_row_count().unwrap();
+        let complete = kanban_board_since(&work, &settings, None, &request)
+            .await
+            .unwrap();
+        let normal_rows = work.reader_edge_row_count().unwrap() - before;
+        assert!(complete.receipt_metadata.is_none());
+        assert!(
+            request
+                .held
+                .receipt_items
+                .remove(lost.id.as_str())
+                .is_some()
+        );
+        let graph = work.high_water().await.unwrap();
+        let rows = graph_rows(&work).await;
+        let before = work.reader_edge_row_count().unwrap();
+        let recovered = kanban_board_since(&work, &settings, None, &request)
+            .await
+            .unwrap();
+        let recovery_rows = work.reader_edge_row_count().unwrap() - before;
+        assert!(
+            recovery_rows > normal_rows,
+            "the missing identity requires discovery"
+        );
+        costs.push(recovery_rows - normal_rows);
+        assert!(recovered.cards.is_empty() && recovered.free_cards.is_empty());
+        assert_eq!(recovered.at, first.at);
+        assert_eq!(recovered.held, first.held);
+        assert_eq!(
+            recovered
+                .receipt_metadata
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>(),
+            vec![lost.id.to_string()]
+        );
+        request.held = recovered.held;
+        let before = work.reader_edge_row_count().unwrap();
+        let unchanged = kanban_board_since(&work, &settings, None, &request)
+            .await
+            .unwrap();
+        assert_eq!(work.reader_edge_row_count().unwrap() - before, normal_rows);
+        assert!(unchanged.receipt_metadata.is_none());
+        assert_eq!(work.high_water().await.unwrap(), graph);
+        assert_eq!(graph_rows(&work).await, rows);
+    }
+    assert_eq!(
+        costs[0], costs[1],
+        "the intact card's growing discussion must not be rediscovered"
+    );
+}
+
 #[tokio::test]
 async fn receipt_sync_bounds_history_prunes_tokens_and_refreshes_new_items() {
     use hylla_storage_sqlite::read_diagnostics::ReadEvent;
@@ -1471,6 +1912,26 @@ async fn the_test_desktops_whole_answer_is_held_to_the_real_one() {
     // the canonical card entries without changing the naming of card values.
     let receipt_metadata = both["changes"]["receipt_metadata"].take();
     let receipt_items = both["changes"]["held"]["receipt_items"].take();
+    let mut receipt_cards = both["changes"]["held"]["receipt_cards"].take();
+    for half in ["free_cards", "cards"] {
+        for card in both["changes"][half].as_array().unwrap() {
+            let id = card["id"].as_str().unwrap();
+            let mut ids = BTreeSet::from([id]);
+            for field in ["comments", "outcomes", "questions"] {
+                for item in card[field].as_array().unwrap() {
+                    ids.insert(item["id"].as_str().unwrap());
+                    if let Some(answers) = item.get("answers").and_then(|v| v.as_array()) {
+                        ids.extend(answers.iter().map(|answer| answer["id"].as_str().unwrap()));
+                    }
+                }
+            }
+            assert_eq!(
+                receipt_cards[id],
+                board_digest(ids.into_iter().map(|id| (id, 0)))
+            );
+            receipt_cards[id] = serde_json::Value::String(format!("identities:{id}"));
+        }
+    }
     let mut names = BTreeMap::new();
     steady(&mut both, &mut names);
     let mut normalize_keys = |map: serde_json::Value| {
@@ -1484,6 +1945,7 @@ async fn the_test_desktops_whole_answer_is_held_to_the_real_one() {
     };
     both["changes"]["receipt_metadata"] = normalize_keys(receipt_metadata);
     both["changes"]["held"]["receipt_items"] = normalize_keys(receipt_items);
+    both["changes"]["held"]["receipt_cards"] = normalize_keys(receipt_cards);
     // The digest over the steady ids, so the vectors hold one board, not two;
     // the digest's own bytes are pinned on both sides on their own.
     let pairs: Vec<(String, i64)> = ["free_cards", "cards"]

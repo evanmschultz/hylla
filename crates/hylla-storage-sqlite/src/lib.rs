@@ -2180,6 +2180,18 @@ impl Storage for SqliteStorage {
             .map_err(StorageError::from)
     }
 
+    async fn work_board_receipt_members_at(
+        &self,
+        scope: &Scope,
+        cards: &[NodeId],
+        held: &[NodeId],
+        at: Snapshot,
+    ) -> Result<Vec<(NodeId, NodeId)>, StorageError> {
+        SqliteStorage::work_board_receipt_members_at(self, scope, cards, held, at)
+            .await
+            .map_err(StorageError::from)
+    }
+
     async fn work_receipts_metadata_at_current_pin(
         &self,
         scope: &Scope,

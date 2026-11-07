@@ -1425,13 +1425,14 @@ mod tests {
     /// deliberately absent — an unconfigured width creates no vector table — so
     /// it appearing here is a difference [`assert_rowless_whole_schema`]
     /// reports rather than a case it tolerates.
-    const RESIDUE_TABLES: [&str; 12] = [
+    const RESIDUE_TABLES: [&str; 13] = [
         "activation",
         "artifact_mutation_epochs",
         "artifacts",
         "doi_nodes",
         "edges",
         "external_facts",
+        "graph_high_water_floors",
         "ingest_checkpoints",
         "nodes",
         "nodes_fts",
@@ -1683,6 +1684,37 @@ mod tests {
             .execute_batch("ANALYZE")
             .expect("ANALYZE the corpus");
         assert_rowless_whole_schema(&residue);
+    }
+
+    #[tokio::test]
+    async fn rowless_schema_oracle_rejects_a_graph_high_water_floor() {
+        let dir = tempfile::tempdir().unwrap();
+        let corpus = dir.path().join("corpus").join("hylla.db");
+        let config = serve_root(
+            dir.path(),
+            corpus.to_str().unwrap(),
+            serde_json::json!({}),
+            false,
+        )
+        .await;
+        drop(build_server(&config, &unrestricted_args()).await.unwrap());
+        let conn = rusqlite::Connection::open(&corpus).unwrap();
+        assert_rowless_whole_schema(&conn);
+        conn.execute(
+            "INSERT INTO graph_high_water_floors(scope_kind,artifact_id,branch,floor) VALUES ('artifact','residue-control','main',1)",
+            [],
+        )
+        .unwrap();
+        let rejection = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            assert_rowless_whole_schema(&conn);
+        }))
+        .expect_err("a floor row must fail the same rowlessness oracle");
+        let message = rejection
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| rejection.downcast_ref::<&str>().copied())
+            .expect("oracle panic text");
+        assert!(message.contains("the reject wrote a row into graph_high_water_floors"));
     }
 
     /// A PARTIAL commit identity (`commit_name` without `commit_email`) fails
