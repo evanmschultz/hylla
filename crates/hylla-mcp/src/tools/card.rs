@@ -406,15 +406,16 @@ pub(crate) enum CardToolError {
     )]
     AsThePerson { tool: &'static str, author: String },
     /// The work graph rejected the read or write.
-    #[error("`{tool}` failed: {source}")]
+    #[error("`{tool}` failed: {}", ToAgent(.source))]
     Work {
         tool: &'static str,
         #[source]
         source: Box<WorkError>,
     },
     /// Board data failed a check, so this call cannot complete: a stored row
-    /// that cannot be read, an id with no row where it was looked up, or a
-    /// record that cannot encode or breaks a write's contract. It holds no id
+    /// that cannot be read, an id with no row where it was looked up, a record
+    /// that cannot encode or breaks a write's contract, or a write refused by a
+    /// fault no read cures. It holds no id
     /// and no row text, because the row may be on a card the caller has no
     /// access to. Every caller of a card tool gets this same reply. The log has
     /// the detail.
@@ -505,7 +506,7 @@ pub(crate) enum CardToolError {
         card_id: String,
     },
     /// Input the caller can fix: the work graph refused it by name.
-    #[error("`{tool}` refused: {source}")]
+    #[error("`{tool}` refused: {}", ToAgent(.source))]
     Refused {
         tool: &'static str,
         code: &'static str,
@@ -515,7 +516,8 @@ pub(crate) enum CardToolError {
     /// The card landed in a column that needs the developer, but the question
     /// that asks him about it did not.
     #[error(
-        "`{tool}`: card `{card_id}` is now in `{column}`, but the question asking the developer about it was not written: {source}; ask it with hylla_question_ask"
+        "`{tool}`: card `{card_id}` is now in `{column}`, but the question asking the developer about it was not written: {}; ask it with hylla_question_ask",
+        ToAgent(.source)
     )]
     NeedsYouNotRaised {
         tool: &'static str,
@@ -862,7 +864,51 @@ const USING_DECLARATIONS: &str = "using the board's declarations";
 
 /// What a reply, a log line and a warning say of a failure whose detail stays in
 /// the log. True of every such failure: not all of them come from reading a row.
-const BOARD_DATA_FAILED: &str = "board data failed a check; the server log has the detail";
+///
+/// Public so that `hylla serve`'s workflow refusal prints this one sentence for a
+/// storage fault too.
+pub const BOARD_DATA_FAILED: &str = "board data failed a check; the server log has the detail";
+
+/// All an agent is told of any drift. Its next step is a fresh read whatever the
+/// other writer did, so naming the change buys it nothing and tells it what the
+/// person did on a card going private. Public cards read the same, since words
+/// kept for private races would themselves tell.
+///
+/// Named limit: an agent told this learns that someone wrote to a card it was just
+/// reading. It does not learn who or what.
+///
+/// Public so that `hylla serve`'s workflow refusal prints this one sentence: the
+/// two agent edges must not differ.
+pub const DRIFT_TO_AN_AGENT: &str = "another writer changed it first";
+
+/// A work-graph failure in the words an agent reads. The person's screens read
+/// [`WorkError`] itself, so the error keeps what changed for them. A raw storage
+/// refusal that lost a race reads as a drift here, one that is a fault reads as
+/// [`BOARD_DATA_FAILED`], and [`log_raw_cas_refusal`] keeps either for the person.
+pub(crate) struct ToAgent<'a>(pub(crate) &'a WorkError);
+
+impl std::fmt::Display for ToAgent<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            WorkError::Drift { .. } => f.write_str(DRIFT_TO_AN_AGENT),
+            raw if raw.is_raw_cas_race() => f.write_str(DRIFT_TO_AN_AGENT),
+            fault if fault.is_raw_cas_fault() => f.write_str(BOARD_DATA_FAILED),
+            other => std::fmt::Display::fmt(other, f),
+        }
+    }
+}
+
+/// What the log says beside a storage refusal the agent's reply does not name.
+const RAW_CAS_REFUSAL_LOGGED: &str = "a write was refused; the agent read only fixed words";
+
+/// Keeps a raw storage refusal where a person can find it. An agent's reply says
+/// fixed words for it, so a write out of retries or a fault in stored history
+/// would otherwise go unseen. The server log is that place.
+pub(crate) fn log_raw_cas_refusal(tool: &str, source: &WorkError) {
+    if source.is_raw_cas_refusal() {
+        tracing::error!(tool, error = %source, "{RAW_CAS_REFUSAL_LOGGED}");
+    }
+}
 
 impl CardToolError {
     /// How a work-graph failure enters this type on a tool's normal path, so
@@ -875,8 +921,8 @@ impl CardToolError {
     /// Known routes that are not sealed, on card
     /// 327d6bc3-03db-4103-a8d9-ca1531ecc917: the `{e}` in `push_question`'s
     /// reply, the `Err(e)` arm of `push_if_wanted`, whose text reaches the same
-    /// reply, [`Self::settings`], and `hylla_board_search`, which has its own
-    /// error type.
+    /// reply, [`Self::settings`], and a row failure on `hylla_board_search`, which
+    /// has its own error type.
     ///
     /// The person's screens call the work graph directly and keep the id.
     fn work(tool: &'static str, source: WorkError) -> Self {
@@ -884,6 +930,7 @@ impl CardToolError {
             tracing::error!(tool, error = %source, "{BOARD_DATA_FAILED}");
             return Self::ReadCannotComplete { tool };
         }
+        log_raw_cas_refusal(tool, &source);
         Self::Work {
             tool,
             source: Box::new(source),
@@ -911,6 +958,9 @@ impl CardToolError {
             WorkError::WrongKind { .. } => "wrong-kind",
             WorkError::Drift { .. } | WorkError::AssignmentDrift { .. } => "drift",
             WorkError::BadAssignment { .. } => "assignment-invalid",
+            WorkError::UnknownVersion { .. } => "version-unknown",
+            WorkError::RepeatedThreadEntry => "thread-entry-repeated",
+            WorkError::ThreadNotAsRead => "thread-not-as-read",
             WorkError::StillReferenced { .. } => "still-referenced",
             WorkError::EmptyAuthor
             | WorkError::AuthorCharset { .. }
@@ -1734,11 +1784,15 @@ pub struct CardDeleteParams {
     /// The card's key, as `card_id` in `hylla_board_get`.
     pub card_key: String,
     /// The card's `version` as `hylla_board_get` or `hylla_card_get` returned
-    /// it. A card changed since is refused as `drift`.
+    /// it. A card changed since is refused as `drift`, and text that was never a
+    /// version of the card as `version-unknown`.
     pub version: String,
     /// The `node_id` of every comment, question, answer and outcome on the
-    /// card as that read returned them. A thread that differs — one added or
-    /// removed since — is refused as `drift`, so nothing is deleted unread.
+    /// card as that read returned them. A thread leaving out an entry is refused
+    /// as `drift`, so nothing is deleted unread. One naming an entry not on the
+    /// card, or empty while the card has entries, is refused as
+    /// `thread-not-as-read`, and one naming an entry twice as
+    /// `thread-entry-repeated`.
     pub thread: Vec<String>,
 }
 
@@ -2692,8 +2746,14 @@ pub struct CardVersionDto {
 pub struct CardHistoryOutput {
     /// Card key.
     pub card_id: String,
-    /// Every version, oldest first.
+    /// The versions this read shows, oldest first.
     pub versions: Vec<CardVersionDto>,
+    /// How many stored versions this read left out, each whole, because its
+    /// column is private. Privacy is the column's flag read now, so a column
+    /// made public later shows its old versions. This counts only what this
+    /// read left out: 0 does not mean nothing private was ever written. A
+    /// shown version keeps its own `written_seq` and `replaced_seq`.
+    pub withheld: usize,
 }
 
 /// The question that makes a card answerable once it enters a column declared
@@ -3513,7 +3573,8 @@ pub struct WorkEntryDto {
     /// parent it left (`from`) and the one it went under (`to`), each a card
     /// node id and absent for none; a parent the caller cannot see is left
     /// out and `hidden` names which end it was. A `recipients` line names who
-    /// the card's own recipients `added` and `removed`.
+    /// the card's own recipients `added` and `removed`; one written while the
+    /// card was the person's alone names no one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub change: Option<serde_json::Value>,
     /// Who wrote it.
@@ -3864,12 +3925,23 @@ type Shows<'a> = &'a (dyn Fn(Subject<'_>) -> Result<bool, WorkError> + Sync);
 
 /// The board change `node` records, as an agent reads it. A parent the
 /// caller cannot see is left out, and `hidden` names which end it was, so no
-/// private card's id reaches an agent.
+/// private card's id reaches an agent. Who was picked or dropped while the
+/// card was the person's alone was never sent, so a line in those words names
+/// no one, here and on every route that reads a line through this. Where the card
+/// went inside the person's columns stays theirs too: a move there holds no column
+/// or place here, the line sending it or a decision settling it keeps only where it
+/// went, and the line taking it in keeps its two ends and no place.
 fn change_wire(node: &WorkNode, shows: Shows<'_>) -> Result<Option<serde_json::Value>, WorkError> {
     let Some(change) = &node.change else {
         return Ok(None);
     };
     let mut change = change.clone();
+    if node.body == hylla_work::PRIVATE_RECIPIENTS_WORDS
+        && let BoardChange::Recipients { added, removed } = &mut change
+    {
+        added.clear();
+        removed.clear();
+    }
     let mut hidden = Vec::new();
     if let BoardChange::Reparented { from, to } = &mut change {
         for (end, id) in [("from", from), ("to", to)] {
@@ -3887,6 +3959,13 @@ fn change_wire(node: &WorkNode, shows: Shows<'_>) -> Result<Option<serde_json::V
         id: node.id.clone(),
         reason: format!("board change: {e}"),
     })?;
+    let private_place = node.private_place_fields();
+    if let Some(object) = value.as_object_mut() {
+        for field in private_place {
+            object.remove(*field);
+        }
+    }
+    hidden.extend_from_slice(private_place);
     if !hidden.is_empty()
         && let Some(object) = value.as_object_mut()
     {
@@ -4119,18 +4198,28 @@ fn lay_decisions(
     true
 }
 
+struct CardViewOptions<'a> {
+    names: Option<&'a hylla_settings::BoardNames>,
+    sight: &'a Sight,
+    shows: Shows<'a>,
+}
+
 /// Card `id` with its whole thread, as it stands in `head`: every part of it
 /// read at the one write `head` is pinned at, so a write landing meanwhile is
 /// either all there or not there.
 async fn card_view(
     head: &WorkHead,
-    names: Option<&hylla_settings::BoardNames>,
     card_key: &str,
     id: &NodeId,
     created: Snapshot,
     position: Option<usize>,
-    shows: Shows<'_>,
+    options: CardViewOptions<'_>,
 ) -> Result<CardDto, WorkError> {
+    let CardViewOptions {
+        names,
+        sight,
+        shows,
+    } = options;
     let mut comments = Vec::new();
     let mut questions = Vec::new();
     let mut outcomes = Vec::new();
@@ -4165,10 +4254,7 @@ async fn card_view(
                 // A question is written once, so the window it opened is when
                 // it was asked; the id breaks ties within one band.
                 let asked = read.window.version_start;
-                // The card's current words, never the answer-time ones: the
-                // reader's sight was checked on the current column only (card
-                // srcauth-merge-question-words-leak-2026-11-05).
-                let (title, body) = head.card_question_words_now(&node, &card.id)?;
+                let (title, body) = head.card_question_words(sight, &node, &card.id).await?;
                 questions.push((
                     asked,
                     QuestionDto {
@@ -4341,6 +4427,83 @@ impl HyllaServer {
         ))
     }
 
+    /// Which of `ids` this serve's caller may not see, by the one access check.
+    /// A write naming no id reads nothing for it.
+    async fn unseen_of(
+        &self,
+        work: &WorkGraph,
+        tool: &'static str,
+        ids: &[NodeId],
+    ) -> Result<BTreeSet<NodeId>, CardToolError> {
+        let mut unseen = BTreeSet::new();
+        if ids.is_empty() {
+            return Ok(unseen);
+        }
+        let work_err = |source| CardToolError::work(tool, source);
+        let at = work.high_water().await.map_err(work_err)?;
+        // Reading the decisions asks only the pin.
+        let pin = work
+            .recipient_items_head_at(Vec::new(), at)
+            .await
+            .map_err(work_err)?;
+        let ahead = self.decisions_ahead(tool, work, &pin).await?;
+        let sight = self.sight(tool).await?;
+        for id in ids {
+            if !sight
+                .sees_stored(work, &ahead, id, at)
+                .await
+                .map_err(work_err)?
+            {
+                unseen.insert(id.clone());
+            }
+        }
+        Ok(unseen)
+    }
+
+    /// Refuses `related` work refs as [`WorkGraph::check_related`] does, and one
+    /// this serve's caller may not see as one that never existed, so a guess at a
+    /// private id says nothing and no edge lands on a row the caller cannot read.
+    async fn check_refs(
+        &self,
+        work: &WorkGraph,
+        tool: &'static str,
+        related: &[NodeId],
+        pending: &[NodeId],
+    ) -> Result<(), CardToolError> {
+        let unseen = self.unseen_of(work, tool, related).await?;
+        work.check_related_unseen(related, pending, &unseen)
+            .await
+            .map_err(|source| CardToolError::refused_or_work(tool, source))
+    }
+
+    /// The one card `named` means among those this serve's caller sees at the pin,
+    /// by the column rule the whole-board read uses: a card it may not see neither
+    /// matches a start nor crowds one.
+    async fn seen_card_facts(
+        &self,
+        work: &WorkGraph,
+        tool: &'static str,
+        named: &str,
+        at: Snapshot,
+    ) -> Result<hylla_storage::WorkCardFacts, CardToolError> {
+        // Reading the decisions asks only the pin.
+        let pin = work
+            .recipient_items_head_at(Vec::new(), at)
+            .await
+            .map_err(|source| CardToolError::work(tool, source))?;
+        let ahead = self.decisions_ahead(tool, work, &pin).await?;
+        let sight = self.sight(tool).await?;
+        named_card_facts(work, tool, named, at, |fact| {
+            sight.sees_place(Place::Card {
+                column: ahead.column_of(
+                    &fact.id,
+                    fact.column.as_deref().or(fact.step_column.as_deref()),
+                ),
+            })
+        })
+        .await
+    }
+
     /// One card with its thread. An agent reads the card it is pinned to, by
     /// its whole key; the orchestrator reads any card, by its key or the
     /// start of exactly one key, and the card is then [`reach`]'s answer.
@@ -4387,7 +4550,9 @@ impl HyllaServer {
                 (params.card_id, fact)
             }
             BoardCaller::Orchestrator => {
-                let fact = named_card_facts(work, TOOL, &params.card_id, at, |_| true).await?;
+                let fact = self
+                    .seen_card_facts(work, TOOL, &params.card_id, at)
+                    .await?;
                 let key = reach(TOOL, BoardCaller::Orchestrator, Some(&fact.key))?.to_owned();
                 (key, Some(fact))
             }
@@ -4435,12 +4600,15 @@ impl HyllaServer {
         let sight = self.sight(TOOL).await?;
         let mut view = card_view(
             &head,
-            names.as_ref(),
             &key,
             &card.id,
             first,
             position,
-            &shows_in(&head, &ahead, &sight),
+            CardViewOptions {
+                names: names.as_ref(),
+                sight: &sight,
+                shows: &shows_in(&head, &ahead, &sight),
+            },
         )
         .await
         .map_err(work_err)?;
@@ -4481,7 +4649,7 @@ impl HyllaServer {
                 Ok(reach(tool, BoardCaller::Agent(pin), Some(named))?.to_owned())
             }
             BoardCaller::Orchestrator => {
-                let fact = named_card_facts(work, tool, named, at, |_| true).await?;
+                let fact = self.seen_card_facts(work, tool, named, at).await?;
                 if fact.id != work.card_id_named(&fact.key) {
                     return Err(CardToolError::CardNotFound {
                         tool,
@@ -4621,9 +4789,9 @@ impl HyllaServer {
                 let refs = node.refs.iter().map(CorpusRefWire::of).collect();
                 let mut node = node;
                 if is_question {
-                    // Current words only; see `card_view`.
                     (node.title, node.body) = head
-                        .card_question_words_now(&node, &card_id)
+                        .card_question_words(&sight, &node, &card_id)
+                        .await
                         .map_err(work_err)?;
                 }
                 let title = node.title.clone();
@@ -5028,7 +5196,7 @@ impl HyllaServer {
         }
         // The whole board is read at one write: a card deleted, or a thread
         // written, while this runs is either all there or not there.
-        let head = work.head().await.map_err(work_err)?;
+        let mut head = work.head().await.map_err(work_err)?;
         // Read after the view, so every card in it has its first version here.
         let created = work
             .first_versions(WorkNodeKind::Card)
@@ -5080,6 +5248,18 @@ impl HyllaServer {
         // The cap applies to what passed the filters, so a card left out never
         // spends it.
         let limit = params.limit.map(|l| l as usize);
+        let reached: Vec<_> = shown
+            .iter()
+            .take(
+                limit
+                    .filter(|_| params.changed_since.is_none())
+                    .unwrap_or(usize::MAX),
+            )
+            .map(|(_, card)| card.id.clone())
+            .collect();
+        head.prepare_card_question_words(&sight, &reached)
+            .await
+            .map_err(work_err)?;
         let mut cards = Vec::with_capacity(shown.len());
         let shows = shows_in(&head, &ahead, &sight);
         for (key, card) in shown {
@@ -5100,12 +5280,15 @@ impl HyllaServer {
                 .and_then(|column| order.position(column, &card.id));
             let mut view = card_view(
                 &head,
-                names.as_ref(),
                 &key,
                 &card.id,
                 first.window.version_start,
                 position,
-                &shows,
+                CardViewOptions {
+                    names: names.as_ref(),
+                    sight: &sight,
+                    shows: &shows,
+                },
             )
             .await
             .map_err(work_err)?;
@@ -5222,12 +5405,15 @@ impl HyllaServer {
                 .and_then(|column| order.position(column, &fact.id));
             let mut view = card_view(
                 &head,
-                names.as_ref(),
                 &fact.key,
                 &fact.id,
                 fact.first_start,
                 position,
-                &shows_in(&head, &ahead, &sight),
+                CardViewOptions {
+                    names: names.as_ref(),
+                    sight: &sight,
+                    shows: &shows_in(&head, &ahead, &sight),
+                },
             )
             .await
             .map_err(work_err)?;
@@ -5392,9 +5578,7 @@ impl HyllaServer {
         limits.check_body("body", &body).map_err(refuse)?;
         admitted.map_err(refuse)?;
         hylla_work::check_corpus_refs(&refs).map_err(refuse)?;
-        work.check_related(&related, &plan.created)
-            .await
-            .map_err(refuse)?;
+        self.check_refs(work, TOOL, &related, &plan.created).await?;
         if let Some((parent_key, parent_id)) = &parent {
             let parent_card = match self.plan_card(work, plan, TOOL, parent_key).await {
                 Ok(card) => card,
@@ -5588,9 +5772,7 @@ impl HyllaServer {
         limits.check_title(&title).map_err(refuse)?;
         limits.check_body("body", &body).map_err(refuse)?;
         hylla_work::check_corpus_refs(&refs).map_err(refuse)?;
-        work.check_related(&related, &plan.created)
-            .await
-            .map_err(refuse)?;
+        self.check_refs(work, TOOL, &related, &plan.created).await?;
         Ok(AskStep {
             card_key,
             question: NewQuestion {
@@ -6202,6 +6384,7 @@ impl HyllaServer {
                     column: column.to_owned(),
                 };
             }
+            log_raw_cas_refusal(tool, &source);
             CardToolError::NeedsYouNotRaised {
                 tool,
                 card_id: card_key.to_owned(),
@@ -7154,16 +7337,49 @@ impl HyllaServer {
         &self,
         params: CardHistoryParams,
     ) -> Result<CardHistoryOutput, CardToolError> {
+        self.card_history_between_reads(params, || async {}).await
+    }
+
+    /// [`run_card_history`](Self::run_card_history), with `between` run once
+    /// the versions are read and before what the caller sees is read: where a
+    /// column turned private, and a version written in it, could otherwise
+    /// pass a check older than the row.
+    async fn card_history_between_reads<F, Fut>(
+        &self,
+        params: CardHistoryParams,
+        between: F,
+    ) -> Result<CardHistoryOutput, CardToolError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
         const TOOL: &str = "hylla_card_history";
         self.refuse_pinned(TOOL)?;
         let work = self.work_for(TOOL)?;
         let card_key = self.reached(TOOL, Some(&params.card_key))?.to_owned();
+        // With no settings.db no column reads as private, so every version
+        // would pass the check below and the reply would say none was withheld.
+        self.settings_db()
+            .map_err(|_| CardToolError::SettingsNotConfigured { tool: TOOL })?;
         let card = self.existing_card(work, TOOL, &card_key).await?;
-        let versions = work
+        let rows = work
             .history(&card.id)
             .await
-            .map_err(|source| CardToolError::work(TOOL, source))?
+            .map_err(|source| CardToolError::work(TOOL, source))?;
+        between().await;
+        // Read after the rows, so no row is judged by a policy older than it.
+        let sight = self.sight(TOOL).await?;
+        let stored = rows.len();
+        // A version's own column decides, by that column's flag now, and the
+        // version goes whole: text the person replaced before sending was
+        // never sent (DL-574 item 3).
+        let versions: Vec<CardVersionDto> = rows
             .into_iter()
+            .filter(|v| {
+                sight.sees_place(Place::Card {
+                    column: v.node.column.as_deref(),
+                })
+            })
             .map(|v| CardVersionDto {
                 version: v.node.uuid.to_string(),
                 author: v.node.author.as_str().to_owned(),
@@ -7180,6 +7396,7 @@ impl HyllaServer {
             .collect();
         Ok(CardHistoryOutput {
             card_id: card_key,
+            withheld: stored - versions.len(),
             versions,
         })
     }
@@ -7616,15 +7833,22 @@ impl HyllaServer {
         let mut shown = std::collections::BTreeSet::new();
         for id in params.thread {
             if !shown.insert(super::search::parse_node_id(id)) {
-                return Err(refuse(WorkError::Drift {
-                    id: card.id.clone(),
-                    expected: card.uuid,
-                    what: "the thread given names one entry twice, so it is not the thread as read"
-                        .to_owned(),
-                }));
+                return Err(refuse(WorkError::RepeatedThreadEntry));
             }
         }
-        let deleted = work.delete_card_seen(&card, &shown).await.map_err(refuse)?;
+        let deleted = match work.delete_card_seen(&card, &shown).await {
+            Ok(deleted) => deleted,
+            // The refusal stands, as a delete must not break a private link, but
+            // it names only what the caller may see.
+            Err(WorkError::StillReferenced { node, by }) => {
+                let unseen = self.unseen_of(work, TOOL, &by).await?;
+                return Err(refuse(WorkError::StillReferenced {
+                    node,
+                    by: by.into_iter().filter(|id| !unseen.contains(id)).collect(),
+                }));
+            }
+            Err(other) => return Err(refuse(other)),
+        };
         // The delete has landed, so a failed settle says so rather than reporting
         // a failure of the delete.
         let queue_push_failed = match self.settings_db() {
@@ -8100,8 +8324,10 @@ impl HyllaServer {
             };
             if let Err(e) = recorded {
                 tracing::warn!(question = %question.id, "push sent but not recorded: {e}");
+                log_raw_cas_refusal("the push of a question", &e);
                 pushed.error = Some(format!(
-                    "sent, but the board could not record it ({e}), so this terminal's own wait will be pushed too"
+                    "sent, but the board could not record it ({}), so this terminal's own wait will be pushed too",
+                    ToAgent(&e)
                 ));
             }
         }
@@ -8224,6 +8450,7 @@ impl HyllaServer {
                 let notify = self.notify_for(TOOL)?;
                 let refs = parse_refs(follow_up.refs).map_err(refuse)?;
                 let related = parse_work_refs(follow_up.work_refs);
+                self.check_refs(work, TOOL, &related, &[]).await?;
                 let links = self
                     .question_links(TOOL, work, &card_key, params.links)
                     .await?;
@@ -9484,10 +9711,10 @@ impl HyllaServer {
             .map_err(rmcp::ErrorData::from)
     }
 
-    /// Every stored version of a board card.
+    /// A board card's stored versions an agent may read.
     #[tool(
         name = "hylla_card_history",
-        description = "Orch-only: every stored version of a board card, oldest first, with who wrote each and the write it was made at."
+        description = "Orch-only: a board card's stored versions, oldest first, with who wrote each and the write it was made at. A version whose column is private is left out whole, and withheld counts what this read left out. Privacy is the column's flag read now: a column made public later shows its old versions, and withheld 0 does not mean nothing private was ever written."
     )]
     async fn hylla_card_history_tool(
         &self,
@@ -9547,7 +9774,7 @@ impl HyllaServer {
     /// Deletes a board card with its thread.
     #[tool(
         name = "hylla_card_delete",
-        description = "Orch-only: deletes a board card with its comments, questions, answers and outcomes. No board read returns them afterwards; their history stays readable at earlier snapshots. Refused while another card or node points at the card or its thread, and as drift when the card's version or thread is not the one the caller read."
+        description = "Orch-only: deletes a board card with its comments, questions, answers and outcomes. No board read returns them afterwards; their history stays readable at earlier snapshots. Refused while another card or node points at the card or its thread. Refused as drift when the card changed since the caller read it, or the thread leaves out an entry. Refused by its own code for a version the card never had, or a thread naming an entry twice, naming one not on the card, or empty while the card has entries."
     )]
     async fn hylla_card_delete_tool(
         &self,
@@ -9718,6 +9945,10 @@ mod links_tests;
 #[cfg(test)]
 #[path = "../../../hylla-work/tests/support/big_board.rs"]
 mod big_board;
+
+#[cfg(test)]
+#[path = "card_source_authority_probe.rs"]
+mod source_authority_probe;
 
 #[cfg(test)]
 #[path = "card_read_cost_tests.rs"]
@@ -12333,9 +12564,10 @@ mod tests {
         assert_eq!(again.code(), "card-not-found", "{again:?}");
     }
 
-    /// An agent deletes only what it read: a thread node it was not shown, a
-    /// thread node it names that is not there, or a card changed since its
-    /// read each refuse as drift, and nothing closes.
+    /// An agent deletes only what it read, and nothing closes otherwise. A comment
+    /// landing since its read and a card changed since refuse as drift. A thread
+    /// entry that never existed or an empty thread, with no one else writing, is
+    /// wrong in what was sent and says so.
     #[tokio::test]
     async fn delete_refuses_a_card_or_thread_changed_since_it_was_read() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -12388,32 +12620,73 @@ mod tests {
         )
         .await
         .unwrap_err();
+        // No one wrote between the read and either of these, so neither says that
+        // another writer did.
+        for not_as_read in [&blind, &phantom] {
+            assert_eq!(not_as_read.code(), "thread-not-as-read", "{not_as_read:?}");
+            assert_eq!(
+                not_as_read.to_string(),
+                "`hylla_card_delete` refused: the thread given is not the thread as read"
+            );
+        }
+        // Reading again helps neither of these, so each says what is wrong with
+        // what was sent and neither says the fixed sentence.
         let garbled = delete("not-a-version".into(), vec![unseen.id.to_string()])
             .await
             .unwrap_err();
+        assert_eq!(garbled.code(), "version-unknown", "{garbled:?}");
+        assert_eq!(
+            garbled.to_string(),
+            "`hylla_card_delete` refused: \"not-a-version\" is no version this node ever had"
+        );
+        let doubled = delete(
+            read.uuid.to_string(),
+            vec![unseen.id.to_string(), unseen.id.to_string()],
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(doubled.code(), "thread-entry-repeated", "{doubled:?}");
+        assert_eq!(
+            doubled.to_string(),
+            "`hylla_card_delete` refused: the thread given names one entry twice, so it is not \
+             the thread as read"
+        );
         let work = orch.work_graph().expect("work graph");
+        let rival = work
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Comment,
+                    key: "held-rival".into(),
+                    author: Author::new("developer").expect("author"),
+                    body: "landed after the agent's read".into(),
+                    to: Vec::new(),
+                },
+                &[(WorkEdgeKind::On, read.id.clone())],
+            )
+            .await
+            .expect("rival");
+        let raced = delete(read.uuid.to_string(), vec![unseen.id.to_string()])
+            .await
+            .unwrap_err();
         let moved = work
             .move_card(&read, author(), "done", &cols)
             .await
             .expect("move");
-        let stale = delete(read.uuid.to_string(), vec![unseen.id.to_string()])
-            .await
-            .unwrap_err();
-        for err in [&blind, &phantom, &garbled, &stale] {
+        let stale = delete(
+            read.uuid.to_string(),
+            vec![unseen.id.to_string(), rival.id.to_string()],
+        )
+        .await
+        .unwrap_err();
+        for err in [&raced, &stale] {
             assert_eq!(err.code(), "drift", "{err:?}");
-            // An agent reads what changed, never the person's plain words.
-            assert!(!err.to_string().contains("Delete it again"), "{err}");
+            // An agent reads the one fixed sentence: never what changed, the row
+            // or its version, and never the person's plain words.
+            assert_eq!(
+                err.to_string(),
+                "`hylla_card_delete` refused: another writer changed it first"
+            );
         }
-        let said = stale.to_string();
-        assert!(
-            said.contains(read.id.as_str()) && said.contains(&read.uuid.to_string()),
-            "the card and the version read: {said}"
-        );
-        assert!(said.contains("moved it to done"), "what changed: {said}");
-        assert!(
-            phantom.to_string().contains("thread"),
-            "what changed: {phantom}"
-        );
         assert_eq!(
             work.node(&unseen.id)
                 .await
@@ -12422,9 +12695,130 @@ mod tests {
             unseen.id
         );
 
-        delete(moved.uuid.to_string(), vec![unseen.id.to_string()])
+        delete(
+            moved.uuid.to_string(),
+            vec![unseen.id.to_string(), rival.id.to_string()],
+        )
+        .await
+        .expect("the card as read, with the thread as read, deletes");
+    }
+
+    /// The whole wire reply of a delete refused with the given code and words.
+    fn delete_wire(code: &str, words: &str) -> serde_json::Value {
+        serde_json::json!({
+            "code": rmcp::model::ErrorCode::INVALID_PARAMS,
+            "message": format!("`hylla_card_delete` refused: {words}"),
+            "data": { "hylla_error": code },
+        })
+    }
+
+    /// Named limit: a card read with no entries, a comment landing since, and the empty thread as
+    /// read look the same as a caller sending none. A real race reads the thread's words, because
+    /// nothing tells the two apart.
+    #[tokio::test]
+    async fn an_empty_thread_as_read_with_a_comment_landed_since_reads_not_as_read_limit() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work_graph(&dir).await;
+        let cols = hylla_work::DeclaredColumns::new(["todo"]).expect("columns");
+        let read = work
+            .create_card(
+                hylla_work::NewCard {
+                    key: "quiet".into(),
+                    author: Author::new("orchestrator").expect("author"),
+                    title: "Quiet".into(),
+                    column: "todo".into(),
+                    body: "b".into(),
+                    to: Vec::new(),
+                },
+                &cols,
+            )
             .await
-            .expect("the card as read, with the thread as read, deletes");
+            .expect("card");
+        work.create(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: "quiet-landed".into(),
+                author: Author::new("developer").expect("author"),
+                body: "landed after the agent's read of no entries".into(),
+                to: Vec::new(),
+            },
+            &[(WorkEdgeKind::On, read.id.clone())],
+        )
+        .await
+        .expect("comment");
+        let orch = server(Some(work), None).await;
+
+        let refused = orch
+            .run_card_delete(CardDeleteParams {
+                card_key: "quiet".into(),
+                version: read.uuid.to_string(),
+                thread: Vec::new(),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(
+            serde_json::to_value(rmcp::ErrorData::from(refused)).expect("wire json"),
+            delete_wire(
+                "thread-not-as-read",
+                "the thread given is not the thread as read"
+            )
+        );
+    }
+
+    /// Named limit: a thread leaving out an entry, with no rival writing, looks the same as a
+    /// comment landing since the read. It reads the fixed drift sentence, though no other writer
+    /// did anything, because nothing tells the two apart.
+    #[tokio::test]
+    async fn a_thread_leaving_out_an_entry_with_no_rival_reads_the_drift_sentence_limit() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work_graph(&dir).await;
+        let author = || Author::new("orchestrator").expect("author");
+        let cols = hylla_work::DeclaredColumns::new(["todo"]).expect("columns");
+        let read = work
+            .create_card(
+                hylla_work::NewCard {
+                    key: "short".into(),
+                    author: author(),
+                    title: "Short".into(),
+                    column: "todo".into(),
+                    body: "b".into(),
+                    to: Vec::new(),
+                },
+                &cols,
+            )
+            .await
+            .expect("card");
+        let mut entries = Vec::new();
+        for key in ["short-given", "short-left-out"] {
+            let entry = work
+                .create(
+                    NewWorkNode {
+                        kind: WorkNodeKind::Comment,
+                        key: key.into(),
+                        author: author(),
+                        body: "there before the read".into(),
+                        to: Vec::new(),
+                    },
+                    &[(WorkEdgeKind::On, read.id.clone())],
+                )
+                .await
+                .expect("comment");
+            entries.push(entry.id.to_string());
+        }
+        let orch = server(Some(work), None).await;
+
+        let refused = orch
+            .run_card_delete(CardDeleteParams {
+                card_key: "short".into(),
+                version: read.uuid.to_string(),
+                thread: vec![entries[0].clone()],
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(
+            serde_json::to_value(rmcp::ErrorData::from(refused)).expect("wire json"),
+            delete_wire("drift", "another writer changed it first")
+        );
     }
 
     /// A card something else points at is refused by name, with the node it
@@ -14189,12 +14583,9 @@ mod tests {
         WorkGraph::open_at(&path, &cascade).await.expect("reopen")
     }
 
-    /// An agent reads an automatic question in the card's current words, open
-    /// or answered: its sight was checked on the current column only. The
-    /// answer-time words return to agents with the sight check owed on card
-    /// srcauth-merge-question-words-leak-2026-11-05; the person's route keeps them.
+    /// Public answer-time words remain authoritative after later public edits.
     #[tokio::test]
-    async fn card_get_shows_agents_current_automatic_question_words() {
+    async fn card_get_preserves_public_answer_time_automatic_question_words() {
         let dir = tempfile::tempdir().unwrap();
         let orch = board_server(&dir).await;
         orch_card(&orch, "edited-question", "Original choice").await;
@@ -14259,16 +14650,19 @@ mod tests {
             })
             .await
             .unwrap();
-        assert_eq!(answered.questions[0].title.as_deref(), Some("Later choice"));
-        assert_eq!(answered.questions[0].body, "Later text");
+        assert_eq!(
+            answered.questions[0].title.as_deref(),
+            Some("Current choice")
+        );
+        assert_eq!(answered.questions[0].body, "Current choice");
         let entry = orch
             .run_board_entry_get(BoardEntryGetParams {
                 entry_id: question.id.to_string(),
             })
             .await
             .unwrap();
-        assert_eq!(entry.entry.title.as_deref(), Some("Later choice"));
-        assert_eq!(entry.entry.entry.body, "Later text");
+        assert_eq!(entry.entry.title.as_deref(), Some("Current choice"));
+        assert_eq!(entry.entry.entry.body, "Current choice");
     }
 
     /// A card read lists its comments, outcomes and a question's answers in
@@ -15146,22 +15540,21 @@ mod tests {
             db.seed_default_board_delivery().await.expect("delivery");
             db
         };
+        hylla_work::board_columns(&settings).await.expect("columns");
         let board = hylla_work::Board::new(&work, &settings);
         let private_card = board
-            .place(
-                &card,
-                &Author::new("orchestrator").unwrap(),
-                "backlog",
-                None,
-            )
+            .place(&card, &Author::new("orchestrator").unwrap(), "drafts", None)
             .await
-            .expect("placed in its own column");
-        // The person's column goes private BEFORE the pre-answer text is
-        // written, so that text was never sent.
-        settings
-            .board_column_set_private("backlog", true)
-            .await
-            .expect("private");
+            .expect("moved into Drafts");
+        assert_eq!(private_card.column.as_deref(), Some("drafts"));
+        assert_ne!(private_card.uuid, card.uuid);
+        assert!(
+            hylla_work::board_columns(&settings)
+                .await
+                .expect("columns")
+                .private()
+                .contains("drafts")
+        );
         let edited_in_private = {
             let board = hylla_work::Board::new(&work, &settings);
             board
@@ -15191,11 +15584,15 @@ mod tests {
                 .await
                 .expect("replaced while private")
         };
-        settings
-            .board_column_set_private("backlog", false)
-            .await
-            .expect("public again");
         let board = hylla_work::Board::new(&work, &settings);
+        let replaced = board
+            .set_recipients(
+                &replaced,
+                &Author::new("orchestrator").unwrap(),
+                vec!["reviewer".to_owned()],
+            )
+            .await
+            .expect("addressed before sending");
         let _sent = board
             .place(
                 &replaced,
@@ -15206,8 +15603,8 @@ mod tests {
             .await
             .expect("moved back out");
 
-        // The person's route keeps the answer-time words; its test lives
-        // beside that route in hylla-fe-api.
+        // The person's path (fe-api work_board.rs) keeps the answer-time words;
+        // its test lives beside that route, per the checker's plan.
 
         let read = orch
             .run_card_get(CardGetParams {
@@ -15239,5 +15636,403 @@ mod tests {
             "pre-answer words written while the card was private reached an agent through the \
              entry read: {entry_text}"
         );
+    }
+
+    /// An agent must not read, in an answered automatic question's words, card
+    /// text the person wrote while the card was in the person's own column
+    /// (DL-574 item 3), even though the version the answer found was written by
+    /// a later write that changed no text — a pin here. The write that produced
+    /// that version carries no text mark, so the mark that decides is the one
+    /// the text's own private write left.
+    #[tokio::test]
+    async fn card_get_after_an_answer_names_no_text_from_a_private_edit_a_later_text_free_write_carries()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let orch = board_server(&dir).await;
+        orch_card(&orch, "qwords-pin", "Original choice").await;
+        // A neighbour in the column, so the card has a place to change.
+        orch_card(&orch, "qwords-pin-neighbour", "Neighbour").await;
+        let work = work_graph_reopen(&dir).await;
+        let id = work.id_for(WorkNodeKind::Card, "qwords-pin").unwrap();
+        let card = work.node(&id).await.unwrap();
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML).unwrap());
+        let limits = WorkLimits::resolve(&cascade).unwrap();
+        let question = work
+            .ask_about_card(&card, Author::new("orchestrator").unwrap(), &limits, None)
+            .await
+            .unwrap();
+        let settings = {
+            let db = hylla_settings::SettingsDb::open_in_memory()
+                .await
+                .expect("settings");
+            db.seed_default_board_delivery().await.expect("delivery");
+            db
+        };
+        hylla_work::board_columns(&settings).await.expect("columns");
+        let board = hylla_work::Board::new(&work, &settings);
+        let private_card = board
+            .place(&card, &Author::new("orchestrator").unwrap(), "drafts", None)
+            .await
+            .expect("moved into Drafts");
+        assert_eq!(private_card.column.as_deref(), Some("drafts"));
+        assert_ne!(private_card.uuid, card.uuid);
+        let neighbour = work
+            .node(
+                &work
+                    .id_for(WorkNodeKind::Card, "qwords-pin-neighbour")
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        board
+            .place(
+                &neighbour,
+                &Author::new("orchestrator").unwrap(),
+                "drafts",
+                None,
+            )
+            .await
+            .expect("a neighbour in Drafts");
+        // Metadata writes must not replace the authority of the text write.
+        let edited_in_private = {
+            let board = hylla_work::Board::new(&work, &settings);
+            board
+                .edit(
+                    &private_card,
+                    &Author::new("orchestrator").unwrap(),
+                    None,
+                    Some("Drafts-only words".into()),
+                    &limits,
+                )
+                .await
+                .expect("edited while private")
+        };
+        let pinned = {
+            let board = hylla_work::Board::new(&work, &settings);
+            board
+                .pin(
+                    &edited_in_private,
+                    &Author::new("orchestrator").unwrap(),
+                    true,
+                )
+                .await
+                .expect("pinned while private")
+        };
+        // Two more writes that touch no text: who it goes to, and its place.
+        let readdressed = board
+            .set_recipients(
+                &pinned,
+                &Author::new("orchestrator").unwrap(),
+                vec!["reviewer".to_owned()],
+            )
+            .await
+            .expect("readdressed while private");
+        let mut pinned = readdressed.clone();
+        let mut reordered = false;
+        for position in [1, 0] {
+            let moved = board
+                .place_outcome(
+                    &pinned,
+                    &Author::new("orchestrator").unwrap(),
+                    "drafts",
+                    Some(position),
+                )
+                .await
+                .expect("reordered while private");
+            pinned = moved.card;
+            reordered |= moved.changed;
+            if reordered {
+                break;
+            }
+        }
+        assert!(reordered, "the card must change place in its column");
+        // The historical column must be public so only the text's write mark can hide it.
+        let public = board
+            .place(
+                &pinned,
+                &Author::new("orchestrator").unwrap(),
+                "backlog",
+                None,
+            )
+            .await
+            .expect("send private-era text before answering");
+        assert_ne!(public.uuid, edited_in_private.uuid);
+        assert_eq!(public.body, "Drafts-only words");
+        let answer = work
+            .answer(&question, Author::new("reviewer").unwrap(), "yes")
+            .await
+            .expect("answer");
+        let answer_version = work.node_version(&answer.id).await.expect("stored answer");
+        let before = Snapshot::new(answer_version.window.version_start.value() - 1);
+        let history = work.history(&card.id).await.expect("stored card versions");
+        let edited_version = history
+            .iter()
+            .find(|version| version.node.uuid == edited_in_private.uuid)
+            .expect("stored text edit");
+        let answer_time = history
+            .iter()
+            .find(|version| {
+                version.window.version_start <= before
+                    && version.window.version_end.is_none_or(|end| before < end)
+            })
+            .expect("card version at answer minus one");
+        assert!(
+            answer_time.window.version_start > edited_version.window.version_start,
+            "the answer must read a later producer than the text edit"
+        );
+        assert_eq!(answer_time.node.title, edited_version.node.title);
+        assert_eq!(answer_time.node.body, edited_version.node.body);
+        let historical = work.card_at(&card.id, before).await.unwrap().unwrap();
+        assert_eq!(historical.node.uuid, answer_time.node.uuid);
+        assert_eq!(historical.column.as_deref(), Some("backlog"));
+        let pinned = board
+            .place(
+                &public,
+                &Author::new("orchestrator").unwrap(),
+                "drafts",
+                None,
+            )
+            .await
+            .expect("private again before replacement");
+        let replaced = {
+            let board = hylla_work::Board::new(&work, &settings);
+            board
+                .edit(
+                    &pinned,
+                    &Author::new("orchestrator").unwrap(),
+                    Some("Sent title".into()),
+                    Some("Sent words".into()),
+                    &limits,
+                )
+                .await
+                .expect("replaced while private")
+        };
+        let board = hylla_work::Board::new(&work, &settings);
+        let replaced = board
+            .set_recipients(
+                &replaced,
+                &Author::new("orchestrator").unwrap(),
+                vec!["reviewer".to_owned()],
+            )
+            .await
+            .expect("addressed before sending");
+        let _sent = board
+            .place(
+                &replaced,
+                &Author::new("orchestrator").unwrap(),
+                "backlog",
+                None,
+            )
+            .await
+            .expect("moved back out");
+
+        let read = orch
+            .run_card_get(CardGetParams {
+                card_id: "qwords-pin".into(),
+                include_threads: None,
+            })
+            .await
+            .expect("read");
+        let shown = read
+            .questions
+            .iter()
+            .find(|q| q.node_id == question.id.as_str())
+            .expect("the answered question is shown");
+        assert_eq!(shown.title.as_deref(), Some("Sent title"));
+        assert_eq!(shown.body, "Sent words");
+        let entry = orch
+            .run_board_entry_get(BoardEntryGetParams {
+                entry_id: question.id.to_string(),
+            })
+            .await
+            .expect("question entry");
+        assert_eq!(entry.entry.entry.body, "Sent words");
+        let titles: Vec<Option<&str>> = read.questions.iter().map(|q| q.title.as_deref()).collect();
+        let bodies: Vec<&str> = read.questions.iter().map(|q| q.body.as_str()).collect();
+        assert!(
+            titles.iter().all(|t| *t != Some("Original choice")),
+            "the answered question must not show the answer-time title: {titles:?}"
+        );
+        assert!(
+            bodies.iter().all(|b| !b.contains("Drafts-only words")),
+            "pre-answer text written while the card was private reached an agent: {bodies:?}"
+        );
+    }
+
+    /// A private ask and answer must not revive replaced words on any agent route.
+    #[tokio::test]
+    async fn private_ask_and_answer_hide_replaced_words_on_card_entry_and_channel() {
+        const SECRET: &str = "PrivateAnswerCanary731";
+        let dir = tempfile::tempdir().unwrap();
+        let orch = board_server(&dir).await;
+        orch_card(&orch, "private-answered-all-routes", "Initial public title").await;
+        let work = work_graph_reopen(&dir).await;
+        let settings = orch.settings_db().unwrap();
+        settings
+            .require_board_delivery()
+            .await
+            .expect("declared delivery");
+        let board = hylla_work::Board::new(&work, settings);
+        let author = Author::new("orchestrator").unwrap();
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML).unwrap());
+        let limits = WorkLimits::resolve(&cascade).unwrap();
+        let id = work
+            .id_for(WorkNodeKind::Card, "private-answered-all-routes")
+            .unwrap();
+        let card = work.node(&id).await.unwrap();
+        let private = board.place(&card, &author, "drafts", None).await.unwrap();
+        assert_eq!(private.column.as_deref(), Some("drafts"));
+        let private = board
+            .set_recipients(&private, &author, vec!["orchestrator".into()])
+            .await
+            .unwrap();
+        let private = board
+            .edit(
+                &private,
+                &author,
+                Some(SECRET.into()),
+                Some(SECRET.into()),
+                &limits,
+            )
+            .await
+            .unwrap();
+        let question = work
+            .ask_about_card(&private, author.clone(), &limits, None)
+            .await
+            .unwrap();
+        let answer = work
+            .answer_addressed(
+                &question,
+                Author::new("reviewer").unwrap(),
+                "yes",
+                vec!["orchestrator".into()],
+            )
+            .await
+            .unwrap();
+
+        // The person can still read the private answer-time words.
+        let head = work.head().await.unwrap();
+        let person_words = head
+            .card_question_words(&hylla_work::Sight::person(), &question, &id)
+            .await
+            .unwrap();
+        assert_eq!(person_words.0.as_deref(), Some(SECRET));
+        assert_eq!(person_words.1, SECRET);
+
+        let safe = board
+            .edit(
+                &private,
+                &author,
+                Some("Safe sent title".into()),
+                Some("Safe sent body".into()),
+                &limits,
+            )
+            .await
+            .unwrap();
+        let sent = board.place(&safe, &author, "backlog", None).await.unwrap();
+        assert_eq!(sent.column.as_deref(), Some("backlog"));
+        let read = orch
+            .run_card_get(CardGetParams {
+                card_id: "private-answered-all-routes".into(),
+                include_threads: None,
+            })
+            .await
+            .unwrap();
+        let shown = read
+            .questions
+            .iter()
+            .find(|q| q.node_id == question.id.as_str())
+            .unwrap();
+        assert_eq!(shown.title.as_deref(), Some("Safe sent title"));
+        assert_eq!(shown.body, "Safe sent body");
+        assert!(!serde_json::to_string(&read).unwrap().contains(SECRET));
+        let entry = orch
+            .run_board_entry_get(BoardEntryGetParams {
+                entry_id: question.id.to_string(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(entry.entry.title.as_deref(), Some("Safe sent title"));
+        assert_eq!(entry.entry.entry.body, "Safe sent body");
+        assert!(!serde_json::to_string(&entry).unwrap().contains(SECRET));
+
+        let channel = crate::board_channel::BoardChannel::new(
+            std::time::Duration::from_millis(1),
+            author,
+            None,
+        );
+        let mut watcher = crate::board_channel::Watcher::start(
+            channel,
+            std::sync::Arc::new(work_graph_reopen(&dir).await),
+            Some(settings.clone()),
+        );
+        let events = watcher.poll().await.expect("declared channel poll");
+        let shown = events
+            .iter()
+            .find(|event| event.item == answer.id)
+            .expect("the addressed answer reaches the channel");
+        assert!(shown.content.contains("Safe sent title"), "{shown:?}");
+        assert!(shown.content.contains("Safe sent body"), "{shown:?}");
+        assert!(!format!("{events:?}").contains(SECRET));
+    }
+
+    /// A question's words the board read prepared and could not read on stored
+    /// damage fail the agent's whole reply, sealed as fixed words: no card of
+    /// the reply reads on beside it, and the reply names neither the row nor
+    /// what is wrong with it.
+    #[tokio::test]
+    async fn a_damaged_question_read_fails_the_whole_board_reply_sealed() {
+        let dir = tempfile::tempdir().unwrap();
+        let orch = board_server(&dir).await;
+        orch_card(&orch, "qread-damaged", "Damaged").await;
+        orch_card(&orch, "qread-healthy", "Healthy").await;
+        let work = work_graph_reopen(&dir).await;
+        let damaged = work
+            .id_for(WorkNodeKind::Card, "qread-damaged")
+            .expect("damaged card");
+        let healthy = work
+            .id_for(WorkNodeKind::Card, "qread-healthy")
+            .expect("healthy card");
+        // One question naming two causes: stored damage the words read meets.
+        let question = work
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Question,
+                    key: "two-causes".into(),
+                    author: Author::new("orchestrator").unwrap(),
+                    body: "Independent words".into(),
+                    to: Vec::new(),
+                },
+                &[
+                    (WorkEdgeKind::On, damaged.clone()),
+                    (WorkEdgeKind::CausedBy, damaged),
+                    (WorkEdgeKind::CausedBy, healthy),
+                ],
+            )
+            .await
+            .expect("question");
+
+        let read = orch
+            .run_board_get(BoardGetParams {
+                limit: None,
+                include_archived: false,
+                columns: None,
+                card_ids: None,
+                changed_since: None,
+                include_threads: None,
+            })
+            .await;
+        match read {
+            Err(error @ CardToolError::ReadCannotComplete { .. }) => {
+                let said = error.to_string();
+                assert!(
+                    !said.contains(question.id.as_str()) && !said.contains("cause"),
+                    "the sealed reply names the row or its damage: {said}"
+                );
+            }
+            other => panic!("the whole reply must fail sealed: {other:?}"),
+        }
     }
 }
