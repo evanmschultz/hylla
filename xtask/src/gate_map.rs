@@ -3250,6 +3250,7 @@ mod tests {
             "real_app_board_column_readiness_passes_against_the_real_desktop",
             "real_app_links_pass_against_the_real_desktop",
             "real_app_links_show_more_passes_against_the_real_desktop",
+            "real_app_drafts",
         ] {
             assert!(
                 filter.contains(&format!("not test(={diagnostic})")),

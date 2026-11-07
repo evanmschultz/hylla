@@ -28,10 +28,11 @@ use std::path::Path;
 use real_app::Writer;
 
 /// Each spec, and who besides the person writes on the board it reads.
-const SPECS: [(&str, Writer); 7] = [
+const SPECS: [(&str, Writer); 8] = [
     ("tests/real-app/board.test.ts", Writer::Orchestrator),
     ("tests/real-app/board-send.test.ts", Writer::Orchestrator),
     ("tests/real-app/compose.test.ts", Writer::None),
+    ("tests/real-app/drafts.test.ts", Writer::Orchestrator),
     ("tests/real-app/links.test.ts", Writer::Orchestrator),
     ("tests/real-app/atpicker.test.ts", Writer::Orchestrator),
     ("tests/real-app/board-control.test.ts", Writer::Orchestrator),
@@ -165,6 +166,18 @@ async fn real_app_board_specs_pass_against_the_real_desktop() {
         )
         .await;
     }
+}
+
+/// Draft regressions can run alone without narrowing the gate's board coverage.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_drafts() {
+    real_app::run_specs_as(
+        "real_app_drafts",
+        &["tests/real-app/drafts.test.ts"],
+        Writer::Orchestrator,
+    )
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
