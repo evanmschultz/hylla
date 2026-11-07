@@ -315,7 +315,8 @@ impl WorkHead {
 
     /// Automatic questions use current card words while open and answer-time words once answered.
     ///
-    /// Explicit questions preserve their own words.
+    /// Explicit questions preserve their own words. This is the person's
+    /// route; an agent reads [`card_question_words_now`](Self::card_question_words_now).
     ///
     /// # Errors
     /// A missing or malformed question, card or edge.
@@ -343,11 +344,40 @@ impl WorkHead {
         }
     }
 
-    fn question_word_source(
+    /// The words an agent reads for a question on `card`: an automatic
+    /// question shows the card's words as they are now, even once answered.
+    ///
+    /// The answer-time version may have been written while the card sat in a
+    /// private column, and an agent's sight check sees only the current
+    /// column; the current words are ones the agent may already read. The
+    /// person's route keeps the answer-time words. A sight check on the
+    /// answer-time version, which would let agents see those words where
+    /// allowed, is owed on card srcauth-merge-question-words-leak-2026-11-05.
+    /// Reads no storage and no prepared words, so a view a person's route
+    /// prepared never hands an agent answer-time words.
+    ///
+    /// # Errors
+    /// A missing or malformed question, card or edge.
+    pub fn card_question_words_now(
+        &self,
+        question: &WorkNode,
+        card: &NodeId,
+    ) -> Result<(Option<String>, String), WorkError> {
+        if let Some(words) = self.explicit_question_words(&question.id, card)? {
+            return Ok(words);
+        }
+        let current = self.node_ref(card)?;
+        let (title, body) = super::card_question_text(current.title.as_deref(), &current.body)?;
+        Ok((Some(title), body))
+    }
+
+    /// A question's own words, or `None` when it is the automatic question
+    /// `card` caused, whose words come from the card.
+    fn explicit_question_words(
         &self,
         question: &NodeId,
         card: &NodeId,
-    ) -> Result<QuestionWords, WorkError> {
+    ) -> Result<Option<(Option<String>, String)>, WorkError> {
         let node = self.node(question)?;
         let edges = self.edges_from(question)?;
         let causes: Vec<_> = edges
@@ -361,7 +391,7 @@ impl WorkHead {
             });
         }
         if !causes.first().is_some_and(|cause| cause.to == *card) {
-            return Ok(QuestionWords::Ready((node.title, node.body)));
+            return Ok(Some((node.title, node.body)));
         }
         if !edges
             .iter()
@@ -371,6 +401,17 @@ impl WorkHead {
                 id: question.clone(),
                 reason: "automatic question is not on its causing card".into(),
             });
+        }
+        Ok(None)
+    }
+
+    fn question_word_source(
+        &self,
+        question: &NodeId,
+        card: &NodeId,
+    ) -> Result<QuestionWords, WorkError> {
+        if let Some(words) = self.explicit_question_words(question, card)? {
+            return Ok(QuestionWords::Ready(words));
         }
         let current = self.version(card)?;
         let mut answered = None;
