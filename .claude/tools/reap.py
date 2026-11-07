@@ -187,6 +187,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 
 # The working tree holding this file (`<tree>/.claude/tools/reap.py`). Its parent is not a repository
 # in a checkout placed outside the bare root — the pre-push clean checkout, act, hosted CI — and a
@@ -2559,6 +2560,9 @@ def main(argv):
             else:
                 print(__doc__, file=sys.stderr)
                 return 2
+        # Recovery must distinguish a new incomplete run from an older healthy summary.
+        run_id = uuid.uuid4().hex
+        print(f"HYLLA_SWEEP_START {run_id}", flush=True)
         code = _print_sweep(sweep(**kw))
         code = max(code, print_git_trash())
         code = max(code, print_library_orphans())
@@ -2569,6 +2573,7 @@ def main(argv):
         except (ReapError, OSError, subprocess.TimeoutExpired) as e:
             print(f"WARN {e}")
             code = max(code, 1)
+        print(f"HYLLA_SWEEP_END {run_id} {code}", flush=True)
         return code
     if argv and argv[0] == "clean-targets":
         kw = {}

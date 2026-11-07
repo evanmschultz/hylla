@@ -1330,8 +1330,19 @@ code, out = cli_sweep_exit([("leftovers of gone", "LaneTestError: fixture")])
 check("sweep exit: a failed leftover pass makes `reap.py sweep` exit non-zero, saying it",
       code == 1 and "FAILED leftover pass leftovers of gone: LaneTestError: fixture" in out,
       f"{code} {out}")
+failed_lines = out.splitlines()
+failed_id = failed_lines[0].split()[-1]
+check("sweep recovery: a failed run has one matching completion after every arm",
+      failed_lines[0] == f"HYLLA_SWEEP_START {failed_id}"
+      and failed_lines[-1] == f"HYLLA_SWEEP_END {failed_id} 1", out)
 code, out = cli_sweep_exit([])
 check("sweep exit: control, the same sweep with every pass done exits 0", code == 0, f"{code} {out}")
+healthy_lines = out.splitlines()
+healthy_id = healthy_lines[0].split()[-1]
+check("sweep recovery: healthy completion carries a distinct run identity",
+      healthy_lines[0] == f"HYLLA_SWEEP_START {healthy_id}"
+      and healthy_lines[-1] == f"HYLLA_SWEEP_END {healthy_id} 0"
+      and healthy_id != failed_id, out)
 
 # UNKNOWN ENTRIES: every top-level name no arm recognises is REPORTED with size, mtime and held
 # state, and never deleted, however idle.
