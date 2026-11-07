@@ -53,6 +53,25 @@ const NODE_COLUMNS: &str = "scope_kind, artifact_id, branch, node_id, \
      CAST(content AS BLOB) AS content, veracity, embedding_rejected, external_calls_json, \
      split_label_json, structural_only";
 
+fn node_pairs_sql() -> String {
+    format!(
+        "SELECT {NODE_COLUMNS}, requested.key FROM json_each(?1) AS requested \
+         CROSS JOIN nodes WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4 \
+         AND node_id = json_extract(requested.value, '$[0]') \
+         AND version_start <= json_extract(requested.value, '$[1]') \
+         AND CASE WHEN json_extract(requested.value, '$[1]') % ?5 = 0 THEN \
+           (version_start < ?5 OR version_start % ?5 = 0) AND \
+           (version_end IS NULL OR (version_end > json_extract(requested.value, '$[1]') AND version_end % ?5 = 0) \
+            OR (version_end >= ?5 AND version_end % ?5 <> 0 AND NOT EXISTS \
+              (SELECT 1 FROM nodes AS succ WHERE succ.scope_kind = nodes.scope_kind \
+               AND succ.artifact_id = nodes.artifact_id AND succ.branch = nodes.branch \
+               AND succ.node_id = nodes.node_id AND succ.version_start % ?5 = 0 \
+               AND succ.version_start > nodes.version_start \
+               AND succ.version_start <= json_extract(requested.value, '$[1]')))) \
+         ELSE version_end IS NULL OR version_end > json_extract(requested.value, '$[1]') END"
+    )
+}
+
 /// The stored form of a node's external calls: NULL for none, so a node
 /// without any reads the same as every row written before the column.
 ///
@@ -124,6 +143,16 @@ const EDGE_COLUMNS: &str = "scope_kind, artifact_id, branch, from_id, to_id, edg
      relation_kind, algo_provenance, confidence, confidence_tier, version_start, version_end, \
      veracity, span_ordinal, span_start, span_end";
 
+/// The one-node HEAD read [`SqliteStorage::get_node`] runs, named so a test
+/// can measure the statement the read itself runs.
+pub(crate) fn get_node_sql() -> String {
+    format!(
+        "SELECT {NODE_COLUMNS} FROM nodes
+             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+               AND node_id = ?4 AND version_end IS NULL"
+    )
+}
+
 impl SqliteStorage {
     /// A change token comparable only across samples on this handle or its clones.
     ///
@@ -146,11 +175,7 @@ impl SqliteStorage {
     /// [`SqliteError::NodeNotFound`] if no open row matches — never a
     /// default-constructed `Node` (identity-triple round-trip contract).
     pub async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, SqliteError> {
-        let sql = format!(
-            "SELECT {NODE_COLUMNS} FROM nodes
-             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-               AND node_id = ?4 AND version_end IS NULL"
-        );
+        let sql = get_node_sql();
         let payload_rows = Arc::clone(&self.reader_payload_rows);
         let (scope, id) = (scope.clone(), id.clone());
         self.conn
@@ -870,6 +895,63 @@ impl SqliteStorage {
             .await
     }
 
+    /// A JSON request table avoids SQL variable limits without dropping or chunking pairs.
+    pub async fn get_node_pairs(
+        &self,
+        scope: &Scope,
+        pairs: &[(NodeId, Snapshot)],
+    ) -> Result<Vec<Result<Node, SqliteError>>, SqliteError> {
+        if pairs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let request = serde_json::to_string(pairs)?;
+        let pairs = pairs.to_vec();
+        let scope = scope.clone();
+        let payload_rows = Arc::clone(&self.reader_payload_rows);
+        self.conn
+            .with_read(move |conn| {
+                let (kind, artifact, branch) = scope_columns(&scope);
+                let mut statement = conn.prepare(&node_pairs_sql())?;
+                let mut rows = statement.query(rusqlite::params![
+                    request,
+                    kind,
+                    artifact,
+                    branch,
+                    Snapshot::SCALE
+                ])?;
+                let mut found: Vec<Option<Result<Node, SqliteError>>> =
+                    (0..pairs.len()).map(|_| None).collect();
+                while let Some(row) = rows.next()? {
+                    let index = usize::try_from(row.get::<_, i64>(16)?)
+                        .map_err(|_| SqliteError::CorruptRow("negative pair index".into()))?;
+                    let slot = found.get_mut(index).ok_or_else(|| {
+                        SqliteError::CorruptRow("pair index outside request".into())
+                    })?;
+                    if slot.is_some() {
+                        *slot = Some(Err(SqliteError::CorruptRow(format!(
+                            "more than one version for pair {index}"
+                        ))));
+                    } else {
+                        count_payload(&payload_rows);
+                        *slot = Some(row_to_node(row));
+                    }
+                }
+                Ok(found
+                    .into_iter()
+                    .zip(&pairs)
+                    .map(|(row, (id, _))| {
+                        row.unwrap_or_else(|| {
+                            Err(SqliteError::NodeNotFound {
+                                scope: scope.clone(),
+                                id: id.clone(),
+                            })
+                        })
+                    })
+                    .collect())
+            })
+            .await
+    }
+
     /// Streams every node matching `q`, cursor-drained internally — the
     /// DEFAULT read shape. A caller draining this to completion sees every
     /// matching row; there is no implicit page-size cap.
@@ -905,6 +987,49 @@ impl SqliteStorage {
                 row_to_node(row)
             },
             STREAM_CHUNK_ROWS,
+        ))
+    }
+
+    /// A history read narrowed to named identities, under the same committed-only rule
+    /// as every other history read.
+    pub fn node_versions_by_ids_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> BoxStream<'static, Result<Node, SqliteError>> {
+        self.node_versions_by_ids_chunked(scope, ids, at, STREAM_CHUNK_ROWS)
+    }
+
+    /// [`SqliteStorage::node_versions_by_ids_at`] fetching `chunk_rows` rows per statement.
+    pub(crate) fn node_versions_by_ids_chunked(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        at: Snapshot,
+        chunk_rows: NonZeroU32,
+    ) -> BoxStream<'static, Result<Node, SqliteError>> {
+        if ids.is_empty() {
+            return Box::pin(futures::stream::empty());
+        }
+        let mut read = node_keyset_read(
+            &NodeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(SnapshotPredicate::AtOrBefore(at)),
+                ..Default::default()
+            },
+            NODE_COLUMNS,
+        );
+        read.restrict_to_identities(ids);
+        let payload_rows = Arc::clone(&self.reader_payload_rows);
+        Box::pin(row_stream(
+            self.conn.clone(),
+            read,
+            move |row| {
+                count_payload(&payload_rows);
+                row_to_node(row)
+            },
+            chunk_rows,
         ))
     }
 
@@ -1046,6 +1171,27 @@ impl SqliteStorage {
             self.conn.clone(),
             read,
             row_to_node_id,
+            STREAM_CHUNK_ROWS,
+        ))
+    }
+
+    /// Streams every open row of `scope` whose id starts with `prefix`, in id
+    /// order, cursor-drained like [`SqliteStorage::nodes`]. It seeks the id range
+    /// on the primary key, so its cost follows the rows it returns and not the
+    /// scope's size.
+    pub fn open_nodes_with_id_prefix(
+        &self,
+        scope: &Scope,
+        prefix: &str,
+    ) -> BoxStream<'static, Result<Node, SqliteError>> {
+        let payload_rows = Arc::clone(&self.reader_payload_rows);
+        Box::pin(row_stream(
+            self.conn.clone(),
+            id_prefix_read(scope, prefix),
+            move |row| {
+                count_payload(&payload_rows);
+                row_to_node(row)
+            },
             STREAM_CHUNK_ROWS,
         ))
     }
@@ -1883,6 +2029,39 @@ fn node_keyset_read(q: &NodeQuery, projection: &'static str) -> KeysetRead {
         keys,
         bulk: None,
     }
+}
+
+/// The first string above every string that starts with `prefix`, or `None` when
+/// nothing is. UTF-8 orders by code point, and ids compare by byte, so the last
+/// character that has a successor is what moves.
+fn id_prefix_end(prefix: &str) -> Option<String> {
+    let mut end = prefix.to_owned();
+    while let Some(last) = end.pop() {
+        if let Some(next) = (u32::from(last) + 1..=u32::from(char::MAX)).find_map(char::from_u32) {
+            end.push(next);
+            return Some(end);
+        }
+    }
+    None
+}
+
+/// The open rows of `scope` whose id starts with `prefix`, as a range the primary
+/// key can seek.
+fn id_prefix_read(scope: &Scope, prefix: &str) -> KeysetRead {
+    let mut read = node_keyset_read(
+        &NodeQuery {
+            scope: Some(scope.clone()),
+            ..NodeQuery::default()
+        },
+        NODE_COLUMNS,
+    );
+    read.clauses.push("node_id >= ?".to_owned());
+    read.params.push(Value::Text(prefix.to_owned()));
+    if let Some(end) = id_prefix_end(prefix) {
+        read.clauses.push("node_id < ?".to_owned());
+        read.params.push(Value::Text(end));
+    }
+    read
 }
 
 /// The stream read over `edges` for `q`; see [`node_keyset_read`].
@@ -5888,6 +6067,50 @@ mod tests {
         }).await.expect("measure production delta SQL");
     }
 
+    /// The end of an id range sits above everything the prefix starts, whichever
+    /// character it ends in, and stays valid text.
+    #[test]
+    fn an_id_prefix_ends_at_the_next_character_with_a_successor() {
+        assert_eq!(id_prefix_end("work/card/").as_deref(), Some("work/card0"));
+        assert_eq!(id_prefix_end("work.").as_deref(), Some("work/"));
+        assert_eq!(id_prefix_end("a\u{D7FF}").as_deref(), Some("a\u{E000}"));
+        assert_eq!(id_prefix_end("ab\u{10FFFF}").as_deref(), Some("ac"));
+        assert_eq!(id_prefix_end("\u{10FFFF}"), None);
+        assert_eq!(id_prefix_end(""), None);
+    }
+
+    /// One id range on a scope of many other rows steps past none of them, in
+    /// the production statement.
+    #[tokio::test]
+    async fn an_id_prefix_read_seeks_past_unrelated_rows() {
+        let storage = store().await;
+        storage.conn.with_conn(|conn| {
+            conn.execute_batch(
+                "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n < 70000)
+                 INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, version_start)
+                 SELECT 'artifact', 'history', 'main', 'history@main/comment/' || n, 'work.comment', 'n', n * 1000000 FROM seq;
+                 INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, version_start)
+                 VALUES ('artifact', 'history', 'main', 'history@main/assignment/one', 'work.assignment', 'n', 1000000);"
+            )?;
+            let scope = Scope::Artifact(ArtifactRef::new("history", "main").expect("scope"));
+            let (sql, params) = id_prefix_read(&scope, "history@main/assignment/").chunk_sql(None, 1024)?;
+            let plan = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?
+                .query_map(rusqlite::params_from_iter(params.iter()), |row| row.get::<_, String>(3))?
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut statement = conn.prepare(&sql)?;
+            let mut count = 0;
+            {
+                let mut rows = statement.query(rusqlite::params_from_iter(params.iter()))?;
+                while rows.next()?.is_some() { count += 1; }
+            }
+            let steps = statement.get_status(rusqlite::StatementStatus::VmStep);
+            eprintln!("ID_PREFIX_PLAN rows={count} vm_steps={steps} plan={plan:?}");
+            assert_eq!(count, 1, "the one row in the range: {plan:?}");
+            assert!(steps < 1000, "a one-row range stepped {steps} times: {plan:?}");
+            Ok(())
+        }).await.expect("measure the id range");
+    }
+
     /// Execute the production aggregates, not an equivalent benchmark query.
     #[tokio::test]
     async fn high_water_statement_work_is_flat_across_retained_history() {
@@ -7069,6 +7292,116 @@ mod tests {
         assert_eq!(facts[0].step_column.as_deref(), Some("running"));
         assert!(facts[0].archived);
         assert!(facts[0].pinned);
+    }
+
+    #[tokio::test]
+    async fn pinned_pair_read_preserves_every_requested_result() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let mut first = make_node(&artifact, "pair-target", 1);
+        first.core.name = "first".into();
+        let mut unrelated = make_many_nodes(&artifact, 24, 1);
+        unrelated.push(first.clone());
+        apply(&storage, make_changeset(scope.clone(), unrelated)).await;
+        let mut second = make_node(&artifact, "pair-target", 2);
+        second.core.name = "second".into();
+        apply(&storage, make_changeset(scope.clone(), vec![second])).await;
+        let port: &dyn hylla_storage::Storage = &storage;
+        let pairs = vec![
+            (first.core.id.clone(), Snapshot::new(2)),
+            (first.core.id.clone(), Snapshot::new(0)),
+            (first.core.id.clone(), Snapshot::new(1)),
+            (first.core.id.clone(), Snapshot::new(1)),
+        ];
+        let before = storage.reader_payload_row_count();
+        let rows = port.get_node_pairs(&scope, &pairs).await.expect("batch");
+        assert_eq!(rows.len(), pairs.len());
+        assert_eq!(rows[0].as_ref().unwrap().core.name.as_str(), "second");
+        assert!(
+            matches!(&rows[1], Err(hylla_storage::StorageError::NodeNotFound { id, .. }) if *id == first.core.id)
+        );
+        assert_eq!(rows[2].as_ref().unwrap().core.name.as_str(), "first");
+        assert_eq!(rows[3].as_ref().unwrap().core.name.as_str(), "first");
+        assert_eq!(storage.reader_payload_row_count(), before + 3);
+        assert!(port.get_node_pairs(&scope, &[]).await.unwrap().is_empty());
+        assert_eq!(storage.reader_payload_row_count(), before + 3);
+        let foreign = port.get_node_pairs(&Scope::Corpus, &pairs).await.unwrap();
+        assert_eq!(foreign.len(), pairs.len());
+        assert!(
+            foreign
+                .iter()
+                .all(|row| matches!(row, Err(hylla_storage::StorageError::NodeNotFound { .. })))
+        );
+    }
+
+    #[tokio::test]
+    async fn pinned_pair_query_uses_identity_indexes() {
+        let storage = store().await;
+        storage.conn.with_read(|conn| {
+            let sql = format!("EXPLAIN QUERY PLAN {}", node_pairs_sql());
+            let mut statement = conn.prepare(&sql)?;
+            let plan = statement.query_map(rusqlite::params!["[]", "artifact", "test", "main", Snapshot::SCALE], |row| row.get::<_, String>(3))?.collect::<Result<Vec<_>, _>>()?;
+            assert!(plan.iter().any(|line| line.starts_with("SEARCH nodes USING INDEX sqlite_autoindex_nodes_") && line.contains("scope_kind=? AND artifact_id=? AND branch=? AND node_id=? AND version_start<?")), "{plan:?}");
+            assert!(plan.iter().any(|line| line.starts_with("SEARCH succ USING COVERING INDEX sqlite_autoindex_nodes_") && line.contains("scope_kind=? AND artifact_id=? AND branch=? AND node_id=? AND version_start>? AND version_start<?")), "{plan:?}");
+            assert!(!plan.iter().any(|line| line.starts_with("SCAN nodes") || line.starts_with("SCAN succ")), "{plan:?}");
+            Ok(())
+        }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn pinned_pair_read_matches_single_reads_across_temporal_shapes() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let c1 = Snapshot::committed(1).unwrap();
+        let c3 = Snapshot::committed(3).unwrap();
+        let w1 = Snapshot::working(1, 1).unwrap();
+        let mut rows = Vec::new();
+        for key in ["overlay", "superseded"] {
+            let mut first = make_node(&artifact, key, c1.value());
+            first.version.version_end = Some(w1);
+            rows.push(first);
+        }
+        rows.push(make_node(&artifact, "overlay", w1.value()));
+        rows.push(make_node(&artifact, "superseded", c3.value()));
+        let mut deleted = make_node(&artifact, "deleted", c1.value());
+        deleted.version.version_end = Some(c3);
+        rows.push(deleted);
+        storage
+            .seed_raw(make_changeset(scope.clone(), rows))
+            .await
+            .unwrap();
+        let mut pairs = Vec::new();
+        for key in ["overlay", "superseded", "deleted"] {
+            let id = make_node(&artifact, key, c1.value()).core.id;
+            for at in [
+                Snapshot::new(0),
+                c1,
+                w1,
+                Snapshot::committed(2).unwrap(),
+                c3,
+                Snapshot::working(3, 1).unwrap(),
+            ] {
+                pairs.push((id.clone(), at));
+            }
+        }
+        let port: &dyn hylla_storage::Storage = &storage;
+        let batch = port.get_node_pairs(&scope, &pairs).await.unwrap();
+        assert_eq!(batch.len(), pairs.len());
+        for ((id, at), result) in pairs.iter().zip(batch) {
+            let single = port.get_node_at(&scope, id, *at).await;
+            match (result, single) {
+                (Ok(batch), Ok(single)) => assert_eq!(batch, single),
+                (
+                    Err(hylla_storage::StorageError::NodeNotFound { scope: a, id: x }),
+                    Err(hylla_storage::StorageError::NodeNotFound { scope: b, id: y }),
+                ) => assert_eq!((a, x), (b, y)),
+                (batch, single) => {
+                    panic!("pair {id} at {at:?}: batch {batch:?}, single {single:?}")
+                }
+            }
+        }
     }
 
     #[tokio::test]
@@ -8426,6 +8759,254 @@ mod tests {
 
     fn chunk(rows: u32) -> NonZeroU32 {
         NonZeroU32::new(rows).expect("nonzero chunk")
+    }
+
+    /// Reading one node's history reads that node's versions up to the pin and nothing
+    /// else, on the real adapter, through the trait as a caller does. A chunk boundary
+    /// inside a run of versions drops nothing, and an uncommitted version never shows.
+    #[tokio::test]
+    async fn named_node_versions_stop_at_the_pin_and_read_nothing_else() {
+        use futures::TryStreamExt;
+
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let band = |n| Snapshot::committed(n).expect("a band");
+        for (n, keys) in [
+            (1, &["named", "second", "unnamed"][..]),
+            (2, &["named", "unnamed"][..]),
+            (3, &["named"][..]),
+        ] {
+            let nodes = keys
+                .iter()
+                .map(|key| make_node(&artifact, key, band(n).value()))
+                .collect();
+            storage
+                .apply(make_changeset(scope.clone(), nodes))
+                .await
+                .expect("a version");
+        }
+        let id = |key: &str| NodeIdBuilder::new(&artifact).segment(key).build();
+        let working = make_node(
+            &artifact,
+            "working",
+            Snapshot::working(2, 1).expect("a working pin").value(),
+        );
+        storage
+            .seed_raw(make_changeset(scope.clone(), vec![working]))
+            .await
+            .expect("working fixture");
+        let requested = [
+            id("second"),
+            id("named"),
+            id("absent"),
+            id("named"),
+            id("working"),
+        ];
+        let windows = |rows: Vec<Node>| -> Vec<(NodeId, Snapshot, Option<Snapshot>)> {
+            rows.into_iter()
+                .map(|row| {
+                    (
+                        row.core.id,
+                        row.version.version_start,
+                        row.version.version_end,
+                    )
+                })
+                .collect()
+        };
+
+        let before = storage.reader_payload_row_count();
+        let at_two: Vec<Node> =
+            hylla_storage::Storage::node_versions_by_ids_at(&storage, &scope, &requested, band(2))
+                .try_collect()
+                .await
+                .expect("through the trait");
+        assert_eq!(
+            storage.reader_payload_row_count() - before,
+            3,
+            "only the named rows are read"
+        );
+        assert_eq!(
+            windows(at_two),
+            [
+                (id("named"), band(1), Some(band(2))),
+                (id("named"), band(2), Some(band(3))),
+                (id("second"), band(1), None),
+            ],
+            "a later version is left out, and a window it closed still says so"
+        );
+
+        let at_three = drain(storage.node_versions_by_ids_at(&scope, &requested, band(3))).await;
+        assert_eq!(at_three.len(), 4, "control: the later version is there");
+        for rows in [1, 2, 3] {
+            let chunked = drain(storage.node_versions_by_ids_chunked(
+                &scope,
+                &requested,
+                band(3),
+                chunk(rows),
+            ))
+            .await;
+            assert_eq!(chunked, at_three, "{rows} rows a statement");
+        }
+        assert!(
+            drain(storage.node_versions_by_ids_at(&scope, &[], band(3)))
+                .await
+                .is_empty(),
+            "no id, no row"
+        );
+    }
+
+    /// The history read of named ids, built as the read builds it, so a test can measure
+    /// its statements. A test that does this also holds it to what the read really issued.
+    fn named_versions_read(scope: &Scope, ids: &[NodeId], at: Snapshot) -> KeysetRead {
+        let mut read = node_keyset_read(
+            &NodeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(SnapshotPredicate::AtOrBefore(at)),
+                ..Default::default()
+            },
+            NODE_COLUMNS,
+        );
+        read.restrict_to_identities(ids);
+        read
+    }
+
+    /// `version_start <= ?` lets the planner reach for the index on when a row opened,
+    /// which costs every row the board has written by the pin. Each statement the real
+    /// read issues, the first and a resumed one, seeks the primary key by id instead, with
+    /// and without stats. The one scan left is of the caller's own list of ids.
+    #[tokio::test]
+    async fn named_node_versions_statements_seek_the_primary_key_and_hold_no_temp_object() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let band = |n| Snapshot::committed(n).expect("a band");
+        let keys = ["one", "two", "three", "four"];
+        for n in 1..=3 {
+            let nodes = keys
+                .iter()
+                .map(|key| make_node(&artifact, key, band(n).value()))
+                .collect();
+            storage
+                .apply(make_changeset(scope.clone(), nodes))
+                .await
+                .expect("a version");
+        }
+        let ids: Vec<NodeId> = keys
+            .iter()
+            .map(|key| NodeIdBuilder::new(&artifact).segment(*key).build())
+            .collect();
+        take_issued_statements();
+        take_issued_params();
+        let rows =
+            drain(storage.node_versions_by_ids_chunked(&scope, &ids, band(3), chunk(5))).await;
+        assert_eq!(rows.len(), ids.len() * 3, "every version of every id");
+        let statements = take_issued_statements();
+        let params = take_issued_params();
+        assert!(statements.len() >= 2, "a resumed statement: {statements:?}");
+        assert_eq!(statements.len(), params.len());
+
+        for analyzed in [false, true] {
+            let populated = populated_facts_store(analyzed).await;
+            for (sql, bound) in statements.iter().zip(&params) {
+                let plan = plan_of(&populated, sql.clone(), bound.clone()).await;
+                let what = format!("{sql} analyzed={analyzed}");
+                let on_the_board: Vec<String> = plan
+                    .iter()
+                    .filter(|step| !step.starts_with("SCAN json_each"))
+                    .cloned()
+                    .collect();
+                assert_no_whole_table_or_temp_object(&on_the_board, &what);
+                assert_plan_holds(
+                    &plan,
+                    &["SEARCH nodes", "sqlite_autoindex_nodes", "node_id=?"],
+                    &what,
+                );
+            }
+        }
+    }
+
+    /// A read of named ids with several versions each costs those versions, on a board
+    /// many times their size, with and without stats. The control forces the index on when
+    /// a row opened, which the plan refuses: the same read then passes the bound, so the
+    /// bound can catch it, and payload counts alone would not, since both return one count.
+    #[tokio::test]
+    async fn named_node_versions_cost_stays_on_the_named_rows() {
+        const IDS: usize = 64;
+        const VERSIONS: i64 = 8;
+        const OTHER_ROWS: usize = 32_768;
+        const MOST_VM_STEPS: i32 = 100_000;
+
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let band = |n| Snapshot::committed(n).expect("a band");
+        let keys: Vec<String> = (0..IDS).map(|n| format!("named-{n:03}")).collect();
+        let mut first: Vec<Node> = (0..OTHER_ROWS)
+            .map(|n| make_node(&artifact, &format!("other-{n:06}"), band(1).value()))
+            .collect();
+        first.extend(
+            keys.iter()
+                .map(|key| make_node(&artifact, key, band(1).value())),
+        );
+        storage
+            .apply(make_changeset(scope.clone(), first))
+            .await
+            .expect("the board");
+        for n in 2..=VERSIONS {
+            let nodes = keys
+                .iter()
+                .map(|key| make_node(&artifact, key, band(n).value()))
+                .collect();
+            storage
+                .apply(make_changeset(scope.clone(), nodes))
+                .await
+                .expect("a version");
+        }
+        let ids: Vec<NodeId> = keys
+            .iter()
+            .map(|key| NodeIdBuilder::new(&artifact).segment(key.as_str()).build())
+            .collect();
+        let at = band(VERSIONS);
+        let rows = IDS * usize::try_from(VERSIONS).expect("small");
+
+        take_issued_statements();
+        let read = drain(storage.node_versions_by_ids_at(&scope, &ids, at)).await;
+        assert_eq!(read.len(), rows);
+        let (rebuilt, _) = named_versions_read(&scope, &ids, at)
+            .chunk_sql(None, 256)
+            .expect("chunk");
+        assert_eq!(
+            take_issued_statements().first(),
+            Some(&rebuilt),
+            "what is measured here is what the read issues"
+        );
+
+        for analyzed in [false, true] {
+            if analyzed {
+                storage.conn.execute_batch("ANALYZE;").await.expect("stats");
+            }
+            let (count, steps) = drain_counting_vm_steps(
+                &storage,
+                named_versions_read(&scope, &ids, at),
+                row_to_node,
+            )
+            .await;
+            assert_eq!(count, rows, "analyzed={analyzed}");
+            assert!(
+                steps < MOST_VM_STEPS,
+                "the named read used {steps} VM steps, analyzed={analyzed}"
+            );
+
+            let mut forced = named_versions_read(&scope, &ids, at);
+            forced.table = "nodes INDEXED BY idx_nodes_opened";
+            let (count, steps) = drain_counting_vm_steps(&storage, forced, row_to_node).await;
+            assert_eq!(count, rows, "control: the same rows, analyzed={analyzed}");
+            assert!(
+                steps > MOST_VM_STEPS,
+                "control: the whole board's cost must pass the bound, not {steps} VM steps"
+            );
+        }
     }
 
     /// Statements a drain of `rows` at `chunk_rows` issues: every full chunk,

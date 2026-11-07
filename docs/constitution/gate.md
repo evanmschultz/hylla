@@ -4,6 +4,13 @@
 > here; "this file" below means the constitution. Read this before running the gate or any
 > Cargo command.
 
+> **Until release:** the two local checkpoints in “LAND THROUGH A PULL REQUEST” replace hosted
+> test execution. Other sections describe the declared workflow jobs and tier ownership, not
+> proof that disabled workflows run. The recipe remains light; `ci-job changed` runs the selected
+> CI jobs locally. [GitHub CI cut to almost nothing until release; tests run on this Mac](hylla://card/ci-practically-nothing-2026-11-06)
+> governs this temporary mode. [Release step](hylla://card/release-turn-github-ci-back-on) restores
+> hosted execution and required checks.
+
 ## Check commands
 
 ```bash
@@ -434,52 +441,41 @@ merge into the lane swaps a moved dir for the current seed by itself (DL-591; th
 hooks `lanes.py new` installs, `lanes.py hooks check`). `lanes.py new <job> --card <key>` refuses
 while any lane holds unmerged commits with no standing lease or keep, and names each way out.
 
-**LAND THROUGH A PULL REQUEST (DL-675).** After `GATE_RESULT: PASS` on local main's exact head, run
-`python3 -B .claude/tools/land.py pr`. It refuses unless this recipe recorded a PASS for that exact
-commit, with a distinct `e2e-full` tier. Only a successful full local e2e command requested with
-`GATE_HEAVY=e2e` (or `all`) adds that tier; a light PASS does not. **That is what the tool does today, and it is stricter than DL-732 item 3. Until the tool requires the
-mapped tier, a batch that ran only its mapped specs passes `--e2e-waiver q-e2e-engine-2026-10-21`, the
-card holding his DL-732 words.** It pushes the batch branch `land/<sha12>` with `--no-verify` (DL-436
-item 2), opens one pull request into main, and waits, bounded by `--timeout`, until the check named
-`ci-result` has passed on that head SHA and no required check is pending or red. It then merges
-with `gh pr merge --merge --match-head-commit <sha>`, never `--auto` and never `--admin`, and
-checks the pull request is MERGED and that `origin/main` holds the head before it fast-forwards
-local main. If `gh pr merge` turned on auto-merge or put the request in a merge queue instead, it
-turns that back (`--disable-auto`, or GraphQL `dequeuePullRequest`) and fails, naming any
-turn-back that failed. Any step that fails stops the run and names its command; none
-falls back to pushing main. Work never lands by a direct push, and CI on the pull request runs
-only the jobs its changed paths need. The container run in the pre-push hook is retired (DL-440 item 3).
-Hosted CI is the second check, and it is watched.
+**LAND THROUGH A PULL REQUEST (DL-675).** Until release, run both local checkpoints on a clean,
+committed tree against `origin/main`: this recipe until `GATE_RESULT: PASS`, then
+`cargo xtask ci-job changed --base origin/main`. Heavy commands use the lane's load queue.
+Run `python3 -B .claude/tools/land.py pr` after both succeed. It requires the recipe's existing
+scope-and-tier stamp plus the distinct completion receipt written by `ci-job changed` itself.
+Both must name the exact HEAD and tree and cover the current resolved `origin/main` base and
+selected scope. The changed-job receipt also names every selected job and clean pre/post state.
+A selected SKIP, any set shard variable (even empty), or package environment override refuses
+merge proof. A tier-cache stamp never substitutes for changed-job completion. These are
+cooperative records for a trusted local user, not anti-forgery attestations.
 
-**AFTER A FIX, RE-RUN ONLY WHAT BROKE (DL-737).** A fix moves the tree, so the old stamp no longer
-matches. Do not re-run the whole gate. Re-run the tiers that failed and the tiers the fix's diff maps
-to, record them with `cargo xtask gate-run record` (it prints a `GATE_RUN=<digest>` line), then run
-`python3 -B .claude/tools/land.py pr --gate-run <digest>`. `land.py` then runs
-`cargo xtask gate-run accept --run <digest> --base origin/main --heavy e2e --head <sha>` through the
-load queue, from main, and lands only on its `GATE_RUN_ACCEPT: PASS` line with exit 0. The chain
-must cover the whole plan, e2e included, and its run must be on the exact head. A stamp on the exact
-head still decides first. Every refusal comes before any push or `gh` call. Hosted CI on the pull
-request still runs in full.
+The tool refuses missing, stale or narrow proof before any push or `gh` call. It pushes only
+`land/<sha12>` with `--no-verify`, opens one pull request and waits, bounded by `--timeout`, for
+GitHub's required checks. There is no special `ci-result` wait. It merges with
+`gh pr merge --merge --match-head-commit <sha>`, never `--auto` or `--admin`. It confirms MERGED
+with no auto-merge left on and verifies the remote contains the head before fast-forwarding local
+main. A queue or auto-merge result is turned back and fails loudly. No route pushes main directly.
 
-**A LOCAL E2E WAIVER ONLY WHERE THE DEVELOPER RULED ONE.** `land.py pr --e2e-waiver <card>` names
-the board card holding his ruling. It drops only the local full e2e requirement: the stamp's PASSes
-on the exact head, counting only those whose scope matches the plan's `GATE_STAMP_SCOPE`
-(environment aside), must still hold every tier `cargo xtask gate-plan --no-stamps` runs, and a
-chain is accepted without `--heavy e2e` but with every other tier. The working tree must be clean,
-since the plan reads it. The run prints `WAIVED: local e2e, by <card>`, the pull request body opens
-with the same line (a reused request gets it as one comment), and the hosted e2e job must be green
-before the merge. No agent uses it without that card.
+Temporary authority: [GitHub CI cut to almost nothing until release; tests run on this Mac](hylla://card/ci-practically-nothing-2026-11-06).
+Restore workflows and required checks at [release step](hylla://card/release-turn-github-ci-back-on).
 
-**THE LOCAL GATE IS LIGHT; THE PULL REQUEST'S CI RUNS THE HEAVY TIERS (DL-676).** One change map
-serves both.
-- Locally: format, clippy and unit tests of the changed crates, the changed area's front-end unit
-  tests, and typecheck.
-- On the pull request: the same, plus the macOS Tauri suites, the e2e project `webkit-1280x800`,
-  foundation and security. The whole e2e matrix runs every other night and before a release
-  (`e2e-full`, DL-741).
-- Tests a lane's check already ran on its tree are not re-run.
-- A lock change selects only the crates whose resolved dependencies changed.
-- Until it is built, today's gate stands.
+**AFTER A FIX:** refresh both exact-head local checkpoints. Until release, a gate-run chain or
+an old e2e waiver cannot replace either receipt. Reusable tier stamps still apply only to their
+exact tested tree and scope.
+
+**THE LOCAL GATE IS LIGHT; UNTIL RELEASE, THE SELECTED CI JOBS ALSO RUN LOCALLY.** One change
+map serves both commands. The recipe keeps its existing `gate-plan --record` contract and tier
+reuse. `ci-job changed --base origin/main` executes the selected job set, including foundation,
+native Tauri suites and mapped browser tests when reached. It publishes its separate receipt
+only after every selected job actually passes; console PASS text alone is not evidence.
+GitHub runs only the dependency guard on pull requests. Weekly local security, advisory and
+coverage duties and restoration of hosted workflows belong to
+[release step](hylla://card/release-turn-github-ci-back-on). This temporary rule follows
+[GitHub CI cut to almost nothing until release; tests run on this Mac](hylla://card/ci-practically-nothing-2026-11-06).
+A lock change still selects only the crates whose resolved dependencies changed.
 
 Run the recipe on a quiet tree: no agent building and no other Cargo process.
 
@@ -514,6 +510,11 @@ The task list is that usage string; what each task does is the header comment of
 set -o pipefail
 GATE_DONE=0
 trap '[ "$GATE_DONE" = 1 ] || { echo "GATE_RESULT: FAIL (the recipe ended before its verdict)"; exit 1; }' EXIT
+# The queue owns parallelism; a missing budget must not start heavy work.
+if [[ ! "${NEXTEST_TEST_THREADS:-}" =~ ^[0-9]+$ || ! "${NEXTEST_TEST_THREADS:-}" =~ [1-9] ]]; then
+  printf 'GATE_RESULT: FAIL (NEXTEST_TEST_THREADS must be a positive integer from the run queue)\n' >&2
+  exit 1
+fi
 export PATH="$HOME/.cargo/bin:$PATH"
 # The declared, initialised scratch root (DL-350 item 1); refuses loudly when undeclared.
 GATE_ROOT="$(python3 -B .claude/tools/reap.py root)" || exit 1
@@ -600,7 +601,7 @@ if runs tests; then
   for N in $(seq 1 "$GATE_PARTITIONS"); do
     step "partition $N/$GATE_PARTITIONS" env CARGO_TARGET_DIR="$GATE_TARGET" cargo nextest run \
       "${GATE_TEST_SCOPE[@]}" --all-features --partition "count:$N/$GATE_PARTITIONS" \
-      --test-threads=8 --no-fail-fast
+      --test-threads="$NEXTEST_TEST_THREADS" --no-fail-fast
   done
 fi
 # xtask's suite holds the gate's own configuration to every package's source; `tests` runs it with
@@ -882,7 +883,10 @@ runner setup plus ONE call to `cargo xtask ci-job <job>`**; the checks live in t
 map (`cargo xtask gate-plan --github-output`), and `lint`, `test`, `frontend-static`,
 `frontend-unit`, `e2e` (Linux) and `tauri-suites` (macOS) each run unless the map said `false`. A
 selector that fails runs them all. The `test` job runs only the map's packages
-(`XTASK_CI_TEST_PACKAGES`), the whole workspace when everything is selected. `e2e` runs the
+(`XTASK_CI_TEST_PACKAGES`), the whole workspace when everything is selected. Hosted, it runs as
+`TEST_SHARDS` shards (`XTASK_CI_TEST_SHARD`): each builds the whole workspace and runs its
+`--partition hash:<i>/<n>` of the tests, so each test runs on exactly one shard, and shard 1 also
+runs the foundation ratchet. Unset, `ci-job test` runs everything unsharded. `e2e` runs the
 Playwright project `webkit-1280x800` against the real devserver, seeded as the local tier seeds
 it (DL-716 item 3). `e2e-full.yml` runs the whole matrix of every config, split across shard jobs
 (`XTASK_CI_E2E_SHARD`): every other night (DL-741), on dispatch, and called by `release.yml`, whose every other job
@@ -939,7 +943,9 @@ What the code cannot say for itself:
   reaches it: `test:e2e` checks only the e2e project, so a `src` module no spec imports is
   type-checked by no other step (DL-335).
 - `frontend-unit`: each vitest project runs independently, so a red project cannot hide the other's
-  verdict.
+  verdict. Hosted, it runs as `FRONTEND_UNIT_SHARDS` shards (`XTASK_CI_FRONTEND_UNIT_SHARD`): each
+  runs its slice of app's spec files, and shard 1 also runs mobile's vitest and the lanes suites.
+  Unset, `ci-job frontend-unit` runs everything unsharded.
 - `deps-security`: each scanner runs independently. No step of the §2.1 recipe runs it, so an open
   advisory is caught by hosted CI: on a pull request that changes what it reads, and daily. The
   answer is the dependency bump, never demoting the tier. A merge into `main` does not re-run it;

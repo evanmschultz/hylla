@@ -408,6 +408,12 @@ pub async fn open_settings_db(env: &HostEnv) -> anyhow::Result<SettingsDb> {
     db.seed_default_board_search()
         .await
         .with_context(|| format!("seed the board search setting into {path}"))?;
+    db.seed_default_board_catchup()
+        .await
+        .with_context(|| format!("seed the board catch-up bounds into {path}"))?;
+    db.seed_default_board_delivery()
+        .await
+        .with_context(|| format!("seed the board delivery exclusions into {path}"))?;
     // Insert-if-absent: older board names that still reach their session.
     db.seed_default_board_aliases()
         .await
@@ -425,6 +431,10 @@ pub async fn open_settings_db(env: &HostEnv) -> anyhow::Result<SettingsDb> {
     db.seed_default_board_sessions()
         .await
         .with_context(|| format!("seed the board sessions window into {path}"))?;
+    // Insert-if-absent: how the board queues and hands out work.
+    db.seed_default_board_queue()
+        .await
+        .with_context(|| format!("seed the board queue into {path}"))?;
     // Insert-if-absent, as the desktop app seeds it: the terminal tools reach
     // the desktop's terminals under these bounds, whichever host opens first.
     db.seed_default_terminal_sessions()

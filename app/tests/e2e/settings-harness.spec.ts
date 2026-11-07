@@ -1,6 +1,11 @@
 import type { Page, TestInfo } from "@playwright/test";
 import { collectBrowserErrors } from "./console-collectors";
 import { expect, test } from "./strict-page";
+import {
+  type IpcPage,
+  installSettingsIpc,
+  SETTINGS_WINDOW,
+} from "./tauri-ipc-mock";
 
 /**
  * FE4b — harness-profiles settings e2e. Locks the HarnessSection CRUD surface at
@@ -29,8 +34,8 @@ import { expect, test } from "./strict-page";
  * SHELL MOCK: the settings window is a Tauri webview — `main.tsx` /
  * ThemeProvider / preferences store call `window.__TAURI_INTERNALS__`
  * unconditionally on mount, so a bare Chromium tab would throw. We install the
- * same minimal mock the smoke suite uses (Tauri's own recommended
- * `mockIPC`-style stub) and EXTEND its `invoke` to PROXY the three
+ * shared settings-window IPC mock (`tauri-ipc-mock.ts`, a Tauri `mockIPC`-style
+ * stub that refuses any command it is not given) and PROXY the three
  * `hylla_harness_*` commands to real `fetch` calls against the live devserver —
  * so the test still exercises the REAL backend + settings.db persistence, just
  * bridged through the IPC seam the shipped app uses (the client's Tauri leg).
@@ -59,105 +64,69 @@ const SETTINGS_URL = "/settings.html?tab=harness";
 const SEED = { mcpServers: {} };
 
 /**
- * Seeds the minimal Tauri IPC mock BEFORE any page script runs, proxying the
- * harness commands to the live devserver. Mirrors `smoke.spec.ts`'s store/window
- * stubs so the settings shell mounts with zero console errors.
+ * Seeds the settings window's Tauri IPC BEFORE any page script runs, proxying
+ * the harness commands to the live devserver.
  */
 async function installTauriMock(page: Page): Promise<void> {
-  await page.addInitScript((backend: string) => {
-    const w = window as unknown as {
-      __TAURI_INTERNALS__?: Record<string, unknown>;
-      __TAURI_EVENT_PLUGIN_INTERNALS__?: Record<string, unknown>;
-    };
-    w.__TAURI_INTERNALS__ = w.__TAURI_INTERNALS__ ?? {};
-    w.__TAURI_EVENT_PLUGIN_INTERNALS__ =
-      w.__TAURI_EVENT_PLUGIN_INTERNALS__ ?? {};
-    w.__TAURI_INTERNALS__.metadata = {
-      currentWindow: { label: "settings" },
-      currentWebview: { windowLabel: "settings", label: "settings" },
-    };
-    const base = `http://${backend}`;
-    const callbacks = new Map<number, (data: unknown) => unknown>();
-    w.__TAURI_INTERNALS__.invoke = async (
-      cmd: string,
-      payload?: Record<string, unknown>,
-    ) => {
-      switch (cmd) {
-        // Bridge the three harness commands to the real D2 routes (live backend).
-        case "hylla_harness_list": {
-          const res = await fetch(`${base}/harness`);
-          // Rejects with a STRING because the IPC boundary carries the
-          // command's `Err(String)` and nothing else — `transport.ts` keeps a
-          // string cause verbatim and replaces any other shape with a generic
-          // message, which would hide the very cause this arm exists to carry.
-          // Resolving on a non-2xx hands the error BODY to `harnessList` as
-          // rows, and the real status dies as `rows.map is not a function`.
-          if (!res.ok) throw `${res.status} ${await res.text()}`;
-          return res.json();
-        }
-        case "hylla_harness_upsert": {
-          const res = await fetch(`${base}/harness`, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify(payload?.profile),
-          });
-          // Rejects with a STRING because the IPC boundary carries the
-          // command's `Err(String)` and nothing else — `transport.ts` keeps a
-          // string cause verbatim and replaces any other shape with a generic
-          // message, which would hide the very cause this arm exists to carry.
-          if (!res.ok) throw `${res.status} ${await res.text()}`;
-          return null;
-        }
-        case "hylla_harness_delete": {
-          const res = await fetch(
-            `${base}/harness?name=${encodeURIComponent(String(payload?.name))}`,
-            { method: "DELETE" },
-          );
-          // The real command is `Result<bool, String>`: an ABSENT row is
-          // `Ok(false)` (devserver 404), any storage failure is `Err` and makes
-          // invoke REJECT. A mock resolving on failure is more forgiving than
-          // production and blinds the suite to a failed delete.
-          if (res.status === 404) return false;
-          // Rejects with a STRING because the IPC boundary carries the
-          // command's `Err(String)` and nothing else — `transport.ts` keeps a
-          // string cause verbatim and replaces any other shape with a generic
-          // message, which would hide the very cause this arm exists to carry.
-          if (!res.ok) throw `${res.status} ${await res.text()}`;
-          return true;
-        }
-        // Store-plugin shapes (entries/keys/values arrays; get = [value, exists]).
-        case "plugin:store|entries":
-        case "plugin:store|keys":
-        case "plugin:store|values":
-          return [];
-        case "plugin:store|get":
-          return [null, false];
-        case "plugin:store|length":
-          return 0;
-        case "plugin:store|has":
-          return false;
-        default:
-          return null;
-      }
-    };
-    w.__TAURI_INTERNALS__.transformCallback = (
-      cb?: (data: unknown) => unknown,
-      once = false,
-    ) => {
-      const id = Math.floor(Math.random() * 2 ** 31);
-      callbacks.set(id, (data: unknown) => {
-        if (once) callbacks.delete(id);
-        return cb?.(data);
-      });
-      return id;
-    };
-    w.__TAURI_INTERNALS__.unregisterCallback = (id: number) =>
-      callbacks.delete(id);
-    w.__TAURI_INTERNALS__.runCallback = (id: number, data: unknown) =>
-      callbacks.get(id)?.(data);
-    w.__TAURI_INTERNALS__.callbacks = callbacks;
-    w.__TAURI_EVENT_PLUGIN_INTERNALS__.unregisterListener = () => {};
-  }, BACKEND);
+  await installSettingsIpc(page, {
+    origin: `http://${BACKEND}`,
+    answers: {
+      ...SETTINGS_WINDOW,
+      // Store-plugin shapes (entries/keys/values arrays; get = [value, exists]).
+      "plugin:store|entries": { value: [] },
+      "plugin:store|keys": { value: [] },
+      "plugin:store|values": { value: [] },
+      "plugin:store|get": { value: [null, false] },
+      "plugin:store|length": { value: 0 },
+      "plugin:store|has": { value: false },
+    },
+  });
+  await page.addInitScript((base: string) => {
+    // Bridge the three harness commands to the real D2 routes (live backend).
+    (window as unknown as IpcPage).__e2eIpc.handle({
+      hylla_harness_list: async () => {
+        const res = await fetch(`${base}/harness`);
+        // Rejects with a STRING because the IPC boundary carries the
+        // command's `Err(String)` and nothing else — `transport.ts` keeps a
+        // string cause verbatim and replaces any other shape with a generic
+        // message, which would hide the very cause this arm exists to carry.
+        // Resolving on a non-2xx hands the error BODY to `harnessList` as
+        // rows, and the real status dies as `rows.map is not a function`.
+        if (!res.ok) throw `${res.status} ${await res.text()}`;
+        return res.json();
+      },
+      hylla_harness_upsert: async (payload) => {
+        const res = await fetch(`${base}/harness`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(payload?.profile),
+        });
+        // Rejects with a STRING because the IPC boundary carries the
+        // command's `Err(String)` and nothing else — `transport.ts` keeps a
+        // string cause verbatim and replaces any other shape with a generic
+        // message, which would hide the very cause this arm exists to carry.
+        if (!res.ok) throw `${res.status} ${await res.text()}`;
+        return null;
+      },
+      hylla_harness_delete: async (payload) => {
+        const res = await fetch(
+          `${base}/harness?name=${encodeURIComponent(String(payload?.name))}`,
+          { method: "DELETE" },
+        );
+        // The real command is `Result<bool, String>`: an ABSENT row is
+        // `Ok(false)` (devserver 404), any storage failure is `Err` and makes
+        // invoke REJECT. A mock resolving on failure is more forgiving than
+        // production and blinds the suite to a failed delete.
+        if (res.status === 404) return false;
+        // Rejects with a STRING because the IPC boundary carries the
+        // command's `Err(String)` and nothing else — `transport.ts` keeps a
+        // string cause verbatim and replaces any other shape with a generic
+        // message, which would hide the very cause this arm exists to carry.
+        if (!res.ok) throw `${res.status} ${await res.text()}`;
+        return true;
+      },
+    });
+  }, `http://${BACKEND}`);
 }
 
 /** Unique never-pre-existing profile NAME, keyed by viewport + time + random. */

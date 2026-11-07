@@ -350,8 +350,7 @@ def unsigned_mobile_seed_drops_only_the_signing_team():
 
 
 def lane_env_matches_the_seed():
-    """The job bound and the gate's profile env reach the env line, every cargo child, and the
-    seed's stamp; a seed stamped under another env is stale."""
+    """Profile settings match seeds and printed env; only cargo children carry the job bound."""
     cores = os.cpu_count() or 1
     saved = os.environ.pop(lanes.JOBS_VAR, None)
     try:
@@ -369,7 +368,7 @@ def lane_env_matches_the_seed():
                 fail(f"cargo_env carries {k}={env.get(k)!r}, not {v!r}")
         repo, root = make_case("envline")
         lines = lanes.env_lines("envline", root)
-        for k, v in lanes.lane_env().items():
+        for k, v in lanes.PROFILE_ENV.items():
             if not all(f"{k}={v}" in line for line in lines[:3]):
                 fail(f"an env line lacks {k}={v}: {lines[:3]}")
         # No compiler wrapper: sccache keys a Rust unit by its source path and CARGO_TARGET_DIR, so
@@ -5912,8 +5911,9 @@ def budget_is_a_share_of_the_cores_by_holders():
         got = lanes.run_budget(holders, cores)
         assert got == want, f"run_budget({holders}, {cores}) = {got}, not {want}"
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
-    for before, want in ((0, 12), (1, 6), (5, 2)):
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
+    for before, want in ((0, 12), (1, 6), (3, 3)):
         leases = held_by(root, before)
         try:
             command, dump = env_probe(root)
@@ -5929,20 +5929,21 @@ def budget_is_a_share_of_the_cores_by_holders():
             assert got == {**{k: str(want) for k in lanes.BUDGET_VARS},
                            "PLAYWRIGHT_WORKERS": str(min(want, 6)),
                            "STRYKER_CONCURRENCY": str(min(want, 4))}, (before, got, notes)
-            assert any(f"holder {before + 1} of 6; budget {want}" in n for n in notes), notes
+            assert any(f"holder {before + 1} of 4; budget {want}" in n for n in notes), notes
         finally:
             for lease in leases:
                 lease.close()
             with lanes.queue_state(root) as state:
                 state["holders"] = []
     # The ruling keeps the slot count: a run never changes it.
-    assert queue_snapshot(root)["settings"]["slots"] == 6
+    assert queue_snapshot(root)["settings"]["slots"] == 4
     assert lanes.QUEUE_DEFAULTS["slots"] == 2, lanes.QUEUE_DEFAULTS
 
 
 def budget_caps_a_higher_caller_value_loudly():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     command, dump = env_probe(root)
     notes = []
     environ = {"PATH": os.environ["PATH"], "CARGO_BUILD_JOBS": "64",
@@ -5980,7 +5981,8 @@ def budget_caps_a_higher_caller_value_loudly():
 
 def history_records_every_field_and_the_peaks():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     loads = iter([(5.0, 4.0, 3.0)] + [(v, v / 2, 1.0) for v in (7.0, 30.0, 9.0)]
                  + [(9.0, 4.5, 1.0)] * 100)
     counts = iter([1, 4, 2] + [2] * 100)
@@ -6037,6 +6039,71 @@ def history_records_every_field_and_the_peaks():
     assert len(notes) == 4 and "job hist" in notes[1] and "peak load1 30.0" in notes[1], notes
 
 
+def lane_tool_paths_preserve_precedence_and_shell_quoting():
+    from unittest.mock import patch
+    import shlex
+
+    root = queue_root()
+    foreign_parent = tempfile.mkdtemp(dir=BOX, prefix="foreign-path-env-")
+    foreign_repo = os.path.join(foreign_parent, "bage")
+    os.mkdir(foreign_repo)
+    git("init", "-q", "-b", "main", cwd=foreign_repo)
+    home = os.path.join(BOX, "home with 'quotes' $literal")
+    cargo = os.path.join(home, ".cargo", "bin")
+    go = os.path.join(home, "go", "bin")
+    govm = os.path.join(home, ".govm", "shim")
+    local = os.path.join(home, ".local", "bin")
+    python = "/opt/homebrew/opt/python@3.14/libexec/bin"
+    cases = (
+        ([python, "/usr/bin"],
+         [cargo, python, "/usr/bin", go, govm, local,
+          "/opt/homebrew/bin", "/bin", "/usr/sbin", "/sbin"]),
+        ([cargo, python, go, govm, local,
+          "/opt/homebrew/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"],
+         [cargo, python, go, govm, local,
+          "/opt/homebrew/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]),
+        ([python, go, cargo, "/sbin", govm, "/usr/bin", local],
+         [cargo, python, go, "/sbin", govm, "/usr/bin", local,
+          "/opt/homebrew/bin", "/bin", "/usr/sbin"]),
+        ([python, "", "/usr/bin", "/usr/bin"],
+         [cargo, python, "", "/usr/bin", "/usr/bin", go, govm, local,
+          "/opt/homebrew/bin", "/bin", "/usr/sbin", "/sbin"]),
+        ([""], [cargo, "", go, govm, local,
+                "/opt/homebrew/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]),
+    )
+    git_executable = shutil.which("git")
+    assert git_executable is not None, "Git is required for real repository resolution"
+    real_run = subprocess.run
+
+    def resolved_git(argv, *args, **kwargs):
+        # Empty PATH is test data, not the search path for the prerequisite Git executable.
+        if argv[0] == "git":
+            argv = [git_executable, *argv[1:]]
+        return real_run(argv, *args, **kwargs)
+
+    with patch.object(lanes, "CARGO_BIN", cargo):
+        for before, after in cases:
+            path = os.pathsep.join(before)
+            expected = os.pathsep.join(after)
+            assert lanes.tool_path(path, home=home) == expected
+            assert lanes.tool_path(expected, home=home) == expected
+            with patch.dict(os.environ, {"HOME": home}):
+                runtime = lanes.run_env("envjob", BOX, root,
+                                        environ={"PATH": path}, out=lambda _: None)
+                assert runtime["PATH"] == expected, runtime
+                with patch.dict(os.environ, {"PATH": path}), \
+                        patch.object(subprocess, "run", side_effect=resolved_git):
+                    for foreign in (False, True):
+                        repo = foreign_repo if foreign else reap.REPO
+                        emitted = lanes.env_lines("envjob", root, repo=repo,
+                                                  foreign=foreign)
+                        tokens = shlex.split(emitted[0])
+                        assert tokens[:2] == ["export", "PATH=" + expected], emitted[0]
+                main = lanes.run_env("envjob", BOX, root, main=True,
+                                     environ={"PATH": path}, out=lambda _: None)
+                assert main["PATH"] == expected, main
+
+
 def run_applies_the_lane_env_and_its_target_rules():
     root = queue_root()
     job = "envjob"
@@ -6055,6 +6122,14 @@ def run_applies_the_lane_env_and_its_target_rules():
         assert (lanes.PDFIUM_DIR_VAR in got) == (set_name == "workspace"), (sub, got)
     # The env line `lanes.py env` prints is the same derivation.
     lines = lanes.env_lines(job, root)
+    foreign_parent = tempfile.mkdtemp(dir=BOX, prefix="foreign-env-")
+    foreign_repo = os.path.join(foreign_parent, "bage")
+    os.mkdir(foreign_repo)
+    git("init", "-q", "-b", "main", cwd=foreign_repo)
+    for foreign in (False, True):
+        repo = foreign_repo if foreign else reap.REPO
+        emitted = lanes.env_lines(job, root, repo=repo, foreign=foreign)
+        assert not any(f"{lanes.JOBS_VAR}=" in line for line in emitted), emitted
     assert f"CARGO_TARGET_DIR={lanes.lane_target(root, job, 'tauri')} " in lines[1], lines
     own = os.path.join(root, "hylla-gate-lane-other")
     notes = []
@@ -6074,7 +6149,7 @@ def run_applies_the_lane_env_and_its_target_rules():
     assert f"{reap.SCRATCH_VAR}={root}" in lines[0], lines
     notes = []
     got = lanes.run_env(job, BOX, root, main=True, environ={"PATH": "/usr/bin"}, out=notes.append)
-    assert got == {"PATH": "/usr/bin", reap.SCRATCH_VAR: root} \
+    assert got == {"PATH": lanes.tool_path("/usr/bin"), reap.SCRATCH_VAR: root} \
         and "no lane env applied" in notes[0], (got, notes)
 
 
@@ -6267,7 +6342,8 @@ def run_builds_into_the_lanes_dir_never_its_checkout():
 
 def simulator_boots_take_the_one_boot_slot():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     fake = os.path.join(root, "bin")
     marker = os.path.join(root, "booted")
     write(os.path.join(fake, "xcrun"), f"#!/bin/sh\necho \"$@\" >> {marker}\n")
@@ -6372,7 +6448,8 @@ def budget_run(root, job, command, cores=4, out=None, environ=None):
 
 def budget_refuses_a_value_the_command_raises_itself():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     marker = os.path.join(root, "must-not-run")
     touch = shlex.join([sys.executable, "-c", f"import pathlib; pathlib.Path({marker!r}).touch()"])
     # Alone on 4 cores the budget is 4: a value of 5 can never be given, so it refuses before the
@@ -6417,7 +6494,8 @@ def budget_refuses_a_value_the_command_raises_itself():
 
 def budget_refuses_tool_flags_over_the_budget():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     marker = os.path.join(root, "ran")
     touch = shlex.join([sys.executable, "-c", f"import pathlib; pathlib.Path({marker!r}).touch()"])
     target = {"CARGO_TARGET_DIR": os.path.join(root, "hylla-gate-lane-flags")}
@@ -6512,7 +6590,8 @@ def runs_and_clears(root, job, command, environ=None):
 
 def budget_refuses_an_unset_or_a_cleared_env():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     touch, _ = budget_marker(root)
     for name in BUDGET_NAMES:
         for command in (["bash", "-c", f"unset {name}; {touch}"],
@@ -6536,7 +6615,8 @@ def budget_refuses_an_unset_or_a_cleared_env():
 
 def budget_covers_libtest_test_threads():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     assert "RUST_TEST_THREADS" in lanes.BUDGET_VARS, lanes.BUDGET_VARS
     command, dump = env_probe(root)
     notes = []
@@ -6561,7 +6641,8 @@ def budget_covers_libtest_test_threads():
 
 def budget_reads_tool_flags_on_any_word():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     touch, _ = budget_marker(root)
     # `false &&` keeps the tool from running; the run still reads the command it names.
     for spell in ("/abs/fake/bin/playwright test --workers {}",
@@ -6585,7 +6666,8 @@ def budget_reads_tool_flags_on_any_word():
 
 def budget_refuses_a_budget_name_it_cannot_read():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     touch, _ = budget_marker(root)
     for line, name in (("CARGO_BUILD_JOBS+=4", "CARGO_BUILD_JOBS"),
                        ("export NEXTEST_TEST_THREADS+=4", "NEXTEST_TEST_THREADS"),
@@ -6611,7 +6693,8 @@ def budget_refuses_an_unreadable_command_naming_a_tool():
     from unittest.mock import patch
 
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     touch, _ = budget_marker(root)
     # An unterminated quote: the shell reader cannot read it, so the flags after the tool are unseen.
     refused_before_the_wait(root, "unreadable",
@@ -6639,12 +6722,14 @@ def budget_refuses_an_unreadable_command_naming_a_tool():
     assert captured == [command], captured
     assert error is None, error
     assert code == 2, (code, diagnostic)
-    assert "syntax error" in diagnostic and "unexpected end of file" in diagnostic, diagnostic
+    # Bash 3.2 adds "syntax error: unexpected end of file"; bash 5.3 prints only the first line.
+    assert "unexpected EOF while looking for matching" in diagnostic, diagnostic
 
 
 def budget_refuses_a_bad_caller_value_before_the_wait():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     touch, marker = budget_marker(root)
 
     def waited():
@@ -6659,7 +6744,8 @@ def budget_refuses_a_bad_caller_value_before_the_wait():
 
 def history_row_is_rewritten_while_the_run_holds_its_slot():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     seen, calls = [], [0]
 
     def procs(pid):
@@ -6704,7 +6790,8 @@ def unreadable_simctl_command_counts_as_a_boot():
 
 def exception_after_admission_records_not_completed():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
 
     def broken(pid):
         raise RuntimeError("sampler broke")
@@ -6736,7 +6823,8 @@ def exception_after_admission_records_not_completed():
 
 def interrupted_wrapper_with_a_live_child_is_not_ended():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     child = []
 
     def interrupt(pid):
@@ -7236,6 +7324,7 @@ BUDGET_CASES = (budget_is_a_share_of_the_cores_by_holders, budget_caps_a_higher_
                 exception_after_admission_records_not_completed,
                 interrupted_wrapper_with_a_live_child_is_not_ended,
                 history_records_every_field_and_the_peaks,
+                lane_tool_paths_preserve_precedence_and_shell_quoting,
                 run_applies_the_lane_env_and_its_target_rules,
                 run_mutants_uses_the_shared_target_fence,
                 run_mutants_refuses_foreign_lane_target,
@@ -7257,7 +7346,7 @@ DISK_CASES = (fixture_refresh_ignores_host_free_space, real_disk_guard_obeys_dec
 def run_named(names):
     """Named cases keep a focused failure separate from unrelated suite prerequisites."""
     known = {c.__name__: c for c in QUEUE_CASES + BUDGET_CASES + DISK_CASES + STRYKER_CASES
-             + (unsigned_mobile_seed_drops_only_the_signing_team,)}
+             + (unsigned_mobile_seed_drops_only_the_signing_team, lane_env_matches_the_seed,)}
     unknown = [n for n in names if n not in known]
     if not names or unknown:
         print(f"lanes_test: --case names no known case: {unknown or 'none given'}; "

@@ -12,7 +12,11 @@
 use std::collections::HashSet;
 use std::num::NonZeroU32;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use crate::embedding_report::{
+    EmbeddingRequestObserver, EmbeddingRequestOutcome, EmbeddingRequestReport, EmbeddingUsage,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -67,6 +71,7 @@ pub struct OpenAiCompat {
     /// The caller's DECLARED extra body fields, merged into every chat request
     /// unchanged. Empty = the declaration named none.
     request_extra: serde_json::Map<String, serde_json::Value>,
+    embedding_observer: Option<Arc<dyn EmbeddingRequestObserver>>,
 }
 
 /// Token and cost accounting one chat completion reported.
@@ -131,7 +136,16 @@ impl OpenAiCompat {
             response_format: None,
             reasoning_effort: None,
             request_extra: serde_json::Map::new(),
+            embedding_observer: None,
         })
+    }
+
+    /// Binds caller-owned admission and accounting before wrapping as bounded.
+    /// Every embedding HTTP attempt, including guard bisections, uses this hook.
+    #[must_use]
+    pub fn with_embedding_observer(mut self, observer: Arc<dyn EmbeddingRequestObserver>) -> Self {
+        self.embedding_observer = Some(observer);
+        self
     }
 
     /// Binds the declared vector width: every response is checked against it,
@@ -329,6 +343,7 @@ struct EmbeddingsRequest<'a> {
 
 /// One vector entry inside an `/v1/embeddings` response's `data` array.
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
 struct EmbeddingDatum {
     embedding: Vec<f32>,
 }
@@ -336,8 +351,11 @@ struct EmbeddingDatum {
 /// Response body for `POST /v1/embeddings` (OpenAI-compatible shape, verified
 /// live against Ollama's `/v1/embeddings`: `{"object":"list","data":[...]}`).
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
 struct EmbeddingsResponse {
     data: Vec<EmbeddingDatum>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    usage: Option<EmbeddingUsage>,
 }
 
 /// Request body for `POST /v1/chat/completions` — non-streaming only; this
@@ -433,6 +451,54 @@ struct ChatCompletionsResponse {
 #[async_trait::async_trait]
 impl Embedder for OpenAiCompat {
     async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, LlmError> {
+        if let Some(observer) = &self.embedding_observer {
+            observer
+                .admit(inputs)
+                .map_err(LlmError::EmbeddingAdmission)?;
+        }
+        let started = Instant::now();
+        let mut report = EmbeddingRequestReport {
+            http_requests: 1,
+            input_count: inputs.len(),
+            elapsed: Duration::ZERO,
+            status: None,
+            usage: None,
+            outcome: EmbeddingRequestOutcome::Transport,
+        };
+        let result = self.embed_request(inputs, &mut report).await;
+        report.elapsed = started.elapsed();
+        report.outcome = match &result {
+            Ok(_) => EmbeddingRequestOutcome::Accepted,
+            Err(LlmError::Timeout { .. }) => EmbeddingRequestOutcome::Timeout,
+            Err(LlmError::Status { .. }) => EmbeddingRequestOutcome::Status,
+            Err(LlmError::Decode(_)) => EmbeddingRequestOutcome::Decode,
+            Err(LlmError::EmptyResult(_)) => EmbeddingRequestOutcome::CountMismatch,
+            Err(LlmError::WidthMismatch { .. }) => EmbeddingRequestOutcome::WidthMismatch,
+            Err(_) => EmbeddingRequestOutcome::Transport,
+        };
+        if let Some(observer) = &self.embedding_observer
+            && let Err(error) = observer.observe(&report)
+        {
+            return Err(LlmError::EmbeddingObserver {
+                error,
+                report: Box::new(report),
+                source: result.err().map(Box::new),
+            });
+        }
+        result
+    }
+
+    fn model_id(&self) -> &str {
+        &self.model
+    }
+}
+
+impl OpenAiCompat {
+    async fn embed_request(
+        &self,
+        inputs: &[&str],
+        report: &mut EmbeddingRequestReport,
+    ) -> Result<Vec<Vec<f32>>, LlmError> {
         let url = format!("{}/embeddings", self.base_url);
         let body = EmbeddingsRequest {
             model: &self.model,
@@ -450,7 +516,17 @@ impl Embedder for OpenAiCompat {
             .map_err(map_transport)?;
 
         let status = resp.status();
+        report.status = Some(status.as_u16());
         let text = resp.text().await.map_err(map_transport)?;
+        // Error envelopes can carry billable usage too, independently of data.
+        if let Ok(envelope) = serde_json::from_str::<serde_json::Value>(&text)
+            && let Some(usage) = envelope.get("usage")
+        {
+            report.usage = Some(
+                serde_json::from_value(usage.clone())
+                    .map_err(|e| LlmError::Decode(e.to_string()))?,
+            );
+        }
         if !status.is_success() {
             return Err(LlmError::Status {
                 status: status.as_u16(),
@@ -460,6 +536,7 @@ impl Embedder for OpenAiCompat {
 
         let parsed: EmbeddingsResponse =
             serde_json::from_str(&text).map_err(|e| LlmError::Decode(e.to_string()))?;
+        report.usage = parsed.usage;
 
         if parsed.data.len() != inputs.len() {
             return Err(LlmError::EmptyResult(format!(
@@ -486,10 +563,6 @@ impl Embedder for OpenAiCompat {
         }
 
         Ok(parsed.data.into_iter().map(|d| d.embedding).collect())
-    }
-
-    fn model_id(&self) -> &str {
-        &self.model
     }
 }
 
@@ -672,6 +745,10 @@ fn ensure_resolved(pending: &HashSet<String>, index: usize) -> Result<(), LlmErr
 }
 
 #[cfg(test)]
+#[path = "embedding_report_tests.rs"]
+mod embedding_report_tests;
+
+#[cfg(test)]
 mod tests {
     // Not a fixture-server use: `bounded_embed_maps_declared_timeout_to_timeout_error`
     // binds its own silent listener (accept-then-never-reply), which the shared
@@ -716,6 +793,27 @@ mod tests {
         assert_eq!(vectors.len(), 2);
         assert!(!vectors[0].is_empty());
         assert!(!vectors[1].is_empty());
+    }
+
+    #[test]
+    fn embedding_wire_response_roundtrip_preserves_provider_input_usage() {
+        let supplied = serde_json::json!({
+            "object": "list",
+            "data": [{ "embedding": [0.25, -0.5, 0.75] }],
+            "usage": { "prompt_tokens": 17, "total_tokens": 17 }
+        });
+        let decoded: EmbeddingsResponse =
+            serde_json::from_value(supplied.clone()).expect("valid embedding response");
+        assert_eq!(decoded.data.len(), 1);
+        assert_eq!(decoded.data[0].embedding, vec![0.25, -0.5, 0.75]);
+
+        // Accounting must survive the production decoder before a caller can report it.
+        let report = serde_json::to_value(decoded).expect("serialize decoded response");
+        assert_eq!(
+            report.get("usage"),
+            supplied.get("usage"),
+            "embedding response decoding must preserve provider-reported input usage"
+        );
     }
 
     /// A non-2xx response maps to `LlmError::Status`, preserving the body —

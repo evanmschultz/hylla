@@ -376,6 +376,32 @@ fn mcp_fixture_process() {
                         }
                     }
                 }
+                if source_reads >= 3 {
+                    match wire["export_drift"].as_str() {
+                        Some("version") => {
+                            wire["cards"]["shared-leaf"]["version"] = json!("export-drift")
+                        }
+                        Some("body") => {
+                            wire["cards"]["shared-leaf"]["body"] = json!("changed rule body")
+                        }
+                        Some("approval") => wire["approval"]["entry"]["body"] = json!("revoked"),
+                        _ => {}
+                    }
+                    if wire["export_drift"].is_string()
+                        && ((q["params"]["name"] == "hylla_card_get"
+                            && args["card_id"] == "shared-leaf")
+                            || q["params"]["name"] == "hylla_board_entry_get")
+                    {
+                        fs::write(
+                            "export-drift-observed.json",
+                            json!({"source_reads":source_reads,
+                            "kind":wire["export_drift"],"tool":q["params"]["name"],
+                            "card":wire["cards"]["shared-leaf"],"approval":wire["approval"]})
+                            .to_string(),
+                        )
+                        .unwrap();
+                    }
+                }
                 let value = match q["params"]["name"].as_str().unwrap() {
                     "hylla_card_get" => {
                         let key = args["card_id"].as_str().unwrap();
@@ -404,6 +430,156 @@ fn mcp_fixture_process() {
         .unwrap();
         output.flush().unwrap();
     }
+}
+
+fn export(root: &Path, declaration: &Path) -> std::process::Output {
+    xtask(
+        root,
+        &[
+            "board-export",
+            "--mcp",
+            declaration.to_str().unwrap(),
+            "--source",
+            "selection",
+            "--approval",
+            APPROVAL,
+        ],
+        "",
+        &[],
+    )
+}
+
+#[test]
+fn board_export_writes_the_approved_document_and_matches_board_install() {
+    let (_direct_dir, direct) = checkout();
+    let direct_transport = declaration(&direct, &board_wire());
+    accepted(&direct, &direct_transport);
+    let (_dir, root) = checkout();
+    let transport = declaration(&root, &board_wire());
+    super::write_doc(&root, &super::document());
+    let sealed = xtask(&root, &["seal"], "", &[]);
+    assert!(
+        sealed.status.success(),
+        "prior valid document: {}",
+        text(&sealed)
+    );
+    let prior_settings = b"{\"test_sentinel\":true}";
+    fs::create_dir_all(root.join(".claude")).unwrap();
+    fs::write(root.join(".claude/settings.json"), prior_settings).unwrap();
+    let out = export(&root, &transport);
+    assert!(out.status.success(), "approved export: {}", text(&out));
+    assert!(!root.join(".claude/constitution").exists());
+    assert!(!root.join(".claude/skills").exists());
+    assert_eq!(
+        fs::read(root.join(".claude/settings.json")).unwrap(),
+        prior_settings
+    );
+    assert!(!root.join("constitutions/hylla.tmp-export").exists());
+    let doc: Value =
+        serde_json::from_slice(&fs::read(root.join("constitutions/hylla.json")).unwrap()).unwrap();
+    assert_eq!(doc["constitutions"][0]["rules"][0]["body"], SHARED_BODY);
+    assert_eq!(doc["constitutions"][1]["rules"][0]["body"], ROLE_BODY);
+    assert_eq!(doc["skills"][0]["rules"][0]["body"], SKILL_BODY);
+    let check = xtask(&root, &["check"], "", &[]);
+    assert!(
+        check.status.success(),
+        "exported document: {}",
+        text(&check)
+    );
+    let installed = xtask(&root, &["install"], "yes\n", &[]);
+    assert!(
+        installed.status.success(),
+        "export install: {}",
+        text(&installed)
+    );
+    for path in [
+        ".claude/constitution/shared.md",
+        ".claude/constitution/roles/orch.md",
+        ".claude/skills/test/SKILL.md",
+    ] {
+        assert_eq!(
+            fs::read(root.join(path)).unwrap(),
+            fs::read(direct.join(path)).unwrap(),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn board_export_drift_refuses_before_publishing_or_replacing_document() {
+    for (existing, drift) in [
+        (false, "version"),
+        (true, "version"),
+        (true, "body"),
+        (true, "approval"),
+    ] {
+        let (_dir, root) = checkout();
+        let target = root.join("constitutions/hylla.json");
+        if existing {
+            fs::write(&target, b"existing document must survive").unwrap();
+        }
+        let mut wire = board_wire();
+        wire["export_drift"] = json!(drift);
+        let transport = declaration(&root, &wire);
+        let out = export(&root, &transport);
+        let offender = if drift == "approval" {
+            APPROVAL
+        } else {
+            "shared-leaf"
+        };
+        refused(&out, &format!("Drift(\"{offender}\")"));
+        let witness: Value = serde_json::from_slice(
+            &fs::read(root.join("synthetic-board/export-drift-observed.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(witness["source_reads"], 3);
+        assert_eq!(witness["kind"], drift);
+        match drift {
+            "version" => assert_eq!(witness["card"]["version"], "export-drift"),
+            "body" => assert_eq!(witness["card"]["body"], "changed rule body"),
+            "approval" => assert_eq!(witness["approval"]["entry"]["body"], "revoked"),
+            _ => unreachable!(),
+        }
+        assert!(!root.join("constitutions/hylla.tmp-export").exists());
+        if existing {
+            assert_eq!(
+                fs::read(&target).unwrap(),
+                b"existing document must survive"
+            );
+        } else {
+            assert!(!target.exists());
+        }
+        assert!(!root.join(".claude/constitution/stamp.json").exists());
+    }
+}
+
+#[test]
+fn board_export_malformed_approval_preserves_existing_document() {
+    let (_dir, root) = checkout();
+    let target = root.join("constitutions/hylla.json");
+    fs::write(&target, b"original document").unwrap();
+    let mut wire = board_wire();
+    wire["approval"]["entry"]["body"] = json!("not an approval");
+    let transport = declaration(&root, &wire);
+    let out = export(&root, &transport);
+    refused(&out, "Approval(");
+    assert_eq!(fs::read(target).unwrap(), b"original document");
+    assert!(!root.join("constitutions/hylla.tmp-export").exists());
+}
+
+#[test]
+fn board_export_staging_failure_preserves_existing_document_and_staging_bytes() {
+    let (_dir, root) = checkout();
+    let target = root.join("constitutions/hylla.json");
+    let staging = root.join("constitutions/hylla.tmp-export");
+    fs::write(&target, b"original document").unwrap();
+    fs::write(&staging, b"another writer owns this").unwrap();
+    let transport = declaration(&root, &board_wire());
+    let out = export(&root, &transport);
+    refused(&out, "creating");
+    assert_eq!(fs::read(target).unwrap(), b"original document");
+    assert_eq!(fs::read(staging).unwrap(), b"another writer owns this");
+    assert!(!root.join(".claude/constitution").exists());
 }
 
 fn install(root: &Path, declaration: &Path, answer: &str) -> std::process::Output {
@@ -667,7 +843,7 @@ fn board_install_validates_each_transport_field_before_spawning() {
             _ => unreachable!(),
         }
         fs::write(&path, config.to_string()).unwrap();
-        let out = install(&root, &path, "yes\n");
+        let out = install(&root, &path, "");
         refused(
             &out,
             "MCP program/cwd must be absolute and timeout_ms must be positive",

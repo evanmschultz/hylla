@@ -29,6 +29,8 @@ pub struct BoardSync {
     /// How many bytes of cards one page of the Archived lane carries at most.
     /// A page always holds at least one card, so no card is too large to read.
     pub archived_page_bytes: NonZeroU64,
+    /// How long a comment caller waits for confirmation, in milliseconds.
+    pub comment_timeout_ms: NonZeroU64,
 }
 
 /// The shipped declaration, parsed; a malformed seed is a build defect
@@ -98,6 +100,54 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn comment_timeout_is_required_positive_and_editable() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_board_sync().await.expect("seed");
+        let seed = db
+            .setting_get(BOARD_SYNC_KEY)
+            .await
+            .expect("read")
+            .expect("row");
+        assert_eq!(seed.value["comment_timeout_ms"], 60_000);
+        for timeout in [1, 73_000] {
+            let declared = serde_json::json!({
+                "mark_poll_ms": 1234,
+                "archived_page_bytes": 5678,
+                "comment_timeout_ms": timeout,
+            });
+            db.setting_set(BOARD_SYNC_KEY, &declared)
+                .await
+                .expect("write");
+            let read = db
+                .board_sync()
+                .await
+                .expect("valid declaration")
+                .expect("present");
+            assert_eq!(serde_json::to_value(read).expect("serialize"), declared);
+        }
+        for timeout in [
+            serde_json::Value::Null,
+            serde_json::json!(0),
+            serde_json::json!(-1),
+        ] {
+            let mut declared = serde_json::json!({
+                "mark_poll_ms": 1234,
+                "archived_page_bytes": 5678,
+            });
+            if !timeout.is_null() {
+                declared["comment_timeout_ms"] = timeout;
+            }
+            db.setting_set(BOARD_SYNC_KEY, &declared)
+                .await
+                .expect("raw write");
+            assert!(matches!(
+                db.board_sync().await,
+                Err(SettingsError::CorruptRow(_))
+            ));
+        }
+    }
+
+    #[tokio::test]
     async fn fresh_seed_declares_the_shipped_row_and_reseed_keeps_an_edit() {
         let db = SettingsDb::open_in_memory().await.expect("open");
         assert_eq!(db.board_sync().await.expect("read"), None);
@@ -107,6 +157,7 @@ mod tests {
         let edited = BoardSync {
             mark_poll_ms: NonZeroU64::new(2500).expect("nonzero"),
             archived_page_bytes: NonZeroU64::new(4096).expect("nonzero"),
+            comment_timeout_ms: NonZeroU64::new(73_000).expect("nonzero"),
         };
         db.board_sync_set(&edited).await.expect("edit");
         assert_eq!(db.seed_default_board_sync().await.expect("reseed"), 0);
