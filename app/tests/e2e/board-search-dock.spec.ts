@@ -398,13 +398,28 @@ test.describe("the search's line on the real board page", () => {
         column: "backlog",
       },
       owned,
-    )) as { node_id: string; embedding: { failure: unknown } };
-    expect(card.embedding.failure).toBeNull();
-    const admitted = await page.request.get(`${backend.origin}/kanban_card`, {
-      params: { id: card.node_id },
-    });
-    expect(admitted.ok(), await admitted.text()).toBe(true);
-    expect((await admitted.json()).free_card.id).toBe(card.node_id);
+    )) as { node_id: string; embedding: { node_id: string; failure: unknown } };
+    expect(card.embedding.node_id).toBe(card.node_id);
+    expect([null, { kind: "pending" }]).toContainEqual(card.embedding.failure);
+    await expect
+      .poll(async () => {
+        const admitted = await page.request.get(
+          `${backend.origin}/kanban_card`,
+          {
+            params: { id: card.node_id },
+          },
+        );
+        expect(admitted.ok(), await admitted.text()).toBe(true);
+        const saved = (await admitted.json()) as {
+          free_card: { id: string };
+          embedding_warnings?: { node_id: string }[];
+        };
+        expect(saved.free_card.id).toBe(card.node_id);
+        return saved.embedding_warnings?.find(
+          (report) => report.node_id === card.node_id,
+        );
+      })
+      .toBeUndefined();
     model.down = true;
     const moved = (await ownedWorkWrite(
       "hylla_card_move",
@@ -416,17 +431,26 @@ test.describe("the search's line on the real board page", () => {
       owned,
     )) as { needs_you: { question_id: string; raised: boolean } };
     expect(moved.needs_you.raised).toBe(true);
-    const read = await page.request.get(`${backend.origin}/kanban_card`, {
-      params: { id: card.node_id },
-    });
-    expect(read.ok(), await read.text()).toBe(true);
-    const saved = (await read.json()) as {
-      embedding_warnings: { node_id: string; failure: { kind: string } }[];
-    };
-    const question = saved.embedding_warnings.find(
-      (report) => report.node_id === moved.needs_you.question_id,
-    );
-    expect(question?.failure.kind).toBe("failed");
+    await expect
+      .poll(async () => {
+        const read = await page.request.get(`${backend.origin}/kanban_card`, {
+          params: { id: card.node_id },
+        });
+        expect(read.ok(), await read.text()).toBe(true);
+        const saved = (await read.json()) as {
+          embedding_warnings?: {
+            node_id: string;
+            failure: { kind: string; reason?: string };
+          }[];
+        };
+        return saved.embedding_warnings?.find(
+          (report) => report.node_id === moved.needs_you.question_id,
+        );
+      })
+      .toMatchObject({
+        node_id: moved.needs_you.question_id,
+        failure: { kind: "failed", reason: expect.stringMatching(/503|down/) },
+      });
     await carryTo(page, backend);
     await page.goto("/kanban.html");
     await page.getByText("Generated warning choice", { exact: true }).click();
@@ -467,7 +491,7 @@ test.describe("the search's line on the real board page", () => {
     });
     await expect(warning).toBeVisible();
     await expect(warning).toHaveAttribute("data-tone", "error");
-    await warning.getByText("Show meaning-search problems").click();
+    await warning.getByText("Show meaning-search status").click();
     await expect(warning).toContainText(/503|down/);
     await page.screenshot({
       path: testInfo.outputPath("write-saved-warning.png"),
@@ -482,7 +506,7 @@ test.describe("the search's line on the real board page", () => {
     const draft = "Unsent second draft survives meaning repair.";
     await form.locator("textarea").fill(draft);
     const disclosure = warning.locator("details");
-    const summary = warning.getByText("Show meaning-search problems");
+    const summary = warning.getByText("Show meaning-search status");
     await expect(disclosure).not.toHaveAttribute("open", "");
     await summary.click();
     await expect(disclosure).toHaveAttribute("open", "");
