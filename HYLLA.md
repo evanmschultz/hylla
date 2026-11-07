@@ -505,7 +505,8 @@ Full text: `docs/constitution/process.md` §12.
 - Never run commands outside the worktree root. Secrets stay in env; settings.db holds key names only
   (DL-289).
 - Bare repo = orchestration root, `main/` = primary worktree, lanes = branches. Confirm `pwd`;
-  worktree completion is consent-gated.
+  worktree completion is consent-gated. **Every session starts in a checkout (`main/` or a lane),
+  never in the bare root**: the bare root's hooks are not wired.
 - Headless `claude -p` without `--bare` during development only loads repo config; product agents
   stay in RunDirs under lagom.
 
