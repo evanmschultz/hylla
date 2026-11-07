@@ -2032,13 +2032,17 @@ def plan_calls() -> list[dict]:
 
 def local_receipt_failures() -> list[str]:
     """The production PR entry point refuses incomplete proof before any external write."""
+    from unittest.mock import patch
+
     bad = []
-    cases = ("control", "changed-missing", "gate-missing", "both-missing", "head", "base", "jobs",
+    cases = ("control", "pre-push-head", "pre-push-base", "changed-missing", "gate-missing", "both-missing", "head", "base", "jobs",
              "scope", "quiet", "tiers", "dirty", "untracked", "shard", "empty-shard", "packages",
              "recorded-narrowing", "moved-head", "moved-base", "chain", "waiver",
              "changed-malformed", "changed-partial", "changed-array", "tree", "command",
              "schema", "gate-malformed", "recipe-scope", "gate-narrowing", "empty-packages")
     reasons = {
+        "pre-push-head": "merge proof changed before push: HEAD moved",
+        "pre-push-base": "merge proof changed before push:",
         "changed-missing": "no readable ci-job changed completion receipt",
         "gate-missing": "no gate PASS is recorded",
         "both-missing": "no gate PASS is recorded",
@@ -2133,7 +2137,33 @@ def local_receipt_failures() -> list[str]:
                 env[key] = "" if case == "empty-shard" else "1/1"
             extra = (["--gate-run", "a" * 64] if case == "chain" else
                      ["--e2e-waiver", "old-waiver"] if case == "waiver" else [])
-            with patched_env(env):
+            before_plans = len(plan_calls())
+            real_step = land.step
+            drifted = False
+
+            def step_with_drift(label, *args, **kwargs):
+                nonlocal drifted
+                done = real_step(label, *args, **kwargs)
+                if label == "list the batch" and case in ("pre-push-head", "pre-push-base"):
+                    # Drift after real receipt validation, before the pre-push recheck.
+                    assert len(plan_calls()) - before_plans == 1
+                    if case == "pre-push-head":
+                        moved = git("commit", "-q", "--allow-empty", "-m",
+                                    "chore(x): drift before push", cwd=repo)
+                        assert moved.returncode == 0, moved.stderr
+                    else:
+                        old = git("rev-parse", "origin/main", cwd=repo).stdout.strip()
+                        tree = git("rev-parse", f"{old}^{{tree}}", cwd=repo).stdout.strip()
+                        new = git("commit-tree", tree, "-p", old, "-m",
+                                  "chore(x): base drift before push", cwd=repo)
+                        assert new.returncode == 0, new.stderr
+                        moved = git("update-ref", "refs/remotes/origin/main",
+                                    new.stdout.strip(), old, cwd=repo)
+                        assert moved.returncode == 0, moved.stderr
+                    drifted = True
+                return done
+
+            with patched_env(env), patch.object(land, "step", step_with_drift):
                 rc, _, err = land_capture("pr", "--timeout", "2", *extra)
             if case == "control":
                 if rc != 0 or not pushes.read_text() or not gh_calls(root):
@@ -2141,6 +2171,13 @@ def local_receipt_failures() -> list[str]:
             elif rc == 0 or reasons[case] not in err or pushes.read_text() or gh_calls(root):
                 bad.append(f"receipt {case}: expected {reasons[case]!r} before push/gh: "
                            f"rc={rc} {err!r}")
+            if case in ("control", "pre-push-head", "pre-push-base"):
+                calls = plan_calls()[before_plans:]
+                if len(calls) != 1:
+                    bad.append(f"receipt {case}: expected exactly one gate-plan call, "
+                               f"got {len(calls)}: {calls!r}")
+                if case != "control" and not drifted:
+                    bad.append(f"receipt {case}: did not reach drift after receipt validation")
     return bad
 
 
