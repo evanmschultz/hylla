@@ -4,7 +4,6 @@ import {
   applyDrag,
   applyResize,
   clampGeom,
-  defaultGeom,
   type Geom,
   type ResizeDir,
   type Viewport,
@@ -52,21 +51,20 @@ function saveGeom(g: Geom) {
 
 type Compute = (start: Geom, dx: number, dy: number, vp: Viewport) => Geom;
 
-/** Drives the mini window's position and size entirely through the DOM (no
- * React state), so neither chat streaming nor any other re-render can disturb
- * an in-flight gesture. Writes are batched into a single rAF per frame. */
+/** DOM-owned gesture geometry keeps chat renders from interrupting pointer input. */
 export function useMiniWindowGeometry() {
   const ref = useRef<HTMLDivElement>(null);
-  const geom = useRef<Geom>({ x: 0, y: 0, w: 0, h: 0 });
+  const geom = useRef<Geom | null>(null);
   const frame = useRef(0);
   const pending = useRef<Geom | null>(null);
-  const defaultPlacement = useRef(true);
 
   const flush = useCallback(() => {
     frame.current = 0;
     const el = ref.current;
     const g = pending.current;
     if (!el || !g) return;
+    el.dataset.geometry = "fixed";
+    el.style.position = "fixed";
     el.style.left = `${g.x}px`;
     el.style.top = `${g.y}px`;
     el.style.width = `${g.w}px`;
@@ -83,50 +81,21 @@ export function useMiniWindowGeometry() {
   );
 
   useLayoutEffect(() => {
-    const region = document.querySelector<HTMLElement>("[data-ai-mini-region]");
-    const placeDefault = () => {
-      if (!region) return defaultGeom(viewport());
-      const rect = region.getBoundingClientRect();
-      const gap = Number.parseFloat(getComputedStyle(region).paddingRight);
-      return defaultGeom(
-        viewport(),
-        {
-          x: rect.x,
-          y: rect.y,
-          w: rect.width,
-          h: rect.height,
-        },
-        gap,
-      );
-    };
     const saved = loadGeom();
-    defaultPlacement.current = saved === null;
-    const g = saved ? clampGeom(saved, viewport()) : placeDefault();
-    geom.current = g;
-    const el = ref.current;
-    if (el) {
-      el.style.left = `${g.x}px`;
-      el.style.top = `${g.y}px`;
-      el.style.width = `${g.w}px`;
-      el.style.height = `${g.h}px`;
+    if (saved) {
+      geom.current = clampGeom(saved, viewport());
+      pending.current = geom.current;
+      flush();
     }
-    // Reclamp into the new viewport; persistence is left to the next gesture
-    // since loadGeom re-clamps on startup anyway.
-    const onResize = () =>
-      write(
-        defaultPlacement.current
-          ? placeDefault()
-          : clampGeom(geom.current, viewport()),
-      );
-    const observer = region ? new ResizeObserver(onResize) : null;
-    if (region) observer?.observe(region);
+    const onResize = () => {
+      if (geom.current) write(clampGeom(geom.current, viewport()));
+    };
     window.addEventListener("resize", onResize);
     return () => {
-      observer?.disconnect();
       window.removeEventListener("resize", onResize);
       if (frame.current) cancelAnimationFrame(frame.current);
     };
-  }, [write]);
+  }, [flush, write]);
 
   const beginGesture = useCallback(
     (e: React.PointerEvent, compute: Compute, threshold: number) => {
@@ -134,10 +103,13 @@ export function useMiniWindowGeometry() {
       const pointerId = e.pointerId;
       const startX = e.clientX;
       const startY = e.clientY;
-      const start = geom.current;
-      // Don't capture the pointer or call preventDefault until the gesture
-      // actually moves past the threshold, so a plain click on the header
-      // still reaches its buttons, dropdowns and focus handlers.
+      const windowEl = ref.current;
+      if (!windowEl) return;
+      // CSS owns placement; pointer arithmetic needs its rendered rectangle,
+      // including any entrance transform, rather than a cached layout size.
+      const rect = windowEl.getBoundingClientRect();
+      const start = { x: rect.x, y: rect.y, w: rect.width, h: rect.height };
+      let latest = start;
       let armed = threshold <= 0;
       if (armed) {
         e.preventDefault();
@@ -154,8 +126,8 @@ export function useMiniWindowGeometry() {
           el.setPointerCapture?.(pointerId);
           document.body.style.userSelect = "none";
         }
-        defaultPlacement.current = false;
-        write(compute(start, dx, dy, viewport()));
+        latest = compute(start, dx, dy, viewport());
+        write(latest);
       };
       const onUp = () => {
         el.removeEventListener("pointermove", onMove);
@@ -164,13 +136,17 @@ export function useMiniWindowGeometry() {
         if (!armed) return;
         el.releasePointerCapture?.(pointerId);
         document.body.style.userSelect = "";
+        geom.current = clampGeom(latest, viewport());
+        pending.current = geom.current;
+        if (frame.current) cancelAnimationFrame(frame.current);
+        flush();
         saveGeom(geom.current);
       };
       el.addEventListener("pointermove", onMove);
       el.addEventListener("pointerup", onUp);
       el.addEventListener("pointercancel", onUp);
     },
-    [write],
+    [flush, write],
   );
 
   const onHeaderPointerDown = useCallback(

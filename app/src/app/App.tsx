@@ -2080,11 +2080,6 @@ export default function App() {
           )}
 
           <main className="relative flex min-h-0 flex-1 flex-col">
-            <div
-              data-ai-mini-region
-              aria-hidden
-              className="pointer-events-none absolute top-[var(--safe-top)] right-[var(--safe-right)] bottom-[var(--safe-bottom)] left-[var(--safe-left)] p-4"
-            />
             <DisplacedView.Provider
               value={fullWidthCard ? FEATURE_VIEW.kanban : null}
             >
@@ -2213,6 +2208,9 @@ export default function App() {
               </div>
             )}
             {keptViews}
+            {hasComposer && miniPresence.mounted ? (
+              <AiMiniWindow state={miniPresence.state} />
+            ) : null}
             <div role="status" aria-live="polite" className="sr-only">
               {announcement}
             </div>
@@ -2304,9 +2302,6 @@ export default function App() {
             </>
           ) : null}
 
-          {hasComposer && miniPresence.mounted ? (
-            <AiMiniWindow state={miniPresence.state} />
-          ) : null}
           {askPresence.mounted ? (
             <SelectionAskAi
               state={askPresence.state}
