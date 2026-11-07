@@ -36,12 +36,22 @@ async function installTauriMock(page: Page): Promise<void> {
         currentWebview: { windowLabel: "settings", label: "settings" },
       };
       const base = `http://${backend}`;
+      const get = async (path: string) => {
+        const res = await fetch(`${base}${path}`);
+        if (!res.ok) throw `${res.status} ${await res.text()}`;
+        return res.json();
+      };
       const callbacks = new Map<number, (data: unknown) => unknown>();
       w.__TAURI_INTERNALS__.invoke = async (
         cmd: string,
         payload?: Record<string, unknown>,
       ) => {
         switch (cmd) {
+          // The Board tab's delivery row reads these on mount.
+          case "hylla_board_delivery_settings_get":
+            return (await get("/board_delivery_settings")).settings;
+          case "hylla_kanban_board":
+            return get("/kanban_board");
           case "hylla_attachment_limits_get": {
             const res = await fetch(`${base}/attachment_limits`);
             if (!res.ok) throw `${res.status} ${await res.text()}`;
