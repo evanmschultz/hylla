@@ -161,62 +161,55 @@ async fn an_index_page_with_a_cursor_and_no_rows_ends_the_search_loudly() {
     );
 }
 
-/// The declared budget cuts the search near its end, not after the board-wide
-/// passes finish. The budget is set past the board read, inside the passes
-/// that follow it, because only there does the timer around the search have no
-/// await to cut. Red while those passes never look at the clock: the search
-/// runs them to the end, overrunning by most of their length.
-#[tokio::test]
-async fn a_declared_budget_stops_a_keyword_search_near_its_end() {
-    let board = big_board::settled_board().await;
-    let work = &board.work;
-    let request = || BoardSearchRequest {
-        query: Some("ordinary".to_owned()),
+/// A keyword search request for `text`, as the finder sends it.
+fn keyword_request(text: &str) -> BoardSearchRequest {
+    BoardSearchRequest {
+        query: Some(text.to_owned()),
         mode: Some(SearchMode::Keyword),
         ..BoardSearchRequest::default()
-    };
-    let settings = |budget_ms: u64| async move {
-        let db = SettingsDb::open_in_memory().await.expect("settings");
-        db.seed_default_board_search().await.expect("seed");
-        let mut declared = db
-            .board_search()
-            .await
-            .expect("read setting")
-            .expect("seeded setting");
-        declared.search_deadline_ms = Some(budget_ms);
-        db.board_search_set(&declared)
-            .await
-            .expect("declare budget");
-        db
-    };
+    }
+}
 
-    let roomy = settings(600_000).await;
-    // The first run warms the file's pages, as a person's second search is.
-    search_board_as_declared(work, Some(&roomy), None, request())
+/// The default board search setting with `budget_ms` as its deadline.
+async fn budget_settings(budget_ms: u64) -> SettingsDb {
+    let db = SettingsDb::open_in_memory().await.expect("settings");
+    db.seed_default_board_search().await.expect("seed");
+    let mut declared = db
+        .board_search()
+        .await
+        .expect("read setting")
+        .expect("seeded setting");
+    declared.search_deadline_ms = Some(budget_ms);
+    db.board_search_set(&declared)
+        .await
+        .expect("declare budget");
+    db
+}
+
+/// How long a keyword search for `text` takes with a budget it never meets.
+/// The first run warms the file's pages, as a person's second search is.
+async fn uncut_search(work: &WorkGraph, text: &str) -> Duration {
+    let roomy = budget_settings(600_000).await;
+    search_board_as_declared(work, Some(&roomy), None, keyword_request(text))
         .await
         .expect("warm search");
     let started = Instant::now();
-    search_board_as_declared(work, Some(&roomy), None, request())
+    search_board_as_declared(work, Some(&roomy), None, keyword_request(text))
         .await
         .expect("search within a roomy budget");
-    let whole = started.elapsed();
-    let started = Instant::now();
-    work.head().await.expect("board read");
-    let read = started.elapsed();
+    started.elapsed()
+}
 
-    let passes = whole.saturating_sub(read);
-    assert!(
-        passes >= Duration::from_millis(80),
-        "this board must hold board-wide passes long enough to cut: whole {whole:?}, board read {read:?}"
-    );
-    let budget = read + passes / 8;
+/// A keyword search for `text` under `budget`: it must be refused for its
+/// deadline, and stop within `slack` of the budget.
+async fn assert_cut_near_budget(work: &WorkGraph, text: &str, budget: Duration, slack: Duration) {
     let budget_ms = u64::try_from(budget.as_millis()).expect("budget in range");
-    let tight = settings(budget_ms).await;
+    let tight = budget_settings(budget_ms).await;
 
     let started = Instant::now();
-    let refused = search_board_as_declared(work, Some(&tight), None, request()).await;
+    let refused = search_board_as_declared(work, Some(&tight), None, keyword_request(text)).await;
     let elapsed = started.elapsed();
-    eprintln!("budget {budget_ms}ms: whole {whole:?}, board read {read:?}, cut search {elapsed:?}");
+    eprintln!("{text:?} budget {budget_ms}ms: cut search {elapsed:?}, slack {slack:?}");
 
     let error = refused.expect_err("a budget inside the search must refuse it");
     assert!(
@@ -231,9 +224,90 @@ async fn a_declared_budget_stops_a_keyword_search_near_its_end() {
         "the search must stop within twice its budget: budget {budget:?}, elapsed {elapsed:?}"
     );
     assert!(
-        elapsed.saturating_sub(budget) < passes / 4,
-        "the search must stop near its budget, not after its passes: budget {budget:?}, elapsed {elapsed:?}, passes {passes:?}"
+        elapsed.saturating_sub(budget) < slack,
+        "the search must stop near its budget, not after its passes: budget {budget:?}, elapsed {elapsed:?}, slack {slack:?}"
     );
+}
+
+/// The declared budget cuts a search that reads the whole board head near its
+/// end, not after the board-wide passes finish. "ordinary" ends in a letter,
+/// so it is a word still being typed: it stands for every board word it
+/// begins, and the search reads the whole head first (`compact_query`), which
+/// `work.head()` times alone. The budget is set past that read, inside the
+/// passes over the head that follow it, because only there does the timer
+/// around the search have no await to cut. Red while those passes never look
+/// at the clock: the search runs them to the end, overrunning by most of their
+/// length.
+#[tokio::test]
+async fn a_declared_budget_stops_a_keyword_search_near_its_end() {
+    let board = big_board::settled_board().await;
+    let work = &board.work;
+    let text = "ordinary";
+
+    let whole = uncut_search(work, text).await;
+    let started = Instant::now();
+    // The head stays alive past the timing: freeing it is not search work, and
+    // the cut search pays that free after its deadline, outside the budget. The
+    // user still pays it (card flake-search-budget-test-under-load-2026-11-06);
+    // W1b removes the whole-head read from typed searches.
+    let head = work.head().await.expect("board read");
+    let read = started.elapsed();
+    drop(head);
+
+    let passes = whole.saturating_sub(read);
+    eprintln!("whole-head search: whole {whole:?}, board read {read:?}, passes {passes:?}");
+    assert!(
+        passes >= Duration::from_millis(80),
+        "this board must hold board-wide passes long enough to cut: whole {whole:?}, board read {read:?}"
+    );
+    assert_cut_near_budget(work, text, read + passes / 8, passes / 4).await;
+}
+
+/// Past this many keyword hits a whole-word search is handed to the whole
+/// board read (the search's own bound, private to it).
+const WHOLE_READ_FROM_HITS: usize = 1_024;
+
+/// The declared budget cuts a search that never reads the whole head near its
+/// end too. "question " is a whole word with no filter on Waiting, on every
+/// question: few enough hits that the search stays compact, on about 200
+/// cards with the busiest card among them. So it reads every card's compact
+/// facts, the keyword hits, the edges from each hit to its card, and the hit
+/// cards' threads, then ranks them (`compact_query`, `stage_compact`). No
+/// single read stands before its passes, so the budget is set halfway through
+/// the whole search: an uncut search would run half its length past it, and
+/// stopping within a quarter proves it was cut. Red while the stage holding
+/// that halfway point runs to its end without looking at the clock, when that
+/// stage is longer than a quarter of the search.
+#[tokio::test]
+async fn a_declared_budget_stops_a_whole_word_keyword_search_near_its_end() {
+    let board = big_board::settled_board().await;
+    let work = &board.work;
+    let text = "question ";
+
+    // Control: the search stays compact, or this case is the whole-head one above.
+    let page = work
+        .search_board(&keyword(text), None)
+        .await
+        .expect("keyword search");
+    let head_rows = work.head().await.expect("board read").rows_read();
+    assert!(
+        page.report.keyword_hits_read <= WHOLE_READ_FROM_HITS,
+        "the hits must stay under the hand-over bound: {:?}",
+        page.report
+    );
+    assert!(
+        page.matched > 1 && page.report.board_rows_read < head_rows,
+        "the search must take the compact read: {:?}, the head reads {head_rows}",
+        page.report
+    );
+
+    let whole = uncut_search(work, text).await;
+    eprintln!("compact search: whole {whole:?}");
+    assert!(
+        whole >= Duration::from_millis(80),
+        "this board must hold a whole-word search long enough to cut: whole {whole:?}"
+    );
+    assert_cut_near_budget(work, text, whole / 2, whole / 4).await;
 }
 
 /// Every row stores its JSON, so a payload key such as "uuid" is a word of

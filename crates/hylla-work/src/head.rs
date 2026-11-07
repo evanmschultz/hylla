@@ -1285,6 +1285,113 @@ impl WorkGraph {
             .await
     }
 
+    /// These cards' threads at one pin, holding only what a board search reads
+    /// of them: each card's row and its `step_of` edge, the entries `on` it,
+    /// the answers to its questions and each question's causes, and the files
+    /// on any of those. A search shows no receipt and follows no link, so
+    /// neither is read, and every edge is read once, in the one direction the
+    /// walk takes it. A row the search never reads, such as a malformed
+    /// receipt, then fails it on neither read: the whole board read leaves
+    /// such a row undecoded too. The full thread is
+    /// [`cards_thread_head_at`](Self::cards_thread_head_at).
+    ///
+    /// # Errors
+    /// Storage failure. An edge from a row with no open row here fails the
+    /// reader that follows it, as on the whole board read.
+    pub async fn cards_search_head_at(
+        &self,
+        cards: &[NodeId],
+        at: Snapshot,
+    ) -> Result<WorkHead, WorkError> {
+        let cards: Vec<NodeId> = cards
+            .iter()
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let mut edges = self
+            .edges_of_kinds_at(&cards, false, &[WorkEdgeKind::StepOf], at)
+            .await?;
+        let on_cards = self
+            .edges_of_kinds_at(
+                &cards,
+                true,
+                &[WorkEdgeKind::On, WorkEdgeKind::AttachedTo],
+                at,
+            )
+            .await?;
+        let sources = |edges: &[Edge], kind: WorkEdgeKind| -> BTreeSet<NodeId> {
+            edges
+                .iter()
+                .filter(|edge| edge.relation_kind.as_deref() == Some(kind.as_str()))
+                .map(|edge| edge.from.clone())
+                .collect()
+        };
+        let entries = sources(on_cards.as_slice(), WorkEdgeKind::On);
+        let (questions, others): (Vec<NodeId>, Vec<NodeId>) = entries
+            .iter()
+            .cloned()
+            .partition(|id| WorkNodeKind::of_id(id) == Some(WorkNodeKind::Question));
+        let on_questions = self
+            .edges_of_kinds_at(
+                &questions,
+                true,
+                &[WorkEdgeKind::Answers, WorkEdgeKind::AttachedTo],
+                at,
+            )
+            .await?;
+        // Only an agent's search asks whether a question is its card's own,
+        // but the causes are a few edges and keep one read for every reader.
+        let causes = self
+            .edges_of_kinds_at(&questions, false, &[WorkEdgeKind::CausedBy], at)
+            .await?;
+        let on_others = self
+            .edges_of_kinds_at(&others, true, &[WorkEdgeKind::AttachedTo], at)
+            .await?;
+        let answers: Vec<NodeId> = sources(on_questions.as_slice(), WorkEdgeKind::Answers)
+            .into_iter()
+            .collect();
+        let on_answers = self
+            .edges_of_kinds_at(&answers, true, &[WorkEdgeKind::AttachedTo], at)
+            .await?;
+        let mut ids: BTreeSet<NodeId> = cards.into_iter().collect();
+        ids.extend(entries);
+        ids.extend(answers);
+        for hung in [&on_cards, &on_questions, &on_others, &on_answers] {
+            ids.extend(sources(hung.as_slice(), WorkEdgeKind::AttachedTo));
+        }
+        let ids: Vec<NodeId> = ids.into_iter().collect();
+        let rows: Vec<Node> = self
+            .storage
+            .nodes_by_ids_at(&self.scope, &ids, at)
+            .try_collect()
+            .await?;
+        edges.extend(on_cards);
+        edges.extend(on_questions);
+        edges.extend(causes);
+        edges.extend(on_others);
+        edges.extend(on_answers);
+        Ok(self.view_of(rows.into_iter(), edges.into_iter(), at))
+    }
+
+    async fn edges_of_kinds_at(
+        &self,
+        ids: &[NodeId],
+        incoming: bool,
+        kinds: &[WorkEdgeKind],
+        at: Snapshot,
+    ) -> Result<Vec<Edge>, WorkError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let kinds: Vec<String> = kinds.iter().map(|kind| kind.as_str().to_owned()).collect();
+        Ok(self
+            .storage
+            .edges_by_ids_at(&self.scope, ids, incoming, &kinds, at)
+            .try_collect()
+            .await?)
+    }
+
     /// Only the run rows at a pin: what names each run a board card is a step of.
     ///
     /// # Errors
