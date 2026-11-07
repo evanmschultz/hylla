@@ -63,6 +63,36 @@ class Guard(unittest.TestCase):
             self.assertIsNone(self._hook_says(f'python3 -B {queue_guard.RUNNER} run --help',
                                               elsewhere, cwd=box))
 
+    def test_relative_queued_runs_from_main_and_lane_roots_are_accepted(self):
+        main = queue_guard.worktrees.primary_checkout(CHECKOUT)
+        elsewhere = self._temp_dir()
+        for cwd in dict.fromkeys((main, CHECKOUT)):
+            runner = os.path.realpath(os.path.join(cwd, '.claude', 'tools', 'lanes.py'))
+            self.assertTrue(os.path.isfile(runner), runner)
+            for options in ('', '--main '):
+                tail = f'run {options}heavyhook -- cargo test'
+                for command in (f'{RELATIVE} {tail}',
+                                f'python3 -B {shlex.quote(runner)} {tail}'):
+                    with self.subTest(cwd=cwd, command=command):
+                        self.assertIsNone(self._hook_says(command, elsewhere, cwd=cwd))
+
+    def test_unverified_queued_runs_are_denied_without_a_second_queue(self):
+        elsewhere = self._temp_dir()
+        for runner, payload in ((RELATIVE, {}), (RELATIVE, {'cwd': None}),
+                                (RELATIVE, {'cwd': elsewhere}),
+                                ('python3 -B /untrusted/lanes.py', {'cwd': CHECKOUT})):
+            command = f'{runner} run heavyhook -- cargo test && git status'
+            with self.subTest(command=command, payload=payload):
+                message = self._hook_says(command, CHECKOUT, **payload)
+                self.assertIsNotNone(message)
+                assert message is not None
+                self.assertIn('run queue', message)
+                self.assertIn('trusted absolute runner', message)
+                self.assertIn('usable absolute checkout cwd', message)
+                self.assertNotIn('bash -c ' + shlex.quote(command), message)
+                self.assertNotIn(' run <job> -- ', message)
+                self.assertNotIn(' run --main <job> -- ', message)
+
     def test_a_relative_runner_with_no_usable_cwd_cannot_be_verified(self):
         """The hook's own directory is never a stand-in, even when a runner sits under it."""
         unreachable = '/queue-guard-no-such-box/..' + CHECKOUT
@@ -359,7 +389,11 @@ class Guard(unittest.TestCase):
                        'run same-job -- python3 -B suite.py' + tail)
             with self.subTest(tail=tail), contextlib.chdir(lane):
                 message = queue_guard.reason(command, True, cwd=lane)
-                self.assertIn('bash -c ' + shlex.quote(command), message)
+                self.assertIn('trusted absolute runner', message)
+                self.assertIn('usable absolute checkout cwd', message)
+                self.assertNotIn('bash -c ' + shlex.quote(command), message)
+                self.assertNotIn(' run <job> -- ', message)
+                self.assertNotIn(' run --main <job> -- ', message)
         with contextlib.chdir(lane):
             message = queue_guard.reason('cargo test', True, cwd=lane)
             self.assertIn('python3 -B ' + runner + ' run <job> -- bash -c', message)

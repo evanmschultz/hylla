@@ -220,6 +220,12 @@ def reason(command, background, subagent=False, cwd=None):
                 script = len(source) - len(lane[1]) - 1
                 source[script] = runner
                 wrapped = shlex.join(source)
+                return f'Heavy work must use the run queue. Use {wrapped}. ' + GUIDANCE
+        if lane_runs:
+            return ('Heavy work must use the run queue. Use the trusted absolute runner '
+                    f'{shlex.quote(runner)} with a usable absolute checkout cwd. '
+                    'Repair the existing run invocation in a separate call; do not wrap it '
+                    'inside another queue. ' + GUIDANCE)
         return f'Heavy work must use the run queue. Use {wrapped}. ' + GUIDANCE
     if queued and background is not True and not subagent:
         return 'Queued runs must use Bash run_in_background:true. ' + GUIDANCE
