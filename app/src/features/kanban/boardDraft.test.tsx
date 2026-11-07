@@ -11,6 +11,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { type ReactElement, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -110,6 +111,7 @@ describe("the notices beside a draft, as a card's box says them", () => {
     gone: false,
     archived: null,
     refused: null,
+    refusals: 0,
     keepMine: () => {},
     takeTheirs: () => {},
     sent: async () => {},
@@ -161,7 +163,12 @@ describe("the notices beside a draft, as a card's box says them", () => {
       <DraftConflict
         draft={state({
           unsaved: "the link is down",
-          refused: { at: "save", reason: "the board said no", held: true },
+          refused: {
+            at: "save",
+            reason: "the board said no",
+            kind: null,
+            held: true,
+          },
         })}
       />,
     );
@@ -174,14 +181,20 @@ describe("the notices beside a draft, as a card's box says them", () => {
   });
 
   // Each refused call leaves the words in a different place, so each is
-  // said in its own words, the board's reason kept whole. A refused read
-  // shows the box, so it speaks of words only when the box holds some.
+  // said in its own words: one lead that says why and which call, then
+  // where the words are. A refused read shows the box, so it speaks of
+  // words only when the box holds some. The board's own words are never
+  // among the lines shown: they wait behind "Show the detail".
+  const RUN_STEP_WHY = "The board keeps no draft for a run's step";
+  /** The board's words for a run's card, as `hylla_work` says them. */
+  const RAW_RUN_STEP =
+    "card hylla.work@main/card/realapp-draft-run:draft-refusal-step carries no board column; its column lives in its body";
   for (const [at, held, lines] of [
     [
       "save",
       true,
       [
-        "The board refused to save this draft: too long",
+        `${RUN_STEP_WHY}, so it did not save this draft.`,
         "Your words are still here, on this device only. Your other devices do not have them.",
       ],
     ],
@@ -189,7 +202,7 @@ describe("the notices beside a draft, as a card's box says them", () => {
       "read",
       true,
       [
-        "The board refused to open its copy of this draft: too long",
+        `${RUN_STEP_WHY}, so it did not open its copy of this draft.`,
         "You see the words saved on this device. Another device may have newer words.",
       ],
     ],
@@ -197,7 +210,7 @@ describe("the notices beside a draft, as a card's box says them", () => {
       "read",
       false,
       [
-        "The board refused to open its copy of this draft: too long",
+        `${RUN_STEP_WHY}, so it did not open its copy of this draft.`,
         "This device has no saved words for it. Another device may have some.",
       ],
     ],
@@ -205,7 +218,7 @@ describe("the notices beside a draft, as a card's box says them", () => {
       "clear",
       false,
       [
-        "The board refused to remove this draft: too long",
+        `${RUN_STEP_WHY}, so it did not remove this draft.`,
         "Your other devices may still show its old words.",
       ],
     ],
@@ -213,7 +226,7 @@ describe("the notices beside a draft, as a card's box says them", () => {
       "sent",
       false,
       [
-        "Your words were sent. The board refused, so their draft may stay: too long",
+        `${RUN_STEP_WHY}, so it did not remove the draft of the words you sent.`,
         "Your other devices may still show it as a draft. Do not send it again.",
       ],
     ],
@@ -221,14 +234,85 @@ describe("the notices beside a draft, as a card's box says them", () => {
     it(`says a refused ${at}${held ? "" : " beside an empty box"} in words true to it`, () => {
       render(
         <DraftConflict
-          draft={state({ refused: { at, reason: "too long", held } })}
+          draft={state({
+            refused: { at, reason: RAW_RUN_STEP, kind: "run_card", held },
+          })}
         />,
       );
       const notice = screen.getByTestId("draft-refused");
       expect(
         [...notice.querySelectorAll("p")].map((p) => p.textContent),
       ).toEqual([...lines]);
+      const details = within(notice).getByText(RAW_RUN_STEP).closest("details");
+      expect(details?.open).toBe(false);
       expect(screen.getAllByRole("alert")).toEqual([notice]);
+    });
+  }
+
+  // One plain lead per kind the board names (`hylla_fe_api`'s
+  // `DraftRefusalKind`); a kind this app does not know, or none, is said
+  // plainly too.
+  const SAVED_NOT = ", so it did not save this draft.";
+  const PLAIN = "The board refused to save this draft.";
+  for (const [kind, lead] of [
+    ["run_card", `${RUN_STEP_WHY}${SAVED_NOT}`],
+    [
+      "not_on_board",
+      `The board does not have this card or question now${SAVED_NOT}`,
+    ],
+    [
+      "not_a_card",
+      `The board keeps drafts only for cards, and this is not a card${SAVED_NOT}`,
+    ],
+    [
+      "bad_id",
+      `The board could not read which card or question this is for${SAVED_NOT}`,
+    ],
+    [
+      "bad_version",
+      `The board could not read which copy of this draft you have${SAVED_NOT}`,
+    ],
+    [
+      "bad_draft",
+      `The board could not tell what this draft is for${SAVED_NOT}`,
+    ],
+    ["too_long", `The board takes no draft this long${SAVED_NOT}`],
+    [
+      "bad_recipient",
+      `The board could not tell who one of the names you picked is${SAVED_NOT}`,
+    ],
+    [
+      "bad_link",
+      `The board could not read one of the links in your words${SAVED_NOT}`,
+    ],
+    ["archived", `The board changes no draft on an archived card${SAVED_NOT}`],
+    ["a_kind_from_a_newer_board", PLAIN],
+    [null, PLAIN],
+  ] as const) {
+    it(`says a ${kind ?? "kindless"} refusal plainly, the board's own words only on request`, () => {
+      const raw = `the board's own words for ${kind ?? "no kind"}: hylla.work@main/card/x`;
+      render(
+        <DraftConflict
+          draft={state({
+            refused: { at: "save", reason: raw, kind, held: true },
+          })}
+        />,
+      );
+      const notice = screen.getByTestId("draft-refused");
+      const lines = [...notice.querySelectorAll("p")].map((p) => p.textContent);
+      expect(lines).toEqual([
+        lead,
+        "Your words are still here, on this device only. Your other devices do not have them.",
+      ]);
+      expect(lines.join(" ")).not.toContain("hylla.work@");
+      // The board's words are kept, shut, behind one control in the alert.
+      const detail = within(notice).getByText(raw);
+      const details = detail.closest("details");
+      expect(details).not.toBe(null);
+      expect(details?.open).toBe(false);
+      expect(notice.contains(details)).toBe(true);
+      fireEvent.click(within(notice).getByText("Show the detail"));
+      expect(details?.open).toBe(true);
     });
   }
 
@@ -237,7 +321,7 @@ describe("the notices beside a draft, as a card's box says them", () => {
       <DraftConflict
         draft={state({
           gone: true,
-          refused: { at: "save", reason: "too long", held: true },
+          refused: { at: "save", reason: "too long", kind: null, held: true },
         })}
       />,
     );
@@ -747,6 +831,28 @@ describe("a comment draft on the board (DL-738)", () => {
     );
   }, 10_000);
 
+  it("says the kind the board names in plain words, its own words only on request", async () => {
+    const { board, d } = setUp();
+    render(<Box client={d.client} />);
+    await waitFor(() => expect(d.calls("hylla_draft_get")).toHaveLength(1));
+    const raw =
+      "card hylla.work@main/card/realapp-draft-run:draft-refusal-step carries no board column; its column lives in its body";
+    board.refusal = raw;
+    board.refusalKind = "run_card";
+    fireEvent.change(box(), { target: { value: "Words on a run's card" } });
+    const notice = await screen.findByTestId("draft-refused");
+    const lines = [...notice.querySelectorAll("p")].map((p) => p.textContent);
+    expect(lines).toEqual([
+      "The board keeps no draft for a run's step, so it did not save this draft.",
+      "Your words are still here, on this device only. Your other devices do not have them.",
+    ]);
+    const details = within(notice).getByText(raw).closest("details");
+    expect(details?.open).toBe(false);
+    fireEvent.click(within(notice).getByText("Show the detail"));
+    expect(details?.open).toBe(true);
+    expect(typed()).toBe("Words on a run's card");
+  });
+
   it("says a refused read as a read, over a box this device holds nothing in", async () => {
     const { board, d } = setUp();
     board.put(TARGET, "The board's words");
@@ -755,7 +861,7 @@ describe("a comment draft on the board (DL-738)", () => {
     render(<Box client={d.client} />);
     const notice = await screen.findByTestId("draft-refused");
     expect(notice.textContent).toContain(
-      "The board refused to open its copy of this draft: this draft cannot be read for a reason the board names",
+      "The board refused to open its copy of this draft.",
     );
     // The box is empty, so the notice speaks of no words shown in it.
     expect(notice.textContent).toContain(
@@ -779,7 +885,7 @@ describe("a comment draft on the board (DL-738)", () => {
     render(<Box client={d.client} />);
     const notice = await screen.findByTestId("draft-refused");
     expect(notice.textContent).toContain(
-      "The board refused to open its copy of this draft: this draft cannot be read for a reason the board names",
+      "The board refused to open its copy of this draft.",
     );
     expect(notice.textContent).toContain(
       "You see the words saved on this device.",
@@ -801,7 +907,7 @@ describe("a comment draft on the board (DL-738)", () => {
     });
     const notice = await screen.findByTestId("draft-refused");
     expect(notice.textContent).toContain(
-      "Your words were sent. The board refused, so their draft may stay: this draft cannot be removed for a reason the board names",
+      "Your words were sent, but the board refused to remove their draft.",
     );
     expect(notice.textContent).toContain(
       "Your other devices may still show it as a draft.",
@@ -867,7 +973,7 @@ describe("a comment draft on the board (DL-738)", () => {
     await waitFor(() => expect(d.calls("hylla_draft_clear")).toHaveLength(2));
     await waitFor(() =>
       expect(screen.getByTestId("draft-refused").textContent).toContain(
-        "The board refused to save this draft:",
+        "The board refused to save this draft.",
       ),
     );
     // The sent copy is still there, untouched.
@@ -883,7 +989,7 @@ describe("a comment draft on the board (DL-738)", () => {
     fireEvent.change(box(), { target: { value: "Refused words" } });
     const refused = await screen.findByTestId("draft-refused");
     expect(refused.textContent).toContain(
-      "The board refused to save this draft:",
+      "The board refused to save this draft.",
     );
     expect(screen.getAllByRole("alert")).toHaveLength(1);
     // Deleted on another device; the next change learns it.

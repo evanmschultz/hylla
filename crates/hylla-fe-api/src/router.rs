@@ -389,7 +389,9 @@ pub fn router(state: RouterState) -> Router {
 impl From<crate::drafts::DraftApiError> for SettingsHttpError {
     fn from(e: crate::drafts::DraftApiError) -> Self {
         match e {
-            crate::drafts::DraftApiError::Refused(said) => SettingsHttpError::DraftRefused(said),
+            crate::drafts::DraftApiError::Refused { kind, reason } => {
+                SettingsHttpError::DraftRefused { kind, reason }
+            }
             crate::drafts::DraftApiError::Work(inner) => {
                 SettingsHttpError::Internal(inner.to_string())
             }
@@ -1830,7 +1832,13 @@ enum SettingsHttpError {
     /// The board read a draft request and refused it → 400, its body marked
     /// `"draft_refused": true` as the desktop's own leg marks it, so a device
     /// stops trying again rather than read it as a board it cannot reach.
-    DraftRefused(String),
+    /// The body is the desktop's own, kind included.
+    DraftRefused {
+        /// Which refusal.
+        kind: crate::drafts::DraftRefusalKind,
+        /// The board's own words.
+        reason: String,
+    },
     /// Well-formed DELETE against an absent row (harness name / prompt key) → 404;
     /// keeps "not found" out of the malformed-`Bad` bucket per REST semantics.
     NotFound(String),
@@ -2011,9 +2019,19 @@ impl IntoResponse for SettingsHttpError {
             self,
             SettingsHttpError::Settings(SettingsError::ConceptAnalogyPolicyChanged { .. })
         );
-        let draft_refused = matches!(self, SettingsHttpError::DraftRefused(_));
+        // One body on both legs: the desktop's own `wire_body`.
+        let draft_refused = match &self {
+            SettingsHttpError::DraftRefused { kind, reason } => Some(
+                crate::drafts::DraftApiError::Refused {
+                    kind: *kind,
+                    reason: reason.clone(),
+                }
+                .wire_body(),
+            ),
+            _ => None,
+        };
         let (status, msg) = match self {
-            SettingsHttpError::Bad(m) | SettingsHttpError::DraftRefused(m) => {
+            SettingsHttpError::Bad(m) | SettingsHttpError::DraftRefused { reason: m, .. } => {
                 (StatusCode::BAD_REQUEST, m)
             }
             SettingsHttpError::NotFound(m) => (StatusCode::NOT_FOUND, m),
@@ -2195,8 +2213,8 @@ impl IntoResponse for SettingsHttpError {
         // A client branches on the field, never on the words.
         let body = if changed_elsewhere {
             serde_json::json!({ "error": msg, "changed_elsewhere": true })
-        } else if draft_refused {
-            serde_json::json!({ "error": msg, "draft_refused": true })
+        } else if let Some(body) = draft_refused {
+            body
         } else {
             serde_json::json!({ "error": msg })
         };
@@ -8060,22 +8078,21 @@ mod tests {
     /// read or write does not, so a device tells the two apart by the field.
     #[tokio::test]
     async fn a_refused_draft_is_marked_on_the_wire_and_a_failure_is_not() {
-        let refused = SettingsHttpError::from(crate::drafts::DraftApiError::Refused(
-            "hylla.work@main/card/none is not on the board".to_owned(),
-        ))
-        .into_response();
+        let not_on_board = || crate::drafts::DraftApiError::Refused {
+            kind: crate::drafts::DraftRefusalKind::NotOnBoard,
+            reason: "hylla.work@main/card/none is not on the board".to_owned(),
+        };
+        let refused = SettingsHttpError::from(not_on_board()).into_response();
         assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
         let wire: serde_json::Value =
             serde_json::from_str(&body_text(refused).await).expect("json");
-        assert_eq!(
-            wire,
-            crate::drafts::DraftApiError::Refused(
-                "hylla.work@main/card/none is not on the board".to_owned()
-            )
-            .wire_body(),
-            "both legs send one body"
-        );
+        assert_eq!(wire, not_on_board().wire_body(), "both legs send one body");
         assert_eq!(wire["draft_refused"], serde_json::json!(true), "{wire}");
+        assert_eq!(
+            wire["error"],
+            serde_json::json!("hylla.work@main/card/none is not on the board"),
+            "the board's words cross unchanged: {wire}"
+        );
 
         let failed =
             SettingsHttpError::from(crate::drafts::DraftApiError::Work(WorkError::Clock {
@@ -8085,6 +8102,98 @@ mod tests {
         assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
         let wire: serde_json::Value = serde_json::from_str(&body_text(failed).await).expect("json");
         assert!(wire.get("draft_refused").is_none(), "{wire}");
+    }
+
+    /// Each draft route sends the refusal's kind beside `"draft_refused"`, as
+    /// the desktop's own leg does, so a device says why in plain words and
+    /// keeps the board's own words for the person who asks.
+    #[tokio::test]
+    async fn a_refused_draft_route_names_its_kind_on_the_wire() {
+        let work = empty_work().await;
+        let author = || hylla_work::Author::new("orchestrator").expect("author");
+        let run = work
+            .create(
+                hylla_work::NewWorkNode {
+                    kind: hylla_work::WorkNodeKind::Run,
+                    key: "drafts-run".into(),
+                    author: author(),
+                    body: "drafts".into(),
+                    to: Vec::new(),
+                },
+                &[],
+            )
+            .await
+            .expect("run");
+        // A run's card, as a run's projection writes it: no board column.
+        let step = work
+            .create(
+                hylla_work::NewWorkNode {
+                    kind: hylla_work::WorkNodeKind::Card,
+                    key: "drafts-run:refusal-step".into(),
+                    author: author(),
+                    body: "running".into(),
+                    to: Vec::new(),
+                },
+                &[(hylla_work::WorkEdgeKind::StepOf, run.id.clone())],
+            )
+            .await
+            .expect("run's card");
+        let mut cascade = hylla_config::Cascade::new();
+        cascade.push(
+            hylla_config::Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML)
+                .expect("limits definition"),
+        );
+        let db = SettingsDb::open_in_memory().await.expect("open settings");
+        db.seed_default_harness_profiles().await.expect("seed");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            SqliteStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let app = router(
+            RouterState::new(api, db, work)
+                .await
+                .expect("state")
+                .with_board_person(hylla_work::Author::new("evan").expect("person"))
+                .with_board_cascade(cascade),
+        );
+        for (path, body, kind, words) in [
+            (
+                "/draft_save",
+                serde_json::json!({"card_id": step.id.as_str(), "text": "x", "to": []}),
+                "run_card",
+                "carries no board column",
+            ),
+            (
+                "/draft_save",
+                serde_json::json!({"card_id": "hylla.work@main/card/none", "text": "x", "to": []}),
+                "not_on_board",
+                "is not on the board",
+            ),
+            (
+                "/draft_clear",
+                serde_json::json!({"card_id": step.id.as_str(), "base": "not-a-version"}),
+                "bad_version",
+                "not-a-version",
+            ),
+        ] {
+            let request = axum::http::Request::post(path)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .expect("request");
+            let response = oneshot(app.clone(), request).await.expect("infallible");
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path} {body}");
+            let wire: serde_json::Value =
+                serde_json::from_str(&body_text(response).await).expect("json");
+            assert_eq!(wire["draft_refused"], serde_json::json!(true), "{wire}");
+            assert_eq!(
+                wire["refusal_kind"],
+                serde_json::json!(kind),
+                "{path}: {wire}"
+            );
+            assert!(
+                wire["error"].as_str().is_some_and(|e| e.contains(words)),
+                "the board's own words cross unchanged: {path}: {wire}"
+            );
+        }
     }
 
     /// A single-agent definition at the current schema version; `id` and `name`

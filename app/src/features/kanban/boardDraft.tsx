@@ -17,6 +17,7 @@ import { onBoardRead } from "@/lib/boardReader";
 import { warnNotKept } from "@/lib/fieldDraft";
 import {
   type DraftTarget,
+  draftRefusalKind,
   draftRefused,
   type HyllaClient,
   type KanbanDraft,
@@ -151,6 +152,18 @@ function said(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+/** A refusal as this device keeps it: `n` tells each one from the last. */
+type HeldRefusal = Omit<DraftRefusal, "held"> & { n: number };
+
+/** Counts refusals, so one in the same words as the last is a new one. */
+let refusalsSaid = 0;
+
+/** The board's refusal `e` of the call at `at`, as the notice says it. */
+function refusalOf(at: DraftRefusedAt, e: unknown): HeldRefusal {
+  refusalsSaid += 1;
+  return { at, reason: said(e), kind: draftRefusalKind(e), n: refusalsSaid };
+}
+
 function signature(c: Content): string {
   return JSON.stringify([c.text, c.to, c.links]);
 }
@@ -196,8 +209,13 @@ export type DraftRefusedAt =
 /** Why the board refused the draft, and at which call. */
 export interface DraftRefusal {
   at: DraftRefusedAt;
-  /** The board's own words. */
+  /** The board's own words, shown only on request. */
   reason: string;
+  /**
+   * The refusal the board named (`refusal_kind`), said in plain words;
+   * `null` when it named none.
+   */
+  kind: string | null;
   /**
    * Whether this device's box holds words now. A refused read shows the box,
    * so its notice must not speak of words an empty box does not have.
@@ -227,6 +245,11 @@ export interface BoardDraft {
    * box, and the next change to it is offered to the board again.
    */
   refused: DraftRefusal | null;
+  /**
+   * Changes each time the board refuses a call, the same refusal again
+   * included, so the box brings each one into view; 0 while none shows.
+   */
+  refusals: number;
   /** Saves this device's text over the board's. */
   keepMine: () => void;
   /** Takes the board's text into this device's box. */
@@ -265,9 +288,7 @@ export function useBoardDraft({
   const [unsaved, setUnsaved] = useState<string | null>(null);
   const [gone, setGone] = useState(false);
   const [archived, setArchived] = useState<string | null>(null);
-  const [refused, setRefused] = useState<Omit<DraftRefusal, "held"> | null>(
-    null,
-  );
+  const [refused, setRefused] = useState<HeldRefusal | null>(null);
   // Read by the saves themselves, which outlive the render that began them.
   const goneRef = useRef(false);
   const archivedRef = useRef(false);
@@ -455,7 +476,7 @@ export function useBoardDraft({
       } catch (e) {
         if (!draftRefused(e)) throw e;
         if (!alive()) return;
-        setRefused({ at: "sent", reason: said(e) });
+        setRefused(refusalOf("sent", e));
         sentStays = true;
         removed = true;
       }
@@ -622,7 +643,7 @@ export function useBoardDraft({
           writeMeta(key, { ...readMeta(key), pending: pendingBefore });
         }
         setUnsaved(null);
-        setRefused({ at, reason: said(e) });
+        setRefused(refusalOf(at, e));
         return;
       }
       // Kept here all the same; tried again until the board takes it. A
@@ -698,7 +719,7 @@ export function useBoardDraft({
         // This device's copy is the one shown. A board that refused the
         // read is said, never asked again; one not reached is.
         if (draftRefused(e)) {
-          setRefused({ at: "read", reason: said(e) });
+          setRefused(refusalOf("read", e));
           // Rare edge: returning before `opened.current = true` means this
           // box offers the board no later save until it opens again, though
           // the notice says only that the read was refused. Card
@@ -786,7 +807,7 @@ export function useBoardDraft({
         if (!live) return;
         // A refused read answers the same however often it is asked.
         if (draftRefused(e)) {
-          setRefused({ at: "read", reason: said(e) });
+          setRefused(refusalOf("read", e));
           return;
         }
         // The mark moves only on a write, so no later board read may come:
@@ -873,7 +894,7 @@ export function useBoardDraft({
       // tried, so it is said and not tried again.
       if (draftRefused(e)) {
         setUnsaved(null);
-        setRefused({ at: "sent", reason: said(e) });
+        setRefused(refusalOf("sent", e));
         return;
       }
       setUnsaved(said(e));
@@ -890,7 +911,16 @@ export function useBoardDraft({
     gone,
     archived,
     // Read at each render, not when refused: the box may fill or empty after.
-    refused: refused === null ? null : { ...refused, held: text.trim() !== "" },
+    refused:
+      refused === null
+        ? null
+        : {
+            at: refused.at,
+            reason: refused.reason,
+            kind: refused.kind,
+            held: text.trim() !== "",
+          },
+    refusals: refused?.n ?? 0,
     keepMine,
     takeTheirs,
     sent,
@@ -989,35 +1019,71 @@ export function notKept(draft: BoardDraft): boolean {
 }
 
 /**
- * What a refusal means for the person, by the call the board refused: the
- * first line says what the board did, the second what that leaves. `held`
+ * Why the board refused, in plain words, by the kind it named
+ * (`hylla_fe_api::drafts::DraftRefusalKind`). Each says what the board does,
+ * so "so it did not …" follows it. The board's own words name ids a person
+ * cannot act on, so they wait behind "Show the detail".
+ */
+const REFUSAL_WHY: ReadonlyMap<string, string> = new Map([
+  ["run_card", "The board keeps no draft for a run's step"],
+  ["not_on_board", "The board does not have this card or question now"],
+  [
+    "not_a_card",
+    "The board keeps drafts only for cards, and this is not a card",
+  ],
+  ["bad_id", "The board could not read which card or question this is for"],
+  ["bad_version", "The board could not read which copy of this draft you have"],
+  ["bad_draft", "The board could not tell what this draft is for"],
+  ["too_long", "The board takes no draft this long"],
+  [
+    "bad_recipient",
+    "The board could not tell who one of the names you picked is",
+  ],
+  ["bad_link", "The board could not read one of the links in your words"],
+  ["archived", "The board changes no draft on an archived card"],
+]);
+
+/** What the board did not do, by the call it refused. */
+const REFUSED_CALL: Record<DraftRefusedAt, string> = {
+  save: "save this draft",
+  read: "open its copy of this draft",
+  clear: "remove this draft",
+  sent: "remove the draft of the words you sent",
+};
+
+/** The lead when the board named no kind, or one this app does not know. */
+const REFUSED_PLAIN: Record<DraftRefusedAt, string> = {
+  save: "The board refused to save this draft.",
+  read: "The board refused to open its copy of this draft.",
+  clear: "The board refused to remove this draft.",
+  sent: "Your words were sent, but the board refused to remove their draft.",
+};
+
+/**
+ * Where a refusal leaves the words, by the call the board refused. `held`
  * says whether this device's box holds words now.
  */
-const REFUSED_WORDS: Record<
-  DraftRefusedAt,
-  (reason: string, held: boolean) => readonly [string, string]
-> = {
-  save: (reason) => [
-    `The board refused to save this draft: ${reason}`,
+const REFUSED_LEFT: Record<DraftRefusedAt, (held: boolean) => string> = {
+  save: () =>
     "Your words are still here, on this device only. Your other devices do not have them.",
-  ],
-  read: (reason, held) => [
-    `The board refused to open its copy of this draft: ${reason}`,
+  read: (held) =>
     held
       ? "You see the words saved on this device. Another device may have newer words."
       : "This device has no saved words for it. Another device may have some.",
-  ],
-  clear: (reason) => [
-    `The board refused to remove this draft: ${reason}`,
-    "Your other devices may still show its old words.",
-  ],
+  clear: () => "Your other devices may still show its old words.",
   // Said the same when the board refused the read that looks for the copy:
   // either way the words were sent and their draft may stay.
-  sent: (reason) => [
-    `Your words were sent. The board refused, so their draft may stay: ${reason}`,
+  sent: () =>
     "Your other devices may still show it as a draft. Do not send it again.",
-  ],
 };
+
+/** One sentence: why, in plain words, and which call the board refused. */
+function refusedLead(at: DraftRefusedAt, kind: string | null): string {
+  const why = kind === null ? undefined : REFUSAL_WHY.get(kind);
+  return why === undefined
+    ? REFUSED_PLAIN[at]
+    : `${why}, so it did not ${REFUSED_CALL[at]}.`;
+}
 
 /**
  * The board keeps none of the words: the card was deleted, or is archived,
@@ -1064,8 +1130,7 @@ export function DraftNotKeptNotice({
     );
   }
   if (draft.refused !== null) {
-    const { at, reason, held } = draft.refused;
-    const [what, left] = REFUSED_WORDS[at](reason, held);
+    const { at, reason, kind, held } = draft.refused;
     return (
       <div
         role="alert"
@@ -1074,8 +1139,13 @@ export function DraftNotKeptNotice({
         data-composer-whole=""
         className="flex flex-col gap-1 rounded-md border border-destructive/50 p-3 text-body"
       >
-        <p>{what}</p>
-        <p>{left}</p>
+        <p>{refusedLead(at, kind)}</p>
+        <p>{REFUSED_LEFT[at](held)}</p>
+        {/* Shut, so the alert says only what the person can act on. */}
+        <details className="text-small text-muted-foreground">
+          <summary className="cursor-pointer">Show the detail</summary>
+          <span className="select-text [overflow-wrap:anywhere]">{reason}</span>
+        </details>
       </div>
     );
   }

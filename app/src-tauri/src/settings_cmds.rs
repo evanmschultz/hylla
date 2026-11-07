@@ -693,7 +693,8 @@ pub async fn hylla_draft_get(
 }
 
 /// The Tauri leg of the devserver's `POST /draft_save`. A failure crosses as
-/// the devserver's body, so a refusal carries `"draft_refused": true`.
+/// the devserver's body, so a refusal carries `"draft_refused": true` and
+/// its `"refusal_kind"`.
 #[tauri::command]
 pub async fn hylla_draft_save(
     state: State<'_, HyllaState>,

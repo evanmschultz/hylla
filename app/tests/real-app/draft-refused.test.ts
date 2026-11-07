@@ -16,8 +16,9 @@ import { WebDriver } from "./webdriver";
  *   - a card deleted from outside under a draft: a calm status, never an
  *     error, the words kept and Send's held line saying why;
  *   - a run's card, which carries no board column, so the board refuses its
- *     draft: an alert in the board's own words, the words kept, and no save
- *     tried again, since no retry can change a refusal;
+ *     draft: an alert in plain words, the board's own words shut behind
+ *     "Show the detail", the words kept, and no save tried again, since no
+ *     retry can change a refusal;
  *   - an ordinary board card: none of those notices.
  *
  * The run's card is seeded in the app's `work.db` before it starts, by
@@ -423,7 +424,7 @@ describe.skipIf(!declared)("a draft the board will not keep", () => {
     await shot("draft-gone");
   }, 240_000);
 
-  it("a run's card refuses its draft in the board's words, keeps the words, and tries no more", async () => {
+  it("a run's card refuses its draft in plain words, keeps the words, and tries no more", async () => {
     await showBoard();
     const step = `button[data-step-key="${RUN_STEP}"]`;
     // Seeded before launch by the Rust test that runs this spec; without it
@@ -445,11 +446,54 @@ describe.skipIf(!declared)("a draft the board will not keep", () => {
     const MINE = `Words for a run's card ${stamp}`;
     await typeInBox(MINE);
 
+    // What the person sees first, as the page renders it: `innerText` leaves
+    // out a shut disclosure's content, so the board's own words must not
+    // be in it.
+    const shown = (css: string) =>
+      wd.run<string | null>(
+        `const el = document.querySelector(arguments[0]); return el instanceof HTMLElement ? el.innerText : null;`,
+        css,
+      );
     const refused = await wd.until("the refusal said", () =>
-      text('[data-testid="draft-refused"]'),
+      shown('[data-testid="draft-refused"]'),
     );
-    expect(refused).toContain("The board refused to save this draft");
-    expect(refused).toContain("carries no board column");
+    expect(refused).toContain(
+      "The board keeps no draft for a run's step, so it did not save this draft.",
+    );
+    expect(refused).toContain(
+      "Your words are still here, on this device only.",
+    );
+    expect(refused).not.toContain("carries no board column");
+    expect(refused).not.toContain("hylla.work@");
+    // The board's own words wait, shut, behind the alert's one control.
+    expect(
+      await wd.run<boolean>(
+        `const d = document.querySelector('[data-testid="draft-refused"] details');
+         return d instanceof HTMLDetailsElement && !d.open && (d.textContent ?? "").includes("carries no board column");`,
+      ),
+    ).toBe(true);
+    expect(
+      await wd.run<boolean>(
+        `const s = document.querySelector('[data-testid="draft-refused"] details > summary');
+         if (!(s instanceof HTMLElement)) return false;
+         s.click();
+         return s.parentElement instanceof HTMLDetailsElement && s.parentElement.open;`,
+      ),
+    ).toBe(true);
+    expect(await shown('[data-testid="draft-refused"]')).toContain(
+      "carries no board column",
+    );
+    await settle('[data-testid="draft-refused"]');
+    await shot("draft-refused-run-card-detail");
+    // Shut again, so the picture below is what the person sees first.
+    await wd.run(
+      `document.querySelector('[data-testid="draft-refused"] details > summary')?.click(); return true;`,
+    );
+    expect(
+      await wd.run<boolean>(
+        `return document.querySelector('[data-testid="draft-refused"] details')?.open === false;`,
+      ),
+    ).toBe(true);
     expect(
       await wd.run<string | null>(
         `return document.querySelector('[data-testid="draft-refused"]')?.getAttribute("role") ?? null;`,

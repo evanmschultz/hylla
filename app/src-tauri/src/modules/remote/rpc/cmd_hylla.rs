@@ -1807,6 +1807,9 @@ mod tests {
             let refused: Value =
                 serde_json::from_str(r.as_ref().expect_err("refused")).expect("json");
             assert_eq!(refused["draft_refused"], json!(true), "{refused}");
+            // And the kind, so the phone says why in plain words, as the
+            // desktop's webview does.
+            assert_eq!(refused["refusal_kind"], json!("not_on_board"), "{refused}");
             pairs.push(("hylla_draft_save", r, d));
             let clear =
                 json!({"card_id": "hylla.work@main/card/no-such-card", "base": "no-such-version"});
@@ -1816,6 +1819,10 @@ mod tests {
                 matches!(&r, Err(m) if m.contains("no-such-version")),
                 "{r:?}"
             );
+            let refused: Value =
+                serde_json::from_str(r.as_ref().expect_err("refused")).expect("json");
+            assert_eq!(refused["draft_refused"], json!(true), "{refused}");
+            assert_eq!(refused["refusal_kind"], json!("bad_version"), "{refused}");
             pairs.push(("hylla_draft_clear", r, d));
         })
         .await;

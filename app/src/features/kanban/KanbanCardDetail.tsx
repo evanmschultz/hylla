@@ -1138,6 +1138,7 @@ function AnswerForm({
           <DraftUnreachedNotice draft={board} />
         </>
       }
+      refusals={board.refusals}
       refused={
         (refused || board.clash !== null || notKept(board)) && (
           <>
@@ -2078,6 +2079,7 @@ function CommentForm({
       previewUnder={SECTION_LEVEL}
       maxLines={COMPOSER_MAX_LINES}
       linking={{ links, setLinks, cardId, cardTitle }}
+      refusals={board.refusals}
       refused={
         (failure !== null ||
           recheckFailure !== null ||

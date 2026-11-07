@@ -9,6 +9,7 @@ export {
   attachmentTrustOf,
   changedElsewhere,
   createHyllaClient,
+  draftRefusalKind,
   draftRefused,
   type HyllaClient,
 } from "./client";
