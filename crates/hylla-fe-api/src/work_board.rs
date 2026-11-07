@@ -1957,7 +1957,8 @@ impl BoardFacts {
         let support_phase = diagnostics
             .as_ref()
             .and_then(|d| d.phase("board_question_words_and_versions"));
-        head.prepare_card_question_words(&ids).await?;
+        head.prepare_card_question_words(&Sight::person(), &ids)
+            .await?;
         let firsts: Vec<(NodeId, Snapshot)> = cards
             .iter()
             .map(|fact| (fact.id.clone(), fact.first_start))

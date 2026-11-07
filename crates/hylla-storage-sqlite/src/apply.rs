@@ -1226,9 +1226,9 @@ impl SqliteStorage {
                 &closed_ids,
             )?;
         }
-        placed_move_diagnostics::record("sqlite.cas.before_commit", || String::new());
+        placed_move_diagnostics::record("sqlite.cas.before_commit", String::new);
         tx.commit()?;
-        placed_move_diagnostics::record("sqlite.cas.after_commit", || String::new());
+        placed_move_diagnostics::record("sqlite.cas.after_commit", String::new);
         self.cas_commits
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(report)
