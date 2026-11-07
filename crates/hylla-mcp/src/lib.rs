@@ -5066,7 +5066,7 @@ mod tests_conformance {
 /// How a served session ends, over the pinned rmcp's real service loop and an in-process byte
 /// pipe each way, so a client can stop reading while it still holds its write end open.
 #[cfg(test)]
-mod tests_session_end {
+pub(crate) mod tests_session_end {
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -5081,7 +5081,7 @@ mod tests_session_end {
     const BACKSTOP: Duration = Duration::from_secs(30);
 
     /// The client's side: what it writes is the serve's stdin, what it reads is its stdout.
-    struct Client {
+    pub(crate) struct Client {
         writes: Option<DuplexStream>,
         reads: Option<BufReader<DuplexStream>>,
     }
@@ -5097,7 +5097,7 @@ mod tests_session_end {
         }
 
         /// The next line the serve wrote; `None` once it closed its end.
-        async fn line(&mut self) -> Option<serde_json::Value> {
+        pub(crate) async fn line(&mut self) -> Option<serde_json::Value> {
             let mut raw = String::new();
             let read = self
                 .reads
@@ -5117,7 +5117,7 @@ mod tests_session_end {
     }
 
     /// A served session past its handshake, with the client holding both ends.
-    async fn served() -> (RunningService<RoleServer, HyllaServer>, Client) {
+    pub(crate) async fn served() -> (RunningService<RoleServer, HyllaServer>, Client) {
         use rmcp::ServiceExt as _;
         let (client_writes, server_reads) = tokio::io::duplex(64 * 1024);
         let (server_writes, client_reads) = tokio::io::duplex(64 * 1024);
