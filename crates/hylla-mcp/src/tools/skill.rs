@@ -2261,6 +2261,12 @@ mod tests {
             "work_receipt_edges_at",
             Inherited::Refuses("work-board-read-unsupported"),
         ),
+        // A caller's `at` cannot override this view's pin. The default refuses
+        // rather than forwarding a row-derived read outside the pinned streams.
+        (
+            "work_board_receipt_members_at",
+            Inherited::Refuses("validated work receipt projection is not supported"),
+        ),
         // Current metadata has no historical pin, and the view grants no writes.
         (
             "work_receipts_metadata",
@@ -2351,6 +2357,37 @@ mod tests {
     /// therefore RANGED over rather than counted: the trait's bytes supply the
     /// methods, the impl's bytes supply the overrides, and the difference must
     /// equal [`INHERITED_DEFAULTS`].
+    #[tokio::test]
+    async fn receipt_membership_refuses_instead_of_bypassing_the_view_pin() {
+        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        crate::testing::assert_work_board_receipt_members_forwarded(&storage).await;
+        let artifact = ArtifactRef::new("hylla.work", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let late = hylla_model::NodeIdBuilder::new(&artifact)
+            .segment("membership-late")
+            .build();
+        let cards = [late.clone()];
+        let held = [late.clone()];
+        let later = Snapshot::committed(2).unwrap();
+        assert_eq!(
+            storage
+                .work_board_receipt_members_at(&scope, &cards, &held, later)
+                .await
+                .unwrap(),
+            vec![(late.clone(), late)],
+        );
+        let pin = Snapshot::committed(1).unwrap();
+        let view = CommittedOnlyReads(&storage, hylla_model::SnapshotPredicate::at(pin));
+        for at in [pin, later] {
+            assert!(matches!(
+                view.work_board_receipt_members_at(&scope, &cards, &held, at)
+                    .await,
+                Err(StorageError::WorkReceiptProjectionUnsupported),
+            ));
+        }
+    }
+
     #[tokio::test]
     async fn the_inherited_defaults_are_classified_and_refuse_or_pin_through_the_view() {
         let artifact = artifact();
@@ -2498,6 +2535,20 @@ mod tests {
                         .await,
                 ),
                 "node-identity-read-unsupported",
+            ),
+            (
+                door(
+                    "work_board_receipt_members_at",
+                    work_view
+                        .work_board_receipt_members_at(
+                            &work_scope,
+                            std::slice::from_ref(&work_node.core.id),
+                            std::slice::from_ref(&work_node.core.id),
+                            Snapshot::committed(2).unwrap(),
+                        )
+                        .await,
+                ),
+                "validated work receipt projection is not supported",
             ),
             (
                 door(

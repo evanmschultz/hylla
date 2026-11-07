@@ -885,6 +885,18 @@ impl Storage for StorageAdapter {
             .await
     }
 
+    async fn work_board_receipt_members_at(
+        &self,
+        scope: &Scope,
+        cards: &[NodeId],
+        held: &[NodeId],
+        at: Snapshot,
+    ) -> Result<Vec<(NodeId, NodeId)>, StorageError> {
+        self.0
+            .work_board_receipt_members_at(scope, cards, held, at)
+            .await
+    }
+
     async fn work_receipts_metadata(
         &self,
         scope: &Scope,
@@ -4478,6 +4490,14 @@ mod tests {
         storage.ensure_work_receipt_schema().await.unwrap();
         let adapter = StorageAdapter(Arc::new(storage));
         crate::testing::assert_work_embedding_job_round_trip(&adapter).await;
+    }
+
+    #[tokio::test]
+    async fn the_ingest_adapter_forwards_receipt_membership_at_the_requested_pin() {
+        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        let adapter = StorageAdapter(Arc::new(storage));
+        crate::testing::assert_work_board_receipt_members_forwarded(&adapter).await;
     }
 
     #[test]

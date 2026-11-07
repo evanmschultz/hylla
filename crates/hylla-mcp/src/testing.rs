@@ -1004,6 +1004,18 @@ impl Storage for Faulty {
             .await
     }
 
+    async fn work_board_receipt_members_at(
+        &self,
+        scope: &Scope,
+        cards: &[NodeId],
+        held: &[NodeId],
+        at: Snapshot,
+    ) -> Result<Vec<(NodeId, NodeId)>, StorageError> {
+        self.inner
+            .work_board_receipt_members_at(scope, cards, held, at)
+            .await
+    }
+
     fn work_receipt_edges_at(
         &self,
         scope: &Scope,
@@ -1090,6 +1102,78 @@ impl Storage for Faulty {
     fn vector(&self) -> Option<&dyn VectorIndex> {
         self.inner.vector()
     }
+}
+
+/// Membership reads must preserve the caller's scope, selection and graph pin.
+pub(crate) async fn assert_work_board_receipt_members_forwarded(store: &dyn Storage) {
+    let artifact = ArtifactRef::new("hylla.work", "main").unwrap();
+    let scope = Scope::Artifact(artifact.clone());
+    let mut cards = Vec::new();
+    for (key, band) in [("membership-early", 1), ("membership-late", 2)] {
+        let node = Node {
+            core: hylla_model::NodeCore {
+                id: hylla_model::NodeIdBuilder::new(&artifact)
+                    .segment(key)
+                    .build(),
+                scope: scope.clone(),
+                kind: "work.card".into(),
+                name: key.into(),
+                ..Default::default()
+            },
+            version: hylla_model::SnapshotWindow::open(Snapshot::committed(band).unwrap()),
+            enrichment: None,
+        };
+        cards.push(node.core.id.clone());
+        store
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                nodes: vec![node],
+                edges: vec![],
+                evict_file_paths: vec![],
+            })
+            .await
+            .expect("real membership card");
+    }
+    for (band, expected) in [
+        (1, vec![(cards[0].clone(), cards[0].clone())]),
+        (2, cards.iter().map(|id| (id.clone(), id.clone())).collect()),
+    ] {
+        assert_eq!(
+            store
+                .work_board_receipt_members_at(
+                    &scope,
+                    &cards,
+                    &cards,
+                    Snapshot::committed(band).unwrap(),
+                )
+                .await
+                .expect("membership at the requested pin"),
+            expected,
+        );
+    }
+    let at = Snapshot::committed(2).unwrap();
+    assert!(
+        store
+            .work_board_receipt_members_at(&scope, &[], &cards, at)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        store
+            .work_board_receipt_members_at(&scope, &cards, &[], at)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let other = Scope::Artifact(ArtifactRef::new("hylla.work", "other").unwrap());
+    assert!(
+        store
+            .work_board_receipt_members_at(&other, &cards, &cards, at)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 /// Exercises durable job forwarding against a caller-owned real Work adapter.
@@ -1217,6 +1301,23 @@ mod tests {
         let mut faulty = Faulty::over(Arc::new(storage));
         faulty.nodes = Some(RowFault::Refuse("nodes"));
         assert_work_embedding_job_round_trip(&faulty).await;
+        let rows: Result<Vec<_>, _> =
+            futures::TryStreamExt::try_collect(faulty.nodes(NodeQuery::default())).await;
+        assert!(matches!(
+            rows,
+            Err(StorageError::ReadOnlyView { method: "nodes" })
+        ));
+    }
+
+    #[tokio::test]
+    async fn the_fault_wrapper_forwards_receipt_membership_with_a_row_fault_armed() {
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
+            .await
+            .unwrap();
+        storage.ensure_schema().await.unwrap();
+        let mut faulty = Faulty::over(Arc::new(storage));
+        faulty.nodes = Some(RowFault::Refuse("nodes"));
+        assert_work_board_receipt_members_forwarded(&faulty).await;
         let rows: Result<Vec<_>, _> =
             futures::TryStreamExt::try_collect(faulty.nodes(NodeQuery::default())).await;
         assert!(matches!(
