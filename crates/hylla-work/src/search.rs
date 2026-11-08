@@ -276,7 +276,8 @@ pub struct BoardSearchReport {
     pub not_matched: usize,
     /// Keyword index hits holding no query word in the card text itself,
     /// such as a word found only in stored metadata (author, ids); never
-    /// returned.
+    /// returned. Only the person's read carries this count: stored metadata
+    /// can hold what an agent may not see, and the person may see all of it.
     pub metadata_only_hits: usize,
     /// Pieces of text this search embedded before ranking.
     pub embedded_now: usize,
@@ -638,11 +639,16 @@ enum Compact {
 /// first costs most of a search with many hits. So the rows read follow the
 /// private text too. Reporting the whole read's figure on both reads would
 /// need the board's row and edge count, which no read gives without mapping
-/// every row; zero depends on nothing. Every other count is the same on
-/// both reads.
+/// every row; zero depends on nothing.
+///
+/// An agent's `metadata_only_hits` is zero too. Stored metadata can hold a
+/// name an agent may not see, so a count of hits found only there could tell
+/// the agent that hidden text holds the word. Only the person's read carries
+/// it. Every other count is the same on both reads.
 fn for_reader(req: &BoardSearch, mut page: BoardSearchPage) -> BoardSearchPage {
     if req.agent {
         page.report.board_rows_read = 0;
+        page.report.metadata_only_hits = 0;
     }
     page
 }
@@ -865,6 +871,9 @@ struct Piece {
     embed: Option<String>,
     /// The field a vector match reports.
     vector_field: MatchField,
+    /// The index holds names this piece's words never say, so this piece's
+    /// own score may not come from its index row.
+    hides_names: bool,
 }
 
 #[derive(Default)]
@@ -932,12 +941,14 @@ impl Board {
                     ],
                     embed: Some(joined(node.title.as_deref(), &node.body)),
                     vector_field: MatchField::Body,
+                    hides_names: false,
                 },
                 CardKind::RunStep => Piece {
                     card: idx,
                     fields: vec![(MatchField::StepKey, key.clone())],
                     embed: None,
                     vector_field: MatchField::StepKey,
+                    hides_names: false,
                 },
             };
             let mut waiting = false;
@@ -988,6 +999,7 @@ impl Board {
                             fields: vec![(MatchField::Attachment, file.body.clone())],
                             embed: None,
                             vector_field: MatchField::Attachment,
+                            hides_names: false,
                         },
                     ));
                 }
@@ -1067,6 +1079,9 @@ fn text_piece(card: usize, field: MatchField, node: &WorkNode) -> Piece {
         fields: vec![(field, joined(node.title.as_deref(), &node.body))],
         embed: Some(joined(node.title.as_deref(), &node.body)),
         vector_field: field,
+        hides_names: (node.body == crate::PRIVATE_RECIPIENTS_WORDS
+            && matches!(node.change, Some(crate::BoardChange::Recipients { .. })))
+            || !node.private_place_fields().is_empty(),
     }
 }
 
@@ -1746,6 +1761,13 @@ impl WorkGraph {
             if !board.cards[piece.card].kept {
                 continue;
             }
+            // bm25 scores the whole stored row, so a hidden name that
+            // matches would raise this score: it says nothing here.
+            let score = if piece.hides_names {
+                0.0
+            } else {
+                f64::from(found.score)
+            };
             let mut any = false;
             for (field, text) in &piece.fields {
                 let terms: Vec<String> = words(text).intersection(sought).cloned().collect();
@@ -1759,7 +1781,7 @@ impl WorkGraph {
                         via: MatchVia::Keyword,
                         field: *field,
                         node: found.id.clone(),
-                        score: f64::from(found.score),
+                        score,
                         terms,
                     },
                 );

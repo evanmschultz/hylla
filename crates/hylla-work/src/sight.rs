@@ -272,6 +272,48 @@ impl Sight {
         }
         Ok(cards)
     }
+
+    /// Whether the reader sees the stored node `id` at the pin `at`, its card's
+    /// column as `ahead`'s pending decisions leave it. This asks the store for
+    /// the one card that matters, so a write route checks an id it was given
+    /// without reading the board. A person's draft has no card to read: it is
+    /// theirs alone wherever it was written for. A column's order row hangs on no
+    /// card either, and its id names its column, so a private column's row is as
+    /// private as the cards it lists.
+    ///
+    /// Named limit: any other row on no card (a notice, a run, a branch, a column's
+    /// own row, a public column's order row) counts as seen, so a route naming one
+    /// says it exists and what kind it is. Such a row is no one's card.
+    ///
+    /// # Errors
+    /// A malformed card row, or storage failure.
+    pub async fn sees_stored(
+        &self,
+        work: &WorkGraph,
+        ahead: &DecisionsAhead,
+        id: &NodeId,
+        at: Snapshot,
+    ) -> Result<bool, WorkError> {
+        if WorkNodeKind::of_id(id) == Some(WorkNodeKind::Draft) {
+            return Ok(self.reader == Reader::Person);
+        }
+        if WorkNodeKind::of_id(id) == Some(WorkNodeKind::Order) {
+            let column = self.private.iter().find(|column| {
+                work.id_for(WorkNodeKind::Order, &crate::order_key(column))
+                    .is_ok_and(|order| order == *id)
+            });
+            return Ok(self.sees_place(Place::Card {
+                column: column.map(String::as_str),
+            }));
+        }
+        let Some(card) = work.holding_card_at(id, at).await? else {
+            return Ok(self.sees_place(Place::Card { column: None }));
+        };
+        let column = work.card_at(&card, at).await?.and_then(|row| row.column);
+        Ok(self.sees_place(Place::Card {
+            column: ahead.column_of(&card, column.as_deref()),
+        }))
+    }
 }
 
 /// What the attachment `id` is attached to at `at`, from its edge alone.
