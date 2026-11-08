@@ -117,6 +117,8 @@ fn native_service(launch_identity: &str, requested_service: &str) -> String {
             launch_identity.len()
         )
     } else {
+        // Explicit encoded test names remain valid production requests; release decision:
+        // card keychain-test-service-name-collision-edge-2026-11-08.
         requested_service.to_owned()
     }
 }
@@ -408,7 +410,7 @@ mod keychain_tests {
     fn native_service_routes_exact_terax_ai_request() {
         assert_eq!(
             native_service("app.hylla.test.slot0", "terax-ai"),
-            "19:app.hylla.test.slot0:terax-ai"
+            "20:app.hylla.test.slot0:terax-ai"
         );
     }
 
