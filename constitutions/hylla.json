@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "b37ced395760b01042973f027bfead60d73fa74638ae0ba5d3212f1bd3e60f28",
+  "digest": "85f70e2dbe311e800d9ad888d04d2192877f67945a54291db896a4a6e55820ea",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -172,6 +172,12 @@
           "title": "shared: the almanac is not used",
           "body": "The almanac is not used. Do not read, search, update or cite it: neither the nested code almanac nor the Almanac column cards. To locate code, use graphify, then read the current bytes. A loaded rule or file that still says to use it is overruled until it is fixed. Do not delete almanac cards: removal waits on the developer's word.\n\nSource: developer, 2026-11-03, relayed on order-stop-using-almanac-2026-11-04: \"tell ALL agents to stop using alamanac and make sure their handoffs make that clear, and fix the constitutions and everything mentioning it!\"",
           "source": "card constitution-shared-almanac-edits-draft; order-stop-using-almanac-2026-11-04"
+        },
+        {
+          "id": "shared-everything-works-under-load",
+          "title": "shared: everything works under load",
+          "body": "Everything works under load. A test that fails under load is a bug in the code or the test. Rerun that one test once; if it fails again, fix the code or the test. Never raise a timeout or wait for a quiet machine.",
+          "source": "developer, 2026-11-08 08:33, relayed by orch on order-land-wip-then-system-fixes-2026-11-08; replaces test-retry-only-a-measured-load-timeout"
         }
       ]
     },
@@ -387,12 +393,6 @@
           "title": "test: run the tiers the change actually reaches",
           "body": "Use one change/consumer map with transitive edges. Unknown paths run all; name each skipped tier and reason. Derive reach from executable workflow/xtask definitions.\n\nFE-only first proves no Rust changed, yet reaches real app/backend/e2e. Workspace compile does not replace excluded Tauri/mobile/native, doctest, browser or separate FE projects.\n\nRequired related children: exact-tree preflight/verdict and honest skips/prerequisites.\n\nSource: gate change map/hosted gaps; DL-715/719.",
           "source": "card skill-test-gates-draft; DL-715, DL-719"
-        },
-        {
-          "id": "test-retry-only-a-measured-load-timeout",
-          "title": "test: retry only a measured load timeout",
-          "body": "Only a load timeout may rerun by exact test id, alone, twice. Both reruns must pass; keep the original failure and name reruns in the verdict. Wrong values are failures, not retry candidates. Every flake becomes owned work and is fixed; never raise timeout to erase it.\n\nRe-measure shared load causes before claiming an individual product fault cleared. Waiting for admitted heavy work is not success or permission to abandon the agent.\n\nSource: DL-600/602; gate “A LOAD FLAKE”; DL-704; current flow owner decisions.",
-          "source": "card skill-test-flakes-draft; DL-600, DL-602, DL-704"
         },
         {
           "id": "test-preserve-fresh-g12-identity-and-audit-proof",
