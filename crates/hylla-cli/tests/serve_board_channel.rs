@@ -176,7 +176,10 @@ async fn delivery_policy_column_excluded_prefix_keeps_pagination_and_move_restor
     );
     let output = &pending["result"]["structuredContent"];
     assert_eq!(
-        output["items"].as_array().expect("items").len(),
+        output["items"]
+            .as_array()
+            .unwrap_or_else(|| panic!("pending items missing: {pending}"))
+            .len(),
         1,
         "{pending}"
     );
