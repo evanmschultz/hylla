@@ -400,7 +400,8 @@ export function declaredScratchRoot(
     );
   };
   if (raw === "") refuse(`${SCRATCH_ROOT_VAR} is empty`);
-  if (!path.isAbsolute(raw)) refuse(`${SCRATCH_ROOT_VAR}=${raw} is not absolute`);
+  if (!path.isAbsolute(raw))
+    refuse(`${SCRATCH_ROOT_VAR}=${raw} is not absolute`);
   let real = "";
   try {
     real = realpathSync(raw);

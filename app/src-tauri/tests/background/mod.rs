@@ -513,15 +513,24 @@ pub fn site(binary: &str, test: &str, n: u32) -> Site {
 pub fn declared_scratch_root(raw: &std::ffi::OsStr) -> Result<PathBuf, String> {
     let raw = Path::new(raw);
     if !raw.is_absolute() {
-        return Err(format!("CASCADE_SCRATCH_ROOT={} is not absolute", raw.display()));
+        return Err(format!(
+            "CASCADE_SCRATCH_ROOT={} is not absolute",
+            raw.display()
+        ));
     }
     let real = std::fs::canonicalize(raw)
         .map_err(|e| format!("CASCADE_SCRATCH_ROOT={}: {e}", raw.display()))?;
     if real == Path::new("/") {
-        return Err(format!("CASCADE_SCRATCH_ROOT={} resolves to /", raw.display()));
+        return Err(format!(
+            "CASCADE_SCRATCH_ROOT={} resolves to /",
+            raw.display()
+        ));
     }
     if !real.is_dir() {
-        return Err(format!("CASCADE_SCRATCH_ROOT={} is not a directory", raw.display()));
+        return Err(format!(
+            "CASCADE_SCRATCH_ROOT={} is not a directory",
+            raw.display()
+        ));
     }
     let marker = real.join(".hylla-scratch-root");
     let meta = std::fs::symlink_metadata(&marker)

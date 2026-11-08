@@ -217,4 +217,3 @@ describe.skip("self-pair.sh", () => {
     expect(calls).toBe("");
   }, 30_000);
 });
-
