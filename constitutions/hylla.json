@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "85f70e2dbe311e800d9ad888d04d2192877f67945a54291db896a4a6e55820ea",
+  "digest": "af0c2f9e65593be6caec7f2b1b0d50b4664abe3cda5efdf7c020a348a3318dd4",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -175,9 +175,15 @@
         },
         {
           "id": "shared-everything-works-under-load",
-          "title": "shared: everything works under load",
-          "body": "Everything works under load. A test that fails under load is a bug in the code or the test. Rerun that one test once; if it fails again, fix the code or the test. Never raise a timeout or wait for a quiet machine.",
-          "source": "developer, 2026-11-08 08:33, relayed by orch on order-land-wip-then-system-fixes-2026-11-08; replaces test-retry-only-a-measured-load-timeout"
+          "title": "shared: a failing test means we built something wrong",
+          "body": "Test only what changed. A failing test means we built something wrong, even under load; look for that first (for example, a call that reads the whole board). Rerun a test only if it timed out, once, alone, and still suspect the code. Never raise a timeout or wait for a quiet machine.",
+          "source": "developer, 2026-11-08 08:33 and 08:58, recorded on ruling-chat-0833-0858-tooling-load-worktrunk-2026-11-08; replaces test-retry-only-a-measured-load-timeout"
+        },
+        {
+          "id": "shared-build-what-a-good-engineer-would",
+          "title": "shared: build what a good engineer would",
+          "body": "Use Rust best practice and Matt Pocock's skills; never build what a good engineer would not.",
+          "source": "developer, 2026-11-08 08:58, recorded on ruling-chat-0833-0858-tooling-load-worktrunk-2026-11-08"
         }
       ]
     },
