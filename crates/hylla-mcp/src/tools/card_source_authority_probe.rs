@@ -4638,8 +4638,34 @@ async fn write_route_approved_by_answers_alike_for_a_receipt_on_a_private_card()
         .expect("receipt")
         .node
         .id;
-    assert_private_row_reads_as_missing(&rig, &orch, "ackedcard", &of_card).await;
-    assert_private_row_reads_as_missing(&rig, &orch, "ackedline", &of_line).await;
+    let never = rig
+        .witness
+        .id_for(WorkNodeKind::Answer, "neverusedapproval")
+        .expect("id");
+    let missing = approved_by_reply(&orch, &never).await;
+    for (key, item, receipt) in [("ackedcard", card, of_card), ("ackedline", line, of_line)] {
+        for private in [false, true] {
+            if private {
+                person.move_to(key, "drafts").await;
+            }
+            let stored = rig
+                .witness
+                .receipts_of(std::slice::from_ref(&item))
+                .await
+                .expect("receipt metadata");
+            let rows = &stored[&item];
+            assert_eq!(rows.len(), 1, "{key}: {rows:?}");
+            assert_eq!(rows[0].id, receipt);
+            assert_eq!(rows[0].item, item);
+            assert_eq!(rows[0].to, AGENT);
+            assert_eq!(rows[0].stage, hylla_work::ReceiptStage::Received);
+            assert_eq!(
+                approved_by_reply(&orch, &receipt).await,
+                missing,
+                "metadata receipt {receipt}, private={private}"
+            );
+        }
+    }
 }
 
 /// A draft is the person's alone wherever it was written for, so it reads as missing

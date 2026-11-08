@@ -1978,10 +1978,10 @@ mod tests {
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let writes = self.writes.clone();
             let closing = self.closed.is_some();
-            if attempt > 0 {
-                if let Some(closed) = &self.closed {
-                    closed.notify_one();
-                }
+            if attempt > 0
+                && let Some(closed) = &self.closed
+            {
+                closed.notify_one();
             }
             async move {
                 if attempt == 0 {
@@ -4019,7 +4019,7 @@ mod tests {
         assert_eq!(events[0].meta["action"], "moved");
         assert_eq!(
             events[0].content,
-            "developer changed idea \"An idea\":\nMoved from Drafts to Ready.\n\nAn idea\nthe draft text"
+            "developer changed idea \"An idea\":\nMoved to Ready.\n\nAn idea\nthe draft text"
         );
         let reveal = events[0].item.clone();
         let mut replay = Watcher::start(channel(None), Arc::clone(&work), Some(settings.clone()));

@@ -314,17 +314,19 @@ pub(crate) struct Faulty {
     /// Missing metadata at an unchanged pin must remain a loud adapter failure.
     pub(crate) missing_metadata_capture: std::sync::Mutex<Option<usize>>,
     /// One selected atomic capture can wait for a second connection's commit.
-    pub(crate) before_metadata_capture: std::sync::Mutex<
-        Option<(
-            usize,
-            futures::future::BoxFuture<'static, Result<(), StorageError>>,
-        )>,
-    >,
+    pub(crate) before_metadata_capture: MetadataCaptureGate,
 }
 
 /// A call armed by a test and taken by the first read that reaches it, so the
 /// call's own reads never run it again.
 pub(crate) type OneShot = std::sync::Mutex<Option<futures::future::BoxFuture<'static, ()>>>;
+
+type MetadataCaptureGate = std::sync::Mutex<
+    Option<(
+        usize,
+        futures::future::BoxFuture<'static, Result<(), StorageError>>,
+    )>,
+>;
 
 async fn run_one_shot(armed: &OneShot) {
     let call = armed
