@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use common::{MCP, World, document, git_init, write_document};
+use common::{World, document, git_init, write_document};
 use hylla_agent_launch::constitution::{Rule, Skill, content_digest};
 use hylla_agent_launch::{Environment, LaunchError, Mode, new_agent, prepare, worktree_add};
 
@@ -335,9 +335,12 @@ fn a_home_loads_its_own_rules_hooks_servers_and_skills_and_none_from_its_worktre
             .contains("echo home"),
         "the home's settings were not copied from the declared file"
     );
-    assert_eq!(
-        std::fs::read_to_string(home.join("mcp.json")).expect("home mcp"),
-        MCP
+    let mcp: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(home.join("mcp.json")).expect("home mcp"))
+            .expect("mcp json");
+    assert!(
+        mcp["mcpServers"].get(HOME_SERVER).is_some(),
+        "the start minted the home's board server: {mcp}"
     );
 
     let out = live.run(&argv, &[], ASK, &home, "isolation");

@@ -1,6 +1,6 @@
-//! One board post from the compaction hook: the board's MCP server, as the home's mcp.json
-//! declares it, started for one tool call over stdio and stopped again. One attempt, bounded by
-//! one timeout, so a board that is down or hung never holds the agent up.
+//! One board post from the compaction hook: a gated board session minted for the launcher's own
+//! name, started for one tool call over stdio and stopped again. One attempt, the mint included,
+//! bounded by one timeout, so a board that is down or hung never holds the agent up.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::error::BoardError;
-use crate::record::{AgentRecord, Level, MCP_FILE, Post};
+use crate::gate::{self, MintRequest};
+use crate::record::{AgentRecord, Level, Post};
 
 /// Who the post writes as.
 const AUTHOR: &str = "launcher";
@@ -88,32 +89,76 @@ pub fn post(
             }),
         )
     };
-    let outcome = declared_server(&home.join(MCP_FILE), &record.board_server).and_then(|server| {
-        call_tool(
-            &server,
-            home,
-            tool,
-            arguments,
-            Duration::from_secs(record.board_timeout_secs),
-        )
-    });
+    let timeout = Duration::from_secs(record.board_timeout_secs);
+    let (outcome, cleanup) = gated_call(home, record, tool, arguments, timeout);
     Some(Post {
         tool: tool.to_owned(),
         card_key: key.to_owned(),
         posted: outcome.is_ok(),
         error: outcome.err().map(|e| e.to_string()),
+        cleanup_error: cleanup.err().map(|e| e.to_string()),
     })
+}
+
+/// Mints the hook's own session, the board ceiling bound to the launcher's name, so every post is
+/// authored by the launcher and passes through the gate; makes the call; and removes the run dir
+/// the mint made. The mint and the call share one deadline. The run dir's removal is reported
+/// apart, so a post the board took is never counted as failed.
+///
+/// Two agents compacting at once both mint the launcher's name, and the board refuses the second
+/// while the first is live, so that post fails loudly: a rare edge, card
+/// compactwarn-rare-edges-2026-11-08.
+fn gated_call(
+    home: &Path,
+    record: &AgentRecord,
+    tool: &str,
+    arguments: Value,
+    timeout: Duration,
+) -> (Result<(), BoardError>, Result<(), BoardError>) {
+    let Some(deadline) = Instant::now().checked_add(timeout) else {
+        return (
+            Err(BoardError::TimeoutTooLong {
+                secs: timeout.as_secs(),
+            }),
+            Ok(()),
+        );
+    };
+    let minted = gate::check_program(record.hylla_program.as_std_path()).and_then(|program| {
+        gate::mint(
+            MintRequest {
+                program: &program,
+                data_dir: record.hylla_data_dir.as_deref(),
+                cwd: home,
+                ceiling: gate::HOOK_CEILING,
+                channel: gate::LAUNCHER_CHANNEL,
+                server_name: &record.board_server,
+            },
+            deadline,
+        )
+    });
+    let minted = match minted {
+        Ok(minted) => minted,
+        Err(e) => return (Err(e.into()), Ok(())),
+    };
+    let outcome = call_tool(
+        &minted.server,
+        home,
+        tool,
+        arguments,
+        deadline,
+        timeout.as_secs(),
+    );
+    let cleanup = gate::remove_run_dir(&minted.run_dir, &minted.data_root, gate::LAUNCHER_CHANNEL)
+        .map_err(Into::into);
+    (outcome, cleanup)
 }
 
 /// The MCP protocol version the hook asks for.
 const PROTOCOL_VERSION: &str = "2025-11-25";
-/// The flag that binds a serve to a session's channel. The hook's serve only writes, and a
-/// channel it held would be taken from the agent's own session.
-const CHANNEL_FLAG: &str = "--board-channel";
 /// How long a server that has answered gets to exit by itself before it is stopped.
 const EXIT_GRACE: Duration = Duration::from_secs(2);
 
-/// One server as mcp.json declares it.
+/// One server as an mcp.json entry declares it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Server {
     pub command: String,
@@ -121,104 +166,18 @@ pub struct Server {
     pub env: BTreeMap<String, String>,
 }
 
-/// The server `name` in the standard `{"mcpServers": {name: {command, args, env}}}` config, its
-/// channel flag removed.
-pub fn declared_server(mcp: &Path, name: &str) -> Result<Server, BoardError> {
-    let bytes = match std::fs::read(mcp) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(BoardError::NoMcpConfig {
-                path: mcp.to_owned(),
-            });
-        }
-        Err(source) => {
-            return Err(BoardError::McpConfigRead {
-                path: mcp.to_owned(),
-                source,
-            });
-        }
-    };
-    let config: Value =
-        serde_json::from_slice(&bytes).map_err(|source| BoardError::McpConfigNotJson {
-            path: mcp.to_owned(),
-            source,
-        })?;
-    let entry = config
-        .get("mcpServers")
-        .and_then(|servers| servers.get(name))
-        .ok_or_else(|| BoardError::ServerNotDeclared {
-            path: mcp.to_owned(),
-            server: name.to_owned(),
-        })?;
-    let shape = || BoardError::ServerShape {
-        path: mcp.to_owned(),
-        server: name.to_owned(),
-    };
-    let command = entry
-        .get("command")
-        .and_then(Value::as_str)
-        .filter(|c| !c.is_empty())
-        .ok_or_else(shape)?
-        .to_owned();
-    let args = match entry.get("args") {
-        None => Vec::new(),
-        Some(Value::Array(items)) => items
-            .iter()
-            .map(|a| a.as_str().map(str::to_owned).ok_or_else(shape))
-            .collect::<Result<_, _>>()?,
-        Some(_) => return Err(shape()),
-    };
-    let env = match entry.get("env") {
-        None => BTreeMap::new(),
-        Some(Value::Object(vars)) => vars
-            .iter()
-            .map(|(k, v)| {
-                v.as_str()
-                    .map(|v| (k.clone(), v.to_owned()))
-                    .ok_or_else(shape)
-            })
-            .collect::<Result<_, _>>()?,
-        Some(_) => return Err(shape()),
-    };
-    Ok(Server {
-        command,
-        args: without_channel(args),
-        env,
-    })
-}
-
-/// `args` with every channel flag and its value removed, in both the spaced and the `=` form.
-pub fn without_channel(args: Vec<String>) -> Vec<String> {
-    let mut kept = Vec::with_capacity(args.len());
-    let mut args = args.into_iter();
-    while let Some(arg) = args.next() {
-        if arg == CHANNEL_FLAG {
-            args.next();
-        } else if !arg
-            .strip_prefix(CHANNEL_FLAG)
-            .is_some_and(|rest| rest.starts_with('='))
-        {
-            kept.push(arg);
-        }
-    }
-    kept
-}
-
 /// Starts `server` in `cwd`, makes one `tools/call` of `tool` with `arguments`, and stops the
-/// server. The whole exchange, the server's start included, must finish within `timeout`; a
-/// server that has not answered by then is killed.
+/// server. The whole exchange, the server's start included, must finish by `deadline`; a server
+/// that has not answered by then is killed. `secs` is the bound a timeout names.
 pub fn call_tool(
     server: &Server,
     cwd: &Path,
     tool: &str,
     arguments: Value,
-    timeout: Duration,
+    deadline: Instant,
+    secs: u64,
 ) -> Result<(), BoardError> {
-    let deadline = Instant::now()
-        .checked_add(timeout)
-        .ok_or(BoardError::TimeoutTooLong {
-            secs: timeout.as_secs(),
-        })?;
+    let timeout = Duration::from_secs(secs);
     let mut command = Command::new(&server.command);
     // Its own process group, so a stop reaches what a wrapper script started as well as the
     // wrapper. The hook entry's own timeout is set above this post's bound, so the hook, not
@@ -402,7 +361,7 @@ fn reap(child: &mut Child, answered: bool, deadline: Instant) {
 }
 
 /// Kills every process in group `pgid`. std has no group signal, so this runs `kill`.
-fn kill_group(pgid: u32) {
+pub(crate) fn kill_group(pgid: u32) {
     // Best effort: a group already gone, or no `kill` to run, leaves only the direct kill after.
     let _ = Command::new("kill")
         .args(["-s", "KILL", "--", &format!("-{pgid}")])

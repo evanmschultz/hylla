@@ -4,7 +4,7 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use common::{MCP, SETTINGS, World, clean_env, document, git_init, rule, touch, write_document};
+use common::{SETTINGS, World, clean_env, document, git_init, rule, touch, write_document};
 use hylla_agent_launch::constitution::{content_digest, sha256, shared_md, skill_md};
 use hylla_agent_launch::{
     AgentRecord, Environment, LaunchError, Level, Mode, Notice, Stamp, State, agents_md, compacted,
@@ -34,7 +34,7 @@ fn new_writes_exactly_the_home_files() {
     let home = new_agent(
         &w.place(),
         &clean_env(),
-        w.spec("o1", "orch", &["test", "plan"]),
+        w.spec("o1", "planner", &["test", "plan"]),
         &w.exe,
     )
     .unwrap();
@@ -48,7 +48,7 @@ fn new_writes_exactly_the_home_files() {
          \n# Orch\n\nOrch index.\n\n## Title orch-a\n\nBody orch-a\n",
         "AGENTS.md is the shared constitution, then the role's"
     );
-    assert_eq!(agents, agents_md(&doc, "orch"));
+    assert_eq!(agents, agents_md(&doc, "planner"));
     let mut skills: Vec<String> = std::fs::read_dir(home.join(".claude/skills"))
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
@@ -71,14 +71,17 @@ fn new_writes_exactly_the_home_files() {
         std::fs::read_to_string(home.join(".claude/settings.json")).unwrap(),
         SETTINGS
     );
-    assert_eq!(std::fs::read_to_string(home.join("mcp.json")).unwrap(), MCP);
+    assert!(
+        !home.join("mcp.json").exists(),
+        "the MCP config is minted at start, never copied"
+    );
 
     let r = record(&home);
     assert_eq!(
         r,
         AgentRecord {
             name: "o1".into(),
-            role: "orch".into(),
+            role: "planner".into(),
             project: "hylla".into(),
             source: w.source.clone().try_into().unwrap(),
             skills: vec!["test".into(), "plan".into()],
@@ -93,6 +96,8 @@ fn new_writes_exactly_the_home_files() {
                 .into(),
             board_server: "hylla_board".into(),
             board_timeout_secs: 20,
+            hylla_program: w.hylla.clone().try_into().unwrap(),
+            hylla_data_dir: Some(w.data_dir.clone().try_into().unwrap()),
         }
     );
     assert_eq!(state(&home), State::default());
@@ -164,7 +169,7 @@ fn generated_files_carry_no_source_or_rule_id_while_the_document_does() {
     let home = new_agent(
         &w.place(),
         &clean_env(),
-        w.spec("o1", "orch", &["build", "test", "plan"]),
+        w.spec("o1", "planner", &["build", "test", "plan"]),
         &w.exe,
     )
     .unwrap()
@@ -206,33 +211,33 @@ fn new_refuses_each_bad_declaration_by_its_variant_beside_an_accepted_control() 
         LaunchError::UnknownRole { role, .. } if role == "ghost"
     ));
     assert!(matches!(
-        refuse(w.spec("x1", "orch", &["ghost"])),
+        refuse(w.spec("x1", "planner", &["ghost"])),
         LaunchError::UnknownSkill { skill } if skill == "ghost"
     ));
-    match refuse(w.spec("x1", "orch", &["build"])) {
+    match refuse(w.spec("x1", "planner", &["build"])) {
         LaunchError::MissingRequiredSkills { missing } => {
             assert_eq!(missing, [("build".to_owned(), "test".to_owned())]);
         }
         other => panic!("{other}"),
     }
-    match refuse(w.spec("x1", "orch", &["build", "test"])) {
+    match refuse(w.spec("x1", "planner", &["build", "test"])) {
         LaunchError::MissingRequiredSkills { missing } => {
             assert_eq!(missing, [("test".to_owned(), "plan".to_owned())]);
         }
         other => panic!("{other}"),
     }
     assert!(matches!(
-        refuse(w.spec("X1", "orch", &[])),
+        refuse(w.spec("X1", "planner", &[])),
         LaunchError::BadName { .. }
     ));
-    let mut zero = w.spec("x1", "orch", &[]);
+    let mut zero = w.spec("x1", "planner", &[]);
     zero.compaction_warn = 0;
     assert!(matches!(refuse(zero), LaunchError::BadCompactionWarn));
-    let mut zero = w.spec("x1", "orch", &[]);
+    let mut zero = w.spec("x1", "planner", &[]);
     zero.compaction_alarm = 0;
     assert!(matches!(refuse(zero), LaunchError::BadCompactionAlarm));
     for (warn, alarm) in [(3, 3), (4, 3)] {
-        let mut s = w.spec("x1", "orch", &[]);
+        let mut s = w.spec("x1", "planner", &[]);
         (s.compaction_warn, s.compaction_alarm) = (warn, alarm);
         assert!(matches!(
             refuse(s),
@@ -240,7 +245,7 @@ fn new_refuses_each_bad_declaration_by_its_variant_beside_an_accepted_control() 
                 if (w2, a2) == (warn, alarm)
         ));
     }
-    let mut flag = w.spec("x1", "orch", &[]);
+    let mut flag = w.spec("x1", "planner", &[]);
     flag.restart_prompt = Some("--continue".into());
     assert!(matches!(refuse(flag), LaunchError::BadRestartPrompt));
 
@@ -248,24 +253,46 @@ fn new_refuses_each_bad_declaration_by_its_variant_beside_an_accepted_control() 
     std::fs::write(&not_json, "{not json").unwrap();
     let array = w.base().join("array.json");
     std::fs::write(&array, "[]").unwrap();
-    let mut s = w.spec("x1", "orch", &[]);
+    let mut s = w.spec("x1", "planner", &[]);
     s.settings = not_json.clone();
     assert!(matches!(refuse(s), LaunchError::SettingsNotJson { .. }));
-    let mut s = w.spec("x1", "orch", &[]);
+    let mut s = w.spec("x1", "planner", &[]);
     s.settings = array.clone();
     assert!(matches!(refuse(s), LaunchError::SettingsNotObject { .. }));
-    let mut s = w.spec("x1", "orch", &[]);
+    let mut s = w.spec("x1", "planner", &[]);
     s.mcp_config = not_json;
     assert!(matches!(refuse(s), LaunchError::McpConfigNotJson { .. }));
-    let mut s = w.spec("x1", "orch", &[]);
+    let mut s = w.spec("x1", "planner", &[]);
     s.mcp_config = w.settings.clone();
     assert!(matches!(refuse(s), LaunchError::McpConfigShape { .. }));
+    let two = w.base().join("two-servers.json");
+    std::fs::write(
+        &two,
+        r#"{"mcpServers": {"hylla_board": {"command": "x"}, "github": {"command": "x"}}}"#,
+    )
+    .unwrap();
+    let mut s = w.spec("x1", "planner", &[]);
+    s.mcp_config = two;
+    assert!(matches!(
+        refuse(s),
+        LaunchError::McpServerNotGated { server, .. } if server == "github"
+    ));
+    assert!(matches!(
+        refuse(w.spec("x1", "orch", &[])),
+        LaunchError::NoCeiling { role } if role == "orch"
+    ));
+    let mut s = w.spec("x1", "planner", &[]);
+    s.hylla_program = w.base().join("absent");
+    assert!(matches!(
+        refuse(s),
+        LaunchError::Mint(hylla_agent_launch::MintError::BadProgram { .. })
+    ));
 
     let mut bad_doc = document();
     bad_doc.skills[0].rules[0].body.push('!');
     let tampered = w.base().join("tampered");
     write_document(&tampered, &bad_doc);
-    let mut s = w.spec("x1", "orch", &[]);
+    let mut s = w.spec("x1", "planner", &[]);
     s.source = tampered;
     assert!(matches!(refuse(s), LaunchError::Document(_)));
 
@@ -273,11 +300,11 @@ fn new_refuses_each_bad_declaration_by_its_variant_beside_an_accepted_control() 
     new_agent(
         &place,
         &env,
-        w.spec("x1", "orch", &["build", "test", "plan"]),
+        w.spec("x1", "planner", &["build", "test", "plan"]),
         &w.exe,
     )
     .expect("the control is accepted");
-    let mut close = w.spec("x2", "orch", &[]);
+    let mut close = w.spec("x2", "planner", &[]);
     (close.compaction_warn, close.compaction_alarm) = (3, 4);
     new_agent(&place, &env, close, &w.exe).expect("an alarm one above the warn is accepted");
     assert!(matches!(
@@ -515,7 +542,7 @@ fn worktrees_are_added_dropped_and_reattached_in_order() {
     restart.push("--".into());
     restart.push(record(&home).restart_prompt);
     assert_eq!(start(&w, "b1", Mode::Restart, &[]).unwrap(), restart);
-    assert_eq!(state(&home), State::default());
+    assert_eq!(state(&home).compactions, 0);
     assert!(!home.join(".launcher/notice.json").exists());
 
     let (shown, shown_argv) = show(&w.place(), "b1", Mode::Restart, "claude").unwrap();
@@ -539,7 +566,7 @@ fn start_rewrites_generated_files_from_the_current_document() {
     let home = new_agent(
         &w.place(),
         &clean_env(),
-        w.spec("o1", "orch", &["plan"]),
+        w.spec("o1", "planner", &["plan"]),
         &w.exe,
     )
     .unwrap();
@@ -550,7 +577,7 @@ fn start_rewrites_generated_files_from_the_current_document() {
     write_document(&w.source, &doc);
     start(&w, "o1", Mode::Start, &[]).unwrap();
     let agents = std::fs::read_to_string(home.join("AGENTS.md")).unwrap();
-    assert_eq!(agents, agents_md(&doc, "orch"));
+    assert_eq!(agents, agents_md(&doc, "planner"));
     assert!(agents.contains("## Title shared-b"), "{agents}");
     let plan = std::fs::read_to_string(home.join(".claude/skills/plan/SKILL.md")).unwrap();
     assert_eq!(plan, skill_md_light(&doc.skills[2]));
@@ -570,7 +597,7 @@ fn a_hand_edited_generated_file_is_refused_and_left_as_it_is() {
     let home = new_agent(
         &w.place(),
         &clean_env(),
-        w.spec("o1", "orch", &["plan"]),
+        w.spec("o1", "planner", &["plan"]),
         &w.exe,
     )
     .unwrap();
@@ -647,7 +674,9 @@ fn compacted_warns_once_at_the_warn_count_and_alarms_once_at_the_alarm_count() {
     );
 
     start(&w, "b1", Mode::Restart, &[]).unwrap();
-    assert_eq!(state(&home), State::default());
+    let after = state(&home);
+    assert_eq!((after.compactions, after.card_key), (0, None));
+    assert!(after.run_dir.is_some(), "the restart's own run is kept");
     assert!(!notice_path.exists(), "restart clears the notice");
     assert_eq!(once().level, Level::None, "and the count starts again");
 
@@ -674,7 +703,7 @@ fn skill_dir(w: &World, name: &str) -> PathBuf {
 fn a_skill_folder_is_copied_whole_and_follows_its_source() {
     let w = World::new();
     let src = skill_dir(&w, "drain");
-    let mut spec = w.spec("o1", "orch", &["plan"]);
+    let mut spec = w.spec("o1", "planner", &["plan"]);
     spec.skill_dirs = vec![src.clone()];
     let home = new_agent(&w.place(), &clean_env(), spec, &w.exe)
         .unwrap()
@@ -742,7 +771,7 @@ fn skill_folders_are_refused_on_a_taken_name_or_no_skill_md_beside_accepted_cont
     let place = w.place();
     let env = clean_env();
     let with = |name: &str, skills: &[&str], dirs: Vec<PathBuf>| {
-        let mut spec = w.spec(name, "orch", skills);
+        let mut spec = w.spec(name, "planner", skills);
         spec.skill_dirs = dirs;
         new_agent(&place, &env, spec, &w.exe)
     };
@@ -818,7 +847,7 @@ fn skill_folders_are_refused_on_a_taken_name_or_no_skill_md_beside_accepted_cont
 /// An agent `o1` with the skill folder `drain`, and the home's path.
 fn agent_with_drain(w: &World) -> (PathBuf, PathBuf) {
     let src = skill_dir(w, "drain");
-    let mut spec = w.spec("o1", "orch", &[]);
+    let mut spec = w.spec("o1", "planner", &[]);
     spec.skill_dirs = vec![src.clone()];
     let home = new_agent(&w.place(), &clean_env(), spec, &w.exe)
         .unwrap()
@@ -932,7 +961,7 @@ fn a_user_only_skill_keeps_its_flag_in_the_home() {
     let home = new_agent(
         &w.place(),
         &clean_env(),
-        w.spec("o1", "orch", &["plan"]),
+        w.spec("o1", "planner", &["plan"]),
         &w.exe,
     )
     .unwrap();

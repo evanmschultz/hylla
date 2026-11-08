@@ -77,6 +77,45 @@ pub enum LaunchError {
     },
     #[error("the MCP config {path} is not a JSON object with an mcpServers object")]
     McpConfigShape { path: PathBuf },
+    #[error(
+        "the MCP config {path} declares {server:?}; only the board server {board:?} is served, \
+         through the lagom gate"
+    )]
+    McpServerNotGated {
+        path: PathBuf,
+        server: String,
+        board: String,
+    },
+    #[error(
+        "the MCP config {path} gives {server:?} the env {name:?}; only {var} is read from it, \
+         and it must be an absolute path"
+    )]
+    McpServerEnv {
+        path: PathBuf,
+        server: String,
+        name: String,
+        var: &'static str,
+    },
+    #[error(
+        "role {role:?} has no lagom ceiling (builder, planner, researcher have one); the launcher \
+         does not start it"
+    )]
+    NoCeiling { role: String },
+    #[error(
+        "the declared argument {arg:?} uses {flag}, which would let an MCP server past the lagom \
+         gate"
+    )]
+    ArgReachesMcp { arg: String, flag: &'static str },
+    #[error(
+        "the record in {home} names the agent {recorded:?}, not {name:?}; make the agent again"
+    )]
+    RecordNameChanged {
+        home: PathBuf,
+        name: String,
+        recorded: String,
+    },
+    #[error(transparent)]
+    Mint(#[from] MintError),
     #[error("the agent home {home} is inside the git repo at {git_dir}; its rules would load")]
     HomeInsideRepo { home: PathBuf, git_dir: PathBuf },
     #[error("running git in {dir}: {source}")]
@@ -146,25 +185,8 @@ pub enum LaunchError {
 pub enum BoardError {
     #[error("the board post timeout of {secs} s is too long to keep time for")]
     TimeoutTooLong { secs: u64 },
-    #[error("no MCP config at {path}")]
-    NoMcpConfig { path: PathBuf },
-    #[error("reading the MCP config {path}: {source}")]
-    McpConfigRead {
-        path: PathBuf,
-        source: std::io::Error,
-    },
-    #[error("the MCP config {path} is not JSON: {source}")]
-    McpConfigNotJson {
-        path: PathBuf,
-        source: serde_json::Error,
-    },
-    #[error("the MCP config {path} declares no server {server:?}")]
-    ServerNotDeclared { path: PathBuf, server: String },
-    #[error(
-        "the MCP config {path} declares {server:?} without a command, or with args or env that \
-         are not strings"
-    )]
-    ServerShape { path: PathBuf, server: String },
+    #[error(transparent)]
+    Mint(#[from] MintError),
     #[error("starting {command}: {source}")]
     Spawn {
         command: String,
@@ -182,6 +204,42 @@ pub enum BoardError {
     Rpc { method: String, error: String },
     #[error("{tool} failed: {text}")]
     Tool { tool: String, text: String },
+}
+
+/// Every way minting the gated board server, or removing a run dir, fails.
+#[derive(Debug, thiserror::Error)]
+pub enum MintError {
+    #[error("the hylla program {path} {why}")]
+    BadProgram { path: PathBuf, why: &'static str },
+    #[error("{path} is not UTF-8; the agent record stores paths as text")]
+    NotUtf8 { path: PathBuf },
+    #[error("running {program} policy mint: {source}")]
+    Spawn {
+        program: String,
+        source: std::io::Error,
+    },
+    #[error("{program} policy mint did not finish in time; it was stopped")]
+    Timeout { program: String },
+    #[error("{program} policy mint refused (exit {code:?}): {stderr}")]
+    Refused {
+        program: String,
+        code: Option<i32>,
+        stderr: String,
+    },
+    #[error("policy mint printed what the launcher cannot serve: {why}. It printed {stdout:?}")]
+    Output { why: String, stdout: String },
+    #[error("{path} {why}; the launcher removes only a run dir a mint made")]
+    NotARunDir { path: PathBuf, why: &'static str },
+    #[error(
+        "{path} does not serve the board name {channel:?}; the launcher removes only a run dir \
+         minted for this agent"
+    )]
+    NotOwnRunDir { path: PathBuf, channel: String },
+    #[error("{path}: {source}")]
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
 }
 
 /// Ties an IO error to the path it happened on.

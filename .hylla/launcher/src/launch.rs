@@ -86,6 +86,29 @@ pub fn parse_claim(stdout: &str) -> Option<String> {
         .then(|| folder.to_owned())
 }
 
+/// Claude flags a declared argument may not use: a second MCP config, which the strict flag
+/// admits; the strict flag itself; and inline agents, whose servers the strict flag does not
+/// filter. Each would reach the agent with a server the gate never narrowed.
+const MCP_FLAGS: [&str; 3] = ["--mcp-config", "--strict-mcp-config", "--agents"];
+
+/// Refuses a declared argument that uses one of [`MCP_FLAGS`], alone or as `<flag>=<value>`.
+/// Any token is judged, since claude may read it as a flag whatever comes before it.
+pub fn check_args(args: &[String]) -> Result<(), LaunchError> {
+    for arg in args {
+        let flag = MCP_FLAGS.into_iter().find(|flag| {
+            arg.strip_prefix(flag)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
+        });
+        if let Some(flag) = flag {
+            return Err(LaunchError::ArgReachesMcp {
+                arg: arg.clone(),
+                flag,
+            });
+        }
+    }
+    Ok(())
+}
+
 /// The argv, one token per value: the program, the agent's name, its model, one `--add-dir` per
 /// worktree in record order, the launcher's settings layer, the home's MCP config alone, the
 /// declared extra arguments, then `--continue`, or `--` and the restart prompt.

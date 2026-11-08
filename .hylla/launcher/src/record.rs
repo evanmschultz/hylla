@@ -71,13 +71,19 @@ pub struct AgentRecord {
     /// Always above `compaction_warn`.
     pub compaction_alarm: u32,
     pub restart_prompt: String,
-    /// The mcp.json server the compaction hook posts its warn and alarm through. A record
+    /// The name of the one server in the home's minted mcp.json: the gated board. A record
     /// written before this setting existed takes the seed.
     #[serde(default = "default_board_server")]
     pub board_server: String,
-    /// Bounds the whole post, a hung server included.
+    /// Bounds the whole post, its mint and a hung server included.
     #[serde(default = "default_board_timeout_secs")]
     pub board_timeout_secs: u64,
+    /// The absolute path of the `hylla` binary that mints and serves the gated board.
+    pub hylla_program: Utf8PathBuf,
+    /// The data root the board is minted against, when the declared MCP config names one. None
+    /// mints against the program's own default root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hylla_data_dir: Option<Utf8PathBuf>,
 }
 
 /// The digest of each generated file as last written, keyed by its path in the home.
@@ -96,6 +102,10 @@ pub struct State {
     /// creates its own card when the warn never reached the board.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card_key: Option<String>,
+    /// The run dir the last start minted. The next start removes it, by this path alone, once
+    /// its own mint has succeeded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_dir: Option<Utf8PathBuf>,
 }
 
 /// How loud one compaction's notice is. Each level fires once, on the compaction that reaches
@@ -130,6 +140,9 @@ pub struct Post {
     pub card_key: String,
     pub posted: bool,
     pub error: Option<String>,
+    /// Why the run dir the post's mint made could not be removed, when it could not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleanup_error: Option<String>,
 }
 
 pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, LaunchError> {

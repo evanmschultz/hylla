@@ -41,9 +41,14 @@ enum Command {
         /// Copied once to the home's .claude/settings.json.
         #[arg(long)]
         settings: PathBuf,
-        /// Copied once to the home's mcp.json.
+        /// Declares the board server alone; its env may name HYLLA_DATA_DIR. The home's mcp.json
+        /// is minted from it through the lagom gate on every start.
         #[arg(long)]
         mcp_config: PathBuf,
+        /// The hylla binary that mints and serves the gated board. Default: the stable CLI,
+        /// ~/.cargo/bin/hylla.
+        #[arg(long)]
+        hylla: Option<PathBuf>,
         #[arg(long = "skill")]
         skills: Vec<String>,
         /// A folder holding a SKILL.md, copied whole into the home; repeat for more.
@@ -173,6 +178,7 @@ fn main() -> Result<()> {
             source,
             settings,
             mcp_config,
+            hylla,
             skills,
             skill_dirs,
             model,
@@ -183,7 +189,16 @@ fn main() -> Result<()> {
             board_server,
             board_timeout_secs,
         } => {
+            let hylla_program = match hylla {
+                Some(path) => path,
+                None => dirs::home_dir()
+                    .context("no home folder is known; pass --hylla")?
+                    .join(".cargo")
+                    .join("bin")
+                    .join("hylla"),
+            };
             let spec = NewAgent {
+                hylla_program,
                 board_server,
                 board_timeout_secs,
                 name,
@@ -254,6 +269,9 @@ fn main() -> Result<()> {
                     post.tool,
                     post.error.as_deref().unwrap_or("no reason given")
                 ),
+            }
+            if let Some(why) = done.post.as_ref().and_then(|p| p.cleanup_error.as_deref()) {
+                eprintln!("hylla-agent: {name}: the post's run dir was not removed: {why}");
             }
         }
         Command::Show {

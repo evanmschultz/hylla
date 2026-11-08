@@ -40,7 +40,7 @@ fn a_valid_document_has_no_defect() {
 fn format_and_digest_are_checked() {
     assert_eq!(with(|d| d.format = 2), ["format is 2, this verb reads 1"]);
     let mut stale = sealed(document());
-    stale.roles.push("planner".into());
+    stale.roles.push("researcher".into());
     assert_eq!(
         document_defects(&stale, false).unwrap(),
         [

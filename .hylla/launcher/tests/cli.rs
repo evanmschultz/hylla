@@ -1,13 +1,15 @@
 //! The real `hylla-agent` binary, run as a person or a hook runs it. `--claude` names a program
-//! that does not exist: `show` never runs it, and `start` must fail loud when it cannot.
+//! that does not exist: `show` never runs it, and `start` must fail loud when it cannot. A
+//! stand-in `hylla` mints and serves the board (`common::FAKE_HYLLA`); `tests/gate_live.rs` and
+//! `tests/board_live.rs` run the real one.
 
 mod common;
 
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use common::{World, document};
+use common::{World, document, script};
 use hylla_agent_launch::agents_md;
 
 const NOWHERE: &str = "/nonexistent/hylla-test/claude";
@@ -38,12 +40,14 @@ fn ok(cmd: &mut Command) -> String {
 
 fn new(w: &World, name: &str) -> Command {
     let mut cmd = bin(w);
-    cmd.args(["new", name, "--role", "orch", "--source"])
+    cmd.args(["new", name, "--role", "planner", "--source"])
         .arg(&w.source)
         .arg("--settings")
         .arg(&w.settings)
         .arg("--mcp-config")
         .arg(&w.mcp)
+        .arg("--hylla")
+        .arg(&w.hylla)
         .args([
             "--skill",
             "plan",
@@ -69,7 +73,7 @@ fn new_show_and_worktree_through_the_binary() {
     let doc = document();
     assert_eq!(
         std::fs::read_to_string(home.join("AGENTS.md")).unwrap(),
-        agents_md(&doc, "orch")
+        agents_md(&doc, "planner")
     );
     let out = run(&mut new(&w, "o1"));
     assert!(!out.status.success(), "an existing home is refused");
@@ -81,6 +85,8 @@ fn new_show_and_worktree_through_the_binary() {
     assert_eq!(v["record"]["worktrees"], serde_json::json!([wt]));
     assert_eq!(v["record"]["compaction_warn"], 2);
     assert_eq!(v["record"]["compaction_alarm"], 3);
+    assert_eq!(v["record"]["hylla_program"], serde_json::json!(w.hylla));
+    assert_eq!(v["record"]["hylla_data_dir"], serde_json::json!(w.data_dir));
     let h = home.display();
     assert_eq!(
         v["argv"],
@@ -121,33 +127,17 @@ fn the_compaction_hook_warns_then_alarms_and_never_fails() {
     let w = World::new();
     ok(&mut new(&w, "o1"));
     let home = w.home("o1");
-    let hooks: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(home.join(".launcher/hooks.json")).unwrap()).unwrap();
-    let command = hooks["hooks"]["PostCompact"][0]["hooks"][0]["command"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let command = hook_command(&home);
     assert!(command.starts_with(&format!("'{}' ", env!("CARGO_BIN_EXE_hylla-agent"))));
 
-    let hook = |stdin: &[u8]| {
-        let mut child = Command::new("/bin/sh")
-            .args(["-c", &command])
-            .env_remove("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child.stdin.take().unwrap().write_all(stdin).unwrap();
-        child.wait_with_output().unwrap()
-    };
+    let hook = |stdin: &str| fire(&command, stdin, &[]);
     let notice = home.join(".launcher/notice.json");
-    let first = hook(b"{\"hook_event_name\":\"PostCompact\",\"trigger\":\"auto\"}");
+    let first = hook("{\"hook_event_name\":\"PostCompact\",\"trigger\":\"auto\"}");
     assert!(first.status.success());
     assert!(first.stderr.is_empty(), "{first:?}");
     assert!(!notice.exists());
 
-    let second = hook(b"{}");
+    let second = hook("{}");
     assert!(second.status.success(), "a warn never fails the hook");
     let said = String::from_utf8(second.stderr).unwrap();
     assert!(
@@ -156,7 +146,7 @@ fn the_compaction_hook_warns_then_alarms_and_never_fails() {
     );
     assert!(notice.exists());
 
-    let third = hook(b"{}");
+    let third = hook("{}");
     assert!(third.status.success(), "an alarm never fails the hook");
     let said = String::from_utf8(third.stderr).unwrap();
     assert!(
@@ -166,7 +156,7 @@ fn the_compaction_hook_warns_then_alarms_and_never_fails() {
         "{said}"
     );
 
-    let fourth = hook(b"{}");
+    let fourth = hook("{}");
     assert!(fourth.status.success());
     assert!(
         fourth.stderr.is_empty(),
@@ -193,14 +183,6 @@ fn start_fails_loud_when_the_program_cannot_run_and_refuses_the_added_dir_settin
         String::from_utf8_lossy(&out.stderr).contains(&format!("starting {NOWHERE}")),
         "{out:?}"
     );
-}
-
-/// An executable shell script at `path` with `body`; stands in for `hylla-build` and `claude`,
-/// which are outside this crate.
-fn script(path: &Path, body: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 #[test]
@@ -361,22 +343,6 @@ fn a_skill_folder_is_declared_and_copied_through_the_binary() {
     assert!(!w.home("o2").exists());
 }
 
-/// A stand-in for the board's MCP server, which is outside this crate: it records its argv and
-/// every request line it receives, and answers `initialize` and `tools/call` by the request's id.
-/// `BOARD_TOOL_ERROR` makes its tool result an error.
-const STAND_IN_BOARD: &str = r#"printf '%s\n' "$@" > "$BOARD_LOG.args"
-while IFS= read -r line; do
-  printf '%s\n' "$line" >> "$BOARD_LOG"
-  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
-  case "$line" in
-    *'"method":"initialize"'*)
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"stand-in","version":"0"}}}\n' "$id" ;;
-    *'"method":"tools/call"'*)
-      if [ -n "$BOARD_TOOL_ERROR" ]; then err=true; else err=false; fi
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"done"}],"isError":%s}}\n' "$id" "$err" ;;
-  esac
-done"#;
-
 /// Writes an MCP config naming one server under `name`.
 fn mcp_config(path: &Path, name: &str, server: serde_json::Value) {
     let config = serde_json::json!({"mcpServers": {name: server}});
@@ -386,12 +352,14 @@ fn mcp_config(path: &Path, name: &str, server: serde_json::Value) {
 /// `new` with the seed compaction counts and board settings, plus `extra`.
 fn new_seeded(w: &World, name: &str, extra: &[&str]) -> Command {
     let mut cmd = bin(w);
-    cmd.args(["new", name, "--role", "orch", "--source"])
+    cmd.args(["new", name, "--role", "planner", "--source"])
         .arg(&w.source)
         .arg("--settings")
         .arg(&w.settings)
         .arg("--mcp-config")
         .arg(&w.mcp)
+        .arg("--hylla")
+        .arg(&w.hylla)
         .args(extra);
     cmd
 }
@@ -406,10 +374,12 @@ fn hook_command(home: &Path) -> String {
         .to_owned()
 }
 
-/// Runs the hook command through a shell, as Claude Code does, with `stdin` as its input.
-fn fire(command: &str, stdin: &str) -> Output {
+/// Runs the hook command through a shell, as Claude Code does, with `stdin` as its input and
+/// `env` on top of this process's environment; the hook passes it on to the stand-in hylla.
+fn fire(command: &str, stdin: &str, env: &[(&str, &Path)]) -> Output {
     let mut child = Command::new("/bin/sh")
         .args(["-c", command])
+        .envs(env.iter().copied())
         .env_remove("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -437,25 +407,28 @@ fn requests(log: &Path) -> Vec<serde_json::Value> {
     }
 }
 
+/// Each mint's argv, one line per mint, as the stand-in logged it.
+fn mints(w: &World) -> Vec<String> {
+    match std::fs::read_to_string(w.data_dir.join("mint.log")) {
+        Ok(text) => text.lines().map(str::to_owned).collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => panic!("{e}"),
+    }
+}
+
 fn notice(home: &Path) -> serde_json::Value {
     serde_json::from_slice(&std::fs::read(home.join(".launcher/notice.json")).unwrap()).unwrap()
 }
 
+/// The hook's mint: the board ceiling under the launcher's own name.
+const HOOK_MINT: &str = "policy mint --ceiling board-agent --board-channel launcher --card-scope \
+                         free --serve unbound --server-name hylla_board";
+
 #[test]
-fn the_warn_posts_one_card_and_the_alarm_one_comment_to_the_developer_only() {
+fn the_warn_posts_one_card_and_the_alarm_one_comment_through_the_launchers_own_gate() {
     let w = World::new();
-    let server = w.base().join("board");
-    script(&server, STAND_IN_BOARD);
     let log = w.base().join("board.log");
-    mcp_config(
-        &w.mcp,
-        "hylla_board",
-        serde_json::json!({
-            "command": server,
-            "args": ["serve", "--board-channel", "o1", "--keep", "--board-channel=o1"],
-            "env": {"BOARD_LOG": log},
-        }),
-    );
+    let env: [(&str, &Path); 1] = [("BOARD_LOG", &log)];
     ok(&mut new_seeded(&w, "o1", &[]));
     let home = w.home("o1");
     let command = hook_command(&home);
@@ -466,15 +439,41 @@ fn the_warn_posts_one_card_and_the_alarm_one_comment_to_the_developer_only() {
         .to_string()
     };
 
-    let first = fire(&command, &input("s-1"));
+    let first = fire(&command, &input("s-1"), &env);
     assert!(first.status.success(), "{first:?}");
     assert!(
-        requests(&log).is_empty(),
-        "nothing is posted before the warn"
+        requests(&log).is_empty() && mints(&w).is_empty(),
+        "nothing is minted or posted before the warn"
     );
 
-    let second = fire(&command, &input("s-1"));
+    let second = fire(&command, &input("s-1"), &env);
     assert!(second.status.success(), "{second:?}");
+    let minted = mints(&w);
+    assert_eq!(minted.len(), 1, "{minted:?}");
+    assert!(minted[0].starts_with(HOOK_MINT), "{minted:?}");
+    let served = std::fs::read_to_string(log.with_extension("log.args")).unwrap();
+    let served: Vec<&str> = served.lines().collect();
+    assert_eq!(
+        served[..3],
+        ["lagom-gate", "refire", "--record"],
+        "the post goes through the gate"
+    );
+    assert_eq!(
+        served[4..],
+        [
+            "--",
+            w.hylla.to_str().unwrap(),
+            "serve",
+            "--board-channel",
+            "launcher"
+        ],
+        "the gated serve holds the launcher's channel, never the agent's"
+    );
+    assert!(
+        w.run_dirs().is_empty(),
+        "the post's run dir is removed: {:?}",
+        w.run_dirs()
+    );
     let seen = requests(&log);
     let methods: Vec<&str> = seen.iter().map(|r| r["method"].as_str().unwrap()).collect();
     assert_eq!(
@@ -500,17 +499,12 @@ fn the_warn_posts_one_card_and_the_alarm_one_comment_to_the_developer_only() {
             .contains("hylla-agent restart o1"),
         "{args}"
     );
-    assert_eq!(
-        std::fs::read_to_string(log.with_extension("log.args")).unwrap(),
-        "serve\n--keep\n",
-        "the hook's server holds no board channel"
-    );
     let warned = notice(&home);
     assert_eq!(warned["post"]["posted"], true, "{warned}");
     assert_eq!(warned["post"]["card_key"], "compaction-o1-s-1");
 
     for _ in 3..=4 {
-        let out = fire(&command, &input("s-1"));
+        let out = fire(&command, &input("s-1"), &env);
         assert!(out.status.success(), "{out:?}");
     }
     assert_eq!(
@@ -520,7 +514,7 @@ fn the_warn_posts_one_card_and_the_alarm_one_comment_to_the_developer_only() {
     );
 
     // A resumed session can carry another id; the comment still goes on the warn's card.
-    let fifth = fire(&command, &input("s-2"));
+    let fifth = fire(&command, &input("s-2"), &env);
     assert!(fifth.status.success(), "{fifth:?}");
     let seen = requests(&log);
     assert_eq!(seen.len(), 6, "{seen:?}");
@@ -538,8 +532,10 @@ fn the_warn_posts_one_card_and_the_alarm_one_comment_to_the_developer_only() {
     assert!(body.contains("compacted 5 times"), "{body}");
     assert!(body.contains("hylla-agent restart o1"), "{body}");
     assert_eq!(notice(&home)["post"]["posted"], true);
+    assert_eq!(mints(&w).len(), 2, "one mint per post");
+    assert!(w.run_dirs().is_empty());
 
-    let sixth = fire(&command, &input("s-2"));
+    let sixth = fire(&command, &input("s-2"), &env);
     assert!(sixth.status.success());
     assert_eq!(requests(&log).len(), 6, "nothing is posted after the alarm");
 }
@@ -547,14 +543,7 @@ fn the_warn_posts_one_card_and_the_alarm_one_comment_to_the_developer_only() {
 #[test]
 fn an_alarm_after_a_failed_warn_creates_the_card_and_a_missing_session_id_still_posts() {
     let w = World::new();
-    let server = w.base().join("board");
-    script(&server, STAND_IN_BOARD);
     let log = w.base().join("board.log");
-    mcp_config(
-        &w.mcp,
-        "hylla_board",
-        serde_json::json!({"command": w.base().join("absent")}),
-    );
     ok(&mut new_seeded(
         &w,
         "o1",
@@ -563,17 +552,16 @@ fn an_alarm_after_a_failed_warn_creates_the_card_and_a_missing_session_id_still_
     let home = w.home("o1");
     let command = hook_command(&home);
 
-    let warn = fire(&command, "{\"session_id\":\"s-1\"}");
+    let warn = fire(
+        &command,
+        "{\"session_id\":\"s-1\"}",
+        &[("BOARD_MODE", Path::new("exit"))],
+    );
     assert!(warn.status.success(), "{warn:?}");
     assert_eq!(notice(&home)["post"]["posted"], false, "the board was down");
 
     // The board is back by the alarm, and the input names no session.
-    mcp_config(
-        &home.join("mcp.json"),
-        "hylla_board",
-        serde_json::json!({"command": server, "env": {"BOARD_LOG": log}}),
-    );
-    let alarm = fire(&command, "{}");
+    let alarm = fire(&command, "{}", &[("BOARD_LOG", &log)]);
     assert!(alarm.status.success(), "{alarm:?}");
     let seen = requests(&log);
     assert_eq!(seen.len(), 3, "{seen:?}");
@@ -597,57 +585,37 @@ fn an_alarm_after_a_failed_warn_creates_the_card_and_a_missing_session_id_still_
 }
 
 #[test]
-fn a_board_that_is_down_never_fails_the_hook_and_is_named() {
+fn a_board_or_mint_that_is_down_never_fails_the_hook_and_is_named() {
     let w = World::new();
-    let server = w.base().join("board");
-    script(&server, STAND_IN_BOARD);
-    let hang = w.base().join("hang");
-    script(&hang, "exec sleep 30");
-    // A wrapper whose server is its own child: stopping the wrapper alone would leave it running.
-    let wrapper = w.base().join("wrapper");
-    script(&wrapper, "sleep 30 &\necho $! > \"$PIDFILE\"\nwait");
     let pidfile = w.base().join("wrapped.pid");
     let log = w.base().join("board.log");
-    let cases: Vec<(&str, &str, serde_json::Value, &str)> = vec![
+    let mode = |m: &'static str| ("BOARD_MODE", Path::new(m));
+    type Env<'a> = Vec<(&'a str, &'a Path)>;
+    let cases: Vec<(&str, Env, &str)> = vec![
         (
-            "missing",
-            "hylla_board",
-            serde_json::json!({"command": w.base().join("absent")}),
-            "starting",
+            "mint-refused",
+            vec![("FAKE_MINT", Path::new("fail"))],
+            "nothing was minted",
         ),
         (
-            "exits",
-            "hylla_board",
-            serde_json::json!({"command": "/usr/bin/true"}),
-            "closed",
+            "mint-hangs",
+            vec![("FAKE_MINT", Path::new("hang"))],
+            "did not finish in time",
         ),
-        (
-            "undeclared",
-            "other_board",
-            serde_json::json!({"command": server}),
-            "hylla_board",
-        ),
+        ("exits", vec![mode("exit")], "closed"),
         (
             "tool-error",
-            "hylla_board",
-            serde_json::json!({"command": server, "env": {"BOARD_LOG": log, "BOARD_TOOL_ERROR": "1"}}),
+            vec![mode("tool-error"), ("BOARD_LOG", &log)],
             "done",
         ),
-        (
-            "hangs",
-            "hylla_board",
-            serde_json::json!({"command": hang}),
-            "1 s",
-        ),
+        ("hangs", vec![mode("hang")], "1 s"),
         (
             "wrapper-hangs",
-            "hylla_board",
-            serde_json::json!({"command": wrapper, "env": {"PIDFILE": pidfile}}),
+            vec![mode("wrapper"), ("PIDFILE", &pidfile)],
             "1 s",
         ),
     ];
-    for (name, server_name, server, why) in cases {
-        mcp_config(&w.mcp, server_name, server);
+    for (name, env, why) in cases {
         ok(&mut new_seeded(
             &w,
             name,
@@ -662,7 +630,7 @@ fn a_board_that_is_down_never_fails_the_hook_and_is_named() {
         ));
         let home = w.home(name);
         let began = std::time::Instant::now();
-        let out = fire(&hook_command(&home), "{\"session_id\":\"s-1\"}");
+        let out = fire(&hook_command(&home), "{\"session_id\":\"s-1\"}", &env);
         let took = began.elapsed();
         assert!(
             out.status.success(),
@@ -670,7 +638,7 @@ fn a_board_that_is_down_never_fails_the_hook_and_is_named() {
         );
         assert!(
             took < std::time::Duration::from_secs(10),
-            "{name}: the post is bounded, took {took:?}"
+            "{name}: the post and its mint are bounded, took {took:?}"
         );
         let said = String::from_utf8_lossy(&out.stderr);
         assert!(said.contains("board post failed"), "{name}: {said}");
@@ -680,6 +648,11 @@ fn a_board_that_is_down_never_fails_the_hook_and_is_named() {
         assert_eq!(n["post"]["posted"], false, "{name}: {n}");
         let error = n["post"]["error"].as_str().unwrap();
         assert!(error.contains(why), "{name}: {error}");
+        assert!(
+            w.run_dirs().is_empty(),
+            "{name}: a failed post leaves no run dir: {:?}",
+            w.run_dirs()
+        );
     }
 
     // No process the hook started outlives it, a wrapper's own child included.
@@ -701,19 +674,270 @@ fn a_board_that_is_down_never_fails_the_hook_and_is_named() {
         let _ = Command::new("kill").args(["-9", &pid]).status();
     }
     assert!(!leaked, "the wrapper's server {pid} outlived the hook");
+}
 
-    // With no MCP config at all the post fails the same way.
-    ok(&mut new_seeded(
-        &w,
-        "no-config",
-        &["--compaction-warn", "1", "--compaction-alarm", "2"],
-    ));
-    let home = w.home("no-config");
-    std::fs::remove_file(home.join("mcp.json")).unwrap();
-    let out = fire(&hook_command(&home), "{\"session_id\":\"s-1\"}");
+/// The home's minted MCP config and the run dir its one entry's record lives in.
+fn minted_entry(home: &Path) -> (serde_json::Value, PathBuf) {
+    let mcp: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(home.join("mcp.json")).unwrap()).unwrap();
+    let servers = mcp["mcpServers"].as_object().unwrap();
+    assert_eq!(servers.len(), 1, "{mcp}");
+    let entry = servers["hylla_board"].clone();
+    let record = PathBuf::from(entry["args"][3].as_str().unwrap());
+    let run_dir = record.parent().unwrap().parent().unwrap().to_owned();
+    (entry, run_dir)
+}
+
+fn state(home: &Path) -> serde_json::Value {
+    serde_json::from_slice(&std::fs::read(home.join(".launcher/state.json")).unwrap()).unwrap()
+}
+
+/// Every start mints the role's ceiling under the agent's name and serves only that entry; a
+/// second start removes the first's run dir; a refused mint refuses the start; and a recorded run
+/// dir the mint did not lay out is never removed.
+#[test]
+fn each_start_mints_the_gated_board_and_removes_only_the_run_dir_it_recorded() {
+    let w = World::new();
+    ok(&mut new(&w, "o1"));
+    let home = w.home("o1");
+    let seen = w.base().join("seen.txt");
+    let claude = w.base().join("bin").join("claude");
+    script(&claude, &format!("echo started > '{}'", seen.display()));
+    let start = |env: &[(&str, &str)]| {
+        std::fs::remove_file(&seen).ok();
+        let mut cmd = bin(&w);
+        cmd.args(["start", "o1", "--no-build-dir", "--claude"])
+            .arg(&claude)
+            .envs(env.iter().copied());
+        run(&mut cmd)
+    };
+
+    let out = start(&[]);
     assert!(out.status.success(), "{out:?}");
-    assert!(String::from_utf8_lossy(&out.stderr).contains("board post failed"));
-    assert_eq!(notice(&home)["post"]["posted"], false);
+    assert!(seen.exists(), "claude ran");
+    let minted = mints(&w);
+    assert_eq!(minted.len(), 1, "{minted:?}");
+    assert!(
+        minted[0].starts_with(
+            "policy mint --ceiling planner --board-channel o1 --card-scope free --serve \
+             unbound --server-name hylla_board --probe-timeout-ms "
+        ),
+        "the planner ceiling under the agent's own name: {minted:?}"
+    );
+    let (entry, first) = minted_entry(&home);
+    assert_eq!(entry["command"], serde_json::json!(w.hylla), "{entry}");
+    assert_eq!(
+        entry["args"].as_array().unwrap()[..3],
+        ["lagom-gate", "refire", "--record"]
+    );
+    assert!(first.join("lagom/mint.json").is_file());
+    assert_eq!(state(&home)["run_dir"], serde_json::json!(first));
+    assert_eq!(w.run_dirs(), std::slice::from_ref(&first));
+
+    let out = start(&[]);
+    assert!(out.status.success(), "{out:?}");
+    let (_, second) = minted_entry(&home);
+    assert_ne!(first, second);
+    let only_second = std::slice::from_ref(&second);
+    assert_eq!(w.run_dirs(), only_second, "the first run dir is removed");
+
+    // A refused mint refuses the start: claude never runs and the home keeps its last config.
+    let before = std::fs::read(home.join("mcp.json")).unwrap();
+    let out = start(&[("FAKE_MINT", "fail")]);
+    assert!(!out.status.success(), "a refused mint was accepted");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("nothing was minted"),
+        "{out:?}"
+    );
+    assert!(!seen.exists(), "claude ran after a refused mint");
+    assert_eq!(std::fs::read(home.join("mcp.json")).unwrap(), before);
+    assert_eq!(w.run_dirs(), only_second);
+
+    // A failure after the mint removes the run dir that mint made.
+    let agents = home.join("AGENTS.md");
+    let original = std::fs::read(&agents).unwrap();
+    std::fs::write(&agents, "my own edit\n").unwrap();
+    let out = start(&[]);
+    assert!(!out.status.success(), "a hand edit was overwritten");
+    assert_eq!(w.run_dirs(), only_second, "the failed start left a run");
+    std::fs::write(&agents, original).unwrap();
+
+    // A recorded run dir the mint did not lay out is refused, and left as it is.
+    let planted = w.base().join("planted");
+    std::fs::create_dir_all(planted.join("lagom")).unwrap();
+    std::fs::write(planted.join("lagom/mint.json"), "{}").unwrap();
+    let mut tampered = state(&home);
+    tampered["run_dir"] = serde_json::json!(planted);
+    std::fs::write(
+        home.join(".launcher/state.json"),
+        serde_json::to_vec(&tampered).unwrap(),
+    )
+    .unwrap();
+    let out = start(&[]);
+    assert!(!out.status.success(), "a planted run dir was accepted");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("removes only a run dir a mint made"),
+        "{out:?}"
+    );
+    assert!(planted.join("lagom/mint.json").is_file(), "nothing removed");
+    assert!(!seen.exists(), "claude ran");
+    assert_eq!(w.run_dirs(), only_second, "the refused start left a run");
+    assert_eq!(state(&home)["run_dir"], serde_json::json!(planted));
+}
+
+/// Every agent's mints share one data root, so a run dir another agent's state names passes
+/// every path check. A start removes only a run dir minted under its own name, and refuses
+/// before recording anything when its state names another agent's.
+#[test]
+fn a_start_never_removes_another_agents_run_dir() {
+    let w = World::new();
+    ok(&mut new(&w, "a1"));
+    ok(&mut new(&w, "b1"));
+    let claude = w.base().join("bin").join("claude");
+    script(&claude, "exit 0");
+    let start = |name: &str| {
+        let mut cmd = bin(&w);
+        cmd.args(["start", name, "--no-build-dir", "--claude"])
+            .arg(&claude);
+        run(&mut cmd)
+    };
+    assert!(start("a1").status.success());
+    assert!(start("b1").status.success());
+    let (_, a_run) = minted_entry(&w.home("a1"));
+    let (_, b_run) = minted_entry(&w.home("b1"));
+
+    let b_state = w.home("b1").join(".launcher/state.json");
+    let mut tampered = state(&w.home("b1"));
+    tampered["run_dir"] = serde_json::json!(a_run);
+    std::fs::write(&b_state, serde_json::to_vec(&tampered).unwrap()).unwrap();
+    let out = start("b1");
+    assert!(!out.status.success(), "b1 was let remove a1's run dir");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        said.contains("does not serve the board name \"b1\""),
+        "{said}"
+    );
+    assert!(
+        a_run.join("lagom/mint.json").is_file(),
+        "a1's live gate was removed"
+    );
+    assert_eq!(state(&w.home("b1"))["run_dir"], serde_json::json!(a_run));
+    let mut left = vec![a_run, b_run];
+    left.sort();
+    assert_eq!(
+        w.run_dirs(),
+        left,
+        "the refused start left a run of its own"
+    );
+
+    // Nor can b1 take a1's name, which would mint as a1 and prove a1's run dir its own.
+    let b_record = w.home("b1").join(".launcher/agent.json");
+    let mut record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&b_record).unwrap()).unwrap();
+    record["name"] = serde_json::json!("a1");
+    std::fs::write(&b_record, serde_json::to_vec(&record).unwrap()).unwrap();
+    let out = start("b1");
+    assert!(!out.status.success(), "b1 started under a1's name");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("names the agent \"a1\""), "{said}");
+    assert_eq!(w.run_dirs(), left, "the refusal minted first");
+}
+
+/// A declared argument that would hand claude a second MCP config, drop the strict flag's
+/// meaning, or bring inline agents with servers of their own is refused, both at `new` and at a
+/// start whose record the agent edited.
+#[test]
+fn an_argument_that_would_let_a_server_past_the_gate_is_refused() {
+    let w = World::new();
+    for (case, args) in [
+        ("joined", vec!["--mcp-config=/tmp/raw.json"]),
+        ("two tokens", vec!["--mcp-config", "/tmp/raw.json"]),
+        ("strict", vec!["--strict-mcp-config"]),
+        ("inline agents", vec!["--agents={}"]),
+    ] {
+        let mut cmd = new(&w, "x1");
+        for arg in &args {
+            cmd.arg(format!("--arg={arg}"));
+        }
+        let out = run(&mut cmd);
+        assert!(!out.status.success(), "{case} was accepted");
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(said.contains("past the lagom gate"), "{case}: {said}");
+        assert!(!w.home("x1").exists(), "{case}: a refusal makes no home");
+    }
+
+    ok(&mut new(&w, "x1"));
+    let record_path = w.home("x1").join(".launcher/agent.json");
+    let mut record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&record_path).unwrap()).unwrap();
+    record["args"] = serde_json::json!(["--mcp-config", "/tmp/raw.json"]);
+    std::fs::write(&record_path, serde_json::to_vec(&record).unwrap()).unwrap();
+    let mut cmd = bin(&w);
+    cmd.args(["start", "x1", "--no-build-dir", "--claude", NOWHERE]);
+    let out = run(&mut cmd);
+    assert!(
+        !out.status.success(),
+        "an edited record's argument was accepted"
+    );
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("past the lagom gate"), "{said}");
+    assert!(w.run_dirs().is_empty(), "the refusal minted first");
+}
+
+/// Only the board server is gated, so `new` refuses any other server, a role with no ceiling and
+/// a hylla program that cannot run, and makes no home for any of them.
+#[test]
+fn new_refuses_an_ungated_server_a_role_with_no_ceiling_and_a_bad_hylla() {
+    let w = World::new();
+    let other = w.base().join("other-mcp.json");
+    mcp_config(
+        &other,
+        "hylla_board",
+        serde_json::json!({"command": "/usr/bin/true"}),
+    );
+    let mut config: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&other).unwrap()).unwrap();
+    config["mcpServers"]["github"] = serde_json::json!({"command": "/usr/bin/true"});
+    std::fs::write(&other, serde_json::to_vec(&config).unwrap()).unwrap();
+    let extra_env = w.base().join("extra-env-mcp.json");
+    mcp_config(
+        &extra_env,
+        "hylla_board",
+        serde_json::json!({"command": "/usr/bin/true", "env": {"GITHUB_TOKEN": "x"}}),
+    );
+    let not_exec = w.base().join("not-exec");
+    std::fs::write(&not_exec, "#!/bin/sh\n").unwrap();
+    let relative = PathBuf::from("hylla");
+    let absent = w.base().join("absent");
+
+    let new_as = |role: &str, mcp: &Path, hylla: &Path| {
+        let mut cmd = bin(&w);
+        cmd.args(["new", "x1", "--role", role, "--source"])
+            .arg(&w.source)
+            .arg("--settings")
+            .arg(&w.settings)
+            .arg("--mcp-config")
+            .arg(mcp)
+            .arg("--hylla")
+            .arg(hylla);
+        run(&mut cmd)
+    };
+    for (case, role, mcp, hylla, why) in [
+        ("other server", "builder", &other, &w.hylla, "github"),
+        ("other env", "builder", &extra_env, &w.hylla, "GITHUB_TOKEN"),
+        ("orch", "orch", &w.mcp, &w.hylla, "no lagom ceiling"),
+        ("relative hylla", "builder", &w.mcp, &relative, "absolute"),
+        ("absent hylla", "builder", &w.mcp, &absent, "absent"),
+        ("not executable", "builder", &w.mcp, &not_exec, "executable"),
+    ] {
+        let out = new_as(role, mcp, hylla);
+        assert!(!out.status.success(), "{case} was accepted");
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(said.contains(why), "{case}: {said}");
+        assert!(!w.home("x1").exists(), "{case}: a refusal makes no home");
+    }
+    let out = new_as("builder", &w.mcp, &w.hylla);
+    assert!(out.status.success(), "the control: {out:?}");
 }
 
 #[test]

@@ -4,16 +4,18 @@
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use camino::{Utf8Path, Utf8PathBuf};
 
 use crate::board;
 use crate::constitution::{self, Document, is_slug, sha256};
 use crate::error::{LaunchError, io};
+use crate::gate::{self, MintRequest};
 use crate::isolation::{
     Environment, check_ancestors, check_environment, check_outside_repo, check_worktree,
 };
-use crate::launch::{Launch, Mode, argv};
+use crate::launch::{Launch, Mode, argv, check_args};
 use crate::record::{
     AGENTS_FILE, AgentRecord, HOOKS_FILE, Level, MCP_FILE, NOTICE_FILE, Notice, Post, RECORD_FILE,
     SETTINGS_FILE, STAMP_FILE, STATE_FILE, Stamp, State, default_restart_prompt, read_json, utf8,
@@ -26,7 +28,17 @@ const SKILLS_DIR: &str = ".claude/skills";
 /// The file every skill folder must hold.
 const SKILL_FILE: &str = "SKILL.md";
 /// The launcher's own files that a start or a compaction writes or removes.
-const LAUNCHER_FILES: [&str; 5] = [RECORD_FILE, STAMP_FILE, STATE_FILE, NOTICE_FILE, HOOKS_FILE];
+const LAUNCHER_FILES: [&str; 6] = [
+    RECORD_FILE,
+    STAMP_FILE,
+    STATE_FILE,
+    NOTICE_FILE,
+    HOOKS_FILE,
+    MCP_FILE,
+];
+
+/// How long a start's mint may take, its probe of the board's tools included.
+const START_MINT_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Where a project's agents live: `<root>/<project>/<name>`. The root is declared by the
 /// caller and must be outside every repo, so no repo's rules reach the agent.
@@ -103,8 +115,12 @@ pub struct NewAgent {
     pub source: PathBuf,
     /// Copied once to the home's `.claude/settings.json`; the owner edits it from then on.
     pub settings: PathBuf,
-    /// Copied once to the home's `mcp.json`.
+    /// Declares the board server alone, by `board_server`. Its command and args are replaced by
+    /// the mint's; its env may name only the data root. The home's `mcp.json` is minted from it
+    /// on every start.
     pub mcp_config: PathBuf,
+    /// The `hylla` binary that mints and serves the gated board.
+    pub hylla_program: PathBuf,
     pub skills: Vec<String>,
     /// Folders each holding a SKILL.md, copied whole into the home's skills on every start.
     pub skill_dirs: Vec<PathBuf>,
@@ -150,6 +166,11 @@ pub fn new_agent(
         }
     }
     check_selection(&doc, &spec.role, &skills)?;
+    if gate::ceiling_for_role(&spec.role).is_none() {
+        return Err(LaunchError::NoCeiling { role: spec.role });
+    }
+    let hylla_program = gate::check_program(&spec.hylla_program)?;
+    check_args(&spec.args)?;
     let mut skill_dirs: Vec<Utf8PathBuf> = Vec::new();
     for path in &spec.skill_dirs {
         let dir = canonical_skill_dir(path)?;
@@ -159,7 +180,7 @@ pub fn new_agent(
     }
     check_skill_dirs(&skills, &skill_dirs, &home)?;
     let settings = read_settings(&spec.settings)?;
-    let mcp = read_mcp_config(&spec.mcp_config)?;
+    let hylla_data_dir = read_mcp_config(&spec.mcp_config, &spec.board_server)?;
     let record = AgentRecord {
         name: spec.name,
         role: spec.role,
@@ -175,6 +196,8 @@ pub fn new_agent(
         restart_prompt,
         board_server: spec.board_server,
         board_timeout_secs: spec.board_timeout_secs,
+        hylla_program,
+        hylla_data_dir,
     };
     let files = generated(&doc, &record)?;
 
@@ -200,7 +223,6 @@ pub fn new_agent(
     })?;
     let at = |rel: &str| home.as_std_path().join(rel);
     write_file(&at(SETTINGS_FILE), &settings)?;
-    write_file(&at(MCP_FILE), &mcp)?;
     write_json(&at(RECORD_FILE), &record)?;
     write_json(&at(STATE_FILE), &State::default())?;
     regenerate(&home, &files)?;
@@ -368,19 +390,51 @@ fn read_settings(path: &Path) -> Result<Vec<u8>, LaunchError> {
     Ok(bytes)
 }
 
-fn read_mcp_config(path: &Path) -> Result<Vec<u8>, LaunchError> {
+/// The data root the declared MCP config names for the board, if any. Refuses any server but
+/// the board: only the board is minted through the gate, and an ungated server would reach the
+/// agent unnarrowed. Refuses any env on it but the data root, which the mint would drop.
+fn read_mcp_config(path: &Path, board: &str) -> Result<Option<Utf8PathBuf>, LaunchError> {
     let bytes = std::fs::read(path).map_err(io(path))?;
     let value: serde_json::Value =
         serde_json::from_slice(&bytes).map_err(|source| LaunchError::McpConfigNotJson {
             path: path.to_owned(),
             source,
         })?;
-    if !value.get("mcpServers").is_some_and(|v| v.is_object()) {
+    let Some(servers) = value.get("mcpServers").and_then(|v| v.as_object()) else {
         return Err(LaunchError::McpConfigShape {
             path: path.to_owned(),
         });
+    };
+    if let Some(other) = servers.keys().find(|name| *name != board) {
+        return Err(LaunchError::McpServerNotGated {
+            path: path.to_owned(),
+            server: other.clone(),
+            board: board.to_owned(),
+        });
     }
-    Ok(bytes)
+    let Some(env) = servers.get(board).and_then(|s| s.get("env")) else {
+        return Ok(None);
+    };
+    let bad_env = |name: &str| LaunchError::McpServerEnv {
+        path: path.to_owned(),
+        server: board.to_owned(),
+        name: name.to_owned(),
+        var: gate::DATA_DIR_VAR,
+    };
+    let Some(vars) = env.as_object() else {
+        return Err(bad_env("<not an object>"));
+    };
+    let mut data_dir = None;
+    for (name, value) in vars {
+        let dir = value
+            .as_str()
+            .filter(|_| name == gate::DATA_DIR_VAR)
+            .map(Utf8PathBuf::from)
+            .filter(|dir| dir.is_absolute())
+            .ok_or_else(|| bad_env(name))?;
+        data_dir = Some(dir);
+    }
+    Ok(data_dir)
 }
 
 /// Every file the launcher writes into the home, by its path there: AGENTS.md (the shared
@@ -521,9 +575,11 @@ fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
-/// Gets an agent ready to run: records any new worktrees, runs every isolation check, brings
-/// the generated files up to the current document, and builds the claude argv. Every check runs
-/// before anything is written.
+/// Gets an agent ready to run: records any new worktrees, runs every isolation check, mints the
+/// role's ceiling as the home's only MCP server, brings the generated files up to the current
+/// document, and builds the claude argv. Every check and the mint run before anything in the
+/// home is written; a failure after the mint removes the run dir it made. Once the new start is
+/// recorded, the run dir the last start recorded is removed.
 pub fn prepare(
     place: &Place,
     env: &Environment,
@@ -537,6 +593,17 @@ pub fn prepare(
     let home = place.existing_home(name)?;
     let record_path = home.as_std_path().join(RECORD_FILE);
     let mut record: AgentRecord = read_json(&record_path)?;
+    // The record sits in the agent's own writable home. Its name is the board name the mint
+    // binds and the one that proves which run dir is this agent's, so it must be the home's.
+    if record.name != name {
+        return Err(LaunchError::RecordNameChanged {
+            home: home.into(),
+            name: name.to_owned(),
+            recorded: record.name,
+        });
+    }
+    // Checked again here, since the agent can edit its record's args between starts.
+    check_args(&record.args)?;
     let recorded = record.worktrees.len();
     for path in add_worktrees {
         let wt = canonical_worktree(path)?;
@@ -555,21 +622,59 @@ pub fn prepare(
     for rel in LAUNCHER_FILES {
         check_in_home(&home, rel)?;
     }
+    let ceiling = gate::ceiling_for_role(&record.role).ok_or_else(|| LaunchError::NoCeiling {
+        role: record.role.clone(),
+    })?;
+    let hylla = gate::check_program(record.hylla_program.as_std_path())?;
+    let state_path = home.as_std_path().join(STATE_FILE);
+    let state: State = read_json(&state_path)?;
     let files = generated(&doc, &record)?;
+    let minted = gate::mint(
+        MintRequest {
+            program: &hylla,
+            data_dir: record.hylla_data_dir.as_deref(),
+            cwd: home.as_std_path(),
+            ceiling,
+            channel: &record.name,
+            server_name: &record.board_server,
+        },
+        Instant::now() + START_MINT_TIMEOUT,
+    )?;
 
-    regenerate(&home, &files)?;
-    write_hooks(&home, &record, exe)?;
-    if record.worktrees.len() != recorded {
-        write_json(&record_path, &record)?;
-    }
-    if mode == Mode::Restart {
-        write_json(&home.as_std_path().join(STATE_FILE), &State::default())?;
-        let notice = home.as_std_path().join(NOTICE_FILE);
-        match std::fs::remove_file(&notice) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(io(&notice)(e)),
+    let previous = state.run_dir.clone().filter(|p| *p != minted.run_dir);
+    let written = (|| {
+        // Checked before the new run is recorded, so a refusal leaves the old path recorded
+        // and the start can be tried again once it is resolved.
+        if let Some(previous) = &previous {
+            gate::check_removable(previous, &minted.data_root, &record.name)?;
         }
+        regenerate(&home, &files)?;
+        write_hooks(&home, &record, exe)?;
+        write_json(&home.as_std_path().join(MCP_FILE), &minted.config)?;
+        if record.worktrees.len() != recorded {
+            write_json(&record_path, &record)?;
+        }
+        let mut next = state.clone();
+        if mode == Mode::Restart {
+            next = State::default();
+            let notice = home.as_std_path().join(NOTICE_FILE);
+            match std::fs::remove_file(&notice) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(io(&notice)(e)),
+            }
+        }
+        next.run_dir = Some(minted.run_dir.clone());
+        write_json(&state_path, &next)
+    })();
+    if let Err(e) = written {
+        // The start already failed; the run dir is only tidied, and a failure here would hide
+        // the error that matters.
+        let _ = gate::remove_run_dir(&minted.run_dir, &minted.data_root, &record.name);
+        return Err(e);
+    }
+    if let Some(previous) = &previous {
+        gate::remove_run_dir(previous, &minted.data_root, &record.name)?;
     }
     Ok(Launch {
         argv: argv(&record, &home, mode, program),

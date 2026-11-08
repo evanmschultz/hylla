@@ -67,7 +67,7 @@ fn a_file_where_a_folder_above_the_home_should_be_is_an_error_naming_the_home() 
 }
 
 fn new_with_skill_dir(w: &World, dir: &Path) -> Result<camino::Utf8PathBuf, LaunchError> {
-    let mut spec = w.spec("s1", "orch", &[]);
+    let mut spec = w.spec("s1", "planner", &[]);
     spec.skill_dirs = vec![dir.to_owned()];
     new_agent(&w.place(), &clean_env(), spec, &w.exe)
 }

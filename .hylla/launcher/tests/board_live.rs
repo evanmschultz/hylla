@@ -1,12 +1,13 @@
-//! The compaction hook's board post, against the real `hylla serve`.
+//! The compaction hook's board post, through the real `hylla policy mint` and lagom gate.
 //!
 //! `tests/cli.rs` proves the hook's side of the exchange through a shell stand-in. This tier
-//! proves the real board takes what the hook sends: the warn makes a card in Waiting on you for
-//! the developer alone, the alarm comments on that same card, and a read through the real server
-//! shows both.
+//! proves the real board takes what the hook sends through its own gated session, minted with
+//! the board ceiling under the launcher's name: the warn makes a card in Waiting on you for the
+//! developer alone, authored launcher, the alarm comments on that same card, and a read through
+//! the real server shows both.
 //!
 //! All Hylla state goes to a temp data dir: every inherited `HYLLA_` variable is removed, the
-//! server's declared env names `HYLLA_DATA_DIR`, and `HOME` points into the temp dir as well. Under
+//! declared MCP config names `HYLLA_DATA_DIR`, and `HOME` points into the temp dir as well. Under
 //! nextest the `NEXTEST` marker also makes hylla-config refuse the platform data dir.
 //!
 //! # Gating (SKIP is never a false PASS)
@@ -153,13 +154,26 @@ fn the_real_board_takes_the_warn_card_and_the_alarm_comment_for_the_developer() 
     let data_dir = w.base().join("hylla-data");
     let user_home = w.base().join("user");
     std::fs::create_dir_all(&user_home).expect("create fake home");
+    // The hook's gated serve is bound to the launcher's name, which needs the channel cadence,
+    // declared as an operator does.
+    let declared = scrubbed(Command::new(&hylla))
+        .env("HYLLA_DATA_DIR", &data_dir)
+        .env("HOME", &user_home)
+        .args([
+            "settings",
+            "set",
+            "board.channel",
+            r#"{"poll_interval_ms":50}"#,
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .expect("run hylla settings set");
+    assert!(declared.status.success(), "{declared:?}");
     std::fs::write(
         &w.mcp,
         serde_json::to_vec_pretty(&json!({"mcpServers": {"hylla_board": {
             "command": hylla,
-            // The hook must strip the channel, or its serve would take the agent's own.
-            "args": ["serve", "--board-channel", "probe"],
-            "env": {"HYLLA_DATA_DIR": data_dir, "HOME": user_home},
+            "env": {"HYLLA_DATA_DIR": data_dir},
         }}}))
         .expect("mcp json"),
     )
@@ -169,12 +183,14 @@ fn the_real_board_takes_the_warn_card_and_the_alarm_comment_for_the_developer() 
     new.env("HOME", &user_home)
         .arg("--root")
         .arg(&w.root)
-        .args(["new", AGENT, "--role", "orch", "--source"])
+        .args(["new", AGENT, "--role", "builder", "--source"])
         .arg(&w.source)
         .arg("--settings")
         .arg(&w.settings)
         .arg("--mcp-config")
         .arg(&w.mcp)
+        .arg("--hylla")
+        .arg(&hylla)
         .args(["--compaction-warn", "1", "--compaction-alarm", "2"]);
     ok(&mut new);
     let home = w.home(AGENT);
@@ -201,6 +217,14 @@ fn the_real_board_takes_the_warn_card_and_the_alarm_comment_for_the_developer() 
         work_db.is_file(),
         "the board wrote outside the temp data dir: no {work_db:?}"
     );
+    // The post went through a mint of its own, under the data dir, and its run is gone.
+    let runs = data_dir.join("agent-runs/runs");
+    assert!(runs.is_dir(), "the hook minted no run under {runs:?}");
+    let left: Vec<_> = std::fs::read_dir(&runs)
+        .expect("runs")
+        .map(|e| e.expect("entry").path())
+        .collect();
+    assert!(left.is_empty(), "the post's run dir is left: {left:?}");
 
     let alarm = fire(&command, &user_home, &input);
     assert!(alarm.status.success(), "{alarm:?}");
