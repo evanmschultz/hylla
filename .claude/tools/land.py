@@ -1000,10 +1000,12 @@ def discard(job: str, lane: Path, branch: str) -> int:
     return prune_gate_records()
 
 
-def scratch_root() -> Path | None:
+def scratch_root(failure: str = "FAILED: no declared scratch root") -> Path | None:
+    """The declared scratch root, or None after printing `failure` and the reason on stderr. A
+    caller whose step cannot fail the run passes its own WARN wording."""
     found = run([sys.executable, "-B", str(Path(__file__).with_name("reap.py")), "root"], REPO)
     if found.returncode != 0:
-        print(f"FAILED: no declared scratch root: {found.stderr.strip()}", file=sys.stderr)
+        print(f"{failure}: {found.stderr.strip()}", file=sys.stderr)
         return None
     return Path(found.stdout.strip())
 
@@ -1764,7 +1766,11 @@ def _main(args, lane_dir: Path, branch_name: str, base: str = "main",
             return 1
         # Here `branch -d` re-checks the merge against HEAD; another repository's lags its remote.
         rc = reap(lane_dir, branch_name, prefix, tip if prefix else None, base)
-        return rc if rc or prefix else prune_gate_records()
+        if rc or prefix:
+            # Another repository's lane never counted toward this repository's cap.
+            return rc
+        lower_lane_cap()
+        return prune_gate_records()
 
     if args.discard:
         return discard(args.lane, lane_dir, branch_name)
@@ -1805,9 +1811,32 @@ def _main(args, lane_dir: Path, branch_name: str, base: str = "main",
         require_clean_landing(lane)
     if rc := reap(lane, branch):
         return rc
+    lower_lane_cap()
     print(run(["git", "log", "--oneline", "-1"], REPO).stdout.strip())
     graph = rebuild_main_graph()
     return prune_gate_records() or graph
+
+
+def lower_lane_cap() -> None:
+    """The temporary lane cap (lanes.py, card lanes-cap-reorder-view-2026-11-07) drops by one per
+    landing while above its floor. Never fails the landing: it has already happened, and an exit
+    code saying otherwise would send someone to land it twice. A bad cap file is said loudly."""
+    import lanes
+    # One WARN line, never "FAILED": the landing succeeded.
+    root = scratch_root("WARN: lane cap not lowered: no declared scratch root")
+    if root is None:
+        return
+    try:
+        lowered = lanes.lower_lane_cap(str(root))
+    except (lanes.LaneError, OSError) as e:
+        print(f"WARN: lane cap not lowered: {e}", file=sys.stderr)
+        return
+    if lowered is None:
+        print("ok lane cap: none declared, nothing to lower")
+    elif lowered[0] == lowered[1]:
+        print(f"ok lane cap: {lowered[1]}, already at its floor")
+    else:
+        print(f"ok lane cap: {lowered[0]} -> {lowered[1]}")
 
 
 def forget_disposition(job: str) -> int:
