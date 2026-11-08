@@ -27,6 +27,7 @@ pub mod lsp {
     pub mod ready;
     pub mod session;
     pub mod symbols;
+    pub mod trace;
     pub mod workspace;
 }
 pub mod parser;
@@ -37,6 +38,8 @@ pub mod report;
 pub mod retraction;
 pub mod router;
 pub mod runner;
+#[cfg(feature = "settings-translation")]
+pub mod settings_translation;
 pub mod skiplist;
 pub mod source;
 pub mod split;
@@ -79,13 +82,14 @@ pub use git::{
 };
 pub use ignore_list::{CallIgnore, CallIgnoreError};
 pub use lsp::detect::{
-    DetectedServer, LanguageServerMissing, LanguageServers, ProjectDirs, ProjectDiscovery,
-    QueryBounds, ReadyFailure, ReadyMode, ReadySignal, ServerCandidate, UnrunnableServer,
+    DetectedServer, LanguageServerMissing, LanguageServers, MissingExecutablePattern, ProjectDirs,
+    ProjectDiscovery, QueryBounds, ReadyFailure, ReadyMode, ReadySignal, ServerCandidate,
+    UnrunnableServer,
 };
 pub use lsp::pool::{LspSessionPool, SessionKey, SessionLease, SessionPoolPolicy, WarmServers};
 pub use lsp::session::{
-    LanguageServerSessionError, LspSessions, ServerNotReady, SessionBounds, SessionCloseFailure,
-    SessionScope, UnlocatedDir,
+    LanguageServerSessionError, LspSessions, MissingServerExecutable, ServerNotReady,
+    SessionBounds, SessionCloseFailure, SessionScope, UnlocatedDir,
 };
 pub use lsp::workspace::{LspWorkspace, WorkspaceError};
 pub use not_read::{NotRead, NotReadGroup, NotReadReason};

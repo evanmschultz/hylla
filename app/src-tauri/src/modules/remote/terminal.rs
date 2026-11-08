@@ -543,6 +543,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn phone_and_desktop_share_one_cat_pty_through_the_sanitized_absorbing_path() {
+        let _fresh = testing::fresh();
         const ID: u32 = 4242;
         let (pty, desktop) = cat(ID);
         let server = server().await;
@@ -624,6 +625,7 @@ mod tests {
     /// as unknown.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn every_paired_phone_lists_and_attaches_every_terminal() {
+        let _fresh = testing::fresh();
         const ID: u32 = 4343;
         let server = server().await;
         let (channel, _sink) = desktop_channel();
@@ -658,6 +660,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn declared_session_limits_govern_the_live_phone_path() {
+        let _fresh = testing::fresh();
         const ID: u32 = 4444;
         let (pty, desktop) = cat(ID);
         let server = server_with(&[
@@ -700,6 +703,7 @@ mod tests {
     /// for a line written after the phone attached.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_phone_reads_what_the_production_pty_reader_filtered() {
+        let _fresh = testing::fresh();
         const ID: u32 = 4545;
         let dir = tempfile::tempdir().expect("tempdir");
         let ready = dir.path().join("ready");
@@ -741,6 +745,7 @@ mod tests {
     /// wait out the first's burst rather than being refused, and land after.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_second_ws_viewer_attaches_and_its_input_waits_out_the_first() {
+        let _fresh = testing::fresh();
         const ID: u32 = 4343;
         let (pty, desktop) = cat(ID);
         let server = server_with(&[("HYLLA_REMOTE_TERMINAL__TYPING_HOLD_MS", "150")]).await;
@@ -800,6 +805,7 @@ mod tests {
     /// waits and its keystrokes land in the order they were typed.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_held_off_ws_burst_keeps_seeing_output_and_lands_in_order() {
+        let _fresh = testing::fresh();
         const ID: u32 = 4747;
         let (pty, desktop) = cat(ID);
         let server = server_with(&[
@@ -878,6 +884,7 @@ mod tests {
     /// dot at all, and `/rpc` alone joining is exactly that hole.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_ws_viewer_is_on_the_link_for_as_long_as_it_is_served() {
+        let _fresh = testing::fresh();
         let server = server().await;
         assert_eq!(presence_settles(0).await, Vec::new(), "nothing before");
 
@@ -942,6 +949,7 @@ mod tests {
     /// itself unpaired and its user pairs again for nothing.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn pausing_closes_the_viewer_as_paused_and_never_as_revoked() {
+        let _fresh = testing::fresh();
         const ID: u32 = 4848;
         let (pty, _desktop) = cat(ID);
         let server = server().await;
@@ -960,6 +968,7 @@ mod tests {
     /// is told on its own screen; the terminal is never ended under it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_viewer_held_past_the_wait_limit_is_told_and_stays_live() {
+        let _fresh = testing::fresh();
         const ID: u32 = 5050;
         let (pty, desktop) = cat(ID);
         let server = server_with(&[
@@ -1005,6 +1014,7 @@ mod tests {
     /// desktop's typing nor takes the terminal from it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_ws_viewers_wheel_step_lands_at_once_and_takes_nothing() {
+        let _fresh = testing::fresh();
         const ID: u32 = 5151;
         let (pty, desktop) = cat(ID);
         let server = server_with(&[
@@ -1147,6 +1157,7 @@ mod tests {
     /// is made to draw its whole screen again, at the size it has.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_ws_viewer_attaching_to_a_cut_full_screen_program_gets_a_repaint() {
+        let _fresh = testing::fresh();
         const ID: u32 = 5161;
         let (channel, desktop) = desktop_channel();
         let pty = test_support::resize_listener(ID, test_support::Flood::AtStart, channel);
@@ -1183,6 +1194,7 @@ mod tests {
     /// so nothing was redrawn before it fell behind.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_ws_viewer_resynced_to_a_cut_full_screen_program_gets_a_repaint() {
+        let _fresh = testing::fresh();
         const ID: u32 = 5162;
         let (channel, desktop) = desktop_channel();
         let pty = test_support::resize_listener(ID, test_support::Flood::Never, channel);
@@ -1227,6 +1239,7 @@ mod tests {
     /// never told of the passing taller size.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_key_typed_while_a_repaint_holds_the_terminal_lands_without_waiting_for_it() {
+        let _fresh = testing::fresh();
         const ID: u32 = 5163;
         let (channel, desktop) = desktop_channel();
         let pty = test_support::resize_listener(ID, test_support::Flood::AtStart, channel);
@@ -1275,6 +1288,7 @@ mod tests {
     /// a named close rather than keystrokes quietly going missing.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_held_off_viewer_past_the_declared_queue_is_closed_by_name() {
+        let _fresh = testing::fresh();
         const ID: u32 = 4949;
         let (pty, _desktop) = cat(ID);
         let server = server_with(&[

@@ -5,6 +5,7 @@
  */
 
 import { existsSync, readFileSync, rmSync } from "node:fs";
+import { FixtureBoundExpired, isFixtureBoundExpiry } from "../fixture-bound";
 import { KEYSTROKE_SCRIPT } from "./keystroke";
 
 /** The W3C name of an element reference in a reply. */
@@ -254,7 +255,7 @@ export class WebDriver {
         }
       }
       if (Date.now() > deadline) {
-        throw new Error(`${what}: not within 30000 ms`);
+        throw new FixtureBoundExpired(`${what}: not within 30000 ms`);
       }
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
@@ -415,8 +416,24 @@ export class WebDriver {
     await call(this.base, "DELETE", `/session/${this.id}/window`);
   }
 
-  /** The window as it is drawn, PNG bytes. */
+  /**
+   * The window as it is drawn, PNG bytes. Refused while the page paints no
+   * frame: WebKit stops painting a window it counts hidden, so its pixels
+   * would show an earlier page than the one the test just asserted on. The
+   * same check as `screenshot` in `src-tauri/tests/real_app/mod.rs`.
+   */
   async screenshot(): Promise<Buffer> {
+    const seen = await this.runAsync<{ visibility: string; painted?: false }>(
+      `const done = arguments[arguments.length - 1];
+       requestAnimationFrame(() => done({ visibility: document.visibilityState }));
+       setTimeout(() => done({ visibility: document.visibilityState, painted: false }), 2000);`,
+    );
+    if (seen.visibility !== "visible" || "painted" in seen) {
+      throw new Error(
+        `the window is not painting (${JSON.stringify(seen)}); a screenshot now would show a ` +
+          "stale frame. Uncover some of its window and re-run; never bring it to the front.",
+      );
+    }
     const b64 = (await call(
       this.base,
       "GET",
@@ -456,7 +473,12 @@ export class WebDriver {
     );
   }
 
-  /** Polls `check` until it returns a value that is not null, or throws. */
+  /**
+   * Polls `check` until it returns a value that is not null, or throws. Its
+   * deadline is a bound expiry only when nothing but the clock failed it: a
+   * last error of the check's own is a wrong value, and the gate never re-runs
+   * one (`xtask/src/gate_flakes.rs`).
+   */
   async until<T>(
     what: string,
     check: () => Promise<T | null>,
@@ -472,8 +494,12 @@ export class WebDriver {
         last = e;
       }
       if (Date.now() > deadline) {
+        if (last === null || isFixtureBoundExpiry(last))
+          throw new FixtureBoundExpired(`${what}: not within ${ms} ms`, {
+            cause: last ?? undefined,
+          });
         throw new Error(
-          `${what}: not within ${ms} ms${last ? ` (last error: ${String(last)})` : ""}`,
+          `${what}: not within ${ms} ms (last error: ${String(last)})`,
         );
       }
       await new Promise((r) => setTimeout(r, 250));
@@ -498,6 +524,13 @@ async function raw(
     });
     text = await res.text();
   } catch (cause) {
+    // Only this request's own deadline is a bound expiry; a refused connection
+    // is what a dead app gives, and stays real.
+    if (cause instanceof DOMException && cause.name === "TimeoutError")
+      throw new FixtureBoundExpired(
+        `${method} ${path}: WebDriver request failed`,
+        { cause },
+      );
     throw new Error(`${method} ${path}: WebDriver request failed`, { cause });
   }
   let parsed: { value?: unknown } = {};

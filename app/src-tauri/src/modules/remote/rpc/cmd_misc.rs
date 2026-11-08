@@ -447,6 +447,7 @@ mod tests {
     /// command that would start a process is refused by name.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_empty_phone_command_list_starts_nothing_and_still_lists_the_desktops_terminals() {
+        let _fresh = testing::fresh();
         let dir = tempfile::tempdir().expect("a temp dir");
         let port = std::net::TcpListener::bind("127.0.0.1:0")
             .and_then(|l| l.local_addr())
@@ -582,8 +583,35 @@ mod tests {
         }
     }
 
+    /// Process environment variables as a test found them, put back when it
+    /// ends, panicking or not: the environment is process-wide, so a later
+    /// test in the same process would spawn its shells in a home that this
+    /// test's temp dir took with it.
+    struct EnvBack(Vec<(&'static str, Option<std::ffi::OsString>)>);
+
+    impl EnvBack {
+        fn keep(names: &[&'static str]) -> Self {
+            Self(names.iter().map(|n| (*n, std::env::var_os(n))).collect())
+        }
+    }
+
+    impl Drop for EnvBack {
+        fn drop(&mut self) {
+            for (name, was) in &self.0 {
+                match was {
+                    Some(value) => std::env::set_var(name, value),
+                    None => std::env::remove_var(name),
+                }
+            }
+        }
+    }
+
     #[test]
     fn d_group_over_rpc_equals_the_direct_call() {
+        let _fresh = testing::fresh();
+        // Declared after the turn, so it drops first: the environment is back
+        // before the next test can take the turn.
+        let _env = EnvBack::keep(&["HOME", "HISTFILE", "XDG_DATA_HOME"]);
         let tmp = tempfile::tempdir().expect("a temp dir");
         let root = tmp.path().canonicalize().expect("the temp dir resolves");
         let home = root.join("home");
@@ -600,8 +628,8 @@ mod tests {
         )
         .expect("a history file");
         // HOME scopes history, agent hooks and the theme authority's app-data
-        // dir to the temp tree. Set before any thread exists, since the
-        // environment is process-wide; nextest gives each test its own process.
+        // dir to the temp tree. Set before this test starts a thread, since
+        // the environment is process-wide; `_env` puts it back.
         std::env::set_var("HOME", &home);
         std::env::set_var("HISTFILE", &histfile);
         std::env::set_var("XDG_DATA_HOME", home.join(".local/share"));

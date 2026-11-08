@@ -211,6 +211,8 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         settings_cmds::hylla_board_sync_settings(),
         settings_cmds::hylla_board_search("request"),
         settings_cmds::hylla_board_search_retry(),
+        settings_cmds::hylla_board_delivery_settings_get(),
+        settings_cmds::hylla_board_delivery_settings_set("settings"),
         settings_cmds::hylla_card_delete("request"),
         settings_cmds::hylla_card_move("request"),
         settings_cmds::hylla_card_archive("request"),
@@ -226,6 +228,11 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         settings_cmds::hylla_board_sub_cards("request"),
         settings_cmds::hylla_board_session_remove("request"),
         settings_cmds::hylla_board_tag("request"),
+        // The person's drafts, so the phone and the iPad open what the Mac
+        // or each other started (DL-738).
+        settings_cmds::hylla_draft_get("request"),
+        settings_cmds::hylla_draft_save("request"),
+        settings_cmds::hylla_draft_clear("request"),
         settings_cmds::hylla_workflow_upsert("definition"),
         settings_cmds::hylla_workflow_list(),
         settings_cmds::hylla_workflow_get("id"),
@@ -517,6 +524,8 @@ mod tests {
     /// Without the graph backend every arm answers with the refusal, not a panic.
     #[tokio::test]
     async fn an_arm_on_a_desktop_without_the_graph_backend_refuses_naming_it() {
+        // The outbound queue takes a connection number from the shared counter.
+        let _fresh = testing::fresh();
         let mut table = Table::default();
         super::register(&mut table, &mock_app_handle());
         let arm = table.arms.get("hylla_harness_list").expect("an arm");
@@ -783,6 +792,7 @@ mod tests {
     /// past what anyone declares, still crosses whole in parts both ways.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn the_thresholds_row_crosses_the_phone_link_whole_at_realistic_and_larger_sizes() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let app = tauri::test::mock_app();
         let (state, _storage) = hylla::test_state(root.path()).await;
@@ -848,6 +858,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn c_group_over_rpc_equals_the_direct_call() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let repo_dir = tempfile::tempdir().expect("tempdir");
         let repo = fixture_repo(repo_dir.path());
@@ -883,1022 +894,1112 @@ mod tests {
         let art_b = json!({"artifact_id": "github.com/hylla-io/phone-b", "branch": "main"});
         let scope_a = json!({"Artifact": art_a});
 
-        // Graph: the phone ingests A, the desktop ingests the same bytes as B.
-        let ingest = |artifact: &Value| {
-            json!({
-                "repo": repo,
-                "artifact": artifact,
-                "version": "0.0.1",
-                "artifact_type": "code",
-                "prompt_profile": "default",
-            })
-        };
-        let r = p
-            .call("hylla_ingest_start", json!({"request": ingest(&art_a)}))
-            .await;
-        let d = seen_typed(hylla::hylla_ingest_start(st(), from(&ingest(&art_b))).await);
-        assert!(
-            matches!(&r, Ok(v) if v["nodes_written"].as_u64() > Some(0)),
-            "the phone's ingest wrote nothing: {r:?}"
-        );
-        pairs.push(("hylla_ingest_start", r, d));
-
-        let r = p.call("hylla_ingest_choices", json!({})).await;
-        let d = seen(hylla::hylla_ingest_choices(st()).await);
-        pairs.push(("hylla_ingest_choices", r, d));
-
-        let choice = json!({"artifact_type": "code", "prompt_set": "default"});
-        let r = p
-            .call(
-                "hylla_ingest_type_default_set",
-                json!({"request": choice.clone()}),
-            )
-            .await;
-        let d = seen(hylla::hylla_ingest_type_default_set(st(), from(&choice)).await);
-        pairs.push(("hylla_ingest_type_default_set", r, d));
-
-        let r = p.call("hylla_list_artifacts", json!({})).await;
-        let d = seen(hylla::hylla_list_artifacts(st()).await);
-        pairs.push(("hylla_list_artifacts", r, d));
-
-        // `true`, because this is the field the CONCEPT PANE rides and the phone
-        // is the surface that silently lost it last time. The relay carries the
-        // whole `query` opaquely, so a `false` here would leave the one flag the
-        // pane depends on unexercised on the phone leg.
-        let view = json!({"scope": scope_a, "kinds": [], "include_concept_groups": true});
-        let r = p.call("hylla_graph_view", json!({"query": view})).await;
-        let d = seen(hylla::hylla_graph_view(st(), from(&view)).await);
-        let node_id = r.as_ref().expect("a graph view")["nodes"][0]["id"].clone();
-        pairs.push(("hylla_graph_view", r, d));
-
-        let r = p
-            .call(
-                "hylla_node_detail",
-                json!({"scope": scope_a, "id": node_id}),
-            )
-            .await;
-        let d = seen(hylla::hylla_node_detail(st(), from(&scope_a), from(&node_id)).await);
-        pairs.push(("hylla_node_detail", r, d));
-
-        let search = json!({
-            "query": "alpha", "fields": [], "imports": null, "language": null, "kind": null,
-            "scope": scope_a, "snapshot": null, "after": null
-        });
-        let r = p.call("hylla_search", json!({"query": search})).await;
-        let d = seen(hylla::hylla_search(st(), from(&search)).await);
-        pairs.push(("hylla_search", r, d));
-
-        let r = p.call("hylla_graph_stats", json!({"scope": scope_a})).await;
-        let d = seen(hylla::hylla_graph_stats(st(), Some(from(&scope_a))).await);
-        pairs.push(("hylla_graph_stats", r, d));
-        // An omitted optional key is `None`, as Tauri reads it.
-        let r = p.call("hylla_graph_stats", json!({})).await;
-        let d = seen(hylla::hylla_graph_stats(st(), None).await);
-        pairs.push(("hylla_graph_stats(no scope)", r, d));
-
-        let r = p.call("hylla_graph_head", json!({"scope": scope_a})).await;
-        let d = seen(hylla::hylla_graph_head(st(), Some(from(&scope_a))).await);
-        pairs.push(("hylla_graph_head", r, d));
-
-        let r = p
-            .call("hylla_enrichment_coverage", json!({"artifact": art_a}))
-            .await;
-        let d = seen(hylla::hylla_enrichment_coverage(st(), from(&art_a)).await);
-        pairs.push(("hylla_enrichment_coverage", r, d));
-
-        let answer = json!({
-            "card_id": "hylla.work@main/card/no-such-card",
-            "question_id": "hylla.work@main/question/q",
-            "text": "yes",
-            "to": ["orchestrator"]
-        });
-        let r = p
-            .call("hylla_card_answer", json!({"request": answer}))
-            .await;
-        let d = seen(
-            hylla::hylla_card_answer(st(), handle.state::<WorkspaceRegistry>(), from(&answer))
-                .await,
-        );
-        assert!(r.is_err(), "an unknown card is refused: {r:?}");
-        pairs.push(("hylla_card_answer", r, d));
-
-        let attachment = seed_attachment(st().work(), root.path()).await;
-        // Not asked yet: both are refused, with the same facts.
-        let r = p
-            .call(
-                "hylla_attachment_read",
-                json!({"attachmentId": attachment.id.as_str(), "offset": 0}),
-            )
-            .await;
-        let d = seen_typed(
-            crate::attachments::attachment_part_desktop(
-                &st(),
-                attachment.id.as_str(),
-                0,
-                usize::MAX,
-            )
-            .await,
-        );
-        assert!(
-            matches!(&r, Err(m) if m.contains("\"state\":\"unknown\"")),
-            "an unasked file is refused with its facts: {r:?}"
-        );
-        pairs.push(("hylla_attachment_read(not asked)", r, d));
-        let r = p
-            .call(
-                "hylla_attachment_trust_set",
-                json!({"attachmentId": attachment.id.as_str(), "decision": "trusted"}),
-            )
-            .await;
-        let d = seen_typed(
-            attachments::hylla_attachment_trust_set(
-                st(),
-                attachment.id.as_str().to_owned(),
-                "trusted".into(),
-            )
-            .await,
-        );
-        assert!(
-            matches!(&r, Ok(v) if v["state"] == "trusted"),
-            "the owner's yes lands from the phone: {r:?}"
-        );
-        pairs.push(("hylla_attachment_trust_set", r, d));
-        let r = p
-            .call(
-                "hylla_attachment_trust",
-                json!({"attachmentId": attachment.id.as_str()}),
-            )
-            .await;
-        let d = seen_typed(
-            attachments::hylla_attachment_trust(st(), attachment.id.as_str().to_owned()).await,
-        );
-        assert!(
-            matches!(&r, Ok(v) if v["state"] == "trusted" && v["path"].is_string()),
-            "the phone reads the file's facts and the answer: {r:?}"
-        );
-        pairs.push(("hylla_attachment_trust", r, d));
-        // A file attached, not linked, has no pin to read it by: both refuse
-        // alike.
-        let r = p
-            .call(
-                "hylla_link_read",
-                json!({"attachmentId": attachment.id.as_str()}),
-            )
-            .await;
-        let d =
-            seen_typed(attachments::hylla_link_read(st(), attachment.id.as_str().to_owned()).await);
-        assert!(r.is_err(), "an attached file has no pin: {r:?}");
-        pairs.push(("hylla_link_read", r, d));
-        // The picker's page, a card's link status, and the line chooser's
-        // facts answer the phone as they answer the desktop.
-        let page = json!({"mode": "card", "query": "", "limit": 10});
-        let r = p
-            .call("hylla_link_candidates", json!({"request": page}))
-            .await;
-        let d = seen(attachments::hylla_link_candidates(st(), from(&page)).await);
-        assert!(r.is_ok(), "{r:?}");
-        pairs.push(("hylla_link_candidates", r, d));
-        let card = "hylla.work@main/card/no-such-card";
-        let r = p.call("hylla_link_status", json!({"cardId": card})).await;
-        let d = seen(attachments::hylla_link_status(st(), card.to_owned()).await);
-        assert!(matches!(&r, Err(m) if m.contains("no-such-card")), "{r:?}");
-        pairs.push(("hylla_link_status", r, d));
-        let probe = json!({"path": "/nowhere/open/notes.md"});
-        let r = p.call("hylla_link_probe", json!({"request": probe})).await;
-        let d = seen_typed(
-            attachments::hylla_link_probe(st(), handle.state::<WorkspaceRegistry>(), from(&probe))
-                .await,
-        );
-        assert!(r.is_err(), "no folder is open: {r:?}");
-        pairs.push(("hylla_link_probe", r, d));
-        let r = p
-            .call(
-                "hylla_attachment_trust_set",
-                json!({"attachmentId": attachment.id.as_str(), "decision": "unknown"}),
-            )
-            .await;
-        let d = seen_typed(
-            attachments::hylla_attachment_trust_set(
-                st(),
-                attachment.id.as_str().to_owned(),
-                "unknown".into(),
-            )
-            .await,
-        );
-        assert!(r.is_err(), "only yes or no is an answer: {r:?}");
-        pairs.push(("hylla_attachment_trust_set(not an answer)", r, d));
-        // The yes is one trusted-folders row on the computer, the file's own
-        // folder (DL-428 item 1), and no per-file row; the phone has no
-        // command that lists or removes a file's answer.
-        let folders = st().settings().trust_list(None).await.expect("folders");
-        assert_eq!(
-            folders
-                .items
-                .iter()
-                .map(|row| (row.path.as_str(), row.decision))
-                .collect::<Vec<_>>(),
-            [(
-                std::path::Path::new(attachment.attachment.as_ref().expect("file").path())
-                    .parent()
-                    .and_then(std::path::Path::to_str)
-                    .expect("folder"),
-                hylla_settings::TrustDecision::Trusted
-            )]
-        );
-        assert!(attachments::hylla_file_trust_list(st())
-            .await
-            .expect("list")
-            .is_empty());
-        for desktop_only in ["hylla_file_trust_list", "hylla_file_trust_revoke"] {
+        // Each section below is its own boxed future. One async body awaiting
+        // every command inline holds a stack slot for each call's future in one
+        // unoptimized frame, which outgrows a 2 MiB test thread on Linux.
+        Box::pin(async {
+            // Graph: the phone ingests A, the desktop ingests the same bytes as B.
+            let ingest = |artifact: &Value| {
+                json!({
+                    "repo": repo,
+                    "artifact": artifact,
+                    "version": "0.0.1",
+                    "artifact_type": "code",
+                    "prompt_profile": "default",
+                })
+            };
+            let r = p
+                .call("hylla_ingest_start", json!({"request": ingest(&art_a)}))
+                .await;
+            let d = seen_typed(hylla::hylla_ingest_start(st(), from(&ingest(&art_b))).await);
             assert!(
-                !registered().contains(desktop_only),
-                "{desktop_only} is on the phone's table"
+                matches!(&r, Ok(v) if v["nodes_written"].as_u64() > Some(0)),
+                "the phone's ingest wrote nothing: {r:?}"
             );
-        }
-        let r = p
-            .call(
-                "hylla_attachment_read",
-                json!({"attachmentId": attachment.id.as_str(), "offset": 0}),
-            )
-            .await;
-        let d = seen_typed(
-            crate::attachments::attachment_part_desktop(
-                &st(),
-                attachment.id.as_str(),
-                0,
-                usize::MAX,
-            )
-            .await,
-        );
-        assert!(r.is_ok(), "the phone reads an attachment by id: {r:?}");
-        pairs.push(("hylla_attachment_read", r, d));
+            pairs.push(("hylla_ingest_start", r, d));
 
-        // Trust: each side writes its own path, then both read both.
-        let w = root.path().join("w");
-        let w_deep = w.join("deep");
-        let (w, w_deep) = (
-            w.to_str().expect("utf-8").to_owned(),
-            w_deep.to_str().expect("utf-8").to_owned(),
-        );
-        let r = p
-            .call(
-                "hylla_trust_set",
-                json!({"path": w, "kind": "dir", "decision": "trusted"}),
-            )
-            .await;
-        let d = seen(
-            trust::hylla_trust_set(st(), w_deep.clone(), "repo".into(), "denied".into()).await,
-        );
-        pairs.push(("hylla_trust_set", r, d));
-        let r = p
-            .call(
-                "hylla_trust_set",
-                json!({"path": w, "kind": "folder", "decision": "trusted"}),
-            )
-            .await;
-        let d =
-            seen(trust::hylla_trust_set(st(), w.clone(), "folder".into(), "trusted".into()).await);
-        pairs.push(("hylla_trust_set(bad kind)", r, d));
-        for probe in [format!("{w}/x"), format!("{w_deep}/y")] {
-            let r = p.call("hylla_trust_check", json!({"path": probe})).await;
-            let d = seen(trust::hylla_trust_check(st(), probe).await);
-            pairs.push(("hylla_trust_check", r, d));
-        }
-        let r = p.call("hylla_trust_list", json!({"limit": null})).await;
-        let d = seen(trust::hylla_trust_list(st(), None).await);
-        // Both sides' writes, beside the folder the attachment's yes trusted
-        // above.
-        assert_eq!(
-            r.as_ref().map(|v| v["items"].as_array().map(Vec::len)),
-            Ok(Some(3)),
-            "both sides' trust writes landed"
-        );
-        pairs.push(("hylla_trust_list", r, d));
+            let r = p.call("hylla_ingest_choices", json!({})).await;
+            let d = seen(hylla::hylla_ingest_choices(st()).await);
+            pairs.push(("hylla_ingest_choices", r, d));
 
-        // Harness profiles.
-        let listed = p.call("hylla_harness_list", json!({})).await;
-        let d = seen(settings_cmds::hylla_harness_list(st()).await);
-        let seeded = listed.as_ref().expect("a harness list")[0].clone();
-        pairs.push(("hylla_harness_list", listed, d));
-        let profile = |name: &str| {
-            let mut p = seeded.clone();
-            p["name"] = json!(name);
-            p
-        };
-        let r = p
-            .call(
-                "hylla_harness_upsert",
-                json!({"profile": profile("phone-h")}),
-            )
-            .await;
-        let d = seen(settings_cmds::hylla_harness_upsert(st(), from(&profile("desk-h"))).await);
-        pairs.push(("hylla_harness_upsert", r, d));
-        let r = p.call("hylla_harness_list", json!({})).await;
-        let d = seen(settings_cmds::hylla_harness_list(st()).await);
-        pairs.push(("hylla_harness_list(after)", r, d));
+            let choice = json!({"artifact_type": "code", "prompt_set": "default"});
+            let r = p
+                .call(
+                    "hylla_ingest_type_default_set",
+                    json!({"request": choice.clone()}),
+                )
+                .await;
+            let d = seen(hylla::hylla_ingest_type_default_set(st(), from(&choice)).await);
+            pairs.push(("hylla_ingest_type_default_set", r, d));
 
-        // Agent routes bind a harness row by name.
-        let route = |agent: &str| {
-            json!({
-                "agent_type": agent, "kind": "claude-code", "profile_name": "phone-h",
-                "model": "claude-opus-5", "base_policy_ref": "default",
-                "upstream_command": "claude", "upstream_args": ["-p"],
-                "upstream_env_names": ["ANTHROPIC_API_KEY"], "deny_set_ref": null,
-                "effort": null
-            })
-        };
-        let r = p
-            .call("hylla_routes_set", json!({"route": route("phone-agent")}))
-            .await;
-        let d = seen(settings_cmds::hylla_routes_set(st(), from(&route("desk-agent"))).await);
-        pairs.push(("hylla_routes_set", r, d));
-        let r = p.call("hylla_routes_list", json!({})).await;
-        let d = seen(settings_cmds::hylla_routes_list(st()).await);
-        pairs.push(("hylla_routes_list", r, d));
+            let r = p.call("hylla_list_artifacts", json!({})).await;
+            let d = seen(hylla::hylla_list_artifacts(st()).await);
+            pairs.push(("hylla_list_artifacts", r, d));
 
-        // Shipped defaults: the review, a reset, and a reset nothing ships for.
-        let r = p.call("hylla_shipped_differences", json!({})).await;
-        let d = seen(settings_cmds::hylla_shipped_differences(st()).await);
-        pairs.push(("hylla_shipped_differences", r, d));
-        let r = p
-            .call("hylla_shipped_reset", json!({"id": "lsp_servers/rust"}))
-            .await;
-        let d = seen(settings_cmds::hylla_shipped_reset(st(), "lsp_servers/rust".into()).await);
-        assert_eq!(r, Ok(Value::Null), "the phone's reset landed");
-        pairs.push(("hylla_shipped_reset", r, d));
-        let r = p
-            .call("hylla_shipped_reset", json!({"id": "lsp_servers/zig"}))
-            .await;
-        let d = seen(settings_cmds::hylla_shipped_reset(st(), "lsp_servers/zig".into()).await);
-        assert_eq!(
-            r,
-            Err("`lsp_servers/zig` has no shipped default to reset to; \
+            // `true`, because this is the field the CONCEPT PANE rides and the phone
+            // is the surface that silently lost it last time. The relay carries the
+            // whole `query` opaquely, so a `false` here would leave the one flag the
+            // pane depends on unexercised on the phone leg.
+            let view = json!({"scope": scope_a, "kinds": [], "include_concept_groups": true});
+            let r = p.call("hylla_graph_view", json!({"query": view})).await;
+            let d = seen(hylla::hylla_graph_view(st(), from(&view)).await);
+            let node_id = r.as_ref().expect("a graph view")["nodes"][0]["id"].clone();
+            pairs.push(("hylla_graph_view", r, d));
+
+            let r = p
+                .call(
+                    "hylla_node_detail",
+                    json!({"scope": scope_a, "id": node_id}),
+                )
+                .await;
+            let d = seen(hylla::hylla_node_detail(st(), from(&scope_a), from(&node_id)).await);
+            pairs.push(("hylla_node_detail", r, d));
+
+            let search = json!({
+                "query": "alpha", "fields": [], "imports": null, "language": null, "kind": null,
+                "scope": scope_a, "snapshot": null, "after": null
+            });
+            let r = p.call("hylla_search", json!({"query": search})).await;
+            let d = seen(hylla::hylla_search(st(), from(&search)).await);
+            pairs.push(("hylla_search", r, d));
+
+            let r = p.call("hylla_graph_stats", json!({"scope": scope_a})).await;
+            let d = seen(hylla::hylla_graph_stats(st(), Some(from(&scope_a))).await);
+            pairs.push(("hylla_graph_stats", r, d));
+            // An omitted optional key is `None`, as Tauri reads it.
+            let r = p.call("hylla_graph_stats", json!({})).await;
+            let d = seen(hylla::hylla_graph_stats(st(), None).await);
+            pairs.push(("hylla_graph_stats(no scope)", r, d));
+
+            let r = p.call("hylla_graph_head", json!({"scope": scope_a})).await;
+            let d = seen(hylla::hylla_graph_head(st(), Some(from(&scope_a))).await);
+            pairs.push(("hylla_graph_head", r, d));
+
+            let r = p
+                .call("hylla_enrichment_coverage", json!({"artifact": art_a}))
+                .await;
+            let d = seen(hylla::hylla_enrichment_coverage(st(), from(&art_a)).await);
+            pairs.push(("hylla_enrichment_coverage", r, d));
+        })
+        .await;
+
+        Box::pin(async {
+            let answer = json!({
+                "card_id": "hylla.work@main/card/no-such-card",
+                "question_id": "hylla.work@main/question/q",
+                "text": "yes",
+                "to": ["orchestrator"]
+            });
+            let r = p
+                .call("hylla_card_answer", json!({"request": answer}))
+                .await;
+            let d = seen(
+                hylla::hylla_card_answer(st(), handle.state::<WorkspaceRegistry>(), from(&answer))
+                    .await,
+            );
+            assert!(r.is_err(), "an unknown card is refused: {r:?}");
+            pairs.push(("hylla_card_answer", r, d));
+
+            let attachment = seed_attachment(st().work(), root.path()).await;
+            // Not asked yet: both are refused, with the same facts.
+            let r = p
+                .call(
+                    "hylla_attachment_read",
+                    json!({"attachmentId": attachment.id.as_str(), "offset": 0}),
+                )
+                .await;
+            let d = seen_typed(
+                crate::attachments::attachment_part_desktop(
+                    &st(),
+                    attachment.id.as_str(),
+                    0,
+                    usize::MAX,
+                )
+                .await,
+            );
+            assert!(
+                matches!(&r, Err(m) if m.contains("\"state\":\"unknown\"")),
+                "an unasked file is refused with its facts: {r:?}"
+            );
+            pairs.push(("hylla_attachment_read(not asked)", r, d));
+            let r = p
+                .call(
+                    "hylla_attachment_trust_set",
+                    json!({"attachmentId": attachment.id.as_str(), "decision": "trusted"}),
+                )
+                .await;
+            let d = seen_typed(
+                attachments::hylla_attachment_trust_set(
+                    st(),
+                    attachment.id.as_str().to_owned(),
+                    "trusted".into(),
+                )
+                .await,
+            );
+            assert!(
+                matches!(&r, Ok(v) if v["state"] == "trusted"),
+                "the owner's yes lands from the phone: {r:?}"
+            );
+            pairs.push(("hylla_attachment_trust_set", r, d));
+            let r = p
+                .call(
+                    "hylla_attachment_trust",
+                    json!({"attachmentId": attachment.id.as_str()}),
+                )
+                .await;
+            let d = seen_typed(
+                attachments::hylla_attachment_trust(st(), attachment.id.as_str().to_owned()).await,
+            );
+            assert!(
+                matches!(&r, Ok(v) if v["state"] == "trusted" && v["path"].is_string()),
+                "the phone reads the file's facts and the answer: {r:?}"
+            );
+            pairs.push(("hylla_attachment_trust", r, d));
+            // A file attached, not linked, has no pin to read it by: both refuse
+            // alike.
+            let r = p
+                .call(
+                    "hylla_link_read",
+                    json!({"attachmentId": attachment.id.as_str()}),
+                )
+                .await;
+            let d = seen_typed(
+                attachments::hylla_link_read(st(), attachment.id.as_str().to_owned()).await,
+            );
+            assert!(r.is_err(), "an attached file has no pin: {r:?}");
+            pairs.push(("hylla_link_read", r, d));
+            // The picker's page, a card's link status, and the line chooser's
+            // facts answer the phone as they answer the desktop.
+            let page = json!({"mode": "card", "query": "", "limit": 10});
+            let r = p
+                .call("hylla_link_candidates", json!({"request": page}))
+                .await;
+            let d = seen(attachments::hylla_link_candidates(st(), from(&page)).await);
+            assert!(r.is_ok(), "{r:?}");
+            pairs.push(("hylla_link_candidates", r, d));
+            let card = "hylla.work@main/card/no-such-card";
+            let r = p.call("hylla_link_status", json!({"cardId": card})).await;
+            let d = seen(attachments::hylla_link_status(st(), card.to_owned()).await);
+            assert!(matches!(&r, Err(m) if m.contains("no-such-card")), "{r:?}");
+            pairs.push(("hylla_link_status", r, d));
+            let probe = json!({"path": "/nowhere/open/notes.md"});
+            let r = p.call("hylla_link_probe", json!({"request": probe})).await;
+            let d = seen_typed(
+                attachments::hylla_link_probe(
+                    st(),
+                    handle.state::<WorkspaceRegistry>(),
+                    from(&probe),
+                )
+                .await,
+            );
+            assert!(r.is_err(), "no folder is open: {r:?}");
+            pairs.push(("hylla_link_probe", r, d));
+            let r = p
+                .call(
+                    "hylla_attachment_trust_set",
+                    json!({"attachmentId": attachment.id.as_str(), "decision": "unknown"}),
+                )
+                .await;
+            let d = seen_typed(
+                attachments::hylla_attachment_trust_set(
+                    st(),
+                    attachment.id.as_str().to_owned(),
+                    "unknown".into(),
+                )
+                .await,
+            );
+            assert!(r.is_err(), "only yes or no is an answer: {r:?}");
+            pairs.push(("hylla_attachment_trust_set(not an answer)", r, d));
+            // The yes is one trusted-folders row on the computer, the file's own
+            // folder (DL-428 item 1), and no per-file row; the phone has no
+            // command that lists or removes a file's answer.
+            let folders = st().settings().trust_list(None).await.expect("folders");
+            assert_eq!(
+                folders
+                    .items
+                    .iter()
+                    .map(|row| (row.path.as_str(), row.decision))
+                    .collect::<Vec<_>>(),
+                [(
+                    std::path::Path::new(attachment.attachment.as_ref().expect("file").path())
+                        .parent()
+                        .and_then(std::path::Path::to_str)
+                        .expect("folder"),
+                    hylla_settings::TrustDecision::Trusted
+                )]
+            );
+            assert!(attachments::hylla_file_trust_list(st())
+                .await
+                .expect("list")
+                .is_empty());
+            for desktop_only in ["hylla_file_trust_list", "hylla_file_trust_revoke"] {
+                assert!(
+                    !registered().contains(desktop_only),
+                    "{desktop_only} is on the phone's table"
+                );
+            }
+            let r = p
+                .call(
+                    "hylla_attachment_read",
+                    json!({"attachmentId": attachment.id.as_str(), "offset": 0}),
+                )
+                .await;
+            let d = seen_typed(
+                crate::attachments::attachment_part_desktop(
+                    &st(),
+                    attachment.id.as_str(),
+                    0,
+                    usize::MAX,
+                )
+                .await,
+            );
+            assert!(r.is_ok(), "the phone reads an attachment by id: {r:?}");
+            pairs.push(("hylla_attachment_read", r, d));
+
+            // Trust: each side writes its own path, then both read both.
+            let w = root.path().join("w");
+            let w_deep = w.join("deep");
+            let (w, w_deep) = (
+                w.to_str().expect("utf-8").to_owned(),
+                w_deep.to_str().expect("utf-8").to_owned(),
+            );
+            let r = p
+                .call(
+                    "hylla_trust_set",
+                    json!({"path": w, "kind": "dir", "decision": "trusted"}),
+                )
+                .await;
+            let d = seen(
+                trust::hylla_trust_set(st(), w_deep.clone(), "repo".into(), "denied".into()).await,
+            );
+            pairs.push(("hylla_trust_set", r, d));
+            let r = p
+                .call(
+                    "hylla_trust_set",
+                    json!({"path": w, "kind": "folder", "decision": "trusted"}),
+                )
+                .await;
+            let d = seen(
+                trust::hylla_trust_set(st(), w.clone(), "folder".into(), "trusted".into()).await,
+            );
+            pairs.push(("hylla_trust_set(bad kind)", r, d));
+            for probe in [format!("{w}/x"), format!("{w_deep}/y")] {
+                let r = p.call("hylla_trust_check", json!({"path": probe})).await;
+                let d = seen(trust::hylla_trust_check(st(), probe).await);
+                pairs.push(("hylla_trust_check", r, d));
+            }
+            let r = p.call("hylla_trust_list", json!({"limit": null})).await;
+            let d = seen(trust::hylla_trust_list(st(), None).await);
+            // Both sides' writes, beside the folder the attachment's yes trusted
+            // above.
+            assert_eq!(
+                r.as_ref().map(|v| v["items"].as_array().map(Vec::len)),
+                Ok(Some(3)),
+                "both sides' trust writes landed"
+            );
+            pairs.push(("hylla_trust_list", r, d));
+        })
+        .await;
+
+        Box::pin(async {
+            // Harness profiles.
+            let listed = p.call("hylla_harness_list", json!({})).await;
+            let d = seen(settings_cmds::hylla_harness_list(st()).await);
+            let seeded = listed.as_ref().expect("a harness list")[0].clone();
+            pairs.push(("hylla_harness_list", listed, d));
+            let profile = |name: &str| {
+                let mut p = seeded.clone();
+                p["name"] = json!(name);
+                p
+            };
+            let r = p
+                .call(
+                    "hylla_harness_upsert",
+                    json!({"profile": profile("phone-h")}),
+                )
+                .await;
+            let d = seen(settings_cmds::hylla_harness_upsert(st(), from(&profile("desk-h"))).await);
+            pairs.push(("hylla_harness_upsert", r, d));
+            let r = p.call("hylla_harness_list", json!({})).await;
+            let d = seen(settings_cmds::hylla_harness_list(st()).await);
+            pairs.push(("hylla_harness_list(after)", r, d));
+
+            // Agent routes bind a harness row by name.
+            let route = |agent: &str| {
+                json!({
+                    "agent_type": agent, "kind": "claude-code", "profile_name": "phone-h",
+                    "model": "claude-opus-5", "base_policy_ref": "default",
+                    "upstream_command": "claude", "upstream_args": ["-p"],
+                    "upstream_env_names": ["ANTHROPIC_API_KEY"], "deny_set_ref": null,
+                    "effort": null
+                })
+            };
+            let r = p
+                .call("hylla_routes_set", json!({"route": route("phone-agent")}))
+                .await;
+            let d = seen(settings_cmds::hylla_routes_set(st(), from(&route("desk-agent"))).await);
+            pairs.push(("hylla_routes_set", r, d));
+            let r = p.call("hylla_routes_list", json!({})).await;
+            let d = seen(settings_cmds::hylla_routes_list(st()).await);
+            pairs.push(("hylla_routes_list", r, d));
+
+            // Shipped defaults: the review, a reset, and a reset nothing ships for.
+            let r = p.call("hylla_shipped_differences", json!({})).await;
+            let d = seen(settings_cmds::hylla_shipped_differences(st()).await);
+            pairs.push(("hylla_shipped_differences", r, d));
+            let r = p
+                .call("hylla_shipped_reset", json!({"id": "lsp_servers/rust"}))
+                .await;
+            let d = seen(settings_cmds::hylla_shipped_reset(st(), "lsp_servers/rust".into()).await);
+            assert_eq!(r, Ok(Value::Null), "the phone's reset landed");
+            pairs.push(("hylla_shipped_reset", r, d));
+            let r = p
+                .call("hylla_shipped_reset", json!({"id": "lsp_servers/zig"}))
+                .await;
+            let d = seen(settings_cmds::hylla_shipped_reset(st(), "lsp_servers/zig".into()).await);
+            assert_eq!(
+                r,
+                Err("`lsp_servers/zig` has no shipped default to reset to; \
                  `hylla settings review` lists settings you can reset"
-                .to_owned()),
-            "the phone reads the one plain sentence"
-        );
-        pairs.push(("hylla_shipped_reset(refused)", r, d));
+                    .to_owned()),
+                "the phone reads the one plain sentence"
+            );
+            pairs.push(("hylla_shipped_reset(refused)", r, d));
 
-        let r = p
-            .call("hylla_harness_delete", json!({"name": "desk-h"}))
-            .await;
-        assert_eq!(r, Ok(json!(true)), "the phone removed the desktop's row");
-        let r = p
-            .call("hylla_harness_delete", json!({"name": "desk-h"}))
-            .await;
-        let d = seen(settings_cmds::hylla_harness_delete(st(), "desk-h".into()).await);
-        pairs.push(("hylla_harness_delete", r, d));
+            let r = p
+                .call("hylla_harness_delete", json!({"name": "desk-h"}))
+                .await;
+            assert_eq!(r, Ok(json!(true)), "the phone removed the desktop's row");
+            let r = p
+                .call("hylla_harness_delete", json!({"name": "desk-h"}))
+                .await;
+            let d = seen(settings_cmds::hylla_harness_delete(st(), "desk-h".into()).await);
+            pairs.push(("hylla_harness_delete", r, d));
 
-        // Prompt groups: the typed refusal reaches the phone as its JSON.
-        let r = p
-            .call(
-                "hylla_group_create",
-                json!({"name": "rust-project", "description": "Rust prompts."}),
-            )
-            .await;
-        let d = seen_typed(
-            settings_groups::hylla_group_create(st(), "math-books".into(), "Math prompts.".into())
+            // Prompt groups: the typed refusal reaches the phone as its JSON.
+            let r = p
+                .call(
+                    "hylla_group_create",
+                    json!({"name": "rust-project", "description": "Rust prompts."}),
+                )
+                .await;
+            let d = seen_typed(
+                settings_groups::hylla_group_create(
+                    st(),
+                    "math-books".into(),
+                    "Math prompts.".into(),
+                )
                 .await,
-        );
-        pairs.push(("hylla_group_create", r, d));
-        let r = p.call("hylla_group_list", json!({})).await;
-        let d = seen_typed(settings_groups::hylla_group_list(st()).await);
-        pairs.push(("hylla_group_list", r, d));
-        let r = p
-            .call("hylla_group_get", json!({"name": "math-books"}))
-            .await;
-        let d = seen_typed(settings_groups::hylla_group_get(st(), "math-books".into()).await);
-        pairs.push(("hylla_group_get", r, d));
-        let r = p
-            .call("hylla_group_get", json!({"name": "no-such-group"}))
-            .await;
-        let d = seen_typed(settings_groups::hylla_group_get(st(), "no-such-group".into()).await);
-        assert!(
-            matches!(&r, Err(m) if m.contains("\"kind\":\"not_found\"")),
-            "{r:?}"
-        );
-        pairs.push(("hylla_group_get(missing)", r, d));
+            );
+            pairs.push(("hylla_group_create", r, d));
+            let r = p.call("hylla_group_list", json!({})).await;
+            let d = seen_typed(settings_groups::hylla_group_list(st()).await);
+            pairs.push(("hylla_group_list", r, d));
+            let r = p
+                .call("hylla_group_get", json!({"name": "math-books"}))
+                .await;
+            let d = seen_typed(settings_groups::hylla_group_get(st(), "math-books".into()).await);
+            pairs.push(("hylla_group_get", r, d));
+            let r = p
+                .call("hylla_group_get", json!({"name": "no-such-group"}))
+                .await;
+            let d =
+                seen_typed(settings_groups::hylla_group_get(st(), "no-such-group".into()).await);
+            assert!(
+                matches!(&r, Err(m) if m.contains("\"kind\":\"not_found\"")),
+                "{r:?}"
+            );
+            pairs.push(("hylla_group_get(missing)", r, d));
 
-        // Prompts, keyed by camelCase argument names exactly as the webview sends them.
-        let r = p
-            .call(
-                "hylla_prompt_upsert",
-                json!({"promptGroup": "rust-project", "nodeType": "code.function",
+            // Prompts, keyed by camelCase argument names exactly as the webview sends them.
+            let r = p
+                .call(
+                    "hylla_prompt_upsert",
+                    json!({"promptGroup": "rust-project", "nodeType": "code.function",
                        "action": "summarize", "template": "phone ⟪HYLLA_DATA⟫"}),
-            )
-            .await;
-        let d = seen(
-            settings_cmds::hylla_prompt_upsert(
-                st(),
-                "math-books".into(),
-                "code.function".into(),
-                "summarize".into(),
-                "desk ⟪HYLLA_DATA⟫".into(),
-            )
-            .await,
-        );
-        pairs.push(("hylla_prompt_upsert", r, d));
-        let r = p
-            .call(
-                "hylla_prompt_get",
-                json!({"promptGroup": "rust-project", "nodeType": "code.function", "action": "summarize"}),
-            )
-            .await;
-        let d = seen(
-            settings_cmds::hylla_prompt_get(
-                st(),
-                "rust-project".into(),
-                "code.function".into(),
-                "summarize".into(),
-            )
-            .await,
-        );
-        assert!(
-            matches!(&r, Ok(v) if v["template"] == "phone ⟪HYLLA_DATA⟫"),
-            "{r:?}"
-        );
-        pairs.push(("hylla_prompt_get", r, d));
-        let r = p
-            .call(
-                "hylla_prompt_get",
-                json!({"promptGroup": "rust-project", "nodeType": "code.nothing", "action": "summarize"}),
-            )
-            .await;
-        let d = seen(
-            settings_cmds::hylla_prompt_get(
-                st(),
-                "rust-project".into(),
-                "code.nothing".into(),
-                "summarize".into(),
-            )
-            .await,
-        );
-        pairs.push(("hylla_prompt_get(missing)", r, d));
-        let r = p.call("hylla_prompt_list", json!({})).await;
-        let d = seen(settings_cmds::hylla_prompt_list(st(), None).await);
-        pairs.push(("hylla_prompt_list", r, d));
-        let r = p
-            .call(
-                "hylla_prompt_delete",
-                json!({"promptGroup": "math-books", "nodeType": "code.function", "action": "summarize"}),
-            )
-            .await;
-        let d = seen(
-            settings_cmds::hylla_prompt_delete(
-                st(),
-                "rust-project".into(),
-                "code.function".into(),
-                "summarize".into(),
-            )
-            .await,
-        );
-        pairs.push(("hylla_prompt_delete", r, d));
-        let r = p
-            .call("hylla_group_delete", json!({"name": "rust-project"}))
-            .await;
-        let d = seen_typed(settings_groups::hylla_group_delete(st(), "math-books".into()).await);
-        pairs.push(("hylla_group_delete", r, d));
-
-        // Model settings.
-        let model = |algo: &str| json!({"algo_id": algo, "setting": {"model": "openrouter/z-ai/glm-5.3-flash", "reasoning_effort": "medium"}});
-        let r = p
-            .call(
-                "hylla_model_settings_upsert",
-                json!({"setting": model("summary")}),
-            )
-            .await;
-        let d = seen(
-            settings_cmds::hylla_model_settings_upsert(st(), from(&model("concepts")), None).await,
-        );
-        pairs.push(("hylla_model_settings_upsert", r, d));
-        let r = p
-            .call(
-                "hylla_model_settings_upsert",
-                json!({"setting": model("summary"), "createOnly": true}),
-            )
-            .await;
-        let d = seen(
-            settings_cmds::hylla_model_settings_upsert(st(), from(&model("summary")), Some(true))
+                )
+                .await;
+            let d = seen(
+                settings_cmds::hylla_prompt_upsert(
+                    st(),
+                    "math-books".into(),
+                    "code.function".into(),
+                    "summarize".into(),
+                    "desk ⟪HYLLA_DATA⟫".into(),
+                )
                 .await,
-        );
-        assert!(r.is_err(), "create-only over an existing row: {r:?}");
-        pairs.push(("hylla_model_settings_upsert(createOnly)", r, d));
-        let r = p.call("hylla_model_settings_list", json!({})).await;
-        let d = seen(settings_cmds::hylla_model_settings_list(st()).await);
-        pairs.push(("hylla_model_settings_list", r, d));
-        let r = p
-            .call("hylla_model_settings_delete", json!({"algoId": "summary"}))
-            .await;
-        let d = seen(settings_cmds::hylla_model_settings_delete(st(), "concepts".into()).await);
-        pairs.push(("hylla_model_settings_delete", r, d));
-
-        // Concept link thresholds: one row, so both legs write the same row
-        // and the phone reads back what the desktop reads. The phone's first
-        // write names no row read; the desktop's names the row the phone
-        // stored, so both land. A score outside 0 to 1, and a write built on
-        // an older read, are refused in the same words on both, and the
-        // second carries the field a panel branches on.
-        let policy = json!({"thresholds": {"m": {"embed": 0.25, "judge": 0.75}}, "budget": 4});
-        let r = p
-            .call(
-                "hylla_concept_analogy_policy_set",
-                json!({"policy": policy, "expected": null}),
-            )
-            .await;
-        let d = seen_typed(
-            settings_cmds::hylla_concept_analogy_policy_set(st(), policy.clone(), policy.clone())
+            );
+            pairs.push(("hylla_prompt_upsert", r, d));
+            let r = p
+                .call(
+                    "hylla_prompt_get",
+                    json!({"promptGroup": "rust-project", "nodeType": "code.function",
+                       "action": "summarize"}),
+                )
+                .await;
+            let d = seen(
+                settings_cmds::hylla_prompt_get(
+                    st(),
+                    "rust-project".into(),
+                    "code.function".into(),
+                    "summarize".into(),
+                )
                 .await,
-        );
-        pairs.push(("hylla_concept_analogy_policy_set", r, d));
-        let bad = json!({"thresholds": {"m": {"embed": 1.5, "judge": 0.75}}, "budget": 4});
-        let r = p
-            .call(
-                "hylla_concept_analogy_policy_set",
-                json!({"policy": bad, "expected": policy}),
-            )
-            .await;
-        let d = seen_typed(
-            settings_cmds::hylla_concept_analogy_policy_set(st(), bad.clone(), policy.clone())
+            );
+            assert!(
+                matches!(&r, Ok(v) if v["template"] == "phone ⟪HYLLA_DATA⟫"),
+                "{r:?}"
+            );
+            pairs.push(("hylla_prompt_get", r, d));
+            let r = p
+                .call(
+                    "hylla_prompt_get",
+                    json!({"promptGroup": "rust-project", "nodeType": "code.nothing",
+                       "action": "summarize"}),
+                )
+                .await;
+            let d = seen(
+                settings_cmds::hylla_prompt_get(
+                    st(),
+                    "rust-project".into(),
+                    "code.nothing".into(),
+                    "summarize".into(),
+                )
                 .await,
-        );
-        assert!(r.is_err(), "an out-of-range threshold: {r:?}");
-        pairs.push(("hylla_concept_analogy_policy_set(refused)", r, d));
-        let r = p
-            .call(
-                "hylla_concept_analogy_policy_set",
-                json!({"policy": policy, "expected": null}),
-            )
-            .await;
-        let d = seen_typed(
-            settings_cmds::hylla_concept_analogy_policy_set(st(), policy.clone(), Value::Null)
+            );
+            pairs.push(("hylla_prompt_get(missing)", r, d));
+            let r = p.call("hylla_prompt_list", json!({})).await;
+            let d = seen(settings_cmds::hylla_prompt_list(st(), None).await);
+            pairs.push(("hylla_prompt_list", r, d));
+            let r = p
+                .call(
+                    "hylla_prompt_delete",
+                    json!({"promptGroup": "math-books", "nodeType": "code.function",
+                       "action": "summarize"}),
+                )
+                .await;
+            let d = seen(
+                settings_cmds::hylla_prompt_delete(
+                    st(),
+                    "rust-project".into(),
+                    "code.function".into(),
+                    "summarize".into(),
+                )
                 .await,
-        );
-        let changed: Value =
-            serde_json::from_str(r.as_ref().expect_err("a stale read is refused")).expect("json");
-        assert_eq!(changed["changed_elsewhere"], json!(true), "{changed}");
-        pairs.push(("hylla_concept_analogy_policy_set(changed)", r, d));
-        let r = p.call("hylla_concept_analogy_policy_get", json!({})).await;
-        let d = seen(settings_cmds::hylla_concept_analogy_policy_get(st()).await);
-        assert_eq!(r, Ok(policy), "the phone reads the stored row");
-        pairs.push(("hylla_concept_analogy_policy_get", r, d));
+            );
+            pairs.push(("hylla_prompt_delete", r, d));
+            let r = p
+                .call("hylla_group_delete", json!({"name": "rust-project"}))
+                .await;
+            let d =
+                seen_typed(settings_groups::hylla_group_delete(st(), "math-books".into()).await);
+            pairs.push(("hylla_group_delete", r, d));
 
-        // Provider endpoints. The key field takes a variable NAME on both legs,
-        // so the refusal below must read the same over the link as it does in
-        // the shell — a link that answered differently would be a second
-        // validation domain.
-        let provider = |id: &str| {
-            json!({"provider_id": id, "setting": {
-                "base_url": "https://openrouter.ai/api/v1",
-                "auth_mode": "api_key",
-                "key_env_var": "OPENROUTER_API_KEY",
-                "timeout_ms": 30000,
-                "connect_timeout_ms": 5000,
-            }})
-        };
-        let r = p
-            .call(
-                "hylla_provider_settings_upsert",
-                json!({"setting": provider("phone_router")}),
-            )
-            .await;
-        let d = seen(
-            settings_cmds::hylla_provider_settings_upsert(
-                st(),
-                from(&provider("desk_router")),
-                None,
-            )
-            .await,
-        );
-        pairs.push(("hylla_provider_settings_upsert", r, d));
-        let r = p.call("hylla_provider_settings_list", json!({})).await;
-        let d = seen(settings_cmds::hylla_provider_settings_list(st()).await);
-        pairs.push(("hylla_provider_settings_list", r, d));
-        let r = p
-            .call(
-                "hylla_provider_settings_delete",
-                json!({"providerId": "phone_router"}),
-            )
-            .await;
-        let d =
-            seen(settings_cmds::hylla_provider_settings_delete(st(), "desk_router".into()).await);
-        pairs.push(("hylla_provider_settings_delete", r, d));
+            // Model settings.
+            let model = |algo: &str| {
+                json!({"algo_id": algo, "setting": {
+                    "model": "openrouter/z-ai/glm-5.3-flash", "reasoning_effort": "medium",
+                }})
+            };
+            let r = p
+                .call(
+                    "hylla_model_settings_upsert",
+                    json!({"setting": model("summary")}),
+                )
+                .await;
+            let d = seen(
+                settings_cmds::hylla_model_settings_upsert(st(), from(&model("concepts")), None)
+                    .await,
+            );
+            pairs.push(("hylla_model_settings_upsert", r, d));
+            let r = p
+                .call(
+                    "hylla_model_settings_upsert",
+                    json!({"setting": model("summary"), "createOnly": true}),
+                )
+                .await;
+            let d = seen(
+                settings_cmds::hylla_model_settings_upsert(
+                    st(),
+                    from(&model("summary")),
+                    Some(true),
+                )
+                .await,
+            );
+            assert!(r.is_err(), "create-only over an existing row: {r:?}");
+            pairs.push(("hylla_model_settings_upsert(createOnly)", r, d));
+            let r = p.call("hylla_model_settings_list", json!({})).await;
+            let d = seen(settings_cmds::hylla_model_settings_list(st()).await);
+            pairs.push(("hylla_model_settings_list", r, d));
+            let r = p
+                .call("hylla_model_settings_delete", json!({"algoId": "summary"}))
+                .await;
+            let d = seen(settings_cmds::hylla_model_settings_delete(st(), "concepts".into()).await);
+            pairs.push(("hylla_model_settings_delete", r, d));
+        })
+        .await;
 
-        // Workflows, events and the board.
-        let r = p
-            .call("hylla_workflow_get", json!({"id": "plan-build-review"}))
-            .await;
-        let d = seen(settings_cmds::hylla_workflow_get(st(), "plan-build-review".into()).await);
-        let shipped = r.clone().expect("the shipped workflow");
-        pairs.push(("hylla_workflow_get", r, d));
-        let copy = |id: &str| {
-            let mut def = shipped.clone();
-            def["id"] = json!(id);
-            def
-        };
-        let r = p
-            .call(
-                "hylla_workflow_upsert",
-                json!({"definition": copy("phone-flow")}),
-            )
-            .await;
-        let d = seen(settings_cmds::hylla_workflow_upsert(st(), copy("desk-flow")).await);
-        pairs.push(("hylla_workflow_upsert", r, d));
-        let r = p.call("hylla_workflow_list", json!({})).await;
-        let d = seen(settings_cmds::hylla_workflow_list(st()).await);
-        assert!(
-            matches!(&r, Ok(v) if ["phone-flow", "desk-flow"].iter().all(|id|
-                v.as_array().is_some_and(|rows| rows.iter().any(|w| w["id"] == *id)))),
-            "{r:?}"
-        );
-        pairs.push(("hylla_workflow_list", r, d));
-        let r = p
-            .call(
-                "hylla_workflow_events",
-                json!({"after": null, "runId": null, "limit": 5}),
-            )
-            .await;
-        let d = seen(settings_cmds::hylla_workflow_events(st(), None, None, Some(5)).await);
-        pairs.push(("hylla_workflow_events", r, d));
-        let r = p.call("hylla_kanban_board", json!({})).await;
-        let d = seen(settings_cmds::hylla_kanban_board(st()).await);
-        pairs.push(("hylla_kanban_board", r, d));
-        let r = p.call("hylla_kanban_board_mark", json!({})).await;
-        let d = seen(settings_cmds::hylla_kanban_board_mark(st()).await);
-        assert!(
-            matches!(&r, Ok(v) if v["mark"].as_str().is_some_and(|m| !m.is_empty())),
-            "{r:?}"
-        );
-        pairs.push(("hylla_kanban_board_mark", r, d));
         let never = "hylla.work@main/card/no-such-card";
-        let r = p.call("hylla_kanban_card", json!({"cardId": never})).await;
-        let d = seen(settings_cmds::hylla_kanban_card(st(), never.to_owned()).await);
-        assert!(
-            matches!(&r, Ok(v) if v["card"].is_null() && v["free_card"].is_null()),
-            "a card not on the board reads empty: {r:?}"
-        );
-        pairs.push(("hylla_kanban_card", r, d));
-        // The lazy board's reads: the light list, the Archived lane on
-        // opening, and how often to ask; the phone's answers are the desktop's.
-        let whole = json!({"since": 0});
-        let r = p
-            .call("hylla_kanban_board_since", json!({"request": whole}))
-            .await;
-        let d = seen(settings_cmds::hylla_kanban_board_since(st(), from(&whole)).await);
-        assert!(
-            matches!(&r, Ok(v) if v["since"] == 0 && v["store_id"].is_string()),
-            "{r:?}"
-        );
-        pairs.push(("hylla_kanban_board_since", r, d));
-        let first = json!({});
-        let r = p
-            .call("hylla_kanban_archived", json!({"request": first}))
-            .await;
-        let d = seen(settings_cmds::hylla_kanban_archived(st(), from(&first)).await);
-        pairs.push(("hylla_kanban_archived", r, d));
-        let r = p.call("hylla_board_sync_settings", json!({})).await;
-        let d = seen(settings_cmds::hylla_board_sync_settings(st()).await);
-        pairs.push(("hylla_board_sync_settings", r, d));
-        // The phone's board search is the desktop's: one command, one answer,
-        // and the same refusal naming the setting while embeddings are off.
-        let words = json!({"query": "name", "states": ["active"]});
-        let r = p
-            .call("hylla_board_search", json!({"request": words}))
-            .await;
-        let d = seen_typed(settings_cmds::hylla_board_search(st(), from(&words)).await);
-        assert!(
-            matches!(&r, Ok(v) if v["modes"] == json!(["keyword"])),
-            "{r:?}"
-        );
-        pairs.push(("hylla_board_search", r, d));
-        let meaning = json!({"query": "name", "mode": "vector"});
-        let r = p
-            .call("hylla_board_search", json!({"request": meaning}))
-            .await;
-        let d = seen_typed(settings_cmds::hylla_board_search(st(), from(&meaning)).await);
-        // The refusal crosses the link as its JSON text, kind and words both.
-        let refused: Value = serde_json::from_str(r.as_ref().expect_err("refused"))
-            .expect("the refusal is its JSON text");
-        assert_eq!(refused["refusal"], "embeddings_off", "{refused}");
-        assert!(
-            refused["error"]
-                .as_str()
-                .is_some_and(|m| m.contains("board.search")),
-            "vector is refused naming the setting: {refused}"
-        );
-        pairs.push(("hylla_board_search(vector)", r, d));
-        // "Try again" for meaning search reaches the desktop's runner from
-        // the phone as from the desktop.
-        let r = p.call("hylla_board_search_retry", json!({})).await;
-        let d = seen(settings_cmds::hylla_board_search_retry(st()).await);
-        assert!(r.is_ok(), "{r:?}");
-        pairs.push(("hylla_board_search_retry", r, d));
-        let gone = json!({
-            "card_id": "hylla.work@main/card/no-such-card",
-            "card_version": "",
-            "thread": [],
-        });
-        let r = p.call("hylla_card_delete", json!({"request": gone})).await;
-        let d = seen(settings_cmds::hylla_card_delete(st(), from(&gone)).await);
-        assert!(r.is_err(), "an unknown card is refused: {r:?}");
-        pairs.push(("hylla_card_delete", r, d));
-        let nowhere = json!({
-            "card_id": "hylla.work@main/card/no-such-card",
-            "card_version": "",
-            "column": "todo",
-        });
-        let r = p.call("hylla_card_move", json!({"request": nowhere})).await;
-        let d = seen(settings_cmds::hylla_card_move(st(), from(&nowhere)).await);
-        assert!(
-            matches!(&r, Err(m) if m.contains("no-such-card") || m.contains("not a column")),
-            "an unknown card or column is refused: {r:?}"
-        );
-        pairs.push(("hylla_card_move", r, d));
-        let unknown = json!({
-            "card_id": "hylla.work@main/card/no-such-card",
-            "card_version": "",
-        });
-        let r = p
-            .call("hylla_card_archive", json!({"request": unknown}))
-            .await;
-        let d = seen(settings_cmds::hylla_card_archive(st(), from(&unknown)).await);
-        assert!(
-            matches!(&r, Err(m) if m.contains("no-such-card")),
-            "an unknown card is refused: {r:?}"
-        );
-        pairs.push(("hylla_card_archive", r, d));
-        // The person's board control answers the phone as it answers the
-        // desktop, refusals included.
-        let r = p
-            .call("hylla_card_restore", json!({"request": unknown}))
-            .await;
-        let d = seen(settings_cmds::hylla_card_restore(st(), from(&unknown)).await);
-        assert!(matches!(&r, Err(m) if m.contains("no-such-card")), "{r:?}");
-        pairs.push(("hylla_card_restore", r, d));
-        let pin = json!({
-            "card_id": "hylla.work@main/card/no-such-card", "card_version": "", "pinned": true,
-        });
-        let r = p.call("hylla_card_pin", json!({"request": pin})).await;
-        let d = seen(settings_cmds::hylla_card_pin(st(), from(&pin)).await);
-        assert!(matches!(&r, Err(m) if m.contains("no-such-card")), "{r:?}");
-        pairs.push(("hylla_card_pin", r, d));
-        let edit = json!({
-            "card_id": "hylla.work@main/card/no-such-card", "card_version": "", "title": "t",
-        });
-        let r = p.call("hylla_card_edit", json!({"request": edit})).await;
-        let d = seen(
-            settings_cmds::hylla_card_edit(st(), handle.state::<WorkspaceRegistry>(), from(&edit))
+        Box::pin(async {
+            // Concept link thresholds: one row, so both legs write the same row
+            // and the phone reads back what the desktop reads. The phone's first
+            // write names no row read; the desktop's names the row the phone
+            // stored, so both land. A score outside 0 to 1, and a write built on
+            // an older read, are refused in the same words on both, and the
+            // second carries the field a panel branches on.
+            let policy = json!({"thresholds": {"m": {"embed": 0.25, "judge": 0.75}}, "budget": 4});
+            let r = p
+                .call(
+                    "hylla_concept_analogy_policy_set",
+                    json!({"policy": policy, "expected": null}),
+                )
+                .await;
+            let d = seen_typed(
+                settings_cmds::hylla_concept_analogy_policy_set(
+                    st(),
+                    policy.clone(),
+                    policy.clone(),
+                )
                 .await,
-        );
-        assert!(matches!(&r, Err(m) if m.contains("no-such-card")), "{r:?}");
-        pairs.push(("hylla_card_edit", r, d));
-        let style = json!({
-            "card_id": "hylla.work@main/card/no-such-card", "card_version": "", "kind": "note",
-        });
-        let r = p.call("hylla_card_style", json!({"request": style})).await;
-        let d = seen(settings_cmds::hylla_card_style(st(), from(&style)).await);
-        assert!(matches!(&r, Err(m) if m.contains("no-such-card")), "{r:?}");
-        pairs.push(("hylla_card_style", r, d));
-        let reparent = json!({
-            "card_id": "hylla.work@main/card/no-such-card", "card_version": "",
-            "parent_id": "hylla.work@main/card/no-such-parent",
-        });
-        let r = p
-            .call("hylla_card_reparent", json!({"request": reparent}))
-            .await;
-        let d = seen(settings_cmds::hylla_card_reparent(st(), from(&reparent)).await);
-        assert!(matches!(&r, Err(m) if m.contains("no-such-card")), "{r:?}");
-        pairs.push(("hylla_card_reparent", r, d));
-        let r = p
-            .call(
-                "hylla_card_history",
-                json!({"cardId": "hylla.work@main/card/no-such-card"}),
-            )
-            .await;
-        let d = seen(
-            settings_cmds::hylla_card_history(st(), "hylla.work@main/card/no-such-card".into())
-                .await,
-        );
-        assert!(matches!(&r, Err(m) if m.contains("no-such-card")), "{r:?}");
-        pairs.push(("hylla_card_history", r, d));
-        let column = json!({"op": "rename", "name": "nowhere", "label": "x"});
-        let r = p
-            .call("hylla_board_column", json!({"request": column}))
-            .await;
-        let d = seen(settings_cmds::hylla_board_column(st(), from(&column)).await);
-        assert!(matches!(&r, Err(m) if m.contains("nowhere")), "{r:?}");
-        pairs.push(("hylla_board_column", r, d));
-        let lane = json!({"shown": true});
-        let r = p
-            .call("hylla_board_archived_lane", json!({"request": lane}))
-            .await;
-        let d = seen(settings_cmds::hylla_board_archived_lane(st(), from(&lane)).await);
-        assert_eq!(r, Ok(json!({"shown": true})));
-        pairs.push(("hylla_board_archived_lane", r, d));
-        let view = json!({"separate": true});
-        let r = p
-            .call("hylla_board_sub_cards", json!({"request": view}))
-            .await;
-        let d = seen(settings_cmds::hylla_board_sub_cards(st(), from(&view)).await);
-        assert_eq!(r, Ok(json!({"separate": true})));
-        pairs.push(("hylla_board_sub_cards", r, d));
-        let session = json!({"name": "no-such-session"});
-        let r = p
-            .call("hylla_board_session_remove", json!({"request": session}))
-            .await;
-        let d = seen(settings_cmds::hylla_board_session_remove(st(), from(&session)).await);
-        assert!(
-            matches!(&r, Err(m) if m.contains("no-such-session")),
-            "{r:?}"
-        );
-        pairs.push(("hylla_board_session_remove", r, d));
-        let tag = json!({"op": "remove_colour", "name": "no-such-colour"});
-        let r = p.call("hylla_board_tag", json!({"request": tag})).await;
-        let d = seen(settings_cmds::hylla_board_tag(st(), from(&tag)).await);
-        assert!(
-            matches!(&r, Err(m) if m.contains("no-such-colour")),
-            "{r:?}"
-        );
-        pairs.push(("hylla_board_tag", r, d));
+            );
+            pairs.push(("hylla_concept_analogy_policy_set", r, d));
+            let bad = json!({"thresholds": {"m": {"embed": 1.5, "judge": 0.75}}, "budget": 4});
+            let r = p
+                .call(
+                    "hylla_concept_analogy_policy_set",
+                    json!({"policy": bad, "expected": policy}),
+                )
+                .await;
+            let d = seen_typed(
+                settings_cmds::hylla_concept_analogy_policy_set(st(), bad.clone(), policy.clone())
+                    .await,
+            );
+            assert!(r.is_err(), "an out-of-range threshold: {r:?}");
+            pairs.push(("hylla_concept_analogy_policy_set(refused)", r, d));
+            let r = p
+                .call(
+                    "hylla_concept_analogy_policy_set",
+                    json!({"policy": policy, "expected": null}),
+                )
+                .await;
+            let d = seen_typed(
+                settings_cmds::hylla_concept_analogy_policy_set(st(), policy.clone(), Value::Null)
+                    .await,
+            );
+            let changed: Value =
+                serde_json::from_str(r.as_ref().expect_err("a stale read is refused"))
+                    .expect("json");
+            assert_eq!(changed["changed_elsewhere"], json!(true), "{changed}");
+            pairs.push(("hylla_concept_analogy_policy_set(changed)", r, d));
+            let r = p.call("hylla_concept_analogy_policy_get", json!({})).await;
+            let d = seen(settings_cmds::hylla_concept_analogy_policy_get(st()).await);
+            assert_eq!(r, Ok(policy), "the phone reads the stored row");
+            pairs.push(("hylla_concept_analogy_policy_get", r, d));
 
-        // A new attachment's place, and its refusals, read the same on both.
-        let open = || handle.state::<WorkspaceRegistry>();
-        open().authorize(root.path()).expect("open the test folder");
-        let (in_git, plain) = (root.path().join("in-git"), root.path().join("plain"));
-        std::fs::create_dir_all(in_git.join(".git")).expect("repo");
-        std::fs::create_dir_all(&plain).expect("plain");
-        let (in_git, plain) = (
-            std::fs::canonicalize(in_git)
-                .expect("real")
-                .display()
-                .to_string(),
-            std::fs::canonicalize(plain)
-                .expect("real")
-                .display()
-                .to_string(),
-        );
-        let r = p
-            .call("hylla_attachment_place", json!({"dir": in_git}))
-            .await;
-        let d = seen_typed(attachments::attachment_place_impl(&st(), &open(), &in_git).await);
-        assert_eq!(
-            r.as_ref().map(|v| v["folder"].clone()),
-            Ok(json!(format!("{in_git}/.hylla/attachments")))
-        );
-        pairs.push(("hylla_attachment_place", r, d));
-        let chosen = format!("{in_git}/.hylla/files");
-        let r = p
-            .call(
-                "hylla_attachment_place_choose",
-                json!({"project": in_git, "folder": chosen}),
-            )
-            .await;
-        let d = seen_typed(
-            attachments::attachment_place_choose_impl(&st(), &open(), &in_git, Some(&chosen)).await,
-        );
-        assert_eq!(r.as_ref().map(|v| v["chosen"].clone()), Ok(json!(true)));
-        pairs.push(("hylla_attachment_place_choose", r, d));
-        // The project the phone saves into is the one the desktop has open.
-        let r = p
-            .call("hylla_open_project_set", json!({"dir": in_git}))
-            .await;
-        let d = seen_typed(
-            attachments::open_project_set_impl(&st(), &open(), &in_git, false)
-                .await
-                .map(|(open, _)| open),
-        );
-        assert_eq!(r.as_ref().map(|v| v["project"].clone()), Ok(json!(in_git)));
-        pairs.push(("hylla_open_project_set", r, d));
-        let r = p.call("hylla_open_project", json!({})).await;
-        let d = seen_typed(
-            attachments::open_project_impl(&st())
-                .await
-                .map(|(open, _)| open),
-        );
-        pairs.push(("hylla_open_project", r, d));
-        // A loose folder opens from the phone only when the person chose it.
-        let r = p
-            .call("hylla_open_project_set", json!({"dir": plain}))
-            .await;
-        assert!(
-            matches!(&r, Err(m) if m.contains("project picker")),
-            "a loose folder, not chosen: {r:?}"
-        );
-        let r = p
-            .call(
-                "hylla_open_project_set",
-                json!({"dir": plain, "chosen": true}),
-            )
-            .await;
-        assert_eq!(r.as_ref().map(|v| v["project"].clone()), Ok(json!(plain)));
-        // A folder Hylla cannot write in is refused, chosen or not.
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let locked = root.path().join("locked");
-            std::fs::create_dir_all(&locked).expect("locked");
-            let locked = std::fs::canonicalize(locked).expect("real");
-            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555))
-                .expect("read-only");
+            // Provider endpoints. The key field takes a variable NAME on both legs,
+            // so the refusal below must read the same over the link as it does in
+            // the shell — a link that answered differently would be a second
+            // validation domain.
+            let provider = |id: &str| {
+                json!({"provider_id": id, "setting": {
+                    "base_url": "https://openrouter.ai/api/v1",
+                    "auth_mode": "api_key",
+                    "key_env_var": "OPENROUTER_API_KEY",
+                    "timeout_ms": 30000,
+                    "connect_timeout_ms": 5000,
+                }})
+            };
+            let r = p
+                .call(
+                    "hylla_provider_settings_upsert",
+                    json!({"setting": provider("phone_router")}),
+                )
+                .await;
+            let d = seen(
+                settings_cmds::hylla_provider_settings_upsert(
+                    st(),
+                    from(&provider("desk_router")),
+                    None,
+                )
+                .await,
+            );
+            pairs.push(("hylla_provider_settings_upsert", r, d));
+            let r = p.call("hylla_provider_settings_list", json!({})).await;
+            let d = seen(settings_cmds::hylla_provider_settings_list(st()).await);
+            pairs.push(("hylla_provider_settings_list", r, d));
+            let r = p
+                .call(
+                    "hylla_provider_settings_delete",
+                    json!({"providerId": "phone_router"}),
+                )
+                .await;
+            let d = seen(
+                settings_cmds::hylla_provider_settings_delete(st(), "desk_router".into()).await,
+            );
+            pairs.push(("hylla_provider_settings_delete", r, d));
+
+            // Workflows, events and the board.
+            let r = p
+                .call("hylla_workflow_get", json!({"id": "plan-build-review"}))
+                .await;
+            let d = seen(settings_cmds::hylla_workflow_get(st(), "plan-build-review".into()).await);
+            let shipped = r.clone().expect("the shipped workflow");
+            pairs.push(("hylla_workflow_get", r, d));
+            let copy = |id: &str| {
+                let mut def = shipped.clone();
+                def["id"] = json!(id);
+                def
+            };
+            let r = p
+                .call(
+                    "hylla_workflow_upsert",
+                    json!({"definition": copy("phone-flow")}),
+                )
+                .await;
+            let d = seen(settings_cmds::hylla_workflow_upsert(st(), copy("desk-flow")).await);
+            pairs.push(("hylla_workflow_upsert", r, d));
+            let r = p.call("hylla_workflow_list", json!({})).await;
+            let d = seen(settings_cmds::hylla_workflow_list(st()).await);
+            assert!(
+                matches!(&r, Ok(v) if ["phone-flow", "desk-flow"].iter().all(|id|
+                v.as_array().is_some_and(|rows| rows.iter().any(|w| w["id"] == *id)))),
+                "{r:?}"
+            );
+            pairs.push(("hylla_workflow_list", r, d));
+            let r = p
+                .call(
+                    "hylla_workflow_events",
+                    json!({"after": null, "runId": null, "limit": 5}),
+                )
+                .await;
+            let d = seen(settings_cmds::hylla_workflow_events(st(), None, None, Some(5)).await);
+            pairs.push(("hylla_workflow_events", r, d));
+            let r = p.call("hylla_kanban_board", json!({})).await;
+            let d = seen(settings_cmds::hylla_kanban_board(st()).await);
+            pairs.push(("hylla_kanban_board", r, d));
+            let r = p.call("hylla_kanban_board_mark", json!({})).await;
+            let d = seen(settings_cmds::hylla_kanban_board_mark(st()).await);
+            assert!(
+                matches!(&r, Ok(v) if v["mark"].as_str().is_some_and(|m| !m.is_empty())),
+                "{r:?}"
+            );
+            pairs.push(("hylla_kanban_board_mark", r, d));
+            let r = p.call("hylla_kanban_card", json!({"cardId": never})).await;
+            let d = seen(settings_cmds::hylla_kanban_card(st(), never.to_owned()).await);
+            assert!(
+                matches!(&r, Ok(v) if v["card"].is_null() && v["free_card"].is_null()),
+                "a card not on the board reads empty: {r:?}"
+            );
+            pairs.push(("hylla_kanban_card", r, d));
+            // The lazy board's reads: the light list, the Archived lane on
+            // opening, and how often to ask; the phone's answers are the desktop's.
+            let whole = json!({"since": 0});
+            let r = p
+                .call("hylla_kanban_board_since", json!({"request": whole}))
+                .await;
+            let d = seen(settings_cmds::hylla_kanban_board_since(st(), from(&whole)).await);
+            assert!(
+                matches!(&r, Ok(v) if v["since"] == 0 && v["store_id"].is_string()),
+                "{r:?}"
+            );
+            pairs.push(("hylla_kanban_board_since", r, d));
+            let first = json!({});
+            let r = p
+                .call("hylla_kanban_archived", json!({"request": first}))
+                .await;
+            let d = seen(settings_cmds::hylla_kanban_archived(st(), from(&first)).await);
+            pairs.push(("hylla_kanban_archived", r, d));
+            let r = p.call("hylla_board_sync_settings", json!({})).await;
+            let d = seen(settings_cmds::hylla_board_sync_settings(st()).await);
+            pairs.push(("hylla_board_sync_settings", r, d));
+            // The phone's board search is the desktop's: one command, one answer,
+            // and the same refusal naming the setting while embeddings are off.
+            let words = json!({"query": "name", "states": ["active"]});
+            let r = p
+                .call("hylla_board_search", json!({"request": words}))
+                .await;
+            let d = seen_typed(settings_cmds::hylla_board_search(st(), from(&words)).await);
+            assert!(
+                matches!(&r, Ok(v) if v["modes"] == json!(["keyword"])),
+                "{r:?}"
+            );
+            pairs.push(("hylla_board_search", r, d));
+            let meaning = json!({"query": "name", "mode": "vector"});
+            let r = p
+                .call("hylla_board_search", json!({"request": meaning}))
+                .await;
+            let d = seen_typed(settings_cmds::hylla_board_search(st(), from(&meaning)).await);
+            // The refusal crosses the link as its JSON text, kind and words both.
+            let refused: Value = serde_json::from_str(r.as_ref().expect_err("refused"))
+                .expect("the refusal is its JSON text");
+            assert_eq!(refused["refusal"], "embeddings_off", "{refused}");
+            assert!(
+                refused["error"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("board.search")),
+                "vector is refused naming the setting: {refused}"
+            );
+            pairs.push(("hylla_board_search(vector)", r, d));
+            // "Try again" for meaning search reaches the desktop's runner from
+            // the phone as from the desktop.
+            let r = p.call("hylla_board_search_retry", json!({})).await;
+            let d = seen(settings_cmds::hylla_board_search_retry(st()).await);
+            assert!(r.is_ok(), "{r:?}");
+            pairs.push(("hylla_board_search_retry", r, d));
+            let delivery = json!({"skip_states":["archived"],"skip_columns":[]});
+            let r = p
+                .call(
+                    "hylla_board_delivery_settings_set",
+                    json!({"settings":delivery}),
+                )
+                .await;
+            let d =
+                seen(settings_cmds::hylla_board_delivery_settings_set(st(), from(&delivery)).await);
+            assert!(r.is_ok(), "{r:?}");
+            pairs.push(("hylla_board_delivery_settings_set", r, d));
+            let r = p.call("hylla_board_delivery_settings_get", json!({})).await;
+            let d = seen(settings_cmds::hylla_board_delivery_settings_get(st()).await);
+            assert!(r.is_ok(), "{r:?}");
+            pairs.push(("hylla_board_delivery_settings_get", r, d));
+            let gone = json!({
+                "card_id": "hylla.work@main/card/no-such-card",
+                "card_version": "",
+                "thread": [],
+            });
+            let r = p.call("hylla_card_delete", json!({"request": gone})).await;
+            let d = seen(settings_cmds::hylla_card_delete(st(), from(&gone)).await);
+            assert!(r.is_err(), "an unknown card is refused: {r:?}");
+            pairs.push(("hylla_card_delete", r, d));
+            let nowhere = json!({
+                "card_id": "hylla.work@main/card/no-such-card",
+                "card_version": "",
+                "column": "todo",
+            });
+            let r = p.call("hylla_card_move", json!({"request": nowhere})).await;
+            let d = seen(settings_cmds::hylla_card_move(st(), from(&nowhere)).await);
+            assert!(
+                matches!(&r, Err(m) if m.contains("no-such-card") || m.contains("not a column")),
+                "an unknown card or column is refused: {r:?}"
+            );
+            pairs.push(("hylla_card_move", r, d));
+            let unknown = json!({
+                "card_id": "hylla.work@main/card/no-such-card",
+                "card_version": "",
+            });
+            let r = p
+                .call("hylla_card_archive", json!({"request": unknown}))
+                .await;
+            let d = seen(settings_cmds::hylla_card_archive(st(), from(&unknown)).await);
+            assert!(
+                matches!(&r, Err(m) if m.contains("no-such-card")),
+                "an unknown card is refused: {r:?}"
+            );
+            pairs.push(("hylla_card_archive", r, d));
+            // The person's board control answers the phone as it answers the
+            // desktop, refusals included.
+            let r = p
+                .call("hylla_card_restore", json!({"request": unknown}))
+                .await;
+            let d = seen(settings_cmds::hylla_card_restore(st(), from(&unknown)).await);
+            assert!(matches!(&r, Err(m) if m.contains("no-such-card")), "{r:?}");
+            pairs.push(("hylla_card_restore", r, d));
+            let pin = json!({
+                "card_id": "hylla.work@main/card/no-such-card", "card_version": "", "pinned": true,
+            });
+            let r = p.call("hylla_card_pin", json!({"request": pin})).await;
+            let d = seen(settings_cmds::hylla_card_pin(st(), from(&pin)).await);
+            assert!(matches!(&r, Err(m) if m.contains("no-such-card")), "{r:?}");
+            pairs.push(("hylla_card_pin", r, d));
+            let edit = json!({
+                "card_id": "hylla.work@main/card/no-such-card", "card_version": "", "title": "t",
+            });
+            let r = p.call("hylla_card_edit", json!({"request": edit})).await;
+            let d = seen(
+                settings_cmds::hylla_card_edit(
+                    st(),
+                    handle.state::<WorkspaceRegistry>(),
+                    from(&edit),
+                )
+                .await,
+            );
+            assert!(matches!(&r, Err(m) if m.contains("no-such-card")), "{r:?}");
+            pairs.push(("hylla_card_edit", r, d));
+            let style = json!({
+                "card_id": "hylla.work@main/card/no-such-card", "card_version": "", "kind": "note",
+            });
+            let r = p.call("hylla_card_style", json!({"request": style})).await;
+            let d = seen(settings_cmds::hylla_card_style(st(), from(&style)).await);
+            assert!(matches!(&r, Err(m) if m.contains("no-such-card")), "{r:?}");
+            pairs.push(("hylla_card_style", r, d));
+            let reparent = json!({
+                "card_id": "hylla.work@main/card/no-such-card", "card_version": "",
+                "parent_id": "hylla.work@main/card/no-such-parent",
+            });
+            let r = p
+                .call("hylla_card_reparent", json!({"request": reparent}))
+                .await;
+            let d = seen(settings_cmds::hylla_card_reparent(st(), from(&reparent)).await);
+            assert!(matches!(&r, Err(m) if m.contains("no-such-card")), "{r:?}");
+            pairs.push(("hylla_card_reparent", r, d));
+            let r = p
+                .call(
+                    "hylla_card_history",
+                    json!({"cardId": "hylla.work@main/card/no-such-card"}),
+                )
+                .await;
+            let d = seen(
+                settings_cmds::hylla_card_history(st(), "hylla.work@main/card/no-such-card".into())
+                    .await,
+            );
+            assert!(matches!(&r, Err(m) if m.contains("no-such-card")), "{r:?}");
+            pairs.push(("hylla_card_history", r, d));
+            let column = json!({"op": "rename", "name": "nowhere", "label": "x"});
+            let r = p
+                .call("hylla_board_column", json!({"request": column}))
+                .await;
+            let d = seen(settings_cmds::hylla_board_column(st(), from(&column)).await);
+            assert!(matches!(&r, Err(m) if m.contains("nowhere")), "{r:?}");
+            pairs.push(("hylla_board_column", r, d));
+            let lane = json!({"shown": true});
+            let r = p
+                .call("hylla_board_archived_lane", json!({"request": lane}))
+                .await;
+            let d = seen(settings_cmds::hylla_board_archived_lane(st(), from(&lane)).await);
+            assert_eq!(r, Ok(json!({"shown": true})));
+            pairs.push(("hylla_board_archived_lane", r, d));
+            let view = json!({"separate": true});
+            let r = p
+                .call("hylla_board_sub_cards", json!({"request": view}))
+                .await;
+            let d = seen(settings_cmds::hylla_board_sub_cards(st(), from(&view)).await);
+            assert_eq!(r, Ok(json!({"separate": true})));
+            pairs.push(("hylla_board_sub_cards", r, d));
+            let session = json!({"name": "no-such-session"});
+            let r = p
+                .call("hylla_board_session_remove", json!({"request": session}))
+                .await;
+            let d = seen(settings_cmds::hylla_board_session_remove(st(), from(&session)).await);
+            assert!(
+                matches!(&r, Err(m) if m.contains("no-such-session")),
+                "{r:?}"
+            );
+            pairs.push(("hylla_board_session_remove", r, d));
+            let tag = json!({"op": "remove_colour", "name": "no-such-colour"});
+            let r = p.call("hylla_board_tag", json!({"request": tag})).await;
+            let d = seen(settings_cmds::hylla_board_tag(st(), from(&tag)).await);
+            assert!(
+                matches!(&r, Err(m) if m.contains("no-such-colour")),
+                "{r:?}"
+            );
+            pairs.push(("hylla_board_tag", r, d));
+            let none = json!({"card_id": "hylla.work@main/card/no-such-card"});
+            let r = p.call("hylla_draft_get", json!({"request": none})).await;
+            let d = seen(settings_cmds::hylla_draft_get(st(), from(&none)).await);
+            assert_eq!(r, Ok(json!(null)));
+            pairs.push(("hylla_draft_get", r, d));
+            let save =
+                json!({"card_id": "hylla.work@main/card/no-such-card", "text": "x", "to": []});
+            let r = p.call("hylla_draft_save", json!({"request": save})).await;
+            let d = seen(settings_cmds::hylla_draft_save(st(), from(&save)).await);
+            assert!(matches!(&r, Err(m) if m.contains("no-such-card")), "{r:?}");
+            pairs.push(("hylla_draft_save", r, d));
+            let clear =
+                json!({"card_id": "hylla.work@main/card/no-such-card", "base": "no-such-version"});
+            let r = p.call("hylla_draft_clear", json!({"request": clear})).await;
+            let d = seen(settings_cmds::hylla_draft_clear(st(), from(&clear)).await);
+            assert!(
+                matches!(&r, Err(m) if m.contains("no-such-version")),
+                "{r:?}"
+            );
+            pairs.push(("hylla_draft_clear", r, d));
+        })
+        .await;
+
+        Box::pin(async {
+            // A new attachment's place, and its refusals, read the same on both.
+            let open = || handle.state::<WorkspaceRegistry>();
+            open().authorize(root.path()).expect("open the test folder");
+            let (in_git, plain) = (root.path().join("in-git"), root.path().join("plain"));
+            std::fs::create_dir_all(in_git.join(".git")).expect("repo");
+            std::fs::create_dir_all(&plain).expect("plain");
+            let (in_git, plain) = (
+                std::fs::canonicalize(in_git)
+                    .expect("real")
+                    .display()
+                    .to_string(),
+                std::fs::canonicalize(plain)
+                    .expect("real")
+                    .display()
+                    .to_string(),
+            );
+            let r = p
+                .call("hylla_attachment_place", json!({"dir": in_git}))
+                .await;
+            let d = seen_typed(attachments::attachment_place_impl(&st(), &open(), &in_git).await);
+            assert_eq!(
+                r.as_ref().map(|v| v["folder"].clone()),
+                Ok(json!(format!("{in_git}/.hylla/attachments")))
+            );
+            pairs.push(("hylla_attachment_place", r, d));
+            let chosen = format!("{in_git}/.hylla/files");
+            let r = p
+                .call(
+                    "hylla_attachment_place_choose",
+                    json!({"project": in_git, "folder": chosen}),
+                )
+                .await;
+            let d = seen_typed(
+                attachments::attachment_place_choose_impl(&st(), &open(), &in_git, Some(&chosen))
+                    .await,
+            );
+            assert_eq!(r.as_ref().map(|v| v["chosen"].clone()), Ok(json!(true)));
+            pairs.push(("hylla_attachment_place_choose", r, d));
+            // The project the phone saves into is the one the desktop has open.
+            let r = p
+                .call("hylla_open_project_set", json!({"dir": in_git}))
+                .await;
+            let d = seen_typed(
+                attachments::open_project_set_impl(&st(), &open(), &in_git, false)
+                    .await
+                    .map(|(open, _)| open),
+            );
+            assert_eq!(r.as_ref().map(|v| v["project"].clone()), Ok(json!(in_git)));
+            pairs.push(("hylla_open_project_set", r, d));
+            let r = p.call("hylla_open_project", json!({})).await;
+            let d = seen_typed(
+                attachments::open_project_impl(&st())
+                    .await
+                    .map(|(open, _)| open),
+            );
+            pairs.push(("hylla_open_project", r, d));
+            // A loose folder opens from the phone only when the person chose it.
+            let r = p
+                .call("hylla_open_project_set", json!({"dir": plain}))
+                .await;
+            assert!(
+                matches!(&r, Err(m) if m.contains("project picker")),
+                "a loose folder, not chosen: {r:?}"
+            );
             let r = p
                 .call(
                     "hylla_open_project_set",
-                    json!({"dir": locked.display().to_string(), "chosen": true}),
+                    json!({"dir": plain, "chosen": true}),
                 )
                 .await;
-            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755))
-                .expect("writable again");
-            assert!(
-                matches!(&r, Err(m) if m.contains("Hylla cannot write in that folder")),
-                "a read-only folder: {r:?}"
+            assert_eq!(r.as_ref().map(|v| v["project"].clone()), Ok(json!(plain)));
+            // A folder Hylla cannot write in is refused, chosen or not.
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let locked = root.path().join("locked");
+                std::fs::create_dir_all(&locked).expect("locked");
+                let locked = std::fs::canonicalize(locked).expect("real");
+                std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555))
+                    .expect("read-only");
+                let r = p
+                    .call(
+                        "hylla_open_project_set",
+                        json!({"dir": locked.display().to_string(), "chosen": true}),
+                    )
+                    .await;
+                std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755))
+                    .expect("writable again");
+                assert!(
+                    matches!(&r, Err(m) if m.contains("Hylla cannot write in that folder")),
+                    "a read-only folder: {r:?}"
+                );
+            }
+            p.call("hylla_open_project_set", json!({"dir": in_git}))
+                .await
+                .expect("back to the repository");
+            let part =
+                json!({"upload": "p-1", "dir": plain, "name": "a.png", "offset": 0, "total": 1});
+            let r = p.save_part(&part, b"x").await;
+            let d = seen_typed(
+                attachments::attachment_save_impl(&st(), &open(), &part.to_string(), b"x").await,
             );
-        }
-        p.call("hylla_open_project_set", json!({"dir": in_git}))
-            .await
-            .expect("back to the repository");
-        let part = json!({"upload": "p-1", "dir": plain, "name": "a.png", "offset": 0, "total": 1});
-        let r = p.save_part(&part, b"x").await;
-        let d = seen_typed(
-            attachments::attachment_save_impl(&st(), &open(), &part.to_string(), b"x").await,
-        );
-        assert!(
-            matches!(&r, Err(m) if m.contains("choose_folder_for")),
-            "no folder is chosen outside a repository: {r:?}"
-        );
-        pairs.push(("hylla_attachment_save", r, d));
-        let attach = json!({"card_id": never, "paths": []});
-        let r = p
-            .call("hylla_card_attach", json!({"request": attach}))
-            .await;
-        let d = seen_typed(attachments::hylla_card_attach(st(), open(), from(&attach)).await);
-        assert!(r.is_err(), "an unknown card is refused: {r:?}");
-        pairs.push(("hylla_card_attach", r, d));
-        let create =
-            json!({"key": "k-parity", "title": " ", "column": "todo", "to": ["orchestrator"]});
-        let r = p
-            .call("hylla_card_create", json!({"request": create}))
-            .await;
-        let d = seen_typed(attachments::hylla_card_create(st(), open(), from(&create)).await);
-        assert!(
-            matches!(&r, Err(m) if m.contains("Give the card a title.")),
-            "a blank title is refused: {r:?}"
-        );
-        pairs.push(("hylla_card_create", r, d));
-        let comment = json!({
-            "card_id": never, "key": "c-parity", "text": "hello", "to": ["orchestrator"],
-        });
-        let r = p
-            .call("hylla_card_comment", json!({"request": comment}))
-            .await;
-        let d = seen_typed(attachments::hylla_card_comment(st(), open(), from(&comment)).await);
-        assert!(r.is_err(), "an unknown card is refused: {r:?}");
-        pairs.push(("hylla_card_comment", r, d));
+            assert!(
+                matches!(&r, Err(m) if m.contains("choose_folder_for")),
+                "no folder is chosen outside a repository: {r:?}"
+            );
+            pairs.push(("hylla_attachment_save", r, d));
+            let attach = json!({"card_id": never, "paths": []});
+            let r = p
+                .call("hylla_card_attach", json!({"request": attach}))
+                .await;
+            let d = seen_typed(attachments::hylla_card_attach(st(), open(), from(&attach)).await);
+            assert!(r.is_err(), "an unknown card is refused: {r:?}");
+            pairs.push(("hylla_card_attach", r, d));
+            let create =
+                json!({"key": "k-parity", "title": " ", "column": "todo", "to": ["orchestrator"]});
+            let r = p
+                .call("hylla_card_create", json!({"request": create}))
+                .await;
+            let d = seen_typed(attachments::hylla_card_create(st(), open(), from(&create)).await);
+            assert!(
+                matches!(&r, Err(m) if m.contains("Give the card a title.")),
+                "a blank title is refused: {r:?}"
+            );
+            pairs.push(("hylla_card_create", r, d));
+            let comment = json!({
+                "card_id": never, "key": "c-parity", "text": "hello", "to": ["orchestrator"],
+            });
+            let r = p
+                .call("hylla_card_comment", json!({"request": comment}))
+                .await;
+            let d = seen_typed(attachments::hylla_card_comment(st(), open(), from(&comment)).await);
+            assert!(r.is_err(), "an unknown card is refused: {r:?}");
+            pairs.push(("hylla_card_comment", r, d));
 
-        // The bell: each side keeps its own notice, and both read one list.
-        let notice = |id: &str| {
-            json!({
-                "id": id, "source": "terminal", "agent": "claude", "kind": "finished",
-                "tabId": 1, "leafId": 2, "session": null, "title": null,
-                "questionId": null, "origin": "page-parity", "read": false,
-            })
-        };
-        // The id and the time are each notice's own; the rest is the answer.
-        let shape = |got: Answer| {
-            got.map(|mut v| {
-                v["id"] = Value::Null;
-                v["at"] = Value::Null;
-                v
-            })
-        };
-        let (phone_id, desk_id) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
-        let r = p
-            .call(
-                "hylla_bell_add",
-                json!({"notice": notice(&phone_id.to_string())}),
-            )
-            .await;
-        let d =
-            seen(bell::add_told(&handle, st().work(), from(&notice(&desk_id.to_string()))).await);
-        pairs.push(("hylla_bell_add", shape(r), shape(d)));
-        let r = p.call("hylla_bell_list", json!({})).await;
-        let d = seen(bell::list(st().work()).await);
-        assert!(
-            matches!(&r, Ok(Value::Array(list)) if list.len() == 2),
-            "the phone reads both notices: {r:?}"
-        );
-        pairs.push(("hylla_bell_list", r, d));
-        let r = p
-            .call("hylla_bell_read", json!({"ids": [phone_id.to_string()]}))
-            .await;
-        let d = seen(bell::read_told(&handle, st().work(), &[desk_id.to_string()]).await);
-        pairs.push(("hylla_bell_read", r, d));
-        let r = p
-            .call("hylla_bell_clear", json!({"ids": [phone_id.to_string()]}))
-            .await;
-        let d = seen(bell::clear_told(&handle, st().work(), &[desk_id.to_string()]).await);
-        assert_eq!(r, Ok(json!(1)), "the phone's clear took its notice");
-        pairs.push(("hylla_bell_clear", r, d));
-        let r = p.call("hylla_bell_clear", json!({"ids": ["n7"]})).await;
-        let d = seen(bell::clear_told(&handle, st().work(), &["n7".to_owned()]).await);
-        pairs.push(("hylla_bell_clear(not an id)", r, d));
+            // The bell: each side keeps its own notice, and both read one list.
+            let notice = |id: &str| {
+                json!({
+                    "id": id, "source": "terminal", "agent": "claude", "kind": "finished",
+                    "tabId": 1, "leafId": 2, "session": null, "title": null,
+                    "questionId": null, "origin": "page-parity", "read": false,
+                })
+            };
+            // The id and the time are each notice's own; the rest is the answer.
+            let shape = |got: Answer| {
+                got.map(|mut v| {
+                    v["id"] = Value::Null;
+                    v["at"] = Value::Null;
+                    v
+                })
+            };
+            let (phone_id, desk_id) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+            let r = p
+                .call(
+                    "hylla_bell_add",
+                    json!({"notice": notice(&phone_id.to_string())}),
+                )
+                .await;
+            let d = seen(
+                bell::add_told(&handle, st().work(), from(&notice(&desk_id.to_string()))).await,
+            );
+            pairs.push(("hylla_bell_add", shape(r), shape(d)));
+            let r = p.call("hylla_bell_list", json!({})).await;
+            let d = seen(bell::list(st().work()).await);
+            assert!(
+                matches!(&r, Ok(Value::Array(list)) if list.len() == 2),
+                "the phone reads both notices: {r:?}"
+            );
+            pairs.push(("hylla_bell_list", r, d));
+            let r = p
+                .call("hylla_bell_read", json!({"ids": [phone_id.to_string()]}))
+                .await;
+            let d = seen(bell::read_told(&handle, st().work(), &[desk_id.to_string()]).await);
+            pairs.push(("hylla_bell_read", r, d));
+            let r = p
+                .call("hylla_bell_clear", json!({"ids": [phone_id.to_string()]}))
+                .await;
+            let d = seen(bell::clear_told(&handle, st().work(), &[desk_id.to_string()]).await);
+            assert_eq!(r, Ok(json!(1)), "the phone's clear took its notice");
+            pairs.push(("hylla_bell_clear", r, d));
+            let r = p.call("hylla_bell_clear", json!({"ids": ["n7"]})).await;
+            let d = seen(bell::clear_told(&handle, st().work(), &["n7".to_owned()]).await);
+            pairs.push(("hylla_bell_clear(not an id)", r, d));
+        })
+        .await;
 
         // Argument handling matches Tauri's own refusals.
         let r = p.call("hylla_search", json!({})).await;
@@ -1963,6 +2064,7 @@ mod tests {
     /// ones open on the computer is refused, and so is a part out of order.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_phone_sends_a_new_file_in_parts_into_the_projects_folder() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let elsewhere = tempfile::tempdir().expect("elsewhere");
         let app = tauri::test::mock_app();
@@ -2135,6 +2237,7 @@ mod tests {
     /// is refused in plain words, and no copy of the bytes is ever written.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn the_phone_reads_an_attachment_by_id_only_and_never_a_changed_file() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let app = tauri::test::mock_app();
         let (state, _storage) = hylla::test_state(root.path()).await;
@@ -2350,6 +2453,7 @@ mod tests {
     /// in one frame and no other bytes are served.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn the_phone_reads_a_linked_file_by_its_pin_within_the_frame_bound() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let app = tauri::test::mock_app();
         let (state, _storage) = hylla::test_state(root.path()).await;
@@ -2526,6 +2630,7 @@ mod tests {
     /// refused as an attached one is. A card's link status crosses as well.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn the_phone_pages_the_link_picker_within_the_frame_bound() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let elsewhere = tempfile::tempdir().expect("elsewhere");
         let app = tauri::test::mock_app();
@@ -2718,6 +2823,7 @@ mod tests {
     /// which is no change to the branch the link compares with.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn the_phone_reads_a_commit_pinned_file_in_parts_within_the_frame_bound() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let app = tauri::test::mock_app();
         let (state, _storage) = hylla::test_state(root.path()).await;
@@ -2898,6 +3004,7 @@ mod tests {
     /// frame bound. Nothing is refused for its size and nothing is cut.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_card_of_pinned_file_links_reaches_the_phone_whole_with_every_pin() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let app = tauri::test::mock_app();
         let (state, _storage) = hylla::test_state(root.path()).await;
@@ -3102,6 +3209,7 @@ mod tests {
     /// desktop meets the same refusal the phone would.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn the_phone_answers_a_board_card_question() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let app = tauri::test::mock_app();
         let (state, _storage) = hylla::test_state(root.path()).await;
@@ -3166,6 +3274,7 @@ mod tests {
     /// is refused, and the desktop's own command answers each alike.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn the_phone_approves_and_denies_a_settings_request() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let app = tauri::test::mock_app();
         let (state, _storage) = hylla::test_state(root.path()).await;
@@ -3316,6 +3425,7 @@ mod tests {
     /// they pass the bound. None is refused for its size, and nothing is cut.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_board_growing_past_the_frame_bound_reaches_the_phone_whole() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let app = tauri::test::mock_app();
         let (state, _storage) = hylla::test_state(root.path()).await;
@@ -3437,6 +3547,7 @@ mod tests {
     /// change, every name, nothing cut.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_settings_request_past_the_frame_bound_reaches_the_phone_whole() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let app = tauri::test::mock_app();
         let (state, _storage) = hylla::test_state(root.path()).await;
@@ -3503,6 +3614,7 @@ mod tests {
     /// the same answer. An explicit empty pick is still refused alike on both.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn an_older_phone_that_names_no_one_can_still_write() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let app = tauri::test::mock_app();
         let (state, _storage) = hylla::test_state(root.path()).await;
@@ -3607,6 +3719,582 @@ mod tests {
         assert_eq!(to_of(&Value::String(d.node_id)).await, defaults);
     }
 
+    /// A key used again is refused with the node it saved. That refusal reaches
+    /// the phone as the JSON text of the desktop's own, field for field: the
+    /// phone is where a send loses its reply, and without the field its
+    /// composer cannot tell the same words already saved from a real refusal.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_already_saved_refusal_reaches_the_phone_with_its_node() {
+        let _fresh = testing::fresh();
+        let root = tempfile::tempdir().expect("tempdir");
+        let app = tauri::test::mock_app();
+        let (state, _storage) = hylla::test_state(root.path()).await;
+        state
+            .settings()
+            .vocab_column_declare("todo", 1000)
+            .await
+            .expect("column");
+        state
+            .settings()
+            .board_recipients_set(&hylla_settings::BoardRecipients {
+                default: vec!["planner".to_owned()],
+            })
+            .await
+            .expect("recipients");
+        app.manage(state);
+        app.manage(WorkspaceRegistry::default());
+        let handle = app.handle().clone();
+        let st = || handle.state::<HyllaState>();
+        let open = || handle.state::<WorkspaceRegistry>();
+
+        let server = testing::serve(
+            &declaration("hylla_card_comment,hylla_card_create"),
+            &handle,
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let mut p = Phone {
+            ws: phone(&server).await,
+            next_id: 0,
+        };
+
+        let create = |title: &str| {
+            json!({
+                "key": "k-again", "title": title, "column": "todo", "to": ["planner"],
+            })
+        };
+        let made = p
+            .call(
+                "hylla_card_create",
+                json!({"request": create("From the phone")}),
+            )
+            .await
+            .expect("the card is made");
+        let comment = |text: &str| {
+            json!({
+                "card_id": made["card_id"], "key": "c-again", "text": text, "to": ["planner"],
+            })
+        };
+        let said = p
+            .call(
+                "hylla_card_comment",
+                json!({"request": comment("First words.")}),
+            )
+            .await
+            .expect("the comment is written");
+
+        let r = p
+            .call(
+                "hylla_card_comment",
+                json!({"request": comment("New words.")}),
+            )
+            .await;
+        let d = seen_typed(
+            attachments::hylla_card_comment(st(), open(), from(&comment("New words."))).await,
+        );
+        let refusal: Value =
+            serde_json::from_str(r.as_ref().expect_err("the key is used")).expect("json");
+        assert_eq!(refusal["already_saved"], json!(true), "{refusal}");
+        assert_eq!(refusal["node_id"], said["node_id"], "{refusal}");
+        assert_eq!(r, d, "the phone and the desktop refuse alike");
+
+        let r = p
+            .call(
+                "hylla_card_create",
+                json!({"request": create("A new title")}),
+            )
+            .await;
+        let d = seen_typed(
+            attachments::hylla_card_create(st(), open(), from(&create("A new title"))).await,
+        );
+        let refusal: Value =
+            serde_json::from_str(r.as_ref().expect_err("the key is used")).expect("json");
+        assert_eq!(refusal["already_saved"], json!(true), "{refusal}");
+        assert_eq!(refusal["node_id"], made["card_id"], "{refusal}");
+        assert_eq!(r, d, "the phone and the desktop refuse alike");
+    }
+
+    /// A draft started with no one picked is saved, continued and sent from
+    /// the phone as from the desktop, each through the desktop's own command:
+    /// Save draft needs no recipient; a save over a change the other device
+    /// made is refused and writes nothing; leaving Drafts while it names no
+    /// one is refused, naming why; once someone is picked it goes to them and
+    /// no default rides along (DL-720). A card someone else made keeps its
+    /// maker's words. Every refusal reads the same on both.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_draft_for_no_one_is_saved_continued_and_sent_from_the_phone() {
+        let _fresh = testing::fresh();
+        let root = tempfile::tempdir().expect("tempdir");
+        let app = tauri::test::mock_app();
+        let (state, _storage) = hylla::test_state(root.path()).await;
+        state
+            .settings()
+            .board_recipients_set(&hylla_settings::BoardRecipients {
+                default: vec!["orchestrator".to_owned(), "planner".to_owned()],
+            })
+            .await
+            .expect("recipients");
+        app.manage(state);
+        app.manage(WorkspaceRegistry::default());
+        let handle = app.handle().clone();
+        let st = || handle.state::<HyllaState>();
+        let open = || handle.state::<WorkspaceRegistry>();
+        let work = hylla::test_runner_work(root.path()).await;
+        let server = testing::serve(
+            &declaration("hylla_card_create,hylla_card_edit,hylla_card_move"),
+            &handle,
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let mut p = Phone {
+            ws: phone(&server).await,
+            next_id: 0,
+        };
+        let id_of = |id: &str| hylla_fe_api::parse_node_id(id).expect("id parses");
+
+        // Save draft: no one picked, into Drafts, alike on both.
+        let draft = |key: &str| json!({"key": key, "title": "An idea", "body": "first words", "column": "drafts", "to": []});
+        let made = p
+            .call("hylla_card_create", json!({"request": draft("d-phone")}))
+            .await
+            .expect("the phone saves a draft for no one");
+        let desk = attachments::hylla_card_create(st(), open(), from(&draft("d-desk")))
+            .await
+            .expect("the desktop saves one too");
+        for id in [made["card_id"].as_str().expect("id"), desk.card_id.as_str()] {
+            let saved = work.node(&id_of(id)).await.expect("saved");
+            assert!(
+                saved.to.is_empty(),
+                "a draft goes to no one: {:?}",
+                saved.to
+            );
+            assert_eq!(saved.column.as_deref(), Some("drafts"));
+        }
+
+        // The phone continues the draft the desktop started.
+        let card = desk.card_id.clone();
+        let first = work
+            .node(&id_of(&card))
+            .await
+            .expect("read")
+            .uuid
+            .to_string();
+        let edit = |version: &str, title: &str| json!({"card_id": card, "card_version": version, "title": title, "body": "written further"});
+        let after = p
+            .call(
+                "hylla_card_edit",
+                json!({"request": edit(&first, "A sharper idea")}),
+            )
+            .await
+            .expect("the phone edits the desktop's draft");
+        let now = work.node(&id_of(&card)).await.expect("read");
+        assert_eq!(now.title.as_deref(), Some("A sharper idea"));
+        assert_eq!(now.body, "written further");
+        assert_eq!(after["version"], json!(now.uuid.to_string()));
+
+        // A save made over the phone's change is refused on both; the text
+        // the phone saved stays.
+        let r = p
+            .call("hylla_card_edit", json!({"request": edit(&first, "Stale")}))
+            .await;
+        let d =
+            seen(settings_cmds::hylla_card_edit(st(), open(), from(&edit(&first, "Stale"))).await);
+        assert!(
+            matches!(&r, Err(m) if m.contains("reload and try again")),
+            "{r:?}"
+        );
+        assert_eq!(r, d, "the phone and the desktop refuse alike");
+        let kept = work.node(&id_of(&card)).await.expect("read");
+        assert_eq!(kept.title.as_deref(), Some("A sharper idea"));
+
+        // Leaving Drafts while it names no one is refused, naming why.
+        let version = kept.uuid.to_string();
+        let out =
+            |version: &str| json!({"card_id": card, "card_version": version, "column": "ready"});
+        let r = p
+            .call("hylla_card_move", json!({"request": out(&version)}))
+            .await;
+        let d = seen(settings_cmds::hylla_card_move(st(), from(&out(&version))).await);
+        assert!(
+            matches!(&r, Err(m) if m.contains("goes to no one yet, so it stays in Drafts")),
+            "{r:?}"
+        );
+        assert_eq!(r, d, "the phone and the desktop refuse alike");
+        let stayed = work.node(&id_of(&card)).await.expect("read");
+        assert_eq!(stayed.column.as_deref(), Some("drafts"));
+        assert_eq!(stayed.uuid.to_string(), version, "nothing was written");
+
+        // Picked on the phone, it goes to that one alone.
+        let pick = json!({"card_id": card, "card_version": version, "to": ["planner"]});
+        let picked = p
+            .call("hylla_card_edit", json!({"request": pick}))
+            .await
+            .expect("the phone picks who gets it");
+        let version = picked["version"].as_str().expect("version").to_owned();
+        let sent = p
+            .call("hylla_card_move", json!({"request": out(&version)}))
+            .await
+            .expect("now it is sent");
+        assert_eq!(sent["column"], json!("ready"));
+        let head = work.head().await.expect("head");
+        let line = head
+            .sources_into(&id_of(&card), hylla_fe_api::WorkEdgeKind::On)
+            .iter()
+            .map(|id| head.node(id).expect("line"))
+            .rfind(|n| n.change.is_some())
+            .expect("the move's line");
+        assert_eq!(line.to, ["planner"], "no default rides along");
+
+        // A card someone else made keeps its maker's words, on both.
+        let theirs = work
+            .create_card(
+                hylla_fe_api::NewCard {
+                    key: "agents-own".to_owned(),
+                    author: hylla_fe_api::Author::new("builder").expect("author"),
+                    title: "Agent's card".to_owned(),
+                    column: "ready".to_owned(),
+                    body: "its words".to_owned(),
+                    to: Vec::new(),
+                },
+                &hylla_fe_api::DeclaredColumns::new(["ready"]).expect("columns"),
+            )
+            .await
+            .expect("an agent's card");
+        let rewrite = json!({
+            "card_id": theirs.id.as_str(), "card_version": theirs.uuid.to_string(),
+            "title": "Taken over",
+        });
+        let r = p.call("hylla_card_edit", json!({"request": rewrite})).await;
+        let d = seen(settings_cmds::hylla_card_edit(st(), open(), from(&rewrite)).await);
+        assert!(
+            matches!(&r, Err(m) if m.contains("Only builder, who made this card, can change its title or text")),
+            "{r:?}"
+        );
+        assert_eq!(r, d, "the phone and the desktop refuse alike");
+        assert_eq!(
+            work.node(&theirs.id).await.expect("read").title.as_deref(),
+            Some("Agent's card")
+        );
+
+        // Who may edit is the author's to name: the person names none on an
+        // agent's card, and the person's own cards name none at all; alike on
+        // both, and nothing is written.
+        for (on, version, words) in [
+            (
+                theirs.id.as_str().to_owned(),
+                theirs.uuid.to_string(),
+                "Only builder, who made this card, names who may edit it",
+            ),
+            (
+                card.clone(),
+                work.node(&id_of(&card))
+                    .await
+                    .expect("read")
+                    .uuid
+                    .to_string(),
+                "Nobody but the person edits the person's own cards",
+            ),
+        ] {
+            let naming = json!({"card_id": on, "card_version": version, "editors": ["librarian"]});
+            let r = p.call("hylla_card_edit", json!({"request": naming})).await;
+            let d = seen(settings_cmds::hylla_card_edit(st(), open(), from(&naming)).await);
+            assert!(matches!(&r, Err(m) if m.contains(words)), "{r:?}");
+            assert_eq!(r, d, "the phone and the desktop refuse alike");
+            assert!(work
+                .node(&id_of(&on))
+                .await
+                .expect("read")
+                .editors
+                .is_empty());
+        }
+    }
+
+    /// A comment draft the desktop saved with no one picked opens on the
+    /// phone, is written further there over the version it read, and a save
+    /// over a version the other device replaced is answered stale with that
+    /// text, alike on both; the phone then removes it once sent (DL-738).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_comment_draft_opens_and_continues_on_the_phone() {
+        let _fresh = testing::fresh();
+        let root = tempfile::tempdir().expect("tempdir");
+        let app = tauri::test::mock_app();
+        let (state, _storage) = hylla::test_state(root.path()).await;
+        app.manage(state);
+        app.manage(WorkspaceRegistry::default());
+        let handle = app.handle().clone();
+        let st = || handle.state::<HyllaState>();
+        let work = hylla::test_runner_work(root.path()).await;
+        let server = testing::serve(
+            &declaration("hylla_draft_get,hylla_draft_save,hylla_draft_clear"),
+            &handle,
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let mut p = Phone {
+            ws: phone(&server).await,
+            next_id: 0,
+        };
+        let card = work
+            .create_card(
+                hylla_fe_api::NewCard {
+                    key: "plan".to_owned(),
+                    author: hylla_fe_api::Author::new("planner").expect("author"),
+                    title: "Plan".to_owned(),
+                    column: "ready".to_owned(),
+                    body: "its words".to_owned(),
+                    to: Vec::new(),
+                },
+                &hylla_fe_api::DeclaredColumns::new(["ready"]).expect("columns"),
+            )
+            .await
+            .expect("an agent's card");
+        let target = json!({"card_id": card.id.as_str()});
+        let save = |text: &str, base: Option<&str>| {
+            let mut request = json!({"card_id": card.id.as_str(), "text": text, "to": []});
+            if let Some(base) = base {
+                request["base"] = json!(base);
+            }
+            request
+        };
+
+        // Started on the desktop for no one; the phone opens it.
+        let made = settings_cmds::hylla_draft_save(st(), from(&save("Begun on the Mac", None)))
+            .await
+            .expect("the desktop saves");
+        let hylla_fe_api::drafts::DraftSaveOutcome::Saved { draft: made } = made else {
+            panic!("not saved: {made:?}");
+        };
+        let opened = p
+            .call("hylla_draft_get", json!({"request": target}))
+            .await
+            .expect("the phone reads it");
+        assert_eq!(opened["text"], json!("Begun on the Mac"));
+        assert_eq!(opened["to"], json!([]));
+        assert_eq!(opened["version"], json!(made.version));
+
+        // Written further on the phone, over the version it read.
+        let further = p
+            .call(
+                "hylla_draft_save",
+                json!({"request": save("Finished on the phone", Some(&made.version))}),
+            )
+            .await
+            .expect("the phone saves");
+        assert_eq!(further["outcome"], json!("saved"));
+        let version = further["draft"]["version"]
+            .as_str()
+            .expect("version")
+            .to_owned();
+
+        // A save over the version the phone replaced: stale, alike on both,
+        // carrying the phone's text; nothing is written.
+        let stale = save("The Mac's late words", Some(&made.version));
+        let r = p
+            .call("hylla_draft_save", json!({"request": stale}))
+            .await
+            .expect("answered");
+        let d = settings_cmds::hylla_draft_save(st(), from(&stale))
+            .await
+            .expect("answered");
+        assert_eq!(r["outcome"], json!("stale"));
+        assert_eq!(r["current"]["text"], json!("Finished on the phone"));
+        assert_eq!(r, serde_json::to_value(&d).expect("wire"), "alike on both");
+        let kept = settings_cmds::hylla_draft_get(st(), from(&target))
+            .await
+            .expect("read")
+            .expect("kept");
+        assert_eq!(kept.text, "Finished on the phone");
+
+        // Sent on the phone: its copy goes, and both read none.
+        let cleared = p
+            .call(
+                "hylla_draft_clear",
+                json!({"request": {"card_id": card.id.as_str(), "base": version}}),
+            )
+            .await
+            .expect("the phone removes it");
+        assert_eq!(cleared["outcome"], json!("cleared"));
+        let r = p
+            .call("hylla_draft_get", json!({"request": target}))
+            .await
+            .expect("read");
+        assert_eq!(r, json!(null));
+        assert!(settings_cmds::hylla_draft_get(st(), from(&target))
+            .await
+            .expect("read")
+            .is_none());
+    }
+
+    /// A draft save on an archived card is answered `archived` with the words
+    /// the person reads, alike on the phone and the desktop, and keeps
+    /// nothing; once unarchived, the phone's save lands.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_draft_on_an_archived_card_is_refused_alike_on_the_phone() {
+        let _fresh = testing::fresh();
+        let root = tempfile::tempdir().expect("tempdir");
+        let app = tauri::test::mock_app();
+        let (state, _storage) = hylla::test_state(root.path()).await;
+        app.manage(state);
+        app.manage(WorkspaceRegistry::default());
+        let handle = app.handle().clone();
+        let st = || handle.state::<HyllaState>();
+        let work = hylla::test_runner_work(root.path()).await;
+        let server = testing::serve(
+            &declaration("hylla_draft_get,hylla_draft_save,hylla_draft_clear"),
+            &handle,
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let mut p = Phone {
+            ws: phone(&server).await,
+            next_id: 0,
+        };
+        let card = work
+            .create_card(
+                hylla_fe_api::NewCard {
+                    key: "shelved".to_owned(),
+                    author: hylla_fe_api::Author::new("planner").expect("author"),
+                    title: "Shelved".to_owned(),
+                    column: "ready".to_owned(),
+                    body: "its words".to_owned(),
+                    to: Vec::new(),
+                },
+                &hylla_fe_api::DeclaredColumns::new(["ready"]).expect("columns"),
+            )
+            .await
+            .expect("an agent's card");
+        let archived = work
+            .archive_card(
+                &card,
+                hylla_fe_api::Author::new("developer").expect("author"),
+            )
+            .await
+            .expect("archived");
+        let target = json!({"card_id": card.id.as_str()});
+        let save = json!({"card_id": card.id.as_str(), "text": "Typed on the phone", "to": []});
+
+        let r = p
+            .call("hylla_draft_save", json!({"request": save}))
+            .await
+            .expect("answered");
+        let d = settings_cmds::hylla_draft_save(st(), from(&save))
+            .await
+            .expect("answered");
+        assert_eq!(
+            r,
+            json!({
+                "outcome": "archived",
+                "message": "This card is archived. Unarchive it to keep writing.",
+            })
+        );
+        assert_eq!(r, serde_json::to_value(&d).expect("wire"), "alike on both");
+        let r = p
+            .call("hylla_draft_get", json!({"request": target}))
+            .await
+            .expect("read");
+        assert_eq!(r, json!(null), "nothing kept");
+
+        work.unarchive_card(
+            &archived,
+            hylla_fe_api::Author::new("developer").expect("author"),
+        )
+        .await
+        .expect("unarchived");
+        let r = p
+            .call("hylla_draft_save", json!({"request": save}))
+            .await
+            .expect("answered");
+        assert_eq!(r["outcome"], json!("saved"), "{r}");
+    }
+
+    /// A draft at the declared size, made of text the wire must escape and
+    /// four-byte characters, crosses the phone link in parts and reads back
+    /// whole; one character more is refused, and nothing is kept for it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_draft_at_the_size_limit_crosses_the_phone_link_whole() {
+        let _fresh = testing::fresh();
+        let root = tempfile::tempdir().expect("tempdir");
+        let app = tauri::test::mock_app();
+        let (state, _storage) = hylla::test_state(root.path()).await;
+        app.manage(state);
+        app.manage(WorkspaceRegistry::default());
+        let handle = app.handle().clone();
+        let work = hylla::test_runner_work(root.path()).await;
+        let server = testing::serve(
+            &declaration("hylla_draft_get,hylla_draft_save,hylla_draft_clear"),
+            &handle,
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let mut p = Phone {
+            ws: phone(&server).await,
+            next_id: 0,
+        };
+        let card = work
+            .create_card(
+                hylla_fe_api::NewCard {
+                    key: "big".to_owned(),
+                    author: hylla_fe_api::Author::new("planner").expect("author"),
+                    title: "Big".to_owned(),
+                    column: "ready".to_owned(),
+                    body: "its words".to_owned(),
+                    to: Vec::new(),
+                },
+                &hylla_fe_api::DeclaredColumns::new(["ready"]).expect("columns"),
+            )
+            .await
+            .expect("an agent's card");
+        let text: String = "\"\\\u{1}\u{1F600}".repeat(5_000);
+        assert_eq!(text.chars().count(), 20_000);
+        let saved = p
+            .call(
+                "hylla_draft_save",
+                json!({"request": {"card_id": card.id.as_str(), "text": text, "to": []}}),
+            )
+            .await
+            .expect("the phone saves");
+        assert_eq!(saved["outcome"], json!("saved"));
+        let read = p
+            .call(
+                "hylla_draft_get",
+                json!({"request": {"card_id": card.id.as_str()}}),
+            )
+            .await
+            .expect("the phone reads it");
+        assert_eq!(
+            read["text"].as_str(),
+            Some(text.as_str()),
+            "read back whole"
+        );
+
+        let more = format!("{text}x");
+        let version = saved["draft"]["version"].as_str().expect("version");
+        let over = p
+            .call(
+                "hylla_draft_save",
+                json!({"request": {"card_id": card.id.as_str(), "text": more, "to": [], "base": version}}),
+            )
+            .await;
+        assert!(over.is_err(), "one character over is refused: {over:?}");
+        let kept = p
+            .call(
+                "hylla_draft_get",
+                json!({"request": {"card_id": card.id.as_str()}}),
+            )
+            .await
+            .expect("read");
+        assert_eq!(
+            kept["text"].as_str(),
+            Some(text.as_str()),
+            "the kept text stays"
+        );
+    }
+
     /// Bytes no file in these tests holds by chance.
     const SECRET: &[u8] = b"outside-every-open-folder-5d0c2a";
 
@@ -3675,6 +4363,7 @@ mod tests {
     /// cannot read the file back. A file inside the open folder still attaches.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_phone_cannot_attach_a_file_outside_the_open_folders() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let (_elsewhere, secret) = secret_file();
         let app = tauri::test::mock_app();
@@ -3768,6 +4457,7 @@ mod tests {
     /// with no files needs no folder open.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn the_phone_cannot_send_an_answer_with_a_file_outside_the_open_folders() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let (_elsewhere, secret) = secret_file();
         let app = tauri::test::mock_app();

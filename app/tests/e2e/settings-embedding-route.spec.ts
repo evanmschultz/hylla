@@ -11,6 +11,11 @@ import {
 } from "./console-collectors";
 import { pressOn } from "./press-on";
 import { expect, test } from "./strict-page";
+import {
+  type IpcPage,
+  installSettingsIpc,
+  SETTINGS_WINDOW,
+} from "./tauri-ipc-mock";
 
 /**
  * The embedding route panel, against the LIVE devserver at 127.0.0.1:4952
@@ -184,19 +189,18 @@ const SEEDED_MODEL: Required<Omit<AlgoModelSetting, "model">> = {
 
 /** Installs the Tauri shell the settings window mounts under, IPC bridged live. */
 async function installTauriBridge(page: Page): Promise<void> {
+  await installSettingsIpc(page, {
+    origin: ORIGIN,
+    answers: {
+      ...SETTINGS_WINDOW,
+      // The Models page's concept-threshold panel reads this; `null` is the
+      // desktop's answer when no policy is stored.
+      hylla_concept_analogy_policy_get: { value: null },
+      secrets_get: { value: null },
+      hylla_app_store_entries: { value: [] },
+    },
+  });
   await page.addInitScript((origin: string) => {
-    const w = window as unknown as {
-      __TAURI_INTERNALS__?: Record<string, unknown>;
-      __TAURI_EVENT_PLUGIN_INTERNALS__?: Record<string, unknown>;
-    };
-    w.__TAURI_INTERNALS__ = w.__TAURI_INTERNALS__ ?? {};
-    w.__TAURI_EVENT_PLUGIN_INTERNALS__ =
-      w.__TAURI_EVENT_PLUGIN_INTERNALS__ ?? {};
-    w.__TAURI_INTERNALS__.metadata = {
-      currentWindow: { label: "settings" },
-      currentWebview: { windowLabel: "settings", label: "settings" },
-    };
-    const callbacks = new Map<number, (data: unknown) => unknown>();
     // Tauri IPC Err values cross as strings; preserving the live backend detail
     // is what lets a refused write reach the panel's alert unaltered.
     const checked = async (url: string, init?: RequestInit) => {
@@ -206,71 +210,45 @@ async function installTauriBridge(page: Page): Promise<void> {
       }
       return response;
     };
-    w.__TAURI_INTERNALS__.invoke = async (
-      cmd: string,
-      payload?: Record<string, unknown>,
-    ) => {
-      switch (cmd) {
-        case "hylla_model_settings_list":
-          return (await checked(`${origin}/model_settings`)).json();
-        case "hylla_model_settings_upsert":
-          await checked(`${origin}/model_settings`, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify(payload?.setting),
-          });
-          return null;
-        case "hylla_provider_settings_list":
-          return (await checked(`${origin}/provider_settings`)).json();
-        case "hylla_provider_settings_upsert":
-          await checked(`${origin}/provider_settings`, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify(payload?.setting),
-          });
-          return null;
-        case "hylla_provider_settings_delete": {
-          const id = encodeURIComponent(String(payload?.providerId));
-          const response = await fetch(
-            `${origin}/provider_settings?provider_id=${id}`,
-            {
-              method: "DELETE",
-            },
-          );
-          if (response.status === 404) return false;
-          if (!response.ok)
-            throw new Error(`${response.status} ${await response.text()}`);
-          return true;
-        }
-        case "secrets_get_all":
-          return Array.isArray(payload?.accounts)
-            ? payload.accounts.map(() => null)
-            : [];
-        case "secrets_get":
-          return null;
-        case "hylla_app_store_entries":
-          return [];
-        default:
-          return null;
-      }
-    };
-    w.__TAURI_INTERNALS__.transformCallback = (
-      cb?: (data: unknown) => unknown,
-      once = false,
-    ) => {
-      const id = Math.floor(Math.random() * 2 ** 31);
-      callbacks.set(id, (data: unknown) => {
-        if (once) callbacks.delete(id);
-        return cb?.(data);
-      });
-      return id;
-    };
-    w.__TAURI_INTERNALS__.unregisterCallback = (id: number) =>
-      callbacks.delete(id);
-    w.__TAURI_INTERNALS__.runCallback = (id: number, data: unknown) =>
-      callbacks.get(id)?.(data);
-    w.__TAURI_INTERNALS__.callbacks = callbacks;
-    w.__TAURI_EVENT_PLUGIN_INTERNALS__.unregisterListener = () => {};
+    (window as unknown as IpcPage).__e2eIpc.handle({
+      hylla_model_settings_list: async () =>
+        (await checked(`${origin}/model_settings`)).json(),
+      hylla_model_settings_upsert: async (payload) => {
+        await checked(`${origin}/model_settings`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(payload?.setting),
+        });
+        return null;
+      },
+      hylla_provider_settings_list: async () =>
+        (await checked(`${origin}/provider_settings`)).json(),
+      hylla_provider_settings_upsert: async (payload) => {
+        await checked(`${origin}/provider_settings`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(payload?.setting),
+        });
+        return null;
+      },
+      hylla_provider_settings_delete: async (payload) => {
+        const id = encodeURIComponent(String(payload?.providerId));
+        const response = await fetch(
+          `${origin}/provider_settings?provider_id=${id}`,
+          {
+            method: "DELETE",
+          },
+        );
+        if (response.status === 404) return false;
+        if (!response.ok)
+          throw new Error(`${response.status} ${await response.text()}`);
+        return true;
+      },
+      secrets_get_all: (payload) =>
+        Array.isArray(payload?.accounts)
+          ? payload.accounts.map(() => null)
+          : [],
+    });
   }, ORIGIN);
 }
 

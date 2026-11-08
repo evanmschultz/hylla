@@ -11,6 +11,7 @@ export const SETTINGS_ROUTES: Record<string, string> = {
   hylla_model_settings_list: "GET /model_settings",
   hylla_concept_analogy_policy_get: "GET /concept_analogy_policy",
   hylla_provider_settings_list: "GET /provider_settings",
+  hylla_kanban_board: "GET /kanban_board",
 };
 
 /**
@@ -175,6 +176,19 @@ export async function answerBoardSessions(page: Page): Promise<void> {
   );
 }
 
+/**
+ * Board's delivery row, read from the live settings.db. The route wraps the
+ * declaration in `settings`; the command returns it bare.
+ */
+export async function answerBoardDeliverySettings(page: Page): Promise<void> {
+  await answerFromRoute(
+    page,
+    "hylla_board_delivery_settings_get",
+    "/board_delivery_settings",
+    "settings",
+  );
+}
+
 /** General's search-by-meaning rows, read from the live settings.db. */
 export async function answerBoardSearchSettings(page: Page): Promise<void> {
   await answerFromRoute(
@@ -211,6 +225,11 @@ export async function settled(page: Page): Promise<void> {
  * fades its mark from the old tab to the new one, and a screenshot or scan
  * taken inside that fade shows the OLD tab as the open one. Only finite
  * animations are awaited; a spinner that runs forever is its own state.
+ *
+ * An animation starts on a frame after the change that causes it: a sheet
+ * opened by a press begins its enter on a later frame, and a font that swaps
+ * in restyles the text. So the fonts are waited for and two frames drawn
+ * first, and rest counts only once it holds across one more frame.
  */
 export async function transitionsDone(page: Page): Promise<void> {
   const left = await page.evaluate(async () => {
@@ -222,8 +241,18 @@ export async function transitionsDone(page: Page): Promise<void> {
             a.playState === "running" &&
             Number.isFinite(a.effect?.getComputedTiming().endTime ?? Infinity),
         );
+    const frame = () =>
+      new Promise<void>((done) => requestAnimationFrame(() => done()));
+    await document.fonts.ready;
+    await frame();
+    await frame();
     const deadline = Date.now() + 10_000;
-    for (let running = finite(); running.length > 0; running = finite()) {
+    for (let running = finite(); ; running = finite()) {
+      if (running.length === 0) {
+        await frame();
+        if (finite().length === 0) break;
+        continue;
+      }
       if (Date.now() > deadline) {
         return running.map((a) =>
           a instanceof CSSTransition

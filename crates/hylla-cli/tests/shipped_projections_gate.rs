@@ -780,6 +780,13 @@ async fn prove(
                         .collect();
                 }
             }
+            Ok(answer) if tool == "hylla_board_pending" || tool == "hylla_board_next" => {
+                if answer["error"]["data"]["hylla_error"] != "board-channel-off" {
+                    fail(format!(
+                        "channel-only read {tool} returned unexpected refusal: {answer}"
+                    ));
+                }
+            }
             Ok(answer) => fail(format!(
                 "in-slice read {tool}({arguments}) did not answer: {answer}"
             )),

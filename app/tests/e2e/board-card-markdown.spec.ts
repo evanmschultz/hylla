@@ -1,8 +1,8 @@
-import { expect, test } from "@playwright/test";
 import { transitionsDone } from "./a11y-ipc";
 import { AxeBuilder } from "./a11y-scan";
 import { openCardHeader, openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
+import { expect, test } from "./protocol-capture";
 import { workWrite, workWrites } from "./work-writes";
 
 /**
@@ -1145,6 +1145,121 @@ test.describe("card text as Markdown (live devserver)", () => {
       fullPage: true,
       animations: "disabled",
     });
+    await expect(page.locator('[role="alert"]')).toHaveCount(0);
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
+  // A card's web link. The desktop app's window, kept behind the developer's
+  // work, never matches :focus-visible, so the link's ring is seen here,
+  // reached by the keyboard alone. Open link is never pressed.
+  test("a web link is reached by Tab, shows its focus ring, and its dialog wraps a long URL", async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(120_000);
+    const project = testInfo.project.name;
+    const errors = collectBrowserErrors(page);
+    const popups: string[] = [];
+    page.on("popup", (p) => popups.push(p.url()));
+    const LONG = `https://example.com/reports/${"a-long-path-segment/".repeat(10)}?query=${"x".repeat(90)}#the-end`;
+    const key = `e2e-markdown-link-${project}-${Date.now().toString(36)}`;
+    const card = workWrite("hylla_card_create", {
+      card_id: key,
+      author: ORCH,
+      column: "backlog",
+      title: `Link ring ${project}`,
+      body: `Read [the guide](https://example.com/guide) first.\n\nSee [the long report](${LONG}).`,
+    }) as { node_id: string };
+
+    // The theme is read as the page loads, so each scheme gets its own load.
+    const backgrounds: string[] = [];
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme });
+      await page.goto(KANBAN_URL);
+      const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+      await expect(opener).toBeAttached({ timeout: 30_000 });
+      await opener.scrollIntoViewIfNeeded();
+      await opener.click();
+      const detail = page.getByTestId("kanban-card-detail");
+      await expect(detail).toBeVisible();
+      backgrounds.push(
+        await page.evaluate(
+          () => getComputedStyle(document.body).backgroundColor,
+        ),
+      );
+      const guide = detail.getByRole("button", { name: "the guide" });
+      await expect(guide).toBeVisible();
+      for (let i = 0; i < 80; i += 1) {
+        if (await guide.evaluate((el) => el === document.activeElement)) break;
+        await page.keyboard.press("Tab");
+      }
+      await expect(guide).toBeFocused();
+      await transitionsDone(page);
+      const ring = await guide.evaluate((el) => {
+        const s = getComputedStyle(el);
+        return {
+          visible: el.matches(":focus-visible"),
+          style: s.outlineStyle,
+          width: Number.parseFloat(s.outlineWidth),
+          color: s.outlineColor,
+        };
+      });
+      expect(ring.visible, colorScheme).toBe(true);
+      expect(ring.style, colorScheme).toBe("solid");
+      expect(ring.width, colorScheme).toBeGreaterThanOrEqual(2);
+      expect(ring.color, colorScheme).not.toMatch(
+        /rgba\(0, 0, 0, 0\)|transparent/,
+      );
+      await detail.screenshot({
+        path: testInfo.outputPath(`link-1-focus-${colorScheme}-${project}.png`),
+        animations: "disabled",
+      });
+
+      const long = detail.getByRole("button", { name: "the long report" });
+      await page.keyboard.press("Tab");
+      await expect(long).toBeFocused();
+      await page.keyboard.press("Enter");
+      const dialog = page.getByRole("dialog", { name: "Open external link?" });
+      await expect(dialog).toBeVisible();
+      await expect(
+        dialog.getByRole("button", { name: "Cancel" }),
+      ).toBeFocused();
+      await expect(dialog).toContainText(
+        "This link opens in your default browser.",
+      );
+      await expect(dialog).toContainText(LONG);
+      await transitionsDone(page);
+      // The whole URL stays inside the dialog and the dialog inside the
+      // window: no sideways scroll at any width.
+      const fit = await dialog.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        return {
+          scrolls: el.scrollWidth > el.clientWidth,
+          inside: r.left >= 0 && r.right <= window.innerWidth,
+        };
+      });
+      expect(fit, colorScheme).toEqual({ scrolls: false, inside: true });
+      const axe = await new AxeBuilder({ page })
+        .include('[role="dialog"]')
+        .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+        .analyze();
+      expect(
+        axe.violations,
+        `${colorScheme}: ${JSON.stringify(axe.violations, null, 2)}`,
+      ).toEqual([]);
+      await page.screenshot({
+        path: testInfo.outputPath(
+          `link-2-long-url-${colorScheme}-${project}.png`,
+        ),
+        animations: "disabled",
+      });
+
+      await page.keyboard.press("Escape");
+      await expect(dialog).toBeHidden();
+      await expect(long).toBeFocused();
+    }
+    // Both looks were really drawn, not one look twice.
+    expect(new Set(backgrounds).size, backgrounds.join(" / ")).toBe(2);
+    expect(popups).toEqual([]);
     await expect(page.locator('[role="alert"]')).toHaveCount(0);
     expect(errors, errors.join("\n")).toHaveLength(0);
   });

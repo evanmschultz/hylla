@@ -1,12 +1,12 @@
+import { openPinnedBox } from "./card-box";
+import { collectBrowserErrors } from "./console-collectors";
 import {
   expect,
   type Locator,
   type Page,
   type TestInfo,
   test,
-} from "@playwright/test";
-import { openPinnedBox } from "./card-box";
-import { collectBrowserErrors } from "./console-collectors";
+} from "./protocol-capture";
 import { workWrite } from "./work-writes";
 
 /**

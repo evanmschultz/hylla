@@ -92,7 +92,7 @@ When Hylla works right and is done. Ruled lines cite a DL. **Open** lines link t
      - *DL-294*: Your ruling that Hylla is a terminal built on terax: reuse terax, and never keep a second copy of a fact terax or the trusted-folders list already holds.
    - **Why:** Context: the 'settings is not a graph' half is ruled. The writers want projects, people and agents there because those facts cross every project. One project's file cannot hold the list of all projects.
 2. **Every other store is a graph** on the one storage port (DL-466 item 1, DL-336 item 1):
-   - the corpus: code, docs, papers, libraries. **Open, needs you:** one shared corpus, or one per project as DL-301 still says ([U2](#u2));
+   - the corpus: code, docs, papers, libraries. **Answered 2026-10-30 ([U2](#u2)):** users choose database shards and separate stores; content links across stores without copying;
    - a board for each project (DL-466 item 4), plus the system board (DL-450 item 4). **Open:** each board in its own file ([B1](#b1); would supersede DL-348 item 18);
    - one audit log per project (DL-301), plus the system log (DL-450 item 4).
    - **In short:** What is asked: context, nothing to decide: every other store is a graph.
@@ -106,8 +106,8 @@ When Hylla works right and is done. Ruled lines cite a DL. **Open** lines link t
      - Today it is not so:
        - all cards sit in one shared file, work.db;
        - there is one audit.db, and its code says it is 'deliberately' NOT on the shared storage code.
-     - Open:
-       - one shared corpus, or one per project as DL-301 still says? Needs you (U2);
+     - Open, or newly answered:
+       - the corpus: answered 2026-10-30. Users choose shards and separate stores; links cross stores without copying (U2);
        - each board in its own file? (B1; would replace DL-348 item 18, which made one shared work.db the default).
    - **Words used:**
      - *corpus*: Everything Hylla has ingested: code, docs, papers, libraries, as one big graph.
@@ -401,6 +401,7 @@ When Hylla works right and is done. Ruled lines cite a DL. **Open** lines link t
      - Boards and logs get ids like board:<project id> and audit:<project id>.
      - A small table in settings says which file holds which artifact. The address names no file, so splitting or restoring a file breaks no link.
      - Not a choice here. You answer it in F2 (it also needs a new ruling about DL-301).
+     - Your 2026-10-30 answer (F2, U2): a target's logical identity and its version, git, snapshot and window information survive store placement. Users choose shards and separate stores.
      - Why DL-301 is involved: this address is unique across ALL of Hylla, not just inside one project. So a yes in F2 needs a new ruling that replaces DL-301's 'only within a project'.
        - DL-301 tied that rule to per-project TOML files, and later rulings removed those files.
    - **Words used:**
@@ -538,8 +539,8 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 | Id | Question | Rec | Answer first |
 |---|---|---|---|
 | [F1](#f1) | How a link crosses stores | Needs you: a link to a small stand-in node (anchor) in the card's own file, holding the far address; it also keeps the last-seen title, as a hint | [F2](#f2) |
-| [F2](#f2) | The address; which file holds what | Needs you: the address names the thing, never the file: artifact, branch and path (`artifact@branch/path`), plus an optional pin to one version; a small table in settings says which file holds each artifact (store registry) | — |
-| [F3](#f3) | Target changed: follow or pin | Needs you: the link follows the code and is marked when it changed; it follows renames and moves; 'made' links (what a card produced) and audit links stay fixed to the version they saw (1c). Cards-only choice: keep the card's version id (2a) or make a new card version (2b); DL-666's content-node rule does not settle card UUID semantics | [F2](#f2) [F4](#f4) [F1](#f1) |
+| [F2](#f2) | The address; which file holds what | Answered (2026-10-30): b + c. The address names the thing, never the file (`artifact@branch/path` plus an optional version pin; a store registry in settings). Users choose shards and separate stores; content links across stores without copying; identity and its version, git, snapshot and window information survive store placement. A paper not yet ingested is linked by its address or path, shown as not ingested, and ingested later by core on request | — |
+| [F3](#f3) | Target changed: follow or pin | Answered: the link opens current code, marked when it changed, with the earlier version one action away, like git; it follows renames and moves; 'made' and audit links stay on the version they saw. A card is a work order, not code: a code change never versions an unchanged card. History is always visible | [F2](#f2) [F4](#f4) [F1](#f1) |
 | [F4](#f4) | When version ids get their own columns (DL-217 UUID columns) | Needs you: on cards and board links in the one data step; on code at the doc-comment re-ingest (D3, board Q21); code summaries that re-ingest does not touch are kept | [D3](#d3) (corpus half) [Q2](#q2) |
 | [F5](#f5) | One walker | Grow today's walker, the code that follows links (`neighbourhood`): check reach at every step; count and name every link it cannot follow | [F1](#f1) [L3](#l3) [F6](#f6) |
 | [F6](#f6) | Edge kinds fixed or declared | Link kinds fixed; you declare card kinds | — |
@@ -562,9 +563,9 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 | [P12](#p12) | Which Claude account a project's agents use (work and personal) | Needs you. NOT built today. Seats split: b, map a name to a name (keeps DL-164), or c, store a folder path for listed account-folder names in local settings only (amends DL-164). Stopgap a: one account per Hylla launch, labelled. Live check first | [P1](#p1) [P11](#p11) [P13](#p13) [K2](#k2) [K8](#k8) [K9](#k9) [T5](#t5) |
 | [P13](#p13) | Native agent routing: addresses, models, pickers | Answered (DL-623 item 2): Hylla builds its own routing channel, modelled on opencodex; ChatGPT sign-in included; users follow each endpoint's terms; MVP harness Claude Code only. Requirements (card 0ba2de31): per-session model, never global settings; tool search on; prompt caching; no whole-conversation resend; aliases survive retirements; provider choice and sign-in on one smooth Settings screen, never numbered CLI prompts (his words); from orch's Risks (not yet confirmed by you): no CA intercept, an authenticated port, tokens in valv. opencodex is a temporary tool, not a dependency. Walkthrough: no CA intercept vs valv's local CA | — |
 | [L1](#l1) | What a level is | You chose a: project › branch (Rec was c: project › sub-project › branch › card); three side questions still open | [P3](#p3) [P6](#p6) |
-| [L2](#l2) | Is the main branch above the other branches (`main`) | Needs you: yes, main is the top level, and a read of one branch shows only that branch; needs a new ruling | [L1](#l1) |
+| [L2](#l2) | Is the main branch above the other branches (`main`) | Answered (2026-10-30): by default, yes. The project's top agent works across the project's branches. The user may choose its name and change its reach per project, in workflows and in the declared .hylla project and local JSON settings; lagom enforces the declaration | [L1](#l1) |
 | [L3](#l3) | Where reach is enforced | lagom locks each agent to a project, a level and its id (a pin), and the board code checks reach on every read and write (`reach()`); fix the four reads that skip the fence | [L1](#l1) [I7](#i7) [L2](#l2) [L4](#l4) [B1](#b1) [U2](#u2) |
-| [L4](#l4) | Parent reaches children | Needs you: your L1 a has no sub-project step. Rec a: the parent's orchestrator reads and writes its sub-projects' cards | [P3](#p3) [B1](#b1) [L1](#l1) |
+| [L4](#l4) | Parent reaches children | Answered (2026-10-30): hierarchy and nesting define default reach; an agent may act on everything below its level, across branches. Users change that reach in workflows and settings; lagom enforces what they declare | [P3](#p3) [B1](#b1) [L1](#l1) |
 | [L5](#l5) | An agent's level, and who approves it (board Q24 points 2-5, plus one) | Answered 1-4 (DL-534 item 7): you OR the orchestrator above sets the level; no reading the level above; sibling boards hidden; you are above every level. Point 5 (who approves a new orchestrator) open | [L1](#l1) [L2](#l2) [I7](#i7) |
 | [I1](#i1) | People, agents, authors | People and agents as two lists; each write keeps id + name | [P1](#p1) |
 | [I2](#i2) | What one agent is | Answered (DL-535 item 1): ids are UUIDv7; a restarted or compacted agent keeps its id, each restart logged. Open: when a terminal agent's id is minted | [I1](#i1) [T1](#t1) |
@@ -598,7 +599,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 | [B22](#b22) | A "Waiting for agent" column | Plan with the board view; ended-recipient recovery and release follow workflow permissions and resolution rules (DL-636); manual moves meanwhile (DL-561) | [I4](#i4) [I8](#i8) [B11](#b11) |
 | [B23](#b23) | Nesting: sub-cards, replies on replies, how strict | Ruled (DL-642/665): cards/comments nest; questions are marked comments closed by replies. Sub-cards nest inside parents by default with a child-status bubble; separate cards with parent chips are optional. Children keep their columns; attach/detach keeps identity. Narrower rules win; agents only tighten. Lift-above versus Lift-own and field storage remain open | — |
 | [U1](#u1) | What the audit log holds, as a graph | Needs you: each run and session is a node; the raw tool calls stay rows under their run; nothing is ever edited, only added (append-only); the log holds no findings of its own | [F1](#f1) [F3](#f3) [P11](#p11) [P13](#p13) [I1](#i1) [T11](#t11) |
-| [U2](#u2) | Audit per project; corpus shared or per project | Audit per project (DL-301); one shared corpus needs you | [F2](#f2) [P2](#p2) [P5](#p5) |
+| [U2](#u2) | Audit per project; how corpus stores are placed | Audit per project (DL-301). Answered (2026-10-30): users choose shards and separate stores; content links across stores without copying; cross-corpus concept connections work across shards, locally and in the organization design | [F2](#f2) [P2](#p2) [P5](#p5) |
 | [U3](#u3) | No judge built into audit | Needs you: the engine stops judging now; ship one example judging workflow, off by default; a run whose log record is missing still counts as failed ('fails closed') | [B7](#b7) |
 | [U4](#u4) | Workflow event log | Into the audit log, in the workflow redesign | [U1](#u1) |
 | [U5](#u5) | Retention against links | Raw rows prune; run nodes stay; say "pruned" | [U1](#u1) [K7](#k7) [T7](#t7) |
@@ -669,13 +670,13 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 
 - **In short:** What is asked: context: section F, how Hylla's data files link to each other (cards to code, addresses, versions, the walker, comments).
   - This section is the base under everything: how Hylla's data files link to each other.
-  - Hylla keeps data in separate files: your code graph (corpus), each board, each audit log, settings.
+  - Hylla keeps data in separate files: your code graph (corpus), each board, each audit log, settings. Users may also shard the corpus into several stores (2026-10-30, F2).
   - You ruled that every file except settings is a graph, and that links cross files (DL-466 item 1).
   - These questions decide how a cross-file link is stored (F1), what its address looks like (F2), what it shows when the target changes (F3), when version ids are added (F4), how links are followed (F5), whether link kinds are fixed (F6), whether code ids stay stable (F7), where a comment on code lives (F8), (F9) what a change affects, (F10) a current graph per branch, (F11) the top-level summary.
   - Example: a card in the board file links to the function parse_x in the code file. F decides how that link is written and followed.
   - Read first: F2 (the address of a thing), then F1 (how a link crosses files).
   - Then: F8 follows F1. F3 follows F2 and F4. F5 follows F1 and L3. F6 and F7 stand alone; F7 is a test to run, not a design choice.
-  - Needs you: F1, F2, F3, F4. The others each have a Rec (recommendation) you can accept as is.
+  - Needs you: F1, F4. F2 and F3 answered 2026-10-30. The others each have a Rec (recommendation) you can accept as is.
 - **Words used:**
   - *store*: one database file. Hylla has several: code (corpus), board, audit, settings.
   - *corpus*: everything Hylla has read in, as one graph.
@@ -756,6 +757,9 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 ### F2 · The address, and which file holds what
 
 - **In short:** What is asked: should a link's address name the thing (artifact@branch/path) with a settings table saying which file holds it, and may a card point at a paper not yet ingested (c) or not (d)?
+  - **Answered 2026-10-30 (DL-752 items 4 and 7): b + c.**
+  - b: the address names the thing, never the file. Users choose database shards and separate stores. Content links across stores without copying. A target's identity and its version, git, snapshot and window information survive store placement.
+  - c: a paper not yet ingested is linked by its address or path, shown as not ingested, and ingested later by core on request.
   - Every link needs an address for the thing it points at.
   - Example: the card's anchor must say 'function parse_x, in the bage code, on branch main'.
   - Hylla must also know which file holds that thing (the corpus file? a board file? an audit file?).
@@ -801,11 +805,17 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Rec: b + c.** b: a link's address names the thing, e.g. bage@main/src/parse.rs/parse_x, with an optional pin to one version; a small table in settings.db says which file holds it. c: a paper you have not ingested yet is linked by its web address or file path, marked 'not ingested', and re-pointed when you ingest it. On screen you never see the raw address, only the project's colour mark, its name and the thing's title, e.g. '● hylla › parse_x'.
   - *Why:* b + c. b names the thing, not the file, so splits and restores never break links. Automerge uses the same shape (document id, path, optional version). c keeps your 'papers to review' ruling intact; Azure DevOps also links to outside things by plain hyperlink. Debaters: Foundation chose b; Path and Person started elsewhere and moved to b. c and d were added in the correction pass.
   - Also part of b: the same address can be typed as text, hylla://…, so a card's Markdown text can hold a link (DL-464). What such a typed link stores is B6's question ([B6](#b6)).
-- **Needs you:**
-  - a new DL naming DL-301's "only within a project" clause as superseded;
-  - c or d for resources not yet ingested.
-- **Your answer so far:** No answer recorded yet.
-- **Missing to decide:** Only you can: (1) write the new ruling replacing DL-301's 'unique only within a project' (DL-301 tied this to per-project TOML files, which later rulings removed); (2) pick c or d. Not designed: how a 'not ingested' URL link is checked or kept fresh.
+- **Needs you:** nothing more here.
+- **Your answer:** b + c (DL-752). 2026-10-30 (card q-code-changes-projects-share-2026-10-30), your words: "we shard dbs more than copy. but things can be separate by design as a user choice. hylla-org will shard and use multiple dbs to create concept connections to many corpuses. users can do that locally as they want. they do NOT need to copy to do it!"
+  - Users choose database shards and separate stores.
+  - Content can be linked across stores without copying it.
+  - Logical target identity and its version, git, snapshot and window information survive store placement.
+  - Cross-corpus concept connections must work across shards, locally as well as in the organization design.
+  - b is chosen: the address names the thing, never the file. Versions, git hashes, snapshots and window ends make cross-store links straightforward.
+  - Question 6, papers not yet ingested, your answer: "the device hosting Hylla core (desktop or a server) does all parsing and ingest; phones, iPads and laptops are remote and send it a link or a file. Core ingests exactly the version it was given and never fetches another unless asked. A file the user sends is trusted by default (sending implies trust); a web fetch asks 'do you trust this source?' first. A setting can make Hylla distrust remote sends and always ask. Virus scan and further checks: post-MVP, on the DECIDE before release card, item 11."
+  - c is chosen: such a paper is linked by its address or path, shown as not ingested, and ingested later by core on request.
+  - d is declined; DL-467 item 2 ('papers to review') stays as ruled.
+- **Missing to decide:** nothing for you. DL-752 records this answer. Not designed: how a 'not ingested' link is checked or kept fresh, and the "always ask" setting for remote sends. Virus scan and further checks: DECIDE before release card, item 11.
 - **Card:** none (new).
 - **Unblocks:** Wave 1, Rust lane A: the table of which file holds what. Every Wave 2 link is built on it.
 - **Note:** two more address kinds are coming: a per-branch or per-copy store (DL-322, [F10](#f10) item 5) and an outside-tracker id such as `github:owner/repo#12` ([B18](#b18)).
@@ -814,14 +824,11 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 <a id="f3"></a>
 ### F3 · When the target changes
 
-- **In short:** What is asked: two questions. 1: what does a card's link show when the code changes (cards 1a, 1b, 1c)? 2: does the card keep its own version id then (cards 2a, 2b)? Question 2 is cards-only and needs you; DL-666 settles content-node versions, not card UUID semantics.
+- **In short:** Answered 2026-10-30 (card q-code-changes-projects-share-2026-10-30). A board card is a work order. Code and other corpus items are not cards. A link from a card to code opens the current code, marks a change since the link was made, and offers the earlier version, like git. A change to linked code never versions an unchanged card. History, of code and of cards, is always visible to the person and to agents.
   - A card relies on a function. Later the function changes, is renamed, or is deleted.
   - Example: card 'speed up parse' relies on parse_x. Someone edits parse_x. Next week it is renamed parse_input.
-  - Question 1: what does the card's link show then?
-  - Question 2: when parse_x changes but the card does not, does the card get a new version id? DL-666 removes the blanket content-node cascade premise; the cards-only choice remains unresolved.
-  - Why it matters: a link that quietly shows the new code can mislead; a link frozen on old code can hide that the work is stale.
-  - If left alone: no rule, so each screen behaves differently.
-  - Rec: 1c + 2a.
+  - The card's link opens today's parse_x, marked "changed since linked", with a way to open the version that was linked.
+  - The card itself is unchanged. Only the code's own history records the edit.
 - **Words used:**
   - *Foundation, Path, Person*: the three planning agents that argued each decision (also called debaters, designers or reviewers here). Foundation wants the fewest fixed rules, Path the shortest road to daily use; Person speaks for you, on Mac and phone.
   - *follow*: the link always shows the current version of the target.
@@ -836,8 +843,8 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
   - *resolver*: the code that looks up what a link points at, each time the link is shown.
   - *pruned*: the target's detail was deleted by the rule that keeps old audit rows only for a set time (U5); the link itself stays.
   - *deny floor*: the limits an agent ran under: what it was refused and allowed.
-- **Q:** A card depends on a function that later changes. What does the link show, and does the card get a new version id?
-- **Ruled:** "Refutation FLAGS and BUBBLES … it NEVER force-recomputes" (HYLLA §1). Content nodes re-version only when their own content changes (DL-666 item 1); endpoint edges close and reopen (DL-669 item 2). These do not settle the card's own UUID policy.
+- **Q:** A card depends on a function that later changes. What does the link show?
+- **Ruled:** "Refutation FLAGS and BUBBLES … it NEVER force-recomputes" (HYLLA §1). Content nodes re-version only when their own content changes (DL-666 item 1); endpoint edges close and reopen (DL-669 item 2). A card is a work order, not a corpus node: it gets a new version only when the card itself is edited (developer, 2026-10-30).
 - **Ruled since:** DL-595 items 5–6 (a card Info fold with its version uuid; a uuid column on every corpus and work row).
 - **Options:**
   - **1a** Always show the code as it is now.
@@ -849,32 +856,22 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
     - *Costs:* Needs a version stored on every link.
     - *Opens or blocks:* You see old code and may not notice it moved on. It also changes moving a card to another project (B16): the plan there is that old links follow the card to its new place, and a pinned link would stay on the archived old card instead.
   - **1c** Show the code as it is now and flag any change since you linked it.
-    - *Means:* The card shows today's parse_x, with a mark when it differs from what you linked: gone · changed since linked · renamed to X · moved to another project · pruned · outside your reach · not ingested (only if F2 c). Before saying 'gone', Hylla follows renamed-to and moved-to links. The stored link is never rewritten.
+    - *Means:* The card shows today's parse_x, with a mark when it differs from what you linked: gone · changed since linked · renamed to X · moved to another project · pruned · outside your reach · not ingested (F2 c, chosen 2026-10-30). Before saying 'gone', Hylla follows renamed-to and moved-to links. The stored link is never rewritten.
     - *Costs:* A version kept on each anchor, plus a compare on read.
-    - *Opens or blocks:* Matches your 'flags and bubbles, never recomputes' rule. Exception in the Rec: 'made' links and audit links pin the version, because a log describes the past.
-  - **2a** The card keeps its own version id when the code changes; only the link's mark changes.
-    - *Means:* parse_x changes. The unchanged card keeps its version id. Its link shows 'changed since linked'. This proposes an explicit cards-only policy; it does not amend the settled content-node rule.
-    - *Costs:* Your cards-only ruling is still needed. No extra card version is written for the external change.
-    - *Opens or blocks:* A card gets a new version id only when the card itself is edited. What changed under it is read from the link's mark, not from the card's id.
-  - **2b** The card gets a new version id each time the code it relies on changes (cards-only proposal, not a settled DL-217 consequence).
-    - *Means:* parse_x changes. The card's current version closes and a new one opens, with a new version id, though nobody edited the card.
-    - *Costs:* Needs an explicit cards-only ruling and a cross-store design: each relevant corpus change would also write card versions in the board file. Not designed, not sized.
-    - *Opens or blocks:* The card's history gains a version for every change to the code it relies on, even without a card edit. DL-666 does not require this for cards.
-- **Debaters:** Question 1: all three chose 1c for DEPENDS ON and plans; `made` pins. Question 2: no debater position recorded.
-- **Rec: 1c + 2a.** The card shows the code as it is now, with a mark when it changed since you linked it; made links and audit links stay on the version they saw. The unchanged card keeps its own version id under the proposed cards-only policy; you still decide that.
-  - *Why:* 1c. All three debaters chose it for relies-on and plans links. A log must describe the past, so 'made' and audit links pin (W3C PROV, a standard for recording where things came from, treats used things as fixed at that time). Hylla's audit already stores the resolved rule, not just a pointer. 2a: a link mark can show changed external context without a new card version. This is a recommendation for cards, not a summary-based version rule.
-  - States shown on the anchor: gone · changed since linked · renamed to X · moved to ● project · pruned · outside your reach · not ingested (if [F2](#f2) c).
+    - *Opens or blocks:* Matches your 'flags and bubbles, never recomputes' rule. Exception: 'made' links and audit links pin the version, because a log describes the past.
+- **Debaters:** all three chose 1c for DEPENDS ON and plans; `made` pins.
+- **Answered: 1c, plus "the option to see old, just like git".** The card shows the code as it is now, with a mark when it changed since you linked it, and an action to open the linked version. Made links and audit links stay on the version they saw.
+  - *Why:* All three debaters chose it for relies-on and plans links. A log must describe the past, so 'made' and audit links pin (W3C PROV, a standard for recording where things came from, treats used things as fixed at that time). Hylla's audit already stores the resolved rule, not just a pointer.
+  - States shown on the anchor: gone · changed since linked · renamed to X · moved to ● project · pruned · outside your reach · not ingested ([F2](#f2) c, chosen 2026-10-30).
   - "planned" applies to plans links only ([B6](#b6)), never to DEPENDS ON: its target must exist (DL-467 item 2).
   - Before saying "gone", the code that looks up a link's target (the resolver) follows the links that record a rename (renamed-to, in the code graph, [edge.rs](crates/hylla-model/src/edge.rs)) and a move to another project (moved-to, on the board, [B16](#b16)). This also covers a BLOCKED BY whose blocker moved.
   - A link is never rewritten.
   - Made links and every link out of an audit log stay on the version they saw (they pin it): today the ingest count plus the git commit, later a version id ([F4](#f4)). A log describes the past: in W3C PROV, a standard for recording where things came from, a used thing has "fixed aspects" and each use carries a time ([PROV-O](https://www.w3.org/TR/prov-o/)).
   - Hylla's audit log already works this way for an agent's limits (its deny floor): each run stores the full limits as they were when it ran, not a pointer to a rule you could later edit. In the code that is the run record's `applied_deny_json` field: "The RESOLVED declaration, never the reference alone" ([model.rs](crates/hylla-audit/src/model.rs)).
-  - DL-666 item 1 removes the old content-node cascade premise. It does not answer whether changed linked context should create a new card version. Keep that cards-only question open; do not infer its answer from content embeddings or summaries.
-- **Needs you:**
-  - question 2, cards only: when linked code changes but the card does not, 2a (Rec) keeps the card's version id and shows "changed since linked"; 2b writes a new card version. Neither is decided by DL-666.
-  - question 1: the Rec 1c needs no new ruling. "ok" accepts 1c + 2a together.
-- **Your answer so far:** No answer recorded yet.
-- **Missing to decide:** Pick the cards-only policy, 2a or 2b. Not sized: the cross-store write 2b needs. Content-node versioning is settled by DL-666/669, not reopened here.
+  - A change to linked code never versions an unchanged card: code and cards keep separate histories, and both stay visible.
+- **Needs you:** nothing.
+- **Your answer so far:** "current, but the option to see old. just like git!" and "the user, and agent and so on should always be able to see the history" (2026-10-30). A board card is a work order; code is not a card.
+- **Missing to decide:** nothing. Content-node versioning is settled by DL-666/669.
 - **Card:** none (new).
 - **Unblocks:** Wave 2, the one data step: what a card's link shows when the code changes, and the version-id rule for cards.
 - **Shapes:** [B6](#b6), [B12](#b12), [B16](#b16), [U1](#u1), [P10](#p10), [B4](#b4), [F9](#f9)
@@ -1107,7 +1104,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Unblocks:** Wave 2, the one data step: comments on code, stored as board comments on an anchor. Release needs it (DL-415).
 - **Depends on:** [L1](#l1) — authority to comment 'at a level' (DL-415) needs L1's levels; enforcing it is L3, in Wave 3.
 - **Depends on:** [F7](#f7) — a comment on code sits on an anchor holding the code's id; if ids move at re-parse, comments on functions break like card links.
-- **Depends on:** [U2](#u2) — with one shared corpus (U2 a) and one board file per project, the code view opens every project's board to show comments on one node.
+- **Depends on:** [U2](#u2) — answered 2026-10-30: users choose shards and separate stores. With one board file per project, the code view opens every project's board that links the node, whichever store holds the node.
 - **Depends on:** DL-415 — authority to comment 'at a level' is enforced by reach ([L3](#l3), Wave 3); say who may comment in Wave 2.
 - **Shapes:** [B19](#b19)
 
@@ -1125,7 +1122,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
   3. Does a merge refuse until each affected consumer's tests pass?
 - **Rests on:** DL-348 item 3's summary rule, amended by DL-666 item 5 and the configurable checker in DL-667/668; DL-666 item 1's own-content versioning and DL-669 item 2's endpoint-edge windows; DL-489 (GDD edits through Hylla, with language-server edges). Consumer discovery is not a blanket UUID cascade.
 - **Unblocks:** GDD merge checks; safer lanes.
-- **Depends on:** [F3](#f3) — F3's cards-only version policy remains open; 2b would require a consumer walk into board files. DL-666's content-node rule does not choose it.
+- **Depends on:** [F3](#f3) — answered: a code change never versions a card, so no consumer walk into board files is needed.
 - **Depends on:** [F11](#f11) — say whether a child F11 keeps out of the top summary (a CI file) still triggers the artifact's re-summary.
 - **Depends on:** [F1](#f1) — say whether a card that relies on code through an anchor counts as 'affected'.
 - **Shapes:** [F10](#f10), [B13](#b13)
@@ -1360,15 +1357,15 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Options:** **a** a list on the project record · **b** one node on the board standing for the project, linked to each resource (DL-419 item 1 says a project is not a board node).
   - *Means (a):* The project row lists its resources. A card links to one with the relies-on link (name open) through an anchor (F1).
   - *Costs (a):* One field on the P1 table.
-  - *Opens or blocks (a):* The link shows in the board graph. Not-yet-ingested papers follow F2 c or d.
+  - *Opens or blocks (a):* The link shows in the board graph. Not-yet-ingested papers follow F2 c (chosen 2026-10-30): linked by address or path, shown as not ingested.
   - *Means (b):* A root node on the board, with links to each resource.
   - *Costs (b):* A new node type.
   - *Opens or blocks (b):* Clashes with your DL-419 item 1: a project is not a board node.
 - **Debaters:** Foundation and Person: a. Path: silent.
-- **Rec: a**, plus a card links to a resource by DEPENDS ON (name: [B5](#b5)) through an anchor ([F1](#f1)), so the link shows in the board graph. A resource not yet ingested: [F2](#f2) c or d.
+- **Rec: a**, plus a card links to a resource by DEPENDS ON (name: [B5](#b5)) through an anchor ([F1](#f1)), so the link shows in the board graph. A resource not yet ingested: [F2](#f2) c (chosen 2026-10-30, DL-752): linked by address or path, shown as not ingested, ingested later by core on request.
   - *Why:* a fits DL-419. Foundation and Person chose it; Path was silent.
 - **Your answer so far:** No answer recorded yet.
-- **Missing to decide:** None here; F2 (c or d) and the link's name (B5) are decided there.
+- **Missing to decide:** None here; F2 is answered (c, DL-752); the link's name is decided in B5.
 - **Card:** `251f7ce2`.
 - **Unblocks:** Wave 2, the one data step: a project's list of resources, and cards that link to one.
 - **Depends on:** [B4](#b4) — a resource link is a DEPENDS ON through an anchor; B4 sets its storage and the 'target must exist' rule.
@@ -1824,8 +1821,8 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
   - Your rule: an orchestrator works only at its own level and the levels below it, never a sibling's (DL-438 item 1).
   - 'Level' has no meaning yet, so that rule cannot be built.
   - 5 decisions. Read **L1** first: it says what a level is. You already answered **a** (project › branch), not the Rec c.
-  - Because you chose a, sub-projects are not a level. So L4 (does a parent project reach its sub-projects?) now needs your answer too.
-  - Then L2 (is main above the branches?), L4, and L5 (how an agent gets its level, and who approves it).
+  - L2 and L4 answered 2026-10-30: by default an agent acts on everything below its level, across branches. The project's top agent works across the project's branches. Users change reach in workflows and settings; lagom enforces what they declare.
+  - Still open: L1's side questions and L5 point 5 (who approves a new orchestrator).
   - L3 is a build question: where the check sits in code. You answer it only if you disagree with the recommendation.
   - Example: orch-ka-1 on branch work/ka must not read cards on work/pf.
 - **Words used:**
@@ -1871,7 +1868,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
   - **b** → changes [L2](#l2), [L4](#l4), [L5](#l5)
   - *Means (a, YOUR ANSWER):* Two steps only. orch-main-1 owns the project. orch-ka-1 owns branch work/ka.
   - *Costs (a):* No source gives a size; it has the fewest steps. The narrowest you can give an orchestrator is a whole branch.
-  - *Opens or blocks (a):* Blocks 'give an agent just this card and its sub-cards' (your April 2026 Tillsyn note: 'the drop, not the project'). L4 then needs its own answer. Today's lock of a workflow agent to one card (per-card pin) stays a separate rule.
+  - *Opens or blocks (a):* Blocks 'give an agent just this card and its sub-cards' (your April 2026 Tillsyn note: 'the drop, not the project'). L4 then needs its own answer (answered 2026-10-30: nesting defines default reach). Today's lock of a workflow agent to one card (per-card pin) stays a separate rule.
   - *Means (b):* A level is any card plus the cards under it. Projects and branches are not levels.
   - *Costs (b):* 'One orchestrator per branch' (DL-438 item 2) has no level to stand on.
   - *Opens or blocks (b):* L2 and L4 stop making sense. L5 point 1 (the level comes from the terminal's folder) stops working.
@@ -1910,7 +1907,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
   - *Why:* only c has a place for sub-projects, one orchestrator per branch, AND one card and its sub-cards. Foundation, Path and Person all chose c. It drops Go Tillsyn's approve-and-lease steps, which you called 'overbuilt for a single-user app — repeatedly proved brittle'. c limits reads too, because DL-438 says 'reads and writes'. 1-yes: only Go Tillsyn had levels, and you called its approval steps brittle. 2-yes: lagom already only narrows, so a hand-down that widens would need a new mechanism; Tillsyn worked this way too (Tillsyn D3). 3-yes: keeps DL-438's word, and 'board level' keeps it apart from ingest's level.
 - **Needs you — which Tillsyn DL-438 means (side question 1).** DL-438 item 1: "Levels are constrained the way Tillsyn did it". Only the Go Tillsyn had levels ([C] §3 item 2). This file reads it as: to check a card, list the card's project and every card above it; an agent may touch the card if it holds one of them (Go Tillsyn's 'ancestor walk'). Not copied: Go Tillsyn's fixed list of level kinds and its approve-and-lease steps (Tillsyn D3). (DL-209 also says Tillsyn is never a design reference; the research notes list that clash as C3.) Answer with 1-yes or 1-no.
 - **Tillsyn:** Go Tillsyn's level kinds were fixed in its code (a compiled list); removing levels "broke narrowing" (Tillsyn D3).
-- **Your answer so far:** You chose a (2026-10-03 01:01). It differs from the Rec c in two ways. First, it has no sub-project step, so a sub-project board is not 'below' its parent and L4 needs its own answer. Second, it has no card step, so an orchestrator cannot be limited to one card and its sub-cards; the narrowest it can get is a whole branch. Project and branch, the two steps a keeps, are the same in both.
+- **Your answer so far:** You chose a (2026-10-03 01:01). It differs from the Rec c in two ways. First, it has no sub-project step. Your L4 answer (2026-10-30) still puts a nested project below its parent by default: hierarchy and nesting define default reach. Second, it has no card step, so an orchestrator cannot be limited to one card and its sub-cards; the narrowest it can get is a whole branch. Project and branch, the two steps a keeps, are the same in both.
 - **Missing to decide:** nothing beyond your answers above (keep a or switch to c; the three side questions).
 - **Card:** `fe2f05f2` point 1.
 - **Unblocks:** Wave 2, the one data step: levels stored with each project and branch. Wave 3 then locks agents to them.
@@ -1922,6 +1919,12 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 ### L2 · Is `main` above the branches?
 
 - **In short:** What is asked: can orch-main-1 (on main) read and change the cards of the branch boards, or only main's own cards?
+  - **Answered 2026-10-30:** by default, yes, and it is meant to be flexible.
+    - The project's top agent works across the project's branches by default.
+    - The user may choose its name and change its reach per project.
+    - The user declares this in workflows and in the declared .hylla project and local JSON settings.
+    - Lagom enforces the declaration.
+    - Whether that top agent sits on main or on a project root is engineering, when the granted reach is identical.
   - Is the main board ABOVE the branch boards, or BESIDE them?
   - Example: orch-main-1 runs on main. orch-ka-1 runs on branch work/ka. Can orch-main-1 read and change work/ka's cards?
   - Two of your rulings pull apart. DL-438 item 2 ('one at the main or bare root, then one per git branch') reads as main on top. DL-423 item 6 (a board query 'never returns another project's or branch's content') reads as main seeing only main.
@@ -1944,9 +1947,16 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
   - *Costs (b):* Something above all branches is still needed to pass work between them, so a separate 'project root' level must be built. DL-438 treats 'main or bare root' as one place; b splits it in two.
   - *Opens or blocks (b):* Keeps DL-423 item 6 word for word.
 - **Debaters:** All three reviewers agree: a. DL-423 limits what one read returns; DL-438 decides which branches a caller may read at all.
-- **Rec: a.** main is above the branches: orch-main-1 may read and change any branch's cards, one branch per read. You write it as a new ruling (DL) that cites both DL-438 item 2 and DL-423 item 6. **Needs you.**
+- **Rec: a.** main is above the branches: orch-main-1 may read and change any branch's cards, one branch per read. A new ruling (DL) cites both DL-438 item 2 and DL-423 item 6.
   - *Why:* all three designers chose a. The two rulings answer different questions, so both can hold.
-- **Missing to decide:** nothing; it needs your ruling, in a new DL that cites both DL-438 item 2 and DL-423 item 6.
+- **Your answer so far:** 2026-10-30 (card q-code-changes-projects-share-2026-10-30), your words: "by default, yes, but it is meant to be flexible."
+  - The project's top agent works across the project's branches by default.
+  - The user may choose its name and change its reach per project, in workflows and in the declared .hylla project and local JSON settings.
+  - Lagom enforces the declaration.
+  - This takes a as the default. Main versus a project root (a or b) stays engineering when the granted reach is identical.
+  - DL-423 item 6 still limits what one read returns; DL-438 limits which reads a caller may make.
+- **Needs you:** nothing more here.
+- **Missing to decide:** nothing for you. DL-752 item 5 records this answer; DL-423 item 6 still limits what one read returns (DL-752 item 6). Not designed: the declaration fields for the top agent's name and reach.
 - **Card:** `d53ad635`.
 - **Unblocks:** Wave 2, the one data step: whether orch-main-1 may read and change the branch boards.
 - **Note:** ruled [L5](#l5) 3a, [I4](#i4) 3a, reach() in [L3](#l3), [B2](#b2)'s one board on main and [K9](#k9)'s chain all assume an answer here.
@@ -1995,10 +2005,10 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Missing to decide:** locking an agent in a Hylla terminal needs I7, and I7 needs a test first (does Claude Code's --mcp-config work with the channel on? Not proven).
 - **Card:** `8b5adad3` (earlier draft's L3).
 - **Unblocks:** Wave 3, Rust lane A: levels and agent locks, after the `--mcp-config` test.
-- **Depends on:** [L2](#l2) — L2 a splits 'which reads a caller may make' (DL-438) from 'what one read returns' (DL-423); reach() enforces that split.
-- **Depends on:** [L4](#l4) — under L4 a the access check also follows the parent link.
+- **Depends on:** [L2](#l2) — answered 2026-10-30 (a by default, declared per project): it splits 'which reads a caller may make' (DL-438) from 'what one read returns' (DL-423); reach() enforces that split and reads the declared reach.
+- **Depends on:** [L4](#l4) — answered 2026-10-30: the access check follows the hierarchy and nesting by default, across branches, and applies the reach declared in workflows and settings.
 - **Depends on:** [B1](#b1) — with one file per project (B1 a) the four unscoped reads leak across projects; under b or c, separation rests on the board_for handle.
-- **Depends on:** [U2](#u2) — under one shared corpus (U2 a), which artifacts a project-locked agent may read is a filter; today's AuthorityBinding holds one artifact and branch.
+- **Depends on:** [U2](#u2) — answered 2026-10-30: users choose shards and separate stores. Which artifacts a project-locked agent may read is an access rule, never a side effect of where a store sits; a link or shared store never grants access. Today's AuthorityBinding holds one artifact and branch.
 - **Depends on:** [T1](#t1) — agents list and kill terminals over MCP (DL-429 item 5); which ones they may see or kill is a reach question.
 - **Shapes:** [F5](#f5), [I4](#i4), [K9](#k9), [B3](#b3), [U7](#u7), [A7](#a7)
 
@@ -2006,9 +2016,13 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 ### L4 · Does a parent project reach its children?
 
 - **In short:** What is asked: can a parent project's orchestrator read and change its sub-projects' cards (yes), or must it ask the sub-project's orchestrator with @ (no)?
-  - Example: hylla is the parent. app/ is a sub-project with its own board. Can orch-main-1 move a card on app/'s board?
-  - **Needs you:** your L1 answer (a: project › branch) has no sub-project step. So a sub-project is not 'below' its parent, and DL-438 does not decide this for you.
-  - (Under the L1 Rec c it would be decided already: a sub-project is below its parent.)
+  - **Answered 2026-10-30:** yes, by default.
+    - Hierarchy and nesting define default reach.
+    - An agent may act on everything below its level, across branches.
+    - Users can change that reach in workflows and settings. Lagom enforces what they declare.
+    - A child project does not need a separate grant by default.
+    - A single query's scope and access enforcement stay separate concerns. A link or a shared store never grants access.
+  - Example: hylla is the parent. app/ is a sub-project with its own board. orch-main-1 may move a card on app/'s board, unless a declaration narrows its reach.
 - **Words used:**
   - *Foundation, Path, Person*: the three planning agents that argued each decision (also called debaters, designers or reviewers here). Foundation wants the fewest fixed rules, Path the shortest road to daily use; Person speaks for you, on Mac and phone.
   - *sub-project*: a project inside another, e.g. app/ inside hylla.
@@ -2024,11 +2038,14 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
   - *Costs (b):* Every cross-project task is a message and a wait.
   - *Opens or blocks (b):* Each sub-project is sealed off. Fits your L1 a with no extra build.
 - **Debaters:** All three reviewers agree: a (they assumed L1 c).
-- **Rec: a.** A parent project's orchestrator reads and writes its sub-projects' cards. Under the L1 Rec c this followed from DL-438 item 1 by itself. Your L1 answer a has no sub-project step, so now it is a rule only you can make.
-  - *Why:* all three designers chose a, so one orchestrator can steer a whole project tree. They assumed L1 c. Under your L1 a, b costs nothing new to build, and a costs one extra check that follows the parent link ([L1](#l1)).
-- **Needs you:** a or b. Your L1 answer (a) leaves this open.
-- **Your answer so far:** No direct answer. Your L1 answer (a) removes the sub-project step, so this needs your answer. a here would add the parent link to reach; b here matches your L1 answer as it stands.
-- **Missing to decide:** how deep sub-projects may nest is not ruled (DL-403 item 11 wants them; nothing defines them).
+- **Rec: a.** A parent project's orchestrator reads and writes its sub-projects' cards. Your answer takes a as the default.
+  - *Why:* all three designers chose a, so one orchestrator can steer a whole project tree. a costs one extra check that follows the parent link ([L1](#l1)).
+- **Needs you:** nothing more here.
+- **Your answer so far:** 2026-10-30 (card q-code-changes-projects-share-2026-10-30), your words: "DEFAULT, we have the level system... an orch at the top can do that for EVERYTHING below it, no matter the branch... users set the behavior through workflows."
+  - Hierarchy and nesting define default reach: an agent may act on everything below its level, across branches.
+  - Users can change that reach in workflows and settings; lagom enforces what they declare.
+  - b (ask with @) remains possible only as a user declaration, never the default.
+- **Missing to decide:** nothing for you. DL-752 item 6 records this answer: users may narrow or widen reach by declaration. Not designed: how deep sub-projects may nest (DL-403 item 11 wants them; nothing defines them), and the declaration fields that change reach.
 - **Card:** `8b5adad3`.
 - **Unblocks:** Wave 3, Rust lane A: whether a parent project's orchestrator reaches its sub-projects' cards.
 - **Shapes:** [L3](#l3)
@@ -2074,7 +2091,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
   - **3a** Siblings cannot see each other; work goes through the level above.
     - *Means:* orch-ka-1 cannot see work/pf. It asks orch-main-1.
     - *Costs:* Cross-lane work takes a hop.
-    - *Opens or blocks:* Needs a level above both: main under L2 a, or a separate project root under L2 b.
+    - *Opens or blocks:* Needs a level above both: the project's top agent (L2, answered 2026-10-30), on main or a project root.
   - **3b** Siblings may read each other's cards.
     - *Means:* orch-ka-1 can read work/pf's cards directly.
     - *Costs:* Breaks DL-438's 'Broken if … in a sibling's', so it needs a new ruling from you.
@@ -2114,7 +2131,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
   - [B10](#b10) covers card actions; [K8](#k8) covers approval and edit history. Decide how card-pinned and unpinned sessions receive these limits; tool visibility alone is not authority.
   - DL-636 settles recovery authority: reassign, start or restart only when the declared rules permit it; otherwise escalate to the declared agent or person. It does not settle every ownership question or grant broader read access.
 - **Unblocks:** Wave 3, Rust lane A: who sets an agent's level, and who approves a new orchestrator.
-- **Depends on:** [L2](#l2) — ruled 3a (siblings go through the level above) needs a level above both: main under L2 a, a project root under L2 b.
+- **Depends on:** [L2](#l2) — ruled 3a (siblings go through the level above) needs a level above both. L2 answered 2026-10-30: the project's top agent works across the branches by default; main or a project root is engineering when the reach is identical.
 - **Depends on:** [I7](#i7) — I7 b changes this box: 1a needs I7's folder lookup, and 5a's outside-Hylla half goes away under I7 b.
 - **Shapes:** [K9](#k9), [I4](#i4), [B2](#b2), [T11](#t11)
 
@@ -2702,7 +2719,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Card:** `251f7ce2`.
 - **Unblocks:** Wave 2, the one data step: board links in their own family; links to functions if the F7 test passes.
 - **RULED (orch, DL-337 item 10):** [T7](#t7) 1a retires step_of in Wave 7, in a second data step of its own. Wave 2's data step does not wait for T7, [U1](#u1) or [U6](#u6). DL-445 item 4 allows one data step per schema change, so two steps are within the rule.
-- **Depends on:** [F3](#f3) — rule 1 refuses a target that does not exist; F3 has a 'not ingested' state and F2 c links not-ingested papers by URL. Say whether those count as existing.
+- **Depends on:** [F3](#f3) — rule 1 refuses a target that does not exist; F3 has a 'not ingested' state and F2 c (chosen 2026-10-30) links not-ingested papers by address or path. Say whether those count as existing.
 - **Note:** [B6](#b6) b would make this storage accept targets that do not exist yet; answer B4 and B6 together.
 - **Shapes:** [B5](#b5), [B6](#b6), [B12](#b12), [B13](#b13), [Q4](#q4), [P5](#p5)
 
@@ -3915,8 +3932,8 @@ Best first. Each reason is checked against the tests above, with the DL-469 cont
   - This section is the audit log. It is Hylla's record of what each agent did: which tools it called, which model and harness, how it ended.
   - You ruled it only records and never judges (DL-467 item 4), and one log per project (DL-301).
   - You ruled every database except settings is a graph (DL-466 item 1). Today the audit log is plain tables, not a graph.
-  - Seven choices follow: what becomes a graph (U1), one log per project and the corpus (U2), no judge inside (U3), where workflow events go (U4), what old links show after clean-up (U5), agents you start yourself (U6), how workflows search it (U7).
-  - 5 need you: U1, U2, U3, U6, U7.
+  - Seven choices follow: what becomes a graph (U1), one log per project and how corpus stores are placed (U2, answered 2026-10-30), no judge inside (U3), where workflow events go (U4), what old links show after clean-up (U5), agents you start yourself (U6), how workflows search it (U7).
+  - 4 need you: U1, U3, U6, U7.
   - Read first: U1. U4, U5, U7 and T7 all build on its answer. U3 needs nothing else, and today's engine still writes empty judging slots.
   - When it is built: mostly Wave 7 in the build order, with the workflow redesign. Two pieces come earlier: U2 in Wave 2, and U3's 'the engine stops judging' in Wave 3.
   - Example: 'which runs on bage used tool X and failed last week?'
@@ -3994,43 +4011,48 @@ Best first. Each reason is checked against the tests above, with the DL-469 cont
 - **Shapes:** [U4](#u4), [U5](#u5), [U7](#u7), [T7](#t7), [K6](#k6), [K7](#k7), [A3](#a3)
 
 <a id="u2"></a>
-### U2 · The corpus: one shared, or one per project
+### U2 · The corpus: how stores are placed
 
-- **In short:** What is asked: keep one shared corpus for all projects, or give each project its own corpus file as DL-301 says? (One audit log per project is already ruled.)
+- **In short:** Answered 2026-10-30. Users choose database shards and separate stores. Content links across stores without copying. (One audit log per project is already ruled.)
   - Part 1 is already ruled: one audit log per project (DL-301). Nothing to decide there.
-  - Part 2 is the question: the corpus.
-  - DL-301 (2026-09-08) also gave each project its OWN corpus: 'hylla/projects/{name}/: the corpus database AND that project's audit.db'.
+  - Part 2 was the corpus. It is no longer a shared-or-separate vote.
+  - Users choose database shards and separate stores.
+  - Content can be linked across stores without copying it.
+  - Logical target identity and its version, git, snapshot and window information survive store placement.
+  - Cross-corpus concept connections must work across shards, locally as well as in the organization design.
+  - DL-301 (2026-09-08) gave each project its OWN corpus: 'hylla/projects/{name}/: the corpus database AND that project's audit.db'. The answer replaces that corpus half with user-chosen placement.
   - Today the code has one shared corpus file and one audit.db for everything (data_dir.rs).
-  - Example: Hylla uses bage as a library. Shared corpus: bage is ingested once and both projects use it. One per project: bage is ingested twice, or linked across files.
+  - Example: Hylla uses bage as a library. bage is ingested once, in whichever store the user chooses. Projects in other stores link to it; nothing is copied.
   - Why it matters: it decides where ingest writes, and what a search can see. The build order needs this in Wave 2.
-  - Left alone: DL-301 and the code keep disagreeing, and each plan that touches the corpus quietly picks a side.
-  - Only you can rule it: it changes a ruled requirement (DL-348 item 11).
 - **Words used:**
   - *Foundation, Path, Person*: the three planning agents that argued each decision (also called debaters, designers or reviewers here). Foundation wants the fewest fixed rules, Path the shortest road to daily use; Person speaks for you, on Mac and phone.
   - *corpus*: the database of everything Hylla ingested: code, docs, papers, libraries.
   - *artifact*: one ingested thing, like a repo.
   - *resource*: another ingested database a project links to (DL-466 item 4).
   - *DL-301*: your ruling that put a corpus and an audit log in each project's folder.
+  - *shard*: one of several database files that together hold a corpus. Links cross shards.
 - **Ruled:** "Audit is PER PROJECT rather than global, ruled deliberately: a single ledger … makes 'what did this project's agents do' a FILTER rather than a SCOPE" (DL-301). The system log is its own (DL-450 item 4).
 - **Code:** one `audit.db`: `DataDirs::audit_db` ([data_dir.rs](crates/hylla-config/src/data_dir.rs)).
 - **Debaters:** Foundation and Person: per project. Path: no audit change in the board push.
 - **The audit half (ruled, not asked):** per project (`audit:<uuid>`), built when the audit log is built. In the push, live runs only gain the agent UUID.
-- **The corpus half (clash C1).** DL-301 also puts "the corpus database" per project: "Per-project state lives in hylla/projects/{name}/: the corpus database AND that project's audit.db". No later ruling names it superseded (Tillsyn D1, [C] §3 item 1). Code today: one corpus.
-- **Options:**
-  - **a** one shared corpus; a new ruling replaces only the corpus half of DL-301, and names it.
-    - *Means (a, Rec):* Everything is ingested once. Each project lists the artifacts and resources it uses (P2, P5). A search inside a project shows only those.
-    - *Costs:* One new dated ruling. No code moves: it already works this way.
-    - *Opens or blocks:* A library is ingested once; links between projects stay simple. Blocks: a project's corpus is a filter inside one big file. DL-301 argued against exactly that for audit ('a FILTER rather than a SCOPE').
-  - **b** one corpus per project, as DL-301 says.
-    - *Means:* Each project gets its own corpus file.
-    - *Costs:* Today's one file is split. Hylla needs a list of store files (F2); links between projects cross files (F1). Not sized.
-    - *Opens or blocks:* Each project's corpus can be handed over or deleted alone. Search across projects reads many files. A shared library is ingested twice or linked across files; neither is designed.
-- **Rec: a.** One shared corpus for all projects; a new ruling replaces only the corpus half of DL-301. A project already lists the artifacts and resources it uses ([P2](#p2), [P5](#p5)), so a search inside a project still sees only its own things.
-  - *Why:* a. A project already scopes itself by listing its artifacts and resources. DL-301 itself says a database is a cache: you share a project's declarations (now its .hylla/ folder, DL-465) and re-ingest; you do not hand over the corpus file. The audit log stays per project: DL-301 calls it 'the artifact you would hand to someone alongside a project'. Re-ingesting cannot rebuild it [inferred]. No reviewer recorded a view on the corpus half.
-- **Needs you:** a vs b. It is the scope of a ruled requirement (DL-348 item 11). The earlier draft asked it as its B2.
-- **Missing to decide:** no cost estimate for b. No design for a library two projects share under b. No reviewer recorded a view on the corpus half.
-- **Card:** `8b5adad3` (earlier draft's B2), `d53ad635`.
-- **Unblocks:** Wave 2, the one data step: one shared corpus, or one per project, when the projects table lands.
+- **The corpus half (clash C1).** DL-301 also puts "the corpus database" per project: "Per-project state lives in hylla/projects/{name}/: the corpus database AND that project's audit.db". Your 2026-10-30 answer replaces it with user-chosen placement; DL-752 item 4 records that and amends DL-301's corpus half. Code today: one corpus.
+- **Your answer (2026-10-30, card q-code-changes-projects-share-2026-10-30):** "we shard dbs more than copy. but things can be separate by design as a user choice. hylla-org will shard and use multiple dbs to create concept connections to many corpuses. users can do that locally as they want. they do NOT need to copy to do it!"
+  - Users choose database shards and separate stores.
+  - Content can be linked across stores without copying it.
+  - Logical target identity and its version, git, snapshot and window information survive store placement.
+  - Cross-corpus concept connections must work across shards, locally as well as in the organization design.
+  - Versions, git hashes, snapshots and window ends make cross-store links straightforward.
+  - Separate stores never require a library to be ingested twice.
+  - The settled per-project board ([B1](#b1)) and per-project audit log stay as ruled.
+- **What this means for the build:**
+  - A store registry says which file holds each artifact ([F2](#f2)); links between stores cross files ([F1](#f1)).
+  - A project lists the artifacts and resources it uses ([P2](#p2), [P5](#p5)), wherever they are stored.
+  - A store's placement never grants access; reach is checked on its own ([L3](#l3)).
+  - The old a/b vote (one shared corpus or one per project) is closed.
+- **Needs you:** nothing more here.
+- **Missing to decide:** not designed: the store registry rows for corpus shards, and how concept connections run across shards. Engineering, not a vote.
+- **Card:** `8b5adad3` (earlier draft's B2), `d53ad635`; answer on q-code-changes-projects-share-2026-10-30.
+- **Unblocks:** Wave 2, the one data step: corpus store placement and the registry rows, when the projects table lands.
 - **Shapes:** [L3](#l3), [A2](#a2), [F8](#f8)
 
 <a id="u3"></a>
@@ -4453,6 +4475,7 @@ Best first. Each reason is checked against the tests above, with the DL-469 cont
 - **Answered since:** scoped keys (RM34). 6a, the binding: MVP, ruled (DL-624 item 3, your answer 5). 6b, short-lived minted keys: after MVP (DL-624 item 7).
   - **For orch:** RM34 still sits in DEFERRED.md as one roadmap item. Its 6a half is now MVP (DL-624 item 3); only 6b stays there.
 - **Missing to decide:** a written order. Valv's notes propose vault + gate → sandbox floor → broker for Claude → presence/length API → red-team test (valv's notes §2 item 13); not approved.
+  - **Trust authorization walkthrough:** discuss with the developer how Valv lets a person authorize CLI trust for a directory, repository or file without exporting authorization material into the terminal environment. The developer chose interactive CLI trust (A) on `q-trust-cli-and-old-file-answers-2026-10-24`, answer `a2dd9134-0b1c-4dc7-8781-1eabf605b53a`. Rotating copy/paste proof, temporary or persistent access for a specific agent, and an authorized bulk-corpus workflow are candidates to discuss, not settled mechanisms or blanket agent permission. Decide scope, revocation, audit and prerelease placement together; no candidate is deferred by this note. See [K8](#k8) for the approval boundary.
 - **Card:** 2173ecbb (Valv in Hylla: signing, one launcher, jail-deny for Hylla's sockets); 03fc4e1a (answered).
 - **Unblocks:** where valv sits in Hylla's build order.
 - **Shapes:** [K2](#k2), [K3](#k3), [K4](#k4), [K5](#k5), [K7](#k7), [K8](#k8), [K10](#k10), [P11](#p11)
@@ -5551,7 +5574,7 @@ The terminal lane does not wait on projects, except names, the project filter an
 - **Unblocks:** Wave 6: applets, starting with the real-device test, then storage, address and frame.
 - **Depends on:** [B1](#b1) — an applet is a project (DL-343), so B1 a gives each applet its own board file; this box says that was never asked.
 - **Depends on:** [P2](#p2) — P2 makes a project's kind a label you declare; the applet machinery keys off the 'applet' tag.
-- **Depends on:** [P3](#p3) — under P3 c an applet folder in a host repo (apps/crossword) becomes a sub-project, and under L4 a the host's orchestrator reaches its cards.
+- **Depends on:** [P3](#p3) — under P3 c an applet folder in a host repo (apps/crossword) becomes a sub-project, and by default (L4, answered 2026-10-30) the host's orchestrator reaches its cards, unless a declaration changes that reach.
 - **Depends on:** [S4](#s4) — S4 switches the device to a tapped item's project, and running an applet does not; an applet notice tapped in the bell meets both rules.
 - **Shapes:** [A2](#a2), [A3](#a3), [A4](#a4), [A6](#a6), [P8](#p8), [A7](#a7), [K9](#k9)
 
@@ -5603,80 +5626,41 @@ The terminal lane does not wait on projects, except names, the project filter an
 - **Missing to decide:** Part 2 needs you. What 'in-app page host' means for applets; a size for full and lite editions.
 - **Card:** `d6d0037d`.
 - **Unblocks:** Wave 6: what an applet may read. Release waits on part 2: what "applets in full" includes.
-- **Depends on:** [U2](#u2) — pinned reads 'over its project's artifacts' are a filter on one shared corpus (U2 a) or a read of a separate file (U2 b).
+- **Depends on:** [U2](#u2) — answered 2026-10-30: users choose shards and separate stores. Pinned reads 'over its project's artifacts' must work whichever stores hold them, without copying.
 - **Depends on:** [P4](#p4) — pinned reads are fixed to one branch, taken from P4's artifact entry.
 - **Shapes:** [A7](#a7), [A6](#a6), [A5](#a5), [A4](#a4)
 
 <a id="a3"></a>
-### A3 · Applet data and the graph
+### A3 · Applet-local progress
 
-- **In short:** What is asked: must an applet's own saved data (like a half-done crossword) be stored as a Hylla graph under DL-466, or stay the applet's own files?
-  - You ruled every Hylla database except settings is a graph (DL-466 item 1). Does an applet's own saved data count?
-  - Example: the crossword saves your half-done grid. Is that grid a node in a graph, or just the applet's own file, like a document you wrote?
-  - Why it matters: if applet data must be a graph, every applet is tied to Hylla's storage layout and breaks when that layout changes.
-  - Either way Hylla still records what the applet does: its manifest, what you granted, its syncs, its calls into Hylla.
-  - Only you can say how far DL-466 reaches.
-- **Words used:**
-  - *Foundation, Path, Person*: the three planning agents that argued each decision (also called debaters, designers or reviewers here). Foundation wants the fewest fixed rules, Path the shortest road to daily use; Person speaks for you, on Mac and phone.
-  - *graph*: Data stored as nodes and the links between them, which you and agents can walk.
-  - *manifest*: The applet's own description file: its name, files, and the calls it asks for.
-  - *grants*: The calls you approved for that applet, which you can take back.
-  - *audit log*: Hylla's record of what ran and what it did. DL-466 item 1 makes it a graph too, so 'logged in audit' and 'recorded as graph nodes' end in the same place.
-- **Q:** Does "every database is a graph" reach applet data?
-- **Options:** **a** applet data stays outside the graph · **b** applet saves become graph nodes and edges · **c** a, plus an optional 'publish to graph' call.
-- **Rec: a.** No: an applet's saves stay its own files, outside the graph. Hylla still logs what the applet does: its manifest, what you granted, its syncs and its calls into Hylla. All three reviewers agree. **Needs you:** this says how far DL-466 item 1 reaches.
-  - *Means (a, Rec):* Each applet keeps its saves in its own folder, as plain files or a small database, as it likes. Hylla records the applet's manifest, grants, syncs and calls.
-  - *Costs (a):* Small.
-  - *Opens or blocks (a):* A board card can link to the crossword project, but not to a row inside its saves. Keeps applets free of Hylla's storage layout.
-  - *Means (b, applet saves become graph nodes and edges):* Every save by the crossword is written as nodes you can walk from the board.
-  - *Costs (b):* Large.
-  - *Opens or blocks (b):* Ties every applet to Hylla's storage layout; a schema change can break user applets.
-  - *Means (c, a plus an optional 'publish to graph' call):* An applet may choose to write some nodes into its project's graph, declared in its manifest.
-  - *Costs (c):* Medium on top of a.
-  - *Opens or blocks (c):* Research leaned to adding this after MVP.
-  - *Why:* It keeps applets independent of Hylla's storage layout, and the actions that matter (what was granted, synced, called) are still recorded. All three debaters agreed.
-- **Missing to decide:** Needs your ruling on whether DL-466 item 1 reaches applet data.
-- **Card:** none (new).
-- **Unblocks:** Wave 6: where an applet's own saves live.
-- **Depends on:** [U1](#u1) — the case that 'logged in audit' and 'graph nodes' end in one place holds only under U1 a or b.
-- **Note:** valv's vault ([K2](#k2)) is its own database and also holds your personal data for the scan; say whether DL-466 item 1 covers it.
-- **Shapes:** none
+- **Ruled (DL-749):** an offline applet keeps its activity state and progress in its own local store or graph on the device, never the project corpus. A crossword's filled cells and a flash-card activity's progress are local applet data, not hosted source changes.
+- **Graph contract:** DL-466's graph requirements remain subject to DL-467's corrected edge meanings and audit boundary. DL-749 does not require ingesting activity progress into the project corpus or approve an arbitrary non-graph Hylla database. Design the applet-local identities, relationships and payload association together.
+- **Authority:** running an applet, retaining its progress or linking its runtime to source grants no source access (DL-665). GDD, source/root-code changes and OpenUI UI changes require the connected desktop/server hosting the source; they never occur offline (DL-749).
+- **Remaining design:** local-store shape; applet/save/revision identity; payload association; declared access; retention; restart/recovery; and migration compatibility. These are design and proof duties, not another graph-versus-file scope vote.
+- **Audit:** preserve declared tracking of grants, calls and synchronization. Do not add an automatic auditing agent or copy superseded dependency-edge meanings from DL-466; DL-467 governs.
+- **Lifecycle:** ending, keeping a result, saving and deleting remain separate (DL-682). No implicit discard or erasure policy follows from closing an applet.
+- **Work home:** research-applet-offline-progress-2026-10-30; p-oai1 leads with r-oai2; orch confers before a new developer question. APPLET WAVE remains the programme home. This text is not implementation acceptance.
+- **Unblocks:** a checked local-progress storage contract for applets.
+- **Depends on:** [A1](#a1) runtime/source separation; [A4](#a4) reconnect design; [U1](#u1) applicable audit representation.
+- **Separate question:** valv's vault ([K2](#k2)) storage contract is not decided by an applet-progress ruling.
+- **Shapes:** [A4](#a4), [A5](#a5).
 
 <a id="a4"></a>
-### A4 · Applet sync
+### A4 · Applet progress synchronization
 
-- **In short:** What is asked: how does applet data stay the same on phone and Mac, when the phone saves offline?
-  - [A0](#a0)'s comparison uses this question (DL-682). Its fact table and changed-assumption test expose the choices; they do not approve owner split or another sync policy.
-  - Your requirement: a crossword-type applet works on the phone OFFLINE (card 6015ec56).
-  - Ruled: SQLite files do not merge (DL-301). A desktop applet may sync with the phone only in ways the phone's rules allow (DL-437 item 4).
-  - Example: you fill in half the crossword on a train with no link. Later the phone reconnects. What happens to those answers?
-  - If left alone: either offline saving breaks, or two copies can clash and lose answers.
-- **Words used:**
-  - *Foundation, Path, Person*: the three planning agents that argued each decision (also called debaters, designers or reviewers here). Foundation wants the fewest fixed rules, Path the shortest road to daily use; Person speaks for you, on Mac and phone.
-  - *sync*: Copying changes between phone and Mac so both have the same data.
-  - *owner split*: Each piece of data has one owner who may write it: the applet's files come from the Mac; data written on the phone belongs to the phone.
-  - *last writer wins*: When both sides changed the same thing, the later change silently replaces the other.
-  - *merge rule*: A declared rule for combining two changed copies; Hylla fails loudly when it cannot.
-- **Ruled:** "SQLite files do not merge" (DL-301).
-- **Options:** **a** owner split, the rule named in the manifest · **b** live only · **c** last writer wins · **d** each applet declares its merge rule.
-  - *Means (a, Rec):* One folder per user-marked offline applet, with packaged runtime assets and its own data, not development source or a corpus database. Owner split is a proposed applet conflict policy, not a second development-data authority. Offline answers reconcile with the desktop while the app is open and linked; after initial load only changes cross either way. Background sync defaults off; an opt-in needs platform support.
-  - *Costs (a):* Medium: two one-way syncs per applet folder.
-  - *Opens or blocks (a):* Offline crossword works with no conflicts by design. Because the rule is named in the manifest, a declared merge can be added later.
-  - *Means (b):* The phone can save applet data only while linked.
-  - *Costs (b):* Small.
-  - *Opens or blocks (b):* Breaks your offline crossword.
-  - *Means (c):* Both sides save; the later save replaces the earlier one.
-  - *Costs (c):* Medium: an offline queue and a history.
-  - *Opens or blocks (c):* Works offline, but a clash silently loses answers unless shown, which goes against fail-loud.
-  - *Means (d):* The applet's author writes how to combine two copies; a clash fails loudly and keeps both.
-  - *Costs (d):* Large: merge declarations plus an engine.
-  - *Opens or blocks (d):* Most flexible. The Rec leaves room for it later.
-- **Rec: a.** One folder per offline applet; owner split for its own data, named in the manifest, so a declared merge can come later. Applet assets and saves are part of the user's broader retention choices, not the only data allowed locally. Reconcile changes against host authority; background sync defaults off, with opt-in subject to platform support. The conflict policy remains a recommendation.
-  - *Why:* It is the only small option that lets the phone save offline with no chance of a silent clash, and it leaves the door open to declared merges. All three debaters agreed.
-- **Missing to decide:** The applet conflict policy: whether the Mac may also write data assigned to the phone. DL-635 requires retained data and change-only sync while open; background sync defaults off, with opt-in subject to platform support.
+- **Ruled (DL-749):** desktop and phone may change the same applet progress offline. Progress syncs on reconnection. A genuine conflict prompts the user to choose; nothing is silently overwritten. Affected settings reflect on the other device, with another confirmation where the checked design says one is needed.
+- **Scope:** synchronize applet-local activity progress, not hosted project-corpus data or development source. GDD, source/root-code and OpenUI UI changes need the connected host (DL-749). Offline board permissions remain separate: only Send queues; moves, edits, pins and archive need a connection (DL-649).
+- **Storage boundary:** SQLite files do not merge (DL-301). Design change exchange and conflict detection at the applet-state boundary; copying database files is not reconciliation.
+- **Settings boundary:** distinguish activity progress, declared applet preferences, device-local settings and host-owned settings (DL-362). Reflect only affected settings within their declared scope. Agent settings approval and reconnect confirmation are different contracts; neither implies a universal two-device handshake.
+- **Retention and connection:** retain required local data under per-device controls; exchange changes while open rather than reload everything. Background sync defaults off and any opt-in depends on platform support (DL-635). Files/photos remain opt-in. Provide actual per-applet retention choices when applets exist (DL-670). Retained host-query results have their own pinned read/invalidation contract under [A2](#a2).
+- **Correctness duties:** identify common revisions and competing changes; retain unresolved inputs; reject a stale choice when its inputs changed; make retries idempotent; survive disconnect/restart before and after a choice; and converge when another device reconnects. These duties are not runtime proof.
+- **Design debate:** compare meaningful applet-specific conflict units, compatible changes versus reset, continued activity while a conflict waits, and consequential settings effects that need confirmation. A declared merge cannot silently decide a genuine conflict. Neither generic field merging nor whole-save selection is assumed correct.
+- **Prototype:** [A0](#a0)'s three-form comparison precedes the applet design session (DL-682). Its single-writer assumption is illustrative, not policy; the comparison must honor both permitted writers under DL-749.
+- **Not compliant alternatives:** a universal owner-only writer rule, live-only saving, and silent last-writer-wins cannot replace DL-749's requirements.
+- **Work home:** research-applet-offline-progress-2026-10-30; p-oai1 and r-oai2 reconcile rulings, ledger and current code, then confer with orch. Ask only genuine surviving product decisions on one new card. No repeated offline-source or permitted-writers question.
 - **Card:** `6015ec56`.
-- **Unblocks:** Wave 6: applet sync between phone and Mac.
-- **Depends on:** [A2](#a2) — fresh pinned reads use the host. This box designs applet assets and saves, not all retained project data; retained-query scope and raw corpus replication remain unresolved.
+- **Unblocks:** checked applet reconnect, conflict and confirmation design before implementation.
+- **Depends on:** [A2](#a2) declared reads and retention; [A3](#a3) applet-local state; [A5](#a5) declared settings and runtime boundary.
 - **Shapes:** none
 
 <a id="a5"></a>
@@ -6282,6 +6266,7 @@ The terminal lane does not wait on projects, except names, the project filter an
   - The six: one navigation store; one polling helper; one error and refusal helper; a graph that updates in place instead of rebuilding; board and graph tests on the app's real screen, not a separate test page; one trust prompt.
   - Why: otherwise new board screens add a fifth way back, more pollers, and 'Open as project' on top of today's two trust prompts.
   - The orchestrator may rule this one itself (DL-337 item 10).
+  - **CLI trust and Valv:** the developer chose interactive CLI trust (A) on `q-trust-cli-and-old-file-answers-2026-10-24`. This does not settle the future authorization mechanism. Discuss it with them in [K1](#k1): "a kind of valv sudo type thing" to trust directories, repositories or files, but "it doesn’t add that to the terminal env the way sudo does." Their candidates are a rotating copy/paste passkey, temporary or persistent access for a specific agent, or an authorized workflow for a large batch of trusted corpora. These are discussion candidates, not permission for agents to grant themselves trust. Decide prerelease placement with them; do not infer a deferral.
 - **Words used:**
   - *front-end-only lane*: A lane that changes no Rust; up to three may run beside two Rust lanes (DL-431).
   - *poller*: Code that asks 'anything new?' on a timer; there are five or more hand-written ones.
@@ -6925,6 +6910,7 @@ At most two Rust lanes and three front-end lanes at once (DL-431). Each lane cle
   - This is not a choice. It is the order of building, in steps called waves (1 to 7, then 'after dogfood'). What runs, in what order, is on the board (DL-447).
   - Each wave says which of your decisions it needs ('needs F2 B1 ...'). A wave cannot start until those are answered.
   - So: answer the Wave 1 list first (Q1 Q2 Q3 F2 F5 F7 T1 T2 S8 V1 V2 V3), then the Wave 2 list (the big one: B1-B7, B16, B17, F1, F3, F4, F6, F8, P1-P6, I1-I3, I8, L1, L2, U2, T4, T5, plus S1 in part).
+  - Answered 2026-10-30 (DL-752): F2, U2, L2 and L4 (Wave 3).
   - The waves, one line each:
     - Wave 1, foundations: one storage base for every file, the function-id test (F7), the terminal list (T1), cards inside the board, style variables.
     - Wave 2, the one data step: one board file per project, people and agents, the link kinds, then one hand-run change to your stored cards.
@@ -6944,7 +6930,7 @@ At most two Rust lanes and three front-end lanes at once (DL-431). Each lane cle
   - *clean-up*: removing a second copy of code that does the same job.
 - **Why:** so you can see which answers unblock the most work.
 
-**Wave 1 · foundations** — needs [Q1](#q1) [Q2](#q2) [Q3](#q3) [F2](#f2) [F5](#f5) (partial: only the storage part that walks from many start points at once; the step into other files comes with B12) [F7](#f7) [T1](#t1) [T2](#t2) [S8](#s8) [V1](#v1) [V2](#v2) [V3](#v3)
+**Wave 1 · foundations** — needs [Q1](#q1) [Q2](#q2) [Q3](#q3) [F2](#f2) (answered 2026-10-30, DL-752) [F5](#f5) (partial: only the storage part that walks from many start points at once; the step into other files comes with B12) [F7](#f7) [T1](#t1) [T2](#t2) [S8](#s8) [V1](#v1) [V2](#v2) [V3](#v3)
 1. **Rust A, seam** (extend `hylla-sqlite`):
    - a schema version on every database (DL-595 item 6); before release each migration is proven on a copy, run once, then deleted; an older file is refused naming its version (DL-601 item 1);
    - UUID mint fixed at source; one lock policy;
@@ -6959,7 +6945,7 @@ At most two Rust lanes and three front-end lanes at once (DL-431). Each lane cle
 5. **FE 3:** style variables ([V1](#v1) [V2](#v2) [V3](#v3)); no pills (DL-545); rem units with a hard-pixel count that only goes down (DL-550); the corner size confirmed in the walkthrough.
 6. **FE, not yet placed:** the DL-531 board redesign ([B11](#b11)): Waiting on you as the first column, columns that reorder and hide, Trello-like phone and iPad. Placed here as a proposal; the board holds its real slot.
 
-**Wave 2 · the one data step** (the push begins, DL-438 item 6) — needs [B1](#b1) [B2](#b2) [B3](#b3) (partial: waits inside one board; the cross-board check and the reach refusal come in Wave 3) [B4](#b4) [B5](#b5) and [Naming](#naming) [B6](#b6) [B7](#b7) (partial: kinds for all projects now; a project's own `.hylla/` changes in Wave 5) [B16](#b16) [B17](#b17) [F1](#f1) [F3](#f3) [F4](#f4) (partial: cards and board links now; code at D3) [F6](#f6) [F8](#f8) [P1](#p1) [P2](#p2) [P3](#p3) [P4](#p4) [P5](#p5) [I1](#i1) [I2](#i2) [I3](#i3) [I8](#i8) [L1](#l1) [L2](#l2) [U2](#u2) [T4](#t4) [T5](#t5) [P6](#p6) (what 'branches or spaces' meant: it shapes P1, L1 and K9) [S1](#s1) (partial: whose active project a terminal falls back to)
+**Wave 2 · the one data step** (the push begins, DL-438 item 6) — needs [B1](#b1) [B2](#b2) [B3](#b3) (partial: waits inside one board; the cross-board check and the reach refusal come in Wave 3) [B4](#b4) [B5](#b5) and [Naming](#naming) [B6](#b6) [B7](#b7) (partial: kinds for all projects now; a project's own `.hylla/` changes in Wave 5) [B16](#b16) [B17](#b17) [F1](#f1) [F3](#f3) [F4](#f4) (partial: cards and board links now; code at D3) [F6](#f6) [F8](#f8) [P1](#p1) [P2](#p2) [P3](#p3) [P4](#p4) [P5](#p5) [I1](#i1) [I2](#i2) [I3](#i3) [I8](#i8) [L1](#l1) [L2](#l2) (answered 2026-10-30) [U2](#u2) (answered 2026-10-30) [T4](#t4) [T5](#t5) [P6](#p6) (what 'branches or spaces' meant: it shapes P1, L1 and K9) [S1](#s1) (partial: whose active project a terminal falls back to)
 1. **Rust A, schema:**
    - per-project board files; `projects` (with resources), `people`, `agents`, `stores` tables; `Author`; kinds and fields;
    - board edges in their own family ([B4](#b4)); the verbs blocked by, DEPENDS ON (name per [B5](#b5)), plans, made, `moved-to`;
@@ -6971,7 +6957,7 @@ At most two Rust lanes and three front-end lanes at once (DL-431). Each lane cle
 2. **Rust B:** the link lane (DL-422 reconnect, keepalive).
 3. **FE:** one terminals list and names (DL-462), with [T4](#t4) [T5](#t5); the phone view (DL-458).
 
-**Wave 3 · the board you use — release point** — needs [L3](#l3) [L4](#l4) [L5](#l5) [I4](#i4)-[I7](#i7) [B8](#b8) [B10](#b10) [B11](#b11) [B12](#b12) [B14](#b14) [S1](#s1) [S7](#s7) [B3](#b3) (partial: the cross-board cycle check and the reach refusal, with [L3](#l3) and the walker's cross-file hop) [S4](#s4) (partial: what a tap on a link into another project does, for the B12 opener) [U3](#u3) (partial: the engine stops judging)
+**Wave 3 · the board you use — release point** — needs [L3](#l3) [L4](#l4) (answered 2026-10-30) [L5](#l5) [I4](#i4)-[I7](#i7) [B8](#b8) [B10](#b10) [B11](#b11) [B12](#b12) [B14](#b14) [S1](#s1) [S7](#s7) [B3](#b3) (partial: the cross-board cycle check and the reach refusal, with [L3](#l3) and the walker's cross-file hop) [S4](#s4) (partial: what a tap on a link into another project does, for the B12 opener) [U3](#u3) (partial: the engine stops judging)
 1. **FE:** your card actions (DL-414 item 4) on shared cores; blockers shown, refused moves named; projects panel, marker, `Mac: ● bage [Go]`; board graph view with one step into code, and the node opener; the Send guard.
 2. **Rust A:** levels and pins, after the `--mcp-config` spike; board embeddings offered in the tutorial, off by default, embed on search (B14) (DL-531 item 6); the engine stops judging ([U3](#u3) item 2).
 3. **Rust B:** structured recipients with receipts, after the channel spike, shipped together with projects and levels; no flat interim release (DL-643).
@@ -7020,14 +7006,15 @@ At most two Rust lanes and three front-end lanes at once (DL-431). Each lane cle
     - Card 373fff9b ("14 open questions in ONE place") is answered (DL-534, DL-535) and in Running. The questions still open sit on separate Waiting-on-you cards, on the board, column Waiting on you.
   - Part 2, Earlier, still binding: 11 older rulings this plan must keep: projects are not cards; own level and below; explicit recipients through the live channel (DL-439, DL-636); you make and send cards; scoped board reads; blockers refuse and name themselves; audit per project; Hylla builds the graph; the system agent's own board; one data step per change; adding columns from the app later (reordering and hiding is ruled, DL-531).
   - Part 3, Rulings this file asks you to change: THESE NEED YOU. Each is decided in its linked decision:
-    - P1 (DL-294); F2 and U2 (DL-301); F3 (cards-only UUID policy unresolved after DL-666); B1 (DL-348 item 18); I8 (DL-413 item 3);
-    - L1 2-yes and L4 a (DL-438 item 1); L2 (DL-438 vs DL-423);
+    - P1 (DL-294); B1 (DL-348 item 18); I8 (DL-413 item 3);
+    - L1 2-yes (DL-438 item 1);
+    - Answered 2026-10-30, recorded in DL-752: F2 b + c and U2 (DL-301: user-chosen shards and stores, linked without copying; not-ingested papers linked by address or path); L2 (DL-438 vs DL-423: the top agent works across branches by default, declared per project); L4 (DL-438 item 1: nesting defines default reach, across branches).
     - P8 c (DL-465 item 2); S6 w-yes (DL-462 item 4); A3 a (DL-466 item 1); U6 yes (HYLLA §1);
     - U3 (SPEC INV-209 / 215); B12 e2a (DL-467 item 5, narrowed for a time, only if the F7 test fails).
     - P12 c (DL-164, for listed account-folder names).
     - Gone since: K4 (DL-624 items 2 and 8 rule it); P13 (DL-623 item 2 includes the ChatGPT sign-in route).
   - Also in Part 3, only if you pick that option:
-    - T3 (DL-361); T4 (DL-462 item 1); B4 2-no, F7 b and F2 d (DL-467 item 2); B3 c2 (DL-467 item 1);
+    - T3 (DL-361); T4 (DL-462 item 1); B4 2-no and F7 b (DL-467 item 2); B3 c2 (DL-467 item 1);
     - P2 a and P5 b (DL-419 item 1); P7 b (DL-465 item 1); P8 b (DL-465 item 2); F8 b (DL-336 item 3).
     - Gone since: K7 c (you chose a, DL-626 item 3); L5 2b and 3b (you chose 2a and 3a, DL-534 item 7); O1 2-yes (the Recs stand, DL-534 item 8); O6 C7 (DL-549); B14's options (you ruled it, DL-623 item 4 and DL-625 item 4).
   - **Clashes to settle (new, 2026-10-06). Each needs you:**
@@ -7075,7 +7062,7 @@ Every ruling is in the [decisions log](docs/MVP_DECISIONS_LOG.md): resolve by DL
 4. You make, move and send cards to structured recipients; it blocks release (DL-414 item 4, DL-636). Ended-recipient recovery and dependent blocking follow declared permissions and resolution conditions.
 5. Board queries scoped like corpus queries (DL-423 item 6).
 6. Blockers refuse the move and name themselves (DL-424). Nothing open disappears (DL-426).
-7. Audit per project (DL-301), until a new DL says otherwise. DL-301's per-project corpus is asked in [U2](#u2).
+7. Audit per project (DL-301), until a new DL says otherwise. DL-301's per-project corpus is replaced by your [U2](#u2) answer (2026-10-30): users choose shards and separate stores, linked without copying.
 8. Graph construction is Hylla's (DL-402 item 2). Hylla picks no embedding model (DL-161).
 9. The system agent has its own board and log (DL-450 item 4).
 10. One data step per schema change, backed up (DL-445 item 4). work.db and settings.db are backed up before MVP on a schedule, location and count declared (DL-595 item 3).
@@ -7085,15 +7072,14 @@ Every ruling is in the [decisions log](docs/MVP_DECISIONS_LOG.md): resolve by DL
 
 **Rulings this file asks you to change** (each needs a new dated DL naming what it supersedes)
 - DL-294's "second store" clause, for project name, root and colour — [P1](#p1).
-- DL-301's "only WITHIN a project" ids — [F2](#f2); DL-301's per-project corpus — [U2](#u2).
+- DL-301's "only WITHIN a project" ids — [F2](#f2); DL-301's per-project corpus — [U2](#u2). Both answered 2026-10-30 (DL-752 item 4): identity survives store placement; users choose shards and separate stores.
 - DL-348 item 18, one `work.db` — [B1](#b1).
 - DL-413 item 3, the shared `orchestrator` author — [I8](#i8).
-- DL-438 item 2 vs DL-423 item 6, `main` as the root level — [L2](#l2).
+- DL-438 item 2 vs DL-423 item 6, `main` as the root level — [L2](#l2). Answered 2026-10-30: the project's top agent works across the branches by default; its name and reach are declared per project (DL-752 item 5).
 - SPEC INV-209 and INV-215, which judge — [U3](#u3).
 - DL-467 item 5 narrowed for a time: if the F7 test fails, card links reach only the file until D3 — [B12](#b12) e2a (the Rec).
-- Cards-only UUID policy — [F3](#f3) 2a (Rec) keeps an unchanged card's id when linked code changes; 2b makes a new card version. DL-666 removes the content-node cascade premise but does not decide this cards-only choice. The required ruling must state the card policy, not reopen content-node versioning.
 - DL-438 item 1, own level and below: a new rule beside it, access handed down may only get narrower — [L1](#l1) 2-yes (the Rec).
-- DL-438 item 1, for sub-projects: your L1 a has no sub-project step, so a parent project's orchestrator reading and writing its sub-projects' cards is a new rule — [L4](#l4) a (the Rec).
+- DL-438 item 1, for sub-projects — [L4](#l4). Answered 2026-10-30: hierarchy and nesting define default reach; an agent may act on everything below its level, across branches; users narrow or widen reach in workflows and settings, and lagom enforces it (DL-752 item 6).
 - DL-462 item 4's bracket, 'never the whole system': Widen may still reach all your declared projects — [S6](#s6) w-yes (the Rec).
 - DL-465 item 2, the import list: each applet's description file (manifest) added — [P8](#p8) c (the Rec).
 - DL-466 item 1, every store but settings is a graph: an applet's own saved data stays outside it — [A3](#a3) a (the Rec).
@@ -7103,7 +7089,6 @@ Every ruling is in the [decisions log](docs/MVP_DECISIONS_LOG.md): resolve by DL
   - DL-361 (phone takes size on open, [T3](#t3));
   - DL-462 item 1 for agent terminals ([T4](#t4));
   - DL-467 item 2 narrowed to files until D3 ([B4](#b4) 2-no, [F7](#f7) b);
-  - DL-467 item 2's papers to review narrowed to ingested only ([F2](#f2) d);
   - DL-467 item 1, BLOCKED BY points only at board items: a capacity group as a label ([B3](#b3) c2);
   - DL-164, names only: a stored folder path for listed account-folder names ([P12](#p12) c).
 - Declined by your answers, so no longer asked: L5 2b and 3b (DL-534 item 7); O1 2-yes (DL-534 item 8); valv as the whole watcher ([K7](#k7) c; DL-626 item 3 chose a).
@@ -7141,10 +7126,10 @@ Type after each `>`. "ok" accepts the Rec. The rest: "ok" or object.
 [F1](#f1) — **Needs you** · question 1: a a direct link into the other file, or b (Rec) a link to a local anchor node that holds the far address (does that count as "an edge across databases")? Question 2: t-yes (Rec) the anchor keeps a last-seen title, or t-no address only?
 > 
 
-[F2](#f2) — **Needs you** · the address names the thing (e.g. bage@main/src/parse.rs/parse_x) with an optional version pin; a small table in settings.db says which file holds it; a new ruling replaces DL-301's "unique only within a project". Papers not yet ingested: c (Rec) link them by web address or file path, or d they must be ingested first?
+[F2](#f2) — **Answered 2026-10-30 (DL-752): b + c** · the address names the thing, never the file; users choose database shards and separate stores; content links across stores without copying; logical target identity and its version, git, snapshot and window information survive store placement; cross-corpus concept connections work across shards, locally and in the organization design. A paper not yet ingested is linked by its address or path, shown as not ingested, and ingested later by core on request. Core ingests exactly the version it was given; a user-sent file is trusted by default; a web fetch asks first.
 > 
 
-[F3](#f3) — **Needs you** · question 1, 1c (Rec): show the code as it is now and flag "changed since linked"; follow renames and moves; made links and audit links keep the old version (or 1a always now, 1b always as linked). Question 2, cards only: when linked code changes but the card does not, 2a (Rec) keeps its version id, or 2b makes a new card version? DL-666 does not settle this choice.
+[F3](#f3) — **Answered 2026-10-30** · current code, marked "changed since linked", with the earlier version one action away, like git; follow renames and moves; made links and audit links keep the old version. A card is a work order, not code: a code change never versions an unchanged card. Code and card history are always visible to the person and to agents.
 > 
 
 [F4](#f4) — **Needs you** · 1a: version-id columns on cards and board links in the one data step, code at the board Q21 re-ingest; 2a (Rec): code summaries that re-ingest does not touch must survive, or 2b: write them all again?
@@ -7218,13 +7203,13 @@ Type after each `>`. "ok" accepts the Rec. The rest: "ok" or object.
 [L1](#l1) — **Needs you** · project › sub-project › branch › card; "the way Tillsyn did it" = the Go ancestor walk?
 > **a** chosen · [L1](#l1) · 2026-10-03 01:01
 
-[L2](#l2) — **Needs you** · a (Rec): main above the branches, so orch-main-1 may read any branch, written as a new ruling (DL); or b: main beside them
+[L2](#l2) — **Answered 2026-10-30** · the project's top agent works across the project's branches by default. The user may choose its name and change its reach per project, in workflows and in the declared .hylla project and local JSON settings. Lagom enforces the declaration. Main versus a project root is engineering when the granted reach is identical.
 > 
 
 [L3](#l3) — a (Rec): the permission package (lagom) locks each agent's project and level; the board code checks every read and write (reach()); code opens the board only by naming project and branch; the four reads with no filter are fixed
 > 
 
-[L4](#l4) — **Needs you** · your L1 a has no sub-project step, so this is yours: a (Rec) a parent project's orchestrator reads and writes its sub-projects' cards, or b it asks their orchestrator with @?
+[L4](#l4) — **Answered 2026-10-30** · hierarchy and nesting define default reach: an agent may act on everything below its level, across branches. Users can change that reach in workflows and settings; lagom enforces what they declare. A single query's scope and access enforcement stay separate; a link or shared store never grants access.
 > 
 
 [L5](#l5) — **Needs you** (point 5) · Rec 1a + 2a + 3a + 4a + 5a: the terminal's folder sets the level; no reading one level up; no reading a sibling branch; you see everything; starting an orchestrator in a Hylla terminal is your approval (or 5b: an explicit yes for each)
@@ -7335,7 +7320,7 @@ Type after each `>`. "ok" accepts the Rec. The rest: "ok" or object.
 [U1](#u1) — **Needs you** · run and session nodes + raw call rows; append-only; no findings; or every row a node?
 > 
 
-[U2](#u2) — **Needs you** · audit log per project, built with workflows; one shared corpus (supersede DL-301's corpus half), or one per project?
+[U2](#u2) — **Answered 2026-10-30** · audit log per project, built with workflows (ruled). Users choose database shards and separate stores; content links across stores without copying; cross-corpus concept connections work across shards, locally and in the organization design.
 > 
 
 [U3](#u3) — **Needs you** · the engine stops judging now; 1a ship one example judging definition (Rec), or 1b none? New INV-209 and INV-215 wording: 2a keep 'fails closed' (Rec), or 2b 'reported but does not stop the run'?

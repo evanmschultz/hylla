@@ -370,6 +370,13 @@ pub enum SettingsError {
         reason: &'static str,
     },
 
+    /// A `board.queue` declaration the queue could not act on.
+    #[error("board queue declaration refused: {reason}")]
+    InvalidBoardQueue {
+        /// What is wrong.
+        reason: String,
+    },
+
     /// A concept-link thresholds row that is incomplete, names a blank model,
     /// or holds a threshold outside 0 to 1 or a zero budget.
     #[error("concept link thresholds refused: {reason}")]
@@ -523,8 +530,9 @@ pub enum SettingsError {
     },
 
     /// `PRAGMA secure_delete=ON` was issued but read back as something other
-    /// than `1`. The pragma is per-connection and OFF by default (probed:
-    /// `docs/evidence/D2A_V10_MECHANISM.txt` — `secure_delete_default=0`, and
+    /// than `1`. The pragma is per-connection and OFF by default (probed,
+    /// `docs/evidence/D2A_V10_MECHANISM.txt` at commit 54510fe6e:
+    /// `secure_delete_default=0`, and
     /// the pragma IS honoured today), so every downstream claim that dropped
     /// secret bytes were actually zeroed rests on it. An engine that
     /// silently ignored the pragma would make those erase claims vacuous;
@@ -850,6 +858,7 @@ impl SettingsError {
             | Self::InvalidBoardRecipients { .. }
             | Self::InvalidBoardNames { .. }
             | Self::InvalidBoardSessions { .. }
+            | Self::InvalidBoardQueue { .. }
             | Self::InvalidConceptAnalogyPolicy { .. }
             | Self::EnvValuesNotPersistable { .. }
             | Self::InvalidApiKeyEnvVar { .. }

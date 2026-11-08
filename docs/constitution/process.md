@@ -198,7 +198,7 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
 - Never delete files/dirs without explicit approval (bulk deletes: ask "deleting X, confirm?").
 - **The dogfood DB delete is PRE-AUTHORIZED** (dev, 2026-07-14) — do not re-ask. **This does NOT
   waive §3's G12 deletion preflight** (exact canonical/`lstat` identity, device/inode, link count,
-  byte size, SHA-256 against `docs/fixtures/G12_LEGACY_DOGFOOD_DELETE.json`). Pre-authorized means
+  byte size, SHA-256 against a reviewed deletion manifest for that file). Pre-authorized means
   "do not ask permission", not "skip verification".
 - **Capability-ABSENCE claims are BLOCKED** from any doc until an accept-vs-control probe plus a
   second independent agent have attempted refutation. **WHY absence and not presence:** a presence
@@ -217,9 +217,9 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
 - Secrets out of config — env overrides; key NAMES persist in settings.db, values stay in env. That is
   an env-map rule: `argv` is stored as declared and never content-screened (DL-289).
 - Bare repo one level up = orchestration root; primary worktree `main/`; sibling lanes =
-  parallel branches. Confirm `pwd` before edits/tests/commits. Worktree completion
-  (fetch/pull/merge/rebase/push/remove/branch -d) = consent-gated. rust-analyzer targets active
-  worktree — resync after switching.
+  parallel branches. Confirm `pwd` before edits/tests/commits. Worktree completion is
+  consent-gated only where it discards unmerged work; removal after a merge stands (DL-756).
+  rust-analyzer targets active worktree — resync after switching.
 - Headless `claude -p` during MVP DEVELOPMENT may run without `--bare` solely
   to load the repository's `CLAUDE.md`, settings, hooks, skills under the exact
   tool/deny/stream-audit controls in this file. This NEVER changes Hylla PRODUCT orchestration:

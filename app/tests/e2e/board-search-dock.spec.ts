@@ -5,13 +5,13 @@ import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect, type Page, test } from "@playwright/test";
 import { DEVSERVER, pinnedBinary } from "../e2e-bins";
 import { backendRoute } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
 import embeddingDeclaration from "./fixtures/embedding-declaration.json" with {
   type: "json",
 };
+import { expect, type Page, test } from "./protocol-capture";
 
 /**
  * The search's line on the REAL board page, against a real devserver whose
@@ -252,6 +252,7 @@ async function startBackend(model: Model): Promise<Backend> {
       similarity_threshold: 0.9,
       keyword_weight: 1,
       vector_weight: 1,
+      search_deadline_ms: 10_000,
     }),
   });
   if (!on.ok) {

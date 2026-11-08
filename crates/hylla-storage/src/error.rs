@@ -203,8 +203,7 @@ impl std::fmt::Display for ClobberRemedy {
 /// outcome": a fresh read, a different request, the GDD session resolving, or
 /// nothing short of repairing stored state.
 ///
-/// Matched exhaustively by design; a new cause is a compile error at every
-/// branching caller rather than a silent fall-through.
+/// A new cause breaks only exhaustive matches; `WorkError::is_raw_cas_race` reads it as a fault.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CasDriftCause {
     /// Live state read inside the write transaction no longer matches what the
@@ -333,6 +332,35 @@ pub enum IngestDigestError {
 /// replacing the Go MVP's ambiguous zero-value-vs-error return shape.
 #[derive(Debug, Error)]
 pub enum StorageError {
+    /// Durable Work job ownership was refused.
+    #[error(transparent)]
+    WorkEmbeddingJob(#[from] crate::WorkEmbeddingJobError),
+
+    /// The adapter cannot durably coalesce Work embedding jobs.
+    #[error("work embedding job admission is not supported by this storage adapter")]
+    WorkEmbeddingJobUnsupported,
+
+    /// Work-only schema initialization has not completed on this handle.
+    #[error("work embedding job admission requires Work schema initialization")]
+    WorkEmbeddingJobSchemaRequired,
+
+    /// The adapter cannot gate embedding publication at its write lock.
+    #[error("deadline-gated embedding publication is not supported by this storage adapter")]
+    EmbeddingDeadlineUnsupported,
+
+    /// A compact Work read cannot decode the stored node content.
+    #[error("work node {id} has corrupt content: {reason}")]
+    WorkNodeCorrupt {
+        /// The stored node identity.
+        id: NodeId,
+        /// The failed content invariant.
+        reason: String,
+    },
+
+    /// The adapter cannot atomically maintain validated Work receipt routes.
+    #[error("validated work receipt projection is not supported by this storage adapter")]
+    WorkReceiptProjectionUnsupported,
+
     /// `get_artifact`/`delete_artifact` was asked for a key with no row —
     /// never a silently-returned zero-value `ArtifactMeta`.
     #[error("artifact not found: {0}")]
@@ -860,6 +888,14 @@ pub enum StorageError {
     /// than answering "never made" for a snapshot that exists.
     #[error("snapshot times are not supported by this storage adapter")]
     SnapshotTimesUnsupported,
+
+    /// A pinned identity read cannot fall back to current or broad payload rows.
+    #[error("pinned node identity reads are not supported by this storage adapter")]
+    NodeIdentityReadUnsupported,
+
+    /// Board facts require a compact projection, never a full-payload fallback.
+    #[error("compact work board reads are not supported by this storage adapter")]
+    WorkBoardReadUnsupported,
 
     /// The store's schema version is newer than this build reads: a newer
     /// build wrote it. Nothing was read or written.

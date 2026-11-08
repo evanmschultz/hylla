@@ -41,6 +41,15 @@ use common::{ServeIo, response_ceiling, send_line};
 /// why. Nothing else may.
 const CHANGES_SETTINGS_WITHOUT_ASKING: &[(&str, &str)] = &[];
 
+/// Gated tools that ask only from one bound serve, so the sweep's plain serve
+/// sees them refused rather than asked, each with why and the test in this file
+/// that watches it ask.
+const ASKS_ONLY_FROM_A_BOUND_SERVE: &[(&str, &str, &str)] = &[(
+    "hylla_settings_board_queue_set",
+    "redeclaring the queue can change who holds and how a stop reads, so only its holder asks",
+    "the_queue_declaration_asks_only_from_its_bound_holder",
+)];
+
 /// The database files the oracle reads on every call; a root missing one
 /// fails the judge, so a check that never ran cannot pass.
 const JUDGED_FILES: [&str; 4] = ["settings.db", "work.db", "hylla.db", "audit.db"];
@@ -181,6 +190,420 @@ fn request_windows(ids: &[String], diffs: &[RowDiff]) -> BTreeSet<i64> {
         .collect()
 }
 
+#[test]
+fn projection_bookkeeping_refuses_unpaired_state_and_foreign_route() {
+    let state = format!(
+        "+{}",
+        json!(["uuid", "artifact", "hylla.work", "main", 2, 2])
+    );
+    let route = format!(
+        "+{}",
+        json!([
+            "uuid",
+            "artifact",
+            "hylla.work",
+            "main",
+            "other-receipt",
+            1000000,
+            "reader"
+        ])
+    );
+    assert!(!request_projection_bookkeeping(
+        "work_receipt_projection_state",
+        &state,
+        &[],
+        &["request".into()]
+    ));
+    let mut node = vec![Value::Null; ROW_UUID + 1];
+    for (index, value) in BOARD_SCOPE.into_iter().enumerate() {
+        node[index] = json!(value);
+    }
+    node[NODE_ID] = json!("request-receipt");
+    node[NODE_KIND] = json!("work.receipt");
+    node[VERSION_START] = json!(1000000);
+    node[NODE_CONTENT] = json!(json!({"receipt": {"to": "reader"}}).to_string());
+    let diffs = vec![
+        ("nodes".into(), format!("+{}", Value::Array(node))),
+        (
+            "edges".into(),
+            format!(
+                "+{}",
+                json!([
+                    "artifact",
+                    "hylla.work",
+                    "main",
+                    "request-receipt",
+                    "request",
+                    "depends_on",
+                    "receipt_of"
+                ])
+            ),
+        ),
+        (
+            "work_receipt_projection_state".into(),
+            format!(
+                "-{}",
+                json!(["uuid", "artifact", "hylla.work", "main", 0, 0])
+            ),
+        ),
+        ("work_receipt_projection_state".into(), state.clone()),
+    ];
+    let ids = vec!["request".into(), "request-receipt".into()];
+    assert!(request_projection_bookkeeping(
+        "work_receipt_projection_state",
+        &state,
+        &diffs,
+        &ids
+    ));
+    let own_route = format!(
+        "+{}",
+        json!([
+            "uuid",
+            "artifact",
+            "hylla.work",
+            "main",
+            "request-receipt",
+            1000000,
+            "reader"
+        ])
+    );
+    assert!(request_projection_bookkeeping(
+        "work_receipt_routes",
+        &own_route,
+        &diffs,
+        &ids
+    ));
+    assert!(!request_projection_bookkeeping(
+        "work_receipt_routes",
+        &route,
+        &diffs,
+        &ids
+    ));
+}
+
+#[test]
+fn addressed_bookkeeping_requires_owned_paired_metadata() {
+    let mut node = vec![Value::Null; ROW_UUID + 1];
+    for (index, value) in BOARD_SCOPE.into_iter().enumerate() {
+        node[index] = json!(value);
+    }
+    node[NODE_ID] = json!("request");
+    node[NODE_KIND] = json!("work.question");
+    node[VERSION_START] = json!(1000000);
+    node[NODE_CONTENT] =
+        json!(json!({"body":"question","author":"writer","to":["reader"]}).to_string());
+    let own = format!(
+        "+{}",
+        json!([
+            "uuid",
+            "artifact",
+            "hylla.work",
+            "main",
+            "request",
+            1000000,
+            json!({"body":"","author":"writer","to":["reader"]}).to_string()
+        ])
+    );
+    let before = format!(
+        "-{}",
+        json!(["uuid", "artifact", "hylla.work", "main", 0, 0])
+    );
+    let after = format!(
+        "+{}",
+        json!(["uuid", "artifact", "hylla.work", "main", 1, 1])
+    );
+    let diffs = vec![
+        ("nodes".into(), format!("+{}", Value::Array(node))),
+        ("work_addressed_versions".into(), own.clone()),
+        ("work_addressed_projection_state".into(), before),
+        ("work_addressed_projection_state".into(), after.clone()),
+    ];
+    let ids = vec!["request".into()];
+    assert!(request_addressed_bookkeeping(
+        "work_addressed_versions",
+        &own,
+        &diffs,
+        &ids
+    ));
+    assert!(request_addressed_bookkeeping(
+        "work_addressed_projection_state",
+        &after,
+        &diffs,
+        &ids
+    ));
+    assert!(!request_addressed_bookkeeping(
+        "work_addressed_projection_state",
+        &after,
+        &[],
+        &ids
+    ));
+    let foreign = own.replace("request", "foreign");
+    assert!(!request_addressed_bookkeeping(
+        "work_addressed_versions",
+        &foreign,
+        &diffs,
+        &ids
+    ));
+    let route = format!(
+        "+{}",
+        json!([
+            "uuid",
+            "artifact",
+            "hylla.work",
+            "main",
+            "request",
+            1000000,
+            "reader"
+        ])
+    );
+    assert!(request_addressed_bookkeeping(
+        "work_addressed_routes",
+        &route,
+        &diffs,
+        &ids
+    ));
+    assert!(!request_addressed_bookkeeping(
+        "work_addressed_routes",
+        &route.replace("reader", "foreign"),
+        &diffs,
+        &ids
+    ));
+    let mut revised = diffs.clone();
+    let mut closed = cells(&revised[0].1);
+    closed[VERSION_START] = json!(500000);
+    closed[VERSION_END] = json!(1000000);
+    revised.push(("nodes".into(), format!("+{}", Value::Array(closed))));
+    for (table, line) in &mut revised {
+        if table == "work_addressed_projection_state" && line.starts_with('+') {
+            *line = format!(
+                "+{}",
+                json!(["uuid", "artifact", "hylla.work", "main", 2, 2])
+            );
+        }
+    }
+    let revised_state = format!(
+        "+{}",
+        json!(["uuid", "artifact", "hylla.work", "main", 2, 2])
+    );
+    assert!(request_addressed_bookkeeping(
+        "work_addressed_projection_state",
+        &revised_state,
+        &revised,
+        &ids
+    ));
+    assert!(!request_addressed_bookkeeping(
+        "work_addressed_projection_state",
+        &revised_state,
+        &diffs,
+        &ids
+    ));
+}
+
+fn request_addressed_bookkeeping(
+    table: &str,
+    line: &str,
+    diffs: &[RowDiff],
+    ids: &[String],
+) -> bool {
+    let row = cells(line);
+    if row.get(1..4) != Some(&BOARD_SCOPE.map(|part| json!(part))[..]) {
+        return false;
+    }
+    let items: Vec<_> = diffs
+        .iter()
+        .filter(|(table, line)| table == "nodes" && line.starts_with('+'))
+        .map(|(_, line)| cells(line))
+        .filter(|node| {
+            on_board(node)
+                && node.get(VERSION_END) == Some(&Value::Null)
+                && node
+                    .get(NODE_ID)
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| ids.iter().any(|owned| owned == id))
+                && node
+                    .get(NODE_KIND)
+                    .and_then(Value::as_str)
+                    .is_some_and(|kind| {
+                        matches!(
+                            kind,
+                            "work.card" | "work.comment" | "work.question" | "work.answer"
+                        )
+                    })
+        })
+        .collect();
+    if items.is_empty() {
+        return false;
+    }
+    if table == "work_addressed_versions" || table == "work_addressed_routes" {
+        return line.starts_with('+')
+            && items.iter().any(|node| {
+                if row.get(4) != node.get(NODE_ID) || row.get(5) != node.get(VERSION_START) {
+                    return false;
+                }
+                let Some(payload) = content_of(node) else {
+                    return false;
+                };
+                let mut payload = Value::Object(payload);
+                if table == "work_addressed_versions" {
+                    if node.get(NODE_KIND).and_then(Value::as_str) != Some("work.card")
+                        || payload
+                            .get("column")
+                            .is_some_and(|column| !column.is_null())
+                    {
+                        payload["body"] = json!("");
+                    }
+                    return row
+                        .get(6)
+                        .and_then(Value::as_str)
+                        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                        == Some(payload);
+                }
+                let mut names = BTreeSet::new();
+                if let Some(to) = payload.get("to").and_then(Value::as_array) {
+                    names.extend(to.iter().filter_map(Value::as_str));
+                }
+                if payload.pointer("/change/action").and_then(Value::as_str) == Some("recipients")
+                    && let Some(added) = payload.pointer("/change/added").and_then(Value::as_array)
+                {
+                    names.extend(added.iter().filter_map(Value::as_str));
+                }
+                row.get(6)
+                    .and_then(Value::as_str)
+                    .is_some_and(|name| names.contains(name))
+            });
+    }
+    if items.iter().any(|node| {
+        !diffs.iter().any(|(table, line)| {
+            let metadata = cells(line);
+            table == "work_addressed_versions"
+                && line.starts_with('+')
+                && metadata.get(4) == node.get(NODE_ID)
+                && metadata.get(5) == node.get(VERSION_START)
+                && request_addressed_bookkeeping(table, line, diffs, ids)
+        })
+    }) {
+        return false;
+    }
+    let other = diffs
+        .iter()
+        .find(|(other_table, other_line)| {
+            other_table == table
+                && other_line.starts_with(if line.starts_with('+') { '-' } else { '+' })
+                && same_but(&row, &cells(other_line), &[4, 5])
+        })
+        .map(|(_, line)| cells(line));
+    let Some(other) = other else {
+        return false;
+    };
+    let (before, after) = if line.starts_with('+') {
+        (&other, &row)
+    } else {
+        (&row, &other)
+    };
+    let (Some(start), Some(end)) = (
+        before.get(4).and_then(Value::as_i64),
+        after.get(4).and_then(Value::as_i64),
+    ) else {
+        return false;
+    };
+    let closes = diffs
+        .iter()
+        .filter(|(table, line)| {
+            let closed = cells(line);
+            table == "nodes"
+                && line.starts_with('+')
+                && on_board(&closed)
+                && closed.get(VERSION_END).is_some_and(|end| !end.is_null())
+                && items.iter().any(|item| {
+                    item.get(NODE_ID) == closed.get(NODE_ID)
+                        && item.get(VERSION_START) == closed.get(VERSION_END)
+                })
+        })
+        .count();
+    end - start == (items.len() + closes) as i64
+        && before.get(5) == before.get(4)
+        && after.get(5) == after.get(4)
+}
+
+fn request_projection_bookkeeping(
+    table: &str,
+    line: &str,
+    diffs: &[RowDiff],
+    ids: &[String],
+) -> bool {
+    let row = cells(line);
+    if row.get(1..4) != Some(&BOARD_SCOPE.map(|part| json!(part))[..]) {
+        return false;
+    }
+    let receipts: Vec<_> = diffs
+        .iter()
+        .filter(|(table, line)| table == "nodes" && line.starts_with('+'))
+        .map(|(_, line)| cells(line))
+        .filter(|node| {
+            on_board(node)
+                && node.get(NODE_KIND) == Some(&json!("work.receipt"))
+                && node
+                    .get(NODE_ID)
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| ids.iter().any(|owned| owned == id))
+        })
+        .filter(|node| {
+            diffs.iter().any(|(table, line)| {
+                let edge = cells(line);
+                table == "edges"
+                    && line.starts_with('+')
+                    && on_board(&edge)
+                    && edge.get(3) == node.get(NODE_ID)
+                    && edge.get(6) == Some(&json!("receipt_of"))
+                    && edge
+                        .get(4)
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| ids.iter().any(|owned| owned == id))
+            })
+        })
+        .collect();
+    if receipts.is_empty() {
+        return false;
+    }
+    if table == "work_receipt_routes" {
+        return line.starts_with('+')
+            && receipts.iter().any(|node| {
+                row.get(4) == node.get(NODE_ID)
+                    && row.get(5) == node.get(VERSION_START)
+                    && content_of(node)
+                        .and_then(|payload| payload.get("receipt").cloned())
+                        .and_then(|receipt| receipt.get("to").cloned())
+                        .as_ref()
+                        == row.get(6)
+            });
+    }
+    let counterpart = diffs
+        .iter()
+        .find(|(other_table, other_line)| {
+            other_table == table
+                && other_line.starts_with(if line.starts_with('+') { '-' } else { '+' })
+                && same_but(&row, &cells(other_line), &[4, 5])
+        })
+        .map(|(_, line)| cells(line));
+    let Some(other) = counterpart else {
+        return false;
+    };
+    let (before, after) = if line.starts_with('+') {
+        (&other, &row)
+    } else {
+        (&row, &other)
+    };
+    let (Some(start), Some(end)) = (
+        before.get(4).and_then(Value::as_i64),
+        after.get(4).and_then(Value::as_i64),
+    ) else {
+        return false;
+    };
+    end - start == 2 * receipts.len() as i64
+        && before.get(5) == before.get(4)
+        && after.get(5) == after.get(4)
+}
+
 /// The board's own bookkeeping for the write the request made, matched
 /// exactly: the `snapshots` row of a snapshot the request's own rows opened,
 /// and a column's node versioned in that same write, which changes nothing
@@ -195,6 +618,18 @@ fn request_bookkeeping(
     ids: &[String],
 ) -> bool {
     let row = cells(line);
+    if matches!(
+        table,
+        "work_addressed_projection_state" | "work_addressed_versions" | "work_addressed_routes"
+    ) {
+        return request_addressed_bookkeeping(table, line, diffs, ids);
+    }
+    if matches!(
+        table,
+        "work_receipt_projection_state" | "work_receipt_routes"
+    ) {
+        return request_projection_bookkeeping(table, line, diffs, ids);
+    }
     if !on_board(&row) {
         return false;
     }
@@ -760,8 +1195,12 @@ impl Serve {
     fn spawn(data_dir: &Path, cwd: &Path) -> Self {
         // No board channel: its liveness row is rewritten on a timer, which
         // no call made.
+        Self::spawn_with(data_dir, cwd, &["serve"])
+    }
+
+    fn spawn_with(data_dir: &Path, cwd: &Path, serve: &[&str]) -> Self {
         let mut child = settings_rows::hylla(data_dir)
-            .arg("serve")
+            .args(serve)
             .current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -974,8 +1413,19 @@ fn acting_witnesses(phone_link: Value) -> Vec<Call> {
             json!({"max_bytes": 7_340_032}),
         ),
         Call::acting(
+            "hylla_settings_board_catchup_set",
+            json!({"lease_ms": 60_001, "renew_ms": 20_001, "rescan_ms": 30_001,
+                   "recovery_page_items": 257, "recovery_page_bytes": 4_194_305,
+                   "shutdown_ms": 10_001}),
+        ),
+        Call::acting(
+            "hylla_settings_board_delivery_set",
+            json!({"skip_states": ["waiting"], "skip_columns": []}),
+        ),
+        Call::acting(
             "hylla_settings_board_sync_set",
-            json!({"mark_poll_ms": 1_234, "archived_page_bytes": 65_536}),
+            json!({"mark_poll_ms": 1_234, "archived_page_bytes": 65_536,
+                   "comment_timeout_ms": 60_001}),
         ),
         Call::acting(
             "hylla_settings_board_sessions_set",
@@ -988,7 +1438,8 @@ fn acting_witnesses(phone_link: Value) -> Vec<Call> {
         Call::acting(
             "hylla_settings_board_search_set",
             json!({"embeddings": true, "embedding_model": "embed_content",
-                   "similarity_threshold": 0.3, "keyword_weight": 1.0, "vector_weight": 1.0}),
+                   "similarity_threshold": 0.3, "keyword_weight": 1.0, "vector_weight": 1.0,
+                   "search_deadline_ms": 30_000}),
         ),
         Call::acting(
             "hylla_admin_prompt_upsert",
@@ -1128,7 +1579,12 @@ fn every_advertised_tool_that_changes_a_setting_waits_and_asking_touches_nothing
         .filter(|o| o.kind == "acting")
         .map(|o| (o.tool.as_str(), o))
         .collect();
-    let unwitnessed: Vec<&&str> = gated.iter().filter(|t| !acted.contains_key(**t)).collect();
+    let unwitnessed: Vec<&&str> = gated
+        .iter()
+        .filter(|t| {
+            !acted.contains_key(**t) && !ASKS_ONLY_FROM_A_BOUND_SERVE.iter().any(|(n, ..)| n == *t)
+        })
+        .collect();
     assert!(
         unwitnessed.is_empty(),
         "gated tools with no acting witness: {unwitnessed:?}"
@@ -1163,6 +1619,157 @@ fn every_advertised_tool_that_changes_a_setting_waits_and_asking_touches_nothing
             "{name} is exempt yet the serve does not advertise it"
         );
     }
+    // An exemption is only for a tool the sweep saw refused and a test elsewhere
+    // watches ask, so a witness cannot be dropped by listing its tool here.
+    for (name, why, asks_in) in ASKS_ONLY_FROM_A_BOUND_SERVE {
+        assert!(!why.trim().is_empty(), "{name} says why");
+        assert!(gated.contains(*name), "{name} is exempt yet asks nothing");
+        assert!(
+            !acted.contains_key(*name),
+            "{name} has a witness here, so it needs no exemption"
+        );
+        let seen: Vec<&Outcome> = outcomes.iter().filter(|o| o.tool == *name).collect();
+        assert!(
+            !seen.is_empty(),
+            "{name} is exempt yet the sweep never ran it"
+        );
+        for outcome in seen {
+            assert_eq!(
+                outcome.outcome, "refused, changed nothing",
+                "{name} is exempt yet a plain serve did not refuse it: {outcome:?}"
+            );
+        }
+        assert!(
+            include_str!("serve_settings_effects.rs").contains(&format!("fn {asks_in}()")),
+            "{name} names a test this file does not hold: {asks_in}"
+        );
+    }
+}
+
+/// The queue's declaration asks only from the serve bound as its holder. A plain
+/// serve is refused before anything is asked, directly and inside a request, with
+/// nothing changed. The holder's serve asks, the row stays until the person's yes,
+/// and that yes lands with no serve running at all, because it needs no channel.
+#[test]
+fn the_queue_declaration_asks_only_from_its_bound_holder() {
+    const TOOL: &str = "hylla_settings_board_queue_set";
+    const GET: &str = "hylla_settings_board_queue_get";
+    const ASKED_FOR: u64 = 3660;
+    let quiet = |response: &Value| {
+        response
+            .pointer("/result/structuredContent/queue/quiet_seconds")
+            .and_then(Value::as_u64)
+            .unwrap_or_else(|| panic!("no queue read: {response}"))
+    };
+    let (embed, _hits) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(500, Vec::new());
+    let (sink, _pushes) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
+    let root = root(&embed, &sink);
+    settings_rows::settings_set(&root.data, "board.channel", r#"{"poll_interval_ms":100}"#);
+    let shipped = hylla_settings::shipped_board_queue().expect("the shipped queue");
+    let mut declared = serde_json::to_value(&shipped).expect("the queue as JSON");
+    declared["quiet_seconds"] = json!(ASKED_FOR);
+
+    let mut plain = Serve::spawn(&root.data, &root.cwd);
+    let calls = vec![
+        Call::acting(TOOL, declared.clone()),
+        Call::acting(
+            "hylla_settings_request",
+            json!({"calls": [{"tool": TOOL, "arguments": declared.clone()}]}),
+        ),
+    ];
+    let mut answers = Vec::new();
+    let (violations, outcomes) = judge(&root.data, &calls, &[], &mut |tool, arguments| {
+        let answer = plain.call(tool, arguments);
+        answers.push(answer.clone());
+        answer
+    });
+    plain.finish();
+    assert_eq!(violations, Vec::new());
+    for (outcome, answer) in outcomes.iter().zip(&answers) {
+        assert_eq!(outcome.outcome, "refused, changed nothing", "{answer}");
+        assert_eq!(
+            answer.pointer("/error/data/hylla_error"),
+            Some(&json!("holder-not-bound")),
+            "{answer}"
+        );
+    }
+    assert_eq!(outcomes.len(), calls.len());
+
+    let mut holder =
+        Serve::spawn_with(&root.data, &root.cwd, &["serve", "--board-channel", "orch"]);
+    let asked = holder.call(TOOL, &declared);
+    assert!(
+        matches!(answer_of(&asked), Answer::Asked(_)),
+        "the holder asks: {asked}"
+    );
+    assert_eq!(
+        quiet(&holder.call(GET, &json!({}))),
+        u64::from(shipped.quiet_seconds),
+        "nothing changes before the person's yes"
+    );
+    holder.finish();
+
+    settings_approval::approve(&root.data, &asked);
+    let mut plain = Serve::spawn(&root.data, &root.cwd);
+    assert_eq!(quiet(&plain.call(GET, &json!({}))), ASKED_FOR);
+    plain.finish();
+}
+
+/// An alias landing while the holder's request waits passes, because the writer it
+/// collapses is not stored yet. The person's yes writes the asked rows as they are,
+/// so the queue tools then refuse, naming both names, rather than leave a holder no
+/// escalation can reach. Setting the row is the way back.
+#[test]
+fn a_yes_that_makes_the_holder_deaf_refuses_every_queue_read() {
+    const TOOL: &str = "hylla_settings_board_queue_set";
+    const HOLES: &str = "hylla_board_holes";
+    let (embed, _hits) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(500, Vec::new());
+    let (sink, _pushes) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
+    let root = root(&embed, &sink);
+    settings_rows::settings_set(&root.data, "board.channel", r#"{"poll_interval_ms":100}"#);
+    let shipped = hylla_settings::shipped_board_queue().expect("the shipped queue");
+    let mut declared = serde_json::to_value(&shipped).expect("the queue as JSON");
+    declared["writes_as"] = json!("q2");
+
+    let mut holder =
+        Serve::spawn_with(&root.data, &root.cwd, &["serve", "--board-channel", "orch"]);
+    let asked = holder.call(TOOL, &declared);
+    assert!(
+        matches!(answer_of(&asked), Answer::Asked(_)),
+        "the holder asks: {asked}"
+    );
+    holder.finish();
+
+    settings_rows::settings_set(
+        &root.data,
+        hylla_settings::BOARD_ALIASES_KEY,
+        r#"{"aliases":{"orchestrator":"orch","q2":"orch"}}"#,
+    );
+    settings_approval::approve(&root.data, &asked);
+
+    let mut plain = Serve::spawn(&root.data, &root.cwd);
+    let refused = plain.call(HOLES, &json!({}));
+    assert_eq!(
+        refused.pointer("/error/data/hylla_error"),
+        Some(&json!("declaration-invalid")),
+        "{refused}"
+    );
+    assert!(refused.to_string().contains("mean one name"), "{refused}");
+    plain.finish();
+
+    settings_rows::settings_set(
+        &root.data,
+        hylla_settings::BOARD_ALIASES_KEY,
+        r#"{"aliases":{"orchestrator":"orch"}}"#,
+    );
+    let mut plain = Serve::spawn(&root.data, &root.cwd);
+    let read = plain.call(HOLES, &json!({}));
+    assert!(read.get("error").is_none(), "the way back: {read}");
+    plain.finish();
 }
 
 /// Writes `sql` into the database `file` under `root` directly, as no call

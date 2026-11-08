@@ -1,13 +1,17 @@
+import { BACKEND_ADDR, backendRoute } from "./backend";
+import { collectBrowserErrors } from "./console-collectors";
 import {
   type APIRequestContext,
   expect,
   type Locator,
   type Page,
   test,
-} from "@playwright/test";
-import { BACKEND_ADDR, backendRoute } from "./backend";
-import { collectBrowserErrors } from "./console-collectors";
-import { ingestStandalone, makeStandaloneRepo } from "./standalone-repo";
+} from "./protocol-capture";
+import {
+  ingestStandalone,
+  makeStandaloneRepo,
+  type StandaloneRepo,
+} from "./standalone-repo";
 
 /**
  * FE3 — artifact pane, vs the LIVE devserver (never a fixture/binding-less
@@ -46,10 +50,12 @@ const SCOPE_ARTIFACT = { artifact_id: "artifacts-e2e-scope", branch: "main" };
  * Synthesised rather than an in-repo crate: see `standalone-repo.ts` for why no
  * workspace member can be an ingest root.
  */
-const scopeRepo = makeStandaloneRepo("artifacts-scope");
-const SCOPE_REPO = scopeRepo.path;
+let scopeRepo: StandaloneRepo;
 
-test.afterAll(() => scopeRepo.remove());
+test.beforeAll(() => {
+  scopeRepo = makeStandaloneRepo("artifacts-scope");
+});
+test.afterAll(() => scopeRepo?.remove());
 
 /**
  * A release identity unique per millisecond. Each semver field is 21 bits in
@@ -64,7 +70,7 @@ function uniqueVersion(): string {
 }
 
 /**
- * Changes {@link SCOPE_REPO} and ingests it into {@link SCOPE_ARTIFACT};
+ * Changes the scope repo and ingests it into {@link SCOPE_ARTIFACT};
  * returns nodes_written. Another project or a retry ingests into the same
  * artifact, and an unchanged tree's rows would all be kept.
  */
@@ -73,7 +79,7 @@ async function provisionScopeArtifact(
 ): Promise<number> {
   scopeRepo.change();
   const report = await ingestStandalone(request, {
-    repo: SCOPE_REPO,
+    repo: scopeRepo.path,
     artifact: SCOPE_ARTIFACT,
     version: uniqueVersion(),
   });

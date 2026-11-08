@@ -18,6 +18,7 @@ import {
   defaultRemarkPlugins,
   Streamdown,
 } from "streamdown";
+import { ExternalLink } from "./ExternalLink";
 import { type LinkPreview, useLinkPreviewKeys } from "./linkSpace";
 import "./math.css";
 
@@ -544,6 +545,7 @@ function HyllaRef({
 }
 
 const FILE = {
+  a: ExternalLink,
   code: MarkdownCode,
   "hylla-ref": HyllaRef,
   span: MathSpan,

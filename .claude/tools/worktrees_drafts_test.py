@@ -121,7 +121,7 @@ class Drafts(unittest.TestCase):
             os.utime(path, (old, old))
         rep = wt.reap.sweep(root=self.scratch, repo=self.repo, uid=4242,
                             registry=os.path.join(self.scratch, "..", "l.json"),
-                            env={wt.reap.IDLE_VAR: "0"}, lsof=lambda: "p1\nn/dev/null\n")
+                            env={wt.reap.IDLE_VAR: "0"}, lsof=lambda: "p1\nf0\nn/dev/null\n")
         self.assertTrue(os.path.isfile(os.path.join(self.drafts, "dirtyone.json")), rep)
 
 

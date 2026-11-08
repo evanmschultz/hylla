@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   type BoardNames,
   boardNamesOf,
+  cardRecipients,
   currentName,
   DELIVERY_LINE,
   DELIVERY_WORDS,
@@ -35,6 +36,52 @@ const BOARD: BoardNames = {
   participants: ["orch", "planner", "valv", ME],
   aliases: { orchestrator: "orch", "hylla-main": "orch" },
 };
+
+describe("who a reply on a card starts addressed to (card 98ade94c item 4)", () => {
+  const card = (to: string[] | undefined) =>
+    ({
+      id: "card",
+      author: "planner",
+      body: "",
+      ...(to === undefined ? {} : { to }),
+      comments: [],
+    }) as unknown as Parameters<typeof cardRecipients>[0];
+
+  it("is the card's own recipients, by their current names, never the board defaults or the reader", () => {
+    expect(
+      cardRecipients(
+        card(["valv", ME, "orchestrator", "orch"]),
+        ME,
+        BOARD.aliases,
+      ),
+    ).toEqual(["valv", "orch"]);
+  });
+
+  it("is the card's author where the card names no one but the reader", () => {
+    expect(cardRecipients(card([ME]), ME, BOARD.aliases)).toEqual(["planner"]);
+    expect(cardRecipients(card([]), ME, BOARD.aliases)).toEqual(["planner"]);
+    expect(cardRecipients(card(undefined), ME, BOARD.aliases)).toEqual([
+      "planner",
+    ]);
+    // A card whose `to` the wire left empty names no one either.
+    const unset = { ...card(undefined), to: undefined } as Parameters<
+      typeof cardRecipients
+    >[0];
+    expect(cardRecipients(unset, ME, BOARD.aliases)).toEqual(["planner"]);
+    // By the name the author goes by now.
+    const older = { ...card([]), author: "orchestrator" } as Parameters<
+      typeof cardRecipients
+    >[0];
+    expect(cardRecipients(older, ME, BOARD.aliases)).toEqual(["orch"]);
+  });
+
+  it("is no one on the reader's own card that names no one, so the reader picks", () => {
+    const mine = { ...card([]), author: ME } as Parameters<
+      typeof cardRecipients
+    >[0];
+    expect(cardRecipients(mine, ME, BOARD.aliases)).toEqual([]);
+  });
+});
 
 describe("who a write goes to (DL-554, DL-555 item 3)", () => {
   it("a new card or comment goes to the default recipients, never to the person", () => {
@@ -88,6 +135,49 @@ describe("who a write goes to (DL-554, DL-555 item 3)", () => {
     ]);
     // Any other card, or a new one, has every default.
     expect(defaultRecipients(names, ME)).toEqual(["orch", "planner"]);
+  });
+
+  it("a default unticked in Drafts stays off, though the line's words name no one (DL-694)", () => {
+    const sent = (change: Record<string, unknown>) =>
+      ({
+        id: "card",
+        author: ME,
+        body: "",
+        to: ["planner"],
+        comments: [
+          {
+            id: "line",
+            author: ME,
+            body: "Changed who it goes to.",
+            change: { action: "recipients", ...change },
+          },
+        ],
+        questions: [],
+        outcomes: [],
+      }) as unknown as Parameters<typeof defaultRecipients>[2];
+    const names = { ...BOARD, defaults: ["orchestrator", "planner"] };
+    const kept = { names: ["orchestrator", "planner"], seen: null };
+    const off = sent({ removed: ["orchestrator"] });
+    // The three that read the removal: where a default fills the box, the reply
+    // to a question, and a pick kept from before the change. The card's own
+    // comment box starts from `card.to`, which no longer holds the name, so
+    // `cardRecipients` cannot tell these two cards apart.
+    expect(defaultRecipients(names, ME, off)).toEqual(["planner"]);
+    expect(replyRecipients("valv", names, ME, off)).toEqual([
+      "valv",
+      "planner",
+    ]);
+    expect(keptOnCard(kept, names, off)).toEqual(["planner"]);
+    // The control: the same words and the same `to` with no stored removal, so
+    // only the change the person's route keeps can leave the default off.
+    const none = sent({});
+    expect(defaultRecipients(names, ME, none)).toEqual(["orch", "planner"]);
+    expect(replyRecipients("valv", names, ME, none)).toEqual([
+      "valv",
+      "orch",
+      "planner",
+    ]);
+    expect(keptOnCard(kept, names, none)).toEqual(["orch", "planner"]);
   });
 
   it("a pick kept on a card loses a name only a change after it took off the card (DL-694)", () => {

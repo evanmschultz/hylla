@@ -675,6 +675,7 @@ impl HyllaServer {
                     scope: Some(artifact_scope),
                     snapshot: Some(bounded.at),
                     after: params.cursor.map(hylla_model::Cursor::new),
+                    page_rows: None,
                 };
                 let page =
                     hylla_search::search_weighted(self.storage(), query, &weights, now).await?;

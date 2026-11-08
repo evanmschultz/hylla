@@ -16,6 +16,9 @@ pub mod attachment_save;
 /// the board's columns and declarations; feature-gated with the board.
 #[cfg(feature = "work-board")]
 pub mod board_control;
+/// Person-facing board delivery declarations.
+#[cfg(feature = "work-board")]
+pub mod board_delivery;
 /// One search over the board, and the setting that turns board embeddings on;
 /// feature-gated with the board it searches.
 #[cfg(feature = "work-board")]
@@ -32,6 +35,10 @@ pub mod card_answer;
 /// The person makes a card or comments on one, with the files they added.
 #[cfg(feature = "work-board")]
 pub mod card_write;
+/// The person's comment and answer drafts, kept on the board so every device
+/// opens them (DL-738).
+#[cfg(feature = "work-board")]
+pub mod drafts;
 pub mod dto;
 /// What the `[[` picker offers and what a card's links read as today.
 #[cfg(feature = "work-board")]
@@ -119,7 +126,9 @@ pub use hylla_ingest::{
 };
 /// Re-exported so a host names the refusal and builds declarations without a
 /// private `hylla-ingest` edge.
-pub use hylla_ingest::{LanguageServerMissing, LanguageServers, ServerCandidate};
+pub use hylla_ingest::{
+    LanguageServerMissing, LanguageServers, MissingServerExecutable, ServerCandidate,
+};
 /// The log seam both front ends install, re-exported so neither host needs its
 /// own dep edge to it.
 ///

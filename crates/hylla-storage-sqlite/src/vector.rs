@@ -33,7 +33,7 @@ use hylla_storage::{
     VectorIndex,
 };
 use rusqlite::types::Value;
-use rusqlite::{Connection, Row, TransactionBehavior};
+use rusqlite::{Connection, Row, Rows, TransactionBehavior};
 
 use crate::distance::COS_DISTANCE_FN;
 use crate::search::parse_node_id;
@@ -315,7 +315,11 @@ impl SqliteStorage {
     pub async fn ensure_vector_schema(&self) -> Result<(), SqliteError> {
         let this = self.clone();
         self.conn
-            .with_conn(move |conn| this.ensure_vector_schema_ungated(conn))
+            .with_conn(move |conn| {
+                this.ensure_vector_schema_ungated(conn)?;
+                this.record_embedding_sweep_warning(embedding_sweep_at_open(conn)?);
+                Ok(())
+            })
             .await
     }
 
@@ -925,9 +929,13 @@ fn node_embeddings_table_present(tx: &Connection) -> Result<bool, SqliteError> {
 /// Any value reduced over the identity's whole history is wrong for every
 /// generation but the last, which is how a stale embedding stays valid across a
 /// reopened identity.
+///
+/// The node id and facet stay the stored strings. The sweep only compares,
+/// names and updates them, so a row whose id this build cannot parse (a
+/// migrated legacy row) is still swept rather than stopping the store.
 struct BoundedEmbeddingWindow {
-    node_id: NodeId,
-    facet: EmbeddingFacet,
+    node_id: String,
+    facet: String,
     version_start: i64,
     /// `false` when NO node window contains this row's start snapshot. The
     /// vector schema carries no foreign key, so an unparented row is reachable
@@ -941,43 +949,105 @@ struct BoundedEmbeddingWindow {
     node_close: Option<i64>,
 }
 
-/// THE orphan query, in one place: every open `node_embeddings` row in the
-/// scope triple, correlated to the single node window containing its start.
-///
-/// Stated over the TABLE, never over a caller-supplied identity list, so a
-/// write route nobody has written yet is covered without editing this query.
-/// Carries no row bound: a bounded read would make the sweep and its
-/// verification agree on a lie above the bound. Carries no aggregate either:
-/// one-to-one is ENFORCED here, so no set reaches the caller for a wrong
-/// element to be picked from.
-///
-/// The join is one-to-one only while node windows for one identity are
-/// non-overlapping, and the `nodes` primary key does not give that: it forbids
-/// duplicate STARTS. So an embedding matching MORE THAN ONE window is refused
-/// LOUD, naming both — picking among the duplicates would classify one row as
-/// both live and retired and commit the result silently, and no selection rule
-/// can be right when the windows themselves are corrupt.
-///
-/// A NEGATIVE `version_end` does not terminate a window, because it is not a
-/// valid endpoint; it is corruption, surfaced to the caller instead of making
-/// the embedding look unparented.
-///
-/// # Errors
-/// [`SqliteError::Backend`] on a read failure; [`SqliteError::CorruptRow`]
-/// if a stored `node_id` is unparseable; [`SqliteError::CasDrift`] when
-/// overlapping node windows multiply one embedding.
-fn open_embedding_windows_with_bounding_node(
-    tx: &Connection,
-    scope_kind: &str,
-    artifact_id: &str,
-    branch: &str,
-) -> Result<Vec<BoundedEmbeddingWindow>, SqliteError> {
-    if !node_embeddings_table_present(tx)? {
-        return Ok(Vec::new());
+impl BoundedEmbeddingWindow {
+    fn key(&self) -> EmbeddingRowKey {
+        (self.node_id.clone(), self.facet.clone(), self.version_start)
     }
+}
 
-    let mut stmt = tx.prepare(
-        "SELECT e.node_id, e.version_start, n.node_id IS NOT NULL,
+/// One open embedding row's identity as stored: node id, facet, start.
+type EmbeddingRowKey = (String, String, i64);
+
+/// One open embedding row the open-time sweep left as it is, because its
+/// history is corrupt. A write that closes its node still refuses it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefusedEmbeddingRow {
+    pub scope_kind: String,
+    pub artifact_id: String,
+    pub branch: String,
+    /// The node id as stored, which may not parse.
+    pub node_id: String,
+    pub facet: String,
+    pub version_start: i64,
+    /// Why the sweep could not retire or keep it.
+    pub reason: String,
+}
+
+impl std::fmt::Display for RefusedEmbeddingRow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} {}@{} node {} facet {} at {}: {}",
+            self.scope_kind,
+            self.artifact_id,
+            self.branch,
+            self.node_id,
+            self.facet,
+            self.version_start,
+            self.reason
+        )
+    }
+}
+
+/// What the open-time embedding sweep could not repair. The store opens
+/// anyway: one corrupt row must not take the board or the corpus down. Each
+/// row stays open, and a write that closes its node refuses loud.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbeddingSweepWarning {
+    /// Every refused row, none left out. Empty when the sweep failed.
+    pub refused: Vec<RefusedEmbeddingRow>,
+    /// The error that stopped the sweep, when one did. Its transaction rolled
+    /// back, so no row was retired by that open, and rows it would have
+    /// refused are not listed.
+    pub failure: Option<String>,
+}
+
+impl std::fmt::Display for EmbeddingSweepWarning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(failure) = &self.failure {
+            return write!(
+                f,
+                "the open-time embedding sweep failed and was rolled back, so this open \
+                 retired no orphan embedding row: {failure}"
+            );
+        }
+        write!(
+            f,
+            "{} open embedding row(s) have corrupt history and were left open; \
+             a write that closes their node refuses until they are repaired:",
+            self.refused.len()
+        )?;
+        for row in &self.refused {
+            write!(f, " [{row}]")?;
+        }
+        Ok(())
+    }
+}
+
+/// What one sweep did. Only the open-time sweep refuses a row into
+/// `refused`; a write's sweep returns that refusal as its error instead.
+#[derive(Debug, Default)]
+pub(crate) struct SweepOutcome {
+    pub(crate) retired: usize,
+    pub(crate) refused: Vec<RefusedEmbeddingRow>,
+}
+
+impl SweepOutcome {
+    /// The warning a store opened with, `None` when nothing was refused.
+    pub(crate) fn warning(&self) -> Option<EmbeddingSweepWarning> {
+        (!self.refused.is_empty()).then(|| EmbeddingSweepWarning {
+            refused: self.refused.clone(),
+            failure: None,
+        })
+    }
+}
+
+/// The candidate read [`open_embedding_windows_with_bounding_node`] runs,
+/// with `$identity` narrowing it to one `node_id` or to none.
+macro_rules! open_embedding_windows_sql {
+    ($identity:literal) => {
+        concat!(
+            "SELECT e.node_id, e.version_start, n.node_id IS NOT NULL,
                     n.version_start, n.version_end, e.facet
              FROM node_embeddings AS e
              LEFT JOIN nodes AS n
@@ -989,48 +1059,111 @@ fn open_embedding_windows_with_bounding_node(
               AND (n.version_end IS NULL
                    OR n.version_end < 0
                    OR e.version_start < n.version_end)
-             WHERE e.scope_kind = ?1 AND e.artifact_id = ?2 AND e.branch = ?3
+             WHERE e.scope_kind = ?1 AND e.artifact_id = ?2 AND e.branch = ?3",
+            $identity,
+            "
                AND e.version_end IS NULL
-             ORDER BY e.node_id, e.facet, e.version_start, n.version_start",
-    )?;
-    let mut rows = stmt.query((scope_kind, artifact_id, branch))?;
-    let mut bounded: Vec<BoundedEmbeddingWindow> = Vec::new();
+             ORDER BY e.node_id, e.facet, e.version_start, n.version_start"
+        )
+    };
+}
+
+/// The candidate read over every open embedding of a scope: the open-time
+/// sweep only.
+const OPEN_EMBEDDING_WINDOWS_SQL: &str = open_embedding_windows_sql!("");
+
+/// The candidate read over one identity's open embeddings: what a write's
+/// sweep runs, once per identity it closed. Seeks the primary key, whose
+/// fourth column is `node_id`, so its work does not grow with the scope.
+pub(crate) const OPEN_EMBEDDING_WINDOWS_OF_NODE_SQL: &str =
+    open_embedding_windows_sql!("\n               AND e.node_id = ?4");
+
+/// THE orphan query, in one place: the open `node_embeddings` rows of the
+/// scope triple, or of one identity in it, each correlated to the single node
+/// window containing its start.
+///
+/// Carries no row bound: a bounded read would make the sweep and its
+/// verification agree on a lie above the bound. Carries no aggregate either:
+/// one-to-one is ENFORCED here, so no set reaches the caller for a wrong
+/// element to be picked from.
+///
+/// The join is one-to-one only while node windows for one identity are
+/// non-overlapping, and the `nodes` primary key does not give that: it forbids
+/// duplicate STARTS. So an embedding matching MORE THAN ONE window is put in
+/// `multiplied`, naming both, and never in `bounded` twice: picking among the
+/// duplicates would classify one row as both live and retired and commit the
+/// result silently, and no selection rule can be right when the windows
+/// themselves are corrupt. The caller refuses it.
+///
+/// A NEGATIVE `version_end` does not terminate a window, because it is not a
+/// valid endpoint; it is corruption, surfaced to the caller instead of making
+/// the embedding look unparented.
+///
+/// # Errors
+/// [`SqliteError::Backend`] on a read failure.
+fn open_embedding_windows_with_bounding_node(
+    tx: &Connection,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+    identity: Option<&NodeId>,
+    bounded: &mut Vec<BoundedEmbeddingWindow>,
+    multiplied: &mut BTreeMap<EmbeddingRowKey, String>,
+) -> Result<(), SqliteError> {
+    // Cached: a write runs this once per identity it closed, and the statement
+    // cache is sized for it (`crate::apply::APPLY_STATEMENTS`).
+    match identity {
+        Some(id) => {
+            let mut stmt = tx.prepare_cached(OPEN_EMBEDDING_WINDOWS_OF_NODE_SQL)?;
+            let rows = stmt.query((scope_kind, artifact_id, branch, id.as_str()))?;
+            classify_bounded_rows(rows, bounded, multiplied)
+        }
+        None => {
+            let mut stmt = tx.prepare(OPEN_EMBEDDING_WINDOWS_SQL)?;
+            let rows = stmt.query((scope_kind, artifact_id, branch))?;
+            classify_bounded_rows(rows, bounded, multiplied)
+        }
+    }
+}
+
+/// Appends one candidate read's rows to `bounded`, and each embedding that
+/// lies inside more than one node window to `multiplied`, with the first two
+/// windows it matched.
+fn classify_bounded_rows(
+    mut rows: Rows<'_>,
+    bounded: &mut Vec<BoundedEmbeddingWindow>,
+    multiplied: &mut BTreeMap<EmbeddingRowKey, String>,
+) -> Result<(), SqliteError> {
     // Keyed on the embedding row's identity, NOT on adjacency: a comparison
     // against the previous row only sees duplicates the row order happens to
     // place together, so it would miss two multiplied embeddings whose matches
     // interleave. Scoped to THIS embedding's start — an identity holding several
     // windows is the ordinary multi-generation case and stays legal.
-    let mut seen: BTreeMap<(NodeId, EmbeddingFacet, i64), usize> = BTreeMap::new();
+    let mut seen: BTreeMap<EmbeddingRowKey, usize> = BTreeMap::new();
     while let Some(row) = rows.next()? {
         let candidate = BoundedEmbeddingWindow {
-            node_id: parse_node_id(&row.get::<_, String>(0)?)?,
-            facet: parse_facet(&row.get::<_, String>(5)?)?,
+            node_id: row.get::<_, String>(0)?,
+            facet: row.get::<_, String>(5)?,
             version_start: row.get::<_, i64>(1)?,
             bounded: row.get::<_, i64>(2)? != 0,
             node_open: row.get::<_, Option<i64>>(3)?,
             node_close: row.get::<_, Option<i64>>(4)?,
         };
-        let key = (
-            candidate.node_id.clone(),
-            candidate.facet,
-            candidate.version_start,
-        );
+        let key = candidate.key();
         if let Some(prior) = seen.get(&key).map(|index| &bounded[*index]) {
-            return Err(SqliteError::CasDrift {
-                id: candidate.node_id.clone(),
-                cause: CasDriftCause::CorruptHistory,
-                detail: format!(
-                    "open embedding row at {} lies inside more than one node window: {} and {}",
-                    candidate.version_start,
-                    describe_node_window(prior),
-                    describe_node_window(&candidate)
-                ),
-            });
+            let detail = format!(
+                "open embedding row at {} lies inside more than one node window: {} and {}",
+                candidate.version_start,
+                describe_node_window(prior),
+                describe_node_window(&candidate)
+            );
+            multiplied.entry(key).or_insert(detail);
+            continue;
         }
         seen.insert(key, bounded.len());
         bounded.push(candidate);
     }
-    Ok(bounded)
+    Ok(())
 }
 
 /// Half-open `[start,end)` rendering of a bounding node window for a refusal
@@ -1047,38 +1180,16 @@ fn describe_node_window(window: &BoundedEmbeddingWindow) -> String {
     )
 }
 
-/// Every open embedding row in the scope triple that NO open node window
-/// covers — the verification read, deliberately a different shape from the
-/// sweep's own query.
-///
-/// A different SHAPE, not the sweep's query renamed: an anti-join over OPEN
-/// node windows rather than a correlation to the bounding one, so it can
-/// observe a row that query never returned. It DOES reuse the `version_start`
-/// comparison, deliberately — that comparison is what makes the check
-/// generation-aware, and dropping it would pass any row whose identity is live
-/// at HEAD however stale the embedding's own generation.
-///
-/// What it cannot see: rows outside this scope triple; the difference between
-/// an embedding covered by its OWN generation and one covered by a later window
-/// that happens to start at or before it; and — the blind spot it SHARES with
-/// the sweep — a row multiplied by OVERLAPPING node windows, whose overlapping
-/// OPEN window satisfies this `NOT EXISTS`. That shape never reaches here:
-/// [`open_embedding_windows_with_bounding_node`] refuses it before any
-/// classification runs.
-///
-/// # Errors
-/// [`SqliteError::Backend`] on a read failure; [`SqliteError::CorruptRow`]
-/// if a stored `node_id` is unparseable.
-fn open_embeddings_without_live_node(
-    tx: &Connection,
-    scope_kind: &str,
-    artifact_id: &str,
-    branch: &str,
-) -> Result<Vec<(NodeId, EmbeddingFacet, i64)>, SqliteError> {
-    let mut stmt = tx.prepare(
-        "SELECT e.node_id, e.version_start, e.facet
+/// The verification read [`open_embeddings_without_live_node`] runs, with
+/// `$identity` narrowing it to one `node_id` or to none.
+macro_rules! open_embeddings_without_live_node_sql {
+    ($identity:literal) => {
+        concat!(
+            "SELECT e.node_id, e.version_start, e.facet
              FROM node_embeddings AS e
-             WHERE e.scope_kind = ?1 AND e.artifact_id = ?2 AND e.branch = ?3
+             WHERE e.scope_kind = ?1 AND e.artifact_id = ?2 AND e.branch = ?3",
+            $identity,
+            "
                AND e.version_end IS NULL
                AND NOT EXISTS (
                  SELECT 1 FROM nodes AS n
@@ -1088,22 +1199,99 @@ fn open_embeddings_without_live_node(
                    AND n.node_id = e.node_id
                    AND n.version_end IS NULL
                    AND n.version_start <= e.version_start
-               )",
-    )?;
-    let mut rows = stmt.query((scope_kind, artifact_id, branch))?;
-    let mut uncovered = Vec::new();
+               )"
+        )
+    };
+}
+
+/// The verification read over every open embedding of a scope: the open-time
+/// sweep only.
+const OPEN_EMBEDDINGS_WITHOUT_LIVE_NODE_SQL: &str = open_embeddings_without_live_node_sql!("");
+
+/// The verification read over one identity's open embeddings: what a write's
+/// sweep runs, once per identity it closed.
+pub(crate) const OPEN_EMBEDDINGS_WITHOUT_LIVE_NODE_OF_NODE_SQL: &str =
+    open_embeddings_without_live_node_sql!("\n               AND e.node_id = ?4");
+
+/// Every open embedding row in the scope triple, or of one identity in it,
+/// that NO open node window covers — the verification read, deliberately a
+/// different shape from the sweep's own query.
+///
+/// A different SHAPE, not the sweep's query renamed: an anti-join over OPEN
+/// node windows rather than a correlation to the bounding one, so it can
+/// observe a row that query never returned. It DOES reuse the `version_start`
+/// comparison, deliberately — that comparison is what makes the check
+/// generation-aware, and dropping it would pass any row whose identity is live
+/// at HEAD however stale the embedding's own generation.
+///
+/// What it cannot see: rows outside this scope triple, or outside the identity
+/// when one is given; the difference between
+/// an embedding covered by its OWN generation and one covered by a later window
+/// that happens to start at or before it; and — the blind spot it SHARES with
+/// the sweep — a row multiplied by OVERLAPPING node windows, whose overlapping
+/// OPEN window satisfies this `NOT EXISTS`. That shape never reaches here:
+/// [`open_embedding_windows_with_bounding_node`] refuses it before any
+/// classification runs.
+///
+/// # Errors
+/// [`SqliteError::Backend`] on a read failure.
+fn open_embeddings_without_live_node(
+    tx: &Connection,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+    identity: Option<&NodeId>,
+    uncovered: &mut Vec<EmbeddingRowKey>,
+) -> Result<(), SqliteError> {
+    match identity {
+        Some(id) => {
+            let mut stmt = tx.prepare_cached(OPEN_EMBEDDINGS_WITHOUT_LIVE_NODE_OF_NODE_SQL)?;
+            let rows = stmt.query((scope_kind, artifact_id, branch, id.as_str()))?;
+            collect_uncovered(rows, uncovered)
+        }
+        None => {
+            let mut stmt = tx.prepare(OPEN_EMBEDDINGS_WITHOUT_LIVE_NODE_SQL)?;
+            let rows = stmt.query((scope_kind, artifact_id, branch))?;
+            collect_uncovered(rows, uncovered)
+        }
+    }
+}
+
+/// Appends one verification read's rows to `uncovered`.
+fn collect_uncovered(
+    mut rows: Rows<'_>,
+    uncovered: &mut Vec<EmbeddingRowKey>,
+) -> Result<(), SqliteError> {
     while let Some(row) = rows.next()? {
         uncovered.push((
-            parse_node_id(&row.get::<_, String>(0)?)?,
-            parse_facet(&row.get::<_, String>(2)?)?,
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(2)?,
             row.get::<_, i64>(1)?,
         ));
     }
-    Ok(uncovered)
+    Ok(())
 }
 
-/// Retires every embedding window left open behind a node absent at HEAD,
+/// Which open embeddings one sweep reads.
+#[derive(Clone, Copy)]
+enum SweepReach<'a> {
+    /// The identities whose node windows the caller's write closed.
+    Closed(&'a [NodeId]),
+    /// Every open embedding of the scope: the open-time sweep only.
+    WholeScope,
+}
+
+/// Retires the embedding windows of the node windows THIS write closed,
 /// inside the caller's committed write transaction.
+///
+/// `closed` is every identity whose node window the caller's write closed in
+/// this scope triple. The sweep reads only those identities' embeddings, so a
+/// write's cost follows what it changed, never how many vectors the scope
+/// holds. An empty `closed` reads nothing. A caller that cannot name its
+/// closed identities must not pass an empty list: it calls
+/// [`sweep_every_orphan_embedding_window`] and says why. An orphan a write did
+/// NOT make, left by an older build, is the open-time sweep's
+/// ([`sweep_orphan_embedding_windows_at_open`]), never a write's.
 ///
 /// Retirement is an invariant of the transaction, not a property of the
 /// eviction route: `top_k` filters the EMBEDDING window, so any route that
@@ -1116,11 +1304,14 @@ fn open_embeddings_without_live_node(
 /// is a per-GENERATION fact, so neither a scalar a caller could supply nor a
 /// value reduced over the identity's history can express it.
 ///
+/// Every candidate read runs before any retirement, and every verification
+/// read after the last, so a row reopened by a retirement is still seen.
+///
 /// Ends with a VERIFICATION READ of a DIFFERENT shape
-/// ([`open_embeddings_without_live_node`]), so a row this sweep's own query
-/// never returned still becomes a loud rollback. Rows deliberately deferred to
-/// a GDD overlay's lifecycle are the one exemption, and they are named rather
-/// than re-derived.
+/// ([`open_embeddings_without_live_node`]) over the same identities, so a row
+/// this sweep's own query never returned still becomes a loud rollback. Rows
+/// deliberately deferred to a GDD overlay's lifecycle are the one exemption,
+/// and they are named rather than re-derived.
 ///
 /// # Errors
 /// [`SqliteError::CasDrift`], rolling the caller's whole transaction back, on an
@@ -1133,19 +1324,239 @@ pub(crate) fn sweep_orphan_embedding_windows(
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
+    closed: &[NodeId],
 ) -> Result<usize, SqliteError> {
-    let candidates =
-        open_embedding_windows_with_bounding_node(tx, scope_kind, artifact_id, branch)?;
+    let outcome = sweep_embedding_windows(
+        tx,
+        scope_kind,
+        artifact_id,
+        branch,
+        SweepReach::Closed(closed),
+    )?;
+    Ok(outcome.retired)
+}
+
+/// The sweep over EVERY open embedding of the scope triple, for a route that
+/// cannot name the identities it closed. No write route uses it today; the
+/// open-time sweep does.
+///
+/// It never stops on one bad row. A row inside more than one node window, a
+/// row whose bounding close is negative, a row that changed underfoot, and a
+/// row still uncovered after the sweep are each left as they are and returned
+/// in [`SweepOutcome::refused`]; the rest of the scope is swept. A write that
+/// closes such a row's node still refuses it, through
+/// [`sweep_orphan_embedding_windows`].
+///
+/// Leaves an open embedding no node window bounds as it is, and does not
+/// report it: there is no close to retire it at, and the pre-window migration
+/// backfills such rows for the embedding writer to supersede.
+///
+/// # Errors
+/// [`SqliteError::Backend`] on a driver failure.
+pub(crate) fn sweep_every_orphan_embedding_window(
+    tx: &Connection,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+) -> Result<SweepOutcome, SqliteError> {
+    sweep_embedding_windows(tx, scope_kind, artifact_id, branch, SweepReach::WholeScope)
+}
+
+/// Runs [`sweep_every_orphan_embedding_window`] over every scope that holds an
+/// open embedding, in one `IMMEDIATE` transaction, as the store opens.
+///
+/// A store an older build wrote may hold orphans that build's writes left;
+/// a write here reads only what it closed, so this is what makes such a store
+/// whole. Its cost is one read of every open embedding, once per open.
+///
+/// A retirement here changes an artifact's state as a write does, so each
+/// artifact scope that retired a row has its mutation epoch bumped, and a
+/// scope that retired nothing keeps its epoch. The corpus scope carries no
+/// epoch.
+///
+/// Rows it cannot repair do not stop the store opening: they come back in
+/// [`SweepOutcome::refused`] for the caller to warn about.
+///
+/// # Errors
+/// Any error ends the sweep, and dropping the transaction rolls it back:
+/// [`SqliteError::Backend`] on a driver failure or a badly typed row; an
+/// artifact scope whose stored id this build refuses, or whose epoch cannot
+/// advance, when it retired a row. [`embedding_sweep_at_open`] turns it into
+/// the open's warning.
+pub(crate) fn sweep_orphan_embedding_windows_at_open(
+    conn: &mut Connection,
+) -> Result<SweepOutcome, SqliteError> {
+    if !node_embeddings_table_present(conn)? {
+        return Ok(SweepOutcome::default());
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let scopes: Vec<(String, String, String)> = {
+        // Ordered so the scopes sweep, and fail, in the same order every open.
+        let mut stmt = tx.prepare(
+            "SELECT DISTINCT scope_kind, artifact_id, branch FROM node_embeddings
+                 WHERE version_end IS NULL
+                 ORDER BY scope_kind, artifact_id, branch",
+        )?;
+        let rows = stmt.query_map((), |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        rows.collect::<Result<_, rusqlite::Error>>()?
+    };
+    let mut outcome = SweepOutcome::default();
+    for (scope_kind, artifact_id, branch) in &scopes {
+        let swept = sweep_every_orphan_embedding_window(&tx, scope_kind, artifact_id, branch)?;
+        if swept.retired > 0 && scope_kind == "artifact" {
+            let artifact = hylla_model::ArtifactRef::new(artifact_id.as_str(), branch.as_str())?;
+            bump_mutation_epoch(&tx, &artifact)?;
+        }
+        outcome.retired += swept.retired;
+        outcome.refused.extend(swept.refused);
+    }
+    tx.commit()?;
+    Ok(outcome)
+}
+
+/// The open-time sweep as an open runs it: no fault in the data fails the
+/// open. Its refused rows, or the error that stopped it, become the one
+/// warning the store holds; `None` when it repaired everything. A write that
+/// closes an affected node still runs its own sweep and refuses loud.
+///
+/// # Errors
+/// A held lock, or a step that lost its result code, returns as the error, so
+/// the open's declared lock retry runs: a rival writer is not a fault here.
+pub(crate) fn embedding_sweep_at_open(
+    conn: &mut Connection,
+) -> Result<Option<EmbeddingSweepWarning>, SqliteError> {
+    match sweep_orphan_embedding_windows_at_open(conn) {
+        Ok(outcome) => Ok(outcome.warning()),
+        Err(error) if crate::contention::retries(&error) => Err(error),
+        Err(error) => Ok(Some(EmbeddingSweepWarning {
+            refused: Vec::new(),
+            failure: Some(error.to_string()),
+        })),
+    }
+}
+
+/// The caller's own id for a row a write's sweep read. Every such row was read
+/// by one of those ids, so a stored string is parsed only if none matches.
+fn closed_identity(identities: &BTreeSet<&NodeId>, raw: &str) -> Result<NodeId, SqliteError> {
+    match identities.iter().find(|id| id.as_str() == raw) {
+        Some(id) => Ok((*id).clone()),
+        None => parse_node_id(raw),
+    }
+}
+
+/// One row this sweep cannot repair. A write's sweep refuses it, rolling the
+/// write back; the open-time sweep records it and leaves the row as it is.
+fn refuse_row(
+    reach: SweepReach<'_>,
+    identities: &BTreeSet<&NodeId>,
+    scope: (&str, &str, &str),
+    key: &EmbeddingRowKey,
+    detail: String,
+    refused: &mut Vec<RefusedEmbeddingRow>,
+) -> Result<(), SqliteError> {
+    match reach {
+        SweepReach::Closed(_) => Err(SqliteError::CasDrift {
+            id: closed_identity(identities, &key.0)?,
+            cause: CasDriftCause::CorruptHistory,
+            detail,
+        }),
+        SweepReach::WholeScope => {
+            refused.push(RefusedEmbeddingRow {
+                scope_kind: scope.0.to_owned(),
+                artifact_id: scope.1.to_owned(),
+                branch: scope.2.to_owned(),
+                node_id: key.0.clone(),
+                facet: key.1.clone(),
+                version_start: key.2,
+                reason: detail,
+            });
+            Ok(())
+        }
+    }
+}
+
+fn sweep_embedding_windows(
+    tx: &Connection,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+    reach: SweepReach<'_>,
+) -> Result<SweepOutcome, SqliteError> {
+    let identities: BTreeSet<&NodeId> = match reach {
+        SweepReach::Closed(closed) => closed.iter().collect(),
+        SweepReach::WholeScope => BTreeSet::new(),
+    };
+    let mut outcome = SweepOutcome::default();
+    if matches!(reach, SweepReach::Closed(_)) && identities.is_empty() {
+        return Ok(outcome);
+    }
+    if !node_embeddings_table_present(tx)? {
+        return Ok(outcome);
+    }
+    let scope = (scope_kind, artifact_id, branch);
+
+    let mut candidates: Vec<BoundedEmbeddingWindow> = Vec::new();
+    let mut multiplied: BTreeMap<EmbeddingRowKey, String> = BTreeMap::new();
+    match reach {
+        SweepReach::Closed(_) => {
+            for id in identities.iter().copied() {
+                open_embedding_windows_with_bounding_node(
+                    tx,
+                    scope_kind,
+                    artifact_id,
+                    branch,
+                    Some(id),
+                    &mut candidates,
+                    &mut multiplied,
+                )?;
+            }
+        }
+        SweepReach::WholeScope => open_embedding_windows_with_bounding_node(
+            tx,
+            scope_kind,
+            artifact_id,
+            branch,
+            None,
+            &mut candidates,
+            &mut multiplied,
+        )?,
+    }
     if candidates.is_empty() {
-        return Ok(0);
+        return Ok(outcome);
     }
 
-    let mut retired = 0usize;
-    let mut deferred: Vec<(NodeId, EmbeddingFacet, i64)> = Vec::new();
+    // Rows the verification read may still find open, each for a named reason.
+    let mut exempt: BTreeSet<EmbeddingRowKey> = BTreeSet::new();
+    for (key, detail) in multiplied {
+        refuse_row(
+            reach,
+            &identities,
+            scope,
+            &key,
+            detail,
+            &mut outcome.refused,
+        )?;
+        exempt.insert(key);
+    }
     for candidate in &candidates {
+        let key = candidate.key();
+        // Refused above as multiplied: never stamped from one of its windows.
+        if exempt.contains(&key) {
+            continue;
+        }
         if !candidate.bounded {
+            if matches!(reach, SweepReach::WholeScope) {
+                exempt.insert(key);
+                continue;
+            }
             return Err(SqliteError::CasDrift {
-                id: candidate.node_id.clone(),
+                id: closed_identity(&identities, &candidate.node_id)?,
                 cause: CasDriftCause::CorruptHistory,
                 detail: format!(
                     "open embedding row at {}, with no node window containing that snapshot",
@@ -1159,21 +1570,22 @@ pub(crate) fn sweep_orphan_embedding_windows(
             continue;
         };
         if close_value < 0 {
-            return Err(SqliteError::CasDrift {
-                id: candidate.node_id.clone(),
-                cause: CasDriftCause::CorruptHistory,
-                detail: format!("bounding node window carries the corrupt close {close_value}"),
-            });
+            refuse_row(
+                reach,
+                &identities,
+                scope,
+                &key,
+                format!("bounding node window carries the corrupt close {close_value}"),
+                &mut outcome.refused,
+            )?;
+            exempt.insert(key);
+            continue;
         }
         // Separate from the refusal above: a GDD overlay's promote/reconcile
         // lifecycle owns its durable vector state, so its close is legitimate
         // and simply not this sweep's to stamp.
         if crate::apply::is_gdd_working_band(Snapshot::new(close_value)) {
-            deferred.push((
-                candidate.node_id.clone(),
-                candidate.facet,
-                candidate.version_start,
-            ));
+            exempt.insert(key);
             continue;
         }
 
@@ -1194,28 +1606,56 @@ pub(crate) fn sweep_orphan_embedding_windows(
                 close_value,
             ),
         )?;
-        if changed != 1 {
-            return Err(SqliteError::CasDrift {
-                id: candidate.node_id.clone(),
-                cause: CasDriftCause::CorruptHistory,
-                detail: "orphan embedding row changed during sweep".to_string(),
-            });
+        if changed == 1 {
+            outcome.retired += 1;
+        } else {
+            refuse_row(
+                reach,
+                &identities,
+                scope,
+                &key,
+                format!("orphan embedding row changed during sweep ({changed} rows matched)"),
+                &mut outcome.refused,
+            )?;
+            exempt.insert(key);
         }
-        retired += 1;
     }
 
-    let survivors = open_embeddings_without_live_node(tx, scope_kind, artifact_id, branch)?;
-    if let Some(survivor) = survivors.iter().find(|row| !deferred.contains(row)) {
-        return Err(SqliteError::CasDrift {
-            id: survivor.0.clone(),
-            cause: CasDriftCause::CorruptHistory,
-            detail: format!(
-                "{} open embedding rows still lack a live node after the sweep",
-                survivors.len()
-            ),
-        });
+    let mut survivors = Vec::new();
+    match reach {
+        SweepReach::Closed(_) => {
+            for id in identities.iter().copied() {
+                open_embeddings_without_live_node(
+                    tx,
+                    scope_kind,
+                    artifact_id,
+                    branch,
+                    Some(id),
+                    &mut survivors,
+                )?;
+            }
+        }
+        SweepReach::WholeScope => open_embeddings_without_live_node(
+            tx,
+            scope_kind,
+            artifact_id,
+            branch,
+            None,
+            &mut survivors,
+        )?,
     }
-    Ok(retired)
+    let total = survivors.len();
+    for survivor in survivors.iter().filter(|row| !exempt.contains(*row)) {
+        refuse_row(
+            reach,
+            &identities,
+            scope,
+            survivor,
+            format!("{total} open embedding rows still lack a live node after the sweep"),
+            &mut outcome.refused,
+        )?;
+    }
+    Ok(outcome)
 }
 
 impl SqliteStorage {
@@ -1378,6 +1818,17 @@ impl VectorIndex for SqliteStorage {
             .await
             .map_err(StorageError::from)
     }
+
+    async fn apply_embedding_outcomes_before(
+        &self,
+        scope: &Scope,
+        writes: Vec<EmbeddingWrite>,
+        deadline: std::time::Instant,
+    ) -> Result<Option<EmbeddingApplyReport>, StorageError> {
+        self.apply_embedding_outcomes_admitting(scope, writes, Some(deadline))
+            .await
+            .map_err(StorageError::from)
+    }
 }
 
 impl SqliteStorage {
@@ -1399,8 +1850,19 @@ impl SqliteStorage {
         scope: &Scope,
         writes: Vec<EmbeddingWrite>,
     ) -> Result<EmbeddingApplyReport, SqliteError> {
+        self.apply_embedding_outcomes_admitting(scope, writes, None)
+            .await
+            .map(|report| report.expect("an unbounded batch is always admitted"))
+    }
+
+    async fn apply_embedding_outcomes_admitting(
+        &self,
+        scope: &Scope,
+        writes: Vec<EmbeddingWrite>,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<Option<EmbeddingApplyReport>, SqliteError> {
         if writes.is_empty() {
-            return Ok(EmbeddingApplyReport::default());
+            return Ok(Some(EmbeddingApplyReport::default()));
         }
 
         let this = self.clone();
@@ -1409,7 +1871,15 @@ impl SqliteStorage {
             .with_conn(move |conn| {
                 // Validation reads the schema, so it runs in the same operation.
                 this.prevalidate_embedding_outcomes(conn, &writes)?;
+                if deadline.is_some_and(|end| std::time::Instant::now() >= end) {
+                    return Ok(None);
+                }
                 let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                // BEGIN IMMEDIATE may wait on another connection. Only the
+                // actual write-lock holder can admit publication safely.
+                if deadline.is_some_and(|end| std::time::Instant::now() >= end) {
+                    return Ok(None);
+                }
                 let artifact = match &scope {
                     Scope::Artifact(artifact) => Some(artifact),
                     Scope::Corpus => None,
@@ -1422,7 +1892,7 @@ impl SqliteStorage {
                     bump_mutation_epoch(&tx, artifact)?;
                 }
                 tx.commit()?;
-                Ok(report)
+                Ok(Some(report))
             })
             .await
     }
@@ -1663,8 +2133,20 @@ impl SqliteStorage {
             vector_heads.push(vector_head);
         }
 
+        let coverage_present: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='work_embedding_coverage')",
+            [], |row| row.get(0),
+        )?;
         let mut report = EmbeddingApplyReport::default();
         for (write, vector_head) in writes.iter().zip(vector_heads) {
+            // A same-window overwrite may change the model without changing the
+            // vector UUID. Only the publishing transaction can certify its config.
+            if coverage_present {
+                tx.execute(
+                    "DELETE FROM work_embedding_coverage WHERE artifact_id=? AND branch=? AND node_id=? AND facet=?",
+                    (artifact_id, branch, write.node_id.as_str(), write.facet.as_str()),
+                )?;
+            }
             match &write.outcome {
                 EmbeddingOutcome::Embedded(embedding) => {
                     let stored = embedding_bytes(embedding);
@@ -2293,6 +2775,207 @@ mod tests {
             .ensure_vector_schema()
             .await
             .expect("second ensure_vector_schema call must not error");
+    }
+
+    #[tokio::test]
+    async fn ensure_vector_schema_repairs_an_orphan_and_records_a_corrupt_row() {
+        let artifact =
+            ArtifactRef::new("github.com/hylla-io/vector-schema-sweep", "main").expect("artifact");
+        let scope = Scope::Artifact(artifact.clone());
+        let storage = store().await;
+        let orphan = located_eligible_node(&artifact, "orphan", s1(), "src/orphan.rs");
+        let corrupt = located_eligible_node(&artifact, "corrupt", s1(), "src/corrupt.rs");
+        apply_nodes(
+            &storage,
+            scope.clone(),
+            vec![orphan.clone(), corrupt.clone()],
+        )
+        .await;
+        storage
+            .apply_embedding_outcomes(
+                &scope,
+                vec![embedded_write(&orphan, 0), embedded_write(&corrupt, 1)],
+            )
+            .await
+            .expect("seed vectors");
+        let close = Snapshot::committed(2).expect("close");
+        in_write_tx(&storage, Staged::Keep, {
+            let (scope, orphan_id, corrupt_id) = (
+                scope.clone(),
+                orphan.core.id.clone(),
+                corrupt.core.id.clone(),
+            );
+            move |tx| {
+                close_node_raw(tx, &scope, &orphan_id, close.value());
+                close_node_raw(tx, &scope, &corrupt_id, -1);
+            }
+        })
+        .await;
+
+        storage.ensure_vector_schema().await.expect("schema opens");
+        assert_eq!(
+            embedding_windows(&storage, &scope, &orphan.core.id).await,
+            vec![(s1().value(), Some(close.value()))],
+            "the public vector-schema route repairs the bounded orphan"
+        );
+        assert_eq!(
+            embedding_windows(&storage, &scope, &corrupt.core.id).await,
+            vec![(s1().value(), None)],
+            "a refused corrupt row stays unchanged"
+        );
+        let warning = storage.embedding_sweep_warning().expect("typed warning");
+        assert!(warning.failure.is_none(), "{warning:?}");
+        assert_eq!(warning.refused.len(), 1, "{warning:?}");
+        assert_eq!(warning.refused[0].node_id, corrupt.core.id.as_str());
+        assert!(
+            warning.refused[0].reason.contains("corrupt close -1"),
+            "{warning:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_open_time_sweep_returns_a_real_writer_lock_instead_of_a_warning() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("sweep-lock.sqlite3");
+        let storage = SqliteStorage::open_local(&path).await.expect("open");
+        storage
+            .configure_embedding_dim(NonZeroU32::new(TEST_DIM as u32).expect("dim"))
+            .expect("configure");
+        storage.ensure_schema().await.expect("schema");
+        let rival = Connection::open(&path).expect("rival connection");
+        rival
+            .execute_batch("BEGIN IMMEDIATE")
+            .expect("hold writer lock");
+        let result = storage
+            .conn
+            .with_conn(|conn| {
+                conn.busy_timeout(std::time::Duration::ZERO)?;
+                embedding_sweep_at_open(conn)
+            })
+            .await;
+        rival
+            .execute_batch("ROLLBACK")
+            .expect("release writer lock");
+        let error = result.expect_err("a held writer must reach the open's retry route");
+        assert!(
+            matches!(error, SqliteError::WriteContentionUndeclared { .. }),
+            "the connection reports the undeclared lock policy, not a data warning: {error:?}"
+        );
+        let restored = storage
+            .conn
+            .with_conn(embedding_sweep_at_open)
+            .await
+            .expect("the same sweep succeeds after the rival releases");
+        assert_eq!(restored, None);
+    }
+
+    #[tokio::test]
+    async fn the_open_time_sweep_repairs_only_after_the_schema_stamp() {
+        let artifact =
+            ArtifactRef::new("github.com/hylla-io/sweep-stamp-order", "main").expect("artifact");
+        let scope = Scope::Artifact(artifact.clone());
+        let storage = store().await;
+        let orphan = located_eligible_node(&artifact, "orphan", s1(), "src/orphan.rs");
+        apply_nodes(&storage, scope.clone(), vec![orphan.clone()]).await;
+        storage
+            .apply_embedding_outcomes(&scope, vec![embedded_write(&orphan, 0)])
+            .await
+            .expect("seed vector");
+        let close = Snapshot::committed(2).expect("close");
+        in_write_tx(&storage, Staged::Keep, {
+            let (scope, id) = (scope.clone(), orphan.core.id.clone());
+            move |tx| close_node_raw(tx, &scope, &id, close.value())
+        })
+        .await;
+        storage
+            .conn
+            .execute_batch(
+                "PRAGMA user_version = 0;
+             CREATE TRIGGER observe_sweep_stamp BEFORE UPDATE OF version_end ON node_embeddings
+             WHEN (SELECT user_version FROM pragma_user_version) = 0
+             BEGIN SELECT RAISE(ABORT, 'embedding repair preceded schema stamp'); END;",
+            )
+            .await
+            .expect("observe the schema stamp at the repair write");
+
+        storage.ensure_schema().await.expect("schema upgrade");
+        assert!(storage.schema_version().await.expect("stamp") > 0);
+        assert_eq!(
+            storage.embedding_sweep_warning(),
+            None,
+            "repair must not run against an unstamped schema"
+        );
+        assert_eq!(
+            embedding_windows(&storage, &scope, &orphan.core.id).await,
+            vec![(s1().value(), Some(close.value()))]
+        );
+    }
+
+    #[tokio::test]
+    async fn promotion_checks_vectors_of_promoted_opens_and_deleted_residue() {
+        for residue in [false, true] {
+            let artifact = ArtifactRef::new("github.com/hylla-io/promote-changed-ids", "main")
+                .expect("artifact");
+            let scope = Scope::Artifact(artifact.clone());
+            let storage = store().await;
+            let working = Snapshot::working(1, 1).expect("working");
+            let node = located_eligible_node(&artifact, "changed", working, "src/changed.rs");
+            storage
+                .seed_raw(hylla_model::ChangeSet {
+                    scope: scope.clone(),
+                    nodes: vec![node.clone()],
+                    edges: vec![],
+                    evict_file_paths: vec![],
+                })
+                .await
+                .expect("seed working node");
+            if residue {
+                in_write_tx(&storage, Staged::Keep, {
+                    let (scope, id) = (scope.clone(), node.core.id.clone());
+                    move |tx| {
+                        close_node_raw(
+                            tx,
+                            &scope,
+                            &id,
+                            Snapshot::working(1, 2).expect("working close").value(),
+                        )
+                    }
+                })
+                .await;
+            }
+            insert_raw_vector_head(&storage, &scope, &node.core.id, s1().value()).await;
+            let request = hylla_storage::PromoteWorking {
+                artifact: artifact.clone(),
+                band: 1,
+                version: None,
+                label: None,
+                git_hash: Some("deadbeef".into()),
+            };
+            let error = storage
+                .promote_working(request.clone())
+                .await
+                .expect_err("every changed identity must reject an unbounded vector");
+            assert!(
+                matches!(error, SqliteError::CasDrift { .. }),
+                "residue={residue}: {error:?}"
+            );
+            assert_eq!(
+                embedding_windows(&storage, &scope, &node.core.id).await,
+                vec![(s1().value(), None)],
+                "refusal preserves the vector"
+            );
+            let (sk, aid, br) = scope_columns(&scope);
+            storage.conn.execute(
+                "DELETE FROM node_embeddings WHERE scope_kind=?1 AND artifact_id=?2 AND branch=?3 AND node_id=?4",
+                (sk, aid, br, node.core.id.as_str()),
+            ).await.expect("remove only the fixture's corrupt vector");
+            let report = storage
+                .promote_working(request)
+                .await
+                .expect("sound promotion control");
+            assert_eq!(report.rows_promoted, u64::from(!residue));
+            assert_eq!(report.residue_deleted, u64::from(residue));
+        }
     }
 
     #[tokio::test]
@@ -4101,6 +4784,76 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn mixed_band_structural_cas_closes_the_evicted_committed_vector() {
+        let storage = store().await;
+        let artifact = ArtifactRef::new("github.com/hylla-io/mixed-cas-vector", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let one = Snapshot::committed(1).unwrap();
+        let two = Snapshot::committed(2).unwrap();
+        let three = Snapshot::committed(3).unwrap();
+        let a = located_eligible_node(&artifact, "a", three, "src/a.rs");
+        let b = located_eligible_node(&artifact, "b", one, "src/b.rs");
+        apply_nodes(&storage, scope.clone(), vec![b.clone()]).await;
+        storage
+            .apply_embedding_outcomes(&scope, vec![embedded_write(&b, 0)])
+            .await
+            .expect("seed B's committed vector");
+        apply_nodes(&storage, scope.clone(), vec![a.clone()]).await;
+
+        let mut working_a = a.clone();
+        working_a.version = hylla_model::SnapshotWindow::open(Snapshot::working(3, 1).unwrap());
+        let mut restated_b = b.clone();
+        restated_b.version = hylla_model::SnapshotWindow::open(two).close(three).unwrap();
+        storage
+            .apply_cas(
+                hylla_model::ChangeSet {
+                    scope: scope.clone(),
+                    evict_file_paths: vec!["src/b.rs".into()],
+                    nodes: vec![working_a, restated_b],
+                    edges: Vec::new(),
+                },
+                hylla_storage::CasExpectation {
+                    node_id: a.core.id,
+                    expected_version_start: three,
+                    intent: hylla_storage::CasIntent::Structural {
+                        expected_region_hash: a.core.locator.unwrap().region_hash,
+                    },
+                },
+            )
+            .await
+            .expect("mixed-band structural CAS lands");
+
+        let (scope_kind, artifact_id, branch) = scope_columns(&scope);
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT version_start, version_end FROM nodes
+                 WHERE scope_kind=?1 AND artifact_id=?2 AND branch=?3 AND node_id=?4
+                 ORDER BY version_start",
+                (scope_kind, artifact_id, branch, b.core.id.as_str()),
+            )
+            .await
+            .expect("B's node windows");
+        let mut windows: Vec<(i64, Option<i64>)> = Vec::new();
+        while let Some(row) = rows.next().await.expect("node row") {
+            windows.push((row.get(0).unwrap(), row.get(1).unwrap()));
+        }
+        assert_eq!(
+            windows,
+            vec![
+                (one.value(), Some(two.value())),
+                (two.value(), Some(three.value()))
+            ],
+            "the eviction closes the old B before the preclosed replacement lands"
+        );
+        assert_eq!(
+            embedding_windows(&storage, &scope, &b.core.id).await,
+            vec![(one.value(), Some(two.value()))],
+            "a working sibling must not hide B's committed eviction from the vector sweep"
+        );
+    }
+
     fn rejected_write(node: &hylla_model::Node) -> EmbeddingWrite {
         EmbeddingWrite {
             node_id: node.core.id.clone(),
@@ -4666,6 +5419,83 @@ mod tests {
             Err(SqliteError::CasDrift { .. })
         ));
         assert!(scoped_hits(&storage, &scope).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn batch_refuses_bookkeeping_kind_even_with_content() {
+        let storage = store().await;
+        let artifact = ArtifactRef::new("github.com/hylla-io/embed-bookkeeping", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let sibling = eligible_node(&artifact, "eligible", s1());
+        let mut target = eligible_node(&artifact, "anchor", s1());
+        target.core.kind = hylla_model::SLOT_ANCHOR_KIND.into();
+        apply_nodes(
+            &storage,
+            scope.clone(),
+            vec![sibling.clone(), target.clone()],
+        )
+        .await;
+
+        let error = storage
+            .apply_embedding_outcomes(
+                &scope,
+                vec![embedded_write(&sibling, 0), embedded_write(&target, 1)],
+            )
+            .await
+            .expect_err("bookkeeping kind refuses despite nonempty content");
+        assert!(
+            matches!(&error, SqliteError::CasDrift {
+                id, cause: CasDriftCause::MalformedIntent, detail
+            } if id == &target.core.id && detail == "embedding target is structurally ineligible"),
+            "{error:?}"
+        );
+        for node in [&sibling, &target] {
+            assert!(
+                embedding_windows(&storage, &scope, &node.core.id)
+                    .await
+                    .is_empty()
+            );
+            assert!(!raw_rejected_flag(&storage, &scope, &node.core.id).await);
+        }
+        storage
+            .apply_embedding_outcomes(&scope, vec![embedded_write(&sibling, 0)])
+            .await
+            .expect("content-bearing sibling remains eligible");
+        assert_eq!(
+            embedding_windows(&storage, &scope, &sibling.core.id).await,
+            vec![(s1().value(), None)]
+        );
+    }
+
+    #[tokio::test]
+    async fn batch_accepts_locator_only_content_embedding() {
+        let storage = store().await;
+        let artifact = ArtifactRef::new("github.com/hylla-io/embed-locator-only", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let sibling = eligible_node(&artifact, "content-control", s1());
+        let mut target = located_eligible_node(&artifact, "located", s1(), "src/located.rs");
+        target.core.content = None;
+        apply_nodes(
+            &storage,
+            scope.clone(),
+            vec![sibling.clone(), target.clone()],
+        )
+        .await;
+        storage
+            .apply_embedding_outcomes(&scope, vec![embedded_write(&sibling, 0)])
+            .await
+            .expect("content-bearing control is accepted");
+        storage
+            .apply_embedding_outcomes(&scope, vec![embedded_write(&target, 1)])
+            .await
+            .expect("nonempty locator qualifies without stored content");
+        for node in [&sibling, &target] {
+            assert_eq!(
+                embedding_windows(&storage, &scope, &node.core.id).await,
+                vec![(s1().value(), None)]
+            );
+            assert!(!raw_rejected_flag(&storage, &scope, &node.core.id).await);
+        }
     }
 
     /// Dimension validation precedes the transaction, so a bad sibling cannot
@@ -5529,8 +6359,9 @@ mod tests {
                 close_node_raw(tx, &scope, &sound, s2.value());
                 insert_open_node_raw(tx, &scope, &sound, s3.value());
                 close_node_raw(tx, &scope, &sound, s4.value());
-                let swept = sweep_orphan_embedding_windows(tx, sk, aid, br)
-                    .expect("a bounded first-generation embedding is this sweep's work");
+                let swept =
+                    sweep_orphan_embedding_windows(tx, sk, aid, br, std::slice::from_ref(&sound))
+                        .expect("a bounded first-generation embedding is this sweep's work");
                 (swept, embedding_windows_in_tx(tx, &scope, &sound))
             }
         })
@@ -5563,8 +6394,9 @@ mod tests {
                 close_node_raw(tx, &scope, &sound, s2.value());
                 insert_open_node_raw(tx, &scope, &sound, s3.value());
                 rewrite_open_embedding_start(tx, &scope, &sound, s3.value());
-                let swept = sweep_orphan_embedding_windows(tx, sk, aid, br)
-                    .expect("a live generation is not an orphan");
+                let swept =
+                    sweep_orphan_embedding_windows(tx, sk, aid, br, std::slice::from_ref(&sound))
+                        .expect("a live generation is not an orphan");
                 (swept, embedding_windows_in_tx(tx, &scope, &sound))
             }
         })
@@ -5593,7 +6425,7 @@ mod tests {
             move |tx| {
                 let (sk, aid, br) = scope_columns(&scope);
                 delete_node_rows_raw(tx, &scope, &sound);
-                sweep_orphan_embedding_windows(tx, sk, aid, br)
+                sweep_orphan_embedding_windows(tx, sk, aid, br, std::slice::from_ref(&sound))
                     .expect_err("an unparented embedding row must fail loud")
             }
         })
@@ -5621,8 +6453,9 @@ mod tests {
             move |tx| {
                 let (sk, aid, br) = scope_columns(&scope);
                 close_node_raw(tx, &scope, &sound, -1);
-                let error = sweep_orphan_embedding_windows(tx, sk, aid, br)
-                    .expect_err("a corrupt endpoint must fail loud");
+                let error =
+                    sweep_orphan_embedding_windows(tx, sk, aid, br, std::slice::from_ref(&sound))
+                        .expect_err("a corrupt endpoint must fail loud");
                 (error, embedding_windows_in_tx(tx, &scope, &sound))
             }
         })
@@ -5656,8 +6489,9 @@ mod tests {
             move |tx| {
                 let (sk, aid, br) = scope_columns(&scope);
                 close_node_raw(tx, &scope, &sound, working.value());
-                let swept = sweep_orphan_embedding_windows(tx, sk, aid, br)
-                    .expect("a working-band overlay close is not this sweep's work");
+                let swept =
+                    sweep_orphan_embedding_windows(tx, sk, aid, br, std::slice::from_ref(&sound))
+                        .expect("a working-band overlay close is not this sweep's work");
                 (swept, embedding_windows_in_tx(tx, &scope, &sound))
             }
         })
@@ -5690,8 +6524,9 @@ mod tests {
                 let (sk, aid, br) = scope_columns(&scope);
                 close_node_raw(tx, &scope, &sound, reopen.value());
                 insert_open_node_raw(tx, &scope, &sound, reopen.value());
-                let swept = sweep_orphan_embedding_windows(tx, sk, aid, br)
-                    .expect("a bounded prior generation is this sweep's work");
+                let swept =
+                    sweep_orphan_embedding_windows(tx, sk, aid, br, std::slice::from_ref(&sound))
+                        .expect("a bounded prior generation is this sweep's work");
                 (swept, embedding_windows_in_tx(tx, &scope, &sound))
             }
         })
@@ -5746,6 +6581,170 @@ mod tests {
         assert!(
             hits.iter().any(|hit| hit.id == live.core.id),
             "OVER-SWEEP: the live identity left HEAD recall: {hits:?}"
+        );
+    }
+
+    /// The plain `apply` route's OTHER close: a node re-versioned by a new
+    /// row, with no eviction, closes its prior window, and the write's sweep
+    /// closes that window's vector at the same snapshot. No eviction plan
+    /// covers this close, so only the sweep can retire the vector.
+    #[tokio::test]
+    async fn plain_apply_reversion_closes_the_prior_generation_vector() {
+        let artifact = ArtifactRef::new("github.com/hylla-io/sweep-route-reversion", "main")
+            .expect("artifact");
+        let storage = store().await;
+        let scope = Scope::Artifact(artifact.clone());
+        let first = located_eligible_node(&artifact, "changed", s1(), "src/changed.rs");
+        apply_nodes(&storage, scope.clone(), vec![first.clone()]).await;
+        storage
+            .apply_embedding_outcomes(&scope, vec![embedded_write(&first, 0)])
+            .await
+            .expect("seed the first generation's vector");
+
+        let c2 = Snapshot::committed(2).expect("c2");
+        let mut second = located_eligible_node(&artifact, "changed", c2, "src/changed.rs");
+        second.core.content = Some("changed content for the second generation".into());
+        apply_nodes(&storage, scope.clone(), vec![second]).await;
+
+        assert_eq!(
+            open_node_starts(&storage, &scope, &first.core.id).await,
+            vec![c2.value()],
+            "the write re-versioned the node"
+        );
+        assert_eq!(
+            embedding_windows(&storage, &scope, &first.core.id).await,
+            vec![(s1().value(), Some(c2.value()))],
+            "the write that closed the node's window closed its vector"
+        );
+    }
+
+    /// A write sweeps only the identities IT closed: an orphan an older build
+    /// left beside it stays open through the write, and the next open of the
+    /// store retires it at its own node's close. Each half fails alone: a
+    /// write that reads the whole scope retires the orphan early, and an open
+    /// that sweeps nothing leaves it serving at HEAD.
+    #[tokio::test]
+    async fn an_older_builds_orphan_waits_for_the_open_time_sweep() {
+        let artifact =
+            ArtifactRef::new("github.com/hylla-io/sweep-open-time", "main").expect("artifact");
+        let scope = Scope::Artifact(artifact.clone());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("open-time-sweep.sqlite3");
+        let dim = NonZeroU32::new(TEST_DIM as u32).expect("dim > 0");
+        let first_open = SqliteStorage::open_local(&path).await.expect("open");
+        first_open.configure_embedding_dim(dim).expect("configure");
+        first_open.ensure_schema().await.expect("schema");
+
+        let left = located_eligible_node(&artifact, "left-behind", s1(), "src/left.rs");
+        let doomed = located_eligible_node(&artifact, "doomed", s1(), "src/doomed.rs");
+        apply_nodes(
+            &first_open,
+            scope.clone(),
+            vec![left.clone(), doomed.clone()],
+        )
+        .await;
+        first_open
+            .apply_embedding_outcomes(
+                &scope,
+                vec![embedded_write(&left, 0), embedded_write(&doomed, 1)],
+            )
+            .await
+            .expect("seed both vectors");
+
+        // What an older build's write left: the node window closed, its
+        // vector still open. Direct SQL, because no write here can make it.
+        let c2 = Snapshot::committed(2).expect("c2");
+        let (sk, aid, br) = scope_columns(&scope);
+        let closed = first_open
+            .conn
+            .execute_returning(
+                "UPDATE nodes SET version_end = ?5
+                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                   AND node_id = ?4 AND version_end IS NULL
+                 RETURNING 1",
+                (sk, aid, br, left.core.id.as_str(), c2.value()),
+            )
+            .await
+            .expect("an older build's close");
+        assert_eq!(closed, 1, "exactly one node window closed behind the store");
+
+        let c3 = Snapshot::committed(3).expect("c3");
+        first_open
+            .apply(eviction_changeset(&artifact, "src/doomed.rs", c3))
+            .await
+            .expect("a write closing an unrelated node");
+        assert_eq!(
+            embedding_windows(&first_open, &scope, &doomed.core.id).await,
+            vec![(s1().value(), Some(c3.value()))],
+            "the write closed the vector of the node it closed"
+        );
+        assert_eq!(
+            embedding_windows(&first_open, &scope, &left.core.id).await,
+            vec![(s1().value(), None)],
+            "SCOPE: a write reads only the identities it closed, never the whole scope"
+        );
+
+        let reopened = SqliteStorage::open_local(&path).await.expect("reopen");
+        reopened.configure_embedding_dim(dim).expect("configure");
+        reopened
+            .ensure_schema()
+            .await
+            .expect("schema, with the open-time sweep");
+        assert_eq!(
+            embedding_windows(&reopened, &scope, &left.core.id).await,
+            vec![(s1().value(), Some(c2.value()))],
+            "the open-time sweep retired the orphan at its own node's close"
+        );
+        assert_eq!(
+            embedding_windows(&reopened, &scope, &doomed.core.id).await,
+            vec![(s1().value(), Some(c3.value()))],
+            "the open-time sweep leaves a retired vector as it is"
+        );
+    }
+
+    /// The open-time sweep leaves alone an open vector no node window bounds:
+    /// it has no close to retire at, and the pre-window migration makes such
+    /// rows for the embedding writer to supersede. Refusing it would stop a
+    /// migrated store from opening at all.
+    #[tokio::test]
+    async fn the_open_time_sweep_leaves_an_unbounded_vector_and_the_store_opens() {
+        let artifact =
+            ArtifactRef::new("github.com/hylla-io/sweep-open-unbounded", "main").expect("artifact");
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(&artifact).segment("no-window").build();
+        let storage = store().await;
+        insert_raw_vector_head(&storage, &scope, &id, s1().value()).await;
+        let orphan = located_eligible_node(&artifact, "repairable", s1(), "src/repairable.rs");
+        apply_nodes(&storage, scope.clone(), vec![orphan.clone()]).await;
+        storage
+            .apply_embedding_outcomes(&scope, vec![embedded_write(&orphan, 0)])
+            .await
+            .expect("seed the repairable orphan's vector");
+        let close = Snapshot::committed(2).expect("close");
+        in_write_tx(&storage, Staged::Keep, {
+            let (scope, orphan_id) = (scope.clone(), orphan.core.id.clone());
+            move |tx| close_node_raw(tx, &scope, &orphan_id, close.value())
+        })
+        .await;
+
+        storage
+            .ensure_schema()
+            .await
+            .expect("an unbounded vector does not stop the store opening");
+        assert_eq!(
+            storage.embedding_sweep_warning(),
+            None,
+            "an unbounded vector is not a failed repair"
+        );
+        assert_eq!(
+            embedding_windows(&storage, &scope, &orphan.core.id).await,
+            vec![(s1().value(), Some(close.value()))],
+            "the same open repairs a bounded orphan beside the unbounded vector"
+        );
+        assert_eq!(
+            embedding_windows(&storage, &scope, &id).await,
+            vec![(s1().value(), None)],
+            "no close exists to retire it at, so it stays as it was"
         );
     }
 
@@ -5851,8 +6850,9 @@ mod tests {
                 close_node_raw(tx, &scope, &sound, s4.value());
                 insert_open_node_raw(tx, &scope, &sound, s3.value());
                 rewrite_open_embedding_start(tx, &scope, &sound, s3.value());
-                let error = sweep_orphan_embedding_windows(tx, sk, aid, br)
-                    .expect_err("an embedding inside two node windows must fail loud");
+                let error =
+                    sweep_orphan_embedding_windows(tx, sk, aid, br, std::slice::from_ref(&sound))
+                        .expect_err("an embedding inside two node windows must fail loud");
                 (error, embedding_windows_in_tx(tx, &scope, &sound))
             }
         })
@@ -5877,9 +6877,10 @@ mod tests {
     /// row order that does not group by identity first. The one-embedding case
     /// above cannot see this: its two matches are the only rows, so they are
     /// adjacent under every ordering. Detection must therefore key on the
-    /// embedding row's identity rather than on the previous row.
+    /// embedding row's identity rather than on the previous row. The
+    /// whole-scope sweep refuses each one once and stamps neither.
     #[tokio::test]
-    async fn two_multiplied_embeddings_fail_loud_however_their_matches_are_ordered() {
+    async fn two_multiplied_embeddings_are_each_refused_however_their_matches_are_ordered() {
         let artifact =
             ArtifactRef::new("github.com/hylla-io/sweep-overlap-interleaved", "main").unwrap();
         let storage = store().await;
@@ -5912,7 +6913,9 @@ mod tests {
                     insert_open_node_raw(tx, &scope, id, s3.value());
                     rewrite_open_embedding_start(tx, &scope, id, s3.value());
                 }
-                let outcome = sweep_orphan_embedding_windows(tx, sk, aid, br);
+                // The whole-scope read: per-identity reads never interleave
+                // two identities' matches, so only it can grade the keying.
+                let outcome = sweep_every_orphan_embedding_window(tx, sk, aid, br);
                 // Read the swept state BEFORE unwrapping, so a detection that
                 // processes the multiplied rows as distinct is observed by the
                 // WINDOW assertion rather than only by an `expect_err` panic
@@ -5931,14 +6934,352 @@ mod tests {
             (vec![(s3.value(), None)], vec![(s3.value(), None)]),
             "a multiplied row was stamped with an endpoint instead of refused"
         );
-        let error = outcome.expect_err("two multiplied embeddings must fail loud, not be swept");
+        let outcome = outcome.expect("the whole-scope sweep refuses rows, never the scope");
+        assert_eq!(outcome.retired, 0, "no multiplied row is retired");
+        let mut refused: Vec<&str> = outcome
+            .refused
+            .iter()
+            .map(|row| row.node_id.as_str())
+            .collect();
+        refused.sort_unstable();
+        let mut expected = vec![alpha.core.id.as_str(), beta.core.id.as_str()];
+        expected.sort_unstable();
+        assert_eq!(
+            refused, expected,
+            "each multiplied row is refused once, by its own identity"
+        );
+        for row in &outcome.refused {
+            assert!(
+                row.reason.contains("more than one node window")
+                    && row
+                        .reason
+                        .contains(&format!("[{},{})", s1().value(), s4.value()))
+                    && row.reason.contains(&format!("[{},HEAD)", s3.value())),
+                "the refusal names both windows: {row:?}"
+            );
+        }
+    }
+
+    /// RULING 1: a store whose open-time sweep meets a corrupt row still
+    /// opens. The row stays open, the store holds one typed warning naming
+    /// it, and the next write that closes that node refuses loud. Each half
+    /// fails alone: an open that refuses the row fails the first assertion,
+    /// and a write that skips the row commits.
+    #[tokio::test]
+    async fn a_corrupt_row_at_open_warns_and_a_closing_write_still_refuses() {
+        let artifact =
+            ArtifactRef::new("github.com/hylla-io/sweep-open-corrupt", "main").expect("artifact");
+        let scope = Scope::Artifact(artifact.clone());
+        let storage = store().await;
+        let first = located_eligible_node(&artifact, "corrupt", s1(), "src/corrupt.rs");
+        let id = first.core.id.clone();
+        apply_nodes(&storage, scope.clone(), vec![first.clone()]).await;
+        storage
+            .apply_embedding_outcomes(&scope, vec![embedded_write(&first, 0)])
+            .await
+            .expect("seed the vector");
+
+        // The first window gets a NEGATIVE close, which no write path mints,
+        // and a later generation opens beside it. The vector at s1 is bounded
+        // only by the corrupt window.
+        in_write_tx(&storage, Staged::Keep, {
+            let (scope, id) = (scope.clone(), id.clone());
+            move |tx| close_node_raw(tx, &scope, &id, -1)
+        })
+        .await;
+        let c2 = Snapshot::committed(2).expect("c2");
+        let mut second = located_eligible_node(&artifact, "corrupt", c2, "src/corrupt.rs");
+        second.core.content = Some("second generation".into());
+        apply_nodes(&storage, scope.clone(), vec![second]).await;
+        assert_eq!(
+            storage.embedding_sweep_warning(),
+            None,
+            "no warning before the open that meets the row"
+        );
+
+        storage
+            .ensure_schema()
+            .await
+            .expect("a corrupt row does not stop the store opening");
+        let warning = storage
+            .embedding_sweep_warning()
+            .expect("the open holds a typed warning");
+        assert_eq!(warning.refused.len(), 1, "one row refused: {warning:?}");
+        let row = &warning.refused[0];
+        assert_eq!(
+            (
+                row.scope_kind.as_str(),
+                row.artifact_id.as_str(),
+                row.branch.as_str()
+            ),
+            (
+                "artifact",
+                artifact.artifact_id.as_str(),
+                artifact.branch.as_str()
+            )
+        );
+        assert_eq!(row.node_id, id.as_str());
+        assert_eq!(row.facet, "content");
+        assert_eq!(row.version_start, s1().value());
+        assert!(row.reason.contains("corrupt close -1"), "{row:?}");
         assert!(
-            matches!(&error, SqliteError::CasDrift { id, cause: CasDriftCause::CorruptHistory, detail }
-                if (*id == alpha.core.id || *id == beta.core.id)
-                    && detail.contains("more than one node window")
-                    && detail.contains(&format!("[{},{})", s1().value(), s4.value()))
-                    && detail.contains(&format!("[{},HEAD)", s3.value()))),
-            "an interleaved multiplication is a typed CasDrift naming both windows: {error:?}"
+            warning.to_string().contains(id.as_str()),
+            "the shown text names the row: {warning}"
+        );
+        assert_eq!(
+            embedding_windows(&storage, &scope, &id).await,
+            vec![(s1().value(), None)],
+            "the refused row is left as it was"
+        );
+
+        let c3 = Snapshot::committed(3).expect("c3");
+        let mut third = located_eligible_node(&artifact, "corrupt", c3, "src/corrupt.rs");
+        third.core.content = Some("third generation".into());
+        let error = storage
+            .apply(hylla_test_support::fixtures::make_changeset(
+                scope.clone(),
+                vec![third],
+            ))
+            .await
+            .expect_err("a write closing that node refuses the corrupt row");
+        assert!(
+            matches!(&error, SqliteError::CasDrift { id: got, cause: CasDriftCause::CorruptHistory, detail }
+                if *got == id && detail.contains("corrupt close -1")),
+            "typed per-node refusal: {error:?}"
+        );
+        assert_eq!(
+            open_node_starts(&storage, &scope, &id).await,
+            vec![c2.value()],
+            "the refused write rolled back"
+        );
+    }
+
+    /// The open-time sweep reads every row of a migrated legacy store, whose
+    /// node ids this build may not parse. It compares stored strings, so such
+    /// a row is swept like any other and the store opens with no warning.
+    #[tokio::test]
+    async fn the_open_time_sweep_retires_a_row_whose_id_does_not_parse() {
+        let artifact =
+            ArtifactRef::new("github.com/hylla-io/sweep-open-raw-id", "main").expect("artifact");
+        let scope = Scope::Artifact(artifact.clone());
+        let storage = store().await;
+        let (sk, aid, br) = scope_columns(&scope);
+        let c2 = Snapshot::committed(2).expect("c2");
+        storage
+            .conn
+            .execute(
+                "INSERT INTO nodes
+                    (scope_kind, artifact_id, branch, node_id, kind, name, version_start, version_end)
+                 VALUES (?1, ?2, ?3, 'legacy/one', 'fn', 'legacy', ?4, ?5)",
+                (sk, aid, br, s1().value(), c2.value()),
+            )
+            .await
+            .expect("a closed legacy node");
+        storage
+            .conn
+            .execute(
+                "INSERT INTO node_embeddings
+                    (scope_kind, artifact_id, branch, node_id, facet, embedding,
+                     version_start, version_end)
+                 VALUES (?1, ?2, ?3, 'legacy/one', 'content', X'0000803F00000000000000000000000000000000000000000000000000000000', ?4, NULL)",
+                (sk, aid, br, s1().value()),
+            )
+            .await
+            .expect("its open vector");
+
+        storage
+            .ensure_schema()
+            .await
+            .expect("an id this build cannot parse does not stop the open");
+        assert_eq!(storage.embedding_sweep_warning(), None);
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT version_end FROM node_embeddings
+                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                   AND node_id = 'legacy/one'",
+                (sk, aid, br),
+            )
+            .await
+            .expect("read the legacy vector");
+        let end: Option<i64> = rows
+            .next()
+            .await
+            .expect("row")
+            .expect("one row")
+            .get(0)
+            .expect("version_end");
+        assert_eq!(end, Some(c2.value()), "retired at its node's own close");
+    }
+
+    /// Any error in the open-time sweep, here a badly typed row, still lets
+    /// the store open. The sweep rolls back whole, so an orphan in a scope it
+    /// swept first is NOT retired by that open, and its epoch stays; the
+    /// store holds one warning carrying the error. The control: with the bad
+    /// row gone, the next open retires the orphan, so the rollback is what
+    /// kept it open.
+    #[tokio::test]
+    async fn a_badly_typed_row_at_open_warns_and_the_sweep_rolls_back() {
+        // Scopes sweep in artifact-id order, so the orphan's scope runs first.
+        let artifact =
+            ArtifactRef::new("github.com/hylla-io/sweep-open-a-orphan", "main").expect("artifact");
+        let bad =
+            ArtifactRef::new("github.com/hylla-io/sweep-open-z-badtype", "main").expect("artifact");
+        let scope = Scope::Artifact(artifact.clone());
+        let bad_scope = Scope::Artifact(bad.clone());
+        let storage = store().await;
+        let left = located_eligible_node(&artifact, "left-behind", s1(), "src/left.rs");
+        apply_nodes(&storage, scope.clone(), vec![left.clone()]).await;
+        storage
+            .apply_embedding_outcomes(&scope, vec![embedded_write(&left, 0)])
+            .await
+            .expect("seed the orphan-to-be");
+        let c2 = Snapshot::committed(2).expect("c2");
+        in_write_tx(&storage, Staged::Keep, {
+            let (scope, id) = (scope.clone(), left.core.id.clone());
+            move |tx| close_node_raw(tx, &scope, &id, c2.value())
+        })
+        .await;
+        // node_embeddings is not STRICT, so an INTEGER column keeps TEXT.
+        let (sk, aid, br) = scope_columns(&bad_scope);
+        storage
+            .conn
+            .execute(
+                "INSERT INTO node_embeddings
+                    (scope_kind, artifact_id, branch, node_id, facet, embedding,
+                     version_start, version_end)
+                 VALUES (?1, ?2, ?3, 'bad@one', 'content', X'0000803F00000000000000000000000000000000000000000000000000000000', 'not-a-number', NULL)",
+                (sk, aid, br),
+            )
+            .await
+            .expect("a badly typed open vector");
+        let before = storage
+            .artifact_mutation_epoch(&artifact)
+            .await
+            .expect("epoch");
+
+        storage
+            .ensure_schema()
+            .await
+            .expect("a badly typed row does not stop the store opening");
+        let warning = storage
+            .embedding_sweep_warning()
+            .expect("the open holds a typed warning");
+        let failure = warning
+            .failure
+            .as_deref()
+            .expect("the warning carries the error");
+        assert!(failure.contains("Invalid column type"), "{failure}");
+        assert!(warning.refused.is_empty(), "{warning:?}");
+        assert!(
+            warning.to_string().contains("rolled back") && warning.to_string().contains(failure),
+            "the shown text says the sweep rolled back and why: {warning}"
+        );
+        assert_eq!(
+            embedding_windows(&storage, &scope, &left.core.id).await,
+            vec![(s1().value(), None)],
+            "the rollback undid the retirement in the scope swept first"
+        );
+        assert_eq!(
+            storage
+                .artifact_mutation_epoch(&artifact)
+                .await
+                .expect("epoch"),
+            before,
+            "the rollback undid the epoch bump too"
+        );
+
+        storage
+            .conn
+            .execute(
+                "DELETE FROM node_embeddings
+                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3",
+                (sk, aid, br),
+            )
+            .await
+            .expect("remove the badly typed row");
+        storage.ensure_schema().await.expect("open, clean");
+        assert_eq!(
+            storage.embedding_sweep_warning(),
+            None,
+            "a clean open clears it"
+        );
+        assert_eq!(
+            embedding_windows(&storage, &scope, &left.core.id).await,
+            vec![(s1().value(), Some(c2.value()))],
+            "with the bad row gone, the open retires the orphan"
+        );
+    }
+
+    /// RULING 2: a retirement at open moves the artifact's mutation epoch
+    /// once, as a write does; an open that retires nothing leaves every epoch
+    /// as it was. A planner holding the old epoch must see the change.
+    #[tokio::test]
+    async fn the_open_time_sweep_bumps_the_epoch_only_when_it_retired() {
+        let artifact =
+            ArtifactRef::new("github.com/hylla-io/sweep-open-epoch", "main").expect("artifact");
+        let quiet =
+            ArtifactRef::new("github.com/hylla-io/sweep-open-quiet", "main").expect("artifact");
+        let scope = Scope::Artifact(artifact.clone());
+        let quiet_scope = Scope::Artifact(quiet.clone());
+        let storage = store().await;
+        let left = located_eligible_node(&artifact, "left-behind", s1(), "src/left.rs");
+        let calm = located_eligible_node(&quiet, "calm", s1(), "src/calm.rs");
+        apply_nodes(&storage, scope.clone(), vec![left.clone()]).await;
+        apply_nodes(&storage, quiet_scope.clone(), vec![calm.clone()]).await;
+        storage
+            .apply_embedding_outcomes(&scope, vec![embedded_write(&left, 0)])
+            .await
+            .expect("seed the orphan-to-be");
+        storage
+            .apply_embedding_outcomes(&quiet_scope, vec![embedded_write(&calm, 1)])
+            .await
+            .expect("seed a live vector elsewhere");
+
+        // What an older build's write left: the node closed, its vector open.
+        let c2 = Snapshot::committed(2).expect("c2");
+        in_write_tx(&storage, Staged::Keep, {
+            let (scope, id) = (scope.clone(), left.core.id.clone());
+            move |tx| close_node_raw(tx, &scope, &id, c2.value())
+        })
+        .await;
+        let before = storage
+            .artifact_mutation_epoch(&artifact)
+            .await
+            .expect("epoch");
+        let quiet_before = storage
+            .artifact_mutation_epoch(&quiet)
+            .await
+            .expect("epoch");
+
+        storage.ensure_schema().await.expect("open, retiring one");
+        assert_eq!(
+            embedding_windows(&storage, &scope, &left.core.id).await,
+            vec![(s1().value(), Some(c2.value()))],
+            "the open retired the orphan"
+        );
+        let after = storage
+            .artifact_mutation_epoch(&artifact)
+            .await
+            .expect("epoch");
+        assert_eq!(after, before + 1, "one bump for the artifact that retired");
+        assert_eq!(
+            storage
+                .artifact_mutation_epoch(&quiet)
+                .await
+                .expect("epoch"),
+            quiet_before,
+            "an artifact that retired nothing keeps its epoch"
+        );
+
+        storage.ensure_schema().await.expect("open, retiring none");
+        assert_eq!(
+            storage
+                .artifact_mutation_epoch(&artifact)
+                .await
+                .expect("epoch"),
+            after,
+            "an open that retires nothing does not bump"
         );
     }
 
@@ -5962,7 +7303,7 @@ mod tests {
                 let (sk, aid, br) = scope_columns(&scope);
                 close_node_raw(tx, &scope, &sound, reopen.value());
                 insert_open_node_raw(tx, &scope, &sound, reopen.value());
-                sweep_orphan_embedding_windows(tx, sk, aid, br)
+                sweep_orphan_embedding_windows(tx, sk, aid, br, std::slice::from_ref(&sound))
                     .expect("a bounded prior generation is this sweep's work")
             }
         })
@@ -6003,7 +7344,7 @@ mod tests {
                 let (sk, aid, br) = scope_columns(&scope);
                 insert_marker(tx, &scope, &marker);
                 close_node_raw(tx, &scope, &sound, s1().value() - 1);
-                sweep_orphan_embedding_windows(tx, sk, aid, br)
+                sweep_orphan_embedding_windows(tx, sk, aid, br, std::slice::from_ref(&sound))
                     .expect_err("an embedding open after its node close must fail loud")
             }
         })

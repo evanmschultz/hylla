@@ -33,6 +33,15 @@ id = "RUSTSEC-2024-0370"
 ignoreUntil = 2026-11-21
 reason = "proc-macro-error: unmaintained, no fix, build-time proc macro; held by glib-macros and gtk3-macros 0.18 (Tauri's Linux gtk stack)"
 
+# block-buffer 0.10.4: a panic caught inside a compress callback can corrupt the buffer cursor.
+# Fixed only in 0.12.1, which needs the digest 0.11 stack; blake2 (under snow 0.10) and sha1 (under
+# sha1-checked) still pin digest 0.10. Their compress steps do not panic, and release builds abort
+# on panic, so no caught panic exists to reach it.
+[[IgnoredVulns]]
+id = "GHSA-qwgh-2vcv-g2f7"
+ignoreUntil = 2026-11-27
+reason = "block-buffer 0.10.4: caught-panic cursor corruption, fixed only in 0.12.1 (digest 0.11 stack); held by blake2 via snow 0.10 and sha1 via sha1-checked; release builds abort on panic"
+
 # paste 1.0.15: unmaintained, no fixed release, build-time proc macro. Reached through rav1e 0.8.1
 # under ravif in both graphs, and pulp 0.22.3 under exr in the Tauri one — the `image` AVIF/EXR
 # decoders.
@@ -49,9 +58,23 @@ id = "RUSTSEC-2024-0429"
 ignoreUntil = 2026-11-21
 reason = "glib 0.18.5 unsound VariantStrIter; the fix is 0.20.0, which needs Tauri and tauri-plugin-wdio-webdriver off gtk/cairo-rs 0.18 (Linux webview only)"
 
-# braces 3.0.3: stack-exhaustion DoS, no fixed release. In app/pnpm-lock.yaml only, through
-# devDependencies; `pnpm why braces --prod` is empty.
+# deepmerge 4.3.1: mergeObject() lets a merged object poison the returned object's prototype. No
+# fixed release exists (4.3.1 is the latest and the last affected). In app/pnpm-lock.yaml only,
+# through the shadcn CLI (dev), which merges its own config files; the shipped app does not bundle it.
 [[IgnoredVulns]]
-id = "GHSA-vfj7-8cjw-p6xm"
-ignoreUntil = 2026-11-21
-reason = "npm: braces 3.0.3: stack-exhaustion DoS, no fixed release; dev-only via micromatch<-fast-glob under the shadcn, react-scan (react-doctor/deslop-js) and react-compiler-healthcheck CLIs; pnpm why braces --prod is empty, so it is not in the shipped bundle"
+id = "GHSA-gcqx-w48m-w2h4"
+ignoreUntil = 2026-11-27
+reason = "npm: deepmerge 4.3.1 prototype poisoning, no fixed release; dev-only via the shadcn CLI; the shipped app does not bundle it"
+
+# @hono/node-server and minimatch are fixed by overrides in app/pnpm-workspace.yaml, so they are no
+# longer ignored here: an ignore the lock no longer needs would hide a regression of the same id.
+
+# zod 3.25.76: memory DoS fixed only in 4.6.6, and no 3.x release carries the fix. In
+# app/pnpm-lock.yaml only, through shadcn (dev), which requires zod ^3.24.1. Forcing 4.6.7 onto it
+# with an override breaks the CLI outright (`shadcn --version` exits 1, `TypeError:
+# s.deepPartial is not a function`), so the ignore stands until a zod 3.x backport or a shadcn
+# release on zod 4 exists. The shipped app pins zod 4.6.7 exactly and imports only that copy.
+[[IgnoredVulns]]
+id = "GHSA-mrhx-c7xc-m3w5"
+ignoreUntil = 2026-11-20
+reason = "npm: zod 3.25.76 memory DoS, no 3.x fix (fixed only in 4.6.6); the override that would force 4.6.7 breaks the shadcn CLI (s.deepPartial is not a function on zod 4); dev-only via that CLI; the shipped app pins zod 4.6.7 exactly"

@@ -36,6 +36,7 @@ import {
   COMMENT_HEADING,
   commandNotice,
   newItems,
+  onPrivateCards,
   openQuestions,
   othersComments,
   privateNotice,
@@ -287,9 +288,12 @@ export function NoticesBridge({
       try {
         const board = await ctxRef.current.loadBoard();
         dropAnsweredQuestions(board);
+        // Known all the same, so a draft sent later raises nothing for what
+        // was written on it before.
+        const drafted = onPrivateCards(board);
         const open = openQuestions(board);
         for (const q of newItems(open, known, failedBeforeBaseline)) {
-          onQuestion(q, ctxRef);
+          if (!drafted.has(q.id)) onQuestion(q, ctxRef);
         }
         known = new Set(open.map((q) => q.id));
         // The first read that lands is the baseline even after a failed one:
@@ -298,7 +302,7 @@ export function NoticesBridge({
         // marks one written meanwhile.
         const comments = othersComments(board);
         for (const c of newItems(comments, knownComments, false)) {
-          onComment(c, ctxRef);
+          if (!drafted.has(c.id)) onComment(c, ctxRef);
         }
         knownComments = new Set(comments.map((c) => c.id));
       } catch (e) {

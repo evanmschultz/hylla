@@ -83,7 +83,7 @@ it before touching its subsystem.**
   DL-346, DL-348 items 1-10). THESE ARE THE FOUNDATION**; everything in the corpus stands on them.
   The model is the developer's own 2023 fenec/python_parser work and his 2025 PLAN.md (`d726cd0f`),
   vocabulary from Code-Craft / HCGS (Sounthiraraj et al., Cisco, arXiv:2504.08975) — credit both
-  wherever the model is described (DL-348). Read `docs/evidence/LSP_INGEST_ROOT_CAUSE_2026-09-17.md`
+  wherever the model is described (DL-348). Read DL-345 and DL-348 in `docs/MVP_DECISIONS_LOG.md`
   before touching ingest.
   1. Cross-file edges, including `calls`, come from the LANGUAGE SERVER, with tree-sitter. A code
      language whose server is not on the system is NOT ingested (a typed error names the server),
@@ -133,9 +133,14 @@ it before touching its subsystem.**
     assumes one engine's FTS5 or free-transaction semantics (SPEC INV-030). Production corpus
     adapters MUST expose vectors; ingest rejects a vector-less adapter before mutation.
 - **Versioning = REAL time-travel**: atomic window-closing `apply()`, typed temporal predicates,
-  forward-only ingest. `Snapshot` ≠ `Version` ≠ git hash, joined by a persisted mapping (DL-496
-  item 2). **"AT VERSION X" OF CODE IS THE EARLIEST GIT HASH CARRYING X**; a reconciliation tool
-  keeps the windows true (DL-496 item 3). `ArtifactRef{artifact_id,branch}` is mandatory; one db,
+  forward-only ingest. **VERSION, GIT AND SNAPSHOT ARE THREE SEPARATE AXES, EACH WITH ITS OWN
+  TOP-LEVEL INTEGER START AND END ON EVERY NODE AND EDGE, SO `<`, `<=`, `>`, `>=` AND `=` LOOK THEM UP
+  FAST (DL-754, amending DL-219; DL-496 item 3; DL-515):** version = packed semver; git = commit
+  ordinal; snapshot = a count of ingests. An open end is effectively infinity. One version holds many
+  snapshots and commits. **The code does not yet do this: today one pair holds the snapshot, and a
+  table holds the rest. That is a defect, never the design.** **"AT VERSION X" OF CODE IS THE EARLIEST
+  GIT HASH CARRYING X**; a reconciliation tool keeps the windows true (DL-496 item 3).
+  `ArtifactRef{artifact_id,branch}` is mandatory; one db,
   branch filterable, never a copy per branch.
   - **A QUERY CARRYING NO VERSION, SNAPSHOT OR GIT INFORMATION RETURNS ONLY OPEN WINDOWS** — on
     every surface.
@@ -300,11 +305,16 @@ what hosted CI does and does not run.
 - **WORK LANDS ON MAIN THROUGH ONE PULL REQUEST PER BATCH, NEVER A DIRECT PUSH (DL-675)**, merged
   only when green, through `land.py pr`. No route falls back to pushing main; hosted CI on the pull
   request is watched at its exact SHA (`docs/constitution/gate.md`, "LAND THROUGH A PULL REQUEST").
-- **THE LOCAL GATE IS LIGHT; THE PULL REQUEST'S CI RUNS THE HEAVY TIERS (DL-676).** **Until
-  release, a batch runs only the browser specs the gate map links to its changed paths, in WebKit;
-  the full set runs every night in hosted CI, and a red night is a card at once. Before MVP an
-  automated accessibility finding is a card, never a block. At release every pull request runs the
-  full set and accessibility findings block again (DL-732, amending DL-683).**
+- **UNTIL RELEASE, BOTH LOCAL CHECKPOINTS GATE THE MERGE (DL-768, amending DL-676 and
+  DL-741):** the recipe's exact-head PASS and `cargo xtask ci-job changed --base origin/main`'s
+  distinct completion receipt. Both must cover
+  the current resolved base and selected scope on a quiet tree. Selected job skips, shard variables
+  and package-narrowing overrides refuse merge proof. GitHub runs the dependency guard; `land.py pr`
+  waits only for required checks. Temporary ruling: [GitHub CI cut to almost nothing until release;
+  tests run on this Mac](hylla://card/ci-practically-nothing-2026-11-06). Restore hosted workflows
+  and required checks at [release step](hylla://card/release-turn-github-ci-back-on).
+  Before MVP an automated accessibility finding is a card, never a block. At release the full
+  browser set and accessibility checks block again (DL-732).
 - Quiet tree only. `GATE_TARGET` is ONE standing path, reused, never `mktemp -d` (DL-167), exported
   to every Cargo step including `xtask`; `PATH` starts with `$HOME/.cargo/bin`.
 - **`GATE_RESULT: PASS` with exit 0 is the ONLY pass.** Never `|| echo`, never pipe to `tail`.
@@ -329,7 +339,7 @@ Read `docs/constitution/quality.md` before judging a numeric target, planning ac
     stand-in has a tier against the real thing, and a gate RUNS it.
   - A test that cannot run reports SKIP, never PASS.
 - **G12 fresh-dogfood acceptance**: a NEW empty data dir, never reused state; legacy-DB deletion only
-  after the full identity preflight against `docs/fixtures/G12_LEGACY_DOGFOOD_DELETE.json`; prompts
+  after the full identity preflight against a reviewed deletion manifest for that file; prompts
   proven consumed; zero forbidden mutations.
 - **Performance**: bounded concurrency, cursor-drained reads, no unbounded fire-and-forget.
 - **Hardening**: capability-scoped hooks, fenced untrusted content, typed validation at every parse
@@ -352,6 +362,9 @@ Workflow design is Claude Code's own best practice (DL-355, DL-368). What is our
 
 - **EVERY WORKFLOW AGENT RUNS ON OPUS 5.5, EXCEPT A SIMPLE READ-ONLY TASK (DL-392)**: Sonnet only for
   a lookup, a count, or one known file; when unsure, Opus; never haiku or luna. Set in the dispatch.
+  **This line governs Anthropic (`-an`) agents. EVERY AGENT'S WORKERS INHERIT ITS OWN MODEL FAMILY
+  (DL-743)**: an `-oai` or `-ki` agent's workers run on its session route with NO model override,
+  each reporting the model it ran on and never claiming another. Checks: DL-690 item 2, DL-743 item 2.
 - **WORK THAT CAN BE WRONG EXPENSIVELY GETS A VERIFY STAGE**: a separate agent mutates the guarded
   code and confirms the guard fires. Findings are claims; uncertain = "not proven".
 - **A BOUNDED PASS SAYS WHAT IT DROPPED.**
@@ -363,7 +376,8 @@ Workflow design is Claude Code's own best practice (DL-355, DL-368). What is our
 - **A mutating agent works in its own lane and build dir** — never the live tree or another's lane.
 - **LANES POOL FREELY; HEAVY RUNS GO THROUGH THE ONE LOAD-AWARE QUEUE (DL-704, amending DL-431 and
   DL-600).** Builds, tests, real-app, simulator and e2e runs wait their turn in `lanes.py run`; its
-  threshold and admission are declared data. A front-end-only lane runs no cargo tests, after a check
+  threshold and admission are declared data. **The load limit is 76 (DL-755, amending DL-747)**;
+  72 only once every load fix has landed and load is still the limit. A front-end-only lane runs no cargo tests, after a check
   that no Rust file changed, and still proves itself on the real app and a simulator, seen.
 - **UNTIL MVP, SPEED FIRST (DL-436).** Each lane brings **every package it touches, whole,** up to
   DL-435 (DL-566); its independent check refuses a lane that leaves a stand-in for Hylla's own code

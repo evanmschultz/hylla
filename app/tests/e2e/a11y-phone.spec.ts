@@ -3,6 +3,7 @@ import path from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { boardDigest } from "../../src/lib/boardSync";
 import {
+  answerBoardDeliverySettings,
   answerCommands,
   BACKEND,
   SETTINGS_ROUTES,
@@ -19,6 +20,7 @@ import {
   selectionMark,
   tabStops,
 } from "./a11y-scan";
+import { shippedBoardSync } from "./board-sync-seed";
 import { phoneOrigin, stopPhoneVite } from "./phone-vite";
 import { pressOn } from "./press-on";
 import { expect, test } from "./strict-page";
@@ -287,6 +289,7 @@ async function openPhoneSettings(page: Page): Promise<void> {
     "plugin:store|length": 0,
     "plugin:store|has": false,
   });
+  await answerBoardDeliverySettings(page);
   const linked = await linkToBridge(page);
   await page.goto(`${origin}/`, { waitUntil: "load" });
   await page.waitForLoadState("networkidle");
@@ -597,7 +600,8 @@ const MARKUP_REFUSALS = {
 /**
  * The phone build's board over a link, every command answered in the page:
  * the desktop's with a card holding one picture, whose marked copy's save is
- * refused with `refusal` in the shape `attachment_save.rs` sends; the phone's
+ * refused with `refusal` in the shape `attachment_save.rs` sends, and no
+ * draft kept for it; the phone's
  * own markup commands as `mobile/src-tauri/src/markup.rs` answers, the native
  * drawing screen having kept one marked copy. A command nobody answers is recorded
  * and refused, and the caller fails on the list.
@@ -608,7 +612,7 @@ async function openPhoneMarkup(
 ): Promise<() => Promise<string[]>> {
   const origin = await phoneOrigin();
   await page.addInitScript(
-    ([folder, refused, digest]) => {
+    ([folder, refused, digest, boardSync]) => {
       // A 1x1 PNG, so the sheet draws the copy as the phone does.
       const png = new Uint8Array(
         (
@@ -741,7 +745,7 @@ async function openPhoneMarkup(
                 held: {},
               };
             case "hylla_board_sync_settings":
-              return { mark_poll_ms: 1000, archived_page_bytes: 262144 };
+              return boardSync;
             case "hylla_kanban_card":
               return { card: null, free_card: card };
             case "hylla_kanban_board_mark":
@@ -774,6 +778,12 @@ async function openPhoneMarkup(
             case "hylla_attachment_place":
             case "hylla_attachment_save":
               throw JSON.stringify(refused);
+            case "hylla_draft_get":
+              // No draft is kept for the card: `Option::None` from
+              // `hylla_fe_api::drafts::kanban_draft_get`. The sheet saves and
+              // clears none, so a save or clear reaching here fails as
+              // unanswered.
+              return null;
             case "markup_stage": {
               const head = options?.headers?.["hylla-markup"] ?? "{}";
               staged = { ...JSON.parse(head), copies: [] };
@@ -804,6 +814,7 @@ async function openPhoneMarkup(
       refusal,
       // The one card above, as the desktop's digest counts it.
       boardDigest([["hylla.work@main/card/shots", 0]]),
+      shippedBoardSync(),
     ] as const,
   );
   const linked = await linkToBridge(page);

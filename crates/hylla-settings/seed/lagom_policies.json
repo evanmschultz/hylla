@@ -1,5 +1,63 @@
 [
   {
+    "name": "board-agent",
+    "note": "A hand-launched board session: cards, the board and questions, no corpus. Mint it with --board-channel and --card-scope free.",
+    "policy": {
+      "lagom_policy": 1,
+      "default_presence": "drop",
+      "tools": {
+        "hylla_assignment_report": { "presence": "keep" },
+        "hylla_board_available": { "presence": "keep" },
+        "hylla_board_next": { "presence": "keep" },
+        "hylla_board_columns": { "presence": "keep" },
+        "hylla_board_entry_get": { "presence": "keep" },
+        "hylla_board_get": { "presence": "keep" },
+        "hylla_board_search": { "presence": "keep" },
+        "hylla_board_pending": { "presence": "keep" },
+        "hylla_card_ack_batch": { "presence": "keep" },
+        "hylla_card_ack": { "presence": "keep" },
+        "hylla_card_archive": { "presence": "keep", "args": { "archive_reach": { "pin": "own" } } },
+        "hylla_card_attach": { "presence": "keep" },
+        "hylla_card_children": { "presence": "keep" },
+        "hylla_card_comment": { "presence": "keep", "args": { "escalate": "forbid" } },
+        "hylla_card_create": { "presence": "keep" },
+        "hylla_card_get": { "presence": "keep" },
+        "hylla_card_history": { "presence": "keep" },
+        "hylla_card_move": { "presence": "keep" },
+        "hylla_question_answer": { "presence": "keep" },
+        "hylla_question_ask": { "presence": "keep" }
+      }
+    }
+  },
+  {
+    "name": "builder",
+    "note": "A hand-launched builder session: reads cards and the board, comments, creates, moves and attaches, no corpus. Mint it with --board-channel and --card-scope free.",
+    "policy": {
+      "lagom_policy": 1,
+      "default_presence": "drop",
+      "tools": {
+        "hylla_assignment_report": { "presence": "keep" },
+        "hylla_board_available": { "presence": "keep" },
+        "hylla_board_next": { "presence": "keep" },
+        "hylla_board_columns": { "presence": "keep" },
+        "hylla_board_entry_get": { "presence": "keep" },
+        "hylla_board_get": { "presence": "keep" },
+        "hylla_board_search": { "presence": "keep" },
+        "hylla_board_pending": { "presence": "keep" },
+        "hylla_card_ack_batch": { "presence": "keep" },
+        "hylla_card_ack": { "presence": "keep" },
+        "hylla_card_archive": { "presence": "keep", "args": { "archive_reach": { "pin": "own" } } },
+        "hylla_card_attach": { "presence": "keep" },
+        "hylla_card_children": { "presence": "keep" },
+        "hylla_card_comment": { "presence": "keep", "args": { "escalate": "forbid" } },
+        "hylla_card_create": { "presence": "keep" },
+        "hylla_card_get": { "presence": "keep" },
+        "hylla_card_history": { "presence": "keep" },
+        "hylla_card_move": { "presence": "keep" }
+      }
+    }
+  },
+  {
     "name": "concept",
     "note": "One concept agent. Keeps only hylla_submit_concepts; the mint pins its artifact and branch.",
     "policy": {
@@ -150,6 +208,8 @@
             "override": "Searches the board in one call: by column, state, keyword, and by meaning while board embeddings are on."
           }
         },
+        "hylla_board_pending": { "presence": "keep" },
+        "hylla_card_ack_batch": { "presence": "keep" },
         "hylla_card_ack": {
           "presence": "keep",
           "description": {
@@ -187,7 +247,7 @@
         "hylla_card_edit": {
           "presence": "keep",
           "description": {
-            "override": "Changes a board card's title or text; the earlier text stays in its history. links replaces the card's links, and omitted keeps them: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link is a tag for someone already on the card and sends nothing; a card may link itself, by the card_id hylla_board_get returns."
+            "override": "Changes a board card's title or text; the earlier text stays in its history. Only the card's author, or an editor the card names, changes its title and text; anyone else is refused and adds a comment instead, and nobody but the person changes the person's own cards. editors, on its own, sets who besides the author may edit: only the author names editors, and an editor cannot name more. links replaces the card's links, and omitted keeps them: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link is a tag for someone already on the card and sends nothing; a card may link itself, by the card_id hylla_board_get returns."
           }
         },
         "hylla_card_get": {
@@ -197,7 +257,7 @@
         "hylla_card_history": {
           "presence": "keep",
           "description": {
-            "override": "Every stored version of a board card, oldest first."
+            "override": "Orch-only: a board card's stored versions, oldest first, with who wrote each and the write it was made at. A version whose column is private is left out whole, and withheld counts what this read left out. Privacy is the column's flag read now: a column made public later shows its old versions, and withheld 0 does not mean nothing private was ever written."
           }
         },
         "hylla_card_move": {
@@ -218,6 +278,27 @@
             "override": "Puts a board card under another card, or takes it out with parent_card_key \"\"; only the parent link changes, and a loop is refused."
           }
         },
+        "hylla_assignment_set": {
+          "presence": "keep",
+          "description": {
+            "override": "Writes who answers for and who does one duty on a card, its queue place, declared state and blockers. The row alone touches nothing of the card; a write that hands work over adds one addressed line, which raises the card in its column as any comment does. An unknown assignee or a stale version is refused. An approval is a hold, and only the queue's holds_by lifts it; a question blocker means only wait until answered. A write as holds_by needs a serve started with --board-channel under that name, and any other serve is refused as holder-not-bound. Reassigning started work is your own explicit act: the old assignee's late report is refused and, when the queue declares the assigned event, a line tells them to stop, but nothing proves they stopped. The queue's holder alone also writes by close_handle, from hidden_rows in hylla_board_holes, to finish a row out of sight, and by repair_row to finish a row that cannot be read; each takes author and a state that finishes it and no other argument. A repair can blank a row only a newer build can read: its old bytes stay closed, and no tool restores them."
+          }
+        },
+        "hylla_board_holes": {
+          "presence": "keep",
+          "description": {
+            "override": "Reads every queue defect, without a cap, and writes nothing to the board. Each row is one named state with its source and who to escalate to. What could not be observed goes in unknown_evidence, never assumed. A private card gives no row and no count. The one exception is hidden_rows, for the queue's holder on a serve holding that name: each unfinished row on a deleted card it may not see, by kind and close_handle, which hylla_assignment_set takes. Any other serve gets it empty, with hidden_rows_withheld true."
+          }
+        },
+        "hylla_board_queue": {
+          "presence": "keep",
+          "description": {
+            "override": "Reads the whole queue as you may see it, one row per duty, each pinned to the card's exact version, and writes nothing to the board. Hidden duties are neither named nor counted, so a full read is bounded by your sight. limit and cursor page it at one pin; a cut is reported as truncated."
+          }
+        },
+        "hylla_assignment_report": { "presence": "keep" },
+        "hylla_board_available": { "presence": "keep" },
+        "hylla_board_next": { "presence": "keep" },
         "hylla_card_style": {
           "presence": "keep",
           "description": {
@@ -317,6 +398,37 @@
           "presence": "drop",
           "description": "passthrough"
         }
+      }
+    }
+  },
+  {
+    "name": "planner",
+    "note": "A hand-launched planner session: the board-agent set plus card edits, no corpus. Mint it with --board-channel and --card-scope free.",
+    "policy": {
+      "lagom_policy": 1,
+      "default_presence": "drop",
+      "tools": {
+        "hylla_assignment_report": { "presence": "keep" },
+        "hylla_board_available": { "presence": "keep" },
+        "hylla_board_next": { "presence": "keep" },
+        "hylla_board_columns": { "presence": "keep" },
+        "hylla_board_entry_get": { "presence": "keep" },
+        "hylla_board_get": { "presence": "keep" },
+        "hylla_board_search": { "presence": "keep" },
+        "hylla_board_pending": { "presence": "keep" },
+        "hylla_card_ack_batch": { "presence": "keep" },
+        "hylla_card_ack": { "presence": "keep" },
+        "hylla_card_archive": { "presence": "keep", "args": { "archive_reach": { "pin": "own" } } },
+        "hylla_card_attach": { "presence": "keep" },
+        "hylla_card_children": { "presence": "keep" },
+        "hylla_card_comment": { "presence": "keep", "args": { "escalate": "forbid" } },
+        "hylla_card_create": { "presence": "keep" },
+        "hylla_card_edit": { "presence": "keep" },
+        "hylla_card_get": { "presence": "keep" },
+        "hylla_card_history": { "presence": "keep" },
+        "hylla_card_move": { "presence": "keep" },
+        "hylla_question_answer": { "presence": "keep" },
+        "hylla_question_ask": { "presence": "keep" }
       }
     }
   },
@@ -458,6 +570,8 @@
             "override": "Reads one comment, question, answer or outcome on this step's card by its id (entry_id); related entries by id only."
           }
         },
+        "hylla_board_pending": { "presence": "keep" },
+        "hylla_card_ack_batch": { "presence": "keep" },
         "hylla_card_ack": {
           "presence": "keep",
           "description": {

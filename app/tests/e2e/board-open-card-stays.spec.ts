@@ -1,6 +1,6 @@
-import { expect, type Locator, type Page, test } from "@playwright/test";
 import { openCardHeader, openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
+import { expect, type Locator, type Page, test } from "./protocol-capture";
 import { workWrite, workWrites } from "./work-writes";
 
 /**
@@ -77,6 +77,27 @@ function readCard(key: string): {
   return workWrite("hylla_card_get", { card_id: key }) as ReturnType<
     typeof readCard
   >;
+}
+
+function deleteCard(card: Minted): void {
+  const read = readCard(card.key);
+  workWrites([
+    [
+      "hylla_card_delete",
+      {
+        card_key: card.key,
+        version: read.version,
+        thread: [
+          ...read.comments.map((c) => c.node_id),
+          ...read.outcomes.map((o) => o.node_id),
+          ...read.questions.flatMap((q) => [
+            q.node_id,
+            ...q.answers.map((a) => a.node_id),
+          ]),
+        ],
+      },
+    ],
+  ]);
 }
 
 test.describe("an open card stays open (live devserver)", () => {
@@ -205,34 +226,64 @@ test.describe("an open card stays open (live devserver)", () => {
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
 
+  test("a reply already in flight when its card is deleted is refused and keeps the text", async ({
+    page,
+  }, testInfo) => {
+    const card = mint(testInfo.project.name, "deleted-in-flight");
+    const { detail, box } = await openAndType(page, card);
+    const send = detail.getByRole("button", { name: "Send reply" });
+    await expect(send).toBeEnabled();
+    let attempted = 0;
+    await page.route("**/card_answer", async (route) => {
+      attempted += 1;
+      // The browser has sent, but the real server has not received the reply.
+      deleteCard(card);
+      await route.continue();
+    });
+    await send.click();
+    const gone = page.getByRole("alertdialog", {
+      name: "This card is no longer on the board",
+    });
+    await expect(gone).toBeVisible();
+    await gone.getByRole("button", { name: "Keep it open" }).click();
+    const refused = detail.locator('[role="alert"][data-tone="error"]');
+    await expect(refused).toContainText("Reply refused");
+    await expect(refused).toContainText(`no card "${card.nodeId}"`);
+    await expect(box).toHaveValue(TYPED);
+    const item = detail.getByRole("listitem", { name: HEADLINE });
+    await expect(item).toHaveAttribute("data-question-open", "true");
+    await expect(item.getByRole("list", { name: "Replies" })).toHaveCount(0);
+    await expect(detail.getByTestId("kanban-answer-status")).toHaveText("");
+    expect(attempted).toBe(1);
+    await page.screenshot({
+      path: testInfo.outputPath(
+        `card-deleted-in-flight-refused-${testInfo.project.name}.png`,
+      ),
+    });
+  });
+
   for (const how of ["archived", "deleted"] as const) {
     test(`a card ${how} by someone else stays open, says so, and keeps the typed text`, async ({
       page,
     }, testInfo) => {
       const card = mint(testInfo.project.name, how);
+      const saved = page.waitForResponse(async (response) => {
+        if (
+          !response.url().endsWith("/draft_save") ||
+          response.request().postDataJSON()?.question_id !== card.questionId ||
+          response.request().postDataJSON()?.text !== TYPED
+        )
+          return false;
+        return (await response.json()).outcome === "saved";
+      });
       const { detail } = await openAndType(page, card);
+      // A saved draft removed by deletion must be reconciled on the next read.
+      await saved;
 
       if (how === "archived") {
         workWrite("hylla_card_archive", { card_key: card.key, author: ORCH });
       } else {
-        const read = readCard(card.key);
-        workWrites([
-          [
-            "hylla_card_delete",
-            {
-              card_key: card.key,
-              version: read.version,
-              thread: [
-                ...read.comments.map((c) => c.node_id),
-                ...read.outcomes.map((o) => o.node_id),
-                ...read.questions.flatMap((q) => [
-                  q.node_id,
-                  ...q.answers.map((a) => a.node_id),
-                ]),
-              ],
-            },
-          ],
-        ]);
+        deleteCard(card);
       }
       // Off the board for everyone else.
       await expect(
@@ -272,18 +323,18 @@ test.describe("an open card stays open (live devserver)", () => {
       });
       await expect(box).toHaveValue(TYPED);
 
-      // What the notice says a reply does is what the desktop then does
-      // with one: an archived card's question takes it, a deleted card's
-      // does not.
-      await expect(notice).toContainText("You can still send a reply.");
-      await expect(notice).toContainText("An archived card saves it.");
       await expect(notice).toContainText(
-        "A deleted card refuses it, and your text stays here.",
+        "An archived card can still save a reply.",
       );
-      await expect(notice).not.toContainText("is refused");
-      await detail.getByRole("button", { name: "Send reply" }).click();
+      await expect(notice).toContainText(
+        "A deleted card cannot. Your text stays here.",
+      );
+      await expect(notice).not.toContainText("You can still send");
+      const send = detail.getByRole("button", { name: "Send reply" });
       const item = detail.getByRole("listitem", { name: HEADLINE });
       if (how === "archived") {
+        await expect(send).toBeEnabled();
+        await send.click();
         await expect(detail.getByTestId("kanban-answer-status")).toHaveText(
           "Reply saved.",
         );
@@ -301,18 +352,56 @@ test.describe("an open card stays open (live devserver)", () => {
         await expect(notice).not.toContainText("You can still send");
         await expect(page.locator('[role="alert"]')).toHaveCount(0);
       } else {
-        const refused = detail.locator('[role="alert"][data-tone="error"]');
-        await expect(refused).toContainText("Reply refused");
-        await expect(refused).toContainText(`no card "${card.nodeId}"`);
+        await expect(detail.getByTestId("draft-card-gone")).toBeVisible();
+        await expect(send).toHaveAttribute("aria-disabled", "true");
+        // The held reason leads; the shortcut hint shares the description.
+        await expect(send).toHaveAccessibleDescription(
+          /^This card was deleted, so nothing can be sent to it\./,
+        );
+        const attempted: string[] = [];
+        page.on("request", (request) => {
+          if (request.url().endsWith("/card_answer"))
+            attempted.push(request.url());
+        });
+        // A real keyboard shortcut must respect the same hold as the button.
+        await box.press("Control+Enter");
+        await box.press("Meta+Enter");
+        // The held button stays focusable; keyboard activation must not send.
+        await send.focus();
+        for (const key of ["Enter", "Space"]) {
+          await expect(send).toBeFocused();
+          await page.keyboard.press(key);
+          await expect(detail).toBeVisible();
+          await expect(notice).toBeVisible();
+          await expect(detail.getByTestId("draft-card-gone")).toBeVisible();
+          await expect(box).toHaveValue(TYPED);
+          expect(attempted).toEqual([]);
+        }
         await expect(box).toHaveValue(TYPED);
         await expect(item).toHaveAttribute("data-question-open", "true");
+        await expect(item.getByRole("list", { name: "Replies" })).toHaveCount(
+          0,
+        );
         await expect(detail.getByTestId("kanban-answer-status")).toHaveText("");
+        await expect(
+          detail.locator('[role="alert"][data-tone="error"]'),
+        ).toHaveCount(0);
+        expect(attempted).toEqual([]);
       }
       await page.screenshot({
         path: testInfo.outputPath(
-          `card-${how}-answer-sent-${testInfo.project.name}.png`,
+          `card-${how}-answer-${how === "archived" ? "sent" : "held"}-${testInfo.project.name}.png`,
         ),
       });
+      if (how === "deleted") {
+        const key = `hylla:field-draft:board-answer:${encodeURIComponent(card.nodeId)}:${encodeURIComponent(card.questionId)}`;
+        await page.reload();
+        // A deleted card cannot be reopened from the board. Its local words
+        // must survive reload even though the board no longer holds a draft.
+        expect(
+          await page.evaluate((key) => localStorage.getItem(key), key),
+        ).toBe(TYPED);
+      }
     });
   }
 });
