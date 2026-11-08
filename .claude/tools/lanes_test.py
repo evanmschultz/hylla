@@ -113,7 +113,23 @@ def make_case(name):
     git("commit", "-q", "-m", "feat(x): crates", cwd=repo)
     reap.init_root(root, repo=repo)
     os.environ[reap.SCRATCH_VAR] = root
+    # `new` refuses on an undeclared cap; only the cap cases make it bind.
+    declare_lane_cap(root, 1000, 1)
     return repo, root
+
+
+# The declared lane cap's own file, beside the run policy and never inside it: an older lanes.py
+# refuses any key it does not know in the policy.
+LANE_CAP_FILE = ".hylla-lane-cap.json"
+
+
+def declare_lane_cap(root, cap, floor):
+    write(os.path.join(root, LANE_CAP_FILE), json.dumps({"lane_cap": cap, "lane_cap_floor": floor}))
+
+
+def read_lane_cap(root):
+    with open(os.path.join(root, LANE_CAP_FILE)) as fh:
+        return json.load(fh)
 
 
 def attempt(fn):
@@ -681,6 +697,8 @@ def make_baked_case(name):
     git("commit", "-q", "-m", "feat(x): baked", cwd=repo)
     reap.init_root(root, repo=repo)
     os.environ[reap.SCRATCH_VAR] = root
+    # `new` refuses an undeclared cap; this case tests baked paths, so the cap is set out of reach.
+    declare_lane_cap(root, 1000, 1)
     return repo, root
 
 
@@ -1358,7 +1376,8 @@ def _foreign_lane_case(bage, home, root):
     owner, why = reap.read_lane_owner(target)
     if why or owner != {"repo": os.path.realpath(bage), "job": "speed"}:
         fail(f"the lane's build dir is not stamped with its owner: {owner} {why}")
-    left = sorted(n for n in os.listdir(root) if n != reap.MARKER)
+    # The marker and the declared lane cap are the case's own setup, never a mint's leftovers.
+    left = sorted(n for n in os.listdir(root) if n not in (reap.MARKER, LANE_CAP_FILE))
     if left != ["bage-gate-lane-speed"]:
         fail(f"a foreign lane left more than its one build dir in the root (no seed, no mint): {left}")
     if "bage-gate-lane-speed" not in out or "cold" not in out or "-tauri" in out \
@@ -1436,7 +1455,8 @@ def new_inside_another_repository_names_it():
                 fail(f"`new` with no --repo inside {where} was not refused naming bage: {rc!r}\n{out}")
         if state() != before:
             fail("a refused `new` still changed a repository's worktrees or branches")
-        left = sorted(n for n in os.listdir(root) if n != reap.MARKER)
+        # The marker and the declared lane cap are the case's own setup, never a mint's leftovers.
+        left = sorted(n for n in os.listdir(root) if n not in (reap.MARKER, LANE_CAP_FILE))
         if left or os.path.lexists(lanes._lane_path(home, "readywait")):
             fail(f"a refused `new` left a lane or build dir: {left}")
         for where in (home, root):
@@ -3501,6 +3521,407 @@ def new_refuses_over_unaccounted_work():
             fail(f"`env first` did not renew the lane's lease ({rc!r})")
     finally:
         reap.REPO = saved
+
+
+def cli_exit(argv):
+    """(exit code, SystemExit or error raised, stdout, stderr) of `lanes.main(argv)`. An argparse
+    refusal (an unknown verb or flag) is a SystemExit, which `cli` would let end the whole run."""
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            rc = lanes.main(argv)
+        except SystemExit as e:
+            rc = e
+        except Exception as e:  # noqa: BLE001 - the case asserts on it
+            rc = e
+    return rc, out.getvalue(), err.getvalue()
+
+
+def commit_at(lane, name, stamp):
+    """One commit in `lane` dated `stamp`, so lanes order by their last commit as a case needs.
+    No hooks: a lease hook would renew a lease the case lapses on purpose."""
+    git("config", "user.email", "t@t", cwd=lane)
+    git("config", "user.name", "t", cwd=lane)
+    write(f"{lane}/notes/{name}.txt", f"{name}\n")
+    git("add", "-A", cwd=lane)
+    date = f"@{int(stamp)} +0000"
+    p = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m",
+                        f"feat(x): {name}"], cwd=lane, capture_output=True, text=True,
+                       env={**os.environ, "GIT_AUTHOR_DATE": date, "GIT_COMMITTER_DATE": date})
+    if p.returncode:
+        raise AssertionError(f"commit in {lane}: {p.stderr}")
+
+
+def left_nothing(repo, root, job):
+    """Why a refused mint of `job` still left something, or None."""
+    import worktrees
+    if os.path.lexists(lanes._lane_path(repo, job)):
+        return "a worktree"
+    if os.path.lexists(lanes.lane_target(root, job, "workspace")):
+        return "a build dir"
+    if git("branch", "--list", worktrees.BRANCH_PREFIX + job, cwd=repo).strip():
+        return "a branch"
+    if job in worktrees.lane_config(repo):
+        return "a recorded disposition"
+    return None
+
+
+def new_refuses_at_the_declared_lane_cap():
+    """At the declared cap `new` refuses, naming the cap, the live count and the oldest live lanes
+    first as the ones to land, and leaves nothing behind; a raised cap mints."""
+    repo, root = make_case("lanecap")
+    rc, out, err = cli_exit(["queue", "--lane-cap", "2", "--lane-cap-floor", "1"])
+    if rc != 0:
+        return fail(f"`lanes.py queue --lane-cap 2 --lane-cap-floor 1` did not declare the cap: "
+                    f"{rc!r} {err[-300:]}")
+    now = time.time()
+    older, _ = new(repo, "capolder", [], root, pnpm=False)
+    commit_at(older, "capolder", now - 3 * 86400)
+    newer, _ = new(repo, "capnewer", [], root, pnpm=False)
+    commit_at(newer, "capnewer", now - 3600)
+    _, err = attempt(lambda: new(repo, "capthird", [], root, pnpm=False))
+    text = str(err)
+    if not isinstance(err, lanes.LaneError):
+        fail(f"new minted a third lane at a declared cap of 2 ({err!r})")
+    else:
+        for want in ("cap 2", "2 live", "capolder", "capnewer"):
+            if want not in text:
+                fail(f"the cap refusal does not say {want!r}:\n{text}")
+        if "capolder" in text and "capnewer" in text \
+                and text.index("capolder") > text.index("capnewer"):
+            fail(f"the cap refusal does not name the oldest live lane first:\n{text}")
+    what = left_nothing(repo, root, "capthird")
+    if what:
+        fail(f"a mint refused at the cap left {what}")
+    rc, _, err = cli_exit(["queue", "--lane-cap", "3"])
+    if rc != 0:
+        return fail(f"`lanes.py queue --lane-cap 3` did not raise the cap: {rc!r} {err[-300:]}")
+    third, err = attempt(lambda: new(repo, "capthird", [], root, pnpm=False))
+    if err is not None or not os.path.isdir(third[0]):
+        fail(f"control: a raised cap of 3 did not mint the third lane ({err!r})")
+
+
+def lane_cap_undeclared_refuses_new_naming_the_setter():
+    """No cap file is no cap: `new` refuses, naming the setter, and mints once it is declared."""
+    repo, root = make_case("capunset")
+    os.unlink(os.path.join(root, LANE_CAP_FILE))
+    _, err = attempt(lambda: new(repo, "capunset", [], root, pnpm=False))
+    if not isinstance(err, lanes.LaneError) or "lanes.py queue --lane-cap" not in str(err):
+        fail(f"new with no declared lane cap did not refuse naming `lanes.py queue --lane-cap` "
+             f"({err!r})")
+    what = left_nothing(repo, root, "capunset")
+    if what:
+        fail(f"a mint refused for an undeclared cap left {what}")
+    rc, _, stderr = cli_exit(["queue", "--lane-cap", "2", "--lane-cap-floor", "1"])
+    if rc != 0:
+        return fail(f"`lanes.py queue --lane-cap 2 --lane-cap-floor 1` refused: {rc!r} "
+                    f"{stderr[-300:]}")
+    if not os.path.isfile(os.path.join(root, LANE_CAP_FILE)):
+        return fail(f"the setter wrote no {LANE_CAP_FILE}")
+    lane, err = attempt(lambda: new(repo, "capunset", [], root, pnpm=False))
+    if err is not None:
+        fail(f"control: new refused once the cap was declared ({err!r})")
+
+
+def lane_cap_rejects_bad_values_and_round_trips():
+    """The setter takes only positive integers with floor <= cap; a bad file refuses `new` naming
+    it; a good value reads back exactly and shows in `queue`; the run policy and run queue files
+    are never touched."""
+    repo, root = make_case("capvalues")
+    rc, _, stderr = cli_exit(["queue"])
+    if rc != 0:
+        return fail(f"control: `lanes.py queue` failed on a fresh root: {rc!r} {stderr[-300:]}")
+    kept_files = {}
+    for name in (lanes.QUEUE_POLICY, lanes.QUEUE_STATE):
+        with open(os.path.join(root, name), "rb") as fh:
+            kept_files[name] = fh.read()
+    rc, out, stderr = cli_exit(["queue", "--lane-cap", "4", "--lane-cap-floor", "2"])
+    if rc != 0:
+        return fail(f"`lanes.py queue --lane-cap 4 --lane-cap-floor 2` refused: {rc!r} "
+                    f"{stderr[-300:]}")
+    if read_lane_cap(root) != {"lane_cap": 4, "lane_cap_floor": 2}:
+        fail(f"the cap did not read back as declared: {read_lane_cap(root)}")
+    shown = [line for line in out.splitlines() if line.startswith("queue lane cap:")]
+    if len(shown) != 1 or "4" not in shown[0] or "2" not in shown[0]:
+        fail(f"`lanes.py queue` did not show one `queue lane cap:` line with 4 and 2:\n{out}")
+    for argv in (["--lane-cap", "3"], ["--lane-cap-floor", "3"]):
+        rc, _, stderr = cli_exit(["queue", *argv])
+        if rc != 0:
+            fail(f"`lanes.py queue {' '.join(argv)}` refused: {rc!r} {stderr[-300:]}")
+    if read_lane_cap(root) != {"lane_cap": 3, "lane_cap_floor": 3}:
+        fail(f"one flag at a time did not keep the other value: {read_lane_cap(root)}")
+    with open(os.path.join(root, LANE_CAP_FILE), "rb") as fh:
+        good = fh.read()
+    for argv in (["--lane-cap", "0"], ["--lane-cap", "-1"], ["--lane-cap", "1.5"],
+                 ["--lane-cap", "true"], ["--lane-cap", "two"], ["--lane-cap-floor", "0"],
+                 ["--lane-cap-floor", "4"], ["--lane-cap", "2"],
+                 ["--lane-cap", "2", "--lane-cap-floor", "5"]):
+        rc, _, _ = cli_exit(["queue", *argv])
+        with open(os.path.join(root, LANE_CAP_FILE), "rb") as fh:
+            now_bytes = fh.read()
+        if rc == 0 or now_bytes != good:
+            fail(f"`lanes.py queue {' '.join(argv)}` was taken ({rc!r}, file now {now_bytes!r})")
+        # A non-integer is argparse's to reject; an integer out of range is the setter's, and its
+        # refusal must name the file so the user knows which declaration was refused.
+        if argv[1] not in ("1.5", "true", "two") \
+                and (not isinstance(rc, lanes.LaneError) or LANE_CAP_FILE not in str(rc)):
+            fail(f"`lanes.py queue {' '.join(argv)}` was not refused naming {LANE_CAP_FILE} "
+                 f"({rc!r})")
+    for name, before in kept_files.items():
+        with open(os.path.join(root, name), "rb") as fh:
+            if fh.read() != before:
+                fail(f"setting the lane cap rewrote {name}")
+    for bad in ({"lane_cap": 0, "lane_cap_floor": 1}, {"lane_cap": -1, "lane_cap_floor": 1},
+                {"lane_cap": 1.5, "lane_cap_floor": 1}, {"lane_cap": True, "lane_cap_floor": 1},
+                {"lane_cap": "2", "lane_cap_floor": 1}, {"lane_cap": 2, "lane_cap_floor": 0},
+                {"lane_cap": 2, "lane_cap_floor": 3}, {"lane_cap": 2},
+                {"lane_cap": 2, "lane_cap_floor": 1, "extra": 1}, [2, 1], "garbled{"):
+        write(os.path.join(root, LANE_CAP_FILE), bad if isinstance(bad, str) else json.dumps(bad))
+        _, err = attempt(lambda: new(repo, "capbad", [], root, pnpm=False))
+        if not isinstance(err, lanes.LaneError) or LANE_CAP_FILE not in str(err):
+            fail(f"new took the cap file {bad!r} without refusing naming {LANE_CAP_FILE} "
+                 f"({err!r})")
+        what = left_nothing(repo, root, "capbad")
+        if what:
+            fail(f"a mint refused for the cap file {bad!r} left {what}")
+            break
+
+
+def kept_and_merged_unleased_lanes_do_not_count_toward_the_cap():
+    """A live lane is registered, unmerged or on a live lease, and not kept. A kept lane and a
+    merged lane whose lease lapsed are not counted; a fresh leased lane with no commits is."""
+    import worktrees
+    repo, root = make_case("capcount")
+    declare_lane_cap(root, 2, 1)
+    now = time.time()
+    kept, _ = new(repo, "capkept", [], root, pnpm=False)
+    commit_at(kept, "capkept", now - 2 * 86400)
+    worktrees.keep(repo, "capkept", "card-k", "DL-1 item 1")
+    merged, _ = new(repo, "capmerged", [], root, pnpm=False)
+    commit_at(merged, "capmerged", now - 86400)
+    git("-c", "core.hooksPath=/dev/null", "merge", "--no-ff", "-q", "work/capmerged",
+        "-m", "merge: capmerged", cwd=repo)
+    worktrees.renew(repo, "capmerged", now=now - 48 * 3600)
+    fresh, err = attempt(lambda: new(repo, "capfresh", [], root, pnpm=False))
+    if err is not None:
+        return fail(f"a kept lane or a merged lane with a lapsed lease counted toward a cap of 2 "
+                    f"({err!r})")
+    fourth, err = attempt(lambda: new(repo, "capfourth", [], root, pnpm=False))
+    if err is not None:
+        return fail(f"with one live lane under a cap of 2 the next mint refused ({err!r})")
+    _, err = attempt(lambda: new(repo, "capfifth", [], root, pnpm=False))
+    text = str(err)
+    if not isinstance(err, lanes.LaneError):
+        return fail(f"a fresh leased lane with no commits did not count: a third live lane "
+                    f"minted at a cap of 2 ({err!r})")
+    if "2 live" not in text or "capfresh" not in text:
+        fail(f"the refusal does not count the fresh leased lane as live:\n{text}")
+    for absent in ("capkept", "capmerged"):
+        if absent in text:
+            fail(f"the refusal names {absent}, which does not count:\n{text}")
+    what = left_nothing(repo, root, "capfifth")
+    if what:
+        fail(f"a mint refused at the cap left {what}")
+
+
+def cap_is_rechecked_under_the_worktrees_lock():
+    """Two mints at cap-1: exactly one mints. `new` takes the worktrees lock twice; the first mint
+    is held between the two sections while the second mints to the end. Only a count taken in the
+    section that adds the worktree sees the second lane; a count taken earlier lets both through."""
+    import threading
+    repo, root = make_case("caprace")
+    declare_lane_cap(root, 2, 1)
+    new(repo, "racebase", [], root, pnpm=False)
+    paused, resume = threading.Event(), threading.Event()
+    real_install_hooks = lanes.install_hooks
+    got = {}
+
+    # `install_hooks` runs after the first lock section and before the second, holding no lock,
+    # so the held mint has passed any early count but not yet the one that must refuse it.
+    def held(*args, **kw):
+        if threading.current_thread() is first:
+            paused.set()
+            resume.wait(60)
+        return real_install_hooks(*args, **kw)
+
+    def mint(job):
+        got[job] = attempt(lambda: new(repo, job, [], root, pnpm=False))
+
+    first = threading.Thread(target=mint, args=("racefirst",))
+    lanes.install_hooks = held
+    try:
+        first.start()
+        if not paused.wait(30):
+            got["racesecond"] = (None, AssertionError("the first mint never passed its first lock"))
+        else:
+            mint("racesecond")
+        resume.set()
+        first.join(120)
+    finally:
+        resume.set()
+        lanes.install_hooks = real_install_hooks
+    if first.is_alive():
+        return fail("the held mint did not finish")
+    minted = [job for job in ("racefirst", "racesecond")
+              if os.path.isdir(lanes._lane_path(repo, job))]
+    if minted != ["racesecond"]:
+        fail(f"two mints at cap-1 minted {minted}, not exactly the unheld one: {got}")
+    err = got.get("racefirst", (None, None))[1]
+    if not isinstance(err, lanes.LaneError) or "cap 2" not in str(err):
+        fail(f"the held mint was not refused at the cap in the worktree-adding lock ({err!r})")
+    what = left_nothing(repo, root, "racefirst")
+    if what:
+        fail(f"the held mint refused at the cap left {what}")
+
+
+def foreign_new_is_not_capped():
+    """Another repository's lane is outside the cap: with this repository at its cap, `new` here
+    refuses and a foreign lane still mints."""
+    bage, home, root = make_foreign_case("capforeign")
+    declare_lane_cap(root, 1, 1)
+    new(home, "caphome", [], root, pnpm=False)
+    _, err = attempt(lambda: new(home, "caphome2", [], root, pnpm=False))
+    if not isinstance(err, lanes.LaneError):
+        fail(f"control: a home lane minted over a cap of 1 ({err!r})")
+    lane, err = attempt(lambda: lanes.new_foreign(bage, "capforeign", root=root,
+                                                  owner=os.getpid(), home=home,
+                                                  card="test-card"))
+    if err is not None:
+        fail(f"a foreign lane was refused by this repository's cap ({err!r})")
+
+
+def note_records_owner_and_next_and_new_owner_flag_records_owner():
+    """`new --owner <session>` records the lane's owner; `note` records or replaces its owner and
+    next step, each flag alone leaving the other as it was."""
+    import worktrees
+    repo, root = make_case("capnote")
+    saved, reap.REPO = reap.REPO, repo
+    try:
+        rc, out, err = cli_exit(["--repo", repo, "new", "noted", "--docs", "--card", "test-card",
+                                 "--owner-pid", str(os.getpid()), "--owner", "orch"])
+        if rc != 0:
+            return fail(f"`lanes.py new --owner orch` refused: {rc!r} {err[-300:]}")
+        conf = worktrees.lane_config(repo).get("noted", {})
+        if conf.get("owner") != "orch":
+            fail(f"`new --owner orch` did not record lane.noted.owner: {conf}")
+        if conf.get("card") != "test-card":
+            fail(f"`new --owner` lost the card the mint records: {conf}")
+        steps = ((["--next", "land after the review"], {"owner": "orch",
+                                                        "next": "land after the review"}),
+                 (["--owner", "b-d1"], {"owner": "b-d1", "next": "land after the review"}),
+                 (["--owner", "orch", "--next", "rebase on main"],
+                  {"owner": "orch", "next": "rebase on main"}))
+        for argv, want in steps:
+            rc, _, err = cli_exit(["--repo", repo, "note", "noted", *argv])
+            if rc != 0:
+                fail(f"`lanes.py note noted {' '.join(argv)}` refused: {rc!r} {err[-300:]}")
+                continue
+            conf = worktrees.lane_config(repo).get("noted", {})
+            got = {k: conf.get(k) for k in want}
+            if got != want:
+                fail(f"`note noted {' '.join(argv)}` recorded {got}, not {want}")
+    finally:
+        reap.REPO = saved
+
+
+def board_lane_blocks(text, jobs):
+    """{job: its lines}, in the order printed: a lane's block starts at the first line naming it
+    and ends where another lane's starts or at a cap or kept line that names no lane."""
+    blocks, current = {}, None
+    for line in text.splitlines():
+        named = [job for job in jobs if re.search(rf"\b{re.escape(job)}\b", line)]
+        if not named and ("of cap" in line or "kept" in line.lower()):
+            current = None
+        elif named and named[0] not in blocks:
+            current = named[0]
+            blocks[current] = []
+        if current is not None:
+            blocks[current].append(line)
+    return {job: "\n".join(lines) for job, lines in blocks.items()}
+
+
+def board_lists_live_lanes_in_priority_order_with_every_field():
+    """`lanes.py board` lists every live lane, highest queue priority first, then oldest last
+    commit, each with its branch, card, owner, ahead and behind main, last commit age, runs
+    running and waiting, and next step; "none recorded" where nothing is; a kept lane only in the
+    kept count; the cap line."""
+    import worktrees
+    repo, root = make_case("capboard")
+    declare_lane_cap(root, 5, 2)
+    now = time.time()
+    oldest, _ = new(repo, "boardold", [], root, pnpm=False, card="card-old")
+    commit_at(oldest, "boardold", now - 3 * 86400 - 600)
+    worktrees._set(repo, "boardold", "owner", "orch")
+    worktrees._set(repo, "boardold", "next", "land after the review")
+    urgent, _ = new(repo, "boardhot", [], root, pnpm=False, card="card-hot")
+    commit_at(urgent, "boardhot", now - 2 * 3600)
+    young, _ = new(repo, "boardyoung", [], root, pnpm=False, card="card-young")
+    commit_at(young, "boardyoung", now - 86400 - 600)
+    worktrees._set(repo, "boardyoung", "owner", "b-d1")
+    worktrees._set(repo, "boardyoung", "next", "write the tests")
+    kept, _ = new(repo, "boardkept", [], root, pnpm=False, card="card-kept")
+    commit_at(kept, "boardkept", now - 4 * 86400)
+    worktrees.keep(repo, "boardkept", "card-k", "DL-1 item 1")
+    # Main moves on, so every lane is one commit behind it.
+    commit_at(repo, "mainmoves", now - 60)
+    permissive_guards(root)
+    lanes.queue_priority("boardhot", 5, root=root, out=lambda _: None)
+    identity = list(lanetest.identity(os.getpid()))
+    lease = lanes.queue_slot(root, 0)
+    try:
+        with lanes.queue_state(root) as state:
+            state["holders"].append({"pid": os.getpid(), "identity": identity, "job": "boardhot",
+                                     "token": "priority-v1:boardhot", "slot": 0})
+            state["waiters"].append({"pid": os.getpid(), "identity": identity, "job": "boardold",
+                                     "token": "priority-v1:boardold"})
+        saved, reap.REPO = reap.REPO, repo
+        try:
+            rc, out, err = cli_exit(["--repo", repo, "board"])
+        finally:
+            reap.REPO = saved
+    finally:
+        lease.close()
+    if rc != 0:
+        return fail(f"`lanes.py board` failed: {rc!r} {err[-300:]}")
+    if "boardkept" in out:
+        fail(f"`board` lists the kept lane as a row:\n{out}")
+    kept_lines = [line for line in out.splitlines() if "kept" in line.lower()]
+    if len(kept_lines) != 1 or not re.search(r"\b1\b", kept_lines[0]):
+        fail(f"`board` has no single kept line counting 1:\n{out}")
+    if "live 3 of cap 5 (floor 2)" not in out:
+        fail(f"`board` has no cap line `live 3 of cap 5 (floor 2)`:\n{out}")
+    jobs = ("boardhot", "boardold", "boardyoung")
+    blocks = board_lane_blocks(out, jobs)
+    order = [job for job in blocks]
+    if order != list(jobs):
+        fail(f"`board` orders the lanes {order}, not priority first then oldest: {list(jobs)}")
+    wants = {"boardhot": ("work/boardhot", "card-hot", "ahead 1", "behind 1", "2h",
+                          "running 1", "waiting 0"),
+             "boardold": ("work/boardold", "card-old", "orch", "land after the review",
+                          "ahead 1", "behind 1", "3d", "running 0", "waiting 1"),
+             "boardyoung": ("work/boardyoung", "card-young", "b-d1", "write the tests",
+                            "ahead 1", "behind 1", "24h", "running 0", "waiting 0")}
+    for job, want in wants.items():
+        block = blocks.get(job, "")
+        for field in want:
+            if field not in block:
+                fail(f"`board`'s row for {job} does not say {field!r}:\n{block or out}")
+    hot = blocks.get("boardhot", "")
+    if hot.count("none recorded") < 2:
+        fail(f"`board` does not say `none recorded` for boardhot's missing owner and next:\n{hot}")
+    for job in ("boardold", "boardyoung"):
+        if "none recorded" in blocks.get(job, ""):
+            fail(f"`board` says `none recorded` for {job}, which records both:\n{blocks[job]}")
+
+
+LANE_CAP_CASES = (new_refuses_at_the_declared_lane_cap,
+                  lane_cap_undeclared_refuses_new_naming_the_setter,
+                  lane_cap_rejects_bad_values_and_round_trips,
+                  kept_and_merged_unleased_lanes_do_not_count_toward_the_cap,
+                  cap_is_rechecked_under_the_worktrees_lock,
+                  foreign_new_is_not_capped,
+                  note_records_owner_and_next_and_new_owner_flag_records_owner,
+                  board_lists_live_lanes_in_priority_order_with_every_field)
 
 
 def hooks_lease_and_rebuild_on_commit():
@@ -7346,6 +7767,7 @@ DISK_CASES = (fixture_refresh_ignores_host_free_space, real_disk_guard_obeys_dec
 def run_named(names):
     """Named cases keep a focused failure separate from unrelated suite prerequisites."""
     known = {c.__name__: c for c in QUEUE_CASES + BUDGET_CASES + DISK_CASES + STRYKER_CASES
+             + LANE_CAP_CASES
              + (unsigned_mobile_seed_drops_only_the_signing_team, lane_env_matches_the_seed,)}
     unknown = [n for n in names if n not in known]
     if not names or unknown:
@@ -7439,6 +7861,7 @@ def main():
                  a_merge_on_main_names_the_constitution_install,
                  a_refused_after_merge_is_finished_by_the_next_lane_command,
                  hooks_keep_what_others_wrote, new_refuses_over_unaccounted_work,
+                 *LANE_CAP_CASES,
                  hooks_lease_and_rebuild_on_commit, gate_backend_is_the_gate_maps_answer,
                  app_backend_asks_the_lanes_own_map,
                  front_end_only_reads_the_tree_against_mains_tip,
