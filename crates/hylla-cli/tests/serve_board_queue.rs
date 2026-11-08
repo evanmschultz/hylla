@@ -592,6 +592,95 @@ fn a_pinned_serve_is_told_it_has_no_queue() {
     pinned.close();
 }
 
+const ASSIGNMENTS: &str = "hylla_card_assignments";
+
+fn tool_names(listed: &Value) -> Vec<String> {
+    listed["result"]["tools"]
+        .as_array()
+        .unwrap_or_else(|| panic!("a tool list: {listed}"))
+        .iter()
+        .map(|tool| tool["name"].as_str().expect("a name").to_owned())
+        .collect()
+}
+
+/// A builder's channel session is offered the read of who holds each card's duties
+/// and reads it, a stored none said as a value of null. The orchestrator's own
+/// channel session is offered it beside the whole queue.
+#[test]
+fn a_builder_session_lists_and_reads_card_assignments() {
+    let env = env();
+    let dir = env.data_dir.as_path();
+    bind(dir, &["b-x"]);
+    create(dir, "work", "ready");
+    create(dir, "spare", "ready");
+    let given = ok(dir, SET, assigned_to("work", "b-x", 1));
+
+    let mut builder = Session::as_agent(dir, "b-builder");
+    let listed = builder.request("tools/list", json!({}));
+    assert!(
+        tool_names(&listed).iter().any(|name| name == ASSIGNMENTS),
+        "{listed}"
+    );
+    let read = builder.ok(ASSIGNMENTS, json!({"card_keys": ["work", "spare"]}));
+    assert_eq!(read["coverage"], "bounded_by_sight", "{read}");
+    let cards = read["cards"].as_array().expect("cards");
+    assert_eq!(cards.len(), 2, "{read}");
+    assert_eq!(cards[0]["card_id"], "work", "{read}");
+    assert_eq!(cards[0]["status"], "assigned", "{read}");
+    let duty = &cards[0]["duties"][0];
+    assert_eq!(duty["assignment_id"], given["assignment_id"], "{read}");
+    assert_eq!(duty["version"], given["version"], "{read}");
+    assert_eq!(duty["owner"], json!({"value": "orch"}), "{read}");
+    assert_eq!(duty["assignee"], json!({"value": "b-x"}), "{read}");
+    assert_eq!(duty["rank"], json!({"value": 1}), "{read}");
+    assert_eq!(duty["duty"], json!({"value": null}), "{read}");
+    assert_eq!(cards[1]["card_id"], "spare", "{read}");
+    assert_eq!(cards[1]["status"], "no_assignment", "{read}");
+    builder.close();
+
+    let mut orch = Session::as_agent(dir, HOLDER);
+    let names = tool_names(&orch.request("tools/list", json!({})));
+    for tool in [QUEUE, ASSIGNMENTS] {
+        assert!(names.iter().any(|name| name == tool), "{tool}: {names:?}");
+    }
+    orch.close();
+}
+
+/// A serve pinned to a card is offered the read and reads its own card's duties. A
+/// read naming any other card is refused as outside its pin.
+#[test]
+fn a_card_pinned_serve_reads_only_its_own_cards_assignments() {
+    let env = env();
+    let dir = env.data_dir.as_path();
+    bind(dir, &["b-x"]);
+    create(dir, "work", "ready");
+    create(dir, "other", "ready");
+    let given = ok(dir, SET, assigned_to("work", "b-x", 1));
+    ok(dir, SET, assigned_to("other", "b-x", 2));
+
+    let mut pinned = Session::pinned(dir, "work", "b-x");
+    let listed = pinned.request("tools/list", json!({}));
+    assert!(
+        tool_names(&listed).iter().any(|name| name == ASSIGNMENTS),
+        "{listed}"
+    );
+    let own = pinned.ok(ASSIGNMENTS, json!({"card_keys": ["work"]}));
+    assert_eq!(own["cards"][0]["status"], "assigned", "{own}");
+    assert_eq!(
+        own["cards"][0]["duties"][0]["assignment_id"], given["assignment_id"],
+        "{own}"
+    );
+    for keys in [json!(["other"]), json!(["work", "other"])] {
+        let refused = pinned.call(ASSIGNMENTS, json!({"card_keys": keys}));
+        assert_eq!(
+            refusal_code(&refused),
+            "card-outside-pin",
+            "{keys}: {refused}"
+        );
+    }
+    pinned.close();
+}
+
 /// A card gone private leaves the queue's answers, naming nothing, and what it
 /// held back is what comes next.
 #[test]

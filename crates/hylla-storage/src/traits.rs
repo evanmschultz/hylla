@@ -3087,6 +3087,24 @@ pub trait Storage: Send + Sync {
         ))
     }
 
+    /// Streams every row of `scope` whose id starts with `prefix` and whose window
+    /// holds `at`, in id order, with the same cursor-drained no-cap contract as
+    /// [`Storage::nodes`]. This is [`Storage::open_nodes_with_id_prefix`] at a pin,
+    /// so a pinned read of a small kind need not pay for every row of that kind.
+    ///
+    /// The DEFAULT refuses: a whole-scope filter would answer truthfully but at the
+    /// scope's cost, which is the cost this read exists to avoid.
+    fn nodes_with_id_prefix_at(
+        &self,
+        _scope: &Scope,
+        _prefix: &str,
+        _at: Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        Box::pin(futures::stream::once(async {
+            Err(StorageError::NodeIdentityReadUnsupported)
+        }))
+    }
+
     /// Reads one bounded page of nodes matching `q`.
     ///
     /// `limit` is the ONLY way fewer-than-all rows are returned, and the

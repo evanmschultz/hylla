@@ -73,6 +73,7 @@ where
     working_band_hidden_from_ranges_visible_to_exact_at(&mk_fresh_store).await;
     node_ids_match_the_row_read_at_head_committed_and_working(&mk_fresh_store).await;
     an_id_prefix_read_returns_only_the_open_rows_under_it(&mk_fresh_store).await;
+    a_pinned_id_prefix_read_returns_the_rows_under_it_at_the_pin(&mk_fresh_store).await;
     snapshot_version_mapping_roundtrip_and_conflict(&mk_fresh_store).await;
     node_veracity_round_trips_through_the_port(&mk_fresh_store).await;
     concept_mutation_global_membership_blocks_retirement_through_the_port(&mk_fresh_store).await;
@@ -6362,6 +6363,66 @@ where
         .collect()
         .await;
     assert_eq!(read, [first.core.id, second.core.id, later.core.id]);
+}
+
+/// Port invariant: [`Storage::nodes_with_id_prefix_at`] answers with the rows under
+/// the prefix whose window holds the pin, in id order, and nothing else. A row closed
+/// after the pin is what the open read would miss; a row born after it is what the
+/// open read would wrongly add; the neighbours outside the range are what a wrong
+/// bound would take.
+async fn a_pinned_id_prefix_read_returns_the_rows_under_it_at_the_pin<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let committed_1 = Snapshot::committed(1).expect("committed(1)");
+    let committed_2 = Snapshot::committed(2).expect("committed(2)");
+    let gone = make_located_node(&artifact, "pfx-gone", committed_1.value(), REGION_HEX);
+    let first = make_node(&artifact, "pfx-a", committed_1.value());
+    store
+        .apply(make_changeset(
+            scope.clone(),
+            vec![
+                gone.clone(),
+                first.clone(),
+                make_node(&artifact, "pfx.", committed_1.value()),
+                make_node(&artifact, "pfx", committed_1.value()),
+            ],
+        ))
+        .await
+        .expect("seed");
+    let later = make_node(&artifact, "pfx-c", committed_2.value());
+    let mut evict = make_changeset(scope.clone(), vec![later.clone()]);
+    evict.evict_file_paths.push("src/lib.rs".into());
+    store.apply(evict).await.expect("evict one, mint one");
+
+    let read = |at: Snapshot| {
+        let prefix = format!("{artifact}/pfx-");
+        let scope = scope.clone();
+        async move {
+            store
+                .nodes_with_id_prefix_at(&scope, &prefix, at)
+                .map(|r| r.expect("node row").core.id)
+                .collect::<Vec<NodeId>>()
+                .await
+        }
+    };
+    assert_eq!(
+        read(committed_1).await,
+        [first.core.id.clone(), gone.core.id],
+        "at the first pin: the row evicted since, and not the row born since"
+    );
+    assert_eq!(
+        read(committed_2).await,
+        [first.core.id, later.core.id],
+        "at the second pin: the row born there, and not the row evicted there"
+    );
 }
 
 /// Port invariant: [`Storage::node_ids`] answers with EXACTLY the ids

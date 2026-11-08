@@ -148,7 +148,10 @@ pub use vector_search::{
     VectorSearchDeclaration, resolve_vector_search,
 };
 pub use weights::{WEIGHTS_DEFAULTS_TOML, WeightsConfig, resolve_weights_config};
-pub use work_limits::{WORK_LIMITS_DEFAULTS_TOML, WorkLimitsDecl, resolve_work_limits};
+pub use work_limits::{
+    WORK_ASSIGNMENT_READ_MAX_CARDS_KEY, WORK_LIMITS_DEFAULTS_TOML, WorkLimitsDecl,
+    resolve_work_limits,
+};
 pub use workflow_run::{
     BASE_BACKOFF_MS_KEY, EMITTER_CAPACITY_KEY, MAX_BACKOFF_MS_KEY, MAX_RETRIES_KEY,
     SPAWN_CONCURRENCY_KEY, STEP_CONCURRENCY_KEY, WORKFLOW_RUN_DEFAULTS_TOML, WorkflowRunBounds,

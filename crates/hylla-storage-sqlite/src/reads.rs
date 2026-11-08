@@ -1187,7 +1187,29 @@ impl SqliteStorage {
         let payload_rows = Arc::clone(&self.reader_payload_rows);
         Box::pin(row_stream(
             self.conn.clone(),
-            id_prefix_read(scope, prefix),
+            id_prefix_read(scope, prefix, None),
+            move |row| {
+                count_payload(&payload_rows);
+                row_to_node(row)
+            },
+            STREAM_CHUNK_ROWS,
+        ))
+    }
+
+    /// Streams every row of `scope` whose id starts with `prefix` and whose window
+    /// holds `at`, in id order, cursor-drained like [`SqliteStorage::nodes`]. It seeks
+    /// the same id range as [`SqliteStorage::open_nodes_with_id_prefix`], so its cost
+    /// follows the versions under the prefix and not the scope's size.
+    pub fn nodes_with_id_prefix_at(
+        &self,
+        scope: &Scope,
+        prefix: &str,
+        at: Snapshot,
+    ) -> BoxStream<'static, Result<Node, SqliteError>> {
+        let payload_rows = Arc::clone(&self.reader_payload_rows);
+        Box::pin(row_stream(
+            self.conn.clone(),
+            id_prefix_read(scope, prefix, Some(SnapshotPredicate::At(at))),
             move |row| {
                 count_payload(&payload_rows);
                 row_to_node(row)
@@ -2047,10 +2069,11 @@ fn id_prefix_end(prefix: &str) -> Option<String> {
 
 /// The open rows of `scope` whose id starts with `prefix`, as a range the primary
 /// key can seek.
-fn id_prefix_read(scope: &Scope, prefix: &str) -> KeysetRead {
+fn id_prefix_read(scope: &Scope, prefix: &str, snapshot: Option<SnapshotPredicate>) -> KeysetRead {
     let mut read = node_keyset_read(
         &NodeQuery {
             scope: Some(scope.clone()),
+            snapshot,
             ..NodeQuery::default()
         },
         NODE_COLUMNS,
@@ -6093,20 +6116,25 @@ mod tests {
                  VALUES ('artifact', 'history', 'main', 'history@main/assignment/one', 'work.assignment', 'n', 1000000);"
             )?;
             let scope = Scope::Artifact(ArtifactRef::new("history", "main").expect("scope"));
-            let (sql, params) = id_prefix_read(&scope, "history@main/assignment/").chunk_sql(None, 1024)?;
-            let plan = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?
-                .query_map(rusqlite::params_from_iter(params.iter()), |row| row.get::<_, String>(3))?
-                .collect::<Result<Vec<_>, _>>()?;
-            let mut statement = conn.prepare(&sql)?;
-            let mut count = 0;
-            {
-                let mut rows = statement.query(rusqlite::params_from_iter(params.iter()))?;
-                while rows.next()?.is_some() { count += 1; }
+            // The open read and the pinned read share one range; both must seek it.
+            let pin = Snapshot::committed(1).expect("committed(1)");
+            for snapshot in [None, Some(SnapshotPredicate::At(pin))] {
+                let (sql, params) = id_prefix_read(&scope, "history@main/assignment/", snapshot)
+                    .chunk_sql(None, 1024)?;
+                let plan = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?
+                    .query_map(rusqlite::params_from_iter(params.iter()), |row| row.get::<_, String>(3))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                let mut statement = conn.prepare(&sql)?;
+                let mut count = 0;
+                {
+                    let mut rows = statement.query(rusqlite::params_from_iter(params.iter()))?;
+                    while rows.next()?.is_some() { count += 1; }
+                }
+                let steps = statement.get_status(rusqlite::StatementStatus::VmStep);
+                eprintln!("ID_PREFIX_PLAN snapshot={snapshot:?} rows={count} vm_steps={steps} plan={plan:?}");
+                assert_eq!(count, 1, "the one row in the range at {snapshot:?}: {plan:?}");
+                assert!(steps < 1000, "a one-row range at {snapshot:?} stepped {steps} times: {plan:?}");
             }
-            let steps = statement.get_status(rusqlite::StatementStatus::VmStep);
-            eprintln!("ID_PREFIX_PLAN rows={count} vm_steps={steps} plan={plan:?}");
-            assert_eq!(count, 1, "the one row in the range: {plan:?}");
-            assert!(steps < 1000, "a one-row range stepped {steps} times: {plan:?}");
             Ok(())
         }).await.expect("measure the id range");
     }

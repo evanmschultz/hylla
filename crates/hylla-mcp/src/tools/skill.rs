@@ -2241,6 +2241,11 @@ mod tests {
             "node_versions_by_ids_at",
             Inherited::Refuses("node-identity-read-unsupported"),
         ),
+        // A caller's pin would replace the view's, so the refusing default stands.
+        (
+            "nodes_with_id_prefix_at",
+            Inherited::Refuses("node-identity-read-unsupported"),
+        ),
         (
             "work_validation_nodes_at",
             Inherited::Refuses("node-identity-read-unsupported"),
@@ -2360,6 +2365,10 @@ mod tests {
         .await;
         let node_versions: Result<Vec<_>, _> = futures::TryStreamExt::try_collect(
             view.node_versions_by_ids_at(&scope, std::slice::from_ref(&probe.core.id), band),
+        )
+        .await;
+        let prefix_nodes: Result<Vec<_>, _> = futures::TryStreamExt::try_collect(
+            view.nodes_with_id_prefix_at(&scope, probe.core.id.as_str(), band),
         )
         .await;
         let validation_nodes: Result<Vec<_>, _> = futures::TryStreamExt::try_collect(
@@ -2627,6 +2636,10 @@ mod tests {
             ),
             (
                 door("node_versions_by_ids_at", node_versions),
+                "node-identity-read-unsupported",
+            ),
+            (
+                door("nodes_with_id_prefix_at", prefix_nodes),
                 "node-identity-read-unsupported",
             ),
             (
