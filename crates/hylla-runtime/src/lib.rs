@@ -916,6 +916,9 @@ pub mod run {
         FailedUnaudited {
             /// The run that ended.
             run_id: String,
+            /// What the drive returned, when it returned before the projection failed: the drive
+            /// is over, and a caller told only "failed" could re-run work that already completed.
+            report: Option<Box<RunReport>>,
             /// The error the drive ended on.
             drive: Box<RuntimeError>,
             /// Why the audit was not recorded. Boxed so this variant does not size every
@@ -923,6 +926,33 @@ pub mod run {
             #[source]
             source: Box<crate::run_audit::RunAuditError>,
         },
+        /// The run ended on a report and was audited, but projecting it onto the board failed.
+        /// The report is carried: the drive is over, and a caller told only "failed" could re-run
+        /// work that already completed.
+        #[error(transparent)]
+        Unprojected(Box<UnprojectedRun>),
+    }
+
+    /// A run with a report whose board projection failed. It reads as the projection's error
+    /// alone, so every reader of that error sees the words it always did.
+    #[derive(Debug)]
+    pub struct UnprojectedRun {
+        /// What the drive returned.
+        pub report: RunReport,
+        /// Why the board could not follow it.
+        pub error: RuntimeError,
+    }
+
+    impl std::fmt::Display for UnprojectedRun {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            std::fmt::Display::fmt(&self.error, f)
+        }
+    }
+
+    impl std::error::Error for UnprojectedRun {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            std::error::Error::source(&self.error)
+        }
     }
 
     impl From<RuntimeError> for DeclaredRunError {
@@ -1037,9 +1067,10 @@ pub mod run {
     /// # Errors
     /// [`DeclaredRunError`] naming the refusal. A run that was driven and FAILED is an `Ok` report
     /// carrying that disposition. A run that finished but could not be audited is
-    /// [`DeclaredRunError::Unaudited`], which carries the report. A drive that ends on an error
-    /// after starting the run is audited too, and that error is returned; when its audit also
-    /// fails, [`DeclaredRunError::FailedUnaudited`] carries both.
+    /// [`DeclaredRunError::Unaudited`], which carries the report, and one the board could not
+    /// follow is [`DeclaredRunError::Unprojected`], which carries it too. A drive that ends on an
+    /// error after starting the run is audited too, and that error is returned; when its audit
+    /// also fails, [`DeclaredRunError::FailedUnaudited`] carries both.
     pub async fn run_declared(
         host: &DeclaredRunHost,
         token: &str,
@@ -1078,10 +1109,11 @@ pub mod run {
     /// started the run — then hand back what the drive returned. See [`crate::run_audit`].
     ///
     /// # Errors
-    /// The drive's own error, else the projection's; [`DeclaredRunError::Unaudited`], carrying
-    /// the report, for a returned run whose audit was not recorded;
+    /// The drive's own error; [`DeclaredRunError::Unprojected`], carrying the report, for a
+    /// returned run whose projection failed; [`DeclaredRunError::Unaudited`], carrying the report,
+    /// for a returned run whose audit was not recorded;
     /// [`DeclaredRunError::FailedUnaudited`] for an error whose run's audit was not recorded or
-    /// could not be decided.
+    /// could not be decided, carrying the report when the run returned one.
     async fn audit_drive(
         host: &DeclaredRunHost,
         admitted: &AdmittedRun,
@@ -1101,14 +1133,25 @@ pub mod run {
                 report: Box::new(report),
                 source,
             }),
-            (Err(err), _, Ok(_)) | (Ok(_), Err(err), Ok(_)) => Err(err.into()),
-            (Err(err), _, Err(source)) | (Ok(_), Err(err), Err(source)) => {
-                Err(DeclaredRunError::FailedUnaudited {
-                    run_id: run_id.to_owned(),
-                    drive: Box::new(err),
-                    source: Box::new(source),
-                })
+            (Err(err), _, Ok(_)) => Err(err.into()),
+            (Ok(report), Err(error), Ok(_)) => {
+                Err(DeclaredRunError::Unprojected(Box::new(UnprojectedRun {
+                    report,
+                    error,
+                })))
             }
+            (Err(err), _, Err(source)) => Err(DeclaredRunError::FailedUnaudited {
+                run_id: run_id.to_owned(),
+                report: None,
+                drive: Box::new(err),
+                source: Box::new(source),
+            }),
+            (Ok(report), Err(err), Err(source)) => Err(DeclaredRunError::FailedUnaudited {
+                run_id: run_id.to_owned(),
+                report: Some(Box::new(report)),
+                drive: Box::new(err),
+                source: Box::new(source),
+            }),
         }
     }
 
@@ -1184,7 +1227,8 @@ pub mod run {
     /// [`DeclaredRunError::Runtime`] carrying `GateNotWaiting` (absent, answered, expired),
     /// `GateExpired`, [`RuntimeError::ReplayUnbound`], [`RuntimeError::DefinitionChanged`] or
     /// [`RuntimeError::SeedMismatch`]; [`DeclaredRunError::Unaudited`], carrying the report, for a
-    /// run that finished but could not be audited; [`DeclaredRunError::FailedUnaudited`] as
+    /// run that finished but could not be audited; [`DeclaredRunError::Unprojected`], carrying the
+    /// report, for one the board could not follow; [`DeclaredRunError::FailedUnaudited`] as
     /// [`run_declared`]; otherwise the refusal named.
     async fn resume_run(
         host: &DeclaredRunHost,

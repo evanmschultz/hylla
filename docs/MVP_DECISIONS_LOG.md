@@ -21715,3 +21715,22 @@ search reply hides how many are unembedded; an edited item's old vector stays op
 embedding job is silently dropped or retried without end; a seed remake is cloned from the old seed; a per-row
 trigger counts graph changes; e2e-full runs more than weekly by schedule; migration code is added
 before release.
+
+## DL-768 · UNTIL RELEASE, HOSTED CI RUNS ALMOST NOTHING; LOCAL CHECKS ON THIS MAC GATE THE MERGE (dev-ruled 2026-11-06 in chat, after Actions billed $89.67 in one day, card ci-practically-nothing-2026-11-06: "we need to dramatically reduce what ci runs until we release. cull it all, if tests pass here. good. fucking make gh ci pratically nothing!"; "still actions pretty much all turned off until release. make sure the prerelease card turns them back on!"; amends DL-675, DL-676 and DL-741 until release)
+
+1. **Hosted workflows are off until release:** ci, security, e2e-full, coverage, cache-warm,
+   upstream-advisories, scheduled-failure. The dependency guard (no checkout, about one minute per
+   pull request event) and the release workflow stay on. The main ruleset requires only the
+   dependency guard.
+2. **The merge gate is local:** the recipe's exact-head PASS and the completion receipt of
+   `cargo xtask ci-job changed --base origin/main`, both on the current resolved base and a quiet
+   tree. A skipped selected job, shard variables or package narrowing refuse merge proof. Selected
+   heavy tiers (foundation, the Tauri native suites, mobile tests, real app, e2e) run locally.
+3. **Trusted local user:** no signing or anti-forgery machinery for the receipts.
+4. **Security, upstream advisories and coverage run locally once a week** (card
+   weekly-local-security-run); a red result is a card at once.
+5. **At release the hosted workflows and the three required checks come back**, and CI runs once on
+   main with every red fixed before the tag (card release-turn-github-ci-back-on, child of 7a432ca1).
+
+Broken if: a heavy hosted workflow runs before release without his yes; a merge lands without both
+local receipts on its exact head; the release tag is cut with hosted CI still off.

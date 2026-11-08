@@ -309,11 +309,16 @@ what hosted CI does and does not run.
 - **WORK LANDS ON MAIN THROUGH ONE PULL REQUEST PER BATCH, NEVER A DIRECT PUSH (DL-675)**, merged
   only when green, through `land.py pr`. No route falls back to pushing main; hosted CI on the pull
   request is watched at its exact SHA (`docs/constitution/gate.md`, "LAND THROUGH A PULL REQUEST").
-- **THE LOCAL GATE IS LIGHT; THE PULL REQUEST'S CI RUNS THE HEAVY TIERS (DL-676).** **Until
-  release, a batch runs only the browser specs the gate map links to its changed paths, in WebKit;
-  the full set runs every other night in hosted CI (DL-741), and a red night is a card at once.
-  Before MVP an automated accessibility finding is a card, never a block. At release every pull
-  request runs the full set and accessibility findings block again (DL-732, amending DL-683).**
+- **UNTIL RELEASE, BOTH LOCAL CHECKPOINTS GATE THE MERGE (DL-768, amending DL-676 and
+  DL-741):** the recipe's exact-head PASS and `cargo xtask ci-job changed --base origin/main`'s
+  distinct completion receipt. Both must cover
+  the current resolved base and selected scope on a quiet tree. Selected job skips, shard variables
+  and package-narrowing overrides refuse merge proof. GitHub runs the dependency guard; `land.py pr`
+  waits only for required checks. Temporary ruling: [GitHub CI cut to almost nothing until release;
+  tests run on this Mac](hylla://card/ci-practically-nothing-2026-11-06). Restore hosted workflows
+  and required checks at [release step](hylla://card/release-turn-github-ci-back-on).
+  Before MVP an automated accessibility finding is a card, never a block. At release the full
+  browser set and accessibility checks block again (DL-732).
 - Quiet tree only. `GATE_TARGET` is ONE standing path, reused, never `mktemp -d` (DL-167), exported
   to every Cargo step including `xtask`; `PATH` starts with `$HOME/.cargo/bin`.
 - **`GATE_RESULT: PASS` with exit 0 is the ONLY pass.** Never `|| echo`, never pipe to `tail`.

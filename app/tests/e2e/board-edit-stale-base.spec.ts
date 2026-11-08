@@ -32,7 +32,7 @@ test("an edit from an already used version refuses without replacing words", asy
       title: "Refused choice",
       body: "Refused body",
     }),
-  ).toThrow(/another writer edited its text first/);
+  ).toThrow(/another writer changed it first/);
   const saved = workWrite("hylla_card_get", { card_id: key }) as {
     title: string;
     body: string;
