@@ -377,6 +377,60 @@ def hook_rebuild_failures() -> list[str]:
     return bad
 
 
+# `lanes.py queue --lane-cap` declares it here, in the scratch root the landing cleans under.
+LANE_CAP_FILE = os.path.join(SCRATCH, ".hylla-lane-cap.json")
+
+
+def read_lane_cap() -> dict:
+    with open(LANE_CAP_FILE) as fh:
+        return json.load(fh)
+
+
+def lane_cap_landing_failures() -> list[str]:
+    """Each successful landing lowers the declared lane cap by one while it is above its floor:
+    `--reap` of a merged lane and the full merge-and-reap path both; a refused reap leaves it."""
+    bad = []
+    with open(LANE_CAP_FILE, "w") as fh:
+        json.dump({"lane_cap": 4, "lane_cap_floor": 2}, fh)
+    try:
+        with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+            make_lane(Path(tmp), "capopen", merged=False)
+            git("add", "-A", cwd=land.LANES / f"{land.PREFIX}capopen")
+            git("commit", "-q", "-m", "feat(x): open work",
+                cwd=land.LANES / f"{land.PREFIX}capopen")
+            if land_main("capopen", "--reap") == 0:
+                bad.append("control: --reap accepted an unmerged lane")
+            if read_lane_cap() != {"lane_cap": 4, "lane_cap_floor": 2}:
+                bad.append(f"a refused reap changed the lane cap: {read_lane_cap()}")
+        with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+            make_lane(Path(tmp), "capreap")
+            if land_main("capreap", "--reap") != 0:
+                bad.append("control: --reap of a merged lane failed")
+            if read_lane_cap() != {"lane_cap": 3, "lane_cap_floor": 2}:
+                bad.append(f"--reap of a merged lane did not lower the cap 4 to 3: "
+                           f"{read_lane_cap()}")
+        with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+            _, _, lane, _ = make_lane(Path(tmp), "capland", merged=False)
+            git("add", "-A", cwd=lane)
+            committed = git("commit", "-q", "-m", "feat(x): cap landing work", cwd=lane)
+            if committed.returncode:
+                return bad + [f"control: fixture commit failed: {committed.stderr}"]
+            if land_main("capland", "-m", "feat(x): land it") != 0:
+                bad.append("control: the full land path failed")
+            if read_lane_cap() != {"lane_cap": 2, "lane_cap_floor": 2}:
+                bad.append(f"a full landing did not lower the cap 3 to 2: {read_lane_cap()}")
+        with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+            make_lane(Path(tmp), "capfloor")
+            if land_main("capfloor", "--reap") != 0:
+                bad.append("control: --reap of a merged lane at the floor failed")
+            if read_lane_cap() != {"lane_cap": 2, "lane_cap_floor": 2}:
+                bad.append(f"a landing at the floor moved the cap below it: {read_lane_cap()}")
+    finally:
+        # Every other case lands with no cap declared.
+        os.unlink(LANE_CAP_FILE)
+    return bad
+
+
 def landed_graph_failures(graphify: str, name: str) -> list[str]:
     """A landing rebuilds MAIN's graph after the merge, so main's graph holds the lane's code."""
     bad = []
@@ -2712,6 +2766,7 @@ def main() -> int:
         "--handover-cli-emission": handover_cli_emission_failures,
         "--handover-cli-races": handover_cli_race_failures,
         "--handover-queue-schema": handover_queue_schema_failures,
+        "--lane-cap": lane_cap_landing_failures,
     }
     if len(sys.argv) == 2 and sys.argv[1] in handover_selectors:
         failures = handover_selectors[sys.argv[1]]()
@@ -2781,6 +2836,7 @@ def main() -> int:
     failures.extend(handover_cli_emission_failures())
     failures.extend(handover_cli_race_failures())
     failures.extend(handover_queue_schema_failures())
+    failures.extend(lane_cap_landing_failures())
 
     for line in failures:
         print(line)
