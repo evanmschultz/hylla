@@ -247,7 +247,7 @@
         {
           "id": "orch-compare-dispatch-effects-against-declared-scope",
           "title": "Orch: compare dispatch effects against declared scope",
-          "body": "Record pre-dispatch status/HEAD and checkout graph freshness. Compare actual returned effects with declared scope and report, including index/history changes. Unexplained mutation is a stop/security finding. Convenience hooks and self-reports are not the boundary; independent check re-derives evidence.\n\nSource: process §6/§7; DL-541/543.",
+          "body": "Record pre-dispatch status/HEAD. Compare actual returned effects with declared scope and report, including index/history changes. Unexplained mutation is a stop/security finding. Convenience hooks and self-reports are not the boundary; independent check re-derives evidence.\n\nSource: process §6/§7; DL-541/543.",
           "source": "card constitution-orch-effects-draft; DL-541, DL-543"
         }
       ]
@@ -296,7 +296,7 @@
         {
           "id": "build-isolate-work-and-map-consumers",
           "title": "build: isolate work and map consumers",
-          "body": "Each builder works its whole independent queue as a pool, one owned lane per card. Light work runs freely; heavy work waits in the declared queue. Never edit main or another lane's mutable tree. Confirm mint success and actual base before dispatch.\n\nMap consumers through graphify and current bytes before implementation and again in check. Include desktop/phone and realistic transport sizes. Check concurrent script executors before edits; reuse suitable components without merging unrelated concerns.\n\nSource: DL-704 item 1; preamble §4; DL-628/705; gotchas collision.",
+          "body": "Each builder works its whole independent queue as a pool, one owned lane per card. Light work runs freely; heavy work waits in the declared queue. Never edit main or another lane's mutable tree. Confirm mint success and actual base before dispatch.\n\nMap consumers through graphify and current bytes before implementation and again in check. When you need the graph, run `graphify update` on your own worktree, on demand, never on every HEAD move. Include desktop/phone and realistic transport sizes. Check concurrent script executors before edits; reuse suitable components without merging unrelated concerns.\n\nSource: DL-704 item 1; preamble §4; DL-628/705; gotchas collision.",
           "source": "card skill-build-scope-draft; DL-704 item 1, DL-628, DL-705"
         },
         {
