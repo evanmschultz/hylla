@@ -53,9 +53,6 @@ pub struct Reaped {
     made_home: Option<PathBuf>,
     /// The data dir the caller gave the app, a folder of the test's own.
     data_dir: Option<PathBuf>,
-    /// The watcher that keeps the app's windows parked through the machine's
-    /// declared window hook ([`keep_parked`]); stopped with the app.
-    parker: Option<Child>,
     /// The `open -W` that launched the app and waits for it to end; stopped
     /// with the app.
     waiter: Option<Child>,
@@ -125,12 +122,6 @@ impl Reaped {
             // A second stop, from the drop, must not signal a pid the system
             // may since have given to another process.
             self.pid = None;
-        }
-        if let Some(mut parker) = self.parker.take() {
-            // The watcher also exits by itself once its app's pid ends, so a kill or wait
-            // that fails here means it is already gone; either way nothing is left running.
-            let _ = parker.kill();
-            let _ = parker.wait();
         }
         if let Some(mut waiter) = self.waiter.take() {
             // It ends by itself once the app has; a kill that fails means it
@@ -512,30 +503,60 @@ pub fn site(binary: &str, test: &str, n: u32) -> Site {
     }
 }
 
-/// [`SHARED_DIR`] under the root `reap.py root` declares, made on first use.
-/// With no root declared (hosted CI), one folder under the system temp dir,
-/// said once: still one folder for every build dir on the host. A root that
-/// is declared but refused fails loud, since the launch would otherwise land
-/// where nothing sweeps it.
+/// The declared build-scratch root, validated: `CASCADE_SCRATCH_ROOT` is an
+/// absolute, existing dir other than `/`, holding a regular (non-symlink)
+/// `.hylla-scratch-root` marker that names the dir's real path. A moved or
+/// copied marker marks nothing.
+///
+/// # Errors
+/// The reason the declared value is not a scratch root.
+pub fn declared_scratch_root(raw: &std::ffi::OsStr) -> Result<PathBuf, String> {
+    let raw = Path::new(raw);
+    if !raw.is_absolute() {
+        return Err(format!("CASCADE_SCRATCH_ROOT={} is not absolute", raw.display()));
+    }
+    let real = std::fs::canonicalize(raw)
+        .map_err(|e| format!("CASCADE_SCRATCH_ROOT={}: {e}", raw.display()))?;
+    if real == Path::new("/") {
+        return Err(format!("CASCADE_SCRATCH_ROOT={} resolves to /", raw.display()));
+    }
+    if !real.is_dir() {
+        return Err(format!("CASCADE_SCRATCH_ROOT={} is not a directory", raw.display()));
+    }
+    let marker = real.join(".hylla-scratch-root");
+    let meta = std::fs::symlink_metadata(&marker)
+        .map_err(|e| format!("no marker {}: {e}", marker.display()))?;
+    if !meta.file_type().is_file() {
+        return Err(format!("marker {} is not a regular file", marker.display()));
+    }
+    let recorded = std::fs::read_to_string(&marker)
+        .map_err(|e| format!("read marker {}: {e}", marker.display()))?;
+    if Path::new(recorded.trim()) != real {
+        return Err(format!(
+            "marker {} names {:?}, not this dir",
+            marker.display(),
+            recorded.trim()
+        ));
+    }
+    Ok(real)
+}
+
+/// [`SHARED_DIR`] under the declared scratch root ([`declared_scratch_root`]),
+/// made on first use. With no root declared (hosted CI), one folder under the
+/// system temp dir, said once: still one folder for every build dir on the
+/// host. A root that is declared but refused fails loud, since the launch would
+/// otherwise land where nothing cleans it.
 pub fn shared_dir() -> &'static Path {
     static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
-        let declared = std::env::var_os("CASCADE_SCRATCH_ROOT").is_some_and(|v| !v.is_empty());
-        let root = if declared {
-            let tool = manifest_dir().join("../../.claude/tools/reap.py");
-            let out = Command::new("python3")
-                .arg("-B")
-                .arg(&tool)
-                .arg("root")
-                .output()
-                .unwrap_or_else(|e| panic!("run {} root: {e}", tool.display()));
-            assert!(
-                out.status.success(),
-                "CASCADE_SCRATCH_ROOT is declared but `reap.py root` refuses it, so there is no \
-                 shared folder for test apps: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            );
-            PathBuf::from(String::from_utf8_lossy(&out.stdout).trim())
+        let declared = std::env::var_os("CASCADE_SCRATCH_ROOT").filter(|v| !v.is_empty());
+        let root = if let Some(raw) = declared {
+            declared_scratch_root(&raw).unwrap_or_else(|why| {
+                panic!(
+                    "CASCADE_SCRATCH_ROOT is declared but is not a scratch root, so there is no \
+                     shared folder for test apps: {why}"
+                )
+            })
         } else {
             let tmp = std::env::temp_dir();
             eprintln!(
@@ -1008,7 +1029,6 @@ pub fn launch_looking(
         home: own.home,
         made_home: own.made,
         data_dir: data_dir_in(env),
-        parker: None,
         waiter: None,
         log: Some(out.clone()),
         made_log,
@@ -1024,7 +1044,8 @@ pub fn launch_looking(
         match look(app_pids(&id), ended.is_some(), &|pid| signal("-0", pid)) {
             Look::App(pid) => {
                 app.pid = Some(pid);
-                app.parker = Some(keep_parked(pid, &out));
+                // No watcher parks its windows: the window manager's own rule
+                // for test-app names does.
                 app.waiter = Some(waiter);
                 return app;
             }
@@ -1238,7 +1259,6 @@ pub fn launch(bin: &Path, env: &[(&str, String)], log: Option<&Path>) -> Reaped 
         home: own.home,
         made_home: own.made,
         data_dir: data_dir_in(env),
-        parker: None,
         waiter: None,
         log: log.map(Path::to_path_buf),
         made_log: false,
@@ -1246,32 +1266,6 @@ pub fn launch(bin: &Path, env: &[(&str, String)], log: Option<&Path>) -> Reaped 
         launched,
         claim: None,
     }
-}
-
-/// Starts the watcher that parks every window of a test app through the
-/// machine's declared window hook (`focus.py keep-parked`,
-/// `$PARK_TEST_WINDOW_HOOK`), so a window this launch opens never stays where
-/// the developer is typing. With no hook declared it parks nothing and says so
-/// in `log`. It ends with the app; [`Reaped::stop`] ends it sooner. What the
-/// hook does is logged to `log`.
-#[cfg(target_os = "macos")]
-fn keep_parked(pid: u32, log: &Path) -> Child {
-    let tool = manifest_dir().join("../../.claude/tools/focus.py");
-    let out = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(log)
-        .unwrap_or_else(|e| panic!("{}: {e}", log.display()));
-    let err = out.try_clone().expect("share the watcher's log");
-    Command::new("python3")
-        .arg("-B")
-        .arg(&tool)
-        .args(["keep-parked", "--pid", &pid.to_string()])
-        .stdin(Stdio::null())
-        .stdout(out)
-        .stderr(err)
-        .spawn()
-        .unwrap_or_else(|e| panic!("start the window watcher {}: {e}", tool.display()))
 }
 
 /// The folder beside `bin`, or beside the bundle it sits in: where a launch's

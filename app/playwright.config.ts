@@ -18,10 +18,10 @@ import { openRootFor, prepareOpenRoot, sweepRuns } from "./tests/e2e-open-root";
 import {
   assertSlotsDisjoint,
   cargoTargetDir,
+  declaredScratchRoot,
   type PortSet,
   readCheckout,
   resolvePortOffset,
-  scratchRootFromReap,
 } from "./tests/e2e-ports";
 
 const isFe3bCanonicalRun = process.env.HYLLA_FE3B_CANONICAL_RUN === "1";
@@ -72,7 +72,7 @@ process.env.HYLLA_E2E_PORT_OFFSET = String(PORT_OFFSET);
  * cargo child — webServer, globalSetup, specs — inherits it.
  */
 const targetDir = cargoTargetDir(checkout, process.env, () =>
-  scratchRootFromReap(checkout.toplevel),
+  declaredScratchRoot(process.env),
 );
 if (targetDir !== undefined) process.env.CARGO_TARGET_DIR = targetDir;
 
