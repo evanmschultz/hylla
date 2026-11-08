@@ -53,6 +53,9 @@ pub struct Reaped {
     made_home: Option<PathBuf>,
     /// The data dir the caller gave the app, a folder of the test's own.
     data_dir: Option<PathBuf>,
+    /// The thread that keeps the app's windows parked through the machine's
+    /// declared window hook ([`keep_parked`]); stopped with the app.
+    parker: Option<Parker>,
     /// The `open -W` that launched the app and waits for it to end; stopped
     /// with the app.
     waiter: Option<Child>,
@@ -122,6 +125,9 @@ impl Reaped {
             // A second stop, from the drop, must not signal a pid the system
             // may since have given to another process.
             self.pid = None;
+        }
+        if let Some(parker) = self.parker.take() {
+            parker.end();
         }
         if let Some(mut waiter) = self.waiter.take() {
             // It ends by itself once the app has; a kill that fails means it
@@ -1038,6 +1044,7 @@ pub fn launch_looking(
         home: own.home,
         made_home: own.made,
         data_dir: data_dir_in(env),
+        parker: None,
         waiter: None,
         log: Some(out.clone()),
         made_log,
@@ -1053,8 +1060,7 @@ pub fn launch_looking(
         match look(app_pids(&id), ended.is_some(), &|pid| signal("-0", pid)) {
             Look::App(pid) => {
                 app.pid = Some(pid);
-                // No watcher parks its windows: the window manager's own rule
-                // for test-app names does.
+                app.parker = keep_parked(pid, &id, &out);
                 app.waiter = Some(waiter);
                 return app;
             }
@@ -1268,6 +1274,9 @@ pub fn launch(bin: &Path, env: &[(&str, String)], log: Option<&Path>) -> Reaped 
         home: own.home,
         made_home: own.made,
         data_dir: data_dir_in(env),
+        // The hook's contract is macOS's: it names an app by its bundle id,
+        // and a launch here has none.
+        parker: None,
         waiter: None,
         log: log.map(Path::to_path_buf),
         made_log: false,
@@ -1515,9 +1524,13 @@ pub enum Workspace {
     Absent(String),
 }
 
-/// The variable naming the machine's window hook (`focus.py` holds its
-/// contract). The hook sits outside this repository: only the machine knows
-/// its window manager.
+/// The variable naming the machine's window hook. The hook sits outside this
+/// repository: only the machine knows its window manager. Its contract:
+/// `<hook> <pid> <bundle id>` parks every window of that app and activates
+/// nothing, exiting 0 (each stdout line a move it made) or [`HOOK_NO_WINDOW`];
+/// `<hook> workspace` is its query form ([`read_query`]). Any other exit, or a
+/// run past [`HOOK_TIMEOUT`], is a failure. It is called several times a
+/// second, so it must be quick and idempotent.
 pub const PARK_HOOK_VAR: &str = "PARK_TEST_WINDOW_HOOK";
 
 /// The hook's query form: `<hook> workspace`.
@@ -1575,20 +1588,38 @@ pub fn read_query(code: Option<i32>, out: &str, err: &str) -> Result<Workspace, 
 /// [`read_query`] refuses.
 #[cfg(target_os = "macos")]
 pub fn focused_workspace() -> Result<Workspace, String> {
-    use std::io::Read as _;
     let Some(hook) = std::env::var_os(PARK_HOOK_VAR).filter(|v| !v.is_empty()) else {
         return Ok(Workspace::Absent(format!(
             "no {PARK_HOOK_VAR} declared, so no window manager is asked"
         )));
     };
     let shown = Path::new(&hook).display().to_string();
-    let mut child = Command::new(&hook)
-        .arg(HOOK_QUERY)
+    let (code, out, err) = run_hook(
+        Command::new(&hook).arg(HOOK_QUERY),
+        &format!("{shown} {HOOK_QUERY}"),
+    )?;
+    read_query(code, &out, &err).map_err(|e| e.replace("<hook>", &shown))
+}
+
+/// One run of a hook `command`, bounded by [`HOOK_TIMEOUT`] and killed past
+/// it, so no caller ever waits on a hook that hangs: its exit code (`None`
+/// when a signal ended it), stdout and stderr. `shown` names the call in an
+/// error.
+///
+/// # Errors
+/// The hook could not run, ran past its bound, or its output could not be
+/// read.
+pub fn run_hook(
+    command: &mut Command,
+    shown: &str,
+) -> Result<(Option<i32>, String, String), String> {
+    use std::io::Read as _;
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("`{shown} {HOOK_QUERY}` could not run: {e}"))?;
+        .map_err(|e| format!("`{shown}` could not run: {e}"))?;
     let deadline = Instant::now() + HOOK_TIMEOUT;
     let status = loop {
         match child.try_wait() {
@@ -1597,27 +1628,186 @@ pub fn focused_workspace() -> Result<Workspace, String> {
                 std::thread::sleep(Duration::from_millis(20));
             }
             Ok(None) => {
-                // Killed so the watch never waits on it; its exit is not read.
+                // Killed so the caller never waits on it; its exit is not read.
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!(
-                    "`{shown} {HOOK_QUERY}` ran past {}s",
-                    HOOK_TIMEOUT.as_secs()
-                ));
+                return Err(format!("`{shown}` ran past {}s", HOOK_TIMEOUT.as_secs()));
             }
-            Err(e) => return Err(format!("`{shown} {HOOK_QUERY}`: {e}")),
+            Err(e) => return Err(format!("`{shown}`: {e}")),
         }
     };
     let (mut out, mut err) = (String::new(), String::new());
     if let Some(mut pipe) = child.stdout.take() {
         pipe.read_to_string(&mut out)
-            .map_err(|e| format!("`{shown} {HOOK_QUERY}` stdout: {e}"))?;
+            .map_err(|e| format!("`{shown}` stdout: {e}"))?;
     }
     if let Some(mut pipe) = child.stderr.take() {
         pipe.read_to_string(&mut err)
-            .map_err(|e| format!("`{shown} {HOOK_QUERY}` stderr: {e}"))?;
+            .map_err(|e| format!("`{shown}` stderr: {e}"))?;
     }
-    read_query(status.code(), &out, &err).map_err(|e| e.replace("<hook>", &shown))
+    Ok((status.code(), out, err))
+}
+
+/// The hook's exit when the app has no window yet: ask again.
+pub const HOOK_NO_WINDOW: i32 = 75;
+
+/// How often a parker calls the hook. A window the app opens after launch,
+/// such as Settings or a dialog, sits where the developer works for at most
+/// about this long; a window manager rule keyed on the app's name alone did
+/// not always catch one.
+pub const PARK_POLL: Duration = Duration::from_millis(300);
+
+/// The declared window hook from the value of [`PARK_HOOK_VAR`]: `None` when
+/// unset or empty, so nothing parks.
+///
+/// # Errors
+/// A value that is not an absolute path to an executable file. A hook that is
+/// declared and cannot run must never read as none declared.
+pub fn park_hook(value: Option<&std::ffi::OsStr>) -> Result<Option<PathBuf>, String> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let Some(raw) = value.filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+    let hook = PathBuf::from(raw);
+    let executable = hook.is_absolute()
+        && std::fs::metadata(&hook)
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+    if !executable {
+        return Err(format!(
+            "{PARK_HOOK_VAR}={} is not an executable file named by absolute path; declare the \
+             hook's full path, or unset it to park nothing",
+            hook.display()
+        ));
+    }
+    Ok(Some(hook))
+}
+
+/// Calls `<hook> <pid> <bundle>` every `interval` while `alive()` and until
+/// `stop` is set, writing to `log` each line the hook prints (a window it
+/// moved). A failed call is written as `NOT PARKED`, once until the failure
+/// changes, and the loop goes on: stopping would leave every later window
+/// where the developer works. `recovered` is written when calls succeed again.
+///
+/// # Errors
+/// `log` cannot be written: a parker that cannot say what it did must not
+/// look as though it parked.
+pub fn park_loop(
+    hook: &Path,
+    pid: u32,
+    bundle: &str,
+    alive: impl Fn() -> bool,
+    stop: &std::sync::atomic::AtomicBool,
+    interval: Duration,
+    log: &mut impl std::io::Write,
+) -> std::io::Result<()> {
+    use std::sync::atomic::Ordering;
+    let shown = format!("{} {pid} {bundle}", hook.display());
+    let mut last: Option<String> = None;
+    while !stop.load(Ordering::Relaxed) && alive() {
+        let mut call = Command::new(hook);
+        call.arg(pid.to_string()).arg(bundle);
+        let failure = match run_hook(&mut call, &shown) {
+            Ok((Some(0 | HOOK_NO_WINDOW), out, _)) => {
+                for line in out.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                    writeln!(log, "parked pid {pid} ({bundle}): {line}")?;
+                }
+                None
+            }
+            Ok((code, out, err)) => {
+                let said = if err.trim().is_empty() {
+                    out.trim()
+                } else {
+                    err.trim()
+                };
+                let said = if said.is_empty() { "no output" } else { said };
+                let ended =
+                    code.map_or_else(|| "ended by a signal".to_owned(), |c| format!("exited {c}"));
+                Some(format!("`{shown}` {ended}: {said}"))
+            }
+            Err(why) => Some(why),
+        };
+        match &failure {
+            Some(now) if last.as_ref() != Some(now) => {
+                let every = interval.as_millis();
+                writeln!(log, "NOT PARKED: {now}; retrying every {every}ms")?;
+            }
+            None if last.is_some() => writeln!(log, "recovered: `{shown}` parks again")?,
+            _ => {}
+        }
+        log.flush()?;
+        last = failure;
+        // In short steps, so a stop is seen within one of them.
+        let until = Instant::now() + interval;
+        while !stop.load(Ordering::Relaxed) && Instant::now() < until {
+            std::thread::sleep(interval.min(Duration::from_millis(20)));
+        }
+    }
+    Ok(())
+}
+
+/// A running [`park_loop`] for one app, ended by [`Parker::end`].
+pub struct Parker {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: std::thread::JoinHandle<std::io::Result<()>>,
+}
+
+impl Parker {
+    /// Stops the loop and waits for it: at most one hook call
+    /// ([`HOOK_TIMEOUT`]) and one poll step. Runs inside a drop, so a parker
+    /// that failed is said, never raised.
+    pub fn end(self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        match self.thread.join() {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => eprintln!("NOT PARKED: the window parker's log failed: {e}"),
+            Err(_) => eprintln!("NOT PARKED: the window parker panicked"),
+        }
+    }
+}
+
+/// Starts a [`park_loop`] for app `pid`, running as `bundle`, through the
+/// machine's declared window hook ([`PARK_HOOK_VAR`]), so a window this launch
+/// opens never stays where the developer is typing. It writes to `log` and
+/// ends with the app; [`Reaped::stop`] ends it sooner. With no hook declared it
+/// says so in `log` and starts nothing.
+///
+/// # Panics
+/// The hook is declared but cannot run ([`park_hook`]), or `log` cannot be
+/// opened or written.
+#[cfg(target_os = "macos")]
+fn keep_parked(pid: u32, bundle: &str, log: &Path) -> Option<Parker> {
+    use std::io::Write as _;
+    let mut out = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)
+        .unwrap_or_else(|e| panic!("{}: {e}", log.display()));
+    let declared = std::env::var_os(PARK_HOOK_VAR);
+    let Some(hook) = park_hook(declared.as_deref()).unwrap_or_else(|why| panic!("{why}")) else {
+        writeln!(
+            out,
+            "no {PARK_HOOK_VAR} declared: nothing parks the windows of pid {pid} ({bundle}); \
+             they stay where `open -g` puts them, behind the active window"
+        )
+        .unwrap_or_else(|e| panic!("{}: {e}", log.display()));
+        return None;
+    };
+    writeln!(
+        out,
+        "calling {} {pid} {bundle} every {}ms while the app runs",
+        hook.display(),
+        PARK_POLL.as_millis()
+    )
+    .unwrap_or_else(|e| panic!("{}: {e}", log.display()));
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = std::sync::Arc::clone(&stop);
+    let bundle = bundle.to_owned();
+    let thread = std::thread::spawn(move || {
+        // SAFETY: signal 0 only asks whether the pid exists.
+        let alive = || unsafe { libc::kill(pid as libc::pid_t, 0) == 0 };
+        park_loop(&hook, pid, &bundle, alive, &flag, PARK_POLL, &mut out)
+    });
+    Some(Parker { stop, thread })
 }
 
 /// Reads before a read that saw no focused workspace counts as one.
