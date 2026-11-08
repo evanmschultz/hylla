@@ -13,6 +13,11 @@ import { DEVSERVER, pinnedBinary } from "../e2e-bins";
 import { collectBrowserErrors } from "./console-collectors";
 import { pickOption } from "./select-option";
 import { expect, test } from "./strict-page";
+import {
+  type IpcPage,
+  installSettingsIpc,
+  SETTINGS_WINDOW,
+} from "./tauri-ipc-mock";
 
 /**
  * Em4f: per-algo model settings acceptance against the real hylla-fe-api
@@ -486,19 +491,23 @@ function shownValue(value: string | number | boolean): string {
 
 /** Installs the minimum Tauri shell and proxies only model-setting IPC live. */
 async function installTauriBridge(page: Page): Promise<void> {
+  await installSettingsIpc(page, {
+    origin: backend.origin,
+    answers: {
+      ...SETTINGS_WINDOW,
+      // The Models page's concept-threshold panel reads this; `null` is the
+      // desktop's answer when no policy is stored.
+      hylla_concept_analogy_policy_get: { value: null },
+      secrets_get: { value: null },
+      "plugin:store|entries": { value: [] },
+      "plugin:store|keys": { value: [] },
+      "plugin:store|values": { value: [] },
+      "plugin:store|get": { value: [null, false] },
+      "plugin:store|length": { value: 0 },
+      "plugin:store|has": { value: false },
+    },
+  });
   await page.addInitScript((backend: string) => {
-    const w = window as unknown as {
-      __TAURI_INTERNALS__?: Record<string, unknown>;
-      __TAURI_EVENT_PLUGIN_INTERNALS__?: Record<string, unknown>;
-    };
-    w.__TAURI_INTERNALS__ = w.__TAURI_INTERNALS__ ?? {};
-    w.__TAURI_EVENT_PLUGIN_INTERNALS__ =
-      w.__TAURI_EVENT_PLUGIN_INTERNALS__ ?? {};
-    w.__TAURI_INTERNALS__.metadata = {
-      currentWindow: { label: "settings" },
-      currentWebview: { windowLabel: "settings", label: "settings" },
-    };
-
     const checked = async (url: string, init?: RequestInit) => {
       const response = await fetch(url, init);
       if (!response.ok) {
@@ -509,76 +518,39 @@ async function installTauriBridge(page: Page): Promise<void> {
       }
       return response;
     };
-    const callbacks = new Map<number, (data: unknown) => unknown>();
 
-    w.__TAURI_INTERNALS__.invoke = async (
-      cmd: string,
-      payload?: Record<string, unknown>,
-    ) => {
-      switch (cmd) {
-        case "hylla_model_settings_list":
-          return (await checked(`${backend}/model_settings`)).json();
-        case "hylla_provider_settings_list":
-          return (await checked(`${backend}/provider_settings`)).json();
-        case "hylla_model_settings_upsert": {
-          const createOnly =
-            payload?.createOnly === true ? "?create_only=true" : "";
-          await checked(`${backend}/model_settings${createOnly}`, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify(payload?.setting),
-          });
-          return null;
+    (window as unknown as IpcPage).__e2eIpc.handle({
+      hylla_model_settings_list: async () =>
+        (await checked(`${backend}/model_settings`)).json(),
+      hylla_provider_settings_list: async () =>
+        (await checked(`${backend}/provider_settings`)).json(),
+      hylla_model_settings_upsert: async (payload) => {
+        const createOnly =
+          payload?.createOnly === true ? "?create_only=true" : "";
+        await checked(`${backend}/model_settings${createOnly}`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(payload?.setting),
+        });
+        return null;
+      },
+      hylla_model_settings_delete: async (payload) => {
+        const algoId = encodeURIComponent(String(payload?.algoId));
+        const response = await fetch(
+          `${backend}/model_settings?algo_id=${algoId}`,
+          { method: "DELETE" },
+        );
+        if (response.status === 404) return false;
+        if (!response.ok) {
+          throw new Error(`${response.status} ${await response.text()}`);
         }
-        case "hylla_model_settings_delete": {
-          const algoId = encodeURIComponent(String(payload?.algoId));
-          const response = await fetch(
-            `${backend}/model_settings?algo_id=${algoId}`,
-            { method: "DELETE" },
-          );
-          if (response.status === 404) return false;
-          if (!response.ok) {
-            throw new Error(`${response.status} ${await response.text()}`);
-          }
-          return true;
-        }
-        case "secrets_get_all":
-          return Array.isArray(payload?.accounts)
-            ? payload.accounts.map(() => null)
-            : [];
-        case "secrets_get":
-          return null;
-        case "plugin:store|entries":
-        case "plugin:store|keys":
-        case "plugin:store|values":
-          return [];
-        case "plugin:store|get":
-          return [null, false];
-        case "plugin:store|length":
-          return 0;
-        case "plugin:store|has":
-          return false;
-        default:
-          return null;
-      }
-    };
-    w.__TAURI_INTERNALS__.transformCallback = (
-      cb?: (data: unknown) => unknown,
-      once = false,
-    ) => {
-      const id = Math.floor(Math.random() * 2 ** 31);
-      callbacks.set(id, (data: unknown) => {
-        if (once) callbacks.delete(id);
-        return cb?.(data);
-      });
-      return id;
-    };
-    w.__TAURI_INTERNALS__.unregisterCallback = (id: number) =>
-      callbacks.delete(id);
-    w.__TAURI_INTERNALS__.runCallback = (id: number, data: unknown) =>
-      callbacks.get(id)?.(data);
-    w.__TAURI_INTERNALS__.callbacks = callbacks;
-    w.__TAURI_EVENT_PLUGIN_INTERNALS__.unregisterListener = () => {};
+        return true;
+      },
+      secrets_get_all: (payload) =>
+        Array.isArray(payload?.accounts)
+          ? payload.accounts.map(() => null)
+          : [],
+    });
   }, backend.origin);
 }
 

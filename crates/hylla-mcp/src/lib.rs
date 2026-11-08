@@ -511,6 +511,10 @@ pub struct HyllaServer {
     /// Whether answers to this session's board questions are pushed to it.
     /// `None` = no channel capability declared and no watcher run.
     board_channel: Option<board_channel::BoardChannel>,
+    /// Where sessions hold their board names, read to observe who holds one. A
+    /// serve with no channel still observes them. `None` makes every holder
+    /// Unknown, never free.
+    board_sessions_dir: Option<std::path::PathBuf>,
     /// The prompt profile this serve's agent summarizes under (DL-253). PINNED
     /// rather than an argument, exactly as the card is: the agent picks no
     /// profile and cannot name another one, so what an operator edited is what
@@ -803,6 +807,7 @@ impl HyllaServer {
             terminal_identity: None,
             card_pin: None,
             board_channel: None,
+            board_sessions_dir: None,
             prompt_profile: None,
             taxonomy_declaration: std::sync::OnceLock::new(),
             workflow_control: None,
@@ -1159,6 +1164,13 @@ impl HyllaServer {
         self
     }
 
+    /// Where sessions hold their board names.
+    #[must_use]
+    pub fn with_board_sessions_dir(mut self, dir: std::path::PathBuf) -> Self {
+        self.board_sessions_dir = Some(dir);
+        self
+    }
+
     /// Pins this serve to one prompt profile, so every summary it serves
     /// grounding for is asked under the bodies filed under that profile.
     #[must_use]
@@ -1327,7 +1339,11 @@ impl HyllaServer {
             .list_all()
             .into_iter()
             .filter(|tool| scope.allows_tool(tool.name.as_ref()))
-            .filter(|tool| !(card_pinned && tools::card::is_board_state_write(tool.name.as_ref())))
+            .filter(|tool| {
+                !(card_pinned
+                    && (tools::card::is_board_state_write(tool.name.as_ref())
+                        || tools::card::is_queue_tool(tool.name.as_ref())))
+            })
             .map(|mut tool| {
                 if let Some(opened) = tools::card::opened_with_link_rule(
                     tool.name.as_ref(),
@@ -1542,7 +1558,8 @@ impl rmcp::ServerHandler for HyllaServer {
             board_channel::CHANNEL_CAPABILITY.to_owned(),
             rmcp::model::JsonObject::new(),
         )]));
-        info(capabilities).with_instructions(channel.instructions())
+        info(capabilities)
+            .with_instructions(channel.instructions(self.scope().allows_tool("hylla_board_next")))
     }
 
     /// rmcp's own handshake, after recording this session's board name: only
@@ -2421,6 +2438,36 @@ mod tests {
         let server = HyllaServer::new(binding, test_storage().await);
         assert!(!server.scope().allows_tool("hylla_ingest"));
         assert!(server.scope().allows_tool("hylla_search"));
+    }
+
+    /// An unpinned serve whose scope drops the queue is not told of it: the
+    /// channel's instructions go by the scope the serve really runs under.
+    #[tokio::test]
+    async fn a_serve_whose_scope_drops_the_queue_is_not_told_of_it() {
+        use rmcp::ServerHandler as _;
+        let channel = || {
+            board_channel::BoardChannel::new(
+                std::time::Duration::from_millis(1),
+                hylla_work::Author::new("b-x").expect("author"),
+                None,
+            )
+        };
+        let open = HyllaServer::new(ScopeBinding::unrestricted(), test_storage().await)
+            .with_board_channel(channel());
+        assert!(
+            open.get_info()
+                .instructions
+                .is_some_and(|said| said.contains("hylla_board_next")),
+            "control: an open serve is told"
+        );
+        let mut binding = ScopeBinding::unrestricted();
+        binding.tools_deny = std::collections::HashSet::from([String::from("hylla_board_next")]);
+        let scoped = HyllaServer::new(binding, test_storage().await).with_board_channel(channel());
+        let said = scoped
+            .get_info()
+            .instructions
+            .expect("channel instructions");
+        assert!(!said.contains("hylla_board_next"), "{said}");
     }
 
     #[tokio::test]
