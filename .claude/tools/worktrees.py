@@ -1438,15 +1438,28 @@ def forget_settled(repo, dry_run=False):
     return dropped
 
 
-def record_mint(repo, job, card, now=None):
-    """A new lane's disposition: its card and a day's lease, replacing anything an earlier lane of
-    the same name left behind."""
+def _check_note(key, value):
+    """A lane's owner or next step (`lanes.py note`): one line a git config value holds."""
+    # A leading `-` would reach `git config` as an option, not a value.
+    if not isinstance(value, str) or not value.strip() or "\n" in value or "\r" in value \
+            or len(value) > RULING_MAX or value.strip().startswith("-"):
+        raise WorktreeError(f"{key} {value!r} is not one non-empty line of at most {RULING_MAX} "
+                            "characters that does not start with `-`")
+
+
+def record_mint(repo, job, card, now=None, owner=None):
+    """A new lane's disposition: its card, a day's lease and, given one, its owner session,
+    replacing anything an earlier lane of the same name left behind."""
     _check_job(job)
     _check_card(card)
+    if owner is not None:
+        _check_note("owner", owner)
     now = time.time() if now is None else now
     forget(repo, job)
     _set(repo, job, "card", card)
     _set(repo, job, "lease", _iso(now + LEASE_S))
+    if owner is not None:
+        _set(repo, job, "owner", owner.strip())
 
 
 def renew(repo, job, card=None, now=None):
@@ -1582,6 +1595,65 @@ def unlanded(repo, now=None):
 
 def unaccounted(repo, now=None):
     return [it for it in unlanded(repo, now) if it["state"] == "UNACCOUNTED"]
+
+
+def lane_rows(repo, now=None):
+    """(live, kept) registered lanes, each oldest last commit first, for the temporary lane cap and
+    board (card lanes-cap-reorder-view-2026-11-07).
+
+    Kept: a standing keep. Live: otherwise, unmerged into the default branch or on a live lease;
+    a merged lane whose lease lapsed is neither, since it holds nothing and nobody works it, and
+    neither is a squash-landed one (`_squash_landed`, as `unlanded` tests it). Each item carries
+    what `describe` reads, plus tip, behind, owner, next and `unreadable`. Raises when the default
+    branch or the lane list cannot be read.
+
+    A lane whose HEAD git cannot resolve is LIVE, `unreadable` set and named in `detail`: another
+    mint's `worktree add` briefly lists its new lane with a null HEAD, and nothing here can tell
+    that apart from a broken lane. Counting it refuses more, never less, and one half-made lane
+    must not stop every mint and view with "cannot tell which lanes are live".
+    """
+    now = time.time() if now is None else now
+    base = default_branch(repo)
+    base_sha = _branch_sha(repo, base)
+    conf = lane_config(repo)
+    live, kept, cache = [], [], {}
+    for w in list_lanes(repo):
+        job = os.path.basename(w["worktree"])[len(PREFIX):]
+        tip = w.get("HEAD", "")
+        branch = w.get("branch", "").removeprefix("refs/heads/") or "(detached HEAD)"
+        d = conf.get(job, {})
+        lease, keep_until = _parse_time(d.get("lease")), _parse_time(d.get("keep"))
+        leased = lease is not None and lease > now
+        detail = (f"leased until {_iso(lease)}" if leased else
+                  f"lease ended {_iso(lease)}" if lease is not None else "no lease")
+        counts = last = None
+        if re.fullmatch(r"[0-9a-f]{40,64}", tip) and tip.strip("0"):
+            p = _run(repo, "rev-list", "--left-right", "--count", f"{base_sha}...{tip}")
+            q = _run(repo, "log", "-1", "--format=%ct", tip)
+            if not p.returncode and not q.returncode:
+                counts = [int(n) for n in p.stdout.decode().split()]
+                last = int(q.stdout.decode().strip())
+        if counts is None:
+            # Sorted newest, since a half-made lane is the likeliest cause; "?" keeps the
+            # unknown counts from reading as zero, which would offer the reap way out.
+            live.append({"job": job, "branch": branch, "tip": tip, "ahead": "?", "behind": "?",
+                         "base": base, "last": int(now), "card": d.get("card"),
+                         "owner": d.get("owner"), "next": d.get("next"), "unreadable": True,
+                         "detail": f"HEAD {tip!r} unreadable (a mint may be mid-add; counted "
+                                   f"live), {detail}"})
+            continue
+        behind, ahead = counts
+        item = {"job": job, "branch": branch, "tip": tip, "ahead": ahead, "behind": behind,
+                "base": base, "last": last, "card": d.get("card"), "owner": d.get("owner"),
+                "next": d.get("next"), "unreadable": False, "detail": detail}
+        if keep_until is not None and keep_until > now and d.get("keepcard") \
+                and d.get("keepruling"):
+            kept.append(item)
+        elif leased or (ahead and not _squash_landed(repo, base_sha, tip, cache)):
+            live.append(item)
+    live.sort(key=lambda it: it["last"])
+    kept.sort(key=lambda it: it["last"])
+    return live, kept
 
 
 def _age(seconds):
