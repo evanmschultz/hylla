@@ -50,8 +50,8 @@ async function installTauriMock(page: Page): Promise<void> {
         switch (cmd) {
           case "hylla_board_delivery_settings_get":
             return (await get("/board_delivery_settings")).settings;
-          case "hylla_kanban_board":
-            return get("/kanban_board");
+          case "hylla_board_columns":
+            return get("/board_columns");
           case "hylla_board_search_settings_get":
             return (await get("/board_search_settings")).settings;
           case "hylla_board_search_settings_set": {
