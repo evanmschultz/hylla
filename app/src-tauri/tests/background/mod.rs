@@ -1060,7 +1060,7 @@ pub fn launch_looking(
         match look(app_pids(&id), ended.is_some(), &|pid| signal("-0", pid)) {
             Look::App(pid) => {
                 app.pid = Some(pid);
-                app.parker = keep_parked(pid, &id, &out);
+                app.parker = keep_parked(pid, &id, &out, made_log);
                 app.waiter = Some(waiter);
                 return app;
             }
@@ -1700,6 +1700,21 @@ pub fn park_loop(
     interval: Duration,
     log: &mut impl std::io::Write,
 ) -> std::io::Result<()> {
+    park_loop_with_status(hook, pid, bundle, alive, stop, interval, log, |_| {})
+}
+
+/// Status changes must remain visible when the caller's log is transient.
+#[allow(clippy::too_many_arguments)]
+fn park_loop_with_status(
+    hook: &Path,
+    pid: u32,
+    bundle: &str,
+    alive: impl Fn() -> bool,
+    stop: &std::sync::atomic::AtomicBool,
+    interval: Duration,
+    log: &mut impl std::io::Write,
+    mut status: impl FnMut(&str),
+) -> std::io::Result<()> {
     use std::sync::atomic::Ordering;
     let shown = format!("{} {pid} {bundle}", hook.display());
     let mut last: Option<String> = None;
@@ -1729,9 +1744,15 @@ pub fn park_loop(
         match &failure {
             Some(now) if last.as_ref() != Some(now) => {
                 let every = interval.as_millis();
-                writeln!(log, "NOT PARKED: {now}; retrying every {every}ms")?;
+                let line = format!("NOT PARKED: {now}; retrying every {every}ms");
+                status(&line);
+                writeln!(log, "{line}")?;
             }
-            None if last.is_some() => writeln!(log, "recovered: `{shown}` parks again")?,
+            None if last.is_some() => {
+                let line = format!("recovered: `{shown}` parks again");
+                status(&line);
+                writeln!(log, "{line}")?;
+            }
             _ => {}
         }
         log.flush()?;
@@ -1775,7 +1796,7 @@ impl Parker {
 /// The hook is declared but cannot run ([`park_hook`]), or `log` cannot be
 /// opened or written.
 #[cfg(target_os = "macos")]
-fn keep_parked(pid: u32, bundle: &str, log: &Path) -> Option<Parker> {
+fn keep_parked(pid: u32, bundle: &str, log: &Path, transient_log: bool) -> Option<Parker> {
     use std::io::Write as _;
     let mut out = std::fs::OpenOptions::new()
         .create(true)
@@ -1805,7 +1826,20 @@ fn keep_parked(pid: u32, bundle: &str, log: &Path) -> Option<Parker> {
     let thread = std::thread::spawn(move || {
         // SAFETY: signal 0 only asks whether the pid exists.
         let alive = || unsafe { libc::kill(pid as libc::pid_t, 0) == 0 };
-        park_loop(&hook, pid, &bundle, alive, &flag, PARK_POLL, &mut out)
+        park_loop_with_status(
+            &hook,
+            pid,
+            &bundle,
+            alive,
+            &flag,
+            PARK_POLL,
+            &mut out,
+            |line| {
+                if transient_log {
+                    eprintln!("{line}");
+                }
+            },
+        )
     });
     Some(Parker { stop, thread })
 }
