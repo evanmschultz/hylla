@@ -2749,10 +2749,11 @@ pub struct CardHistoryOutput {
     /// The versions this read shows, oldest first.
     pub versions: Vec<CardVersionDto>,
     /// How many stored versions this read left out, each whole, because its
-    /// column is private. Privacy is the column's flag read now, so a column
-    /// made public later shows its old versions. This counts only what this
-    /// read left out: 0 does not mean nothing private was ever written. A
-    /// shown version keeps its own `written_seq` and `replaced_seq`.
+    /// column is private, or no longer declared. Privacy is the column's flag
+    /// read now, so a column made public later shows its old versions. This
+    /// counts only what this read left out: 0 does not mean nothing private
+    /// was ever written. A shown version keeps its own `written_seq` and
+    /// `replaced_seq`.
     pub withheld: usize,
 }
 
@@ -3844,8 +3845,9 @@ pub struct ThreadCounts {
 /// `on_board` and `archived` are absent, never a number that means something else.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct BoardFilterReport {
-    /// Cards on the board an agent may read, archived ones included; the
-    /// person's own columns are not counted. Absent under `card_ids`.
+    /// Cards on the board an agent may read, archived ones included. Cards in
+    /// the person's private columns, and in any column settings.db does not
+    /// declare, are not counted. Absent under `card_ids`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub on_board: Option<usize>,
     /// Left out because archived and `include_archived` was not set. Absent under
@@ -4382,13 +4384,16 @@ impl HyllaServer {
 
     /// The card node for `card_id`, refusing an id that is not a card, and a
     /// card in a column whose cards are the person's alone, which no agent
-    /// sees (DL-574 item 3): to an agent it is not there.
+    /// sees (DL-574 item 3): to an agent it is not there. Sight is read before
+    /// the key is looked up, so a serve that cannot read sight refuses a real
+    /// key and a missing one alike, and its error never tells which exists.
     async fn existing_card(
         &self,
         work: &WorkGraph,
         tool: &'static str,
         card_id: &str,
     ) -> Result<WorkNode, CardToolError> {
+        let sight = self.sight(tool).await?;
         let not_found = || CardToolError::CardNotFound {
             tool,
             card_id: card_id.to_owned(),
@@ -4403,7 +4408,7 @@ impl HyllaServer {
             }
             Err(source) => return Err(CardToolError::work(tool, source)),
         };
-        if !self.sight(tool).await?.sees_place(Place::Card {
+        if !sight.sees_place(Place::Card {
             column: node.column.as_deref(),
         }) {
             return Err(not_found());
@@ -4413,12 +4418,12 @@ impl HyllaServer {
 
     /// What this serve's caller, an agent, sees: the one access check
     /// (DL-691 item 3), over the columns whose cards are the person's alone,
-    /// read now. A serve with no `settings.db` declares no columns, so it
-    /// knows of none.
+    /// read now. A serve with no `settings.db` cannot say which columns are
+    /// the person's, so it refuses rather than show every column.
     async fn sight(&self, tool: &'static str) -> Result<Sight, CardToolError> {
-        let Ok(db) = self.settings_db() else {
-            return Ok(Sight::new(Reader::Agent, BTreeSet::new()));
-        };
+        let db = self
+            .settings_db()
+            .map_err(|_| CardToolError::SettingsNotConfigured { tool })?;
         Ok(Sight::of(
             Reader::Agent,
             &hylla_work::board_columns(db)
@@ -4987,16 +4992,17 @@ impl HyllaServer {
 
     /// The decisions `settings.db` holds whose answers `head` lacks, which
     /// every board read shows in place of the ask. A serve with no
-    /// `settings.db` holds none.
+    /// `settings.db` refuses: a decision it cannot read may have moved a card
+    /// into the person's own column.
     async fn decisions_ahead(
         &self,
         tool: &'static str,
         work: &WorkGraph,
         head: &WorkHead,
     ) -> Result<DecisionsAhead, CardToolError> {
-        let Ok(db) = self.settings_db() else {
-            return Ok(DecisionsAhead::default());
-        };
+        let db = self
+            .settings_db()
+            .map_err(|_| CardToolError::SettingsNotConfigured { tool })?;
         DecisionsAhead::read(work, head, db)
             .await
             .map_err(|source| CardToolError::work(tool, source))
@@ -7357,10 +7363,6 @@ impl HyllaServer {
         self.refuse_pinned(TOOL)?;
         let work = self.work_for(TOOL)?;
         let card_key = self.reached(TOOL, Some(&params.card_key))?.to_owned();
-        // With no settings.db no column reads as private, so every version
-        // would pass the check below and the reply would say none was withheld.
-        self.settings_db()
-            .map_err(|_| CardToolError::SettingsNotConfigured { tool: TOOL })?;
         let card = self.existing_card(work, TOOL, &card_key).await?;
         let rows = work
             .history(&card.id)
@@ -7933,21 +7935,25 @@ impl HyllaServer {
             .board_channel
             .as_ref()
             .ok_or(CardToolError::BoardChannelOff { tool: TOOL })?;
-        let names = match &self.settings {
-            Some(settings) => settings
-                .board_names()
+        // Pending lists items an agent reads. A serve with no `settings.db`
+        // cannot say which columns are the person's alone, so it refuses
+        // rather than list items on every card.
+        let settings = self
+            .settings_db()
+            .map_err(|_| CardToolError::SettingsNotConfigured { tool: TOOL })?;
+        let names = settings
+            .board_names()
+            .await
+            .map_err(|source| CardToolError::settings(TOOL, READING_NAMES, source))?
+            .all_names_of(channel.author().as_str());
+        // Read from the declared columns, so a card in a column the board does
+        // not declare is sent as one in the person's own.
+        let sight = Sight::of(
+            Reader::Agent,
+            &hylla_work::board_columns(settings)
                 .await
-                .map_err(|source| CardToolError::settings(TOOL, READING_NAMES, source))?
-                .all_names_of(channel.author().as_str()),
-            None => vec![channel.author().as_str().to_owned()],
-        };
-        let private = match &self.settings {
-            Some(settings) => hylla_work::board_columns(settings)
-                .await
-                .map_err(|source| CardToolError::settings(TOOL, READING_COLUMNS, source))?
-                .private(),
-            None => Default::default(),
-        };
+                .map_err(|source| CardToolError::settings(TOOL, READING_COLUMNS, source))?,
+        );
         let work = self.work_for(TOOL)?;
         let started = std::time::Instant::now();
         let at = work
@@ -7989,30 +7995,19 @@ impl HyllaServer {
                 .recipient_items_head_at(batch, at)
                 .await
                 .map_err(|source| CardToolError::work(TOOL, source))?;
-            let settings_before = match &self.settings {
-                Some(settings) => Some(settings.change_token().await.map_err(|source| {
-                    CardToolError::settings(TOOL, "reading delivery settings revision", source)
-                })?),
-                None => None,
+            let settings_before = Some(settings.change_token().await.map_err(|source| {
+                CardToolError::settings(TOOL, "reading delivery settings revision", source)
+            })?);
+            let decided = {
+                let sent = Default::default();
+                let scan = (channel, names.as_slice(), &sent);
+                crate::board_channel::decisions_a_scan_needs(work, &head, scan, settings)
+                    .await
+                    .map_err(|source| CardToolError::work(TOOL, source))?
             };
-            let decided = match &self.settings {
-                Some(settings) => {
-                    let sent = Default::default();
-                    let scan = (channel, names.as_slice(), &sent);
-                    crate::board_channel::decisions_a_scan_needs(work, &head, scan, settings)
-                        .await
-                        .map_err(|source| CardToolError::work(TOOL, source))?
-                }
-                None => DecisionsAhead::default(),
-            };
-            let policy = match &self.settings {
-                Some(settings) => {
-                    Some(settings.require_board_delivery().await.map_err(|source| {
-                        CardToolError::settings(TOOL, "reading board delivery exclusions", source)
-                    })?)
-                }
-                None => None,
-            };
+            let policy = Some(settings.require_board_delivery().await.map_err(|source| {
+                CardToolError::settings(TOOL, "reading board delivery exclusions", source)
+            })?);
             if eligibility_settings != settings_before {
                 eligibility.clear();
             }
@@ -8021,7 +8016,7 @@ impl HyllaServer {
                 channel,
                 &names,
                 &Default::default(),
-                &private,
+                &sight,
                 &decided,
             )
             .await
@@ -8036,12 +8031,9 @@ impl HyllaServer {
             )
             .await
             .map_err(|source| CardToolError::work(TOOL, source))?;
-            let settings_after = match &self.settings {
-                Some(settings) => Some(settings.change_token().await.map_err(|source| {
-                    CardToolError::settings(TOOL, "reading delivery settings revision", source)
-                })?),
-                None => None,
-            };
+            let settings_after = Some(settings.change_token().await.map_err(|source| {
+                CardToolError::settings(TOOL, "reading delivery settings revision", source)
+            })?);
             if settings_after == settings_before {
                 eligibility_settings = settings_before;
             } else {
@@ -9714,7 +9706,7 @@ impl HyllaServer {
     /// A board card's stored versions an agent may read.
     #[tool(
         name = "hylla_card_history",
-        description = "Orch-only: a board card's stored versions, oldest first, with who wrote each and the write it was made at. A version whose column is private is left out whole, and withheld counts what this read left out. Privacy is the column's flag read now: a column made public later shows its old versions, and withheld 0 does not mean nothing private was ever written."
+        description = "Orch-only: a board card's stored versions, oldest first, with who wrote each and the write it was made at. A version whose column is private is left out whole, and withheld counts what this read left out. A version in a column the board no longer declares is withheld too. Privacy is the column's flag read now: a column made public later shows its old versions, and withheld 0 does not mean nothing private was ever written."
     )]
     async fn hylla_card_history_tool(
         &self,
@@ -9961,6 +9953,10 @@ mod bulk_read_tests;
 #[cfg(test)]
 #[path = "card_queue_tests.rs"]
 mod queue_tests;
+
+#[cfg(test)]
+#[path = "card_sight_closed_tests.rs"]
+mod sight_closed_tests;
 
 #[cfg(test)]
 mod tests {
@@ -10859,13 +10855,43 @@ mod tests {
         assert_eq!(fact.key, CARD);
     }
 
+    /// A settings.db declaring the columns these tests put cards in beside the
+    /// shipped ones: an undeclared column reads as private to an agent.
+    async fn board_settings() -> hylla_settings::SettingsDb {
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
+        hylla_work::board_columns(&settings)
+            .await
+            .expect("seed columns");
+        for (column, position) in [("todo", 90), ("doing", 91)] {
+            settings
+                .vocab_column_declare(column, position)
+                .await
+                .expect("test column");
+        }
+        settings
+    }
+
+    /// A serve over `work`, with [`board_settings`] and a delivery row that
+    /// skips nothing, since a board read refuses without settings.db. A test
+    /// giving its own settings.db replaces this one.
     async fn server(work: Option<WorkGraph>, pin: Option<CardPin>) -> HyllaServer {
         let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
             .await
             .expect("storage");
+        let settings = board_settings().await;
+        settings
+            .board_delivery_set(&hylla_settings::BoardDeliverySettings {
+                skip_states: Vec::new(),
+                skip_columns: Vec::new(),
+            })
+            .await
+            .expect("delivery");
         let mut server =
             HyllaServer::new(ScopeBinding::unrestricted(), std::sync::Arc::new(storage))
-                .with_notify(hylla_config::NotifyConfig::Disabled);
+                .with_notify(hylla_config::NotifyConfig::Disabled)
+                .with_settings(settings);
         if let Some(work) = work {
             server = server.with_work(work);
         }
@@ -11699,6 +11725,7 @@ mod tests {
             .await
             .expect("storage");
         let orch = HyllaServer::new(ScopeBinding::unrestricted(), std::sync::Arc::new(storage))
+            .with_settings(board_settings().await)
             .with_work(work_graph(&dir).await);
         let comment = |notify: Option<bool>| CardCommentParams {
             card_key: Some(CARD.into()),
@@ -11874,9 +11901,7 @@ mod tests {
             .await
             .expect("card");
         }
-        let settings = hylla_settings::SettingsDb::open_in_memory()
-            .await
-            .expect("settings");
+        let settings = board_settings().await;
         settings
             .seed_default_board_delivery()
             .await
@@ -11927,7 +11952,7 @@ mod tests {
         );
         let orch = server(Some(work_graph_reopen(&dir).await), None)
             .await
-            .with_settings(hylla_settings::SettingsDb::open_in_memory().await.unwrap());
+            .with_settings(board_settings().await);
         orch.run_card_archive(
             "hylla_card_archive",
             true,
@@ -11958,7 +11983,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let settings = hylla_settings::SettingsDb::open_in_memory().await.unwrap();
+        let settings = board_settings().await;
         let bound = server(Some(work.with_author_ids(settings.clone())), None)
             .await
             .with_settings(settings.clone())
@@ -12012,7 +12037,7 @@ mod tests {
         }
         let bound = server(Some(work), None)
             .await
-            .with_settings(hylla_settings::SettingsDb::open_in_memory().await.unwrap())
+            .with_settings(board_settings().await)
             .with_board_channel(crate::board_channel::BoardChannel::new(
                 std::time::Duration::from_secs(1),
                 Author::new("planner").unwrap().with_id("planner-id"),
@@ -12231,9 +12256,7 @@ mod tests {
         let shot = elsewhere.path().join("evidence.png");
         std::fs::write(&shot, b"\x89PNG\r\n\x1a\nelsewhere").expect("png");
         let shot = shot.to_str().expect("utf8").to_owned();
-        let settings = hylla_settings::SettingsDb::open_in_memory()
-            .await
-            .expect("settings");
+        let settings = board_settings().await;
         settings
             .seed_default_board_delivery()
             .await
@@ -12376,9 +12399,7 @@ mod tests {
             author: "orchestrator".into(),
             paths,
         };
-        let settings = hylla_settings::SettingsDb::open_in_memory()
-            .await
-            .expect("settings");
+        let settings = board_settings().await;
         settings
             .seed_default_board_delivery()
             .await
@@ -13092,15 +13113,22 @@ mod tests {
         list.iter().map(|s| (*s).to_owned()).collect()
     }
 
-    /// What a serve bound to `session` would hand its session now, as item ids.
-    async fn channel_items(dir: &tempfile::TempDir, session: &str) -> BTreeSet<String> {
+    /// What a serve bound to `session`, beside `beside`'s settings.db, would
+    /// hand its session now, as item ids. A channel with no settings.db
+    /// refuses, so it reads the same declarations as the writer's serve.
+    async fn channel_items(
+        dir: &tempfile::TempDir,
+        beside: &HyllaServer,
+        session: &str,
+    ) -> BTreeSet<String> {
         let channel = crate::board_channel::BoardChannel::new(
             std::time::Duration::from_millis(1),
             Author::new(session).expect("session"),
             None,
         );
         let work = std::sync::Arc::new(work_graph_reopen(dir).await);
-        let mut watcher = crate::board_channel::Watcher::start(channel, work, None);
+        let settings = beside.settings_db().expect("settings").clone();
+        let mut watcher = crate::board_channel::Watcher::start(channel, work, Some(settings));
         watcher
             .poll()
             .await
@@ -13166,14 +13194,14 @@ mod tests {
             "nothing addressed to another session reaches the phone"
         );
 
-        let planner = channel_items(&dir, "planner").await;
+        let planner = channel_items(&dir, &orch, "planner").await;
         let expected: BTreeSet<String> = [&card.node_id, &said.node_id, &asked.node_id]
             .into_iter()
             .cloned()
             .collect();
         assert_eq!(planner, expected, "the planner's channel gets all three");
         assert!(
-            channel_items(&dir, "orchestrator").await.is_empty(),
+            channel_items(&dir, &orch, "orchestrator").await.is_empty(),
             "the writer's own channel gets none of it"
         );
 
@@ -13190,7 +13218,11 @@ mod tests {
             assert_eq!(status, Some(NotifyStatus::Sent), "{out:?}");
         }
         assert_eq!(log.lock().expect("log").len(), 2, "one push for each");
-        assert!(channel_items(&dir, "planner").await.contains(&both.node_id));
+        assert!(
+            channel_items(&dir, &orch, "planner")
+                .await
+                .contains(&both.node_id)
+        );
 
         let batch = orch
             .run_board_batch(BoardBatchParams {
@@ -13218,7 +13250,7 @@ mod tests {
             "a batch pushes nothing either"
         );
         assert!(
-            channel_items(&dir, "planner")
+            channel_items(&dir, &orch, "planner")
                 .await
                 .contains(&batched.node_id)
         );
@@ -13246,7 +13278,7 @@ mod tests {
             .board_identity_bind("planner", "u-planner")
             .await
             .expect("planner's serve bound its name");
-        let before = channel_items(&dir, "planner").await;
+        let before = channel_items(&dir, &orch, "planner").await;
         for to in [
             named(&["planner", "planner"]),
             named(&[" planner"]),
@@ -13300,7 +13332,7 @@ mod tests {
             .await
             .expect("read");
         assert!(thread.comments.is_empty() && thread.questions.is_empty());
-        assert_eq!(before, channel_items(&dir, "planner").await);
+        assert_eq!(before, channel_items(&dir, &orch, "planner").await);
 
         let agent = server(Some(work_graph_reopen(&dir).await), Some(pin())).await;
         let err = agent

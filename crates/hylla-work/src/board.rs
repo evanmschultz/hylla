@@ -208,11 +208,28 @@ impl BoardColumns {
             .unwrap_or_else(|| name.to_owned())
     }
 
-    /// Whether `name`'s cards are the person's alone. An undeclared column is
-    /// not private.
+    /// Whether `name` is declared and its cards are the person's alone. An
+    /// undeclared column answers `false`, so this decides only where a false
+    /// "private" is the cautious answer: a write's notice and recipients, and
+    /// [`crate::Sight::of_text_in`], which then reads text as an agent would.
+    /// Whether an agent may read a card asks [`Self::public`] or
+    /// [`crate::Sight`], which also hide an undeclared column.
     #[must_use]
     pub fn is_private(&self, name: &str) -> bool {
         self.list.iter().any(|c| c.name == name && c.private)
+    }
+
+    /// The names of every column declared open to agents: the only columns
+    /// whose cards an agent reads. An undeclared column is not among them: it
+    /// may be one the person made private in a settings.db this work.db no
+    /// longer sits beside.
+    #[must_use]
+    pub fn public(&self) -> BTreeSet<String> {
+        self.list
+            .iter()
+            .filter(|c| !c.private)
+            .map(|c| c.name.clone())
+            .collect()
     }
 
     /// The names of every column whose cards are the person's alone.

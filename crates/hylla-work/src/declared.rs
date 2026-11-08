@@ -331,11 +331,12 @@ pub async fn search_board_as_declared(
     cascade: Option<&Cascade>,
     req: BoardSearchRequest,
 ) -> Result<BoardSearchAnswer, BoardSearchRefusal> {
-    search_board_withholding(work, settings, cascade, req, BTreeSet::new()).await
+    search_board_withholding(work, settings, cascade, req, None).await
 }
 
-/// [`search_board_as_declared`] reading none of the cards in `withheld`'s
-/// columns: what an agent searches, since the person's own columns are not
+/// [`search_board_as_declared`] reading, when `open` is set, only the cards in
+/// `open`'s columns, or on no column: what an agent searches, since the
+/// person's own columns, and any column the board does not declare, are not
 /// theirs to see (DL-574 item 3).
 ///
 /// # Errors
@@ -345,7 +346,7 @@ pub async fn search_board_withholding(
     settings: Option<&SettingsDb>,
     cascade: Option<&Cascade>,
     req: BoardSearchRequest,
-    withheld: BTreeSet<String>,
+    open: Option<BTreeSet<String>>,
 ) -> Result<BoardSearchAnswer, BoardSearchRefusal> {
     let started = std::time::Instant::now();
     let mode = req.mode.unwrap_or(SearchMode::Keyword);
@@ -408,7 +409,8 @@ pub async fn search_board_withholding(
             every_word: req.every_word,
             limit,
             after: req.cursor,
-            withheld,
+            withheld: BTreeSet::new(),
+            open,
         };
         Ok::<_, BoardSearchRefusal>((search, vectors, modes))
     };

@@ -985,9 +985,9 @@ async fn history_reply_holds_nothing_of_a_withheld_version() {
     assert!(!json.contains("drafts"), "{json}");
 }
 
-/// With no settings.db no column reads as private, so answering would show every
-/// version and say none was withheld. Only this route refuses: the card read
-/// on the same serve still answers, and a serve with settings reads the history.
+/// With no settings.db the serve cannot say which columns are the person's, so
+/// the history refuses rather than show every version, as the card read on the
+/// same serve does, and a serve with settings reads the history.
 #[tokio::test]
 async fn history_with_no_settings_db_refuses_and_returns_no_version() {
     let mut rig = Rig::new().await;
@@ -1004,7 +1004,19 @@ async fn history_with_no_settings_db_refuses_and_returns_no_version() {
         ),
         "{read:?}"
     );
-    assert_eq!(card_read(&server, KEY).await.card_id, KEY);
+    let card = server
+        .run_card_get(CardGetParams {
+            card_id: KEY.into(),
+            include_threads: None,
+        })
+        .await;
+    assert!(
+        matches!(
+            &card,
+            Err(CardToolError::SettingsNotConfigured { tool }) if *tool == "hylla_card_get"
+        ),
+        "{card:?}"
+    );
     let wired = read_history(&rig.rival().await, KEY).await;
     assert_eq!(wired.versions.len(), 1);
     assert_eq!(wired.withheld, 0);
@@ -1067,10 +1079,10 @@ async fn history_limit_public_column_made_private_after_the_card_left_hides_its_
     assert_eq!(reply.withheld, 2);
 }
 
-/// Limit: removing a private column leaves no flag to read, so its old versions pass
-/// and the reply says none was withheld, with no re-add needed.
+/// A removed column reads as private to an agent, because it may have been
+/// private, so its old versions stay withheld once the column is gone.
 #[tokio::test]
-async fn history_limit_awaiting_answer_removed_private_column_shows_its_old_versions() {
+async fn history_removed_private_column_keeps_its_old_versions_withheld() {
     let mut rig = Rig::new().await;
     let server = rig.server(None).await;
     sent_from_private_secret(&rig, "removed").await;
@@ -1089,15 +1101,8 @@ async fn history_limit_awaiting_answer_removed_private_column_shows_its_old_vers
         .expect("columns");
     assert!(columns.get("secret").is_err(), "no re-add: it is gone");
     let reply = read_history(&server, "removed").await;
-    assert_eq!(
-        columns_and_bodies(&reply),
-        [
-            in_column("secret", "text A"),
-            in_column("secret", "text B"),
-            in_column("ready", "text B")
-        ]
-    );
-    assert_eq!(reply.withheld, 0);
+    assert_eq!(columns_and_bodies(&reply), [in_column("ready", "text B")]);
+    assert_eq!(reply.withheld, 2);
 }
 
 /// The control beside the filter: a card private now reads as no card at all,

@@ -226,6 +226,27 @@ pub enum BoardChannelError {
     /// The channel is on but this serve holds no work graph to watch.
     #[error("board channel is on, but this serve has no work.db to watch")]
     NoWorkGraph,
+    /// The channel is on but this serve has no `settings.db`, so it cannot say
+    /// which columns are the person's alone. It refuses rather than send lines
+    /// from every card.
+    #[error(
+        "board channel refused (settings-not-configured): this serve has no settings.db, so it \
+         cannot tell which columns are private; start the serve with its settings.db"
+    )]
+    SettingsNotConfigured,
+}
+
+impl BoardChannelError {
+    /// The stable code a caller branches on, matching the tools' code for the
+    /// same cause. Only a refusal has one; the other variants end the serve
+    /// with their cause.
+    #[must_use]
+    pub fn code(&self) -> Option<&'static str> {
+        match self {
+            Self::SettingsNotConfigured => Some("settings-not-configured"),
+            Self::Work(_) | Self::Settings(_) | Self::Send(_) | Self::NoWorkGraph => None,
+        }
+    }
 }
 
 impl From<WorkError> for BoardChannelError {
@@ -367,22 +388,23 @@ fn followed(head: &WorkHead, question: &NodeId) -> Result<Option<WorkNode>, Work
 
 /// What one scan found waiting for the channel's author, who goes by every
 /// name in `names`: its current name and each alias of it (DL-438 item 5).
-/// Nothing on a card in a column that is the person's alone (`private`) goes
-/// out (DL-574 item 3), whoever it names, save the one line saying the card
+/// Nothing on a card in a column `sight` does not show an agent goes out
+/// (DL-574 item 3), whoever it names, save the one line saying the card
 /// went in; that line shows the card by its key alone, since its title may
-/// have changed inside. A card is in the column `decided` leaves it in: the
-/// person's decision takes effect when it is recorded, before the board holds it.
+/// have changed inside. A `sight` read from the declared columns hides a card
+/// in a column the board does not declare too, as one in the person's own. A
+/// card is in the column `decided` leaves it in: the person's decision takes
+/// effect when it is recorded, before the board holds it.
 pub(crate) async fn due_events(
     head: &mut WorkHead,
     channel: &BoardChannel,
     names: &[String],
     sent: &HashSet<NodeId>,
-    private: &BTreeSet<String>,
+    sight: &Sight,
     decided: &DecisionsAhead,
 ) -> Result<Vec<ChannelEvent>, WorkError> {
-    let pending = due_items(head, channel, names, sent, private, decided)?;
+    let pending = due_items(head, channel, names, sent, sight, decided)?;
     // Question text has the same reader authority as the channel that carries it.
-    let sight = Sight::new(Reader::Agent, private.clone());
     let mut pairs = Vec::new();
     for due in &pending {
         match due.item.kind {
@@ -399,13 +421,13 @@ pub(crate) async fn due_events(
             _ => {}
         }
     }
-    head.prepare_question_words(&sight, &pairs).await?;
+    head.prepare_question_words(sight, &pairs).await?;
     let mut events = Vec::new();
     for due in pending {
         events.push(
             event(
                 head,
-                &sight,
+                sight,
                 &due.item,
                 &due.said,
                 &due.card,
@@ -441,15 +463,15 @@ fn due_items(
     channel: &BoardChannel,
     names: &[String],
     sent: &HashSet<NodeId>,
-    private: &BTreeSet<String>,
+    sight: &Sight,
     decided: &DecisionsAhead,
 ) -> Result<Vec<DueItem>, WorkError> {
     let me = |name: &str| names.iter().any(|n| n == name);
     let mut pending = Vec::new();
     let hidden_in = |card: &NodeId, holds: Option<&str>| {
-        decided
-            .column_of(card, holds)
-            .is_some_and(|column| private.contains(column))
+        !sight.sees_place(hylla_work::Place::Card {
+            column: decided.column_of(card, holds),
+        })
     };
     for (item, card_id, card_key) in addressed_items(head, channel, names, sent)? {
         let card = head.node(&card_id)?;
@@ -679,12 +701,15 @@ pub(crate) fn unreceived_items(
 ) -> Result<hylla_work::Observed<Vec<hylla_work::UnreceivedItem>>, WorkError> {
     let channel = BoardChannel::new(Duration::ZERO, who.clone(), None);
     let mut items = Vec::new();
+    // This open sight only gathers candidates. Nothing leaves here unchecked:
+    // each item passes the caller's `sight` below, which the queue tools read
+    // from settings.db and refuse to build without one.
     let mut due = due_items(
         head,
         &channel,
         names,
         &HashSet::new(),
-        &BTreeSet::new(),
+        &Sight::new(Reader::Agent, BTreeSet::new()),
         &DecisionsAhead::default(),
     )?;
     // The order a channel sends in: new before sent again, then oldest first.
@@ -957,7 +982,7 @@ pub(crate) struct Watcher {
     work: Arc<WorkGraph>,
     /// Where the columns are declared, read at each look so a column made
     /// the person's alone holds back what is on its cards from the next one.
-    /// A serve with no `settings.db` declares no columns, so none is private.
+    /// With none, a poll refuses: nothing then says which columns are private.
     settings: Option<hylla_settings::SettingsDb>,
     /// The write the last scan read up to; `None` before the first, so the
     /// first poll reads the board whatever was written while no one watched.
@@ -1190,12 +1215,15 @@ impl Watcher {
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = ()>,
     {
+        // A serve with no settings.db cannot say which columns are the
+        // person's alone, so it reads nothing and sends nothing. The error
+        // ends the serve, so the refusal is loud and no line goes out.
+        let Some(settings) = self.settings.clone() else {
+            return Err(BoardChannelError::SettingsNotConfigured);
+        };
         // Sample before reading. A commit during any read then invalidates the
         // next tick, rather than being mistaken for state already processed.
-        let settings_token = match &self.settings {
-            Some(settings) => Some(settings.change_token().await?),
-            None => None,
-        };
+        let settings_token = Some(settings.change_token().await?);
         let work_token = self.work.data_version().await?;
         after_sample().await;
         let settings_same = settings_token == self.eligibility_completed;
@@ -1224,21 +1252,16 @@ impl Watcher {
         let head_started = std::time::Instant::now();
         let initial = self.view.is_none();
         #[cfg(test)]
-        if self.settings.is_some() {
+        {
             self.read_calls.columns += 1;
         }
-        let (private, names) = match &self.settings {
-            Some(db) => (
-                hylla_work::board_columns(db).await?.private(),
-                db.board_names()
-                    .await?
-                    .all_names_of(self.channel.author.as_str()),
-            ),
-            None => (
-                BTreeSet::new(),
-                vec![self.channel.author.as_str().to_owned()],
-            ),
-        };
+        // Read from the declared columns, so a card in a column the board does
+        // not declare is held back as one in the person's own.
+        let sight = Sight::of(Reader::Agent, &hylla_work::board_columns(&settings).await?);
+        let names = settings
+            .board_names()
+            .await?
+            .all_names_of(self.channel.author.as_str());
         let (mut head, projection, hydration) = self
             .work
             .recipient_head_cached_at(&names, written, self.view.as_ref())
@@ -1257,23 +1280,17 @@ impl Watcher {
         let head_us = head_started.elapsed().as_micros();
         #[cfg(test)]
         let started = std::time::Instant::now();
-        let decided = match &self.settings {
-            Some(db) => {
-                let scan = (&self.channel, names.as_slice(), &self.sent);
-                decisions_a_scan_needs(&self.work, &head, scan, db).await?
-            }
-            None => DecisionsAhead::default(),
+        let decided = {
+            let scan = (&self.channel, names.as_slice(), &self.sent);
+            decisions_a_scan_needs(&self.work, &head, scan, &settings).await?
         };
-        let policy = match &self.settings {
-            Some(db) => Some(db.require_board_delivery().await?),
-            None => None,
-        };
+        let policy = Some(settings.require_board_delivery().await?);
         let events = due_events(
             &mut head,
             &self.channel,
             &names,
             &self.sent,
-            &private,
+            &sight,
             &decided,
         )
         .await?;
@@ -1562,6 +1579,58 @@ mod tests {
             watcher.delivered(e).await.expect("delivered");
         }
         events
+    }
+
+    /// The orchestrator's unpinned watcher over `work`, beside `dir`'s
+    /// settings.db: a channel with none refuses, so every watcher reads one.
+    async fn watching(dir: &tempfile::TempDir, work: &Arc<WorkGraph>) -> Watcher {
+        Watcher::start(
+            channel(None),
+            Arc::clone(work),
+            Some(polling_settings(dir).await),
+        )
+    }
+
+    /// A refusal is the whole poll: nothing is read and no line goes out, so
+    /// a board with items addressed to the session still yields an error.
+    /// The control, the same board beside a settings.db, delivers them.
+    #[tokio::test]
+    async fn a_poll_with_no_settings_db_refuses_and_sends_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let on = card(&work, "addressed", "developer", &["orchestrator"]).await;
+        let said = comment(&work, &on, "said", "developer", &["orchestrator"]).await;
+
+        let mut bare = Watcher::start(channel(None), Arc::clone(&work), None);
+        for _ in 0..2 {
+            let refused = bare.poll().await.expect_err("no settings.db must refuse");
+            assert!(
+                matches!(refused, BoardChannelError::SettingsNotConfigured),
+                "{refused:?}"
+            );
+            assert_eq!(refused.code(), Some("settings-not-configured"));
+            assert!(
+                refused.to_string().contains("settings-not-configured"),
+                "the serve's last line names the code: {refused}"
+            );
+        }
+        assert!(bare.sent.is_empty() && bare.last.is_none() && bare.view.is_none());
+        assert!(
+            work.receipts_of(&[on.id.clone(), said.id.clone()])
+                .await
+                .expect("receipts")
+                .values()
+                .all(Vec::is_empty),
+            "a refused poll records no delivery"
+        );
+
+        let mut control = watching(&dir, &work).await;
+        let items: BTreeSet<NodeId> = take(&mut control)
+            .await
+            .into_iter()
+            .map(|event| event.item)
+            .collect();
+        assert_eq!(items, BTreeSet::from([on.id, said.id]));
     }
 
     async fn polling_settings(dir: &tempfile::TempDir) -> hylla_settings::SettingsDb {
@@ -1860,7 +1929,7 @@ mod tests {
             )
             .await;
         }
-        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+        let mut watcher = watching(&dir, &work).await;
         let events = watcher.poll().await.expect("poll");
         assert_eq!(events.len(), 3);
         let before = work.high_water().await.expect("before");
@@ -1905,7 +1974,7 @@ mod tests {
                 .expect("delivered");
         }
         let live = comment(&work, &on, "new-live", "developer", &["orchestrator"]).await;
-        let mut watcher = Watcher::start(channel(None), work, None);
+        let mut watcher = watching(&dir, &work).await;
         let started = std::time::Instant::now();
         let events = watcher.poll().await.expect("poll");
         assert_eq!(events.len(), 301);
@@ -1969,7 +2038,7 @@ mod tests {
             + std::fs::metadata(dir.path().join("work.db-wal"))
                 .map_or(0, |metadata| metadata.len());
         assert!(bytes >= 400_000_000, "fixture must exceed 400 MB: {bytes}");
-        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+        let mut watcher = watching(&dir, &work).await;
         let payload_before = work
             .reader_payload_row_count()
             .expect("owned payload observer");
@@ -2116,7 +2185,7 @@ mod tests {
     async fn polling_gate_other_work_connection_is_seen() {
         let dir = tempfile::tempdir().expect("tempdir");
         let work = work(&dir).await;
-        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+        let mut watcher = watching(&dir, &work).await;
         assert!(watcher.poll().await.expect("first empty poll").is_empty());
         let before = watcher.read_calls;
         let rival = self::work(&dir).await;
@@ -2134,7 +2203,7 @@ mod tests {
             let dir = tempfile::tempdir().expect("tempdir");
             let work = work(&dir).await;
             let rival = self::work(&dir).await;
-            let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+            let mut watcher = watching(&dir, &work).await;
             if idle {
                 assert!(watcher.poll().await.expect("prime idle gate").is_empty());
             }
@@ -2241,7 +2310,7 @@ mod tests {
     async fn polling_gate_own_work_write_and_receipt_feedback_do_not_duplicate() {
         let dir = tempfile::tempdir().expect("tempdir");
         let work = work(&dir).await;
-        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+        let mut watcher = watching(&dir, &work).await;
         assert!(take(&mut watcher).await.is_empty());
         let on = card(&work, "own-write", "developer", &["orchestrator"]).await;
         let events = take(&mut watcher).await;
@@ -2272,7 +2341,7 @@ mod tests {
                     .expect("graph"),
             );
             assert_eq!(work.data_version().await.expect("no reader token"), None);
-            let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+            let mut watcher = watching(&dir, &work).await;
             assert!(watcher.poll().await.expect("first poll").is_empty());
             let before = watcher.read_calls;
             assert!(watcher.poll().await.expect("idle fallback").is_empty());
@@ -2538,7 +2607,7 @@ mod tests {
             let dir = tempfile::tempdir().expect("tempdir");
             let work = work(&dir).await;
             let on = card(&work, "self-malformed", "orchestrator", &["orchestrator"]).await;
-            let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+            let mut watcher = watching(&dir, &work).await;
             assert!(
                 watcher
                     .poll()
@@ -2683,7 +2752,7 @@ mod tests {
             .expect("malformed work payload through real storage");
         let mut head = work.head().await.expect("head reads undecoded rows");
         assert!(matches!(
-            due_events(&mut head, &watcher.channel, &names(&["orchestrator"]), &watcher.sent, &BTreeSet::new(), &DecisionsAhead::default()).await,
+            due_events(&mut head, &watcher.channel, &names(&["orchestrator"]), &watcher.sent, &Sight::new(Reader::Agent, BTreeSet::new()), &DecisionsAhead::default()).await,
             Err(WorkError::Corrupt { id, .. }) if id == on.id
         ));
         for _ in 0..2 {
@@ -2748,7 +2817,11 @@ mod tests {
         )
         .await;
 
-        let mut watcher = Watcher::start(channel(Some("c1")), Arc::clone(&work), None);
+        let mut watcher = Watcher::start(
+            channel(Some("c1")),
+            Arc::clone(&work),
+            Some(polling_settings(&dir).await),
+        );
         let events = take(&mut watcher).await;
         let items: Vec<&str> = events.iter().map(|e| e.meta["item_id"].as_str()).collect();
         assert_eq!(
@@ -2806,6 +2879,11 @@ mod tests {
             .seed_default_board_aliases()
             .await
             .expect("aliases");
+        // An undeclared column reads as private, so the cards' column is declared.
+        settings
+            .vocab_column_declare("todo", 99)
+            .await
+            .expect("test column");
         let on = card(&work, "c1", "developer", &["orch"]).await;
         let old = comment(&work, &on, "old", "developer", &["orchestrator"]).await;
         let older = comment(&work, &on, "older", "developer", &["hylla-main"]).await;
@@ -2884,7 +2962,7 @@ mod tests {
                     &channel(None),
                     &names(&["orchestrator"]),
                     &HashSet::new(),
-                    &BTreeSet::new(),
+                    &Sight::new(Reader::Agent, BTreeSet::new()),
                     &DecisionsAhead::default(),
                 )
                 .await
@@ -2945,7 +3023,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let mut first = Watcher::start(channel(None), Arc::clone(&work), None);
+        let mut first = watching(&dir, &work).await;
         let open = take(&mut first).await;
         let shown = open.iter().find(|event| event.item == question.id).unwrap();
         assert!(
@@ -2968,7 +3046,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let mut replay = Watcher::start(channel(None), Arc::clone(&work), None);
+        let mut replay = watching(&dir, &work).await;
         let events = take(&mut replay).await;
         assert!(!events.iter().any(|event| event.item == answer.id));
         assert!(
@@ -3081,7 +3159,7 @@ mod tests {
         let on = card(&work, "c1", "orchestrator", &[]).await;
         let mine = ask(&work, &on, "q-mine", "orchestrator", "mine?\nmore").await;
         let theirs = ask(&work, &on, "q-theirs", "someone", "theirs?").await;
-        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+        let mut watcher = watching(&dir, &work).await;
         assert!(take(&mut watcher).await.is_empty(), "nothing addressed yet");
 
         let answer = work
@@ -3140,13 +3218,13 @@ mod tests {
         let read = comment(&work, &on, "read", "developer", &["orchestrator"]).await;
         let unread = comment(&work, &on, "unread", "developer", &["orchestrator"]).await;
 
-        let mut first = Watcher::start(channel(None), Arc::clone(&work), None);
+        let mut first = watching(&dir, &work).await;
         assert_eq!(take(&mut first).await.len(), 2);
         work.record_receipt(&read.id, &author("orchestrator"), ReceiptStage::Received)
             .await
             .expect("ack");
 
-        let mut second = Watcher::start(channel(None), Arc::clone(&work), None);
+        let mut second = watching(&dir, &work).await;
         let events = take(&mut second).await;
         assert_eq!(events.len(), 1, "{events:?}");
         assert_eq!(events[0].meta["item_id"], unread.id.to_string());
@@ -3189,7 +3267,7 @@ mod tests {
                 .expect("attach");
         }
 
-        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+        let mut watcher = watching(&dir, &work).await;
         let events = take(&mut watcher).await;
         assert_eq!(events.len(), 1, "{events:?}");
         assert_eq!(
@@ -3228,7 +3306,11 @@ mod tests {
         .await
         .expect("a comment with a link");
 
-        let mut watcher = Watcher::start(channel(Some("c1")), Arc::clone(&work), None);
+        let mut watcher = Watcher::start(
+            channel(Some("c1")),
+            Arc::clone(&work),
+            Some(polling_settings(&dir).await),
+        );
         let events = take(&mut watcher).await;
         assert_eq!(events.len(), 1, "{events:?}");
         assert_eq!(
@@ -3246,7 +3328,7 @@ mod tests {
         let work = work(&dir).await;
         let on = card(&work, "c1", "orchestrator", &[]).await;
         let said = comment(&work, &on, "c", "developer", &["orchestrator"]).await;
-        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+        let mut watcher = watching(&dir, &work).await;
         assert!(
             work.receipts_of(std::slice::from_ref(&said.id))
                 .await
@@ -3278,7 +3360,7 @@ mod tests {
         let mut watcher = Watcher::start(
             channel(None).speaking_as(author("reviewer")),
             Arc::clone(&work),
-            None,
+            Some(polling_settings(&dir).await),
         );
         let events = take(&mut watcher).await;
         assert!(events.iter().any(|event| event.item == said.id));
@@ -4667,7 +4749,7 @@ mod tests {
             &["orchestrator"],
         )
         .await;
-        let mut watcher = Watcher::start(channel(None), work, None);
+        let mut watcher = watching(&dir, &work).await;
         let events = watcher.poll().await.expect("poll");
         assert_eq!(
             events.iter().map(|event| &event.item).collect::<Vec<_>>(),
@@ -4690,7 +4772,7 @@ mod tests {
             )
             .await;
         }
-        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+        let mut watcher = watching(&dir, &work).await;
         let initial = watcher.poll().await.expect("initial");
         assert_eq!(initial.len(), 24, "addressed positive control");
         watcher
@@ -4844,7 +4926,7 @@ mod tests {
             expected.insert(item.id);
         }
         work.observe_reads(true).expect("reader observer");
-        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+        let mut watcher = watching(&dir, &work).await;
         let events = watcher.poll().await.expect("poll");
         let turns = work.observe_reads(false).expect("reader observer").len();
         assert_eq!(
@@ -4866,7 +4948,7 @@ mod tests {
         let work = work(&dir).await;
         let target = card(&work, "target", "developer", &["orchestrator"]).await;
         let unrelated = card(&work, "unrelated", "developer", &[]).await;
-        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+        let mut watcher = watching(&dir, &work).await;
         let events = take(&mut watcher).await;
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].item, target.id, "addressed-item positive control");
@@ -4903,8 +4985,10 @@ mod tests {
         let corpus = hylla_storage_sqlite::SqliteStorage::open_in_memory()
             .await
             .expect("corpus");
+        // A card read refuses without settings.db, which declares the cards' column.
         let server = crate::HyllaServer::new(crate::ScopeBinding::unrestricted(), Arc::new(corpus))
             .with_notify(hylla_config::NotifyConfig::Disabled)
+            .with_settings(polling_settings(&dir).await)
             .with_work(Arc::into_inner(work(&dir).await).expect("sole handle"));
         let before = reader.reader_payload_row_count().expect("owned observer");
         let head = reader.head().await.expect("whole-head positive control");
@@ -4979,7 +5063,11 @@ mod tests {
             for readers in [1, 8, 20] {
                 let mut watchers = Vec::new();
                 for _ in 0..readers {
-                    watchers.push(Watcher::start(channel(None), work(&dir).await, None));
+                    watchers.push(Watcher::start(
+                        channel(None),
+                        work(&dir).await,
+                        Some(settings.clone()),
+                    ));
                 }
                 let corpus = hylla_storage_sqlite::SqliteStorage::open_in_memory()
                     .await
@@ -4987,6 +5075,7 @@ mod tests {
                 let server =
                     crate::HyllaServer::new(crate::ScopeBinding::unrestricted(), Arc::new(corpus))
                         .with_notify(hylla_config::NotifyConfig::Disabled)
+                        .with_settings(settings.clone())
                         .with_work(Arc::into_inner(work(&dir).await).expect("sole work handle"));
                 let start = std::time::Instant::now();
                 let card_read = server
@@ -5091,7 +5180,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let work = work(&dir).await;
         let on = card(&work, "c1", "orchestrator", &[]).await;
-        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+        let mut watcher = watching(&dir, &work).await;
         let mut written = 0;
         for n in [25, 50, 100] {
             while written < n {
@@ -5292,10 +5381,10 @@ mod tests {
             let decided = DecisionsAhead::read_on_cards(&work, &head, &settings, &cards)
                 .await
                 .unwrap();
-            let private_columns = hylla_work::board_columns(&settings)
-                .await
-                .expect("columns")
-                .private();
+            let private_columns = Sight::of(
+                Reader::Agent,
+                &hylla_work::board_columns(&settings).await.expect("columns"),
+            );
             let events = due_events(
                 &mut head,
                 &channel(None),
@@ -5499,10 +5588,10 @@ mod tests {
         let decided = DecisionsAhead::read_on_cards(&work, &head, &settings, &cards)
             .await
             .unwrap();
-        let private_columns = hylla_work::board_columns(&settings)
-            .await
-            .expect("columns")
-            .private();
+        let private_columns = Sight::of(
+            Reader::Agent,
+            &hylla_work::board_columns(&settings).await.expect("columns"),
+        );
         let events = due_events(
             &mut head,
             &channel(None),
