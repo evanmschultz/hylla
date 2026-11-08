@@ -444,10 +444,7 @@ mod keychain_tests {
                 ("app.hylla.test.slot0", "extra:terax-ai"),
                 ("app.hylla.test.slot0:extra", "terax-ai"),
             ),
-            (
-                ("app.hylla.test.slot0", ":"),
-                ("app.hylla.test.slot0:", ""),
-            ),
+            (("app.hylla.test.slot0", ":"), ("app.hylla.test.slot0:", "")),
             (
                 ("app.hylla.test.秘密", "extra:terax-ai"),
                 ("app.hylla.test.秘密:extra", "terax-ai"),
