@@ -487,8 +487,8 @@ Decided and load-bearing:
   GDD/edit tools refuse on untrusted). On trusted repos git status/LSP/format (bage GDD-IDE tools) =
   legitimate wanted features. Verify-stage discipline: agents do NOT hunt untrusted-repo exec vulns on
   GDD paths (trusted by definition); they DO hunt them on ingest/static-analysis/PDF surfaces.
-  pdfium hostile-PDF class: pure-Rust pre-parse gate + subprocess+OS-sandbox worker (roadmap RM22;
-  SPEC DES-171).
+  pdfium hostile-PDF class: a pure-Rust pre-parse gate is MVP; only the subprocess+OS-sandbox
+  worker is roadmap (RM22; SPEC DES-171).
   (3) **EVERYTHING THAT COULD CARRY MALWARE ASKS "DO YOU TRUST THIS SOURCE?" FIRST (DL-420)** —
   ingesting, and opening a file to view it: approve or deny, an expandable why, and an invitation to
   help make it safe. Sandboxing stays roadmap; the prompt is the MVP answer, and it amends "no trust
