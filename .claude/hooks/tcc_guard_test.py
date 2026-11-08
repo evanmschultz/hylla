@@ -370,6 +370,9 @@ UNPROVEN_FIELD_CASES = [
 
 # Commands stay JSON data for the real guard; no search command is executed.
 PATTERN_CASES = [
+    # An explicit pattern must not exempt its first real root, including an ancestor.
+    ('rg -e needle /Users', "deny"),
+    ('rg -e needle /Volumes/Scratch/project', "allow"),
     ("rg --files /Users/evanschultz/Developer/hylla/hylla/lanes/wt-helperfe/app/src | "
      "rg '/[^/]*(Helper|helper|Floating|floating|Drag|Resize)[^/]*$'", "allow"),
     ("rg --files .claude app | rg '/[^/]*(graphproto|compact)[^/]*$|/graphproto/"
