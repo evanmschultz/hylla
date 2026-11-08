@@ -1797,13 +1797,15 @@ impl BoardView {
             };
             runs.insert(edge.to, (key, dto));
         }
-        // Other cards' pending decision moves change this card's position too.
-        // Pending identities are global; only decided requests need their payloads.
+        // Detail owns only this card's decisions; placement belongs to the list.
         let ahead = match settings {
-            Some(settings) => DecisionsAhead::read(work, &head, settings).await?,
+            Some(settings) => {
+                DecisionsAhead::read_on_cards(work, &head, settings, &BTreeSet::from([id.clone()]))
+                    .await?
+            }
             None => DecisionsAhead::default(),
         };
-        let order = work.board_order_around_at(&facts, &ahead, at).await?;
+        let order = BoardOrder::default();
         Ok(Some(Self {
             head,
             runs,

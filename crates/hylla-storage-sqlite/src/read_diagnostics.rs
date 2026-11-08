@@ -10,7 +10,7 @@ pub struct ReadDiagnostics {
     enabled: AtomicBool,
     membership_plan_reported: AtomicBool,
     unavailable_vm_counts: AtomicU64,
-    counts: [AtomicU64; 8],
+    counts: [AtomicU64; 10],
 }
 
 /// Store-local calls, mapped rows and SQLite virtual-machine work.
@@ -25,6 +25,10 @@ pub enum ReadEvent {
     ReceiptConversion,
     /// SQLite steps in the pinned receipt query, including rows it filters out.
     MetadataReceiptVmStep,
+    /// Compact card facts actually returned by the adapter, before deduplication.
+    CardFactsRow,
+    /// SQLite VM steps of compact facts statements, excluding identity enumeration.
+    CardFactsVmStep,
 }
 
 impl ReadDiagnostics {
@@ -44,6 +48,22 @@ impl ReadDiagnostics {
     pub(crate) fn statement_steps(&self, statement: &rusqlite::Statement<'_>) {
         if self.enabled.load(Ordering::Relaxed) {
             self.record_statement_steps(statement.get_status(rusqlite::StatementStatus::VmStep));
+        }
+    }
+
+    /// Facts counters exclude ID enumeration and Rust mapping in both measured routes.
+    pub(crate) fn card_facts_steps(&self, statement: &rusqlite::Statement<'_>) {
+        if self.enabled.load(Ordering::Relaxed) {
+            let steps = statement.get_status(rusqlite::StatementStatus::VmStep);
+            match u64::try_from(steps) {
+                Ok(steps) => {
+                    self.counts[ReadEvent::CardFactsVmStep as usize]
+                        .fetch_add(steps, Ordering::Relaxed);
+                }
+                Err(_) => eprintln!(
+                    "board read facts_vm_steps=unavailable reason=negative_sqlite_counter raw={steps}; accumulated facts VM total is incomplete"
+                ),
+            }
         }
     }
 
@@ -112,7 +132,7 @@ impl ReadDiagnostics {
         self.counts[event as usize].load(Ordering::Relaxed)
     }
 
-    fn snapshot(&self) -> [u64; 8] {
+    fn snapshot(&self) -> [u64; 10] {
         std::array::from_fn(|i| self.counts[i].load(Ordering::Relaxed))
     }
 
@@ -152,7 +172,7 @@ impl Drop for ReadCounter<'_> {
 pub struct ReadPhase {
     diagnostics: Arc<ReadDiagnostics>,
     name: &'static str,
-    before: [u64; 8],
+    before: [u64; 10],
     unavailable_vm_before: u64,
     started: Instant,
 }
@@ -160,7 +180,7 @@ pub struct ReadPhase {
 impl Drop for ReadPhase {
     fn drop(&mut self) {
         let after = self.diagnostics.snapshot();
-        let delta: [u64; 8] = std::array::from_fn(|i| after[i] - self.before[i]);
+        let delta: [u64; 10] = std::array::from_fn(|i| after[i] - self.before[i]);
         let unavailable_vm = self
             .diagnostics
             .unavailable_vm_counts
@@ -175,7 +195,7 @@ impl Drop for ReadPhase {
             )
         };
         eprintln!(
-            "board read phase={} elapsed={:?} id_seek={} facts_sql={} metadata_sql={} metadata_receipts={} receipts_calls={} receipts_of_calls={} receipt_conversions={} receipt_vm_steps={}",
+            "board read phase={} elapsed={:?} id_seek={} facts_sql={} metadata_sql={} metadata_receipts={} receipts_calls={} receipts_of_calls={} receipt_conversions={} receipt_vm_steps={} facts_rows={} facts_vm_steps={}",
             self.name,
             self.started.elapsed(),
             delta[0],
@@ -186,6 +206,8 @@ impl Drop for ReadPhase {
             delta[5],
             delta[6],
             vm_steps,
+            delta[8],
+            delta[9],
         );
     }
 }
@@ -235,6 +257,6 @@ mod tests {
         let diagnostics = ReadDiagnostics::default();
         assert!(diagnostics.counter(ReadEvent::ReceiptConversion).is_none());
         diagnostics.count(ReadEvent::ReceiptConversion);
-        assert_eq!(diagnostics.snapshot(), [0; 8]);
+        assert!(diagnostics.snapshot().iter().all(|count| *count == 0));
     }
 }

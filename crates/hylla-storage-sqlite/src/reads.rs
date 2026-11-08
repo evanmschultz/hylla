@@ -705,8 +705,17 @@ impl SqliteStorage {
                 let mut statement = conn.prepare(&sql)?;
                 for value in values {
                     diagnostics.count(crate::read_diagnostics::ReadEvent::CardFactsStatement);
+                    let before = facts.len();
                     push_card_facts(&mut statement, &params, driver, value, &mut facts)?;
+                    if let Some(mut rows) =
+                        diagnostics.counter(crate::read_diagnostics::ReadEvent::CardFactsRow)
+                    {
+                        for _ in before..facts.len() {
+                            rows.count();
+                        }
+                    }
                 }
+                diagnostics.card_facts_steps(&statement);
                 Ok(sorted_card_facts(facts))
             })
             .await

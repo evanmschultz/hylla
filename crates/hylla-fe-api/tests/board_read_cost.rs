@@ -1,8 +1,8 @@
 //! Selected-card hydration on the shared desktop and phone fe-api path.
 //!
 //! Direct fe-api calls measure backend poll latency, not IPC or phone transport.
-//! The real adapter also counts payload rows and mapped edge rows, not compact
-//! facts, SQLite VM work or settings.
+//! The real adapter counts payload rows, mapped edge rows and compact card facts.
+//! These row bounds do not measure settings reads or all SQLite VM work.
 
 #![cfg(feature = "work-board")]
 
@@ -255,6 +255,41 @@ async fn a_poll_after_one_comment_maps_no_board_wide_edges() {
         "a poll after one comment mapped {poll_edges} edges; budget={budget}"
     );
     eprintln!("poll edge timing: total={:?}", total_started.elapsed());
+}
+
+#[tokio::test]
+async fn selected_card_detail_does_not_compute_column_position() {
+    use hylla_storage_sqlite::read_diagnostics::ReadEvent;
+
+    let fixture = big_board::settled_board().await;
+    let work = &fixture.work;
+    let settings = board_settings().await;
+    let target = fixture.seeded.card.to_string();
+    let baseline = kanban_card_now(work, &settings, &target)
+        .await
+        .expect("selected card baseline");
+    let diagnostics = work.read_diagnostics().expect("real SQLite diagnostics");
+    diagnostics.enable(true);
+    let before = diagnostics.total(ReadEvent::CardFactsRow);
+    let projected = kanban_card_now(work, &settings, &target)
+        .await
+        .expect("selected card");
+    let detail_rows = diagnostics.total(ReadEvent::CardFactsRow) - before;
+    diagnostics.enable(false);
+    assert_eq!(
+        projected, baseline,
+        "retain the whole selected-card projection"
+    );
+    let opened = projected.free_card.as_ref().expect("free card");
+    assert_eq!(opened.id, target);
+    assert_eq!(
+        opened.position, None,
+        "place belongs to the board header, not detail"
+    );
+    assert_eq!(
+        detail_rows, 1,
+        "selected card mapped {detail_rows} facts instead of its own one"
+    );
 }
 
 #[tokio::test]
