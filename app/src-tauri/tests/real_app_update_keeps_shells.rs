@@ -563,7 +563,7 @@ async fn real_app_update_listener_uses_only_its_explicit_data_root() {
     use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 
     let bin = bin("real_app_update_listener_uses_only_its_explicit_data_root");
-    let root = PathBuf::from(std::env::var_os("HYLLA_DATA_DIR").expect("owned lane data root"));
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
     assert!(root.is_absolute(), "the owned root must be absolute");
     let data = tempfile::Builder::new()
         .prefix("a")
@@ -625,7 +625,7 @@ async fn real_app_update_listener_collision_preserves_the_file_and_reports_why()
     use hylla_app_lib::update_now::SOCKET_FILE;
 
     let bin = bin("real_app_update_listener_collision_preserves_the_file_and_reports_why");
-    let root = PathBuf::from(std::env::var_os("HYLLA_DATA_DIR").expect("owned lane data root"));
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
     assert!(root.is_absolute(), "the owned root must be absolute");
     let data = tempfile::Builder::new()
         .prefix("c")
