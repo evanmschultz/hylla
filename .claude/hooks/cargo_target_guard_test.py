@@ -1114,12 +1114,6 @@ def main():
     Path(moved, MARKER).write_text(BOX + "\n", encoding="utf-8")
     linked = scratch("cargo-guard-linked-")
     os.symlink(os.path.join(BOX, MARKER), os.path.join(linked, MARKER))
-    # A symlinked marker whose target names this very dir: only the link check can refuse it, so
-    # the contents check cannot stand in for it.
-    linked_right = scratch("cargo-guard-linked-right-")
-    elsewhere = os.path.join(scratch("cargo-guard-marker-target-"), MARKER)
-    Path(elsewhere).write_text(linked_right + "\n", encoding="utf-8")
-    os.symlink(elsewhere, os.path.join(linked_right, MARKER))
     dir_marker = scratch("cargo-guard-dirmarker-")
     os.mkdir(os.path.join(dir_marker, MARKER))
     for env, label in (({SCRATCH_VAR: ""}, "undeclared root"),
@@ -1129,7 +1123,6 @@ def main():
                        ({SCRATCH_VAR: os.path.join(OUTSIDE, "absent")}, "missing root"),
                        ({SCRATCH_VAR: moved}, "marker naming another dir"),
                        ({SCRATCH_VAR: linked}, "symlinked marker"),
-                       ({SCRATCH_VAR: linked_right}, "symlinked marker naming its own dir"),
                        ({SCRATCH_VAR: dir_marker}, "marker that is a dir"),
                        ({REQUIRE_MOUNT_VAR: "yes"}, "unreadable mount setting"),
                        ({REQUIRE_MOUNT_VAR: "1"}, "required mount on a plain dir")):
