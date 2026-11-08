@@ -3,7 +3,12 @@
     python3 -B lanes.py seed status
     python3 -B lanes.py seed refresh [--set S]... [--steps a,b] [--base main]
     python3 -B lanes.py new <job> --card <key> [--set S]... [--allow-stale-seed] [--no-pnpm]
-                                  [--owner-pid P]
+                                  [--owner-pid P] [--owner <session>]
+                                                       refused at the declared lane cap
+    python3 -B lanes.py note <job> [--owner <session>] [--next "<next step>"]
+                                                       record who owns a lane and its next step
+    python3 -B lanes.py board                          every live lane: priority, then oldest last
+                                                       commit; owner, next, ahead/behind, runs
     python3 -B lanes.py keep <job> --card <key> --ruling <DL or card> [--until YYYY-MM-DD]
                                                        keep an unmerged lane past its lease
     python3 -B lanes.py renew <job> [--card <key>]     lease the lane another day
@@ -21,6 +26,10 @@
                                                        the run guards, any time; a first
                                                        declaration needs all four
     python3 -B lanes.py queue --sim-boot-load1-limit N  the load1 a simulator boot holds at, any time
+    python3 -B lanes.py queue [--lane-cap N] [--lane-cap-floor N]
+                                                       the most live lanes `new` mints; each
+                                                       landing lowers the cap by one to its floor;
+                                                       a first declaration needs both
     python3 -B lanes.py reseed <job> [--set S]... [--base main]
                                                        swap a moved lane's build dirs for the
                                                        current seed's (the hooks run it)
@@ -77,6 +86,16 @@
                                                        a relative <batch.json> is read from
                                                        <root>/hylla-lanetest-<job>/, where it lives
     python3 -B lanes.py release <job>                  what land.py runs: processes, sims, data
+
+THE LANE CAP, `note` AND `board` ARE TEMPORARY, until board dispatch replaces them (card
+lanes-cap-reorder-view-2026-11-07). The cap lives in `.hylla-lane-cap.json` at the scratch root,
+beside the run policy and never inside it, so an older lanes.py that refuses unknown policy keys
+keeps working. A missing or bad cap file refuses `new` naming its setter: no cap is compiled in. A
+live lane is a registered lane with no standing keep that is unmerged into main or on a live
+lease; a kept lane does not count. `new` counts inside the worktrees lock that adds the worktree,
+so two mints at cap-1 cannot both pass. Another repository's lane is not capped. Each landing
+(`land.py`, and `land.py --reap` of a merged lane) lowers the cap by one while it is above its
+floor. A lane's owner and next step are `lane.<job>.owner` and `lane.<job>.next` in git config.
 
 HEAVY RUNS AND TEST APPS NEED DECLARED GUARDS (`.hylla-run-guards.json` at the scratch root). A run
 is admitted only with load1 under `load1_limit`, memory pressure at most `pressure_max` and free
@@ -1321,18 +1340,227 @@ def refuse_unaccounted(repo):
                         + worktrees.format_refusal(bad))
 
 
+# ------------------------------------------------------------------ lane cap (temporary)
+
+# TEMPORARY until board dispatch replaces it (card lanes-cap-reorder-view-2026-11-07). Its own
+# file, never a key in the run policy: an older lanes.py refuses any policy key it does not know.
+LANE_CAP_FILE = ".hylla-lane-cap.json"
+LANE_CAP_KEYS = ("lane_cap", "lane_cap_floor")
+LANE_CAP_SETTER = "lanes.py queue --lane-cap N --lane-cap-floor N"
+# A lane with no commits of its own is landed by reaping it; the other ways out need work on it.
+REAP_WAY_OUT = "reap it:     python3 -B .claude/tools/land.py {job} --reap"
+
+
+def lane_cap_path(root):
+    return os.path.join(root, LANE_CAP_FILE)
+
+
+def _lane_cap_problem(value):
+    """Why `value` is not a lane cap declaration, or None. A bool is no count, though Python
+    calls it an int."""
+    if not isinstance(value, dict) or set(value) != set(LANE_CAP_KEYS):
+        return 'must be exactly {"lane_cap": N, "lane_cap_floor": N}'
+    for key in LANE_CAP_KEYS:
+        if type(value[key]) is not int or value[key] <= 0:
+            return f"{key} must be a positive integer, not {value[key]!r}"
+    if value["lane_cap_floor"] > value["lane_cap"]:
+        return (f"lane_cap_floor {value['lane_cap_floor']} is above lane_cap "
+                f"{value['lane_cap']}")
+    return None
+
+
+def read_lane_cap(root):
+    """The declared {lane_cap, lane_cap_floor}. Refuses a missing, garbled or bad file, naming it
+    and its setter: an undeclared cap is never read as no cap."""
+    path = lane_cap_path(root)
+    try:
+        with open(path) as fh:
+            value = json.load(fh)
+    except FileNotFoundError:
+        raise LaneError(f"no lane cap declared: {path} is missing; declare it with "
+                        f"`{LANE_CAP_SETTER}`") from None
+    except (OSError, ValueError) as e:
+        raise LaneError(f"lane cap {path} is unreadable ({e}); redeclare it with "
+                        f"`{LANE_CAP_SETTER}`") from None
+    problem = _lane_cap_problem(value)
+    if problem:
+        raise LaneError(f"lane cap {path} {problem}; redeclare it with `{LANE_CAP_SETTER}`")
+    return value
+
+
+@contextlib.contextmanager
+def _lane_cap_lock(root):
+    # The root dir itself is the lock, so no lock file sits beside the cap for a sweep or a
+    # leftover check to meet. Closing the descriptor releases it.
+    fd = os.open(root, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _write_lane_cap(root, value):
+    # A crash leaves the old declaration or the new one, never half of either.
+    with tempfile.NamedTemporaryFile(mode="w", dir=root, prefix=".lane-cap-",
+                                     delete=False) as fh:
+        json.dump(value, fh)
+        temporary = fh.name
+    os.replace(temporary, lane_cap_path(root))
+
+
+def lane_cap_change(root, cap=None, floor=None):
+    """The declaration `cap` and `floor` make over the current one, checked; None when neither is
+    given. One flag keeps the other value; a first declaration, or one over a bad file, needs
+    both. Writes nothing."""
+    if cap is None and floor is None:
+        return None
+    path = lane_cap_path(root)
+    if cap is None or floor is None:
+        try:
+            current = read_lane_cap(root)
+        except LaneError as e:
+            raise LaneError(f"{e}. With no good declaration in force, name both --lane-cap and "
+                            "--lane-cap-floor; nothing written") from None
+        cap = current["lane_cap"] if cap is None else cap
+        floor = current["lane_cap_floor"] if floor is None else floor
+    value = {"lane_cap": cap, "lane_cap_floor": floor}
+    problem = _lane_cap_problem(value)
+    if problem:
+        raise LaneError(f"lane cap for {path} refused: {problem}; nothing written")
+    return value
+
+
+def set_lane_cap(root, cap=None, floor=None):
+    """Declare the cap, merged with the current one under the cap lock. Returns what was written,
+    or None when nothing was asked."""
+    with _lane_cap_lock(root):
+        value = lane_cap_change(root, cap, floor)
+        if value is not None:
+            _write_lane_cap(root, value)
+    return value
+
+
+def lower_lane_cap(root):
+    """After a landing: the cap drops by one while it is above its floor. Returns (before, after),
+    or None when no cap is declared, since a landing never needs a cap. Raises LaneError for a bad
+    file."""
+    with _lane_cap_lock(root):
+        if not os.path.lexists(lane_cap_path(root)):
+            return None
+        value = read_lane_cap(root)
+        before = value["lane_cap"]
+        if before > value["lane_cap_floor"]:
+            value["lane_cap"] = before - 1
+            _write_lane_cap(root, value)
+        return before, value["lane_cap"]
+
+
+def _lane_rows(repo):
+    try:
+        return worktrees.lane_rows(repo)
+    except worktrees.WorktreeError as e:
+        raise LaneError(f"cannot tell which lanes are live ({e}); refusing") from None
+
+
+def refuse_at_lane_cap(repo, root):
+    """Refuse a mint while the live lanes already fill the declared cap, naming the oldest first
+    as the ones to land. The caller holds the worktrees lock that adds the worktree, so the count
+    sees every lane another mint finished."""
+    cap = read_lane_cap(root)
+    live, _ = _lane_rows(repo)
+    if len(live) < cap["lane_cap"]:
+        return
+    lines = [f"lane cap {cap['lane_cap']} reached: {len(live)} live lanes; declared in "
+             f"{lane_cap_path(root)} (raise it with `lanes.py queue --lane-cap N`). Land one, "
+             "oldest last commit first; a kept lane does not count:"]
+    for it in live:
+        lines.append(worktrees.describe(it))
+        ways = [REAP_WAY_OUT] if it["ahead"] == 0 else worktrees.WAYS_OUT[:3]
+        lines += ["    " + w.format(job=it["job"]) for w in ways]
+    raise LaneError("\n".join(lines))
+
+
+NONE_RECORDED = "none recorded"
+
+
+def board(repo, root=None, out=_say, now=None):
+    """Print every live lane, highest queue priority first, then oldest last commit; then how
+    many are kept, and the live count against the cap."""
+    root = reap._root(root)
+    now = time.time() if now is None else now
+    live, kept = _lane_rows(repo)
+    priorities = queue_policy(root)["priorities"]
+    running, waiting = {}, {}
+    # Only a queue that exists is read: a view never creates the queue's files.
+    if os.path.exists(os.path.join(root, QUEUE_STATE)):
+        with queue_state(root) as state:
+            queue_prune(state, root, waiters=False)
+            for holder in state["holders"]:
+                running[holder["job"]] = running.get(holder["job"], 0) + 1
+            for waiter in state["waiters"]:
+                waiting[waiter["job"]] = waiting.get(waiter["job"], 0) + 1
+    live.sort(key=lambda it: (-priorities.get(it["job"], 0), it["last"]))
+    try:
+        cap = read_lane_cap(root)
+        cap_line = (f"live {len(live)} of cap {cap['lane_cap']} "
+                    f"(floor {cap['lane_cap_floor']})")
+    except LaneError as e:
+        cap_line = f"live {len(live)} of cap: none in force: {e}"
+    if not live:
+        out("no live lanes")
+    for it in live:
+        job = it["job"]
+        out(f"{job}: {it['branch']}, card {it['card'] or NONE_RECORDED}, priority "
+            f"{priorities.get(job, 0)}")
+        out(f"    owner {it['owner'] or NONE_RECORDED}; next {it['next'] or NONE_RECORDED}")
+        out(f"    ahead {it['ahead']}, behind {it['behind']} {it['base']}; last commit "
+            f"{worktrees._age(now - it['last'])} ago; running {running.get(job, 0)}, "
+            f"waiting {waiting.get(job, 0)}")
+        if it.get("unreadable"):
+            # Its counts and age are placeholders; say so rather than show them as facts.
+            out(f"    UNREADABLE: {it['detail']}")
+    out(f"kept: {len(kept)} lane(s), not counted toward the cap")
+    out(cap_line)
+
+
+def note(repo, job, owner=None, next_step=None):
+    """Record a lane's owner and next step; a flag left out keeps what was recorded."""
+    if owner is None and next_step is None:
+        raise LaneError("note: give --owner, --next or both")
+    registered = {os.path.basename(w["worktree"])[len(worktrees.PREFIX):]
+                  for w in worktrees.list_lanes(repo)}
+    if job not in registered:
+        raise LaneError(f"note: no registered lane {job}; nothing recorded")
+    for key, value in (("owner", owner), ("next", next_step)):
+        if value is not None:
+            try:
+                worktrees._check_note(key, value)
+            except worktrees.WorktreeError as e:
+                raise LaneError(f"note: {e}") from None
+    for key, value in (("owner", owner), ("next", next_step)):
+        if value is not None:
+            worktrees._set(repo, job, key, value.strip())
+
+
 def new(repo, job, sets, root=None, allow_stale=False, pnpm=True, base="main", owner=None,
-        free=None, sweep=None, card=None):
+        free=None, sweep=None, card=None, session=None):
     """Worktree + warm build dirs + node_modules for `job`. Returns (lane path, {set: target}).
 
     The worktree is locked with `worktrees.lock_reason`, and the volumes must hold the declared
     minimum free space (sweeping finished scratch first, as `worktrees.create` does). Refused while
-    any lane is unaccounted; the new lane records `card` and a day's lease.
+    any lane is unaccounted, and at the declared lane cap; the new lane records `card`, a day's
+    lease and, given one, the `session` that owns it.
     """
     worktrees._check_job(job)
     reap._check_id("lane", job)
     lanetest.check_job(job)
     check_card(card)
+    if session is not None:
+        try:
+            worktrees._check_note("owner", session)
+        except worktrees.WorktreeError as e:
+            raise LaneError(f"--owner: {e}") from None
     refuse_unaccounted(repo)
     root = reap._root(root)
     pid = owner_pid(owner)
@@ -1365,6 +1593,9 @@ def new(repo, job, sets, root=None, allow_stale=False, pnpm=True, base="main", o
     made = []
     try:
         with reap.worktrees_lock(repo):
+            # Here and only here: in the section that adds the worktree, so a mint that finished
+            # while this one waited is counted, and a refusal comes before any clone or sweep.
+            refuse_at_lane_cap(repo, root)
             # Before the clones: the sweep deletes a build dir no worktree owns yet. Outside the
             # seed lock, so a slow sweep cannot stall a refresh's swap.
             try:
@@ -1380,7 +1611,7 @@ def new(repo, job, sets, root=None, allow_stale=False, pnpm=True, base="main", o
                     _say(f"ok {s}: cloned in {time.monotonic() - t0:.1f}s -> {t}")
                 _git(repo, "worktree", "add", "--lock", "--reason", worktrees.lock_reason(job, pid),
                      lane, "-b", worktrees.BRANCH_PREFIX + job, base)
-                worktrees.record_mint(repo, job, card)
+                worktrees.record_mint(repo, job, card, owner=session)
     except BaseException:
         for t in made:
             reap._confine(t)
@@ -1759,9 +1990,10 @@ def mint_build_dir(root, target, repo, job):
 
 
 def new_foreign(repo, job, root=None, base=FOREIGN_BASE, owner=None, home=None, free=None,
-                sweep=None, card=None):
+                sweep=None, card=None, session=None):
     """Another repository's lane (module docstring): worktree on `work/<job>` from `base`, and one
-    empty build dir that builds cold. Returns (lane path, {"workspace": target}).
+    empty build dir that builds cold. Returns (lane path, {"workspace": target}). Never capped:
+    the lane cap counts this repository's lanes only.
 
     `home` is the repository whose lanes a short-disk sweep judges, this one by default: a sweep
     handed `repo` reads every live Hylla lane's build dir as unowned. It is also the repository
@@ -1772,6 +2004,11 @@ def new_foreign(repo, job, root=None, base=FOREIGN_BASE, owner=None, home=None, 
     reap._check_id("lane", job)
     lanetest.check_job(job)
     check_card(card)
+    if session is not None:
+        try:
+            worktrees._check_note("owner", session)
+        except worktrees.WorktreeError as e:
+            raise LaneError(f"--owner: {e}") from None
     home = home or reap.REPO
     refuse_unaccounted(home)
     root = reap._root(root)
@@ -1802,7 +2039,7 @@ def new_foreign(repo, job, root=None, base=FOREIGN_BASE, owner=None, home=None, 
         _git(repo, "worktree", "add", "--lock", "--reason", worktrees.lock_reason(job, pid),
              "--no-track", "-b", worktrees.BRANCH_PREFIX + job, lane, sha)
         try:
-            worktrees.record_mint(repo, job, card)
+            worktrees.record_mint(repo, job, card, owner=session)
             mint_build_dir(root, target, repo, job)
         except BaseException:
             # Minted a moment ago by this call, holding no work.
@@ -1834,18 +2071,33 @@ def build_graph(lane, job):
     _say(f"ok graph: {nodes} nodes in {secs:.0f}s")
 
 
+def tool_path(path, home=None):
+    """Keep caller tool precedence while supplying local CI's required tool directories."""
+    home = os.path.expanduser("~") if home is None else home
+    entries = path.split(os.pathsep)
+    entries = [CARGO_BIN] + [entry for entry in entries if entry != CARGO_BIN]
+    required = [os.path.join(home, *relative)
+                for relative in (("go", "bin"), (".govm", "shim"), (".local", "bin"))]
+    required.extend(("/opt/homebrew/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"))
+    for directory in required:
+        if directory not in entries:
+            entries.append(directory)
+    return os.pathsep.join(entries)
+
+
 def env_lines(job, root=None, repo=None, foreign=False):
     root = reap._root(root)
+    path = shlex.quote(tool_path(os.environ.get("PATH", "")))
     shared = " ".join(f"{k}={v}" for k, v in PROFILE_ENV.items())
     if foreign:
-        return [f"export PATH={CARGO_BIN}:$PATH CARGO_TARGET_DIR={foreign_target(root, job, repo)} "
+        return [f"export PATH={path} CARGO_TARGET_DIR={foreign_target(root, job, repo)} "
                 f"{shared}",
                 "# cold build: no seed for another repository; lanes.py run sets the job budget",
                 "# " + lanegraph.query_line(_lane_path(repo, job))]
     def pairs(set_name):
         return " ".join(f"{k}={v}" for k, v in
                         lane_vars(job, set_name, root, repo, jobs=False).items())
-    lines = [f"export PATH={CARGO_BIN}:$PATH {pairs('workspace')}"]
+    lines = [f"export PATH={path} {pairs('workspace')}"]
     for s in ("tauri", "mobile"):
         lines.append(f"# {s}: {pairs(s)}")
     lines.append("# lanes.py run sets the job budget at admission")
@@ -4577,6 +4829,7 @@ def run_env(job, cwd, root, main=False, environ=None, out=_say, repo=None):
             raise LaneError(f"run {job}: {name}={value!r} is outside the scratch root {real_root}; "
                             "a build there is invisible to `reap.py sweep`. Unset it or point it "
                             "under the root; refusing before the command starts")
+    env["PATH"] = tool_path(env.get("PATH", ""))
     if main:
         env[reap.SCRATCH_VAR] = root
         out(f"run --main {job}: no lane env applied (main has none) beyond the scratch root; a "
@@ -4596,8 +4849,6 @@ def run_env(job, cwd, root, main=False, environ=None, out=_say, repo=None):
         if have is not None and have != value:
             out(f"run {job}: {name}={have} replaced by the lane's {value}")
         env[name] = value
-    if env.get("PATH", "").split(os.pathsep)[0] != CARGO_BIN:
-        env["PATH"] = CARGO_BIN + os.pathsep + env.get("PATH", "")
     out(f"run {job}: lane env applied ({set_name} set, `lanes.py env {job}`)")
     return env
 
@@ -5697,8 +5948,9 @@ def queue_priority(job, priority, root=None, out=_say):
         policy = queue_policy(root)
         policy["priorities"][job] = priority
         write_queue_policy(root, policy)
-    out(f"queue priority: {job} = {priority}; new runners only, no preemption; "
-        "all waiters remain FIFO while any legacy ticket waits")
+    out(f"queue priority: {job} = {priority}; every waiter applies it at its next admission look; "
+        "a holder is never preempted; all waiters stay FIFO while any legacy (non priority-v1) "
+        "ticket waits")
 
 
 def queue_cwd(job, caller=None, repo=None, main=False):
@@ -5742,11 +5994,13 @@ def queue_order(state, policy=None):
     return sorted(state["waiters"], key=lambda w: -priorities.get(w["job"], 0))
 
 
-def show_queue(root=None, changes=None, out=_say, guards=None, sim_boot_limit=None, cores=None):
-    """Apply `changes` to the queue's settings and policy, `guards` to the run guards and
-    `sim_boot_limit` to a boot's load1 limit, then print the queue. Guards and the limit are checked
-    before anything is touched and written last, so a refused flag beside them leaves every file as
-    it was.
+def show_queue(root=None, changes=None, out=_say, guards=None, sim_boot_limit=None, cores=None,
+               lane_cap=(None, None)):
+    """Apply `changes` to the queue's settings and policy, `guards` to the run guards,
+    `sim_boot_limit` to a boot's load1 limit and `lane_cap` (cap, floor) to the lane cap, then
+    print the queue. Guards, the limit and the cap are checked before anything is touched, and
+    the cap is checked again under its lock and written before any other file, so a refused flag
+    beside them leaves every file as it was.
 
     WHY every line is printed only after the state is saved: a reader that closes stdout early
     (`| head`) makes the next print raise, and a raise inside `queue_state` skips its write, so
@@ -5760,6 +6014,7 @@ def show_queue(root=None, changes=None, out=_say, guards=None, sim_boot_limit=No
         problem = lanetest.guard_problem(lanetest.SIM_BOOT_KEY, sim_boot_limit)
         if problem:
             raise LaneError(f"{lanetest.SIM_BOOT_FLAG}: {problem}")
+    cap_asked = lane_cap_change(root, *lane_cap) is not None
     with queue_state(root) as state:
         queue_prune(state, root)
         declared = lanetest.merged_guards(root, guards) if guards else None
@@ -5797,6 +6052,11 @@ def show_queue(root=None, changes=None, out=_say, guards=None, sim_boot_limit=No
                                 "each slot requires at least 3 cores")
         if (no_deadline or set(changes) - {"slots", "load_limit"}) and (state["holders"] or state["waiters"]):
             raise LaneError("only slots and load_limit can change while jobs hold or wait for slots")
+        # First of the writes: the check above ran outside the cap lock, so the file may have
+        # moved since, and set_lane_cap re-checks under it. A refusal here leaves the policy,
+        # guards and boot limit as they were.
+        if cap_asked:
+            set_lane_cap(root, *lane_cap)
         policy = queue_policy(root)
         if no_deadline or "wait_s" in changes:
             policy["no_deadline"] = no_deadline
@@ -5830,6 +6090,12 @@ def show_queue(root=None, changes=None, out=_say, guards=None, sim_boot_limit=No
             lines.append(f"queue sim boot: load1 limit {lanetest.read_sim_boot_limit(root):g}")
         except lanetest.LaneTestError as e:
             lines.append(f"queue sim boot: none in force, so no boot: {e}")
+        try:
+            cap = read_lane_cap(root)
+            lines.append(f"queue lane cap: {cap['lane_cap']} live lanes, floor "
+                         f"{cap['lane_cap_floor']}; each landing lowers it by one to the floor")
+        except LaneError as e:
+            lines.append(f"queue lane cap: none in force, so `new` refuses: {e}")
         lines.extend(stop_lines(root))
         for kind in ("holders", "waiters"):
             entries = queue_order(state, policy) if kind == "waiters" else state[kind]
@@ -5929,7 +6195,9 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
             settings = dict(state["settings"])
             if queue_policy(root)["no_deadline"]:
                 settings["wait_s"] = None
-        out("Queue policy applies to new runners only; old runners retain FIFO and finite waits.")
+        out("Queue priority is read at each waiter's next admission look; a holder is never "
+            "preempted; FIFO holds while a legacy (non priority-v1) ticket waits, and old runners "
+            "keep finite waits.")
         slow_looks = 0
         while slot is None:
             import devices
@@ -6486,6 +6754,11 @@ def main(argv):
     queue.add_argument("--sim-boot-load1-limit", type=float,
                        help="boot a simulator only with load1 under this; any time, read on every "
                             "look")
+    queue.add_argument("--lane-cap", type=int, metavar="N",
+                       help="the most live lanes `new` mints; each landing lowers it by one to "
+                            "the floor; any time")
+    queue.add_argument("--lane-cap-floor", type=int, metavar="N",
+                       help="the lowest the lane cap falls to by landings; at most the cap")
     queue.add_argument("--history", type=int, nargs="?", const=20, metavar="N",
                        help="show the last N runs (default 20, 0 for every kept row): job, "
                             "admission load, memory pressure, free memory and block time, budget, "
@@ -6498,8 +6771,12 @@ def main(argv):
     seed.add_argument("--set", action="append", choices=sorted(SETS), dest="sets")
     seed.add_argument("--steps")
     seed.add_argument("--base", default="main")
-    n = sub.add_parser("new")
+    # No abbreviations: a prefix of `--owner-pid` must never pass a session name as a pid.
+    n = sub.add_parser("new", allow_abbrev=False)
     n.add_argument("job")
+    n.add_argument("--owner", dest="session",
+                   help="the session that owns the lane (orch, b-d1, ...); `lanes.py note` "
+                        "changes it")
     n.add_argument("--set", action="append", choices=sorted(SETS), dest="sets")
     n.add_argument("--allow-stale-seed", action="store_true")
     n.add_argument("--no-pnpm", action="store_true")
@@ -6518,6 +6795,12 @@ def main(argv):
     rn = sub.add_parser("renew", help="lease the lane another day: its work goes on")
     rn.add_argument("job")
     rn.add_argument("--card", help="the card it serves; required when none is recorded")
+    nt = sub.add_parser("note", allow_abbrev=False,
+                        help="record a lane's owner session and its next step")
+    nt.add_argument("job")
+    nt.add_argument("--owner", help="the session that owns the lane")
+    nt.add_argument("--next", dest="next_step", help="the lane's next step, one line")
+    sub.add_parser("board", help="every live lane, by queue priority then oldest last commit")
     for verb in ("env", "cli", "graph"):
         sub.add_parser(verb).add_argument("job")
     rl = sub.add_parser("release", help="end the job's apps and simulators and delete its test dir")
@@ -6673,7 +6956,8 @@ def main(argv):
             changes["wait_s"] = None
         guards = {key: getattr(args, key) for key in lanetest.GUARD_FLAGS
                   if getattr(args, key) is not None}
-        show_queue(changes=changes, guards=guards, sim_boot_limit=args.sim_boot_load1_limit)
+        show_queue(changes=changes, guards=guards, sim_boot_limit=args.sim_boot_load1_limit,
+                   lane_cap=(args.lane_cap, args.lane_cap_floor))
         if args.history is not None:
             if args.history < 0:
                 queue.error("--history takes 0 or more")
@@ -6725,6 +7009,15 @@ def main(argv):
         until = worktrees.renew(repo, args.job, args.card)
         print(f"leased work/{args.job} until {worktrees._iso(until)}")
         return 0
+    if args.cmd == "note":
+        note(repo, args.job, owner=args.owner, next_step=args.next_step)
+        conf = worktrees.lane_config(repo).get(args.job, {})
+        print(f"lane {args.job}: owner {conf.get('owner') or NONE_RECORDED}; next "
+              f"{conf.get('next') or NONE_RECORDED}")
+        return 0
+    if args.cmd == "board":
+        board(repo)
+        return 0
     if args.cmd == "seed":
         sets = args.sets or available_sets(repo, args.base)
         _check_sets(repo, args.base, sets)
@@ -6744,7 +7037,7 @@ def main(argv):
             raise LaneError("--set, --docs and --allow-stale-seed do not apply to a lane of "
                             "another repository: it takes the root workspace, built cold")
         lane, _ = new_foreign(repo, args.job, base=args.base or FOREIGN_BASE,
-                              owner=args.owner_pid, card=args.card)
+                              owner=args.owner_pid, card=args.card, session=args.session)
         print(f"lane {lane}")
         print("\n".join(env_lines(args.job, repo=repo, foreign=True)))
         return 0
@@ -6756,14 +7049,15 @@ def main(argv):
             if args.sets or args.allow_stale_seed:
                 ap.error("--docs takes no --set and no --allow-stale-seed")
             lane, _ = new(repo, args.job, [], pnpm=False, base=base, owner=args.owner_pid,
-                          card=args.card)
+                          card=args.card, session=args.session)
             print(f"lane {lane}")
             print("# docs lane: no build dir; run no cargo and no pnpm here")
             return 0
         sets = args.sets or available_sets(repo, base)
         _check_sets(repo, base, sets)
         lane, _ = new(repo, args.job, sets, allow_stale=args.allow_stale_seed,
-                      pnpm=not args.no_pnpm, base=base, owner=args.owner_pid, card=args.card)
+                      pnpm=not args.no_pnpm, base=base, owner=args.owner_pid, card=args.card,
+                      session=args.session)
         print(f"lane {lane}")
         print("\n".join(env_lines(args.job, repo=repo)))
         return 0

@@ -2,6 +2,7 @@ import type { Page } from "@playwright/test";
 import type { Result } from "axe-core";
 import { AxeBuilder } from "./a11y-scan";
 import { expect, test } from "./strict-page";
+import { installSettingsIpc, SETTINGS_WINDOW } from "./tauri-ipc-mock";
 
 /**
  * About & licences, rendered. Layout and keyboard focus are properties jsdom
@@ -23,89 +24,52 @@ async function installSettingsShell(
   cli: Record<string, unknown> = {},
   app: Partial<AppInfo> = {},
 ): Promise<void> {
-  await page.addInitScript(
-    ({ cliOverride, appInfo }) => {
-      const w = window as unknown as Record<string, Record<string, unknown>>;
-      w.__TAURI_INTERNALS__ = w.__TAURI_INTERNALS__ ?? {};
-      w.__TAURI_EVENT_PLUGIN_INTERNALS__ =
-        w.__TAURI_EVENT_PLUGIN_INTERNALS__ ?? {};
-      w.__TAURI_OS_PLUGIN_INTERNALS__ = {
-        platform: "macos",
-        arch: "aarch64",
-        family: "unix",
-        os_type: "macos",
-        version: "26.0",
-        eol: "\n",
-        exe_extension: "",
-      };
-      w.__TAURI_INTERNALS__.metadata = {
-        currentWindow: { label: "settings" },
-        currentWebview: { windowLabel: "settings", label: "settings" },
-      };
-      const callbacks = new Map<number, (data: unknown) => unknown>();
-      w.__TAURI_INTERNALS__.invoke = async (cmd: string) => {
-        switch (cmd) {
-          case "plugin:app|name":
-            return appInfo.name;
-          case "plugin:app|version":
-            return appInfo.version;
-          case "plugin:app|identifier":
-            return appInfo.identifier;
-          case "hylla_cli_status":
-            if (typeof cliOverride.error === "string") throw cliOverride.error;
-            return {
-              state: "missing",
-              link: "~/.local/bin/hylla",
-              linkDir: "~/.local/bin",
-              pointsAt: null,
-              pathChecked: true,
-              onPath: true,
-              shadowedBy: null,
-              profile: "~/.zprofile",
-              pathLine: 'export PATH="$HOME/.local/bin:$PATH"',
-              ...cliOverride,
-            };
-          case "plugin:store|entries":
-          case "plugin:store|keys":
-          case "plugin:store|values":
-            return [];
-          case "plugin:store|get":
-            return [null, false];
-          case "plugin:store|length":
-            return 0;
-          case "plugin:store|has":
-            return false;
-          default:
-            return null;
-        }
-      };
-      w.__TAURI_INTERNALS__.transformCallback = (
-        cb?: (data: unknown) => unknown,
-        once = false,
-      ) => {
-        const id = Math.floor(Math.random() * 2 ** 31);
-        callbacks.set(id, (data: unknown) => {
-          if (once) callbacks.delete(id);
-          return cb?.(data);
-        });
-        return id;
-      };
-      w.__TAURI_INTERNALS__.unregisterCallback = (id: number) =>
-        callbacks.delete(id);
-      w.__TAURI_INTERNALS__.runCallback = (id: number, data: unknown) =>
-        callbacks.get(id)?.(data);
-      w.__TAURI_EVENT_PLUGIN_INTERNALS__.unregisterListener = () => {};
+  const appInfo: AppInfo = {
+    name: "Hylla",
+    version: "0.0.1",
+    identifier: "app.hylla",
+    ...app,
+  };
+  await installSettingsIpc(page, {
+    os: {
+      platform: "macos",
+      arch: "aarch64",
+      family: "unix",
+      os_type: "macos",
+      version: "26.0",
+      eol: "\n",
+      exe_extension: "",
     },
-    {
-      cliOverride: cli,
-      appInfo: {
-        name: "Hylla",
-        version: "0.0.1",
-        identifier: "app.hylla",
-        ...app,
-      },
+    answers: {
+      ...SETTINGS_WINDOW,
+      "plugin:app|name": { value: appInfo.name },
+      "plugin:app|version": { value: appInfo.version },
+      "plugin:app|identifier": { value: appInfo.identifier },
+      hylla_cli_status:
+        typeof cli.error === "string"
+          ? { reject: cli.error }
+          : {
+              value: {
+                state: "missing",
+                link: "~/.local/bin/hylla",
+                linkDir: "~/.local/bin",
+                pointsAt: null,
+                pathChecked: true,
+                onPath: true,
+                shadowedBy: null,
+                profile: "~/.zprofile",
+                pathLine: 'export PATH="$HOME/.local/bin:$PATH"',
+                ...cli,
+              },
+            },
+      "plugin:store|entries": { value: [] },
+      "plugin:store|keys": { value: [] },
+      "plugin:store|values": { value: [] },
+      "plugin:store|get": { value: [null, false] },
+      "plugin:store|length": { value: 0 },
+      "plugin:store|has": { value: false },
     },
-  );
+  });
 }
 
 async function openAbout(page: Page): Promise<void> {
