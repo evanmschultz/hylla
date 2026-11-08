@@ -14,6 +14,8 @@ serde_json.workspace = true
 # The constitution install's stamp: digests of the document, each written file and the hook binary.
 sha2.workspace = true
 toml.workspace = true
+# The constitution document's types, checks and Markdown, shared with the agent launcher.
+hylla-agent-launch = { path = "../.hylla/launcher" }
 # Reuse the production MCP handshake, bounded calls and child lifecycle.
 hylla-runtime = { path = "../crates/hylla-runtime" }
 

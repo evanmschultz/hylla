@@ -1,0 +1,144 @@
+//! Every way the launcher refuses or fails, each naming what it refused.
+
+use std::path::PathBuf;
+
+use camino::Utf8PathBuf;
+
+use crate::constitution::DocumentError;
+
+#[derive(Debug, thiserror::Error)]
+pub enum LaunchError {
+    #[error("agent name {name:?} is not a plain slug ([a-z0-9][a-z0-9-]*)")]
+    BadName { name: String },
+    #[error("project {project:?} is not a plain slug ([a-z0-9][a-z0-9-]*)")]
+    BadProject { project: String },
+    #[error("the agents root {root} cannot be resolved to one absolute folder")]
+    BadRoot { root: PathBuf },
+    #[error("{path} is not UTF-8; the agent record stores paths as text")]
+    NotUtf8 { path: PathBuf },
+    #[error(transparent)]
+    Document(#[from] DocumentError),
+    #[error("role {role:?} is not one the constitution declares ({})", known.join(", "))]
+    UnknownRole { role: String, known: Vec<String> },
+    #[error("skill {skill:?} is not one the constitution declares")]
+    UnknownSkill { skill: String },
+    #[error("chosen skills require skills not chosen: {}", missing.iter().map(|(by, want)| format!("{by} requires {want}")).collect::<Vec<_>>().join(", "))]
+    MissingRequiredSkills {
+        /// Each pair is (chosen skill, required skill not chosen).
+        missing: Vec<(String, String)>,
+    },
+    #[error("the compaction warn count must be at least 1")]
+    BadCompactionWarn,
+    #[error("the compaction alarm count must be at least 1")]
+    BadCompactionAlarm,
+    #[error("the compaction alarm count {alarm} must be above the warn count {warn}")]
+    CompactionAlarmNotAboveWarn { warn: u32, alarm: u32 },
+    #[error("the skill folder {path} does not exist")]
+    SkillDirMissing { path: PathBuf },
+    #[error("the skill folder {path} is not a folder")]
+    SkillDirNotDir { path: PathBuf },
+    #[error("the skill folder {path}'s name is not a plain slug ([a-z0-9][a-z0-9-]*)")]
+    BadSkillDirName { path: PathBuf },
+    #[error("the skill name {name:?} is taken twice; each skill folder needs its own name")]
+    SkillNameTaken { name: String },
+    #[error("the skill folder {path} holds no SKILL.md")]
+    SkillDirNoSkillMd { path: PathBuf },
+    #[error("{path} in a skill folder is not a regular file or folder; only those are copied")]
+    SkillDirEntryNotRegular { path: PathBuf },
+    #[error("the skill folder {path} is, holds or sits inside the agent home {home}")]
+    SkillDirOverlapsHome { path: PathBuf, home: PathBuf },
+    #[error("the skill folder {path} now resolves to {now}; make the agent again to change it")]
+    SkillDirMoved { path: PathBuf, now: PathBuf },
+    #[error("{path} in the agent home is a link; the launcher writes only inside the home")]
+    HomeEntryIsLink { path: PathBuf },
+    #[error("{rel:?} is not a plain path below the agent home; the launcher writes only inside it")]
+    HomePathNotPlain { rel: String },
+    #[error("the restart prompt must not be empty or start with '-', which claude reads as a flag")]
+    BadRestartPrompt,
+    #[error("the agent home {home} already exists")]
+    HomeExists { home: PathBuf },
+    #[error("no agent home at {home}")]
+    NoSuchAgent { home: PathBuf },
+    #[error("the settings file {path} is not JSON: {source}")]
+    SettingsNotJson {
+        path: PathBuf,
+        source: serde_json::Error,
+    },
+    #[error("the settings file {path} is not a JSON object")]
+    SettingsNotObject { path: PathBuf },
+    #[error("the MCP config {path} is not JSON: {source}")]
+    McpConfigNotJson {
+        path: PathBuf,
+        source: serde_json::Error,
+    },
+    #[error("the MCP config {path} is not a JSON object with an mcpServers object")]
+    McpConfigShape { path: PathBuf },
+    #[error("the agent home {home} is inside the git repo at {git_dir}; its rules would load")]
+    HomeInsideRepo { home: PathBuf, git_dir: PathBuf },
+    #[error("running git in {dir}: {source}")]
+    GitSpawn {
+        dir: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("git in {dir} failed (exit {code:?}): {stderr}")]
+    GitFailed {
+        dir: PathBuf,
+        code: Option<i32>,
+        stderr: String,
+    },
+    #[error("{path} sits above the agent home; Claude Code would load it into the agent")]
+    RulesAboveHome { path: PathBuf },
+    #[error("the worktree {path} does not exist")]
+    WorktreeMissing { path: PathBuf },
+    #[error("the worktree {path} is not a folder")]
+    WorktreeNotDir { path: PathBuf },
+    #[error("the worktree carries {path}; Claude Code loads it from an added folder")]
+    WorktreeCarriesConfig { path: PathBuf },
+    #[error("the worktree {worktree} is, holds or sits inside the agent home {home}")]
+    WorktreeOverlapsHome { worktree: PathBuf, home: PathBuf },
+    #[error("the worktree {path} is already recorded")]
+    WorktreeAlreadyRecorded { path: PathBuf },
+    #[error("the worktree {path} is not recorded")]
+    WorktreeNotRecorded { path: PathBuf },
+    #[error("{var} is set; Claude Code would load each worktree's CLAUDE.md. Unset it")]
+    AddedDirInstructionsOn { var: &'static str },
+    #[error("{path} was changed since the launcher wrote it; nothing was overwritten")]
+    GeneratedFileChanged { path: PathBuf },
+    #[error("{path}: {source}")]
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("{path}: {source}")]
+    Json {
+        path: PathBuf,
+        source: serde_json::Error,
+    },
+    #[error("starting {program}: {source}")]
+    Exec {
+        program: String,
+        source: std::io::Error,
+    },
+    #[error("running {program} claim: {source}")]
+    BuildClaimSpawn {
+        program: String,
+        source: std::io::Error,
+    },
+    #[error("{program} claim {worktree} failed (exit {code:?}): {stderr}")]
+    BuildClaimFailed {
+        program: String,
+        worktree: Utf8PathBuf,
+        code: Option<i32>,
+        stderr: String,
+    },
+    #[error(
+        "{program} claim printed {stdout:?}, not one line CARGO_TARGET_DIR=<absolute path>; the start is refused"
+    )]
+    BuildClaimOutput { program: String, stdout: String },
+}
+
+/// Ties an IO error to the path it happened on.
+pub(crate) fn io(path: impl Into<PathBuf>) -> impl FnOnce(std::io::Error) -> LaunchError {
+    let path = path.into();
+    move |source| LaunchError::Io { path, source }
+}

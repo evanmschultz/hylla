@@ -1,0 +1,137 @@
+//! The claude command line for an agent, and the hand-over to it.
+
+use camino::{Utf8Path, Utf8PathBuf};
+
+use crate::error::LaunchError;
+use crate::record::{AgentRecord, HOOKS_FILE, MCP_FILE};
+
+/// The program run when none is declared.
+pub const DEFAULT_PROGRAM: &str = "claude";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// A fresh session.
+    Start,
+    /// The home's most recent session, which is this agent's: each agent has its own home.
+    Resume,
+    /// A fresh session opened with the record's restart prompt.
+    Restart,
+}
+
+/// A prepared agent: the folder it runs in, the argv it runs, its recorded worktrees in order, and
+/// the variables set on top of this process's environment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Launch {
+    pub home: Utf8PathBuf,
+    pub argv: Vec<String>,
+    pub worktrees: Vec<Utf8PathBuf>,
+    pub env: Vec<(String, String)>,
+}
+
+/// The variable `hylla-build claim` prints, and the one cargo reads.
+pub const TARGET_DIR_VAR: &str = "CARGO_TARGET_DIR";
+
+/// The build-folder tool run when none is declared.
+pub const DEFAULT_BUILD_CLAIM: &str = "hylla-build";
+
+/// Gives the agent's first worktree its own scratch build folder: runs `<program> claim
+/// <worktree>` and sets `CARGO_TARGET_DIR` to the one folder it reports. Cargo takes one target
+/// folder per process, so later worktrees get none; they are returned so the caller can say so.
+///
+/// The output is read as data, never handed to a shell: exactly one line, `CARGO_TARGET_DIR=`
+/// followed by an absolute path. Anything else, or a failed run, refuses the start.
+pub fn claim_build_dir(
+    launch: &mut Launch,
+    program: &str,
+) -> Result<Vec<Utf8PathBuf>, LaunchError> {
+    let Some((first, rest)) = launch.worktrees.split_first() else {
+        return Ok(Vec::new());
+    };
+    let out = std::process::Command::new(program)
+        .arg("claim")
+        .arg(first)
+        .output()
+        .map_err(|source| LaunchError::BuildClaimSpawn {
+            program: program.to_owned(),
+            source,
+        })?;
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    if !out.status.success() {
+        return Err(LaunchError::BuildClaimFailed {
+            program: program.to_owned(),
+            worktree: first.clone(),
+            code: out.status.code(),
+            stderr: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
+        });
+    }
+    let folder = parse_claim(&stdout).ok_or_else(|| LaunchError::BuildClaimOutput {
+        program: program.to_owned(),
+        stdout: stdout.clone(),
+    })?;
+    let rest = rest.to_vec();
+    launch.env.push((TARGET_DIR_VAR.to_owned(), folder));
+    Ok(rest)
+}
+
+/// The folder in claim's one line `CARGO_TARGET_DIR=<absolute path>`, or None for any other
+/// output: an empty value, a relative path, a second line or another variable.
+pub fn parse_claim(stdout: &str) -> Option<String> {
+    let line = stdout.strip_suffix('\n').unwrap_or(stdout);
+    if line.contains('\n') {
+        return None;
+    }
+    let folder = line.strip_prefix(TARGET_DIR_VAR)?.strip_prefix('=')?;
+    Utf8Path::new(folder)
+        .is_absolute()
+        .then(|| folder.to_owned())
+}
+
+/// The argv, one token per value: the program, the agent's name, its model, one `--add-dir` per
+/// worktree in record order, the launcher's settings layer, the home's MCP config alone, the
+/// declared extra arguments, then `--continue`, or `--` and the restart prompt.
+pub fn argv(record: &AgentRecord, home: &Utf8Path, mode: Mode, program: &str) -> Vec<String> {
+    let mut argv = vec![program.to_owned(), format!("--name={}", record.name)];
+    if let Some(model) = &record.model {
+        argv.push(format!("--model={model}"));
+    }
+    for wt in &record.worktrees {
+        argv.push(format!("--add-dir={wt}"));
+    }
+    argv.push(format!("--settings={}", home.join(HOOKS_FILE)));
+    argv.push(format!("--mcp-config={}", home.join(MCP_FILE)));
+    argv.push("--strict-mcp-config".to_owned());
+    argv.extend(record.args.iter().cloned());
+    match mode {
+        Mode::Start => {}
+        Mode::Resume => argv.push("--continue".to_owned()),
+        // `--` closes option parsing, so a variadic flag among the declared args (the channels
+        // flag is one) can never take the prompt as its value.
+        Mode::Restart => {
+            argv.push("--".to_owned());
+            argv.push(record.restart_prompt.clone());
+        }
+    }
+    argv
+}
+
+/// Replaces this process with the agent, in its home, with this process's environment plus the
+/// launch's own variables, so the agent's keys reach it as they reach this process. Returns only
+/// when the hand-over failed.
+#[cfg(unix)]
+pub fn exec(launch: &Launch) -> LaunchError {
+    use std::os::unix::process::CommandExt;
+
+    let (program, args) = launch
+        .argv
+        .split_first()
+        .expect("argv always holds the program");
+    let source = std::process::Command::new(program)
+        .args(args)
+        .envs(launch.env.iter().map(|(k, v)| (k, v)))
+        .current_dir(&launch.home)
+        .exec();
+    LaunchError::Exec {
+        program: program.clone(),
+        source,
+    }
+}

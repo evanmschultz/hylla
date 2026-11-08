@@ -1,0 +1,9 @@
+# worktrunk project hooks: each worktree gets its own scratch build folder, and the folder goes
+# when the worktree does. `hylla-build` is installed outside every worktree (see
+# .hylla/build-clean/wt.toml.example); worktrunk shell-escapes each variable itself.
+
+[pre-start]
+hylla-build = "hylla-build claim {{ worktree_path }}"
+
+[post-remove]
+hylla-build = "hylla-build release {{ worktree_path }} --repo {{ repo_path }}"

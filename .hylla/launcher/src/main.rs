@@ -1,0 +1,253 @@
+//! `hylla-agent`: makes, starts and restarts contributor agents, each in its own home outside
+//! every repo. The environment is read here, once, and handed to the library as values.
+
+use std::path::PathBuf;
+
+use anyhow::{Context, Result};
+use clap::{Parser, Subcommand};
+use hylla_agent_launch::{
+    DEFAULT_BUILD_CLAIM, DEFAULT_COMPACTION_ALARM, DEFAULT_COMPACTION_WARN, DEFAULT_PROGRAM,
+    Environment, Level, Mode, NewAgent, Place, TARGET_DIR_VAR, claim_build_dir, compacted,
+    new_agent, prepare, show, worktree_add, worktree_drop,
+};
+
+#[derive(Parser)]
+#[command(
+    name = "hylla-agent",
+    about = "Run each contributor agent in its own home"
+)]
+struct Cli {
+    /// Where agent homes live; must be outside every repo. Default: ~/.hylla/agents.
+    #[arg(long, global = true)]
+    root: Option<PathBuf>,
+    /// The project the agents belong to.
+    #[arg(long, global = true, default_value = "hylla")]
+    project: String,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Make a new agent home.
+    New {
+        name: String,
+        #[arg(long)]
+        role: String,
+        /// The checkout holding constitutions/hylla.json.
+        #[arg(long)]
+        source: PathBuf,
+        /// Copied once to the home's .claude/settings.json.
+        #[arg(long)]
+        settings: PathBuf,
+        /// Copied once to the home's mcp.json.
+        #[arg(long)]
+        mcp_config: PathBuf,
+        #[arg(long = "skill")]
+        skills: Vec<String>,
+        /// A folder holding a SKILL.md, copied whole into the home; repeat for more.
+        #[arg(long = "skill-dir")]
+        skill_dirs: Vec<PathBuf>,
+        #[arg(long)]
+        model: Option<String>,
+        /// An extra claude argument, passed as written; repeat for more.
+        #[arg(long = "arg", allow_hyphen_values = true)]
+        args: Vec<String>,
+        /// The compaction count that says to plan a drain.
+        #[arg(long, default_value_t = DEFAULT_COMPACTION_WARN)]
+        compaction_warn: u32,
+        /// The compaction count that says to drain now; above the warn count.
+        #[arg(long, default_value_t = DEFAULT_COMPACTION_ALARM)]
+        compaction_alarm: u32,
+        #[arg(long)]
+        restart_prompt: Option<String>,
+    },
+    /// Start the agent: a fresh session, or its last one with --resume.
+    Start {
+        name: String,
+        /// A worktree to add to the record before starting; repeat for more.
+        #[arg(long = "worktree")]
+        worktrees: Vec<PathBuf>,
+        #[arg(long)]
+        resume: bool,
+        #[arg(long, default_value = DEFAULT_PROGRAM)]
+        claude: String,
+        #[command(flatten)]
+        build: BuildDir,
+    },
+    /// Start a fresh session with the restart prompt, and reset the compaction count.
+    Restart {
+        name: String,
+        #[arg(long, default_value = DEFAULT_PROGRAM)]
+        claude: String,
+        #[command(flatten)]
+        build: BuildDir,
+    },
+    /// Add or drop a recorded worktree.
+    Worktree {
+        #[command(subcommand)]
+        action: WorktreeAction,
+    },
+    /// The PostCompact hook: count one compaction.
+    Compacted { name: String },
+    /// Print the record and the argv start would run, without running it.
+    Show {
+        name: String,
+        #[arg(long, conflicts_with = "restart")]
+        resume: bool,
+        #[arg(long)]
+        restart: bool,
+        #[arg(long, default_value = DEFAULT_PROGRAM)]
+        claude: String,
+    },
+}
+
+/// The first worktree's own scratch build folder, from `hylla-build claim`.
+#[derive(clap::Args)]
+struct BuildDir {
+    /// The program that claims the build folder.
+    #[arg(long, default_value = DEFAULT_BUILD_CLAIM)]
+    build_claim: String,
+    /// Start with no build folder of its own (cargo then uses whatever the environment says).
+    #[arg(long)]
+    no_build_dir: bool,
+}
+
+impl BuildDir {
+    fn apply(&self, launch: &mut hylla_agent_launch::Launch) -> Result<()> {
+        if self.no_build_dir {
+            return Ok(());
+        }
+        let rest = claim_build_dir(launch, &self.build_claim)?;
+        for wt in rest {
+            eprintln!(
+                "hylla-agent: {wt} has no build folder of its own; {TARGET_DIR_VAR} names the \
+                 first worktree's"
+            );
+        }
+        Ok(())
+    }
+}
+
+#[derive(Subcommand)]
+enum WorktreeAction {
+    Add { name: String, path: PathBuf },
+    Drop { name: String, path: PathBuf },
+}
+
+fn main() -> Result<()> {
+    let cli = Cli::parse();
+    let root = match cli.root {
+        Some(root) => root,
+        None => dirs::home_dir()
+            .context("no home folder is known; pass --root")?
+            .join(".hylla")
+            .join("agents"),
+    };
+    let place = Place {
+        root,
+        project: cli.project,
+    };
+    // Any value counts as set, empty included: which values Claude Code reads as "on" is its own
+    // rule, and a refusal must not guess it. This is a project tool, not Hylla, so it reads its
+    // environment here rather than through hylla-config.
+    let env = || Environment {
+        user_home: dirs::home_dir(),
+        added_dir_instructions: std::env::var_os(
+            hylla_agent_launch::isolation::ADDED_DIR_INSTRUCTIONS_VAR,
+        )
+        .is_some(),
+    };
+    let exe = || std::env::current_exe().context("finding this binary for the compaction hook");
+    match cli.command {
+        Command::New {
+            name,
+            role,
+            source,
+            settings,
+            mcp_config,
+            skills,
+            skill_dirs,
+            model,
+            args,
+            compaction_warn,
+            compaction_alarm,
+            restart_prompt,
+        } => {
+            let spec = NewAgent {
+                name,
+                role,
+                source,
+                settings,
+                mcp_config,
+                skills,
+                skill_dirs,
+                model,
+                args,
+                compaction_warn,
+                compaction_alarm,
+                restart_prompt,
+            };
+            let home = new_agent(&place, &env(), spec, &exe()?)?;
+            println!("hylla-agent: made {home}");
+        }
+        Command::Start {
+            name,
+            worktrees,
+            resume,
+            claude,
+            build,
+        } => {
+            let mode = if resume { Mode::Resume } else { Mode::Start };
+            let mut launch = prepare(&place, &env(), &name, mode, &worktrees, &claude, &exe()?)?;
+            build.apply(&mut launch)?;
+            return Err(hylla_agent_launch::launch::exec(&launch).into());
+        }
+        Command::Restart {
+            name,
+            claude,
+            build,
+        } => {
+            let mut launch = prepare(&place, &env(), &name, Mode::Restart, &[], &claude, &exe()?)?;
+            build.apply(&mut launch)?;
+            return Err(hylla_agent_launch::launch::exec(&launch).into());
+        }
+        Command::Worktree { action } => match action {
+            WorktreeAction::Add { name, path } => worktree_add(&place, &name, &path)?,
+            WorktreeAction::Drop { name, path } => worktree_drop(&place, &name, &path)?,
+        },
+        Command::Compacted { name } => {
+            let done = compacted(&place, &name, std::io::stdin().lock())?;
+            match done.level {
+                Level::None => {}
+                Level::Warn => eprintln!(
+                    "hylla-agent: {name} has compacted {} times (warn at {}); plan a drain",
+                    done.compactions, done.warn
+                ),
+                Level::Alarm => eprintln!(
+                    "hylla-agent: {name} has compacted {} times (alarm at {}); drain it now, \
+                     then hylla-agent restart {name}",
+                    done.compactions, done.alarm
+                ),
+            }
+        }
+        Command::Show {
+            name,
+            resume,
+            restart,
+            claude,
+        } => {
+            let mode = match (resume, restart) {
+                (true, _) => Mode::Resume,
+                (_, true) => Mode::Restart,
+                _ => Mode::Start,
+            };
+            let (record, argv) = show(&place, &name, mode, &claude)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({"record": record, "argv": argv}))?
+            );
+        }
+    }
+    Ok(())
+}
