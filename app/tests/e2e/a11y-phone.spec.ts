@@ -3,6 +3,7 @@ import path from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { boardDigest } from "../../src/lib/boardSync";
 import {
+  answerBoardDeliverySettings,
   answerCommands,
   BACKEND,
   SETTINGS_ROUTES,
@@ -19,6 +20,7 @@ import {
   selectionMark,
   tabStops,
 } from "./a11y-scan";
+import { shippedBoardSync } from "./board-sync-seed";
 import { phoneOrigin, stopPhoneVite } from "./phone-vite";
 import { pressOn } from "./press-on";
 import { expect, test } from "./strict-page";
@@ -287,6 +289,7 @@ async function openPhoneSettings(page: Page): Promise<void> {
     "plugin:store|length": 0,
     "plugin:store|has": false,
   });
+  await answerBoardDeliverySettings(page);
   const linked = await linkToBridge(page);
   await page.goto(`${origin}/`, { waitUntil: "load" });
   await page.waitForLoadState("networkidle");
@@ -609,7 +612,7 @@ async function openPhoneMarkup(
 ): Promise<() => Promise<string[]>> {
   const origin = await phoneOrigin();
   await page.addInitScript(
-    ([folder, refused, digest]) => {
+    ([folder, refused, digest, boardSync]) => {
       // A 1x1 PNG, so the sheet draws the copy as the phone does.
       const png = new Uint8Array(
         (
@@ -742,7 +745,7 @@ async function openPhoneMarkup(
                 held: {},
               };
             case "hylla_board_sync_settings":
-              return { mark_poll_ms: 1000, archived_page_bytes: 262144 };
+              return boardSync;
             case "hylla_kanban_card":
               return { card: null, free_card: card };
             case "hylla_kanban_board_mark":
@@ -811,6 +814,7 @@ async function openPhoneMarkup(
       refusal,
       // The one card above, as the desktop's digest counts it.
       boardDigest([["hylla.work@main/card/shots", 0]]),
+      shippedBoardSync(),
     ] as const,
   );
   const linked = await linkToBridge(page);
