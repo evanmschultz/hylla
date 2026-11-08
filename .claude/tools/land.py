@@ -17,8 +17,8 @@ main and pushes nothing; `land.py pr` then carries every landing since the last 
 It refuses unless the §2.1 gate recorded GATE_RESULT: PASS on local main's exact head (the stamp
 in `<git common dir>/hylla-gate-stamps/`, DL-675 item 4); this tool does not run the gate. It pushes
 branch `land/<sha12>` at that head with --no-verify (DL-436 item 2), opens a pull request into main,
-and waits, bounded by --timeout, until the check `ci-result` has passed on exactly that SHA and no
-required check is pending or red. It merges with `gh pr merge --merge --match-head-commit <sha>`
+and waits, bounded by --timeout, until GitHub's required checks pass on that SHA. Until release,
+it also requires the distinct `ci-job changed` completion receipt for the current origin/main base. It merges with `gh pr merge --merge --match-head-commit <sha>`
 (never --auto, never --admin), confirms the request is MERGED with no auto-merge left on and that
 the remote's main holds the head, then fast-forwards local main and deletes the batch branch. Any
 step that fails stops the run naming its command; none falls back to pushing main. A re-run reuses
@@ -992,6 +992,7 @@ def discard(job: str, lane: Path, branch: str) -> int:
         for r in refusals:
             print(f"REFUSE: {r}", file=sys.stderr)
         return 1
+    assert tip is not None  # The refusal above protects both reap and the recovery message.
     if rc := reap(lane, branch, tip=tip):
         return rc
     print(f"discarded {branch} (unmerged, tip {tip[:12]}); tag {tag} keeps it: recover with "
@@ -999,10 +1000,12 @@ def discard(job: str, lane: Path, branch: str) -> int:
     return prune_gate_records()
 
 
-def scratch_root() -> Path | None:
+def scratch_root(failure: str = "FAILED: no declared scratch root") -> Path | None:
+    """The declared scratch root, or None after printing `failure` and the reason on stderr. A
+    caller whose step cannot fail the run passes its own WARN wording."""
     found = run([sys.executable, "-B", str(Path(__file__).with_name("reap.py")), "root"], REPO)
     if found.returncode != 0:
-        print(f"FAILED: no declared scratch root: {found.stderr.strip()}", file=sys.stderr)
+        print(f"{failure}: {found.stderr.strip()}", file=sys.stderr)
         return None
     return Path(found.stdout.strip())
 
@@ -1129,6 +1132,15 @@ def card_key_problem(key: str) -> str | None:
     return None
 
 
+MERGE_NARROWING = ("XTASK_CI_TEST_SHARD", "XTASK_CI_E2E_SHARD",
+                   "XTASK_CI_FRONTEND_UNIT_SHARD", "XTASK_CI_TEST_PACKAGES")
+
+
+def unnarrowed_scope(scope: object) -> bool:
+    return (isinstance(scope, dict) and isinstance(scope.get("environment"), dict) and
+            all(scope["environment"].get(key) is None for key in MERGE_NARROWING))
+
+
 def scope_key(scope: object) -> dict | None:
     """The part of a gate scope that decides whether a PASS tested the plan's tiers. The
     environment is left out, as `gate-run` leaves it out of a tier's definition (it is a part of
@@ -1139,11 +1151,7 @@ def scope_key(scope: object) -> dict | None:
 
 
 def light_plan_refusal(sha: str, on_head: list[dict], base_ref: str) -> str | None:
-    """Refuse unless the PASSes recorded on `sha` hold every tier the light plan for its tree
-    against `base_ref` runs, counting only a PASS run on that plan's own scope: a pass from a
-    narrower base tested fewer packages under the same tier names. The light plan leaves e2e to
-    the pull request's CI, which is exactly what an e2e waiver allows, so only e2e goes unproved
-    here."""
+    """Match both local checkpoints to the current plan, not just familiar tier names."""
     root = scratch_root()
     if root is None:
         return "no scratch root is declared, so `gate-plan` has no build dir to run in"
@@ -1169,15 +1177,45 @@ def light_plan_refusal(sha: str, on_head: list[dict], base_ref: str) -> str | No
         planned = None
     if planned is None:
         return f"`{' '.join(argv)}` printed a GATE_STAMP_SCOPE that is not one JSON object"
-    recorded = {t for p in on_head if scope_key(p.get("scope")) == planned
-                and isinstance(p.get("tiers"), list) for t in p["tiers"] if isinstance(t, str)}
+    if planned.get("backend_base") != commit_of("origin/main"):
+        return "the gate plan base no longer equals origin/main"
+    try:
+        job_lines = [shlex.split(line.split("=", 1)[1]) for line in lines
+                     if line.startswith("GATE_SELECTED_JOBS=")]
+        jobs = json.loads(job_lines[0][0]) if len(job_lines) == 1 and len(job_lines[0]) == 1 else None
+        if not isinstance(jobs, list) or not all(isinstance(j, str) for j in jobs):
+            return "gate-plan gave no selected job list"
+        common = step("read receipt store", ["git", "rev-parse", "--path-format=absolute",
+                                             "--git-common-dir"], REPO).stdout.strip()
+        receipt = json.loads((Path(common) / GATE_STAMP_DIR / f"{sha}.changed.json").read_text())
+        tree = step("read receipt tree", ["git", "rev-parse", f"{sha}^{{tree}}"], REPO).stdout.strip()
+    except (OSError, ValueError, IndexError) as error:
+        return f"no readable ci-job changed completion receipt: {error}"
+    if not isinstance(receipt, dict):
+        return "ci-job changed receipt is not a JSON object"
+    for field, expected in (("schema", 1), ("command", "ci-job changed"), ("head", sha),
+                            ("tree", tree), ("base", commit_of("origin/main")), ("jobs", jobs)):
+        if receipt.get(field) != expected:
+            return f"ci-job changed receipt has wrong {field}"
+    for field in ("quiet_before", "quiet_after"):
+        if receipt.get(field) is not True:
+            return f"ci-job changed receipt lacks {field}"
+    if not unnarrowed_scope(receipt.get("scope")):
+        return "ci-job changed receipt has a narrowing override"
+    if scope_key(receipt.get("scope")) != planned:
+        return "ci-job changed receipt has wrong scope"
+    matching = [p for p in on_head if scope_key(p.get("scope")) == planned
+                and unnarrowed_scope(p.get("scope")) and isinstance(p.get("tiers"), list)]
+    if not matching:
+        return "no recipe PASS covers the current base and selected scope"
+    recorded = {t for p in matching for t in p["tiers"] if isinstance(t, str)}
     runs = [m.group(1).replace("_", "-") for line in lines
             if (m := PLAN_RUN.fullmatch(line.strip())) and m.group(2) == "1"]
     missing = [t for t in runs if t not in recorded]
     if missing:
         return (f"the gate's PASS on {sha[:12]} lacks {', '.join(missing)}, which the plan "
                 f"against {base_ref} runs; only a PASS on that plan's scope (GATE_STAMP_SCOPE, "
-                "environment aside) counts, and an e2e waiver waives only e2e")
+                "environment aside, with no narrowing override) counts")
     return None
 
 
@@ -1233,13 +1271,7 @@ def step(name: str, cmd: list[str], cwd: Path, env: dict | None = None,
 
 def gate_pass_refusal(sha: str, base_ref: str | None = None,
                       e2e_waiver: str | None = None) -> str | None:
-    """Refuse unless the exact commit has a gate PASS that includes full local e2e evidence.
-
-    A matching tree alone cannot prove that the commit being sent passed the local matrix.
-    Legacy records lack the scope needed to trust their tier names. Under an e2e waiver the
-    full e2e evidence is not asked for, but the PASSes on the exact commit must still hold every
-    tier the light plan against `base_ref` runs.
-    """
+    """A matching tree alone cannot prove that both checkpoints covered this commit's scope."""
     tree = run(["git", "rev-parse", f"{sha}^{{tree}}"], REPO)
     common = run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], REPO)
     if tree.returncode or common.returncode:
@@ -1262,17 +1294,10 @@ def gate_pass_refusal(sha: str, base_ref: str | None = None,
     if sha not in heads:
         seen = ", ".join(sorted({str(h)[:12] for h in heads})) or "none"
         return (f"the gate passed this tree on {seen}, never on {sha[:12]} itself; {how}")
-    if e2e_waiver is not None:
-        on_head = [p for p in passes if isinstance(p, dict) and p.get("head") == sha]
-        if base_ref is None:
-            return "an e2e waiver needs the base the plan compares against"
-        return light_plan_refusal(sha, on_head, base_ref)
-    if not any(isinstance(p, dict) and p.get("head") == sha
-               and isinstance(p.get("tiers"), list) and "e2e-full" in p["tiers"]
-               for p in passes):
-        return (f"no e2e-full PASS is recorded on {sha[:12]}; run the full local gate with "
-                f"GATE_HEAVY=e2e until GATE_RESULT: PASS before opening a pull request")
-    return None
+    if base_ref is None:
+        return "both local receipts need the origin/main base"
+    on_head = [p for p in passes if isinstance(p, dict) and p.get("head") == sha]
+    return light_plan_refusal(sha, on_head, base_ref)
 
 
 def gate_flakes(sha: str) -> list[str]:
@@ -1356,48 +1381,33 @@ def _gh_json(name: str, cmd: list[str], deadline: float, ok: tuple[int, ...] = (
 
 
 def checks_verdict(head: str, sha: str, runs: list, required: list) -> tuple[str, str]:
-    """('pass' | 'wait' | 'fail', why) for one look at the pull request.
-
-    `runs` are the check runs GitHub holds for `sha` named ROLLUP_CHECK; `required` is `gh pr
-    checks --required` as name and bucket. Pass needs the roll-up's latest run on exactly `sha`
-    completed with success and no required check pending or red."""
+    """Judge only required checks, after verifying the pull request still carries this head."""
     if head != sha:
         return "fail", (f"the pull request's head is {head[:12]}, not the landed {sha[:12]}; "
                         "something pushed to the batch branch")
-    mine = [r for r in runs if isinstance(r, dict) and r.get("name") == ROLLUP_CHECK
-            and r.get("head_sha") == sha]
-    if not mine:
-        return "wait", f"`{ROLLUP_CHECK}` has not been reported on {sha[:12]} yet"
-    latest = max(mine, key=lambda r: r.get("id") or 0)
-    if latest.get("status") != "completed":
-        return "wait", f"`{ROLLUP_CHECK}` is {latest.get('status')} on {sha[:12]}"
-    if latest.get("conclusion") != "success":
-        return "fail", f"`{ROLLUP_CHECK}` ended {latest.get('conclusion')} on {sha[:12]}"
+    if not required:
+        return "wait", "required checks have not been reported yet"
+    if any(not isinstance(c, dict) or c.get("bucket") not in
+           ("pass", "fail", "cancel", "pending", "skipping") for c in required):
+        return "fail", "required checks returned an unknown result"
     red = [c.get("name") for c in required if c.get("bucket") in ("fail", "cancel")]
     if red:
         return "fail", f"required check(s) failed: {', '.join(map(str, red))}"
     pending = [c.get("name") for c in required if c.get("bucket") == "pending"]
     if pending:
         return "wait", f"required check(s) still running: {', '.join(map(str, pending))}"
-    return "pass", f"`{ROLLUP_CHECK}` passed on {sha[:12]} and no required check is pending or red"
+    return "pass", f"required checks passed on {sha[:12]}"
 
 
 def wait_for_checks(url: str, sha: str, timeout: float, interval: int) -> None:
-    """Block until `ROLLUP_CHECK` has passed on exactly `sha` and every required check is done
-    and green; raise on a failure, a moved head, or the timeout, leaving the request unmerged.
-
-    Each look reads the head through `gh pr view`, the roll-up through the commit's own check runs
-    (so it is that SHA's, not whatever the request shows), and the required checks through `gh pr
-    checks --required`. A check not reported yet is waited for, never read as green."""
+    """A required check not reported yet is waited for, never read as green."""
     deadline = time.monotonic() + timeout
-    api = (f"repos/{{owner}}/{{repo}}/commits/{sha}/check-runs?check_name={ROLLUP_CHECK}"
-           "&per_page=100")
     why = "nothing read yet"
     while True:
         try:
             view = _gh_json("read the pull request's head",
                             ["gh", "pr", "view", url, "--json", "headRefOid"], deadline)
-            runs = _gh_json(f"read {ROLLUP_CHECK} on {sha[:12]}", ["gh", "api", api], deadline)
+            runs = None
             # `gh pr checks` exits 8 while checks are pending and 1 when one failed; the JSON
             # it prints says which, so both are read rather than raised.
             required = _gh_json("read the required checks",
@@ -1501,24 +1511,19 @@ def pr_land(remote: str, base: str, timeout: float, interval: int,
 
 def _pr_land(remote: str, base: str, timeout: float, interval: int,
              gate_run: str | None, e2e_waiver: str | None = None) -> int:
-    if e2e_waiver is not None and (bad := card_key_problem(e2e_waiver)):
-        print(f"REFUSE: {bad}", file=sys.stderr)
-        return 1
+    if gate_run is not None or e2e_waiver is not None:
+        raise Refusal("until release, a chain or waiver cannot replace either local receipt")
     head = step("read the checked-out branch", ["git", "symbolic-ref", "--short", "HEAD"],
                 REPO).stdout.strip()
     if head != base:
         raise StepFailed(f"FAILED at read the checked-out branch: {REPO} is on {head!r}, not "
                          f"{base!r}; the pull request carries local {base}")
-    if e2e_waiver is not None:
-        # The light plan that checks a waived stamp is computed from the working tree, so a
-        # change not in the commit would make it judge bytes the pull request does not carry.
-        dirty = step("read the working tree", ["git", "status", "--porcelain"], REPO).stdout
-        if dirty.strip():
-            shown = "; ".join(dirty.splitlines()[:5])
-            print(f"REFUSE: under an e2e waiver the working tree is not clean ({shown}); the "
-                  "plan the waiver checks against reads the working tree, not the commit, so "
-                  "commit or remove the changes first", file=sys.stderr)
-            return 1
+    require_clean_landing(REPO)
+    narrowing = [key for key in MERGE_NARROWING if key in os.environ]
+    if narrowing:
+        raise Refusal("merge proof refuses environment overrides: " + ", ".join(narrowing))
+    if remote != "origin" or base != "main":
+        raise Refusal("local merge receipts require origin/main")
     step(f"fetch {remote}/{base}", ["git", "fetch", "--quiet", remote, base], REPO)
     upstream = f"refs/remotes/{remote}/{base}"
     sha = step(f"read local {base}", ["git", "rev-parse", "--verify", f"refs/heads/{base}"],
@@ -1537,15 +1542,10 @@ def _pr_land(remote: str, base: str, timeout: float, interval: int,
         return 1
     chain = None
     if why := gate_pass_refusal(sha, f"{remote}/{base}", e2e_waiver):
-        if gate_run is None:
-            print(f"REFUSE: {why}; or, after a fix, land on a gate-run chain with --gate-run "
-                  "<digest> (the GATE_RUN= line `cargo xtask gate-run record` printed)",
-                  file=sys.stderr)
-            return 1
-        if refused := chain_refusal(sha, gate_run, f"{remote}/{base}", e2e_waiver):
-            print(f"REFUSE: {refused}", file=sys.stderr)
-            return 1
-        chain = gate_run
+        print(f"REFUSE: {why}; run the gate recipe and ci-job changed --base origin/main "
+              "on this clean HEAD; a chain or waiver cannot replace either receipt",
+              file=sys.stderr)
+        return 1
     flakes = gate_flakes(sha) if chain is None else []
     if chain is None:
         print(f"ok the gate passed {sha[:12]}"
@@ -1561,6 +1561,11 @@ def _pr_land(remote: str, base: str, timeout: float, interval: int,
 
     # --no-verify: DL-436 item 2 retires the pre-push hook's run; the local gate above is the
     # first check and the pull request's CI the second.
+    require_clean_landing(REPO)
+    if commit_of("HEAD") != sha:
+        raise Refusal("merge proof changed before push: HEAD moved")
+    if why := gate_pass_refusal(sha, "origin/main"):
+        raise Refusal(f"merge proof changed before push: {why}")
     step(f"push the batch branch {batch}",
          ["git", "push", "--no-verify", "--quiet", remote, f"{sha}:refs/heads/{batch}"], REPO,
          NO_GRAPH_REBUILD)
@@ -1761,7 +1766,11 @@ def _main(args, lane_dir: Path, branch_name: str, base: str = "main",
             return 1
         # Here `branch -d` re-checks the merge against HEAD; another repository's lags its remote.
         rc = reap(lane_dir, branch_name, prefix, tip if prefix else None, base)
-        return rc if rc or prefix else prune_gate_records()
+        if rc or prefix:
+            # Another repository's lane never counted toward this repository's cap.
+            return rc
+        lower_lane_cap()
+        return prune_gate_records()
 
     if args.discard:
         return discard(args.lane, lane_dir, branch_name)
@@ -1802,9 +1811,32 @@ def _main(args, lane_dir: Path, branch_name: str, base: str = "main",
         require_clean_landing(lane)
     if rc := reap(lane, branch):
         return rc
+    lower_lane_cap()
     print(run(["git", "log", "--oneline", "-1"], REPO).stdout.strip())
     graph = rebuild_main_graph()
     return prune_gate_records() or graph
+
+
+def lower_lane_cap() -> None:
+    """The temporary lane cap (lanes.py, card lanes-cap-reorder-view-2026-11-07) drops by one per
+    landing while above its floor. Never fails the landing: it has already happened, and an exit
+    code saying otherwise would send someone to land it twice. A bad cap file is said loudly."""
+    import lanes
+    # One WARN line, never "FAILED": the landing succeeded.
+    root = scratch_root("WARN: lane cap not lowered: no declared scratch root")
+    if root is None:
+        return
+    try:
+        lowered = lanes.lower_lane_cap(str(root))
+    except (lanes.LaneError, OSError) as e:
+        print(f"WARN: lane cap not lowered: {e}", file=sys.stderr)
+        return
+    if lowered is None:
+        print("ok lane cap: none declared, nothing to lower")
+    elif lowered[0] == lowered[1]:
+        print(f"ok lane cap: {lowered[1]}, already at its floor")
+    else:
+        print(f"ok lane cap: {lowered[0]} -> {lowered[1]}")
 
 
 def forget_disposition(job: str) -> int:
