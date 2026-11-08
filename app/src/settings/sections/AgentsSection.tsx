@@ -1,3 +1,4 @@
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -21,7 +22,11 @@ import {
   normalizeHandle,
   type Snippet,
 } from "@/modules/ai/lib/snippets";
-import { newAgentId, useAgentsStore } from "@/modules/ai/store/agentsStore";
+import {
+  newAgentId,
+  useAgentsStore,
+  type WriteRefusal,
+} from "@/modules/ai/store/agentsStore";
 import {
   newSnippetId,
   useSnippetsStore,
@@ -66,11 +71,17 @@ export function AgentsSection() {
   const upsertAgent = useAgentsStore((s) => s.upsert);
   const removeAgent = useAgentsStore((s) => s.remove);
   const hydrateAgents = useAgentsStore((s) => s.hydrate);
+  const agentsLoaded = useAgentsStore((s) => s.hydrated);
+  const agentsError = useAgentsStore((s) => s.error);
+  const agentsSaveError = useAgentsStore((s) => s.saveError);
 
   const snippets = useSnippetsStore((s) => s.snippets);
   const upsertSnippet = useSnippetsStore((s) => s.upsert);
   const removeSnippet = useSnippetsStore((s) => s.remove);
   const hydrateSnippets = useSnippetsStore((s) => s.hydrate);
+  const snippetsLoaded = useSnippetsStore((s) => s.hydrated);
+  const snippetsError = useSnippetsStore((s) => s.error);
+  const snippetsSaveError = useSnippetsStore((s) => s.saveError);
 
   useEffect(() => {
     void hydrateAgents();
@@ -96,6 +107,7 @@ export function AgentsSection() {
             size="sm"
             variant="outline"
             className="h-7 gap-1.5 px-2 text-label"
+            disabled={!agentsLoaded}
             onClick={() =>
               setEditingAgent({
                 id: newAgentId(),
@@ -111,11 +123,23 @@ export function AgentsSection() {
             New agent
           </Button>
         </div>
+        {agentsError ? (
+          <LoadError
+            what="agents"
+            reason={agentsError}
+            testId="agents-load-error"
+            onRetry={() => void hydrateAgents()}
+          />
+        ) : null}
+        {agentsSaveError ? (
+          <SaveError reason={agentsSaveError} testId="agents-save-error" />
+        ) : null}
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           {[...BUILTIN_AGENTS, ...customAgents].map((a) => (
             <AgentCard
               key={a.id}
               agent={a}
+              disabled={!agentsLoaded}
               active={a.id === activeAgentId}
               onActivate={() => setActiveAgentId(a.id)}
               onEdit={a.builtIn ? null : () => setEditingAgent(a)}
@@ -141,6 +165,7 @@ export function AgentsSection() {
             size="sm"
             variant="outline"
             className="h-7 gap-1.5 px-2 text-label"
+            disabled={!snippetsLoaded}
             onClick={() =>
               setEditingSnippet({
                 id: newSnippetId(),
@@ -156,11 +181,30 @@ export function AgentsSection() {
           </Button>
         </div>
 
+        {snippetsError ? (
+          <LoadError
+            what="snippets"
+            reason={snippetsError}
+            testId="snippets-load-error"
+            onRetry={() => void hydrateSnippets()}
+          />
+        ) : null}
+        {snippetsSaveError ? (
+          <SaveError reason={snippetsSaveError} testId="snippets-save-error" />
+        ) : null}
+
+        {/* An unloaded list is not an empty one: say "none yet" only once
+            the stored list is in. */}
         {snippets.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-border/60 bg-card/30 px-4 py-6 text-center text-small text-muted-foreground">
-            No snippets yet. Create one and insert it with{" "}
-            <code className="font-mono">#handle</code> in the AI input.
-          </div>
+          snippetsLoaded ? (
+            <div
+              data-testid="snippets-empty"
+              className="rounded-lg border border-dashed border-border/60 bg-card/30 px-4 py-6 text-center text-small text-muted-foreground"
+            >
+              No snippets yet. Create one and insert it with{" "}
+              <code className="font-mono">#handle</code> in the AI input.
+            </div>
+          ) : null
         ) : (
           <ul className="flex flex-col gap-1.5">
             {snippets.map((s) => (
@@ -183,8 +227,10 @@ export function AgentsSection() {
                   size="icon"
                   variant="ghost"
                   className="size-7"
+                  disabled={!snippetsLoaded}
                   onClick={() => setEditingSnippet(s)}
                   title="Edit"
+                  aria-label={`Edit snippet ${s.name}`}
                 >
                   <HugeiconsIcon
                     icon={Edit02Icon}
@@ -196,8 +242,10 @@ export function AgentsSection() {
                   size="icon"
                   variant="ghost"
                   className="size-7 text-muted-foreground hover:text-destructive"
+                  disabled={!snippetsLoaded}
                   onClick={() => removeSnippet(s.id)}
                   title="Delete"
+                  aria-label={`Delete snippet ${s.name}`}
                 >
                   <HugeiconsIcon
                     icon={Delete02Icon}
@@ -215,33 +263,114 @@ export function AgentsSection() {
         agent={editingAgent}
         existing={customAgents}
         onClose={() => setEditingAgent(null)}
-        onSave={(a) => {
-          upsertAgent(a);
-          setEditingAgent(null);
+        onSave={async (a) => {
+          // A refused or failed save keeps the dialog open, so the typed
+          // text stays.
+          const refusal = await upsertAgent(a);
+          if (refusal === undefined) setEditingAgent(null);
+          return refusal;
         }}
       />
       <SnippetEditorDialog
         snippet={editingSnippet}
         existing={snippets}
         onClose={() => setEditingSnippet(null)}
-        onSave={(s) => {
-          upsertSnippet(s);
-          setEditingSnippet(null);
+        onSave={async (s) => {
+          const refusal = await upsertSnippet(s);
+          if (refusal === undefined) setEditingSnippet(null);
+          return refusal;
         }}
       />
     </div>
   );
 }
 
+/**
+ * A save the desktop did not keep. The list on screen is back to what is
+ * stored, so the person must know their change is gone.
+ */
+function SaveError({ reason, testId }: { reason: string; testId: string }) {
+  return (
+    <Alert variant="destructive" data-tone="error" data-testid={testId}>
+      <AlertTitle>Not saved</AlertTitle>
+      <AlertDescription>
+        <span className="text-small opacity-90">{reason}</span>
+      </AlertDescription>
+    </Alert>
+  );
+}
+
+/**
+ * Runs a dialog's save and keeps why it failed. The dialog shows the reason
+ * itself: an alert behind a modal dialog is hidden from the person.
+ */
+function useDialogSave<T>(
+  item: T | null,
+  onSave: (value: T) => Promise<WriteRefusal>,
+) {
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  // A newly opened item starts clean: an old failure is not about it.
+  const [shownFor, setShownFor] = useState(item);
+  if (shownFor !== item) {
+    setShownFor(item);
+    setError(null);
+    setSaving(false);
+  }
+  const save = async (value: T) => {
+    setSaving(true);
+    const refusal = await onSave(value);
+    setSaving(false);
+    setError(refusal ?? null);
+  };
+  return { error, saving, save };
+}
+
+/**
+ * A list that did not load. Its edits stay off until it does: the list is
+ * stored whole, and a save built from nothing would replace it.
+ */
+function LoadError({
+  what,
+  reason,
+  testId,
+  onRetry,
+}: {
+  what: "agents" | "snippets";
+  reason: string;
+  testId: string;
+  onRetry: () => void;
+}) {
+  return (
+    <Alert variant="destructive" data-tone="error" data-testid={testId}>
+      <AlertTitle>Could not load your {what}</AlertTitle>
+      <AlertDescription className="flex flex-col items-start gap-2">
+        <span>Editing is off until they load.</span>
+        <span className="text-small opacity-90">{reason}</span>
+        <Button
+          variant="outline"
+          size="sm"
+          data-testid={`${testId}-retry`}
+          onClick={onRetry}
+        >
+          Try again
+        </Button>
+      </AlertDescription>
+    </Alert>
+  );
+}
+
 function AgentCard({
   agent,
   active,
+  disabled,
   onActivate,
   onEdit,
   onDelete,
 }: {
   agent: Agent;
   active: boolean;
+  disabled: boolean;
   onActivate: () => void;
   onEdit: (() => void) | null;
   onDelete: (() => void) | null;
@@ -278,6 +407,7 @@ function AgentCard({
         <Button
           size="sm"
           variant={active ? "default" : "outline"}
+          disabled={disabled}
           onClick={onActivate}
           className="h-6 gap-1 px-2 text-label"
         >
@@ -294,14 +424,18 @@ function AgentCard({
             "Use agent"
           )}
         </Button>
-        <div className="flex gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+        {/* Shown on hover and on keyboard focus, so a keyboard user sees
+            the button they are on. */}
+        <div className="flex gap-0.5 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
           {onEdit ? (
             <Button
               size="icon"
               variant="ghost"
               className="size-6"
+              disabled={disabled}
               onClick={onEdit}
               title="Edit"
+              aria-label={`Edit agent ${agent.name}`}
             >
               <HugeiconsIcon icon={Edit02Icon} size={11} strokeWidth={1.75} />
             </Button>
@@ -311,8 +445,10 @@ function AgentCard({
               size="icon"
               variant="ghost"
               className="size-6 text-muted-foreground hover:text-destructive"
+              disabled={disabled}
               onClick={onDelete}
               title="Delete"
+              aria-label={`Delete agent ${agent.name}`}
             >
               <HugeiconsIcon icon={Delete02Icon} size={11} strokeWidth={1.75} />
             </Button>
@@ -332,10 +468,11 @@ function AgentEditorDialog({
   agent: Agent | null;
   existing: Agent[];
   onClose: () => void;
-  onSave: (a: Agent) => void;
+  onSave: (a: Agent) => Promise<WriteRefusal>;
 }) {
   const [draft, setDraft] = useState<Agent | null>(agent);
   useEffect(() => setDraft(agent), [agent]);
+  const { error, saving, save } = useDialogSave(agent, onSave);
   const ids = useId();
   if (!draft) return null;
 
@@ -416,14 +553,15 @@ function AgentEditorDialog({
             />
           </div>
         </div>
+        {error ? <SaveError reason={error} testId="agent-save-error" /> : null}
         <DialogFooter>
           <Button variant="ghost" size="sm" onClick={onClose}>
             Cancel
           </Button>
           <Button
             size="sm"
-            disabled={!canSave}
-            onClick={() => onSave({ ...draft, builtIn: false })}
+            disabled={!canSave || saving}
+            onClick={() => void save({ ...draft, builtIn: false })}
           >
             Save
           </Button>
@@ -442,10 +580,11 @@ function SnippetEditorDialog({
   snippet: Snippet | null;
   existing: Snippet[];
   onClose: () => void;
-  onSave: (s: Snippet) => void;
+  onSave: (s: Snippet) => Promise<WriteRefusal>;
 }) {
   const [draft, setDraft] = useState<Snippet | null>(snippet);
   useEffect(() => setDraft(snippet), [snippet]);
+  const { error, saving, save } = useDialogSave(snippet, onSave);
   const ids = useId();
   if (!draft) return null;
 
@@ -545,11 +684,18 @@ function SnippetEditorDialog({
             />
           </div>
         </div>
+        {error ? (
+          <SaveError reason={error} testId="snippet-save-error" />
+        ) : null}
         <DialogFooter>
           <Button variant="ghost" size="sm" onClick={onClose}>
             Cancel
           </Button>
-          <Button size="sm" disabled={!canSave} onClick={() => onSave(draft)}>
+          <Button
+            size="sm"
+            disabled={!canSave || saving}
+            onClick={() => void save(draft)}
+          >
             Save
           </Button>
         </DialogFooter>
