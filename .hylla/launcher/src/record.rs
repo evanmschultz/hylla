@@ -1,5 +1,7 @@
-//! The launcher's own files in a home: the agent record, the stamp of what it generated, the
-//! compaction count, and the compaction notice.
+//! The launcher's own files for an agent: the record, the stamp of what it generated, the
+//! compaction count and notice, the hooks layer and the minted MCP config. They live in the
+//! agent's records folder, outside its home, because the launcher runs the record's program
+//! outside the agent's sandbox and the agent can edit its home.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -11,23 +13,35 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{LaunchError, io};
 
-/// The folder in a home that only the launcher writes.
-pub const LAUNCHER_DIR: &str = ".launcher";
-pub const RECORD_FILE: &str = ".launcher/agent.json";
-pub const STAMP_FILE: &str = ".launcher/stamp.json";
-pub const STATE_FILE: &str = ".launcher/state.json";
-pub const NOTICE_FILE: &str = ".launcher/notice.json";
-pub const HOOKS_FILE: &str = ".launcher/hooks.json";
+/// The folder beside a project's homes that holds every agent's records, one folder per agent.
+/// Its name is no slug, so no agent can be named after it.
+pub const RECORDS_DIR: &str = ".records";
+/// Where the launcher once kept its files inside the home; its presence marks the old layout.
+pub const OLD_LAUNCHER_DIR: &str = ".launcher";
+/// Each below the agent's records folder.
+pub const RECORD_FILE: &str = "agent.json";
+pub const STAMP_FILE: &str = "stamp.json";
+pub const STATE_FILE: &str = "state.json";
+pub const NOTICE_FILE: &str = "notice.json";
+pub const HOOKS_FILE: &str = "hooks.json";
+pub const MCP_FILE: &str = "mcp.json";
+/// Each below the home.
 pub const AGENTS_FILE: &str = "AGENTS.md";
 pub const SETTINGS_FILE: &str = ".claude/settings.json";
-pub const MCP_FILE: &str = "mcp.json";
+
+/// The mode of the records folders: the owner's alone.
+pub const RECORDS_DIR_MODE: u32 = 0o700;
+/// The mode of each records file.
+pub const RECORDS_FILE_MODE: u32 = 0o600;
+/// The mode a home file is made with, before the umask.
+const HOME_FILE_MODE: u32 = 0o666;
 
 /// The compaction count at which the owner is told to plan a drain, unless `new` declares another.
 pub const DEFAULT_COMPACTION_WARN: u32 = 2;
 /// The compaction count at which the owner is told to drain now, unless `new` declares another.
 pub const DEFAULT_COMPACTION_ALARM: u32 = 5;
 
-/// The server in the home's mcp.json that the compaction hook posts through, unless `new`
+/// The server in the agent's mcp.json that the compaction hook posts through, unless `new`
 /// declares another.
 pub const DEFAULT_BOARD_SERVER: &str = "hylla_board";
 /// How long one whole board post may take, unless `new` declares another.
@@ -71,7 +85,7 @@ pub struct AgentRecord {
     /// Always above `compaction_warn`.
     pub compaction_alarm: u32,
     pub restart_prompt: String,
-    /// The name of the one server in the home's minted mcp.json: the gated board. A record
+    /// The name of the one server in the agent's minted mcp.json: the gated board. A record
     /// written before this setting existed takes the seed.
     #[serde(default = "default_board_server")]
     pub board_server: String,
@@ -153,19 +167,28 @@ pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, LaunchErr
     })
 }
 
+/// Writes a records file, readable by the owner alone. Every JSON file the launcher writes is a
+/// records file.
 pub(crate) fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), LaunchError> {
     let mut text = serde_json::to_string_pretty(value).map_err(|source| LaunchError::Json {
         path: path.to_owned(),
         source,
     })?;
     text.push('\n');
-    write_file(path, text.as_bytes())
+    write_with_mode(path, text.as_bytes(), RECORDS_FILE_MODE)
+}
+
+/// Writes a file in the home.
+pub(crate) fn write_file(path: &Path, bytes: &[u8]) -> Result<(), LaunchError> {
+    write_with_mode(path, bytes, HOME_FILE_MODE)
 }
 
 /// Writes through a temporary sibling and a rename, so a reader never sees half a file. The
 /// sibling is made new, never opened through what is already there, so a link planted under its
-/// name cannot carry the write out of the home.
-pub(crate) fn write_file(path: &Path, bytes: &[u8]) -> Result<(), LaunchError> {
+/// name cannot carry the write out of its folder.
+fn write_with_mode(path: &Path, bytes: &[u8], mode: u32) -> Result<(), LaunchError> {
+    use std::os::unix::fs::OpenOptionsExt;
+
     let dir = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir).map_err(io(dir))?;
     let mut tmp = path.as_os_str().to_owned();
@@ -179,6 +202,7 @@ pub(crate) fn write_file(path: &Path, bytes: &[u8]) -> Result<(), LaunchError> {
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
+        .mode(mode)
         .open(&tmp)
         .map_err(io(&tmp))?;
     file.write_all(bytes).map_err(io(&tmp))?;

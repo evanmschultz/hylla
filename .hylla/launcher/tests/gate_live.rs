@@ -2,7 +2,7 @@
 //! against the real `hylla` binary.
 //!
 //! A start mints the role's ceiling with `hylla policy mint` and writes the printed entry as the
-//! home's mcp.json. This tier spawns that entry exactly as written and reads what the session is
+//! agent's mcp.json, in its records outside the home. This tier spawns that entry exactly as written and reads what the session is
 //! offered, and proves a second start removes the first start's run dir.
 //!
 //! All Hylla state goes to a temp data dir declared in the agent's MCP config: every inherited
@@ -186,12 +186,12 @@ impl Live {
         );
     }
 
-    fn home(&self) -> PathBuf {
-        self.w.home(AGENT)
+    fn records(&self) -> PathBuf {
+        self.w.records(AGENT)
     }
 
     fn mcp(&self) -> Value {
-        serde_json::from_slice(&std::fs::read(self.home().join("mcp.json")).expect("home mcp"))
+        serde_json::from_slice(&std::fs::read(self.records().join("mcp.json")).expect("agent mcp"))
             .expect("mcp json")
     }
 
@@ -245,10 +245,9 @@ fn a_started_builder_reaches_the_board_only_through_the_gate() {
         assert!(Path::new(&args[3]).is_file(), "the record exists: {entry}");
     }
     let entry = live.entry();
-    let state: Value = serde_json::from_slice(
-        &std::fs::read(live.home().join(".launcher/state.json")).expect("state"),
-    )
-    .expect("state json");
+    let state: Value =
+        serde_json::from_slice(&std::fs::read(live.records().join("state.json")).expect("state"))
+            .expect("state json");
     assert_eq!(state["run_dir"], json!(run_dir(&entry)), "{state}");
 }
 

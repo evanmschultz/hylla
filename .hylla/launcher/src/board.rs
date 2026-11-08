@@ -36,7 +36,7 @@ pub fn card_key_without_session(agent: &str) -> String {
     format!("compaction-{agent}-at-{millis}-{}", std::process::id())
 }
 
-/// Posts a compaction notice through the server the record names in the home's mcp.json. With no
+/// Posts a compaction notice through the server the record names in the agent's mcp.json. With no
 /// card posted yet, it creates the card `key` in Waiting on you; with one, it comments on it. So
 /// an alarm whose warn never reached the board still tells the developer, as a card of its own.
 /// Never fails; the outcome says what happened. A compaction with no notice posts nothing.

@@ -68,7 +68,7 @@ fn ok(cmd: &mut Command) -> String {
     String::from_utf8(out.stdout).expect("utf8 stdout")
 }
 
-/// Runs the home's PostCompact command through a shell, as Claude Code does.
+/// Runs the agent's PostCompact command through a shell, as Claude Code does.
 fn fire(command: &str, user_home: &Path, stdin: &str) -> Output {
     let mut sh = Command::new("/bin/sh");
     sh.args(["-c", command])
@@ -89,8 +89,8 @@ fn fire(command: &str, user_home: &Path, stdin: &str) -> Output {
     child.wait_with_output().expect("wait on the hook")
 }
 
-fn notice(home: &Path) -> Value {
-    serde_json::from_slice(&std::fs::read(home.join(".launcher/notice.json")).expect("notice"))
+fn notice(records: &Path) -> Value {
+    serde_json::from_slice(&std::fs::read(records.join("notice.json")).expect("notice"))
         .expect("notice json")
 }
 
@@ -193,9 +193,9 @@ fn the_real_board_takes_the_warn_card_and_the_alarm_comment_for_the_developer() 
         .arg(&hylla)
         .args(["--compaction-warn", "1", "--compaction-alarm", "2"]);
     ok(&mut new);
-    let home = w.home(AGENT);
+    let records = w.records(AGENT);
     let hooks: Value =
-        serde_json::from_slice(&std::fs::read(home.join(".launcher/hooks.json")).expect("hooks"))
+        serde_json::from_slice(&std::fs::read(records.join("hooks.json")).expect("hooks"))
             .expect("hooks json");
     let command = hooks["hooks"]["PostCompact"][0]["hooks"][0]["command"]
         .as_str()
@@ -207,7 +207,7 @@ fn the_real_board_takes_the_warn_card_and_the_alarm_comment_for_the_developer() 
 
     let warn = fire(&command, &user_home, &input);
     assert!(warn.status.success(), "{warn:?}");
-    let warned = notice(&home);
+    let warned = notice(&records);
     assert_eq!(warned["level"], "warn", "{warned}");
     assert_eq!(warned["post"]["tool"], "hylla_card_create", "{warned}");
     assert_eq!(warned["post"]["card_key"], json!(key), "{warned}");
@@ -228,7 +228,7 @@ fn the_real_board_takes_the_warn_card_and_the_alarm_comment_for_the_developer() 
 
     let alarm = fire(&command, &user_home, &input);
     assert!(alarm.status.success(), "{alarm:?}");
-    let alarmed = notice(&home);
+    let alarmed = notice(&records);
     assert_eq!(alarmed["level"], "alarm", "{alarmed}");
     assert_eq!(alarmed["post"]["tool"], "hylla_card_comment", "{alarmed}");
     assert_eq!(alarmed["post"]["card_key"], json!(key), "{alarmed}");

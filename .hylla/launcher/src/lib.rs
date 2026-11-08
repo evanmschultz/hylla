@@ -1,7 +1,9 @@
 //! Starts each contributor agent in its own home folder, outside every repo. The home holds the
-//! agent's AGENTS.md (built from the constitution document), its settings, its skills and its MCP
-//! config; a checkout is added with `--add-dir` for files only, never for rules. The MCP config
-//! holds one server, the board, minted through Hylla's lagom gate on every start.
+//! agent's AGENTS.md (built from the constitution document), its settings and its skills; a
+//! checkout is added with `--add-dir` for files only, never for rules. The launcher's own files,
+//! the record and the MCP config among them, live in owner-only records outside the home, since
+//! the agent can edit its home. The MCP config holds one server, the board, minted through
+//! Hylla's lagom gate on every start.
 
 pub mod board;
 pub mod constitution;

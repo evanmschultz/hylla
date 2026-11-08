@@ -15,12 +15,12 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> T {
     serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
 }
 
-fn record(home: &Path) -> AgentRecord {
-    read_json(&home.join(".launcher/agent.json"))
+fn record(records: &Path) -> AgentRecord {
+    read_json(&records.join("agent.json"))
 }
 
-fn state(home: &Path) -> State {
-    read_json(&home.join(".launcher/state.json"))
+fn state(records: &Path) -> State {
+    read_json(&records.join("state.json"))
 }
 
 fn start(w: &World, name: &str, mode: Mode, add: &[PathBuf]) -> Result<Vec<String>, LaunchError> {
@@ -71,12 +71,23 @@ fn new_writes_exactly_the_home_files() {
         std::fs::read_to_string(home.join(".claude/settings.json")).unwrap(),
         SETTINGS
     );
+    let records = w.records("o1");
     assert!(
-        !home.join("mcp.json").exists(),
+        !records.join("mcp.json").exists(),
         "the MCP config is minted at start, never copied"
     );
+    let mut in_home: Vec<String> = std::fs::read_dir(&home)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    in_home.sort();
+    assert_eq!(
+        in_home,
+        [".claude", "AGENTS.md"],
+        "the home holds nothing the launcher runs or reads as authority"
+    );
 
-    let r = record(&home);
+    let r = record(&records);
     assert_eq!(
         r,
         AgentRecord {
@@ -100,9 +111,9 @@ fn new_writes_exactly_the_home_files() {
             hylla_data_dir: Some(w.data_dir.clone().try_into().unwrap()),
         }
     );
-    assert_eq!(state(&home), State::default());
+    assert_eq!(state(&records), State::default());
 
-    let stamp: Stamp = read_json(&home.join(".launcher/stamp.json"));
+    let stamp: Stamp = read_json(&records.join("stamp.json"));
     let mut want = std::collections::BTreeMap::new();
     for rel in [
         "AGENTS.md",
@@ -116,7 +127,7 @@ fn new_writes_exactly_the_home_files() {
     }
     assert_eq!(stamp.files, want);
 
-    let hooks: serde_json::Value = read_json(&home.join(".launcher/hooks.json"));
+    let hooks: serde_json::Value = read_json(&records.join("hooks.json"));
     let command = format!(
         "'{}' compacted --root '{}' --project 'hylla' 'o1'",
         w.exe.display(),
@@ -423,7 +434,7 @@ fn a_worktree_carrying_what_loads_from_an_added_folder_is_refused() {
             Err(LaunchError::WorktreeCarriesConfig { .. })
         ));
     }
-    assert!(record(&w.home("b1")).worktrees.is_empty());
+    assert!(record(&w.records("b1")).worktrees.is_empty());
 
     // What is proven not to load from an added folder is accepted.
     let wt = w.worktree("plain");
@@ -477,6 +488,47 @@ fn a_worktree_overlapping_the_home_is_refused() {
 }
 
 #[test]
+fn a_worktree_overlapping_the_records_is_refused() {
+    let w = World::new();
+    new_agent(
+        &w.place(),
+        &clean_env(),
+        w.spec("b1", "builder", &[]),
+        &w.exe,
+    )
+    .unwrap();
+    new_agent(
+        &w.place(),
+        &clean_env(),
+        w.spec("b2", "builder", &[]),
+        &w.exe,
+    )
+    .unwrap();
+    let records_root = w.records("b1").parent().unwrap().to_owned();
+    let link = w.base().join("records-link");
+    std::os::unix::fs::symlink(&records_root, &link).unwrap();
+    for wt in [records_root.clone(), w.records("b1"), w.records("b2"), link] {
+        assert!(
+            matches!(
+                worktree_add(&w.place(), "b1", &wt),
+                Err(LaunchError::WorktreeOverlapsRecords { .. })
+            ),
+            "worktree add {}",
+            wt.display()
+        );
+        assert!(
+            matches!(
+                start(&w, "b1", Mode::Start, std::slice::from_ref(&wt)),
+                Err(LaunchError::WorktreeOverlapsRecords { .. })
+            ),
+            "start --worktree {}",
+            wt.display()
+        );
+    }
+    assert!(record(&w.records("b1")).worktrees.is_empty());
+}
+
+#[test]
 fn the_added_dir_instructions_setting_is_refused() {
     let w = World::new();
     new_agent(
@@ -517,8 +569,8 @@ fn worktrees_are_added_dropped_and_reattached_in_order() {
         Err(LaunchError::WorktreeNotRecorded { .. })
     ));
     let argv = start(&w, "b1", Mode::Start, &[c.clone(), a.clone()]).unwrap();
-    let home = w.home("b1");
-    let h = home.display();
+    let records = w.records("b1");
+    let r = records.display();
     let start_argv = vec![
         "claude".to_owned(),
         "--name=b1".into(),
@@ -526,8 +578,8 @@ fn worktrees_are_added_dropped_and_reattached_in_order() {
         format!("--add-dir={}", a.display()),
         format!("--add-dir={}", b.display()),
         format!("--add-dir={}", c.display()),
-        format!("--settings={h}/.launcher/hooks.json"),
-        format!("--mcp-config={h}/mcp.json"),
+        format!("--settings={r}/hooks.json"),
+        format!("--mcp-config={r}/mcp.json"),
         "--strict-mcp-config".into(),
         "--channels=plugin:hylla".into(),
     ];
@@ -536,14 +588,14 @@ fn worktrees_are_added_dropped_and_reattached_in_order() {
     resume.push("--continue".into());
     assert_eq!(start(&w, "b1", Mode::Resume, &[]).unwrap(), resume);
 
-    std::fs::write(home.join(".launcher/state.json"), "{\"compactions\": 3}\n").unwrap();
-    touch(&home.join(".launcher/notice.json"));
+    std::fs::write(records.join("state.json"), "{\"compactions\": 3}\n").unwrap();
+    touch(&records.join("notice.json"));
     let mut restart = start_argv.clone();
     restart.push("--".into());
-    restart.push(record(&home).restart_prompt);
+    restart.push(record(&records).restart_prompt);
     assert_eq!(start(&w, "b1", Mode::Restart, &[]).unwrap(), restart);
-    assert_eq!(state(&home).compactions, 0);
-    assert!(!home.join(".launcher/notice.json").exists());
+    assert_eq!(state(&records).compactions, 0);
+    assert!(!records.join("notice.json").exists());
 
     let (shown, shown_argv) = show(&w.place(), "b1", Mode::Restart, "claude").unwrap();
     assert_eq!(shown_argv, restart);
@@ -552,7 +604,7 @@ fn worktrees_are_added_dropped_and_reattached_in_order() {
     worktree_drop(&w.place(), "b1", &b).unwrap();
     std::fs::remove_dir(&c).unwrap();
     worktree_drop(&w.place(), "b1", &c).expect("a gone worktree drops by its recorded path");
-    let left: Vec<PathBuf> = record(&home)
+    let left: Vec<PathBuf> = record(&records)
         .worktrees
         .into_iter()
         .map(Into::into)
@@ -624,15 +676,14 @@ fn a_hand_edited_generated_file_is_refused_and_left_as_it_is() {
 #[test]
 fn compacted_warns_once_at_the_warn_count_and_alarms_once_at_the_alarm_count() {
     let w = World::new();
-    let home = new_agent(
+    new_agent(
         &w.place(),
         &clean_env(),
         w.spec("b1", "builder", &[]),
         &w.exe,
     )
-    .unwrap()
-    .into_std_path_buf();
-    let notice_path = home.join(".launcher/notice.json");
+    .unwrap();
+    let notice_path = w.records("b1").join("notice.json");
     // The board post is proven through the binary in cli.rs; here only the count and level.
     let notice = || {
         let n = read_json::<Notice>(&notice_path);
@@ -674,7 +725,7 @@ fn compacted_warns_once_at_the_warn_count_and_alarms_once_at_the_alarm_count() {
     );
 
     start(&w, "b1", Mode::Restart, &[]).unwrap();
-    let after = state(&home);
+    let after = state(&w.records("b1"));
     assert_eq!((after.compactions, after.card_key), (0, None));
     assert!(after.run_dir.is_some(), "the restart's own run is kept");
     assert!(!notice_path.exists(), "restart clears the notice");
@@ -708,7 +759,7 @@ fn a_skill_folder_is_copied_whole_and_follows_its_source() {
     let home = new_agent(&w.place(), &clean_env(), spec, &w.exe)
         .unwrap()
         .into_std_path_buf();
-    let recorded: Vec<PathBuf> = record(&home)
+    let recorded: Vec<PathBuf> = record(&w.records("o1"))
         .skill_dirs
         .into_iter()
         .map(Into::into)
@@ -721,7 +772,7 @@ fn a_skill_folder_is_copied_whole_and_follows_its_source() {
             "{rel}"
         );
     }
-    let stamp: Stamp = read_json(&home.join(".launcher/stamp.json"));
+    let stamp: Stamp = read_json(&w.records("o1").join("stamp.json"));
     assert!(
         stamp
             .files
@@ -860,12 +911,13 @@ fn a_file_deleted_at_the_source_leaves_the_home_unless_it_was_hand_edited() {
     let w = World::new();
     let (src, home) = agent_with_drain(&w);
     let copy = home.join(".claude/skills/drain/refs/notes.md");
-    let stamped = |home: &Path| {
-        read_json::<Stamp>(&home.join(".launcher/stamp.json"))
+    let records = w.records("o1");
+    let stamped = |records: &Path| {
+        read_json::<Stamp>(&records.join("stamp.json"))
             .files
             .contains_key(".claude/skills/drain/refs/notes.md")
     };
-    assert!(copy.exists() && stamped(&home));
+    assert!(copy.exists() && stamped(&records));
 
     std::fs::remove_file(src.join("refs/notes.md")).unwrap();
     start(&w, "o1", Mode::Start, &[]).unwrap();
@@ -873,7 +925,7 @@ fn a_file_deleted_at_the_source_leaves_the_home_unless_it_was_hand_edited() {
         !copy.exists(),
         "the launcher's own copy goes with its source"
     );
-    assert!(!stamped(&home));
+    assert!(!stamped(&records));
 
     // Back at the source, it is written again, not refused as a hand edit.
     std::fs::write(src.join("refs/notes.md"), "Back.\n").unwrap();
@@ -910,14 +962,15 @@ fn a_link_in_the_home_is_refused_and_nothing_is_written_through_it() {
     // A link under the temporary name is replaced, never written through.
     let target = outside.join("target.md");
     std::fs::write(&target, "kept\n").unwrap();
-    let tmp = home.join(".launcher/state.json.tmp-launcher");
+    let records = w.records("o1");
+    let tmp = records.join("state.json.tmp-launcher");
     std::os::unix::fs::symlink(&target, &tmp).unwrap();
     compacted(&w.place(), "o1", &b"{}"[..]).unwrap();
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "kept\n");
-    assert_eq!(state(&home).compactions, 1);
+    assert_eq!(state(&records).compactions, 1);
 
     // A stamp entry that climbs out of the home is refused, so nothing outside is removed.
-    let stamp_path = home.join(".launcher/stamp.json");
+    let stamp_path = records.join("stamp.json");
     let mut stamp: Stamp = read_json(&stamp_path);
     let original = stamp.clone();
     stamp
@@ -949,6 +1002,184 @@ fn a_skill_folder_that_now_resolves_elsewhere_is_refused() {
     std::fs::remove_file(&src).unwrap();
     std::fs::rename(&moved, &src).unwrap();
     start(&w, "o1", Mode::Start, &[]).expect("back in place it starts");
+}
+
+fn mode(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::symlink_metadata(path)
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777
+}
+
+/// The agent can edit its home, and the launcher runs the record's program outside the agent's
+/// sandbox, so every launcher file lives outside the home, readable by the owner alone.
+#[test]
+fn the_launchers_files_live_in_owner_only_records_outside_the_home() {
+    let w = World::new();
+    let home = new_agent(
+        &w.place(),
+        &clean_env(),
+        w.spec("b1", "builder", &[]),
+        &w.exe,
+    )
+    .unwrap()
+    .into_std_path_buf();
+    start(&w, "b1", Mode::Start, &[]).unwrap();
+    let records = w.records("b1");
+    assert!(!home.join(".launcher").exists());
+    assert!(!home.join("mcp.json").exists());
+    assert_eq!(mode(&w.root.join("hylla/.records")), 0o700);
+    assert_eq!(mode(&records), 0o700);
+    for file in [
+        "agent.json",
+        "stamp.json",
+        "state.json",
+        "hooks.json",
+        "mcp.json",
+    ] {
+        assert_eq!(mode(&records.join(file)), 0o600, "{file}");
+    }
+    compacted(&w.place(), "b1", &b"{}"[..]).unwrap();
+    compacted(&w.place(), "b1", &b"{}"[..]).unwrap();
+    assert_eq!(mode(&records.join("notice.json")), 0o600);
+}
+
+#[test]
+fn records_open_to_others_or_reached_through_a_link_are_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = World::new();
+    new_agent(
+        &w.place(),
+        &clean_env(),
+        w.spec("b1", "builder", &[]),
+        &w.exe,
+    )
+    .unwrap();
+    let all = w.root.join("hylla/.records");
+    let records = w.records("b1");
+    for dir in [&all, &records] {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o750)).unwrap();
+        assert!(
+            matches!(
+                start(&w, "b1", Mode::Start, &[]),
+                Err(LaunchError::RecordsUnsafe { path, .. }) if path == *dir
+            ),
+            "{}",
+            dir.display()
+        );
+        assert!(matches!(
+            compacted(&w.place(), "b1", &b"{}"[..]),
+            Err(LaunchError::RecordsUnsafe { .. })
+        ));
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    start(&w, "b1", Mode::Start, &[]).expect("owner-only records are accepted");
+
+    // An agent's records swapped for a link are refused, and nothing is read through it.
+    let moved = w.base().join("moved-records");
+    std::fs::rename(&records, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &records).unwrap();
+    assert!(matches!(
+        start(&w, "b1", Mode::Start, &[]),
+        Err(LaunchError::RecordsUnsafe { path, .. }) if path == records
+    ));
+    assert!(matches!(
+        show(&w.place(), "b1", Mode::Start, "claude"),
+        Err(LaunchError::RecordsUnsafe { .. })
+    ));
+
+    // A `.records` that is a link is refused at new, before any home is made.
+    let w = World::new();
+    let elsewhere = w.base().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::set_permissions(&elsewhere, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::create_dir_all(w.root.join("hylla")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, w.root.join("hylla/.records")).unwrap();
+    assert!(matches!(
+        new_agent(&w.place(), &clean_env(), w.spec("b1", "builder", &[]), &w.exe),
+        Err(LaunchError::RecordsUnsafe { path, .. }) if path == w.root.join("hylla/.records")
+    ));
+    assert!(!w.home("b1").exists(), "a refusal makes no home");
+}
+
+#[test]
+fn a_home_in_the_old_layout_is_refused_by_name() {
+    let w = World::new();
+    let home = w.home("b1");
+    touch(&home.join(".launcher/agent.json"));
+    assert!(matches!(
+        new_agent(&w.place(), &clean_env(), w.spec("b1", "builder", &[]), &w.exe),
+        Err(LaunchError::OldLayout { path }) if path == home.join(".launcher")
+    ));
+    assert!(matches!(
+        start(&w, "b1", Mode::Start, &[]),
+        Err(LaunchError::OldLayout { path }) if path == home.join(".launcher")
+    ));
+    assert!(matches!(
+        compacted(&w.place(), "b1", &b"{}"[..]),
+        Err(LaunchError::OldLayout { .. })
+    ));
+    assert!(!w.records("b1").exists());
+
+    // A home with no records at all is named, never read as an agent.
+    let bare = w.home("c1");
+    std::fs::create_dir_all(&bare).unwrap();
+    assert!(matches!(
+        show(&w.place(), "c1", Mode::Start, "claude"),
+        Err(LaunchError::NoRecords { path }) if path == w.records("c1")
+    ));
+}
+
+#[test]
+fn the_records_folder_is_never_an_agent_and_a_home_never_overlaps_it() {
+    let w = World::new();
+    assert!(matches!(
+        new_agent(
+            &w.place(),
+            &clean_env(),
+            w.spec(".records", "builder", &[]),
+            &w.exe
+        ),
+        Err(LaunchError::BadName { .. })
+    ));
+    new_agent(
+        &w.place(),
+        &clean_env(),
+        w.spec("b1", "builder", &[]),
+        &w.exe,
+    )
+    .unwrap();
+    // Records left behind with no home are refused at new, never taken over.
+    std::fs::remove_dir_all(w.home("b1")).unwrap();
+    assert!(matches!(
+        new_agent(&w.place(), &clean_env(), w.spec("b1", "builder", &[]), &w.exe),
+        Err(LaunchError::RecordsExist { path }) if path == w.records("b1")
+    ));
+    // A home that resolves into the records would let the agent edit them.
+    std::os::unix::fs::symlink(w.records("b1"), w.home("z1")).unwrap();
+    assert!(matches!(
+        start(&w, "z1", Mode::Start, &[]),
+        Err(LaunchError::HomeOverlapsRecords { .. })
+    ));
+}
+
+/// Each role starts from a ceiling the product seeds; the researcher has its own.
+#[test]
+fn each_role_maps_to_a_seeded_ceiling_and_the_researcher_to_its_own() {
+    use hylla_agent_launch::ceiling_for_role;
+    assert_eq!(ceiling_for_role("researcher"), Some("researcher"));
+    let seed = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../crates/hylla-settings/seed/lagom_policies.json");
+    let all: Vec<serde_json::Value> = read_json(&seed);
+    let seeded: Vec<&str> = all.iter().filter_map(|c| c["name"].as_str()).collect();
+    for role in ["builder", "planner", "researcher"] {
+        let ceiling = ceiling_for_role(role).unwrap();
+        assert!(seeded.contains(&ceiling), "{role} -> {ceiling}");
+    }
+    assert!(seeded.contains(&hylla_agent_launch::gate::HOOK_CEILING));
+    assert_eq!(ceiling_for_role("orch"), None);
 }
 
 #[test]

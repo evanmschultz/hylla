@@ -41,7 +41,7 @@ enum Command {
         /// Copied once to the home's .claude/settings.json.
         #[arg(long)]
         settings: PathBuf,
-        /// Declares the board server alone; its env may name HYLLA_DATA_DIR. The home's mcp.json
+        /// Declares the board server alone; its env may name HYLLA_DATA_DIR. The agent's mcp.json
         /// is minted from it through the lagom gate on every start.
         #[arg(long)]
         mcp_config: PathBuf,
@@ -67,7 +67,7 @@ enum Command {
         compaction_alarm: u32,
         #[arg(long)]
         restart_prompt: Option<String>,
-        /// The server in the home's mcp.json that the compaction hook posts to the board through.
+        /// The server in the agent's mcp.json that the compaction hook posts to the board through.
         #[arg(long, default_value = DEFAULT_BOARD_SERVER)]
         board_server: String,
         /// How long one board post may take in all, in seconds.
@@ -265,7 +265,7 @@ fn main() -> Result<()> {
                 ),
                 Some(post) => eprintln!(
                     "hylla-agent: {name}: board post failed ({}): {}; the developer was NOT \
-                     told, the notice is only in .launcher/notice.json",
+                     told, the notice is only in its records' notice.json",
                     post.tool,
                     post.error.as_deref().unwrap_or("no reason given")
                 ),

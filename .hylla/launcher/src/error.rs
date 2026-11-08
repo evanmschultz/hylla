@@ -63,6 +63,21 @@ pub enum LaunchError {
     HomeExists { home: PathBuf },
     #[error("no agent home at {home}")]
     NoSuchAgent { home: PathBuf },
+    #[error(
+        "{path} holds the launcher's files in the agent's home, the old layout the agent could \
+         edit; make the agent again"
+    )]
+    OldLayout { path: PathBuf },
+    #[error("the launcher's records {path} already exist; this agent was made before")]
+    RecordsExist { path: PathBuf },
+    #[error("no launcher records at {path} for this agent; make the agent again")]
+    NoRecords { path: PathBuf },
+    #[error("{path} {why}; the launcher keeps its records only in folders that are yours alone")]
+    RecordsUnsafe { path: PathBuf, why: &'static str },
+    #[error("the agent home {home} and the launcher's records {records} overlap")]
+    HomeOverlapsRecords { home: PathBuf, records: PathBuf },
+    #[error("finding the current user's id with /usr/bin/id: {why}")]
+    UserId { why: String },
     #[error("the settings file {path} is not JSON: {source}")]
     SettingsNotJson {
         path: PathBuf,
@@ -139,6 +154,11 @@ pub enum LaunchError {
     WorktreeCarriesConfig { path: PathBuf },
     #[error("the worktree {worktree} is, holds or sits inside the agent home {home}")]
     WorktreeOverlapsHome { worktree: PathBuf, home: PathBuf },
+    #[error(
+        "the worktree {worktree} is, holds or sits inside the launcher's records {records}; the \
+         agent could edit what the launcher runs"
+    )]
+    WorktreeOverlapsRecords { worktree: PathBuf, records: PathBuf },
     #[error("the worktree {path} is already recorded")]
     WorktreeAlreadyRecorded { path: PathBuf },
     #[error("the worktree {path} is not recorded")]

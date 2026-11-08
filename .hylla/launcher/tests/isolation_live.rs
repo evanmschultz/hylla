@@ -335,9 +335,10 @@ fn a_home_loads_its_own_rules_hooks_servers_and_skills_and_none_from_its_worktre
             .contains("echo home"),
         "the home's settings were not copied from the declared file"
     );
-    let mcp: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(home.join("mcp.json")).expect("home mcp"))
-            .expect("mcp json");
+    let mcp: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(live.world.records("iso").join("mcp.json")).expect("agent mcp"),
+    )
+    .expect("mcp json");
     assert!(
         mcp["mcpServers"].get(HOME_SERVER).is_some(),
         "the start minted the home's board server: {mcp}"

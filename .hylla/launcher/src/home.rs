@@ -17,9 +17,9 @@ use crate::isolation::{
 };
 use crate::launch::{Launch, Mode, argv, check_args};
 use crate::record::{
-    AGENTS_FILE, AgentRecord, HOOKS_FILE, Level, MCP_FILE, NOTICE_FILE, Notice, Post, RECORD_FILE,
-    SETTINGS_FILE, STAMP_FILE, STATE_FILE, Stamp, State, default_restart_prompt, read_json, utf8,
-    write_file, write_json,
+    AGENTS_FILE, AgentRecord, HOOKS_FILE, Level, MCP_FILE, NOTICE_FILE, Notice, OLD_LAUNCHER_DIR,
+    Post, RECORD_FILE, RECORDS_DIR, RECORDS_DIR_MODE, SETTINGS_FILE, STAMP_FILE, STATE_FILE, Stamp,
+    State, default_restart_prompt, read_json, utf8, write_file, write_json,
 };
 use crate::render::{agents_md, skill_md_light};
 
@@ -27,21 +27,13 @@ use crate::render::{agents_md, skill_md_light};
 const SKILLS_DIR: &str = ".claude/skills";
 /// The file every skill folder must hold.
 const SKILL_FILE: &str = "SKILL.md";
-/// The launcher's own files that a start or a compaction writes or removes.
-const LAUNCHER_FILES: [&str; 6] = [
-    RECORD_FILE,
-    STAMP_FILE,
-    STATE_FILE,
-    NOTICE_FILE,
-    HOOKS_FILE,
-    MCP_FILE,
-];
 
 /// How long a start's mint may take, its probe of the board's tools included.
 const START_MINT_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Where a project's agents live: `<root>/<project>/<name>`. The root is declared by the
-/// caller and must be outside every repo, so no repo's rules reach the agent.
+/// Where a project's agents live: each home at `<root>/<project>/<name>`, and the launcher's
+/// files for it at `<root>/<project>/.records/<name>`, outside every home. The root is declared
+/// by the caller and must be outside every repo, so no repo's rules reach the agent.
 #[derive(Debug, Clone)]
 pub struct Place {
     pub root: PathBuf,
@@ -54,6 +46,41 @@ impl Place {
         if !is_slug(name) {
             return Err(LaunchError::BadName { name: name.into() });
         }
+        self.resolve(Some(name))
+    }
+
+    /// The folder holding every agent's records: the project folder resolved, then `.records`,
+    /// which is never resolved, so a link there is seen and refused.
+    pub fn records_root(&self) -> Result<Utf8PathBuf, LaunchError> {
+        Ok(self.resolve(None)?.join(RECORDS_DIR))
+    }
+
+    /// The folder holding one agent's records.
+    pub fn records_path(&self, name: &str) -> Result<Utf8PathBuf, LaunchError> {
+        if !is_slug(name) {
+            return Err(LaunchError::BadName { name: name.into() });
+        }
+        Ok(self.records_root()?.join(name))
+    }
+
+    /// An agent that exists: its home, and its records, proven to be the owner's alone. A home
+    /// in the old layout, holding the launcher's files itself, is refused by name.
+    pub fn agent(&self, name: &str) -> Result<(Utf8PathBuf, Utf8PathBuf), LaunchError> {
+        let home = self.existing_home(name)?;
+        check_not_old_layout(&home)?;
+        let root = self.records_root()?;
+        let records = root.join(name);
+        check_apart(&home, &root)?;
+        if !check_private_dir(&root)? || !check_private_dir(&records)? {
+            return Err(LaunchError::NoRecords {
+                path: records.into(),
+            });
+        }
+        Ok((home, records))
+    }
+
+    /// `<root>/<project>`, then `name` when given, every existing part resolved.
+    fn resolve(&self, name: Option<&str>) -> Result<Utf8PathBuf, LaunchError> {
         if !is_slug(&self.project) {
             return Err(LaunchError::BadProject {
                 project: self.project.clone(),
@@ -62,10 +89,12 @@ impl Place {
         let bad_root = || LaunchError::BadRoot {
             root: self.root.clone(),
         };
-        let path = std::path::absolute(&self.root)
+        let mut path = std::path::absolute(&self.root)
             .map_err(|_| bad_root())?
-            .join(&self.project)
-            .join(name);
+            .join(&self.project);
+        if let Some(name) = name {
+            path.push(name);
+        }
         let (found, canonical) = existing_prefix(&path)?.ok_or_else(bad_root)?;
         let rest = path.strip_prefix(found).map_err(|_| bad_root())?;
         // A part that does not exist yet cannot be resolved, so it must be a plain name.
@@ -106,6 +135,119 @@ fn existing_prefix(path: &Path) -> Result<Option<(&Path, PathBuf)>, LaunchError>
     Ok(None)
 }
 
+/// Refuses a home holding the launcher's files, as the old layout kept them: the agent could
+/// have edited them, so they are never read or carried over.
+fn check_not_old_layout(home: &Utf8Path) -> Result<(), LaunchError> {
+    let old = home.join(OLD_LAUNCHER_DIR);
+    match std::fs::symlink_metadata(&old) {
+        Ok(_) => Err(LaunchError::OldLayout { path: old.into() }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(io(old)(e)),
+    }
+}
+
+/// Refuses a home inside the records, or records inside the home: either way the agent could
+/// edit what the launcher runs.
+fn check_apart(home: &Utf8Path, records_root: &Utf8Path) -> Result<(), LaunchError> {
+    if home.starts_with(records_root) || records_root.starts_with(home) {
+        return Err(LaunchError::HomeOverlapsRecords {
+            home: home.into(),
+            records: records_root.into(),
+        });
+    }
+    Ok(())
+}
+
+/// Refuses a worktree that is, holds or sits inside the records: the agent may write in every
+/// worktree, and the launcher runs what the records say outside the sandbox. `worktree` is
+/// canonical, and `records_root` is canonical once `agent` has refused a link there.
+fn check_worktree_apart(worktree: &Utf8Path, records_root: &Utf8Path) -> Result<(), LaunchError> {
+    if worktree.starts_with(records_root) || records_root.starts_with(worktree) {
+        return Err(LaunchError::WorktreeOverlapsRecords {
+            worktree: worktree.into(),
+            records: records_root.into(),
+        });
+    }
+    Ok(())
+}
+
+/// Whether the records folder `path` exists, after refusing one that is a link, not a folder,
+/// not the current user's, or open to its group or others. A path through a file holds nothing.
+fn check_private_dir(path: &Utf8Path) -> Result<bool, LaunchError> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(false);
+        }
+        Err(e) => return Err(io(path)(e)),
+    };
+    let refuse = |why: &'static str| {
+        Err(LaunchError::RecordsUnsafe {
+            path: path.into(),
+            why,
+        })
+    };
+    if meta.file_type().is_symlink() {
+        return refuse("is a link");
+    }
+    if !meta.is_dir() {
+        return refuse("is not a folder");
+    }
+    if meta.uid() != current_uid()? {
+        return refuse("is not owned by the current user");
+    }
+    if meta.permissions().mode() & 0o077 != 0 {
+        return refuse("is open to its group or others");
+    }
+    Ok(true)
+}
+
+/// Makes the records folder `path`, owner-only whatever the umask, then checks it as any other.
+/// `AlreadyExists` is returned as it came, for the caller to judge.
+fn make_private_dir(path: &Utf8Path) -> Result<(), std::io::Error> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+    std::fs::DirBuilder::new()
+        .mode(RECORDS_DIR_MODE)
+        .create(path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(RECORDS_DIR_MODE))
+}
+
+/// The effective user id, from `/usr/bin/id`: std offers none, and the launcher takes no new
+/// dependency for one number. Asked once per process.
+fn current_uid() -> Result<u32, LaunchError> {
+    static UID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    if let Some(uid) = UID.get() {
+        return Ok(*uid);
+    }
+    let out = std::process::Command::new("/usr/bin/id")
+        .arg("-u")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| LaunchError::UserId { why: e.to_string() })?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    if !out.status.success() {
+        return Err(LaunchError::UserId {
+            why: format!(
+                "exit {:?}: {}",
+                out.status.code(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+        });
+    }
+    let uid = stdout.trim().parse().map_err(|_| LaunchError::UserId {
+        why: format!("it printed {stdout:?}"),
+    })?;
+    Ok(*UID.get_or_init(|| uid))
+}
+
 /// Everything `new` is told about an agent.
 #[derive(Debug, Clone)]
 pub struct NewAgent {
@@ -116,7 +258,7 @@ pub struct NewAgent {
     /// Copied once to the home's `.claude/settings.json`; the owner edits it from then on.
     pub settings: PathBuf,
     /// Declares the board server alone, by `board_server`. Its command and args are replaced by
-    /// the mint's; its env may name only the data root. The home's `mcp.json` is minted from it
+    /// the mint's; its env may name only the data root. The agent's `mcp.json` is minted from it
     /// on every start.
     pub mcp_config: PathBuf,
     /// The `hylla` binary that mints and serves the gated board.
@@ -135,8 +277,8 @@ pub struct NewAgent {
     pub board_timeout_secs: u64,
 }
 
-/// Makes a new agent home and writes every file in it. Every check runs before the home is
-/// made, so a refusal leaves nothing behind.
+/// Makes a new agent home and its records, and writes every file in them. Every check runs
+/// before the home is made, so a refusal leaves nothing behind.
 pub fn new_agent(
     place: &Place,
     env: &Environment,
@@ -144,6 +286,8 @@ pub fn new_agent(
     exe: &Path,
 ) -> Result<Utf8PathBuf, LaunchError> {
     let home = place.home_path(&spec.name)?;
+    let records_root = place.records_root()?;
+    let records = records_root.join(&spec.name);
     check_compaction_counts(spec.compaction_warn, spec.compaction_alarm)?;
     if spec.board_server.is_empty() {
         return Err(LaunchError::BadBoardServer);
@@ -202,7 +346,14 @@ pub fn new_agent(
     let files = generated(&doc, &record)?;
 
     if std::fs::symlink_metadata(&home).is_ok() {
+        check_not_old_layout(&home)?;
         return Err(LaunchError::HomeExists { home: home.into() });
+    }
+    check_apart(&home, &records_root)?;
+    if check_private_dir(&records_root)? && std::fs::symlink_metadata(&records).is_ok() {
+        return Err(LaunchError::RecordsExist {
+            path: records.into(),
+        });
     }
     check_ancestors(home.as_std_path(), env)?;
     // The home does not exist yet, so the folder nearest it that does decides which repo, if
@@ -221,12 +372,24 @@ pub fn new_agent(
         },
         _ => io(&home)(e),
     })?;
-    let at = |rel: &str| home.as_std_path().join(rel);
-    write_file(&at(SETTINGS_FILE), &settings)?;
-    write_json(&at(RECORD_FILE), &record)?;
-    write_json(&at(STATE_FILE), &State::default())?;
-    regenerate(&home, &files)?;
-    write_hooks(&home, &record, exe)?;
+    match make_private_dir(&records_root) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(io(&records_root)(e)),
+    }
+    check_private_dir(&records_root)?;
+    make_private_dir(&records).map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => LaunchError::RecordsExist {
+            path: records.clone().into(),
+        },
+        _ => io(&records)(e),
+    })?;
+    check_private_dir(&records)?;
+    write_file(&home.as_std_path().join(SETTINGS_FILE), &settings)?;
+    write_json(&records.as_std_path().join(RECORD_FILE), &record)?;
+    write_json(&records.as_std_path().join(STATE_FILE), &State::default())?;
+    regenerate(&home, &records, &files)?;
+    write_hooks(&records, &record, exe)?;
     Ok(home)
 }
 
@@ -468,7 +631,8 @@ pub fn generated(
 
 /// Refuses a path in the home that is a link or runs through one, and one that is not plain
 /// names below the home. The launcher runs as the owner, outside the agent's sandbox, so a link
-/// the agent planted, or a stamp it edited, would carry a write or a delete out of the home.
+/// the agent planted, or a stamp entry naming a path above the home, would carry a write or a
+/// delete out of the home.
 fn check_in_home(home: &Utf8Path, rel: &str) -> Result<(), LaunchError> {
     let mut path = home.as_std_path().to_owned();
     for part in Path::new(rel).components() {
@@ -493,8 +657,12 @@ fn check_in_home(home: &Utf8Path, rel: &str) -> Result<(), LaunchError> {
 /// stamp does not name. A missing file is written again, since nothing is lost by it. A file the
 /// launcher wrote before and no longer generates, such as one deleted from a skill folder, is
 /// removed while its bytes still match the stamp; a hand-edited one is left as it is.
-fn regenerate(home: &Utf8Path, files: &BTreeMap<String, Vec<u8>>) -> Result<(), LaunchError> {
-    let stamp_path = home.as_std_path().join(STAMP_FILE);
+fn regenerate(
+    home: &Utf8Path,
+    records: &Utf8Path,
+    files: &BTreeMap<String, Vec<u8>>,
+) -> Result<(), LaunchError> {
+    let stamp_path = records.as_std_path().join(STAMP_FILE);
     let old: Stamp = if stamp_path.exists() {
         read_json(&stamp_path)?
     } else {
@@ -544,12 +712,14 @@ fn regenerate(home: &Utf8Path, files: &BTreeMap<String, Vec<u8>>) -> Result<(), 
 /// The launcher's own settings layer, passed with `--settings`: one PostCompact hook, for manual
 /// and automatic compactions alike, that counts the compaction. The owner's settings are never
 /// touched for it. The hook's timeout sits above the board post's own bound, so the post always
-/// ends, and the hook records how it went, before Claude Code would stop the hook.
-fn write_hooks(home: &Utf8Path, record: &AgentRecord, exe: &Path) -> Result<(), LaunchError> {
+/// ends, and the hook records how it went, before Claude Code would stop the hook. The command
+/// names the root and project the records sit under, so it finds them as `start` did.
+fn write_hooks(records: &Utf8Path, record: &AgentRecord, exe: &Path) -> Result<(), LaunchError> {
     let name = record.name.as_str();
     let timeout = record.board_timeout_secs.saturating_add(HOOK_MARGIN_SECS);
     let exe = utf8(exe.to_owned())?;
-    let project_dir = home.parent().unwrap_or(home);
+    let all_records = records.parent().unwrap_or(records);
+    let project_dir = all_records.parent().unwrap_or(all_records);
     let root = project_dir.parent().unwrap_or(project_dir);
     let project = project_dir.file_name().unwrap_or_default();
     let command = format!(
@@ -564,7 +734,7 @@ fn write_hooks(home: &Utf8Path, record: &AgentRecord, exe: &Path) -> Result<(), 
             {"type": "command", "command": command, "timeout": timeout}
         ]}]}
     });
-    write_json(&home.as_std_path().join(HOOKS_FILE), &hooks)
+    write_json(&records.as_std_path().join(HOOKS_FILE), &hooks)
 }
 
 /// The hook's time beyond the board post: reading the record and state and writing the notice.
@@ -590,11 +760,11 @@ pub fn prepare(
     exe: &Path,
 ) -> Result<Launch, LaunchError> {
     check_environment(env)?;
-    let home = place.existing_home(name)?;
-    let record_path = home.as_std_path().join(RECORD_FILE);
+    let (home, records) = place.agent(name)?;
+    let record_path = records.as_std_path().join(RECORD_FILE);
     let mut record: AgentRecord = read_json(&record_path)?;
-    // The record sits in the agent's own writable home. Its name is the board name the mint
-    // binds and the one that proves which run dir is this agent's, so it must be the home's.
+    // The record's name is the board name the mint binds and the one that proves which run dir
+    // is this agent's, so a record copied or edited by hand must still name its own agent.
     if record.name != name {
         return Err(LaunchError::RecordNameChanged {
             home: home.into(),
@@ -602,7 +772,7 @@ pub fn prepare(
             recorded: record.name,
         });
     }
-    // Checked again here, since the agent can edit its record's args between starts.
+    // Checked again here, since the owner can edit the record's args between starts.
     check_args(&record.args)?;
     let recorded = record.worktrees.len();
     for path in add_worktrees {
@@ -615,18 +785,17 @@ pub fn prepare(
     check_selection(&doc, &record.role, &record.skills)?;
     check_outside_repo(home.as_std_path())?;
     check_ancestors(home.as_std_path(), env)?;
+    let records_root = place.records_root()?;
     for wt in &record.worktrees {
         check_worktree(wt.as_std_path(), home.as_std_path())?;
+        check_worktree_apart(wt, &records_root)?;
     }
     check_skill_dirs(&record.skills, &record.skill_dirs, &home)?;
-    for rel in LAUNCHER_FILES {
-        check_in_home(&home, rel)?;
-    }
     let ceiling = gate::ceiling_for_role(&record.role).ok_or_else(|| LaunchError::NoCeiling {
         role: record.role.clone(),
     })?;
     let hylla = gate::check_program(record.hylla_program.as_std_path())?;
-    let state_path = home.as_std_path().join(STATE_FILE);
+    let state_path = records.as_std_path().join(STATE_FILE);
     let state: State = read_json(&state_path)?;
     let files = generated(&doc, &record)?;
     let minted = gate::mint(
@@ -648,16 +817,16 @@ pub fn prepare(
         if let Some(previous) = &previous {
             gate::check_removable(previous, &minted.data_root, &record.name)?;
         }
-        regenerate(&home, &files)?;
-        write_hooks(&home, &record, exe)?;
-        write_json(&home.as_std_path().join(MCP_FILE), &minted.config)?;
+        regenerate(&home, &records, &files)?;
+        write_hooks(&records, &record, exe)?;
+        write_json(&records.as_std_path().join(MCP_FILE), &minted.config)?;
         if record.worktrees.len() != recorded {
             write_json(&record_path, &record)?;
         }
         let mut next = state.clone();
         if mode == Mode::Restart {
             next = State::default();
-            let notice = home.as_std_path().join(NOTICE_FILE);
+            let notice = records.as_std_path().join(NOTICE_FILE);
             match std::fs::remove_file(&notice) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -677,23 +846,24 @@ pub fn prepare(
         gate::remove_run_dir(previous, &minted.data_root, &record.name)?;
     }
     Ok(Launch {
-        argv: argv(&record, &home, mode, program),
+        argv: argv(&record, &records, mode, program),
         worktrees: record.worktrees.clone(),
         env: Vec::new(),
         home,
     })
 }
 
-/// The record and the argv `prepare` would build, with nothing checked or written.
+/// The record and the argv `prepare` would build, with nothing written and only the records
+/// checked.
 pub fn show(
     place: &Place,
     name: &str,
     mode: Mode,
     program: &str,
 ) -> Result<(AgentRecord, Vec<String>), LaunchError> {
-    let home = place.existing_home(name)?;
-    let record: AgentRecord = read_json(&home.as_std_path().join(RECORD_FILE))?;
-    let argv = argv(&record, &home, mode, program);
+    let (_, records) = place.agent(name)?;
+    let record: AgentRecord = read_json(&records.as_std_path().join(RECORD_FILE))?;
+    let argv = argv(&record, &records, mode, program);
     Ok((record, argv))
 }
 
@@ -709,14 +879,15 @@ fn canonical_worktree(path: &Path) -> Result<Utf8PathBuf, LaunchError> {
 
 /// Records a worktree after the same checks `start` runs on it.
 pub fn worktree_add(place: &Place, name: &str, path: &Path) -> Result<(), LaunchError> {
-    let home = place.existing_home(name)?;
-    let record_path = home.as_std_path().join(RECORD_FILE);
+    let (home, records) = place.agent(name)?;
+    let record_path = records.as_std_path().join(RECORD_FILE);
     let mut record: AgentRecord = read_json(&record_path)?;
     let wt = canonical_worktree(path)?;
     if record.worktrees.contains(&wt) {
         return Err(LaunchError::WorktreeAlreadyRecorded { path: wt.into() });
     }
     check_worktree(wt.as_std_path(), home.as_std_path())?;
+    check_worktree_apart(&wt, &place.records_root()?)?;
     record.worktrees.push(wt);
     write_json(&record_path, &record)
 }
@@ -724,8 +895,8 @@ pub fn worktree_add(place: &Place, name: &str, path: &Path) -> Result<(), Launch
 /// Drops a recorded worktree. A worktree whose folder is gone is dropped by the path it was
 /// recorded under.
 pub fn worktree_drop(place: &Place, name: &str, path: &Path) -> Result<(), LaunchError> {
-    let home = place.existing_home(name)?;
-    let record_path = home.as_std_path().join(RECORD_FILE);
+    let (_, records) = place.agent(name)?;
+    let record_path = records.as_std_path().join(RECORD_FILE);
     let mut record: AgentRecord = read_json(&record_path)?;
     let wt = match canonical_worktree(path) {
         Ok(wt) => wt,
@@ -773,12 +944,9 @@ pub fn compacted(
 ) -> Result<Compacted, LaunchError> {
     let mut bytes = Vec::new();
     input.read_to_end(&mut bytes).map_err(io("<stdin>"))?;
-    let home = place.existing_home(name)?;
-    for rel in LAUNCHER_FILES {
-        check_in_home(&home, rel)?;
-    }
-    let record: AgentRecord = read_json(&home.as_std_path().join(RECORD_FILE))?;
-    let state_path = home.as_std_path().join(STATE_FILE);
+    let (home, records) = place.agent(name)?;
+    let record: AgentRecord = read_json(&records.as_std_path().join(RECORD_FILE))?;
+    let state_path = records.as_std_path().join(STATE_FILE);
     let mut state: State = read_json(&state_path)?;
     state.compactions = state.compactions.saturating_add(1);
     let level = if state.compactions == record.compaction_alarm {
@@ -817,7 +985,7 @@ pub fn compacted(
             write_json(&state_path, &state)?;
         }
         write_json(
-            &home.as_std_path().join(NOTICE_FILE),
+            &records.as_std_path().join(NOTICE_FILE),
             &Notice {
                 name: record.name.clone(),
                 compactions: state.compactions,

@@ -182,7 +182,8 @@ fn a_copy_gone_from_both_the_source_and_the_home_is_simply_dropped() {
     )
     .expect("nothing is lost, so nothing is refused");
     let stamp: hylla_agent_launch::Stamp =
-        serde_json::from_slice(&std::fs::read(home.join(".launcher/stamp.json")).unwrap()).unwrap();
+        serde_json::from_slice(&std::fs::read(w.records("s1").join("stamp.json")).unwrap())
+            .unwrap();
     assert!(!stamp.files.contains_key(rel));
 }
 
@@ -191,7 +192,7 @@ fn a_stamp_naming_one_file_twice_removes_it_once_and_starts() {
     let w = World::new();
     let (src, home) = agent_with_nested_skill(&w);
     let copy = home.join(".claude/skills/drain/refs/sub/notes.md");
-    let stamp_path = home.join(".launcher/stamp.json");
+    let stamp_path = w.records("s1").join("stamp.json");
     let mut stamp: hylla_agent_launch::Stamp =
         serde_json::from_slice(&std::fs::read(&stamp_path).unwrap()).unwrap();
     let digest = stamp.files[".claude/skills/drain/refs/sub/notes.md"].clone();
@@ -272,8 +273,8 @@ fn a_copy_that_cannot_be_removed_is_an_error() {
 #[test]
 fn restart_with_no_notice_starts_and_a_notice_it_cannot_remove_is_an_error() {
     let w = World::new();
-    let (_src, home) = agent_with_nested_skill(&w);
-    let notice = home.join(".launcher/notice.json");
+    agent_with_nested_skill(&w);
+    let notice = w.records("s1").join("notice.json");
     assert!(!notice.exists());
     prepare(
         &w.place(),
@@ -435,8 +436,8 @@ fn a_file_named_dot_claude_holds_nothing_above_the_home_or_in_a_worktree() {
 #[test]
 fn a_folder_at_the_temporary_name_fails_the_write_naming_why() {
     let w = World::new();
-    let (_src, home) = agent_with_nested_skill(&w);
-    let tmp = home.join(".launcher/state.json.tmp-launcher");
+    agent_with_nested_skill(&w);
+    let tmp = w.records("s1").join("state.json.tmp-launcher");
     std::fs::create_dir(&tmp).unwrap();
     match compacted(&w.place(), "s1", &b"{}"[..]) {
         Err(LaunchError::Io { path, source }) => {

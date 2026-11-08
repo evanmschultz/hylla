@@ -87,7 +87,8 @@ fn new_show_and_worktree_through_the_binary() {
     assert_eq!(v["record"]["compaction_alarm"], 3);
     assert_eq!(v["record"]["hylla_program"], serde_json::json!(w.hylla));
     assert_eq!(v["record"]["hylla_data_dir"], serde_json::json!(w.data_dir));
-    let h = home.display();
+    let r = w.records("o1");
+    let r = r.display();
     assert_eq!(
         v["argv"],
         serde_json::json!([
@@ -95,8 +96,8 @@ fn new_show_and_worktree_through_the_binary() {
             "--name=o1",
             "--model=opus",
             format!("--add-dir={}", wt.display()),
-            format!("--settings={h}/.launcher/hooks.json"),
-            format!("--mcp-config={h}/mcp.json"),
+            format!("--settings={r}/hooks.json"),
+            format!("--mcp-config={r}/mcp.json"),
             "--strict-mcp-config",
             "--channels=x",
         ])
@@ -126,12 +127,12 @@ fn new_show_and_worktree_through_the_binary() {
 fn the_compaction_hook_warns_then_alarms_and_never_fails() {
     let w = World::new();
     ok(&mut new(&w, "o1"));
-    let home = w.home("o1");
-    let command = hook_command(&home);
+    let records = w.records("o1");
+    let command = hook_command(&records);
     assert!(command.starts_with(&format!("'{}' ", env!("CARGO_BIN_EXE_hylla-agent"))));
 
     let hook = |stdin: &str| fire(&command, stdin, &[]);
-    let notice = home.join(".launcher/notice.json");
+    let notice = records.join("notice.json");
     let first = hook("{\"hook_event_name\":\"PostCompact\",\"trigger\":\"auto\"}");
     assert!(first.status.success());
     assert!(first.stderr.is_empty(), "{first:?}");
@@ -364,10 +365,10 @@ fn new_seeded(w: &World, name: &str, extra: &[&str]) -> Command {
     cmd
 }
 
-/// The PostCompact command written into the home's hooks.json.
-fn hook_command(home: &Path) -> String {
+/// The PostCompact command written into the agent's hooks.json.
+fn hook_command(records: &Path) -> String {
     let hooks: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(home.join(".launcher/hooks.json")).unwrap()).unwrap();
+        serde_json::from_slice(&std::fs::read(records.join("hooks.json")).unwrap()).unwrap();
     hooks["hooks"]["PostCompact"][0]["hooks"][0]["command"]
         .as_str()
         .unwrap()
@@ -416,8 +417,8 @@ fn mints(w: &World) -> Vec<String> {
     }
 }
 
-fn notice(home: &Path) -> serde_json::Value {
-    serde_json::from_slice(&std::fs::read(home.join(".launcher/notice.json")).unwrap()).unwrap()
+fn notice(records: &Path) -> serde_json::Value {
+    serde_json::from_slice(&std::fs::read(records.join("notice.json")).unwrap()).unwrap()
 }
 
 /// The hook's mint: the board ceiling under the launcher's own name.
@@ -430,7 +431,7 @@ fn the_warn_posts_one_card_and_the_alarm_one_comment_through_the_launchers_own_g
     let log = w.base().join("board.log");
     let env: [(&str, &Path); 1] = [("BOARD_LOG", &log)];
     ok(&mut new_seeded(&w, "o1", &[]));
-    let home = w.home("o1");
+    let home = w.records("o1");
     let command = hook_command(&home);
     let input = |session: &str| {
         serde_json::json!({
@@ -549,7 +550,7 @@ fn an_alarm_after_a_failed_warn_creates_the_card_and_a_missing_session_id_still_
         "o1",
         &["--compaction-warn", "1", "--compaction-alarm", "2"],
     ));
-    let home = w.home("o1");
+    let home = w.records("o1");
     let command = hook_command(&home);
 
     let warn = fire(
@@ -628,7 +629,7 @@ fn a_board_or_mint_that_is_down_never_fails_the_hook_and_is_named() {
                 "1",
             ],
         ));
-        let home = w.home(name);
+        let home = w.records(name);
         let began = std::time::Instant::now();
         let out = fire(&hook_command(&home), "{\"session_id\":\"s-1\"}", &env);
         let took = began.elapsed();
@@ -676,10 +677,10 @@ fn a_board_or_mint_that_is_down_never_fails_the_hook_and_is_named() {
     assert!(!leaked, "the wrapper's server {pid} outlived the hook");
 }
 
-/// The home's minted MCP config and the run dir its one entry's record lives in.
-fn minted_entry(home: &Path) -> (serde_json::Value, PathBuf) {
+/// The agent's minted MCP config and the run dir its one entry's record lives in.
+fn minted_entry(records: &Path) -> (serde_json::Value, PathBuf) {
     let mcp: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(home.join("mcp.json")).unwrap()).unwrap();
+        serde_json::from_slice(&std::fs::read(records.join("mcp.json")).unwrap()).unwrap();
     let servers = mcp["mcpServers"].as_object().unwrap();
     assert_eq!(servers.len(), 1, "{mcp}");
     let entry = servers["hylla_board"].clone();
@@ -688,8 +689,8 @@ fn minted_entry(home: &Path) -> (serde_json::Value, PathBuf) {
     (entry, run_dir)
 }
 
-fn state(home: &Path) -> serde_json::Value {
-    serde_json::from_slice(&std::fs::read(home.join(".launcher/state.json")).unwrap()).unwrap()
+fn state(records: &Path) -> serde_json::Value {
+    serde_json::from_slice(&std::fs::read(records.join("state.json")).unwrap()).unwrap()
 }
 
 /// Every start mints the role's ceiling under the agent's name and serves only that entry; a
@@ -700,6 +701,7 @@ fn each_start_mints_the_gated_board_and_removes_only_the_run_dir_it_recorded() {
     let w = World::new();
     ok(&mut new(&w, "o1"));
     let home = w.home("o1");
+    let records = w.records("o1");
     let seen = w.base().join("seen.txt");
     let claude = w.base().join("bin").join("claude");
     script(&claude, &format!("echo started > '{}'", seen.display()));
@@ -724,25 +726,25 @@ fn each_start_mints_the_gated_board_and_removes_only_the_run_dir_it_recorded() {
         ),
         "the planner ceiling under the agent's own name: {minted:?}"
     );
-    let (entry, first) = minted_entry(&home);
+    let (entry, first) = minted_entry(&records);
     assert_eq!(entry["command"], serde_json::json!(w.hylla), "{entry}");
     assert_eq!(
         entry["args"].as_array().unwrap()[..3],
         ["lagom-gate", "refire", "--record"]
     );
     assert!(first.join("lagom/mint.json").is_file());
-    assert_eq!(state(&home)["run_dir"], serde_json::json!(first));
+    assert_eq!(state(&records)["run_dir"], serde_json::json!(first));
     assert_eq!(w.run_dirs(), std::slice::from_ref(&first));
 
     let out = start(&[]);
     assert!(out.status.success(), "{out:?}");
-    let (_, second) = minted_entry(&home);
+    let (_, second) = minted_entry(&records);
     assert_ne!(first, second);
     let only_second = std::slice::from_ref(&second);
     assert_eq!(w.run_dirs(), only_second, "the first run dir is removed");
 
-    // A refused mint refuses the start: claude never runs and the home keeps its last config.
-    let before = std::fs::read(home.join("mcp.json")).unwrap();
+    // A refused mint refuses the start: claude never runs and the agent keeps its last config.
+    let before = std::fs::read(records.join("mcp.json")).unwrap();
     let out = start(&[("FAKE_MINT", "fail")]);
     assert!(!out.status.success(), "a refused mint was accepted");
     assert!(
@@ -750,7 +752,7 @@ fn each_start_mints_the_gated_board_and_removes_only_the_run_dir_it_recorded() {
         "{out:?}"
     );
     assert!(!seen.exists(), "claude ran after a refused mint");
-    assert_eq!(std::fs::read(home.join("mcp.json")).unwrap(), before);
+    assert_eq!(std::fs::read(records.join("mcp.json")).unwrap(), before);
     assert_eq!(w.run_dirs(), only_second);
 
     // A failure after the mint removes the run dir that mint made.
@@ -766,10 +768,10 @@ fn each_start_mints_the_gated_board_and_removes_only_the_run_dir_it_recorded() {
     let planted = w.base().join("planted");
     std::fs::create_dir_all(planted.join("lagom")).unwrap();
     std::fs::write(planted.join("lagom/mint.json"), "{}").unwrap();
-    let mut tampered = state(&home);
+    let mut tampered = state(&records);
     tampered["run_dir"] = serde_json::json!(planted);
     std::fs::write(
-        home.join(".launcher/state.json"),
+        records.join("state.json"),
         serde_json::to_vec(&tampered).unwrap(),
     )
     .unwrap();
@@ -782,7 +784,7 @@ fn each_start_mints_the_gated_board_and_removes_only_the_run_dir_it_recorded() {
     assert!(planted.join("lagom/mint.json").is_file(), "nothing removed");
     assert!(!seen.exists(), "claude ran");
     assert_eq!(w.run_dirs(), only_second, "the refused start left a run");
-    assert_eq!(state(&home)["run_dir"], serde_json::json!(planted));
+    assert_eq!(state(&records)["run_dir"], serde_json::json!(planted));
 }
 
 /// Every agent's mints share one data root, so a run dir another agent's state names passes
@@ -803,11 +805,11 @@ fn a_start_never_removes_another_agents_run_dir() {
     };
     assert!(start("a1").status.success());
     assert!(start("b1").status.success());
-    let (_, a_run) = minted_entry(&w.home("a1"));
-    let (_, b_run) = minted_entry(&w.home("b1"));
+    let (_, a_run) = minted_entry(&w.records("a1"));
+    let (_, b_run) = minted_entry(&w.records("b1"));
 
-    let b_state = w.home("b1").join(".launcher/state.json");
-    let mut tampered = state(&w.home("b1"));
+    let b_state = w.records("b1").join("state.json");
+    let mut tampered = state(&w.records("b1"));
     tampered["run_dir"] = serde_json::json!(a_run);
     std::fs::write(&b_state, serde_json::to_vec(&tampered).unwrap()).unwrap();
     let out = start("b1");
@@ -821,7 +823,7 @@ fn a_start_never_removes_another_agents_run_dir() {
         a_run.join("lagom/mint.json").is_file(),
         "a1's live gate was removed"
     );
-    assert_eq!(state(&w.home("b1"))["run_dir"], serde_json::json!(a_run));
+    assert_eq!(state(&w.records("b1"))["run_dir"], serde_json::json!(a_run));
     let mut left = vec![a_run, b_run];
     left.sort();
     assert_eq!(
@@ -831,7 +833,7 @@ fn a_start_never_removes_another_agents_run_dir() {
     );
 
     // Nor can b1 take a1's name, which would mint as a1 and prove a1's run dir its own.
-    let b_record = w.home("b1").join(".launcher/agent.json");
+    let b_record = w.records("b1").join("agent.json");
     let mut record: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&b_record).unwrap()).unwrap();
     record["name"] = serde_json::json!("a1");
@@ -867,7 +869,7 @@ fn an_argument_that_would_let_a_server_past_the_gate_is_refused() {
     }
 
     ok(&mut new(&w, "x1"));
-    let record_path = w.home("x1").join(".launcher/agent.json");
+    let record_path = w.records("x1").join("agent.json");
     let mut record: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&record_path).unwrap()).unwrap();
     record["args"] = serde_json::json!(["--mcp-config", "/tmp/raw.json"]);

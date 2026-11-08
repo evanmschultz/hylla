@@ -2,7 +2,7 @@
 //!
 //! `hylla policy mint` narrows a sealed ceiling to one session and prints the `mcpServers` entry
 //! that has the hylla binary replay the persisted record (`lagom-gate refire --record ...`). The
-//! launcher writes that entry as the home's MCP config, so a session never reaches a raw
+//! launcher writes that entry as the agent's MCP config, so a session never reaches a raw
 //! `hylla serve`. Each mint claims its own run dir under the data root; the launcher removes a
 //! run dir only by the path it recorded, after checking it is one the mint lays out and that its
 //! record serves the board under the name the run dir was minted for.
@@ -40,7 +40,7 @@ pub fn ceiling_for_role(role: &str) -> Option<&'static str> {
     match role {
         "builder" => Some("builder"),
         "planner" => Some("planner"),
-        "researcher" => Some(HOOK_CEILING),
+        "researcher" => Some("researcher"),
         _ => None,
     }
 }

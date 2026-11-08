@@ -110,9 +110,10 @@ pub fn check_args(args: &[String]) -> Result<(), LaunchError> {
 }
 
 /// The argv, one token per value: the program, the agent's name, its model, one `--add-dir` per
-/// worktree in record order, the launcher's settings layer, the home's MCP config alone, the
-/// declared extra arguments, then `--continue`, or `--` and the restart prompt.
-pub fn argv(record: &AgentRecord, home: &Utf8Path, mode: Mode, program: &str) -> Vec<String> {
+/// worktree in record order, the launcher's settings layer and the minted MCP config alone, both
+/// from the agent's records outside its home, the declared extra arguments, then `--continue`,
+/// or `--` and the restart prompt.
+pub fn argv(record: &AgentRecord, records: &Utf8Path, mode: Mode, program: &str) -> Vec<String> {
     let mut argv = vec![program.to_owned(), format!("--name={}", record.name)];
     if let Some(model) = &record.model {
         argv.push(format!("--model={model}"));
@@ -120,8 +121,8 @@ pub fn argv(record: &AgentRecord, home: &Utf8Path, mode: Mode, program: &str) ->
     for wt in &record.worktrees {
         argv.push(format!("--add-dir={wt}"));
     }
-    argv.push(format!("--settings={}", home.join(HOOKS_FILE)));
-    argv.push(format!("--mcp-config={}", home.join(MCP_FILE)));
+    argv.push(format!("--settings={}", records.join(HOOKS_FILE)));
+    argv.push(format!("--mcp-config={}", records.join(MCP_FILE)));
     argv.push("--strict-mcp-config".to_owned());
     argv.extend(record.args.iter().cloned());
     match mode {

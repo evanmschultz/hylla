@@ -242,6 +242,11 @@ impl World {
         self.root.join("hylla").join(name)
     }
 
+    /// The folder holding an agent's launcher files, beside the homes and outside every one.
+    pub fn records(&self, name: &str) -> PathBuf {
+        self.root.join("hylla").join(".records").join(name)
+    }
+
     pub fn spec(&self, name: &str, role: &str, skills: &[&str]) -> NewAgent {
         NewAgent {
             name: name.into(),
