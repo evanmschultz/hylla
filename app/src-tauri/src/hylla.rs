@@ -842,6 +842,8 @@ async fn seed_and_capture_donor(
     settings.seed_default_board_recipients().await?;
     // Insert-if-absent: how long a session stays in the recipient picker.
     settings.seed_default_board_sessions().await?;
+    // Insert-if-absent: without it a person's move hands no agent its work.
+    settings.seed_default_board_queue().await?;
     settings.seed_default_notices().await?;
     settings.seed_default_terminal_sessions().await?;
     // Insert-if-absent: board embeddings ship off; a person's choice survives.
@@ -1209,6 +1211,31 @@ mod tests {
     use hylla_storage_sqlite::SqliteError;
 
     use super::*;
+
+    /// This host declares the board's queue as it declares its sessions, so a person's
+    /// move on a fresh app hands work over, and a person's own declaration outlives a
+    /// restart. The control is a store this host never seeded.
+    #[tokio::test]
+    async fn the_startup_seed_declares_the_boards_sessions_and_queue() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        assert_eq!(settings.board_queue().await.expect("read"), None, "control");
+        seed_and_capture_donor(&settings)
+            .await
+            .expect("first start");
+        assert!(settings.board_sessions().await.expect("read").is_some());
+        let mut queue = settings
+            .board_queue()
+            .await
+            .expect("read")
+            .expect("declared");
+        queue.quiet_seconds += 60;
+        settings
+            .setting_set("board.queue", &serde_json::to_value(&queue).expect("json"))
+            .await
+            .expect("the person's edit");
+        seed_and_capture_donor(&settings).await.expect("restart");
+        assert_eq!(settings.board_queue().await.expect("read"), Some(queue));
+    }
 
     /// THIS HOST'S WIRING, not the seams' behaviour. Each seam is proven in
     /// `hylla_fe_api::api`; what no test could see is whether the desktop shell

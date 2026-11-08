@@ -2863,6 +2863,21 @@ pub trait Storage: Send + Sync {
         }))
     }
 
+    /// Streams every committed version of `ids` opened at or before `at`, closed or
+    /// open, in id then `version_start` order; absent identities are omitted. This is
+    /// the read for what became of a few named nodes, which never pays for the rest of
+    /// the history.
+    fn node_versions_by_ids_at(
+        &self,
+        _scope: &Scope,
+        _ids: &[NodeId],
+        _at: Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        Box::pin(futures::stream::once(async {
+            Err(StorageError::NodeIdentityReadUnsupported)
+        }))
+    }
+
     /// Validation-only work rows may omit valid body/title text, never other metadata.
     /// These rows must not enter rendering views or decoded caches.
     fn work_validation_nodes_at(
@@ -3065,6 +3080,32 @@ pub trait Storage: Send + Sync {
         Box::pin(futures::StreamExt::map(self.nodes(q), |r| {
             r.map(|n| n.core.id)
         }))
+    }
+
+    /// Streams every open row of `scope` whose id starts with `prefix`, in id
+    /// order, with the same cursor-drained no-cap contract as [`Storage::nodes`].
+    ///
+    /// An id can say what its row is, and no index leads with a row's kind, so
+    /// asking by id is how a small kind is read on a large graph without paying
+    /// for the graph.
+    ///
+    /// The DEFAULT filters a whole-scope drain, so every adapter answers
+    /// truthfully by construction. An adapter that can seek the id range
+    /// overrides this; the override owes the same rows, which the shared
+    /// contract suite holds it to.
+    fn open_nodes_with_id_prefix(
+        &self,
+        scope: &Scope,
+        prefix: &str,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        let prefix = prefix.to_owned();
+        Box::pin(futures::TryStreamExt::try_filter(
+            self.nodes(NodeQuery {
+                scope: Some(scope.clone()),
+                ..NodeQuery::default()
+            }),
+            move |node| std::future::ready(node.core.id.as_str().starts_with(prefix.as_str())),
+        ))
     }
 
     /// Reads one bounded page of nodes matching `q`.
