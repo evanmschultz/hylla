@@ -505,6 +505,163 @@ fn board_export_writes_the_approved_document_and_matches_board_install() {
     }
 }
 
+fn wire_with_skill_header(field: &str) -> Value {
+    let mut wire = board_wire();
+    let original = wire["cards"]["skill-key"]["body"].as_str().unwrap();
+    let changed = original.replacen("\n+++\n", &format!("\n{field}\n+++\n"), 1);
+    assert_ne!(changed, original);
+    wire["cards"]["skill-key"]["body"] = json!(changed);
+    let approval = wire["approval"]["entry"]["body"].as_str().unwrap();
+    let mut payload: Value = serde_json::from_str(
+        approval
+            .strip_prefix("```hylla-source-approval-v1\n")
+            .unwrap()
+            .strip_suffix("\n```\n")
+            .unwrap(),
+    )
+    .unwrap();
+    let pin = payload["pins"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|pin| pin["card_key"] == "skill-key")
+        .unwrap();
+    pin["body_sha256"] = json!(
+        Sha256::digest(changed.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    );
+    wire["approval"]["entry"]["body"] =
+        json!(format!("```hylla-source-approval-v1\n{payload}\n```\n"));
+    wire
+}
+
+#[test]
+fn board_skill_disable_model_invocation_survives_export_and_matches_legacy_install() {
+    let (_baseline_dir, baseline) = checkout();
+    let transport = declaration(&baseline, &board_wire());
+    accepted(&baseline, &transport);
+    let skill_path = ".claude/skills/test/SKILL.md";
+    let prior_skill = fs::read_to_string(baseline.join(skill_path)).unwrap();
+    assert!(!prior_skill.contains("disable-model-invocation:"));
+    for flag in [None, Some(false), Some(true)] {
+        let wire = match flag {
+            None => board_wire(),
+            Some(flag) => wire_with_skill_header(&format!("disable_model_invocation={flag}")),
+        };
+        let (_direct_dir, direct) = checkout();
+        let transport = declaration(&direct, &wire);
+        accepted(&direct, &transport);
+        let rendered = fs::read_to_string(direct.join(skill_path)).unwrap();
+        if flag == Some(true) {
+            let header = rendered
+                .strip_prefix("---\n")
+                .unwrap()
+                .split("\n---\n")
+                .next()
+                .unwrap();
+            assert_eq!(
+                header
+                    .lines()
+                    .filter(|line| *line == "disable-model-invocation: true")
+                    .count(),
+                1,
+                "true must be YAML metadata: {rendered}"
+            );
+        } else {
+            assert_eq!(rendered, prior_skill, "absent/false must keep prior output");
+        }
+        let (_export_dir, root) = checkout();
+        let transport = declaration(&root, &wire);
+        let out = export(&root, &transport);
+        assert!(out.status.success(), "export {flag:?}: {}", text(&out));
+        assert!(!root.join(".claude").exists());
+        let doc: Value =
+            serde_json::from_slice(&fs::read(root.join("constitutions/hylla.json")).unwrap())
+                .unwrap();
+        if flag == Some(true) {
+            assert_eq!(doc["skills"][0]["disable_model_invocation"], true);
+        }
+        let check = xtask(&root, &["check"], "", &[]);
+        assert!(check.status.success(), "check {flag:?}: {}", text(&check));
+        let installed = xtask(&root, &["install"], "yes\n", &[]);
+        assert!(
+            installed.status.success(),
+            "install {flag:?}: {}",
+            text(&installed)
+        );
+        for path in [
+            ".claude/constitution/shared.md",
+            ".claude/constitution/roles/orch.md",
+            skill_path,
+        ] {
+            assert_eq!(
+                fs::read(root.join(path)).unwrap(),
+                fs::read(direct.join(path)).unwrap(),
+                "{flag:?}: {path}"
+            );
+        }
+    }
+}
+
+#[test]
+fn board_skill_invalid_disable_model_invocation_refuses_without_partial_output() {
+    for (field, key, diagnostic) in [
+        (
+            "disable_model_invocation='true'",
+            "disable_model_invocation",
+            "expected a boolean",
+        ),
+        (
+            "disable_model_invocation=1",
+            "disable_model_invocation",
+            "expected a boolean",
+        ),
+        (
+            "disable_model_invokation=true",
+            "disable_model_invokation",
+            "unknown field",
+        ),
+    ] {
+        let wire = wire_with_skill_header(field);
+        for exporting in [false, true] {
+            let (_dir, root) = checkout();
+            let transport = declaration(&root, &wire);
+            let target = root.join("constitutions/hylla.json");
+            if exporting {
+                fs::write(&target, b"existing export must survive").unwrap();
+            }
+            fs::create_dir(root.join(".claude")).unwrap();
+            let settings = root.join(".claude/settings.json");
+            let sentinel = b"{\"test_sentinel\":true}";
+            fs::write(&settings, sentinel).unwrap();
+            let out = if exporting {
+                export(&root, &transport)
+            } else {
+                install(&root, &transport, "yes\n")
+            };
+            refused(&out, "Header(");
+            for detail in ["skill-key", key, diagnostic] {
+                assert!(
+                    text(&out).contains(detail),
+                    "{field}: missing {detail}: {}",
+                    text(&out)
+                );
+            }
+            assert_eq!(fs::read(settings).unwrap(), sentinel);
+            assert!(!root.join(".claude/constitution").exists());
+            assert!(!root.join(".claude/skills").exists());
+            assert!(!root.join("constitutions/hylla.tmp-export").exists());
+            if exporting {
+                assert_eq!(fs::read(target).unwrap(), b"existing export must survive");
+            } else {
+                assert!(!target.exists());
+            }
+        }
+    }
+}
+
 #[test]
 fn board_export_drift_refuses_before_publishing_or_replacing_document() {
     for (existing, drift) in [
