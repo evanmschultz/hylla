@@ -264,6 +264,37 @@ class Admission(unittest.TestCase):
             sleep=sleep, clock=lambda: ticks[0], out=lambda _: None)
         self.assertEqual((result, ticks[0]), (0, 2))
 
+    def test_a_priority_change_reorders_two_live_waiters_and_the_message_says_next_look(self):
+        # A priority raised while two runs wait is read at the next admission look: the raised
+        # waiter is admitted past the live head, and both messages say so instead of claiming the
+        # change reaches new runners only.
+        root = existing.queue_root()
+        head = {'pid': os.getpid(), 'identity': list(lanes.lanetest.identity(os.getpid())),
+                'job': 'first', 'token': 'priority-v1:first'}
+        with lanes.queue_state(root) as state:
+            state['waiters'].append(head)
+        said, ticks = [], [0]
+        def sleep(_):
+            ticks[0] += 1
+            if ticks[0] == 1:
+                state = existing.queue_snapshot(root)
+                self.assertEqual(state['holders'], [], 'admitted behind a live head of equal priority')
+                self.assertEqual([w['job'] for w in lanes.queue_order(state)], ['first', 'second'])
+                lanes.queue_priority('second', 7, root=root, out=said.append)
+        result = lanes.queued_run('second', [sys.executable, '-c', 'exit(0)'], root=root,
+            load=lambda: (0, 0, 0), sleep=sleep, clock=lambda: ticks[0], out=said.append)
+        self.assertEqual((result, ticks[0]), (0, 1))
+        with lanes.queue_state(root) as state:
+            self.assertEqual(state['waiters'], [head])
+        text = '\n'.join(map(str, said))
+        self.assertNotIn('new runners only', text)
+        priority_said = [line for line in said if str(line).startswith('queue priority:')]
+        self.assertEqual(len(priority_said), 1, text)
+        for want in ('next admission look', 'preempt', 'legacy'):
+            self.assertIn(want, priority_said[0])
+        self.assertTrue(any('next admission look' in str(line) for line in said
+                            if line not in priority_said), text)
+
     def test_legacy_ticket_forces_fifo_and_breaks_mixed_version_cycle(self):
         low = {'job': 'new-low', 'token': 'priority-v1:low'}
         old = {'job': 'old-high', 'token': 'legacy-token'}
