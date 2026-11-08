@@ -27,6 +27,20 @@ pub const DEFAULT_COMPACTION_WARN: u32 = 2;
 /// The compaction count at which the owner is told to drain now, unless `new` declares another.
 pub const DEFAULT_COMPACTION_ALARM: u32 = 5;
 
+/// The server in the home's mcp.json that the compaction hook posts through, unless `new`
+/// declares another.
+pub const DEFAULT_BOARD_SERVER: &str = "hylla_board";
+/// How long one whole board post may take, unless `new` declares another.
+pub const DEFAULT_BOARD_TIMEOUT_SECS: u64 = 20;
+
+fn default_board_server() -> String {
+    DEFAULT_BOARD_SERVER.to_owned()
+}
+
+fn default_board_timeout_secs() -> u64 {
+    DEFAULT_BOARD_TIMEOUT_SECS
+}
+
 /// The first message a restarted agent gets, unless `new` declares another.
 pub fn default_restart_prompt(name: &str) -> String {
     format!(
@@ -57,6 +71,13 @@ pub struct AgentRecord {
     /// Always above `compaction_warn`.
     pub compaction_alarm: u32,
     pub restart_prompt: String,
+    /// The mcp.json server the compaction hook posts its warn and alarm through. A record
+    /// written before this setting existed takes the seed.
+    #[serde(default = "default_board_server")]
+    pub board_server: String,
+    /// Bounds the whole post, a hung server included.
+    #[serde(default = "default_board_timeout_secs")]
+    pub board_timeout_secs: u64,
 }
 
 /// The digest of each generated file as last written, keyed by its path in the home.
@@ -66,10 +87,15 @@ pub struct Stamp {
     pub files: BTreeMap<String, String>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct State {
     pub compactions: u32,
+    /// The key of the card a post created, kept only once the board took it, so the alarm
+    /// comments on that card even when a resumed session carries another session id, and
+    /// creates its own card when the warn never reached the board.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_key: Option<String>,
 }
 
 /// How loud one compaction's notice is. Each level fires once, on the compaction that reaches
@@ -91,6 +117,19 @@ pub struct Notice {
     pub name: String,
     pub compactions: u32,
     pub level: Level,
+    pub post: Post,
+}
+
+/// How the notice's board post went. A failed post is kept here and said on stderr, so the owner
+/// learns of it without the agent ever stopping.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Post {
+    /// `hylla_card_create` while no card is on the board, `hylla_card_comment` once one is.
+    pub tool: String,
+    pub card_key: String,
+    pub posted: bool,
+    pub error: Option<String>,
 }
 
 pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, LaunchError> {

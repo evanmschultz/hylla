@@ -167,6 +167,8 @@ impl World {
             compaction_warn: hylla_agent_launch::DEFAULT_COMPACTION_WARN,
             compaction_alarm: hylla_agent_launch::DEFAULT_COMPACTION_ALARM,
             restart_prompt: None,
+            board_server: hylla_agent_launch::DEFAULT_BOARD_SERVER.into(),
+            board_timeout_secs: hylla_agent_launch::DEFAULT_BOARD_TIMEOUT_SECS,
         }
     }
 

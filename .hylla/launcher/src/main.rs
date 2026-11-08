@@ -6,9 +6,10 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use hylla_agent_launch::{
-    DEFAULT_BUILD_CLAIM, DEFAULT_COMPACTION_ALARM, DEFAULT_COMPACTION_WARN, DEFAULT_PROGRAM,
-    Environment, Level, Mode, NewAgent, Place, TARGET_DIR_VAR, claim_build_dir, compacted,
-    new_agent, prepare, show, worktree_add, worktree_drop,
+    DEFAULT_BOARD_SERVER, DEFAULT_BOARD_TIMEOUT_SECS, DEFAULT_BUILD_CLAIM,
+    DEFAULT_COMPACTION_ALARM, DEFAULT_COMPACTION_WARN, DEFAULT_PROGRAM, Environment, Level, Mode,
+    NewAgent, Place, TARGET_DIR_VAR, claim_build_dir, compacted, new_agent, prepare, show,
+    worktree_add, worktree_drop,
 };
 
 #[derive(Parser)]
@@ -61,6 +62,12 @@ enum Command {
         compaction_alarm: u32,
         #[arg(long)]
         restart_prompt: Option<String>,
+        /// The server in the home's mcp.json that the compaction hook posts to the board through.
+        #[arg(long, default_value = DEFAULT_BOARD_SERVER)]
+        board_server: String,
+        /// How long one board post may take in all, in seconds.
+        #[arg(long, default_value_t = DEFAULT_BOARD_TIMEOUT_SECS)]
+        board_timeout_secs: u64,
     },
     /// Start the agent: a fresh session, or its last one with --resume.
     Start {
@@ -173,8 +180,12 @@ fn main() -> Result<()> {
             compaction_warn,
             compaction_alarm,
             restart_prompt,
+            board_server,
+            board_timeout_secs,
         } => {
             let spec = NewAgent {
+                board_server,
+                board_timeout_secs,
                 name,
                 role,
                 source,
@@ -228,6 +239,20 @@ fn main() -> Result<()> {
                     "hylla-agent: {name} has compacted {} times (alarm at {}); drain it now, \
                      then hylla-agent restart {name}",
                     done.compactions, done.alarm
+                ),
+            }
+            // A failed post never fails the hook: the agent must not stop over the board.
+            match &done.post {
+                None => {}
+                Some(post) if post.posted => eprintln!(
+                    "hylla-agent: {name}: posted to the board ({}) for the developer",
+                    post.tool
+                ),
+                Some(post) => eprintln!(
+                    "hylla-agent: {name}: board post failed ({}): {}; the developer was NOT \
+                     told, the notice is only in .launcher/notice.json",
+                    post.tool,
+                    post.error.as_deref().unwrap_or("no reason given")
                 ),
             }
         }

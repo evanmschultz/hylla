@@ -91,9 +91,11 @@ fn new_writes_exactly_the_home_files() {
             restart_prompt: "You are o1. Read your own open HANDOFF card on the board, check it \
                              against git and the board, then carry on from it."
                 .into(),
+            board_server: "hylla_board".into(),
+            board_timeout_secs: 20,
         }
     );
-    assert_eq!(state(&home), State { compactions: 0 });
+    assert_eq!(state(&home), State::default());
 
     let stamp: Stamp = read_json(&home.join(".launcher/stamp.json"));
     let mut want = std::collections::BTreeMap::new();
@@ -118,8 +120,9 @@ fn new_writes_exactly_the_home_files() {
     assert_eq!(
         hooks,
         serde_json::json!({"hooks": {"PostCompact": [{"hooks": [
-            {"type": "command", "command": command}
-        ]}]}})
+            {"type": "command", "command": command, "timeout": 30}
+        ]}]}}),
+        "the hook outlasts the board post's 20 s bound, so the post always ends first"
     );
 }
 
@@ -512,7 +515,7 @@ fn worktrees_are_added_dropped_and_reattached_in_order() {
     restart.push("--".into());
     restart.push(record(&home).restart_prompt);
     assert_eq!(start(&w, "b1", Mode::Restart, &[]).unwrap(), restart);
-    assert_eq!(state(&home), State { compactions: 0 });
+    assert_eq!(state(&home), State::default());
     assert!(!home.join(".launcher/notice.json").exists());
 
     let (shown, shown_argv) = show(&w.place(), "b1", Mode::Restart, "claude").unwrap();
@@ -603,7 +606,11 @@ fn compacted_warns_once_at_the_warn_count_and_alarms_once_at_the_alarm_count() {
     .unwrap()
     .into_std_path_buf();
     let notice_path = home.join(".launcher/notice.json");
-    let notice = || read_json::<Notice>(&notice_path);
+    // The board post is proven through the binary in cli.rs; here only the count and level.
+    let notice = || {
+        let n = read_json::<Notice>(&notice_path);
+        (n.name, n.compactions, n.level)
+    };
     let once = || compacted(&w.place(), "b1", &b"{\"trigger\":\"auto\"}"[..]).unwrap();
 
     let done = once();
@@ -615,11 +622,7 @@ fn compacted_warns_once_at_the_warn_count_and_alarms_once_at_the_alarm_count() {
         (done.compactions, done.warn, done.alarm, done.level),
         (2, 2, 5, Level::Warn)
     );
-    let warned = Notice {
-        name: "b1".into(),
-        compactions: 2,
-        level: Level::Warn,
-    };
+    let warned = ("b1".to_owned(), 2, Level::Warn);
     assert_eq!(notice(), warned);
     let text = std::fs::read_to_string(&notice_path).unwrap();
     assert!(text.contains("\"level\": \"warn\""), "{text}");
@@ -632,11 +635,7 @@ fn compacted_warns_once_at_the_warn_count_and_alarms_once_at_the_alarm_count() {
 
     let done = once();
     assert_eq!((done.compactions, done.level), (5, Level::Alarm));
-    let alarmed = Notice {
-        name: "b1".into(),
-        compactions: 5,
-        level: Level::Alarm,
-    };
+    let alarmed = ("b1".to_owned(), 5, Level::Alarm);
     assert_eq!(notice(), alarmed);
 
     let done = once();
@@ -648,7 +647,7 @@ fn compacted_warns_once_at_the_warn_count_and_alarms_once_at_the_alarm_count() {
     );
 
     start(&w, "b1", Mode::Restart, &[]).unwrap();
-    assert_eq!(state(&home), State { compactions: 0 });
+    assert_eq!(state(&home), State::default());
     assert!(!notice_path.exists(), "restart clears the notice");
     assert_eq!(once().level, Level::None, "and the count starts again");
 
@@ -886,7 +885,7 @@ fn a_link_in_the_home_is_refused_and_nothing_is_written_through_it() {
     std::os::unix::fs::symlink(&target, &tmp).unwrap();
     compacted(&w.place(), "o1", &b"{}"[..]).unwrap();
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "kept\n");
-    assert_eq!(state(&home), State { compactions: 1 });
+    assert_eq!(state(&home).compactions, 1);
 
     // A stamp entry that climbs out of the home is refused, so nothing outside is removed.
     let stamp_path = home.join(".launcher/stamp.json");

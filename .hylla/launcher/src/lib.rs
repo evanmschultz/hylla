@@ -2,6 +2,7 @@
 //! agent's AGENTS.md (built from the constitution document), its settings, its skills and its MCP
 //! config; a checkout is added with `--add-dir` for files only, never for rules.
 
+pub mod board;
 pub mod constitution;
 pub mod error;
 pub mod home;
@@ -10,7 +11,7 @@ pub mod launch;
 pub mod record;
 pub mod render;
 
-pub use error::LaunchError;
+pub use error::{BoardError, LaunchError};
 pub use home::{
     Compacted, NewAgent, Place, check_selection, compacted, generated, new_agent, prepare, show,
     worktree_add, worktree_drop,
@@ -21,6 +22,7 @@ pub use launch::{
     parse_claim,
 };
 pub use record::{
-    AgentRecord, DEFAULT_COMPACTION_ALARM, DEFAULT_COMPACTION_WARN, Level, Notice, Stamp, State,
+    AgentRecord, DEFAULT_BOARD_SERVER, DEFAULT_BOARD_TIMEOUT_SECS, DEFAULT_COMPACTION_ALARM,
+    DEFAULT_COMPACTION_WARN, Level, Notice, Post, Stamp, State,
 };
 pub use render::{agents_md, skill_md_light};

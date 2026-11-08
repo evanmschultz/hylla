@@ -361,6 +361,361 @@ fn a_skill_folder_is_declared_and_copied_through_the_binary() {
     assert!(!w.home("o2").exists());
 }
 
+/// A stand-in for the board's MCP server, which is outside this crate: it records its argv and
+/// every request line it receives, and answers `initialize` and `tools/call` by the request's id.
+/// `BOARD_TOOL_ERROR` makes its tool result an error.
+const STAND_IN_BOARD: &str = r#"printf '%s\n' "$@" > "$BOARD_LOG.args"
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$BOARD_LOG"
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"stand-in","version":"0"}}}\n' "$id" ;;
+    *'"method":"tools/call"'*)
+      if [ -n "$BOARD_TOOL_ERROR" ]; then err=true; else err=false; fi
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"done"}],"isError":%s}}\n' "$id" "$err" ;;
+  esac
+done"#;
+
+/// Writes an MCP config naming one server under `name`.
+fn mcp_config(path: &Path, name: &str, server: serde_json::Value) {
+    let config = serde_json::json!({"mcpServers": {name: server}});
+    std::fs::write(path, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
+}
+
+/// `new` with the seed compaction counts and board settings, plus `extra`.
+fn new_seeded(w: &World, name: &str, extra: &[&str]) -> Command {
+    let mut cmd = bin(w);
+    cmd.args(["new", name, "--role", "orch", "--source"])
+        .arg(&w.source)
+        .arg("--settings")
+        .arg(&w.settings)
+        .arg("--mcp-config")
+        .arg(&w.mcp)
+        .args(extra);
+    cmd
+}
+
+/// The PostCompact command written into the home's hooks.json.
+fn hook_command(home: &Path) -> String {
+    let hooks: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(home.join(".launcher/hooks.json")).unwrap()).unwrap();
+    hooks["hooks"]["PostCompact"][0]["hooks"][0]["command"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// Runs the hook command through a shell, as Claude Code does, with `stdin` as its input.
+fn fire(command: &str, stdin: &str) -> Output {
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", command])
+        .env_remove("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stdin.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+/// Every request line the stand-in board received, parsed.
+fn requests(log: &Path) -> Vec<serde_json::Value> {
+    match std::fs::read_to_string(log) {
+        Ok(text) => text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => panic!("{e}"),
+    }
+}
+
+fn notice(home: &Path) -> serde_json::Value {
+    serde_json::from_slice(&std::fs::read(home.join(".launcher/notice.json")).unwrap()).unwrap()
+}
+
+#[test]
+fn the_warn_posts_one_card_and_the_alarm_one_comment_to_the_developer_only() {
+    let w = World::new();
+    let server = w.base().join("board");
+    script(&server, STAND_IN_BOARD);
+    let log = w.base().join("board.log");
+    mcp_config(
+        &w.mcp,
+        "hylla_board",
+        serde_json::json!({
+            "command": server,
+            "args": ["serve", "--board-channel", "o1", "--keep", "--board-channel=o1"],
+            "env": {"BOARD_LOG": log},
+        }),
+    );
+    ok(&mut new_seeded(&w, "o1", &[]));
+    let home = w.home("o1");
+    let command = hook_command(&home);
+    let input = |session: &str| {
+        serde_json::json!({
+            "session_id": session, "hook_event_name": "PostCompact", "trigger": "auto"
+        })
+        .to_string()
+    };
+
+    let first = fire(&command, &input("s-1"));
+    assert!(first.status.success(), "{first:?}");
+    assert!(
+        requests(&log).is_empty(),
+        "nothing is posted before the warn"
+    );
+
+    let second = fire(&command, &input("s-1"));
+    assert!(second.status.success(), "{second:?}");
+    let seen = requests(&log);
+    let methods: Vec<&str> = seen.iter().map(|r| r["method"].as_str().unwrap()).collect();
+    assert_eq!(
+        methods,
+        ["initialize", "notifications/initialized", "tools/call"],
+        "one handshake, then one call"
+    );
+    let call = &seen[2]["params"];
+    assert_eq!(call["name"], "hylla_card_create");
+    let args = &call["arguments"];
+    assert_eq!(args["card_id"], "compaction-o1-s-1");
+    assert_eq!(args["column"], "waiting_on_human");
+    assert_eq!(args["to"], serde_json::json!(["developer"]));
+    assert_eq!(args["author"], "launcher");
+    assert_eq!(
+        args["title"],
+        "o1 compacted 2 times: plan a drain and fresh restart"
+    );
+    assert!(
+        args["body"]
+            .as_str()
+            .unwrap()
+            .contains("hylla-agent restart o1"),
+        "{args}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(log.with_extension("log.args")).unwrap(),
+        "serve\n--keep\n",
+        "the hook's server holds no board channel"
+    );
+    let warned = notice(&home);
+    assert_eq!(warned["post"]["posted"], true, "{warned}");
+    assert_eq!(warned["post"]["card_key"], "compaction-o1-s-1");
+
+    for _ in 3..=4 {
+        let out = fire(&command, &input("s-1"));
+        assert!(out.status.success(), "{out:?}");
+    }
+    assert_eq!(
+        requests(&log).len(),
+        3,
+        "nothing is posted between the warn and the alarm"
+    );
+
+    // A resumed session can carry another id; the comment still goes on the warn's card.
+    let fifth = fire(&command, &input("s-2"));
+    assert!(fifth.status.success(), "{fifth:?}");
+    let seen = requests(&log);
+    assert_eq!(seen.len(), 6, "{seen:?}");
+    let call = &seen[5]["params"];
+    assert_eq!(call["name"], "hylla_card_comment");
+    let args = &call["arguments"];
+    assert_eq!(args["card_key"], "compaction-o1-s-1");
+    assert_eq!(args["to"], serde_json::json!(["developer"]));
+    assert_eq!(args["author"], "launcher");
+    assert_ne!(
+        args["escalate"], true,
+        "a plain comment, never an escalation"
+    );
+    let body = args["body"].as_str().unwrap();
+    assert!(body.contains("compacted 5 times"), "{body}");
+    assert!(body.contains("hylla-agent restart o1"), "{body}");
+    assert_eq!(notice(&home)["post"]["posted"], true);
+
+    let sixth = fire(&command, &input("s-2"));
+    assert!(sixth.status.success());
+    assert_eq!(requests(&log).len(), 6, "nothing is posted after the alarm");
+}
+
+#[test]
+fn an_alarm_after_a_failed_warn_creates_the_card_and_a_missing_session_id_still_posts() {
+    let w = World::new();
+    let server = w.base().join("board");
+    script(&server, STAND_IN_BOARD);
+    let log = w.base().join("board.log");
+    mcp_config(
+        &w.mcp,
+        "hylla_board",
+        serde_json::json!({"command": w.base().join("absent")}),
+    );
+    ok(&mut new_seeded(
+        &w,
+        "o1",
+        &["--compaction-warn", "1", "--compaction-alarm", "2"],
+    ));
+    let home = w.home("o1");
+    let command = hook_command(&home);
+
+    let warn = fire(&command, "{\"session_id\":\"s-1\"}");
+    assert!(warn.status.success(), "{warn:?}");
+    assert_eq!(notice(&home)["post"]["posted"], false, "the board was down");
+
+    // The board is back by the alarm, and the input names no session.
+    mcp_config(
+        &home.join("mcp.json"),
+        "hylla_board",
+        serde_json::json!({"command": server, "env": {"BOARD_LOG": log}}),
+    );
+    let alarm = fire(&command, "{}");
+    assert!(alarm.status.success(), "{alarm:?}");
+    let seen = requests(&log);
+    assert_eq!(seen.len(), 3, "{seen:?}");
+    let call = &seen[2]["params"];
+    assert_eq!(
+        call["name"], "hylla_card_create",
+        "no card reached the board, so the alarm makes one rather than commenting on none"
+    );
+    let args = &call["arguments"];
+    let key = args["card_id"].as_str().unwrap();
+    assert!(key.starts_with("compaction-o1-"), "{key}");
+    assert_eq!(args["column"], "waiting_on_human");
+    assert_eq!(args["to"], serde_json::json!(["developer"]));
+    assert!(
+        args["title"].as_str().unwrap().contains("drain it now"),
+        "{args}"
+    );
+    let n = notice(&home);
+    assert_eq!(n["post"]["posted"], true, "{n}");
+    assert_eq!(n["post"]["card_key"], key);
+}
+
+#[test]
+fn a_board_that_is_down_never_fails_the_hook_and_is_named() {
+    let w = World::new();
+    let server = w.base().join("board");
+    script(&server, STAND_IN_BOARD);
+    let hang = w.base().join("hang");
+    script(&hang, "exec sleep 30");
+    // A wrapper whose server is its own child: stopping the wrapper alone would leave it running.
+    let wrapper = w.base().join("wrapper");
+    script(&wrapper, "sleep 30 &\necho $! > \"$PIDFILE\"\nwait");
+    let pidfile = w.base().join("wrapped.pid");
+    let log = w.base().join("board.log");
+    let cases: Vec<(&str, &str, serde_json::Value, &str)> = vec![
+        (
+            "missing",
+            "hylla_board",
+            serde_json::json!({"command": w.base().join("absent")}),
+            "starting",
+        ),
+        (
+            "exits",
+            "hylla_board",
+            serde_json::json!({"command": "/usr/bin/true"}),
+            "closed",
+        ),
+        (
+            "undeclared",
+            "other_board",
+            serde_json::json!({"command": server}),
+            "hylla_board",
+        ),
+        (
+            "tool-error",
+            "hylla_board",
+            serde_json::json!({"command": server, "env": {"BOARD_LOG": log, "BOARD_TOOL_ERROR": "1"}}),
+            "done",
+        ),
+        (
+            "hangs",
+            "hylla_board",
+            serde_json::json!({"command": hang}),
+            "1 s",
+        ),
+        (
+            "wrapper-hangs",
+            "hylla_board",
+            serde_json::json!({"command": wrapper, "env": {"PIDFILE": pidfile}}),
+            "1 s",
+        ),
+    ];
+    for (name, server_name, server, why) in cases {
+        mcp_config(&w.mcp, server_name, server);
+        ok(&mut new_seeded(
+            &w,
+            name,
+            &[
+                "--compaction-warn",
+                "1",
+                "--compaction-alarm",
+                "2",
+                "--board-timeout-secs",
+                "1",
+            ],
+        ));
+        let home = w.home(name);
+        let began = std::time::Instant::now();
+        let out = fire(&hook_command(&home), "{\"session_id\":\"s-1\"}");
+        let took = began.elapsed();
+        assert!(
+            out.status.success(),
+            "{name}: the hook never fails: {out:?}"
+        );
+        assert!(
+            took < std::time::Duration::from_secs(10),
+            "{name}: the post is bounded, took {took:?}"
+        );
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(said.contains("board post failed"), "{name}: {said}");
+        assert!(said.contains(why), "{name}: {said}");
+        let n = notice(&home);
+        assert_eq!(n["level"], "warn", "{name}: {n}");
+        assert_eq!(n["post"]["posted"], false, "{name}: {n}");
+        let error = n["post"]["error"].as_str().unwrap();
+        assert!(error.contains(why), "{name}: {error}");
+    }
+
+    // No process the hook started outlives it, a wrapper's own child included.
+    let pid = std::fs::read_to_string(&pidfile).unwrap().trim().to_owned();
+    let alive = || {
+        Command::new("kill")
+            .args(["-0", &pid])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    };
+    let began = std::time::Instant::now();
+    while alive() && began.elapsed() < std::time::Duration::from_secs(5) {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let leaked = alive();
+    if leaked {
+        let _ = Command::new("kill").args(["-9", &pid]).status();
+    }
+    assert!(!leaked, "the wrapper's server {pid} outlived the hook");
+
+    // With no MCP config at all the post fails the same way.
+    ok(&mut new_seeded(
+        &w,
+        "no-config",
+        &["--compaction-warn", "1", "--compaction-alarm", "2"],
+    ));
+    let home = w.home("no-config");
+    std::fs::remove_file(home.join("mcp.json")).unwrap();
+    let out = fire(&hook_command(&home), "{\"session_id\":\"s-1\"}");
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("board post failed"));
+    assert_eq!(notice(&home)["post"]["posted"], false);
+}
+
 #[test]
 fn a_missing_agent_is_named() {
     let w = World::new();

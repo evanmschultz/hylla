@@ -7,6 +7,7 @@ use std::path::{Component, Path, PathBuf};
 
 use camino::{Utf8Path, Utf8PathBuf};
 
+use crate::board;
 use crate::constitution::{self, Document, is_slug, sha256};
 use crate::error::{LaunchError, io};
 use crate::isolation::{
@@ -14,7 +15,7 @@ use crate::isolation::{
 };
 use crate::launch::{Launch, Mode, argv};
 use crate::record::{
-    AGENTS_FILE, AgentRecord, HOOKS_FILE, Level, MCP_FILE, NOTICE_FILE, Notice, RECORD_FILE,
+    AGENTS_FILE, AgentRecord, HOOKS_FILE, Level, MCP_FILE, NOTICE_FILE, Notice, Post, RECORD_FILE,
     SETTINGS_FILE, STAMP_FILE, STATE_FILE, Stamp, State, default_restart_prompt, read_json, utf8,
     write_file, write_json,
 };
@@ -113,6 +114,9 @@ pub struct NewAgent {
     pub compaction_alarm: u32,
     /// None takes [`default_restart_prompt`].
     pub restart_prompt: Option<String>,
+    /// The mcp.json server the compaction hook posts through.
+    pub board_server: String,
+    pub board_timeout_secs: u64,
 }
 
 /// Makes a new agent home and writes every file in it. Every check runs before the home is
@@ -125,6 +129,12 @@ pub fn new_agent(
 ) -> Result<Utf8PathBuf, LaunchError> {
     let home = place.home_path(&spec.name)?;
     check_compaction_counts(spec.compaction_warn, spec.compaction_alarm)?;
+    if spec.board_server.is_empty() {
+        return Err(LaunchError::BadBoardServer);
+    }
+    if spec.board_timeout_secs == 0 {
+        return Err(LaunchError::BadBoardTimeout);
+    }
     let restart_prompt = spec
         .restart_prompt
         .unwrap_or_else(|| default_restart_prompt(&spec.name));
@@ -163,6 +173,8 @@ pub fn new_agent(
         compaction_warn: spec.compaction_warn,
         compaction_alarm: spec.compaction_alarm,
         restart_prompt,
+        board_server: spec.board_server,
+        board_timeout_secs: spec.board_timeout_secs,
     };
     let files = generated(&doc, &record)?;
 
@@ -192,7 +204,7 @@ pub fn new_agent(
     write_json(&at(RECORD_FILE), &record)?;
     write_json(&at(STATE_FILE), &State::default())?;
     regenerate(&home, &files)?;
-    write_hooks(&home, &record.name, exe)?;
+    write_hooks(&home, &record, exe)?;
     Ok(home)
 }
 
@@ -477,8 +489,11 @@ fn regenerate(home: &Utf8Path, files: &BTreeMap<String, Vec<u8>>) -> Result<(), 
 
 /// The launcher's own settings layer, passed with `--settings`: one PostCompact hook, for manual
 /// and automatic compactions alike, that counts the compaction. The owner's settings are never
-/// touched for it.
-fn write_hooks(home: &Utf8Path, name: &str, exe: &Path) -> Result<(), LaunchError> {
+/// touched for it. The hook's timeout sits above the board post's own bound, so the post always
+/// ends, and the hook records how it went, before Claude Code would stop the hook.
+fn write_hooks(home: &Utf8Path, record: &AgentRecord, exe: &Path) -> Result<(), LaunchError> {
+    let name = record.name.as_str();
+    let timeout = record.board_timeout_secs.saturating_add(HOOK_MARGIN_SECS);
     let exe = utf8(exe.to_owned())?;
     let project_dir = home.parent().unwrap_or(home);
     let root = project_dir.parent().unwrap_or(project_dir);
@@ -491,10 +506,15 @@ fn write_hooks(home: &Utf8Path, name: &str, exe: &Path) -> Result<(), LaunchErro
         sh_quote(name)
     );
     let hooks = serde_json::json!({
-        "hooks": {"PostCompact": [{"hooks": [{"type": "command", "command": command}]}]}
+        "hooks": {"PostCompact": [{"hooks": [
+            {"type": "command", "command": command, "timeout": timeout}
+        ]}]}
     });
     write_json(&home.as_std_path().join(HOOKS_FILE), &hooks)
 }
+
+/// The hook's time beyond the board post: reading the record and state and writing the notice.
+const HOOK_MARGIN_SECS: u64 = 10;
 
 /// One shell word holding `s` exactly; the hook command runs through a shell.
 fn sh_quote(s: &str) -> String {
@@ -538,7 +558,7 @@ pub fn prepare(
     let files = generated(&doc, &record)?;
 
     regenerate(&home, &files)?;
-    write_hooks(&home, &record.name, exe)?;
+    write_hooks(&home, &record, exe)?;
     if record.worktrees.len() != recorded {
         write_json(&record_path, &record)?;
     }
@@ -621,7 +641,7 @@ pub fn worktree_drop(place: &Place, name: &str, path: &Path) -> Result<(), Launc
 }
 
 /// What one compaction left behind.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Compacted {
     pub compactions: u32,
     pub warn: u32,
@@ -629,21 +649,25 @@ pub struct Compacted {
     /// Warn on the compaction that reaches `warn`, Alarm on the one that reaches `alarm`, None on
     /// every other.
     pub level: Level,
+    /// The board post, made at a warn or an alarm only.
+    pub post: Option<Post>,
 }
 
-/// The PostCompact hook: counts one compaction, and writes the notice on the compaction that
-/// reaches the record's warn or alarm count. It never stops or blocks the agent; the owner
-/// decides when to drain. The hook's input is read so the hook never blocks its writer; nothing
-/// in it decides anything.
+/// The PostCompact hook: counts one compaction, and on the compaction that reaches the record's
+/// warn or alarm count writes the notice and posts it to the board for the developer. It never
+/// stops or blocks the agent; the owner decides when to drain. The input is read whole so the
+/// hook never blocks its writer; only its `session_id` is used, to key the card.
 ///
-/// The notice is a file only. Posting it as a board card in Waiting on you, addressed to the
-/// developer only, is the next piece, owed on card 739183d8-2cc6-4fa6-b6ac-7c04e4943502.
+/// The count is saved before the post, so a post that hangs or fails never counts a compaction
+/// twice. The card's key is saved only once the board has taken the card, so an alarm after a
+/// failed warn creates the card rather than commenting on one that does not exist.
 pub fn compacted(
     place: &Place,
     name: &str,
     mut input: impl Read,
 ) -> Result<Compacted, LaunchError> {
-    std::io::copy(&mut input, &mut std::io::sink()).map_err(io("<stdin>"))?;
+    let mut bytes = Vec::new();
+    input.read_to_end(&mut bytes).map_err(io("<stdin>"))?;
     let home = place.existing_home(name)?;
     for rel in LAUNCHER_FILES {
         check_in_home(&home, rel)?;
@@ -652,7 +676,6 @@ pub fn compacted(
     let state_path = home.as_std_path().join(STATE_FILE);
     let mut state: State = read_json(&state_path)?;
     state.compactions = state.compactions.saturating_add(1);
-    write_json(&state_path, &state)?;
     let level = if state.compactions == record.compaction_alarm {
         Level::Alarm
     } else if state.compactions == record.compaction_warn {
@@ -660,13 +683,41 @@ pub fn compacted(
     } else {
         Level::None
     };
-    if level != Level::None {
+    write_json(&state_path, &state)?;
+    let card_posted = state.card_key.is_some();
+    let key = match (&state.card_key, level) {
+        (_, Level::None) => None,
+        (Some(key), _) => Some(key.clone()),
+        (None, _) => Some(match session_id(&bytes) {
+            Some(id) => board::card_key(&record.name, &id),
+            None => board::card_key_without_session(&record.name),
+        }),
+    };
+    let post = key.as_deref().and_then(|key| {
+        board::post(
+            home.as_std_path(),
+            &record,
+            level,
+            state.compactions,
+            key,
+            card_posted,
+        )
+    });
+    if let Some(post) = &post {
+        if post.posted && !card_posted {
+            // A hook killed before this write leaves the card made but its key unsaved, so the
+            // alarm asks to make it again and the board refuses that loudly: a rare edge, card
+            // compactwarn-rare-edges-2026-11-08.
+            state.card_key = Some(post.card_key.clone());
+            write_json(&state_path, &state)?;
+        }
         write_json(
             &home.as_std_path().join(NOTICE_FILE),
             &Notice {
                 name: record.name.clone(),
                 compactions: state.compactions,
                 level,
+                post: post.clone(),
             },
         )?;
     }
@@ -675,5 +726,13 @@ pub fn compacted(
         warn: record.compaction_warn,
         alarm: record.compaction_alarm,
         level,
+        post,
     })
+}
+
+/// The hook input's `session_id`, when it is JSON carrying a non-empty one.
+fn session_id(input: &[u8]) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_slice(input).ok()?;
+    let id = value.get("session_id")?.as_str()?;
+    (!id.is_empty()).then(|| id.to_owned())
 }

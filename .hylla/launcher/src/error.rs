@@ -33,6 +33,10 @@ pub enum LaunchError {
     BadCompactionAlarm,
     #[error("the compaction alarm count {alarm} must be above the warn count {warn}")]
     CompactionAlarmNotAboveWarn { warn: u32, alarm: u32 },
+    #[error("the board server name must not be empty")]
+    BadBoardServer,
+    #[error("the board post timeout must be at least 1 second")]
+    BadBoardTimeout,
     #[error("the skill folder {path} does not exist")]
     SkillDirMissing { path: PathBuf },
     #[error("the skill folder {path} is not a folder")]
@@ -135,6 +139,49 @@ pub enum LaunchError {
         "{program} claim printed {stdout:?}, not one line CARGO_TARGET_DIR=<absolute path>; the start is refused"
     )]
     BuildClaimOutput { program: String, stdout: String },
+}
+
+/// Every way one board post fails. None of them stops the agent: the hook records it and goes on.
+#[derive(Debug, thiserror::Error)]
+pub enum BoardError {
+    #[error("the board post timeout of {secs} s is too long to keep time for")]
+    TimeoutTooLong { secs: u64 },
+    #[error("no MCP config at {path}")]
+    NoMcpConfig { path: PathBuf },
+    #[error("reading the MCP config {path}: {source}")]
+    McpConfigRead {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("the MCP config {path} is not JSON: {source}")]
+    McpConfigNotJson {
+        path: PathBuf,
+        source: serde_json::Error,
+    },
+    #[error("the MCP config {path} declares no server {server:?}")]
+    ServerNotDeclared { path: PathBuf, server: String },
+    #[error(
+        "the MCP config {path} declares {server:?} without a command, or with args or env that \
+         are not strings"
+    )]
+    ServerShape { path: PathBuf, server: String },
+    #[error("starting {command}: {source}")]
+    Spawn {
+        command: String,
+        source: std::io::Error,
+    },
+    #[error("writing to the board server: {source}")]
+    Write { source: std::io::Error },
+    #[error("no reply from the board server within {secs} s; it was stopped")]
+    Timeout { secs: u64 },
+    #[error("the board server closed its output before replying")]
+    Closed,
+    #[error("the board server sent a line that is not JSON-RPC: {line:?}")]
+    BadReply { line: String },
+    #[error("the board server refused {method}: {error}")]
+    Rpc { method: String, error: String },
+    #[error("{tool} failed: {text}")]
+    Tool { tool: String, text: String },
 }
 
 /// Ties an IO error to the path it happened on.
