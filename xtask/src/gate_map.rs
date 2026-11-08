@@ -3011,7 +3011,6 @@ mod tests {
         );
         let output = Command::new("bash")
             .args(["-c", &script])
-            .env_remove("HYLLA_REALAPP_SHOT_DIR")
             .output()
             .expect("bash");
         assert!(
@@ -3694,7 +3693,7 @@ mod tests {
     #[test]
     fn playwright_warm_entry_infrastructure_changes_run_e2e() {
         let pkgs = real();
-        let ordinary = "app/tests/self-pair/self-pair.test.ts";
+        let ordinary = "app/tests/fixture-bound.test.ts";
         let control = of(&pkgs, &[ordinary]);
         assert!(!run_set(&control).contains("e2e"));
         assert_eq!(outputs(&pkgs, &control)["e2e"], "false");

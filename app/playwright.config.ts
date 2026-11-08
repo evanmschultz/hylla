@@ -376,10 +376,9 @@ export const STALE_BOARD_CASE = /the session list survives careless use:/;
 
 /**
  * The worker count: PLAYWRIGHT_WORKERS when set, else Playwright's own default
- * (half the cores). Playwright reads no env var for it, so this config does:
- * `lanes.py run` sets it to the run's share of the cores, so six queued runs do
- * not each start half the machine's workers. Anything but a whole number of 1
- * or more fails here, before a worker starts. `--workers` outranks it.
+ * (half the cores). The optional declaration lets a caller bound its workers
+ * when sharing the machine. Anything but a whole number of 1 or more fails
+ * before a worker starts. `--workers` outranks it.
  */
 function declaredWorkers(
   raw = process.env.PLAYWRIGHT_WORKERS,

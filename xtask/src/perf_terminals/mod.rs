@@ -50,7 +50,7 @@ use stop::Stop;
 use webdriver::WebDriver;
 use window::{Peak, Tracked};
 
-/// The lane test dir's name before its job, as `reap.py` and `lanetest.py` mint it.
+/// The test-dir prefix must match the external launcher's ownership checks.
 const TESTDIR_PREFIX: &str = "hylla-lanetest-";
 
 struct Ctx {
@@ -1690,8 +1690,7 @@ mod tests {
         );
     }
 
-    /// A checkout stand-in whose tools folder holds a `lanes.py`, so parsing reaches its own
-    /// checks. No tool runs: every run here uses a stand-in interpreter.
+    /// Empty external scripts let parser tests reach argument validation without running tools.
     fn stub_root() -> tempfile::TempDir {
         let d = tempfile::tempdir().unwrap();
         let tools = d.path().join(".claude/tools");
