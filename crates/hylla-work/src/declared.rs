@@ -409,7 +409,6 @@ pub async fn search_board_withholding(
             every_word: req.every_word,
             limit,
             after: req.cursor,
-            withheld: BTreeSet::new(),
             open,
         };
         Ok::<_, BoardSearchRefusal>((search, vectors, modes))

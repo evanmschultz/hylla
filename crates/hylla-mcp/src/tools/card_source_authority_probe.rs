@@ -1360,14 +1360,19 @@ async fn search(server: &HyllaServer, word: &str) -> crate::tools::board_search:
         .expect("an agent searches")
 }
 
-/// What the search report says of `word` with `withheld` columns unread. The person's
-/// read leaves out no column, and an agent's reply does not carry the metadata count.
-async fn report_of(rig: &Rig, word: &str, withheld: &[&str]) -> hylla_work::BoardSearchReport {
+/// What the search report says of `word`, reading only the `open` columns when set.
+/// The person's read leaves out no column, and an agent's reply does not carry the
+/// metadata count.
+async fn report_of(
+    rig: &Rig,
+    word: &str,
+    open: Option<BTreeSet<String>>,
+) -> hylla_work::BoardSearchReport {
     rig.witness
         .search_board(
             &hylla_work::BoardSearch {
                 query: Some(hylla_work::BoardQuery::Keyword(word.into())),
-                withheld: withheld.iter().map(|column| (*column).to_owned()).collect(),
+                open,
                 ..Default::default()
             },
             None,
@@ -1829,10 +1834,18 @@ async fn private_era_search_for_hidden_text_replies_as_for_a_word_never_used() {
     );
 
     // The word truly reaches the line's index row, so an equal reply below is not a
-    // word the index never held. Drafts is withheld as for an agent, which leaves the
-    // parent's own row out, and this line is what remains.
+    // word the index never held. Every column but drafts is read, as for an agent,
+    // which leaves the parent's own row out, and this line is what remains.
+    let but_drafts = hylla_work::board_columns(&rig.witness_settings)
+        .await
+        .expect("columns")
+        .list()
+        .iter()
+        .map(|column| column.name.clone())
+        .filter(|name| name != "drafts")
+        .collect();
     assert_eq!(
-        report_of(&rig, HIDDEN_PARENT_WORD, &["drafts"])
+        report_of(&rig, HIDDEN_PARENT_WORD, Some(but_drafts))
             .await
             .metadata_only_hits,
         1,
@@ -1914,7 +1927,7 @@ async fn private_era_search_person_report_counts_a_marked_line_and_an_agents_rep
         CHANGED_WHO
     );
 
-    assert_eq!(report_of(&rig, DROPPED, &[]).await.metadata_only_hits, 1);
+    assert_eq!(report_of(&rig, DROPPED, None).await.metadata_only_hits, 1);
     let reply = serde_json::to_value(search(&server, DROPPED).await).expect("json");
     assert_eq!(reply["matched"], 0, "{reply}");
     assert!(
@@ -1965,7 +1978,7 @@ async fn private_era_search_control_plain_comment_in_the_fixed_words_keeps_score
     // The name is in the comment's stored `to` and not in its words.
     let counted = search(&server, ADDRESSEE).await;
     assert_eq!(counted.matched, 0, "{counted:?}");
-    assert_eq!(report_of(&rig, ADDRESSEE, &[]).await.metadata_only_hits, 1);
+    assert_eq!(report_of(&rig, ADDRESSEE, None).await.metadata_only_hits, 1);
 }
 
 /// Limit: bm25 reads the whole index, so hidden rows holding a word move the score of
