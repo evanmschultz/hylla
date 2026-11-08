@@ -269,7 +269,9 @@ impl WorkGraph {
                     None => return Ok(false),
                 },
                 Some(WorkNodeKind::Card) => blocker.clone(),
-                // A question gone since cannot say where its card stood, so it is not named.
+                // A question blocker deleted between pages is counted out of sight instead
+                // of named by where its card last stood; card
+                // card-assignments-edges-2026-11-08 (item 5).
                 Some(WorkNodeKind::Question) => return sees_blocker(sight, now, blocker),
                 _ => return Ok(false),
             };
