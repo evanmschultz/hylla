@@ -1,13 +1,18 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LOCAL_KEYS } from "@/lib/storageNames";
 import { useMiniWindowGeometry } from "./useMiniWindowGeometry";
 
 function Host() {
-  const { ref } = useMiniWindowGeometry();
-  return <div ref={ref} data-testid="mini" />;
+  const { ref, onHeaderPointerDown, startResize } = useMiniWindowGeometry();
+  return (
+    <div ref={ref} data-testid="mini">
+      <div data-testid="header" onPointerDown={onHeaderPointerDown} />
+      <div data-testid="resize" onPointerDown={startResize("se")} />
+    </div>
+  );
 }
 
 beforeEach(() => {
@@ -24,6 +29,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   window.localStorage.clear();
+  document.body.style.userSelect = "";
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -32,53 +39,134 @@ function geometry() {
   return { x: style.left, y: style.top, w: style.width, h: style.height };
 }
 
-const defaults = { x: "924px", y: "284px", w: "500px", h: "600px" };
+function inlineGeometry(el: HTMLElement) {
+  return {
+    position: el.style.position,
+    left: el.style.left,
+    top: el.style.top,
+    width: el.style.width,
+    height: el.style.height,
+    right: el.style.right,
+    bottom: el.style.bottom,
+  };
+}
 
-it("measures the available region, follows layout changes, and disconnects", () => {
-  let notify: ResizeObserverCallback = () => {};
-  const disconnect = vi.fn();
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      constructor(callback: ResizeObserverCallback) {
-        notify = callback;
-      }
-      observe = vi.fn();
-      disconnect = disconnect;
-    },
-  );
-  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
-    callback(0);
-    return 0;
+const cssOwnedGeometry = {
+  position: "",
+  left: "",
+  top: "",
+  width: "",
+  height: "",
+  right: "",
+  bottom: "",
+};
+
+function pointer(
+  target: HTMLElement,
+  type: "pointerdown" | "pointermove" | "pointerup",
+  x: number,
+  y: number,
+) {
+  // MouseEvent supplies coordinates even when jsdom has no PointerEvent.
+  const event = new MouseEvent(type, {
+    bubbles: true,
+    cancelable: true,
+    button: 0,
+    clientX: x,
+    clientY: y,
   });
-  const region = document.createElement("div");
-  region.dataset.aiMiniRegion = "";
-  region.style.padding = "20px";
-  let bottom = 828;
-  vi.spyOn(region, "getBoundingClientRect").mockImplementation(
-    () => ({ x: 20, y: 48, width: 1400, height: bottom - 48 }) as DOMRect,
-  );
-  document.body.append(region);
+  Object.defineProperty(event, "pointerId", { value: 1 });
+  fireEvent(target, event);
+}
+
+describe("CSS-owned default placement", () => {
+  it("mounts without inline geometry or a storage write", () => {
+    const save = vi.spyOn(window.localStorage, "setItem");
+    const view = render(<Host />);
+    expect(inlineGeometry(view.getByTestId("mini"))).toEqual(cssOwnedGeometry);
+    expect(save).not.toHaveBeenCalled();
+    view.unmount();
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("leaves a subthreshold header click in CSS placement without saving", () => {
+    const save = vi.spyOn(window.localStorage, "setItem");
+    const view = render(<Host />);
+    const header = view.getByTestId("header");
+    pointer(header, "pointerdown", 300, 150);
+    pointer(header, "pointermove", 303, 152);
+    pointer(header, "pointerup", 303, 152);
+    expect(save).not.toHaveBeenCalled();
+    expect(inlineGeometry(view.getByTestId("mini"))).toEqual(cssOwnedGeometry);
+    view.unmount();
+    const remount = render(<Host />);
+    expect(inlineGeometry(remount.getByTestId("mini"))).toEqual(
+      cssOwnedGeometry,
+    );
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["header", { x: 270, y: 140, w: 460, h: 320 }],
+    ["resize", { x: 240, y: 120, w: 490, h: 340 }],
+  ] as const)("resolves the rendered rectangle for a %s gesture and restores it on remount", (handle, expected) => {
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+      callback(0);
+      return 0;
+    });
+    const save = vi.spyOn(window.localStorage, "setItem");
+    const view = render(<Host />);
+    const mini = view.getByTestId("mini");
+    // This is a gesture input, not evidence that CSS lays out this rectangle.
+    const measure = vi
+      .spyOn(mini, "getBoundingClientRect")
+      .mockReturnValue(new DOMRect(240, 120, 460, 320));
+    const target = view.getByTestId(handle);
+    pointer(target, "pointerdown", 300, 150);
+    expect(save).not.toHaveBeenCalled();
+    pointer(target, "pointermove", 330, 170);
+    expect(save).not.toHaveBeenCalled();
+    pointer(target, "pointerup", 330, 170);
+    expect(measure).toHaveBeenCalledOnce();
+    expect(save).toHaveBeenCalledExactlyOnceWith(
+      LOCAL_KEYS.miniWindowGeometry,
+      expect.any(String),
+    );
+    expect(
+      JSON.parse(window.localStorage.getItem(LOCAL_KEYS.miniWindowGeometry)!),
+    ).toEqual(expected);
+    const fixed = {
+      position: "fixed",
+      left: `${expected.x}px`,
+      top: `${expected.y}px`,
+      width: `${expected.w}px`,
+      height: `${expected.h}px`,
+      right: "",
+      bottom: "",
+    };
+    expect(inlineGeometry(mini)).toEqual(fixed);
+    view.unmount();
+    save.mockClear();
+    const remount = render(<Host />);
+    expect(inlineGeometry(remount.getByTestId("mini"))).toEqual(fixed);
+    expect(save).not.toHaveBeenCalled();
+  });
+});
+
+it("leaves layout changes to CSS until geometry is user-owned", () => {
+  const observe = vi.fn();
+  vi.stubGlobal("ResizeObserver", observe);
+  const save = vi.spyOn(window.localStorage, "setItem");
   const view = render(<Host />);
   const mini = view.getByTestId("mini");
-  expect(mini.style.left).toBe("900px");
-  expect(mini.style.top).toBe("208px");
-  bottom = 780;
-  act(() => notify([], {} as ResizeObserver));
-  expect(mini.style.top).toBe("160px");
-  view.unmount();
-  expect(disconnect).toHaveBeenCalledOnce();
-  window.localStorage.setItem(
-    LOCAL_KEYS.miniWindowGeometry,
-    JSON.stringify({ x: 37.5, y: 81, w: 612, h: 333 }),
-  );
-  const savedView = render(<Host />);
-  expect(savedView.getByTestId("mini").style.left).toBe("37.5px");
-  bottom = 720;
-  act(() => notify([], {} as ResizeObserver));
-  expect(savedView.getByTestId("mini").style.top).toBe("81px");
-  savedView.unmount();
-  region.remove();
+  const measure = vi.spyOn(mini, "getBoundingClientRect");
+  vi.stubGlobal("innerWidth", 320);
+  vi.stubGlobal("innerHeight", 200);
+  act(() => window.dispatchEvent(new Event("resize")));
+  expect(inlineGeometry(mini)).toEqual(cssOwnedGeometry);
+  expect(observe).not.toHaveBeenCalled();
+  expect(measure).not.toHaveBeenCalled();
+  expect(save).not.toHaveBeenCalled();
 });
 
 describe("saved mini window geometry", () => {
@@ -96,7 +184,8 @@ describe("saved mini window geometry", () => {
   ])("uses the default for %s", (_name, raw) => {
     if (raw !== null)
       window.localStorage.setItem(LOCAL_KEYS.miniWindowGeometry, raw);
-    expect(geometry()).toEqual(defaults);
+    const view = render(<Host />);
+    expect(inlineGeometry(view.getByTestId("mini"))).toEqual(cssOwnedGeometry);
   });
 
   it("preserves valid saved position and size, not the default offsets", () => {
@@ -104,12 +193,18 @@ describe("saved mini window geometry", () => {
       LOCAL_KEYS.miniWindowGeometry,
       JSON.stringify({ x: 37.5, y: 81, w: 612, h: 333 }),
     );
-    expect(geometry()).toEqual({
-      x: "37.5px",
-      y: "81px",
-      w: "612px",
-      h: "333px",
+    const save = vi.spyOn(window.localStorage, "setItem");
+    const view = render(<Host />);
+    expect(inlineGeometry(view.getByTestId("mini"))).toEqual({
+      position: "fixed",
+      left: "37.5px",
+      top: "81px",
+      width: "612px",
+      height: "333px",
+      right: "",
+      bottom: "",
     });
+    expect(save).not.toHaveBeenCalled();
   });
 
   it("reclamps saved geometry to a smaller viewport", () => {
