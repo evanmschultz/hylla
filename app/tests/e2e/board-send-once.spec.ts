@@ -34,6 +34,7 @@ const SENT = "Sent. Your reply is on the board.";
 
 test("uncertain send safety scrolls by keyboard without hiding its title", async ({
   page,
+  browserErrors,
 }, info) => {
   const key = `keyboard-safety-${info.project.name}-${Date.now().toString(36)}`;
   const card = workWrite("hylla_card_create", {
@@ -57,6 +58,9 @@ test("uncertain send safety scrolls by keyboard without hiding its title", async
   await page.route(`${BACKEND_URL}/card_comment`, (route) =>
     route.abort("failed"),
   );
+  // Chromium logs the aborted request; WebKit logs nothing, and an expected
+  // pattern that never fires does not fail the test.
+  browserErrors.expect(/^Failed to load resource: net::ERR_FAILED$/);
   try {
     await form
       .getByRole("button", { name: "Send comment", exact: true })
@@ -292,6 +296,9 @@ for (const keyboard of [false, true]) {
     await page.route(`${BACKEND_URL}/card_comment`, (route) =>
       route.abort("failed"),
     );
+    // Chromium logs the aborted request; WebKit logs nothing, and an expected
+    // pattern that never fires does not fail the test.
+    browserErrors.expect(/^Failed to load resource: net::ERR_FAILED$/);
     await send.click();
     await expect(form.getByText("No reply yet", { exact: true })).toBeVisible();
     await page.unroute(`${BACKEND_URL}/card_comment`);

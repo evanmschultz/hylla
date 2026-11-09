@@ -600,6 +600,18 @@ async fn card_change(
     let done = |action: &str, key: &str, line: String, after: &WorkNode| {
         BoardReport::new(action, line, card_json(key, after))
     };
+    let archive_report =
+        |action: &str, key: &str, mut line: String, outcome: &hylla_work::MoveOutcome| {
+            let mut result = card_json(key, &outcome.card);
+            if let Some(failed) = &outcome.queue_push_failed {
+                result["queue_push_failed"] = json!(failed);
+                line.push_str(&format!(
+                    "; what it released was not pushed, so each agent it held waits for its \
+                     next event: {failed}"
+                ));
+            }
+            BoardReport::new(action, line, result)
+        };
     Ok(match action {
         CardAction::Move {
             card: key,
@@ -614,11 +626,18 @@ async fn card_change(
             let mut result = card_json(&key, &outcome.card);
             result["actor"] = json!(outcome.actor.as_str());
             result["changed"] = json!(outcome.changed);
-            let line = if outcome.changed {
+            let mut line = if outcome.changed {
                 format!("{key} is in {column}")
             } else {
                 format!("{key} is unchanged in {column}")
             };
+            if let Some(failed) = &outcome.queue_push_failed {
+                result["queue_push_failed"] = json!(failed);
+                line.push_str(&format!(
+                    "; what it released was not pushed, so each agent it held waits for its \
+                     next event: {failed}"
+                ));
+            }
             BoardReport::new("card move", line, result)
         }
         CardAction::Pin {
@@ -642,16 +661,16 @@ async fn card_change(
             author: by,
         } => {
             let read = card(&s.work, &key).await?;
-            let after = board.archive(&read, &author(&by)?, true).await?;
-            done("card archive", &key, format!("{key} is archived"), &after)
+            let outcome = board.archive_outcome(&read, &author(&by)?, true).await?;
+            archive_report("card archive", &key, format!("{key} is archived"), &outcome)
         }
         CardAction::Restore {
             card: key,
             author: by,
         } => {
             let read = card(&s.work, &key).await?;
-            let after = board.archive(&read, &author(&by)?, false).await?;
-            done("card restore", &key, format!("{key} is restored"), &after)
+            let outcome = board.archive_outcome(&read, &author(&by)?, false).await?;
+            archive_report("card restore", &key, format!("{key} is restored"), &outcome)
         }
         CardAction::Edit {
             card: key,
@@ -718,4 +737,72 @@ async fn card_change(
             )
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use camino::Utf8PathBuf;
+    use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML};
+    use hylla_work::{DeclaredColumns, NewCard};
+
+    use super::*;
+
+    /// Named limit: `hylla board card move` keeps the person's words whoever calls it, so
+    /// a stale card names its row, its version and what the other writer did, a private
+    /// column included. `--author` is a name the caller chooses, so it cannot tell an agent
+    /// from the person, and a shell reader has `hylla board card history` anyway. This stands
+    /// until the card cli-card-history-no-reader-2026-10-31 decides that route.
+    ///
+    /// The command takes no version: its one stale read is a write landing between its
+    /// read and its move. So the stale card goes straight to the call the command makes,
+    /// and the error goes out through the printer the command's errors use.
+    #[tokio::test]
+    async fn a_card_move_on_a_stale_version_names_the_row_and_the_private_column_limit() {
+        let dir = tempfile::tempdir().expect("fixture");
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("definition"));
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8");
+        let work = WorkGraph::open_at(&path, &cascade).await.expect("work.db");
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        hylla_work::board_columns(&settings).await.expect("columns");
+        settings
+            .vocab_column_declare("secret", 99)
+            .await
+            .expect("column");
+        settings
+            .board_column_set_private("secret", true)
+            .await
+            .expect("private");
+        let cols = DeclaredColumns::new(["backlog", "secret"]).expect("columns");
+        let read = work
+            .create_card(
+                NewCard {
+                    key: "held".into(),
+                    author: author("rival").expect("name"),
+                    title: "Held".into(),
+                    column: "backlog".into(),
+                    body: "body".into(),
+                    to: Vec::new(),
+                },
+                &cols,
+            )
+            .await
+            .expect("card");
+        work.move_card(&read, author("rival").expect("name"), "secret", &cols)
+            .await
+            .expect("the other writer lands first");
+
+        let err = Board::new(&work, &settings)
+            .place_outcome(&read, &author("agent").expect("name"), "ready", None)
+            .await
+            .map(|_| ())
+            .expect_err("the card differs from what was read");
+        assert_eq!(
+            crate::failure::Failure::from_error(&anyhow::Error::from(err)).message,
+            format!(
+                "work node {} is no longer at version {}: another writer moved it to secret first",
+                read.id, read.uuid
+            )
+        );
+    }
 }

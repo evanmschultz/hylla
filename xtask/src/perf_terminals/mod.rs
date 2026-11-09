@@ -1,8 +1,11 @@
 //! `cargo xtask perf-terminals --job <job> --out <result.json> [--spec <spec.json>]
 //! [--counts 1,10,20] [--tools <dir>] [--python <exe>]`
 //!
-//! Measures a lane app as its terminal count grows. Run it through `lanes.py run <job> --`, which
-//! queues it as a heavy run and gives it the lane's environment.
+//! Measures a lane app as its terminal count grows.
+//!
+//! It launches and releases the app through `lanes.py` and finds scratch through `reap.py`, in
+//! the folder `--tools` names. This checkout ships neither, so a run refuses until it is given
+//! such a folder; a native launcher is owed (card remove-all-python-tools-2026-11-08).
 //!
 //! 1. Launches the job's app through `lanes.py app <job> --wdio`, in the background, owned by this
 //!    process: the app quits if this process dies.
@@ -47,7 +50,7 @@ use stop::Stop;
 use webdriver::WebDriver;
 use window::{Peak, Tracked};
 
-/// The lane test dir's name before its job, as `reap.py` and `lanetest.py` mint it.
+/// The test-dir prefix must match the external launcher's ownership checks.
 const TESTDIR_PREFIX: &str = "hylla-lanetest-";
 
 struct Ctx {
@@ -1228,25 +1231,6 @@ mod tests {
         assert!(launched(&lines[..1]).is_err());
     }
 
-    /// `lanes.py app` is what prints those lines; a reworded print is caught here, not at a
-    /// launch that cannot find its app.
-    #[test]
-    fn lanes_py_still_prints_what_the_run_reads() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        let lanes = std::fs::read_to_string(root.join(".claude/tools/lanes.py")).unwrap();
-        for printed in [
-            "f\"launched pid {pid} in the background, HYLLA_DATA_DIR={data};",
-            "print(f\"WebDriver: http://127.0.0.1:{env['TAURI_WEBDRIVER_PORT']}\")",
-        ] {
-            assert!(
-                lanes.contains(printed),
-                "lanes.py no longer prints {printed}"
-            );
-        }
-        let reap = std::fs::read_to_string(root.join(".claude/tools/reap.py")).unwrap();
-        assert!(reap.contains(&format!("TESTDIR_PREFIX = \"{TESTDIR_PREFIX}\"")));
-    }
-
     #[test]
     fn a_command_past_its_bound_is_ended_and_fails_loud() {
         let mut c = Command::new("/bin/sleep");
@@ -1706,9 +1690,19 @@ mod tests {
         );
     }
 
+    /// Empty external scripts let parser tests reach argument validation without running tools.
+    fn stub_root() -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        let tools = d.path().join(".claude/tools");
+        std::fs::create_dir_all(&tools).unwrap();
+        std::fs::write(tools.join("lanes.py"), "").unwrap();
+        d
+    }
+
     #[test]
     fn a_bad_command_line_is_refused_before_anything_starts() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let stub = stub_root();
+        let root = stub.path();
         let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let tmp = tempfile::tempdir().unwrap();
         let out = tmp.path().join("r.json");
@@ -1735,7 +1729,8 @@ mod tests {
 
     #[test]
     fn every_flag_lands_where_the_run_reads_it() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let stub = stub_root();
+        let root = stub.path();
         let tools = root.join(".claude/tools");
         let tmp = tempfile::tempdir().unwrap();
         let out = tmp.path().join("r.json");
@@ -2073,7 +2068,8 @@ mod tests {
     /// cleanup still releases the job, and the result is written and fails the run.
     #[test]
     fn a_run_whose_launch_fails_still_releases_and_writes_its_result() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let stub = stub_root();
+        let root = stub.path();
         let tools = root.join(".claude/tools");
         let tmp = tempfile::tempdir().unwrap();
         let out = tmp.path().join("r.json");
