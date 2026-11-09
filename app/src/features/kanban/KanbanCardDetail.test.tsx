@@ -3587,6 +3587,255 @@ describe("a comment arriving while the card is open", () => {
       }
     });
 
+    function openCachedThreadWithFoldGeometry(
+      delayedScroll = false,
+      client = props.client,
+    ) {
+      const cached = { ...withComments(...hydratedComments), questions: [] };
+      const shared = {
+        ...props,
+        client,
+        person: PERSON,
+        recipientsDefault: DEFAULT_TO,
+      };
+      const view = render(
+        <KanbanCardDetail card={cached} threadLoaded={false} {...shared} />,
+      );
+      const body = screen.getByTestId("kanban-card-body");
+      const details = screen.getByTestId("kanban-card-details");
+      const detailsText = within(details).getByText(cached.body);
+      let top = 0;
+      const total = () =>
+        (detailsText.closest("[hidden]") === null ? 2064 : 1196) +
+        (body.querySelector(`[data-entry-id="${ARRIVED.id}"]`) === null
+          ? 0
+          : 250);
+      const clamp = (value: number) =>
+        Math.max(0, Math.min(value, total() - body.clientHeight));
+      Object.defineProperties(body, {
+        clientHeight: { configurable: true, value: 385 },
+        scrollHeight: { configurable: true, get: total },
+        // jsdom has no layout: the real Details fold drives the browser's clamp.
+        scrollTop: {
+          configurable: true,
+          get: () => {
+            top = clamp(top);
+            return top;
+          },
+          set: (value: number) => {
+            top = clamp(value);
+          },
+        },
+      });
+      Object.defineProperty(entry(newest.body), "offsetHeight", {
+        configurable: true,
+        value: 700,
+      });
+      Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+        configurable: true,
+        value(this: HTMLElement) {
+          shown.push(this);
+          body.scrollTop =
+            this.dataset.entryId === ARRIVED.id
+              ? body.scrollHeight - body.clientHeight
+              : 253;
+          // Native reveals dispatch scroll too; they are not reader input.
+          if (!delayedScroll) fireEvent.scroll(body);
+        },
+      });
+      shown = [];
+      return {
+        body,
+        details,
+        ready: () =>
+          view.rerender(
+            <KanbanCardDetail card={cached} threadLoaded {...shared} />,
+          ),
+        ownArrives: () =>
+          view.rerender(
+            <KanbanCardDetail
+              card={{ ...cached, comments: [...hydratedComments, OWN] }}
+              threadLoaded
+              {...shared}
+            />,
+          ),
+        arrive: () =>
+          view.rerender(
+            <KanbanCardDetail
+              card={{ ...cached, comments: [...hydratedComments, ARRIVED] }}
+              threadLoaded
+              {...props}
+            />,
+          ),
+        readerScrollToEnd: () => {
+          body.scrollTop = body.scrollHeight - body.clientHeight;
+          fireEvent.scroll(body);
+        },
+      };
+    }
+
+    it("cancels deferred opening reveal on a reader scroll before readiness and keeps the bottom through Details shrink", () => {
+      const { body, details, ready, readerScrollToEnd } =
+        openCachedThreadWithFoldGeometry();
+      expect(body.scrollHeight).toBe(2064);
+      readerScrollToEnd();
+      expect(body.scrollTop).toBe(1679);
+
+      ready();
+
+      expect(
+        within(details).getByRole("button", { name: "Show details" }),
+      ).toBeTruthy();
+      expect(body.scrollHeight).toBe(1196);
+      expect(shown).toEqual([]);
+      expect(body.scrollTop).toBe(811);
+      expect(body.scrollTop + body.clientHeight).toBe(body.scrollHeight);
+      expect(body.querySelectorAll("[data-entry-new]")).toHaveLength(0);
+      ready();
+      expect(shown).toEqual([]);
+      expect(body.scrollTop).toBe(811);
+    });
+
+    it("a no-op dock pin cannot claim a reader's delayed scroll before readiness", () => {
+      const callbacks: (() => void)[] = [];
+      vi.stubGlobal(
+        "ResizeObserver",
+        class {
+          constructor(callback: ResizeObserverCallback) {
+            callbacks.push(() =>
+              callback([], this as unknown as ResizeObserver),
+            );
+          }
+          observe() {}
+          disconnect() {}
+        },
+      );
+      let height = 385;
+      let dockHeight = 100;
+      vi.spyOn(
+        HTMLElement.prototype,
+        "getBoundingClientRect",
+      ).mockImplementation(function (this: HTMLElement) {
+        return {
+          top: 0,
+          bottom: 0,
+          left: 0,
+          right: 0,
+          width: 0,
+          x: 0,
+          y: 0,
+          height: this.hasAttribute("data-card-dock") ? dockHeight : height,
+          toJSON() {},
+        };
+      });
+      const { body, details, ready } = openCachedThreadWithFoldGeometry(true);
+      const text = within(details).getByText(boardCard().body);
+      let top = 0;
+      const total = () =>
+        (text.closest("[hidden]") === null ? 2064 : 1196) - (dockHeight - 100);
+      const clamp = (value: number) =>
+        Math.max(0, Math.min(value, total() - height));
+      const writes: number[] = [];
+      Object.defineProperties(body, {
+        clientHeight: { configurable: true, get: () => height },
+        scrollHeight: { configurable: true, get: total },
+        scrollTop: {
+          configurable: true,
+          get: () => (top = clamp(top)),
+          set: (value: number) => {
+            top = clamp(value);
+            writes.push(top);
+          },
+        },
+      });
+      // The reader's native write precedes its queued scroll event.
+      body.scrollTop = total() - height;
+      act(() => {
+        for (const callback of callbacks) callback();
+      });
+      // A simultaneous layout change leaves the bottom at the same position.
+      height -= 85;
+      dockHeight += 85;
+      act(() => {
+        for (const callback of callbacks) callback();
+      });
+      expect(writes).toEqual([1679, 1679]);
+      fireEvent.scroll(body);
+
+      ready();
+
+      expect(shown).toEqual([]);
+      expect(body.scrollTop).toBe(811);
+      expect(body.scrollTop + body.clientHeight).toBe(body.scrollHeight);
+      ready();
+      expect(shown).toEqual([]);
+      expect(body.scrollTop).toBe(811);
+    });
+
+    it("still reveals the tall initial comment once with no reader input when its own reveal dispatches scroll", () => {
+      const { body, ready } = openCachedThreadWithFoldGeometry();
+      expect(body.scrollTop).toBe(0);
+
+      ready();
+
+      expect(shown).toEqual([entry(newest.body)]);
+      expect(body.scrollTop).toBe(253);
+      expect(body.querySelectorAll("[data-entry-new]")).toHaveLength(0);
+      expect(screen.queryByRole("button", { name: "New comment" })).toBeNull();
+      ready();
+      expect(shown).toEqual([entry(newest.body)]);
+      expect(body.scrollTop).toBe(253);
+    });
+
+    it("follows a genuine later arrival after the readiness fold without another reader scroll to repin", () => {
+      const { body, ready, arrive, readerScrollToEnd } =
+        openCachedThreadWithFoldGeometry();
+      readerScrollToEnd();
+      ready();
+      shown = [];
+
+      arrive();
+
+      expect(shown).toEqual([entry(ARRIVED.body)]);
+      expect(entry(ARRIVED.body).hasAttribute("data-entry-new")).toBe(true);
+      expect(screen.queryByRole("button", { name: "New comment" })).toBeNull();
+      expect(body.scrollTop + body.clientHeight).toBe(body.scrollHeight);
+    });
+
+    it("allows an own-comment reveal after the opening reveal's delayed scroll", async () => {
+      const frames: FrameRequestCallback[] = [];
+      vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) => {
+        frames.push(run);
+        return frames.length;
+      });
+      vi.stubGlobal("cancelAnimationFrame", vi.fn());
+      const desk = desktop({
+        hylla_card_comment: () => ({ node_id: OWN.id }),
+      });
+      const { body, ready, ownArrives } = openCachedThreadWithFoldGeometry(
+        true,
+        desk.client,
+      );
+      ready();
+      expect(shown).toEqual([entry(newest.body)]);
+      expect(body.scrollTop).toBe(253);
+      openPinnedBox();
+      fireEvent.change(screen.getByLabelText("Comment"), {
+        target: { value: OWN.body },
+      });
+      await act(async () => {
+        fireEvent.submit(screen.getByTestId("kanban-comment-form"));
+      });
+      fireEvent.scroll(body);
+      shown = [];
+      ownArrives();
+      act(() => {
+        for (const run of frames.splice(0)) run(0);
+      });
+      expect(shown).toEqual([entry(OWN.body)]);
+      expect(entry(OWN.body).hasAttribute("data-entry-new")).toBe(false);
+    });
+
     it("adopts the Details hydration baseline without replacing its body", () => {
       const { hydrate } = openLightCard();
       const details = screen.getByTestId("kanban-card-details");
@@ -3725,17 +3974,16 @@ describe("a comment arriving while the card is open", () => {
         "keydown",
         (body: HTMLElement) => fireEvent.keyDown(body, { key: "ArrowUp" }),
       ],
-    ] as const)("does not follow a true later arrival after %s, even pinned", (_kind, interact) => {
+    ] as const)("follows a true later arrival after %s when the reader repins", (_kind, interact) => {
       const { body, hydrate, arrive } = openLightCard();
       hydrate();
-      scrolledTo(body, 2000, 2400);
       interact(body);
+      scrolledTo(body, 2000, 2400);
       shown = [];
       arrive();
-      expect(shown).toEqual([]);
-      expect(entry(ARRIVED.body).hasAttribute("data-entry-new")).toBe(true);
-      fireEvent.click(screen.getByRole("button", { name: "New comment" }));
       expect(shown).toContain(entry(ARRIVED.body));
+      expect(entry(ARRIVED.body).hasAttribute("data-entry-new")).toBe(true);
+      expect(screen.queryByRole("button", { name: "New comment" })).toBeNull();
     });
 
     it("does not follow hydration when the reader is already unpinned", () => {
@@ -3838,6 +4086,149 @@ describe("a comment arriving while the card is open", () => {
     );
     expect(shown).toEqual([]);
     expect(screen.getByRole("button", { name: "New comment" })).toBeTruthy();
+  });
+
+  it.each([
+    "comment",
+    "reply",
+  ] as const)("a dock pin's delayed scroll preserves a pending %s reveal", async (action) => {
+    let height = 500;
+    let dockHeight = 100;
+    const callbacks: (() => void)[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: ResizeObserverCallback) {
+          callbacks.push(() => callback([], this as unknown as ResizeObserver));
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) => {
+      frames.push(run);
+      return frames.length;
+    });
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    const rect = (top: number, size: number) => ({
+      top,
+      bottom: top + size,
+      height: size,
+      left: 0,
+      right: 300,
+      width: 300,
+      x: 0,
+      y: top,
+      toJSON() {},
+    });
+    const bounds = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.dataset.testid === "kanban-card-body") return rect(0, height);
+        if (this.hasAttribute("data-card-dock"))
+          return rect(height, dockHeight);
+        if (this.matches("[data-question-id] h3"))
+          return rect(
+            960 - (screen.queryByTestId("kanban-card-body")?.scrollTop ?? 0),
+            40,
+          );
+        return rect(0, 0);
+      });
+    const client = vi
+      .spyOn(HTMLElement.prototype, "clientHeight", "get")
+      .mockImplementation(function (this: HTMLElement) {
+        return this.dataset.testid === "kanban-card-body" ? height : 0;
+      });
+    const scroll = vi
+      .spyOn(HTMLElement.prototype, "scrollHeight", "get")
+      .mockImplementation(function (this: HTMLElement) {
+        return this.dataset.testid === "kanban-card-body" ? 1000 : 0;
+      });
+    let resolveComment!: (value: { node_id: string }) => void;
+    let resolveReply!: (value: CardAnswerOutcome) => void;
+    const comment = vi.fn(
+      () =>
+        new Promise<{ node_id: string }>((resolve) => {
+          resolveComment = resolve;
+        }),
+    );
+    const reply = vi.fn(
+      () =>
+        new Promise<CardAnswerOutcome>((resolve) => {
+          resolveReply = resolve;
+        }),
+    );
+    const desk = desktop({
+      hylla_card_comment: comment,
+      hylla_card_answer: reply,
+    });
+    const initial =
+      action === "comment"
+        ? { ...withComments(EARLIER), questions: [] }
+        : boardCard();
+    const shared = {
+      ...props,
+      client: desk.client,
+      person: PERSON,
+      recipientsDefault: DEFAULT_TO,
+    };
+    try {
+      const view = render(<KanbanCardDetail card={initial} {...shared} />);
+      const body = screen.getByTestId("kanban-card-body");
+      body.scrollTop = 500;
+      fireEvent.scroll(body);
+      openPinnedBox();
+      fireEvent.change(
+        screen.getByLabelText(
+          action === "comment"
+            ? "Comment"
+            : "Your reply to: Which name should the release use?",
+        ),
+        {
+          target: { value: OWN.body },
+        },
+      );
+      await act(async () => {
+        fireEvent.click(
+          screen.getByRole("button", {
+            name: action === "comment" ? "Send comment" : "Send reply",
+          }),
+        );
+      });
+      expect(action === "comment" ? comment : reply).toHaveBeenCalledOnce();
+      height = 400;
+      dockHeight = 200;
+      act(() => {
+        for (const callback of callbacks) callback();
+      });
+      expect(body.scrollTop).toBe(600);
+      fireEvent.scroll(body);
+      shown = [];
+      if (action === "comment") {
+        await act(async () => resolveComment({ node_id: OWN.id }));
+        view.rerender(
+          <KanbanCardDetail
+            card={{ ...initial, comments: [EARLIER, OWN] }}
+            {...shared}
+          />,
+        );
+      } else {
+        await act(async () => resolveReply(boardOutcome));
+      }
+      act(() => {
+        for (const run of frames.splice(0)) run(0);
+      });
+      expect(shown).toContain(
+        action === "comment"
+          ? entry(OWN.body)
+          : screen.getByTestId("kanban-answer-sent"),
+      );
+    } finally {
+      bounds.mockRestore();
+      client.mockRestore();
+      scroll.mockRestore();
+    }
   });
 
   it.each([

@@ -255,6 +255,38 @@ const NO_ALIASES: Aliases = {};
 type SentReply = KanbanEntry & { intent: number };
 const NONE_SENT: Readonly<Record<string, SentReply>> = {};
 
+// Scroll events can arrive after the reveal returns, or after layout clamps it.
+const cardScrolls = new WeakMap<
+  HTMLElement,
+  { active: boolean; top: number }
+>();
+function revealInCard(
+  entry: HTMLElement | null | undefined,
+  options: ScrollIntoViewOptions,
+): void {
+  const body = entry?.closest<HTMLElement>('[data-testid="kanban-card-body"]');
+  if (body == null) return;
+  scrollInCard(body, () => entry?.scrollIntoView?.(options));
+}
+
+function scrollInCard(body: HTMLElement, change: () => void): void {
+  const previous = cardScrolls.get(body);
+  const before = body.scrollTop;
+  const own = { active: true, top: before };
+  cardScrolls.set(body, own);
+  try {
+    change();
+  } finally {
+    own.top = body.scrollTop;
+    own.active = false;
+    // A no-op must not claim a reader's queued scroll, or erase a real reveal.
+    if (own.top === before && cardScrolls.get(body) === own) {
+      if (previous === undefined) cardScrolls.delete(body);
+      else cardScrolls.set(body, previous);
+    }
+  }
+}
+
 // Readiness supplies the baseline; only an explicit fold overrides it.
 function useBaselineFold(
   baseline: boolean,
@@ -1269,7 +1301,7 @@ function focusLinkedQuestion(
   const open = item.dataset.questionOpen === "true";
   if (box === null || !open || !focusesBoxUnasked()) item.focus();
   else focusComposerBox(box);
-  item.scrollIntoView?.({ block: "center" });
+  revealInCard(item, { block: "center" });
   return true;
 }
 
@@ -1611,7 +1643,7 @@ function QuestionItem({
     const intent = sent.intent;
     const frame = requestAnimationFrame(() => {
       if (intent === bodyIntent.current)
-        sentLine.current?.scrollIntoView?.({ block: "nearest" });
+        revealInCard(sentLine.current, { block: "nearest" });
     });
     return () => cancelAnimationFrame(frame);
   }, [sent, bodyIntent]);
@@ -2268,7 +2300,7 @@ function useArrivingComments(
     const newest = came[came.length - 1];
     const author =
       card?.comments.find((c) => c.id === newest)?.author ?? "someone";
-    const follow = atEnd.current && bodyIntent.current === 0;
+    const follow = atEnd.current;
     setArrivals((was) => {
       const prior = was?.cardId === cardId ? was.fresh : NONE_FRESH;
       return {
@@ -2278,8 +2310,7 @@ function useArrivingComments(
       };
     });
     say(cardId, `New comment from ${author}.`);
-    if (follow)
-      entryIn(scroller, newest)?.scrollIntoView?.({ block: "nearest" });
+    if (follow) revealInCard(entryIn(scroller, newest), { block: "nearest" });
   }, [cardId, othersKey, scroller, threadLoaded, bodyIntent]);
   useLayoutEffect(() => {
     // A held thread's temporary notice adds room, not a reader scroll.
@@ -2302,7 +2333,7 @@ function useArrivingComments(
       el != null &&
       scroller !== null &&
       el.offsetHeight > scroller.clientHeight;
-    el?.scrollIntoView?.({ block: tall ? "start" : "center" });
+    revealInCard(el, { block: tall ? "start" : "center" });
     el?.focus({ preventScroll: true });
     setLanding(null);
   }, [landing, scroller]);
@@ -2356,7 +2387,7 @@ function useOwnCommentInView(
     frame.current = requestAnimationFrame(() => {
       frame.current = null;
       if (pending.intent === bodyIntent.current && el.isConnected)
-        el.scrollIntoView?.({ block: "nearest" });
+        revealInCard(el, { block: "nearest" });
     });
   });
   useLayoutEffect(() => {
@@ -3789,7 +3820,7 @@ export function KanbanCardDetail({
     const answer = (to: string[]) => {
       if (unavailable) return;
       pick(null, to);
-      entryIn(cardBody, entry.id)?.scrollIntoView?.({ block: "nearest" });
+      revealInCard(entryIn(cardBody, entry.id), { block: "nearest" });
     };
     return {
       unavailable,
@@ -4030,8 +4061,32 @@ export function KanbanCardDetail({
     bodyIntent.current = 0;
     if (cardBody === null) return;
     const intend = () => {
+      cardScrolls.delete(cardBody);
       bodyIntent.current += 1;
     };
+    const measure = () => ({
+      top: cardBody.scrollTop,
+      height: cardBody.clientHeight,
+      total: cardBody.scrollHeight,
+    });
+    let before = measure();
+    const onScroll = () => {
+      const now = measure();
+      const own = cardScrolls.get(cardBody);
+      const clamped = Math.max(0, Math.min(before.top, now.total - now.height));
+      const mechanical =
+        (now.height !== before.height || now.total !== before.total) &&
+        now.top === clamped;
+      if (
+        now.top !== before.top &&
+        !mechanical &&
+        own?.active !== true &&
+        now.top !== own?.top
+      )
+        intend();
+      before = now;
+    };
+    cardBody.addEventListener("scroll", onScroll, { capture: true });
     const events = ["pointerdown", "wheel", "touchstart", "keydown"] as const;
     for (const event of events)
       cardBody.addEventListener(event, intend, {
@@ -4039,6 +4094,8 @@ export function KanbanCardDetail({
         passive: true,
       });
     return () => {
+      cardBody.removeEventListener("scroll", onScroll, { capture: true });
+      cardScrolls.delete(cardBody);
       for (const event of events)
         cardBody.removeEventListener(event, intend, { capture: true });
     };
@@ -4082,7 +4139,7 @@ export function KanbanCardDetail({
     const el = entryIn(cardBody, openOn.lastComment);
     // Taller than the thread's room, from its start, so its first line shows.
     const tall = el !== null && el.offsetHeight > cardBody.clientHeight;
-    el?.scrollIntoView?.({ block: tall ? "start" : "nearest" });
+    revealInCard(el, { block: tall ? "start" : "nearest" });
   });
   useEffect(() => {
     const dock = panel?.querySelector<HTMLElement>("[data-card-dock]");
@@ -4139,11 +4196,17 @@ export function KanbanCardDetail({
           const question = heading.getBoundingClientRect();
           // Keep the question, not the end of its long thread, under the eye.
           if (question.bottom > body.bottom)
-            cardBody.scrollTop += question.bottom - body.bottom;
+            scrollInCard(cardBody, () => {
+              cardBody.scrollTop += question.bottom - body.bottom;
+            });
           else if (question.top < body.top)
-            cardBody.scrollTop += question.top - body.top;
+            scrollInCard(cardBody, () => {
+              cardBody.scrollTop += question.top - body.top;
+            });
         } else if (heading === null && before.atEnd) {
-          cardBody.scrollTop = cardBody.scrollHeight - cardBody.clientHeight;
+          scrollInCard(cardBody, () => {
+            cardBody.scrollTop = cardBody.scrollHeight - cardBody.clientHeight;
+          });
         }
       }
       before = measure();
@@ -4375,6 +4438,7 @@ export function KanbanCardDetail({
           aria-labelledby={titleId}
           data-testid="kanban-card-detail"
           data-card-id={card.id}
+          data-thread-loaded={threadLoaded}
           data-card-kind={board ? "board" : "step"}
           // Gives way to the thread and its box where the keyboard leaves too
           // little room for all of it (`phoneInputs.css`).
