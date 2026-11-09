@@ -1040,7 +1040,8 @@ pub mod run {
             host.author.clone(),
             admitted.run_id().to_owned(),
         )
-        .await?;
+        .await
+        .map_err(RuntimeError::from)?;
         let emitter = host
             .emitter(bound(bounds.emitter_capacity.value, "emitter_capacity")?)
             .await;
