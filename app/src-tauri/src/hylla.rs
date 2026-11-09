@@ -1237,17 +1237,23 @@ mod tests {
     }
 
     async fn admission_card(state: &HyllaState) -> String {
-        state.work().create_card(
-            hylla_fe_api::NewCard {
-                key: "update-admission".into(),
-                author: hylla_fe_api::Author::new("planner").expect("author"),
-                title: "Keep saved work".into(),
-                column: "ready".into(),
-                body: "A real card for the person's draft".into(),
-                to: Vec::new(),
-            },
-            &hylla_fe_api::DeclaredColumns::new(["ready"]).expect("columns"),
-        ).await.expect("card").id.to_string()
+        state
+            .work()
+            .create_card(
+                hylla_fe_api::NewCard {
+                    key: "update-admission".into(),
+                    author: hylla_fe_api::Author::new("planner").expect("author"),
+                    title: "Keep saved work".into(),
+                    column: "ready".into(),
+                    body: "A real card for the person's draft".into(),
+                    to: Vec::new(),
+                },
+                &hylla_fe_api::DeclaredColumns::new(["ready"]).expect("columns"),
+            )
+            .await
+            .expect("card")
+            .id
+            .to_string()
     }
 
     fn admission_refused<T: std::fmt::Debug>(result: Result<T, String>) {
@@ -1257,73 +1263,163 @@ mod tests {
 
     #[tokio::test]
     async fn update_admission_harness_upsert_refuses_before_mutation() {
-        use tauri::Manager;
         use crate::settings_cmds::*;
+        use tauri::Manager;
         let (app, _root) = admission_app().await;
         let state = app.state::<HyllaState>();
-        let mut profile = hylla_harness_list(state.clone()).await.expect("profiles").remove(0);
+        let mut profile = hylla_harness_list(state.clone())
+            .await
+            .expect("profiles")
+            .remove(0);
         profile.name = "update-admission-control".into();
-        hylla_harness_upsert(state.clone(), profile.clone()).await.expect("open control");
+        hylla_harness_upsert(state.clone(), profile.clone())
+            .await
+            .expect("open control");
         let before = hylla_harness_list(state.clone()).await.expect("before");
         state.requests.drain().await;
         profile.argv.push("must-not-land".into());
         let result = hylla_harness_upsert(state.clone(), profile).await;
         let after = hylla_harness_list(state.clone()).await.expect("after");
-        assert_eq!(serde_json::to_value(after).unwrap(), serde_json::to_value(before).unwrap(), "closed upsert mutated settings.db");
+        assert_eq!(
+            serde_json::to_value(after).unwrap(),
+            serde_json::to_value(before).unwrap(),
+            "closed upsert mutated settings.db"
+        );
         admission_refused(result);
     }
 
     #[tokio::test]
     async fn update_admission_harness_delete_refuses_before_mutation() {
-        use tauri::Manager;
         use crate::settings_cmds::*;
+        use tauri::Manager;
         let (app, _root) = admission_app().await;
         let state = app.state::<HyllaState>();
-        let mut profile = hylla_harness_list(state.clone()).await.expect("profiles").remove(0);
+        let mut profile = hylla_harness_list(state.clone())
+            .await
+            .expect("profiles")
+            .remove(0);
         profile.name = "update-admission-control".into();
-        hylla_harness_upsert(state.clone(), profile.clone()).await.expect("seed control");
-        assert!(hylla_harness_delete(state.clone(), profile.name.clone()).await.expect("open delete"));
-        hylla_harness_upsert(state.clone(), profile.clone()).await.expect("restore control");
+        hylla_harness_upsert(state.clone(), profile.clone())
+            .await
+            .expect("seed control");
+        assert!(hylla_harness_delete(state.clone(), profile.name.clone())
+            .await
+            .expect("open delete"));
+        hylla_harness_upsert(state.clone(), profile.clone())
+            .await
+            .expect("restore control");
         let before = hylla_harness_list(state.clone()).await.expect("before");
         state.requests.drain().await;
         let result = hylla_harness_delete(state.clone(), profile.name).await;
         let after = hylla_harness_list(state.clone()).await.expect("after");
-        assert_eq!(serde_json::to_value(after).unwrap(), serde_json::to_value(before).unwrap(), "closed delete mutated settings.db");
+        assert_eq!(
+            serde_json::to_value(after).unwrap(),
+            serde_json::to_value(before).unwrap(),
+            "closed delete mutated settings.db"
+        );
         admission_refused(result);
     }
 
     #[tokio::test]
     async fn update_admission_draft_save_refuses_before_mutation() {
-        use tauri::Manager;
         use crate::settings_cmds::*;
         use hylla_fe_api::drafts::*;
+        use tauri::Manager;
         let (app, _root) = admission_app().await;
         let state = app.state::<HyllaState>();
-        let target = DraftTargetRequest { card_id: admission_card(&state).await, question_id: None };
-        let request = DraftSaveRequest { target: target.clone(), text: "Keep these words".into(), to: Vec::new(), links: Vec::new(), base: None };
-        let DraftSaveOutcome::Saved { draft } = hylla_draft_save(state.clone(), request.clone()).await.expect("open save") else { panic!("control did not save") };
+        let target = DraftTargetRequest {
+            card_id: admission_card(&state).await,
+            question_id: None,
+        };
+        let request = DraftSaveRequest {
+            target: target.clone(),
+            text: "Keep these words".into(),
+            to: Vec::new(),
+            links: Vec::new(),
+            base: None,
+        };
+        let DraftSaveOutcome::Saved { draft } = hylla_draft_save(state.clone(), request.clone())
+            .await
+            .expect("open save")
+        else {
+            panic!("control did not save")
+        };
         state.requests.drain().await;
-        let result = hylla_draft_save(state.clone(), DraftSaveRequest { text: "must not land".into(), base: Some(draft.version), ..request }).await;
-        let kept = hylla_draft_get(state.clone(), target).await.expect("read").expect("kept");
+        let result = hylla_draft_save(
+            state.clone(),
+            DraftSaveRequest {
+                text: "must not land".into(),
+                base: Some(draft.version),
+                ..request
+            },
+        )
+        .await;
+        let kept = hylla_draft_get(state.clone(), target)
+            .await
+            .expect("read")
+            .expect("kept");
         assert_eq!(kept.text, "Keep these words", "closed save changed work.db");
         admission_refused(result);
     }
 
     #[tokio::test]
     async fn update_admission_draft_clear_refuses_before_mutation() {
-        use tauri::Manager;
         use crate::settings_cmds::*;
         use hylla_fe_api::drafts::*;
+        use tauri::Manager;
         let (app, _root) = admission_app().await;
         let state = app.state::<HyllaState>();
-        let target = DraftTargetRequest { card_id: admission_card(&state).await, question_id: None };
-        let request = DraftSaveRequest { target: target.clone(), text: "Keep these words".into(), to: Vec::new(), links: Vec::new(), base: None };
-        let DraftSaveOutcome::Saved { draft } = hylla_draft_save(state.clone(), request.clone()).await.expect("open save") else { panic!("control did not save") };
-        assert_eq!(hylla_draft_clear(state.clone(), DraftClearRequest { target: target.clone(), base: draft.version }).await.expect("open clear"), DraftClearOutcome::Cleared);
-        let DraftSaveOutcome::Saved { draft } = hylla_draft_save(state.clone(), request).await.expect("restore draft") else { panic!("control did not save") };
+        let target = DraftTargetRequest {
+            card_id: admission_card(&state).await,
+            question_id: None,
+        };
+        let request = DraftSaveRequest {
+            target: target.clone(),
+            text: "Keep these words".into(),
+            to: Vec::new(),
+            links: Vec::new(),
+            base: None,
+        };
+        let DraftSaveOutcome::Saved { draft } = hylla_draft_save(state.clone(), request.clone())
+            .await
+            .expect("open save")
+        else {
+            panic!("control did not save")
+        };
+        assert_eq!(
+            hylla_draft_clear(
+                state.clone(),
+                DraftClearRequest {
+                    target: target.clone(),
+                    base: draft.version
+                }
+            )
+            .await
+            .expect("open clear"),
+            DraftClearOutcome::Cleared
+        );
+        let DraftSaveOutcome::Saved { draft } = hylla_draft_save(state.clone(), request)
+            .await
+            .expect("restore draft")
+        else {
+            panic!("control did not save")
+        };
         state.requests.drain().await;
-        let result = hylla_draft_clear(state.clone(), DraftClearRequest { target: target.clone(), base: draft.version }).await;
-        assert!(hylla_draft_get(state.clone(), target).await.expect("read").is_some(), "closed clear removed saved words");
+        let result = hylla_draft_clear(
+            state.clone(),
+            DraftClearRequest {
+                target: target.clone(),
+                base: draft.version,
+            },
+        )
+        .await;
+        assert!(
+            hylla_draft_get(state.clone(), target)
+                .await
+                .expect("read")
+                .is_some(),
+            "closed clear removed saved words"
+        );
         admission_refused(result);
     }
 
@@ -1333,22 +1429,40 @@ mod tests {
         let (app, _root) = admission_app().await;
         let state = app.state::<HyllaState>();
         let fixture = tempfile::tempdir().expect("fixture");
-        std::fs::write(fixture.path().join("lib.rs"), "fn saved() -> i32 { 1 }\n").expect("fixture bytes");
-        let artifact = ArtifactRef::new("github.com/hylla-io/update-admission", "main").expect("artifact");
+        std::fs::write(fixture.path().join("lib.rs"), "fn saved() -> i32 { 1 }\n")
+            .expect("fixture bytes");
+        let artifact =
+            ArtifactRef::new("github.com/hylla-io/update-admission", "main").expect("artifact");
         let request = |version: &str| IngestRequest {
             repo: Utf8PathBuf::from_path_buf(fixture.path().to_path_buf()).expect("utf8"),
-            artifact: artifact.clone(), version: version.into(), artifact_type: "code".into(), prompt_profile: "default".into(), ignore: Vec::new(),
+            artifact: artifact.clone(),
+            version: version.into(),
+            artifact_type: "code".into(),
+            prompt_profile: "default".into(),
+            ignore: Vec::new(),
         };
-        hylla_ingest_start(state.clone(), request("0.0.1")).await.expect("open ingest control");
+        hylla_ingest_start(state.clone(), request("0.0.1"))
+            .await
+            .expect("open ingest control");
         let scope = Some(Scope::Artifact(artifact.clone()));
-        let before = graph_head_impl(&state, scope.clone()).await.expect("before");
+        let before = graph_head_impl(&state, scope.clone())
+            .await
+            .expect("before");
         assert!(before.node_count > 0, "control published real rows");
         state.requests.drain().await;
-        std::fs::write(fixture.path().join("lib.rs"), "fn changed() -> i32 { 2 }\n").expect("changed fixture");
+        std::fs::write(fixture.path().join("lib.rs"), "fn changed() -> i32 { 2 }\n")
+            .expect("changed fixture");
         let result = hylla_ingest_start(state.clone(), request("0.0.2")).await;
-        assert_eq!(graph_head_impl(&state, scope).await.expect("after"), before, "closed ingest changed corpus rows");
+        assert_eq!(
+            graph_head_impl(&state, scope).await.expect("after"),
+            before,
+            "closed ingest changed corpus rows"
+        );
         let error = result.expect_err("closed ingest must refuse");
-        assert!(error.to_string().contains("shutting down"), "wrong refusal: {error:?}");
+        assert!(
+            error.to_string().contains("shutting down"),
+            "wrong refusal: {error:?}"
+        );
     }
 
     #[tokio::test]
