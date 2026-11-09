@@ -11,8 +11,8 @@
 //! runs one §2.1 recipe step this way, and `gate-flakes real-app ... --filter <set> --junit <path>
 //! -- <nextest command>` the real-app tier, reading nextest's JUnit report. Each confirmed flake goes in `<run>/ledger.tsv`, with the
 //! load at its first failure and at each re-run; `gate-flakes note --run <dir>` turns the ledger
-//! into the verdict's suffix, and `gate-plan --record --flakes` writes it into the stamp, so
-//! `land.py pr` can name every flake in the pull request. `gate-flakes load <label>` prints the
+//! into the verdict's suffix, and `gate-plan --record --flakes` writes it into the stamp, so the
+//! pull request can name every flake. `gate-flakes load <label>` prints the
 //! machine's load for the recipe's log.
 
 use std::collections::BTreeMap;
@@ -1589,10 +1589,7 @@ pub fn read_ledger(run: &Path) -> Result<Vec<Flake>> {
         .filter(|l| !l.is_empty())
         .map(|l| match l.split('\t').collect::<Vec<_>>().as_slice() {
             [suite, id, kept, load]
-                if (Suite::parse(suite).is_some()
-                    || *suite == crate::tool_suites::LEDGER_SUITE)
-                    && !id.is_empty()
-                    && !load.is_empty() =>
+                if Suite::parse(suite).is_some() && !id.is_empty() && !load.is_empty() =>
             {
                 Ok(Flake {
                     suite: (*suite).to_owned(),

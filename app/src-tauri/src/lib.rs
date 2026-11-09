@@ -2229,9 +2229,8 @@ fn app_context() -> tauri::Context<tauri::Wry> {
 
 /// `HYLLA_LANE__DEV_URL`: where a dev build loads its front end from.
 ///
-/// A dev build embeds no front end, so one shared build per main commit can serve
-/// every front-end-only lane, each pointing it at its own server: those lanes
-/// compile no Rust (DL-591 item 3). A build that embeds its front end
+/// A dev build embeds no front end, so a shared binary can load each test's own
+/// server without recompiling Rust. A build that embeds its front end
 /// (`custom-protocol`, every shipped one) never reads it.
 const LANE_DEV_URL_KEY: &str = "lane.dev_url";
 
