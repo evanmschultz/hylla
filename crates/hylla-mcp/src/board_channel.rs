@@ -977,6 +977,13 @@ pub(crate) struct Watcher {
     /// tool-list check cannot consume an eligibility change.
     columns_completed: Option<hylla_settings::SettingsChangeToken>,
     eligibility_completed: Option<hylla_settings::SettingsChangeToken>,
+    /// The rows a scan's answer depends on, as the last scan found them; `None`
+    /// when a write landed during that scan, so the next tick scans again.
+    eligibility_rows: Option<hylla_settings::BoardDeliveryToken>,
+    /// The newest settings sample at which those rows were still as the last
+    /// scan found them. Every session's heartbeat moves the whole-file sample,
+    /// so a moved sample is checked against the rows before the board is read.
+    eligibility_checked: Option<hylla_settings::SettingsChangeToken>,
     work_completed: Option<i64>,
     /// How often to look for work this session is owed, as last read from the queue;
     /// `None` while no queue declares it.
@@ -1053,6 +1060,8 @@ impl Watcher {
             columns: None,
             columns_completed: None,
             eligibility_completed: None,
+            eligibility_rows: None,
+            eligibility_checked: None,
             work_completed: None,
             owed_every: None,
             owed_declared: None,
@@ -1192,13 +1201,28 @@ impl Watcher {
     {
         // Sample before reading. A commit during any read then invalidates the
         // next tick, rather than being mistaken for state already processed.
-        let settings_token = match &self.settings {
-            Some(settings) => Some(settings.change_token().await?),
-            None => None,
+        // The whole-file sample is the cheap test. Only when it moved does the
+        // tick read the rows a scan depends on, so a session's heartbeat, which
+        // moves it on every serve, costs a few small rows and no board read.
+        let (settings_token, rows) = match &self.settings {
+            Some(settings) => {
+                let token = settings.change_token().await?;
+                let rows = if Some(token) == self.eligibility_checked {
+                    None
+                } else {
+                    Some(settings.board_delivery_token().await?)
+                };
+                (Some(token), rows)
+            }
+            None => (None, None),
         };
         let work_token = self.work.data_version().await?;
         after_sample().await;
-        let settings_same = settings_token == self.eligibility_completed;
+        let settings_same = settings_token == self.eligibility_checked
+            || matches!((&rows, &self.eligibility_rows), (Some(now), Some(then)) if now == then);
+        if settings_same {
+            self.eligibility_checked = settings_token;
+        }
         if self.last.is_some()
             && settings_same
             && work_token.is_some()
@@ -1286,6 +1310,14 @@ impl Watcher {
             &mut Default::default(),
         )
         .await?;
+        // The rows are compared by content, so a write that changed them and
+        // changed them back during the scan would compare equal while the scan
+        // saw the middle state. A moved sample keeps no rows: the next tick
+        // scans again.
+        let settled = match &self.settings {
+            Some(settings) => Some(settings.change_token().await?) == settings_token,
+            None => true,
+        };
         #[cfg(test)]
         {
             self.stages_us[2] = started.elapsed().as_micros();
@@ -1305,6 +1337,14 @@ impl Watcher {
         self.view = Some(head);
         self.work_completed = work_token;
         self.eligibility_completed = settings_token;
+        self.eligibility_checked = settings_token;
+        // No rows sampled means the sample matched the last check, so the
+        // rows kept from then still hold.
+        if !settled {
+            self.eligibility_rows = None;
+        } else if rows.is_some() {
+            self.eligibility_rows = rows;
+        }
         Ok(events)
     }
 
@@ -2235,6 +2275,127 @@ mod tests {
             assert!(watcher.poll().await.expect("stable").is_empty());
             assert_eq!(watcher.read_calls, stable);
         }
+    }
+
+    /// A session's heartbeat, its own or another's, rewrites a settings row on
+    /// every serve on the machine; it changes nothing a scan reads, so the board
+    /// is not read again. A declared delivery change is read again, the control.
+    #[tokio::test]
+    async fn polling_gate_a_heartbeat_alone_reads_no_board() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let settings = polling_settings(&dir).await;
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+        let rival = hylla_settings::SettingsDb::open(&path)
+            .await
+            .expect("another session's settings");
+        card(&work, "beat", "developer", &["orchestrator"]).await;
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), Some(settings.clone()));
+        watcher.mark_connected().await.expect("first mark");
+        rival
+            .board_identity_bind("other-session", "u-other")
+            .await
+            .expect("another session binds");
+        assert_eq!(take(&mut watcher).await.len(), 1, "the card is sent");
+        assert!(take(&mut watcher).await.is_empty(), "receipt feedback");
+        let settled = watcher.read_calls;
+        assert!(take(&mut watcher).await.is_empty());
+        assert_eq!(watcher.read_calls, settled, "idle before the heartbeats");
+
+        for beat in 0..2 {
+            let before = settings.change_token().await.expect("before");
+            watcher.marked = None;
+            watcher.mark_connected().await.expect("own heartbeat");
+            rival
+                .board_identity_bind("other-session", "u-other")
+                .await
+                .expect("another session's heartbeat");
+            assert_ne!(
+                settings.change_token().await.expect("after"),
+                before,
+                "beat {beat}: the heartbeats wrote settings"
+            );
+            assert!(watcher.poll().await.expect("poll").is_empty());
+            assert_eq!(
+                watcher.read_calls, settled,
+                "beat {beat}: a heartbeat reads no board"
+            );
+            assert_eq!(
+                watcher.eligibility_checked,
+                Some(settings.change_token().await.expect("now")),
+                "beat {beat}: the next tick compares the sample alone"
+            );
+        }
+
+        rival
+            .board_delivery_set(&hylla_settings::BoardDeliverySettings {
+                skip_states: Vec::new(),
+                skip_columns: Vec::new(),
+            })
+            .await
+            .expect("a delivery change");
+        assert!(watcher.poll().await.expect("control").is_empty());
+        assert!(
+            watcher.read_calls.head > settled.head,
+            "a delivery change is read again"
+        );
+    }
+
+    /// A write that lands between the sample and the scan, and is undone before
+    /// the next tick, leaves the rows as they were; the scan may have seen the
+    /// middle state, so the next tick scans again.
+    #[tokio::test]
+    async fn polling_gate_rows_written_and_restored_during_a_scan_are_read_again() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let settings = polling_settings(&dir).await;
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+        let rival = hylla_settings::SettingsDb::open(&path)
+            .await
+            .expect("external settings");
+        card(&work, "middle", "developer", &["orchestrator"]).await;
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), Some(settings.clone()));
+        assert_eq!(take(&mut watcher).await.len(), 1, "the card is sent");
+        assert!(take(&mut watcher).await.is_empty(), "receipt feedback");
+        let rows = settings.board_delivery_token().await.expect("rows");
+        // A work write, so the interleaved tick scans rather than stopping at
+        // its sample.
+        card(&work, "moves-work", "developer", &[]).await;
+        let scans = watcher.read_calls.head;
+        assert!(
+            watcher
+                .poll_after_sample(|| async {
+                    rival
+                        .board_column_set_private("todo", true)
+                        .await
+                        .expect("hide");
+                    rival
+                        .board_column_set_private("todo", false)
+                        .await
+                        .expect("reveal");
+                })
+                .await
+                .expect("interleaved poll")
+                .is_empty()
+        );
+        assert!(
+            watcher.read_calls.head > scans,
+            "the interleaved tick scanned"
+        );
+        assert_eq!(
+            settings.board_delivery_token().await.expect("restored"),
+            rows,
+            "the rows came back"
+        );
+        let before = watcher.read_calls;
+        assert!(watcher.poll().await.expect("next tick").is_empty());
+        assert!(
+            watcher.read_calls.head > before.head,
+            "a write during the last scan is scanned again"
+        );
+        let stable = watcher.read_calls;
+        assert!(watcher.poll().await.expect("stable").is_empty());
+        assert_eq!(watcher.read_calls, stable);
     }
 
     #[tokio::test]
