@@ -15,9 +15,10 @@ use hylla_model::{
 use hylla_storage::{StorageError, WorkCardSelection};
 
 use super::{
-    Receipt, WorkEdge, WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind, WorkNodeVersion,
-    decode, receipt_from,
+    Place, Receipt, Sight, WorkEdge, WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind,
+    WorkNodeVersion, decode, receipt_from,
 };
+use crate::Reader;
 
 type QuestionWordResult = Result<(Option<String>, String), Arc<WorkError>>;
 
@@ -315,12 +316,15 @@ impl WorkHead {
 
     /// Automatic questions use current card words while open and answer-time words once answered.
     ///
-    /// Explicit questions preserve their own words.
+    /// Explicit questions preserve their own words. A reader may not see a
+    /// card version written while its column was the person's alone, so one
+    /// answered in such a version shows the card's current visible words.
     ///
     /// # Errors
     /// A missing or malformed question, card or edge.
     pub async fn card_question_words(
         &self,
+        sight: &Sight,
         question: &WorkNode,
         card: &NodeId,
     ) -> Result<(Option<String>, String), WorkError> {
@@ -336,18 +340,120 @@ impl WorkHead {
         match self.question_word_source(&question.id, card)? {
             QuestionWords::Ready(words) => Ok(words),
             QuestionWords::Historical(at) => {
-                let shown = decode(&self.storage.get_node_at(&self.scope, card, at).await?)?;
+                let row = self.storage.get_node_at(&self.scope, card, at).await?;
+                let shown = decode(&row)?;
+                if !sight.sees_place(Place::Card {
+                    column: shown.column.as_deref(),
+                }) {
+                    return self.current_question_words(card);
+                }
+                // The person wrote this text and may read it; an agent may not
+                // (DL-574 item 3).
+                if sight.reader() == Reader::Agent && self.private_era_text_at(card, at).await? {
+                    return self.current_question_words(card);
+                }
                 let (title, body) = super::card_question_text(shown.title.as_deref(), &shown.body)?;
                 Ok((Some(title), body))
             }
         }
     }
 
-    fn question_word_source(
+    /// The words an automatic question shows while its card is what the
+    /// reader sees now.
+    ///
+    /// # Errors
+    /// A missing or malformed card.
+    fn current_question_words(&self, card: &NodeId) -> Result<(Option<String>, String), WorkError> {
+        let current = self.version(card)?;
+        let (title, body) =
+            super::card_question_text(current.node.title.as_deref(), &current.node.body)?;
+        Ok((Some(title), body))
+    }
+
+    /// Whether the card's title or text, as they read at `at`, was last put
+    /// there by a write made while the card's column was the person's alone:
+    /// the write's own thread line carries the fixed words as its mark
+    /// (DL-574 item 3). The title an agent would read at `at` is exactly what
+    /// the last title-changing write put there, and the text what the last
+    /// text-changing write did, so those writes' marks decide; a write that
+    /// changed no text decides nothing.
+    ///
+    /// # Errors
+    /// Storage failure, a malformed line, or a line whose row is gone.
+    async fn private_era_text_at(&self, card: &NodeId, at: Snapshot) -> Result<bool, WorkError> {
+        let edges: Vec<Edge> = self
+            .storage
+            .edges_by_ids_at(
+                &self.scope,
+                std::slice::from_ref(card),
+                true,
+                &[WorkEdgeKind::On.as_str().to_owned()],
+                at,
+            )
+            .try_collect()
+            .await?;
+        let mut ids: Vec<NodeId> = edges.iter().map(|edge| edge.from.clone()).collect();
+        ids.sort();
+        ids.dedup();
+        let rows: Vec<Node> = self
+            .storage
+            .nodes_by_ids_at(&self.scope, &ids, at)
+            .try_collect()
+            .await?;
+        let mut seen: BTreeSet<NodeId> = BTreeSet::new();
+        // The last write at or before `at` that changed the title, and the
+        // last that changed the text, each with whether its line is marked.
+        let mut title: Option<(Snapshot, bool)> = None;
+        let mut body: Option<(Snapshot, bool)> = None;
+        let keep = |kept: &mut Option<(Snapshot, bool)>, start: Snapshot, marked: bool| {
+            // One write leaves one line; were there two, the marked one wins,
+            // so a tie never shows what a mark hides.
+            let later = kept
+                .as_ref()
+                .is_none_or(|(was, was_marked)| start > *was || (start == *was && !was_marked));
+            if later {
+                *kept = Some((start, marked));
+            }
+        };
+        for row in rows {
+            seen.insert(row.core.id.clone());
+            let start = row.version.version_start;
+            let line = decode(&row)?;
+            let Some(super::BoardChange::Edited {
+                title: changed_title,
+                body: changed_body,
+            }) = line.change
+            else {
+                continue;
+            };
+            let marked = [
+                crate::PRIVATE_TITLE_WORDS,
+                crate::PRIVATE_TITLE_AND_TEXT_WORDS,
+                crate::PRIVATE_TEXT_WORDS,
+            ]
+            .contains(&line.body.as_str());
+            if changed_title {
+                keep(&mut title, start, marked);
+            }
+            if changed_body {
+                keep(&mut body, start, marked);
+            }
+        }
+        if let Some(id) = ids.iter().find(|id| !seen.contains(*id)) {
+            return Err(WorkError::Corrupt {
+                id: id.clone(),
+                reason: "thread line has no row at the pin".to_owned(),
+            });
+        }
+        Ok(title.is_some_and(|(_, marked)| marked) || body.is_some_and(|(_, marked)| marked))
+    }
+
+    /// A question's own words, or `None` when its causing card supplies them.
+    fn explicit_question_words(
         &self,
         question: &NodeId,
         card: &NodeId,
-    ) -> Result<QuestionWords, WorkError> {
+    ) -> Result<Option<(Option<String>, String)>, WorkError> {
         let node = self.node(question)?;
         let edges = self.edges_from(question)?;
         let causes: Vec<_> = edges
@@ -361,7 +467,7 @@ impl WorkHead {
             });
         }
         if !causes.first().is_some_and(|cause| cause.to == *card) {
-            return Ok(QuestionWords::Ready((node.title, node.body)));
+            return Ok(Some((node.title, node.body)));
         }
         if !edges
             .iter()
@@ -371,6 +477,17 @@ impl WorkHead {
                 id: question.clone(),
                 reason: "automatic question is not on its causing card".into(),
             });
+        }
+        Ok(None)
+    }
+
+    fn question_word_source(
+        &self,
+        question: &NodeId,
+        card: &NodeId,
+    ) -> Result<QuestionWords, WorkError> {
+        if let Some(words) = self.explicit_question_words(question, card)? {
+            return Ok(QuestionWords::Ready(words));
         }
         let current = self.version(card)?;
         let mut answered = None;
@@ -396,7 +513,11 @@ impl WorkHead {
     }
 
     /// Prepares the discussions on only the cards this reader reaches.
-    pub async fn prepare_card_question_words(&mut self, cards: &[NodeId]) -> Result<(), WorkError> {
+    pub async fn prepare_card_question_words(
+        &mut self,
+        sight: &Sight,
+        cards: &[NodeId],
+    ) -> Result<(), WorkError> {
         let mut pairs = Vec::new();
         for card in cards {
             for question in self.sources_into(card, WorkEdgeKind::On) {
@@ -405,12 +526,13 @@ impl WorkHead {
                 }
             }
         }
-        self.prepare_question_words(&pairs).await
+        self.prepare_question_words(sight, &pairs).await
     }
 
     /// Prepares only the question/card pairs this reader will show, retaining each failure on its pair.
     pub async fn prepare_question_words(
         &mut self,
+        sight: &Sight,
         pairs: &[(NodeId, NodeId)],
     ) -> Result<(), WorkError> {
         let mut pending = Vec::new();
@@ -451,12 +573,29 @@ impl WorkHead {
                     reason: "historical batch omitted requested pairs".into(),
                 });
             }
-            for (key, row) in pending.into_iter().zip(rows) {
-                let words = row
-                    .map_err(WorkError::from)
-                    .and_then(|row| decode(&row))
-                    .and_then(|card| super::card_question_text(card.title.as_deref(), &card.body))
-                    .map(|(title, body)| (Some(title), body));
+            for ((key, row), (_, at)) in pending.into_iter().zip(rows).zip(pins) {
+                let words = match row.map_err(WorkError::from).and_then(|row| decode(&row)) {
+                    Err(error) => Err(error),
+                    Ok(shown) => {
+                        if !sight.sees_place(Place::Card {
+                            column: shown.column.as_deref(),
+                        }) {
+                            self.current_question_words(&key.1)
+                        } else if sight.reader() == Reader::Agent {
+                            match self.private_era_text_at(&key.1, at).await {
+                                Ok(true) => self.current_question_words(&key.1),
+                                Ok(false) => {
+                                    super::card_question_text(shown.title.as_deref(), &shown.body)
+                                        .map(|(title, body)| (Some(title), body))
+                                }
+                                Err(error) => Err(error),
+                            }
+                        } else {
+                            super::card_question_text(shown.title.as_deref(), &shown.body)
+                                .map(|(title, body)| (Some(title), body))
+                        }
+                    }
+                };
                 self.question_words.insert(key, words.map_err(Arc::new));
             }
         }
@@ -1148,6 +1287,32 @@ impl WorkGraph {
             Some(question) => self.edge_target_at(&question, WorkEdgeKind::On, at).await,
             None => Ok(None),
         }
+    }
+
+    /// The card whose column decides who sees node `id` at a pin, from edges
+    /// alone: the card itself, the card an entry hangs on, or the card of what a
+    /// file or receipt hangs on. `None` for a node on no card.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub async fn holding_card_at(
+        &self,
+        id: &NodeId,
+        at: Snapshot,
+    ) -> Result<Option<NodeId>, WorkError> {
+        let through = match WorkNodeKind::of_id(id) {
+            Some(WorkNodeKind::Card) => return Ok(Some(id.clone())),
+            Some(WorkNodeKind::Attachment) => WorkEdgeKind::AttachedTo,
+            Some(WorkNodeKind::Receipt) => WorkEdgeKind::ReceiptOf,
+            _ => return self.entry_card_at(id, at).await,
+        };
+        let Some(on) = self.edge_target_at(id, through, at).await? else {
+            return Ok(None);
+        };
+        if WorkNodeKind::of_id(&on) == Some(WorkNodeKind::Card) {
+            return Ok(Some(on));
+        }
+        self.entry_card_at(&on, at).await
     }
 
     async fn edge_target_at(

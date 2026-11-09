@@ -112,12 +112,8 @@ pub fn declared_scratch_root(root: &Path) -> Option<PathBuf> {
 }
 
 /// A push must not create checkout or build state outside declared scratch.
-pub fn scratch_parent(root: &Path) -> Result<PathBuf> {
-    let script = root.join(crate::act::REAP_TOOL);
-    if !script.is_file() {
-        bail!("scratch resolver is missing: {}", script.display());
-    }
-    crate::act::target_lock_dir(Path::new("python3"), root)
+pub fn scratch_parent(_root: &Path) -> Result<PathBuf> {
+    crate::scratch::root()
 }
 
 /// A detached worktree of one commit, removed on drop — on success, on error and on panic.
@@ -194,9 +190,9 @@ impl Drop for CleanCheckout {
 /// In the pusher's target dir, this checkout's unchanged files are older than the pusher's own
 /// builds, so an uncommitted edit built there would pass here.
 ///
-/// WHY a `hylla-` name: `reap.py sweep` reclaims an idle `hylla-*` dir under the scratch root and
-/// keeps one whose [`LEASE_FILE`] names a live pid, so the push leases it for its duration and the
-/// sweep reclaims it once pushes stop. Cargo has no target GC, so without that it only grows.
+/// WHY a lease: a cleanup of the scratch root must keep a dir whose [`LEASE_FILE`] names a live
+/// pid, so the push leases it for its duration. Cargo has no target GC, so the dir only grows
+/// until its owner runs `cargo clean` on it.
 pub const REUSED_DIR: &str = "hylla-prepush";
 /// Held while a push uses [`REUSED_DIR`]. A push that finds it held takes a temporary checkout
 /// rather than wait: that is correct, only colder. A file beside the dir, never inside it: the
@@ -205,7 +201,7 @@ pub const REUSED_DIR: &str = "hylla-prepush";
 pub const REUSED_LOCK: &str = "hylla-prepush.lock";
 /// The worktree inside [`REUSED_DIR`].
 const CHECKOUT: &str = "checkout";
-/// `reap.py`'s lease: a dir holding one that names a live pid is kept by every deleting path.
+/// The lease: a dir holding one that names a live pid is in use and must not be deleted.
 pub const LEASE_FILE: &str = ".hylla-lease";
 
 pub struct ReusedCheckout {
@@ -463,12 +459,17 @@ pub fn run(root: &Path) -> Result<()> {
 }
 
 fn run_input(root: &Path, input: &str) -> Result<()> {
+    run_input_at(root, input, || scratch_parent(root))
+}
+
+/// [`run_input`] with the scratch root from `scratch`, read only once a push needs it.
+fn run_input_at(root: &Path, input: &str, scratch: impl FnOnce() -> Result<PathBuf>) -> Result<()> {
     let pushes = parse_refs(input)?;
     if pushes.is_empty() {
         println!("pre-push: only deletions; nothing to check");
         return Ok(());
     }
-    let parent = scratch_parent(root)?;
+    let parent = scratch()?;
     let reused = match ReusedCheckout::take(&parent) {
         Ok(Some(r)) => Some(r),
         Ok(None) => {
@@ -1064,160 +1065,28 @@ mod tests {
         drop(push);
     }
 
-    /// The reused checkout and its build dirs are reclaimable scratch: the real `reap.py sweep`,
-    /// with no idle window, keeps them while a push leases them and deletes them once it ends.
-    #[cfg(unix)]
+    /// A scratch root that is undeclared or refused stops the push before any checkout, lock or
+    /// lease is made, and its reason reaches the error.
     #[test]
-    fn the_sweep_keeps_the_reused_checkout_during_a_push_and_reclaims_it_after() {
-        let d = tempfile::tempdir().unwrap();
-        let bounds = d.path().canonicalize().unwrap();
-        let root = bounds.join("scratch");
-        std::fs::create_dir(&root).unwrap();
-        std::fs::write(root.join(".hylla-scratch-root"), root.display().to_string()).unwrap();
-        let tools = Path::new(crate::test_package_dir())
-            .parent()
-            .unwrap()
-            .join(".claude/tools");
-        let script = "import json, sys\n\
-             sys.path.insert(0, sys.argv[1])\n\
-             import reap\n\
-             root = sys.argv[2]\n\
-             r = reap.sweep(root=root, repo=root, lsof=lambda: 'p1\\n', \
-             registry=root + '/no-registry.json', hold_worktrees_lock=False)\n\
-             print(json.dumps({'deleted': [p for p, _, _ in r['deleted']], \
-             'kept': [p + ': ' + w for p, w in r['kept']], 'failed': r['failed']}))\n";
-        let sweep = || -> serde_json::Value {
-            let out = Command::new("python3")
-                .args(["-B", "-c", script])
-                .arg(&tools)
-                .arg(&root)
-                .env("CASCADE_SCRATCH_ROOT", &root)
-                .env("CASCADE_REAP_CONFINE_ROOT", &bounds)
-                .env("CASCADE_REAP_IDLE_HOURS", "0")
-                .env_remove("CASCADE_SESSION_SCRATCH_ROOT")
-                .env_remove("CASCADE_SCRATCH_REQUIRE_MOUNT")
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "{out:?}");
-            serde_json::from_slice(&out.stdout).unwrap()
-        };
-        let dir = root.join(REUSED_DIR);
-        let dir_s = dir.display().to_string();
-
-        let push = ReusedCheckout::take(&root).unwrap().unwrap();
-        std::fs::create_dir_all(push.target().join("debug")).unwrap();
-        std::fs::create_dir_all(push.path()).unwrap();
-        let during = sweep();
-        assert!(
-            dir.is_dir(),
-            "the sweep deleted a checkout a push holds: {during}"
-        );
-        assert!(
-            during["kept"].as_array().unwrap().iter().any(|k| k
-                .as_str()
-                .is_some_and(|k| k.starts_with(&format!("{dir_s}: leased")))),
-            "{during}"
-        );
-
-        drop(push);
-        let after = sweep();
-        assert_eq!(after["deleted"], serde_json::json!([dir_s]), "{after}");
-        assert!(!dir.exists());
-        assert!(
-            root.join(REUSED_LOCK).is_file(),
-            "the lock file must survive every sweep"
-        );
-    }
-
-    #[test]
-    fn scratch_parent_rejects_a_missing_resolver() {
-        let d = tempfile::tempdir().unwrap();
-        let input = format!("refs/heads/x {} refs/heads/x {Z}\n", "a".repeat(40));
-        let error =
-            run_input(d.path(), &input).expect_err("undeclared scratch must not use temp storage");
-        assert_eq!(
-            error.to_string(),
-            format!(
-                "scratch resolver is missing: {}",
-                d.path().join(crate::act::REAP_TOOL).display()
-            )
-        );
-        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0);
-    }
-
-    fn resolver_fixture(root: &Path, body: &str) {
-        let tools = root.join(".claude/tools");
-        std::fs::create_dir_all(&tools).unwrap();
-        std::fs::write(tools.join("reap.py"), body).unwrap();
-    }
-
-    #[test]
-    fn scratch_rejection_preserves_the_resolver_error_before_checkout_creation() {
-        let d = tempfile::tempdir().unwrap();
-        resolver_fixture(
-            d.path(),
-            "import sys\nsys.stderr.write('CASCADE_SCRATCH_ROOT: marker mismatch; refusing')\nsys.exit(7)\n",
-        );
-        let input = format!("refs/heads/x {} refs/heads/x {Z}\n", "b".repeat(40));
-        let error = run_input(d.path(), &input).unwrap_err();
-        assert!(
-            format!("{error:#}").contains("CASCADE_SCRATCH_ROOT: marker mismatch; refusing"),
-            "{error:#}"
-        );
-        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1);
-        assert!(!d.path().join(REUSED_DIR).exists());
-        assert!(!d.path().join(REUSED_LOCK).exists());
-    }
-
-    #[test]
-    fn scratch_resolver_rejects_invalid_success_output() {
-        for output in ["", "relative", "/nonexistent-hylla-scratch-root", "\\xff"] {
+    fn a_refused_scratch_root_stops_the_push_before_any_checkout() {
+        let unmarked = tempfile::tempdir().unwrap();
+        for (raw, want) in [
+            (None, "CASCADE_SCRATCH_ROOT is not declared"),
+            (
+                Some(unmarked.path().as_os_str().to_owned()),
+                ".hylla-scratch-root",
+            ),
+        ] {
             let d = tempfile::tempdir().unwrap();
-            resolver_fixture(
-                d.path(),
-                &format!("import sys\nsys.stdout.buffer.write(b'{output}')\n"),
-            );
-            let input = format!("refs/heads/x {} refs/heads/x {Z}\n", "c".repeat(40));
-            let error = run_input(d.path(), &input).expect_err("invalid root must reject the push");
-            let expected = if output == "\\xff" {
-                "non-UTF-8"
-            } else {
-                "not an existing absolute directory"
-            };
-            assert!(
-                format!("{error:#}").contains(expected),
-                "{output:?}: {error:#}"
-            );
-            assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1);
-            assert!(!d.path().join(REUSED_LOCK).exists());
+            let input = format!("refs/heads/x {} refs/heads/x {Z}\n", "a".repeat(40));
+            let error = run_input_at(d.path(), &input, || {
+                crate::scratch::root_from(raw.as_deref(), None)
+            })
+            .expect_err("a refused root must reject the push");
+            assert!(format!("{error:#}").contains(want), "{error:#}");
+            assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0);
+            assert!(!unmarked.path().join(REUSED_DIR).exists());
+            assert!(!unmarked.path().join(REUSED_LOCK).exists());
         }
-    }
-
-    #[test]
-    fn scratch_resolver_uses_the_real_marker_validation() {
-        let fixture = tempfile::tempdir().unwrap();
-        let scratch_guard = tempfile::tempdir().unwrap();
-        let scratch = scratch_guard.path().canonicalize().unwrap();
-        let real = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .join(".claude/tools/reap.py");
-        let body = format!(
-            "import os, runpy\nos.environ['CASCADE_SCRATCH_ROOT'] = {}\nos.environ['CASCADE_SCRATCH_REQUIRE_MOUNT'] = '0'\nrunpy.run_path({}, run_name='__main__')\n",
-            serde_json::to_string(scratch.to_str().unwrap()).unwrap(),
-            serde_json::to_string(real.to_str().unwrap()).unwrap()
-        );
-        resolver_fixture(fixture.path(), &body);
-        let error = scratch_parent(fixture.path()).unwrap_err();
-        assert!(
-            format!("{error:#}").contains(".hylla-scratch-root"),
-            "{error:#}"
-        );
-        std::fs::write(
-            scratch.join(".hylla-scratch-root"),
-            scratch.to_str().unwrap(),
-        )
-        .unwrap();
-        assert_eq!(scratch_parent(fixture.path()).unwrap(), scratch);
     }
 }

@@ -709,8 +709,8 @@ mod tests {
         }
     }
 
-    /// The lane builds `lanes.py app` makes and the ones the Tauri suites wrap
-    /// (`background::launch`).
+    /// Lane and suite wrapper identities must suppress activation even when
+    /// the wrapped binary was compiled with the real app's identifier.
     const UNSEEN: [&str; 3] = [LANE, "app.hylla.test.shared", "app.hylla.test.bg-49651"];
 
     #[test]

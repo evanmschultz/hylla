@@ -1275,3 +1275,182 @@ fn a_directory_the_suite_did_not_make_is_never_replaced() {
         "someone's"
     );
 }
+
+/// The bundle id the park-loop tests hand the hook.
+const PARK_BUNDLE: &str = "app.hylla.test.bg-park-0";
+
+/// A window hook in `dir` that records each call's `$1 $2` as a line of
+/// `dir/calls`, then runs the shell in `then`, where `$n` is this call's count.
+#[cfg(unix)]
+fn park_hook_script(dir: &Path, then: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let hook = dir.join("hook");
+    let body = format!(
+        "#!/bin/sh\nhere=$(dirname \"$0\")\necho \"$1 $2\" >> \"$here/calls\"\n\
+         n=$(wc -l < \"$here/calls\" | tr -d ' ')\n{then}\n"
+    );
+    std::fs::write(&hook, body).expect("write the hook");
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    hook
+}
+
+/// Every call the hook in `dir` recorded, in order.
+fn park_calls(dir: &Path) -> Vec<String> {
+    std::fs::read_to_string(dir.join("calls"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Runs `background::park_loop` for pid 4242 on a thread of its own, polling
+/// every 10ms; its log arrives on the channel once it returns.
+fn spawn_park_loop(
+    hook: PathBuf,
+    alive: impl Fn() -> bool + Send + 'static,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> std::sync::mpsc::Receiver<std::io::Result<String>> {
+    let (done, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut log = Vec::new();
+        let every = std::time::Duration::from_millis(10);
+        let ran = background::park_loop(&hook, 4242, PARK_BUNDLE, alive, &stop, every, &mut log);
+        // The receiver is gone only once its test has already failed.
+        let _ = done.send(ran.map(|()| String::from_utf8_lossy(&log).into_owned()));
+    });
+    ended
+}
+
+/// The loop's log, failing the test unless it returns within one hook call
+/// and a margin.
+fn park_loop_log(ended: &std::sync::mpsc::Receiver<std::io::Result<String>>) -> String {
+    let bound = background::HOOK_TIMEOUT + std::time::Duration::from_secs(5);
+    ended
+        .recv_timeout(bound)
+        .unwrap_or_else(|e| panic!("the park loop did not return within {bound:?}: {e}"))
+        .expect("the park loop's log")
+}
+
+/// While the app lives, the parker calls the hook again and again with that
+/// app's pid and bundle id and nothing else, logs each move the hook prints,
+/// takes "no window yet" as no failure, and returns once the app is gone.
+#[cfg(unix)]
+#[test]
+fn the_parker_calls_the_hook_for_its_own_app_while_it_lives() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let at = dir.path().to_path_buf();
+    let hook = park_hook_script(
+        &at,
+        &format!(
+            "if [ \"$n\" -le 1 ]; then exit {}; fi\necho \"moved window $n to D\"",
+            background::HOOK_NO_WINDOW
+        ),
+    );
+    let seen = at.clone();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let ended = spawn_park_loop(hook, move || park_calls(&seen).len() < 4, stop);
+    let log = park_loop_log(&ended);
+    let calls = park_calls(&at);
+    assert_eq!(calls.len(), 4, "{calls:?}\n{log}");
+    let want = format!("4242 {PARK_BUNDLE}");
+    assert!(calls.iter().all(|c| *c == want), "{calls:?}");
+    assert!(
+        !log.contains("NOT PARKED"),
+        "no window yet read as a failure:\n{log}"
+    );
+    for n in 2..=4 {
+        assert!(
+            log.contains(&format!("moved window {n} to D")),
+            "move {n} not logged:\n{log}"
+        );
+    }
+}
+
+/// A stop ends the parker while its app still runs, so ending a launch never
+/// leaves a thread calling the hook.
+#[cfg(unix)]
+#[test]
+fn the_parker_ends_when_stopped() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let hook = park_hook_script(dir.path(), "exit 0");
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let ended = spawn_park_loop(hook, || true, std::sync::Arc::clone(&stop));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while park_calls(dir.path()).len() < 2 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the hook was not called twice"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    stop.store(true, Ordering::Relaxed);
+    park_loop_log(&ended);
+}
+
+/// A failing hook is said once as `NOT PARKED`, however many calls fail the
+/// same way, the parker keeps calling, and it says when calls succeed again:
+/// the log shows every outage without a line per poll.
+#[cfg(unix)]
+#[test]
+fn a_failing_hook_is_said_once_and_the_parker_keeps_calling() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let at = dir.path().to_path_buf();
+    let hook = park_hook_script(
+        &at,
+        "if [ \"$n\" -le 3 ]; then echo 'the window manager is not answering' >&2; exit 3; fi",
+    );
+    let seen = at.clone();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let ended = spawn_park_loop(hook, move || park_calls(&seen).len() < 6, stop);
+    let log = park_loop_log(&ended);
+    assert_eq!(
+        park_calls(&at).len(),
+        6,
+        "the parker stopped calling:\n{log}"
+    );
+    assert_eq!(log.matches("NOT PARKED").count(), 1, "{log}");
+    assert!(
+        log.contains("exited 3") && log.contains("the window manager is not answering"),
+        "{log}"
+    );
+    assert_eq!(log.matches("recovered").count(), 1, "{log}");
+    assert!(
+        log.find("NOT PARKED") < log.find("recovered"),
+        "recovered before the failure:\n{log}"
+    );
+}
+
+/// Only an absolute path to an executable file is a declared hook; an unset or
+/// empty value is none. Anything else is refused, naming the variable, so a
+/// hook that cannot run never reads as nothing declared.
+#[cfg(unix)]
+#[test]
+fn only_an_executable_absolute_path_is_a_declared_hook() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().expect("tempdir");
+    assert_eq!(background::park_hook(None), Ok(None));
+    assert_eq!(
+        background::park_hook(Some(std::ffi::OsStr::new(""))),
+        Ok(None)
+    );
+    let hook = park_hook_script(dir.path(), "exit 0");
+    assert_eq!(
+        background::park_hook(Some(hook.as_os_str())),
+        Ok(Some(hook.clone()))
+    );
+    let plain = dir.path().join("plain");
+    std::fs::write(&plain, "#!/bin/sh\n").expect("write a plain file");
+    std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+    for refused in [
+        PathBuf::from("hook"),
+        plain,
+        dir.path().join("missing"),
+        dir.path().to_path_buf(),
+    ] {
+        let Err(why) = background::park_hook(Some(refused.as_os_str())) else {
+            panic!("{} passed as a hook", refused.display());
+        };
+        assert!(why.contains(background::PARK_HOOK_VAR), "{why}");
+    }
+}
