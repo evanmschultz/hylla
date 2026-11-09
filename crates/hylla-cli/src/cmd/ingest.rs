@@ -106,10 +106,13 @@ pub struct AbandonArgs {
 /// as a non-zero exit; a no-op never reads as a rescue.
 pub async fn abandon(env: &common::HostEnv, args: AbandonArgs, json: bool) -> anyhow::Result<()> {
     let (dirs, cascade, embedding_dim) = common::resolve_dirs_and_embedding_dim(env).await?;
+    let admission = common::resolve_root_admission(&cascade)?;
     let write_contention = common::resolve_write_contention(&cascade)?;
     let vector_index = common::resolve_vector_index(&cascade)?;
     let storage = common::open_corpus_storage_at_dim(
+        &dirs.root,
         &dirs.corpus_db,
+        admission,
         embedding_dim.as_ref(),
         write_contention,
         vector_index,
@@ -451,10 +454,13 @@ pub async fn run(env: &common::HostEnv, args: IngestArgs) -> anyhow::Result<Inge
         .await
         .context("read the declared ingest skip list")?;
     drop(settings);
+    let admission = common::resolve_root_admission(&cascade)?;
     let write_contention = common::resolve_write_contention(&cascade)?;
     let vector_index = common::resolve_vector_index(&cascade)?;
     let storage = common::open_corpus_storage_at_dim(
+        &dirs.root,
         &dirs.corpus_db,
+        admission,
         embedding_dim.as_ref(),
         write_contention,
         vector_index,
@@ -1081,8 +1087,12 @@ mod tests {
             common::resolve_write_contention(&cascade).expect("declared contention policy");
         let vector_index =
             common::resolve_vector_index(&cascade).expect("declared search.vector index");
+        let admission =
+            common::resolve_root_admission(&cascade).expect("declared root admission wait");
         common::open_corpus_storage_at_dim(
+            &dirs.root,
             &dirs.corpus_db,
+            admission,
             embedding_dim.as_ref(),
             write_contention,
             vector_index,
