@@ -43,6 +43,10 @@ DENIED = [
     "rg -l x | xargs rg -rn y",
     "(rg -rn x .)",
     "rg -n x . & rg -rl y .",
+    # A pattern word comes first: the cluster after it is still rg's.
+    "rg -e a -rn b .",
+    "rg --regexp a -rn b .",
+    "rg --regexp=a -rn b .",
 ]
 
 ALLOWED = [
@@ -53,6 +57,16 @@ ALLOWED = [
     "rg -l pattern .",
     'echo "rg -rn is wrong"',  # naming it is not running it
     "R=rg; $R -n x .",
+    # A word after -e/--regexp (and their glued, = and post-- forms) is a
+    # PATTERN, never a flag: the muscle-memory cluster shape is a pattern.
+    'rg -l -e "-realapp" .',
+    "rg --regexp=-r x",
+    "rg -e -r x .",
+    "rg -e-realapp .",
+    "rg -- -r .",
+    "rg -- -rn .",  # after --, the first word is the pattern: data, never a flag
+    "rg --regexp -realapp .",  # the separate --regexp pattern word
+    "rg -e a -r b .",  # a deliberate replace after a pattern
     # Another command's flags on the same line are not rg's.
     "rg -n x .; rm -rf /tmp/y",
     "rg -n x .\nrm -rf /tmp/y",

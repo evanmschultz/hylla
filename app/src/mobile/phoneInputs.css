@@ -387,6 +387,34 @@ html[data-keyboard="open"] [data-card-tight] [data-card-action-label] {
  * visual viewport, so the media orientation is the screen's, keyboard or not.
  */
 @media (orientation: landscape) {
+  /* The kept editor retains focus; the warning owns the short visible strip. */
+  [data-phone-send-warning] [data-composer-body] {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  [data-phone-send-warning] [data-composer-head] {
+    padding-right: 15rem;
+  }
+
+  [data-phone-send-warning] [data-composer-head] label,
+  [data-phone-send-warning] [data-fold-controls] {
+    display: none;
+  }
+
+  [data-phone-send-warning] [data-composer-to-summary] {
+    display: flex;
+  }
+
+  [data-phone-send-warning] [data-composer-alerts] {
+    max-height: none;
+  }
+}
+
+@media (orientation: landscape) {
 @container card-panel (max-height: 260px) {
   html[data-keyboard="open"] [data-card-panel] [data-slot="card-header"] {
     position: absolute;
@@ -476,6 +504,16 @@ html[data-keyboard="open"] [data-card-tight] [data-card-action-label] {
  * sight.
  */
 @container card-panel (max-height: 20rem) {
+  /* Empty space yields before a kept warning, editor or touch target. */
+  html:not([data-keyboard="open"]) [data-card-panel] [data-composer]:has([data-composer-uncertain]),
+  html:not([data-keyboard="open"]) [data-card-panel] [data-composer]:has([data-composer-uncertain]) [data-composer-body] {
+    row-gap: calc(var(--spacing) / 2);
+  }
+
+  html:not([data-keyboard="open"]) [data-card-panel] [data-composer-safety]:has([data-composer-long-reason]) {
+    --composer-safety-room: 1lh !important;
+  }
+
   html:not([data-keyboard="open"])
     [data-card-panel]
     [data-testid="kanban-card-body"] {

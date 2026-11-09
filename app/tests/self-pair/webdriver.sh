@@ -1,6 +1,6 @@
 # shellcheck shell=bash
-# Sourced by self-pair.sh, never run: how it calls a Tauri command from outside
-# the app, through its embedded WebDriver server.
+# Source this helper to invoke a Tauri command through an owned test app's
+# embedded WebDriver server, without changing focus.
 
 wd_invoke() { # wd_invoke <port> <session-id> <command-name> [<args-json>]
   local port=$1 sid=$2 cmd=$3 args=${4-} body

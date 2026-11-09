@@ -21515,3 +21515,192 @@ Broken if: a stale detail line is cited over a DL on a question the DL rules; an
 3. **Until:** move to 1.14.1 or newer once it is 72 hours old, no earlier than `2026-11-05T18:53:51.122336Z` (its crates.io `created_at` plus 72 h), checked for yanks and RUSTSEC first.
 
 Broken if: either Tauri lockfile holds a yanked `async-executor`; 1.13.3 stays after a newer release passes the 72-hour rule; this step back is repeated for another crate without its own entry.
+
+## DL-746 · PROJECTS OWN THEIR NESTED WORLD; HYLLA'S LOOK STAYS THE DEFAULT; APPLETS, PROTOTYPES INCLUDED, ARE PINNED; ONE BOARD PER PROJECT; OPENUI IS ADOPTED; A BOTTOM-RIGHT HELPER; iOS INCLUDED (dev-ruled 2026-10-29 and 2026-11-03, recorded 2026-11-03, cards q-openui-layout-2026-10-29 Q1, q-navdemo-rev3-2026-10-29, q-four-lanes-keep-or-drop-2026-11-03: "our ui is good, we just need to fix some nav things, particularly the side bar"; "I WANT the general look and feel of hylla as it is to be the default"; "we have decided on using openui")
+
+He answered items 1-7 from stills: "it is hard to tell witought being about to interact with it".
+A live demo may correct them.
+
+1. **Project picker with trees.** One picker holds projects, nested sub-projects and branches. It
+   sits above the sidebar, keeps the chosen path visible when closed, and works the same on iPhone
+   and iPad.
+2. **A project owns its terminals, spaces, applets, file picker and source control, "nested to
+   branches".** They stay in the current bottom rail, scoped to the chosen project and branch. Spaces
+   stay as today; projects add levels and do not rename spaces.
+3. **Applets may stand alone and are pinned by the user.** A project's Applets section never fills
+   itself. A picker lists all the user's applets to pin from. Prototypes are applets: "the applets
+   and the prototypes (as applets) in the projects". Pinning grants no source access (DL-665).
+   "we don't ship applets with hylla"; examples and templates live in the repo.
+4. **One board per project, with a setting allowing links to other projects' cards.** No merged
+   board. Branches are a field on one board (DL-758 item 1). A link grants no access (DL-752 item 6),
+   and every agent stays inside its lagom reach (DL-758 item 2). Agent search of other boards,
+   temporary pass-down to a child agent and temporary MCP access sit on DECIDE before release.
+5. **Hylla's current look stays the default.** No redesign. The work is navigation fixes, the sidebar
+   most of all, plus projects, nesting and applets.
+6. **OpenUI is adopted as how users change look and feel, through MCP and tools, iOS included.**
+   The default stays today's look. OpenUI renders bundled components only; a user change is a
+   validated document, and each host function it may call is a declared, reviewed action. On iOS,
+   host UI changes stay validated data and mostly CSS; applets are isolated HTML5/JavaScript
+   packages under App Store guideline 4.7. OpenUI changes need the connected host (DL-749 item 4).
+   The exact package and pin follow DL-357, DL-382's written justification and the 72-hour rule.
+7. **An in-app AI helper, bottom-right by default,** for settings, learning the app and updating the
+   user's UI, on a plain API with Hylla's tools and prompts or a stripped Claude Code. No route is
+   chosen here. It sits flush to the corner. DL-403 item 8 governs shipped builds until he rules.
+8. **Live markup belongs to the applet engine, not to any one view.** A user marks up an element of
+   a running demo and sends a comment linked to a card or as a new card. The chosen agents get what
+   they need about the element, "like id", plus the screen grab. The same mechanism can be switched
+   on for the whole app through MCP or settings, and on iOS "if appstore allows it".
+9. **The board card's corner is the maximum rounding anywhere; no colour or similar value is
+   hard-coded.** "those are ALWAYS the themes the user picks".
+10. DL-749, DL-751, DL-752 and DL-758 win where they speak. DL-294, DL-419 item 1, DL-403 item 11,
+    DL-438 item 6 and DL-643 stand.
+11. **Not decided here:** where the project record lives; tree order and what differs per branch; a
+    board per sub-project; the link setting's default; the helper's route and whether it ships
+    visible; OpenUI's exact package and pin; the applet host; the exact iOS gate set and any Apple
+    discussion; the markup design.
+12. **Sequence:** "the priorities stand. But we can get everything ready and planned so we can hit the
+    ground running as soon as we have the priorities done!" The build waits for DL-755 item 3's board
+    and ingest work; planning goes on now.
+
+Broken if: a project's applet list fills itself; a link or pin grants access or copies content; a
+redesign replaces today's default look; a corner exceeds the board card's or a colour bypasses the
+theme; an OpenUI change happens offline or calls an undeclared host action; markup is wired per
+surface; the helper ships visible with no ruling on DL-403 item 8.
+
+## DL-758 · ONE BOARD PER PROJECT WITH A BRANCH FIELD, LAGOM-GATED FOR EVERY AGENT; AUDIT DOTS ARE RUNS; `relies_on` EVERYWHERE; CONSUMER TESTS BEFORE MERGE BY DEFAULT; WIDEN REACHES DECLARED PROJECTS (dev-ruled 2026-11-03, card q-planning-batch-1-2026-10-31: "one, but we lagom gate agents through the hylla workflows and so on so agents one one branch don't get search results from another!"; "yes, but, remember, lagom gating of agents however the user configs it. that even goes for orchs and so on!")
+
+1. **A project keeps one board; each card names its branch.** Moving a card to another branch changes
+   that one field; its address and links stay. Each branch keeps its board home as a filter. The
+   compiled word "main" becomes a declared list. DL-403's board per project and DL-534's hidden
+   siblings stand. The merge-back tool (DL-419) stays owed.
+2. **Every agent, the project's top agent included, sees only what its user-declared lagom reach
+   allows,** on every read: search, Widen, key, children, links and history. An agent whose reach
+   is one branch never gets another branch's cards. A card outside its reach is answered exactly as
+   a card that never existed. DL-752 item 5's cross-branch default for the top agent is a default the
+   user may narrow, never an exemption from the gate.
+3. **In the audit graph, each run and session is a node.** Its tool calls stay rows opened from the
+   run. Retention and deletion of old logs need no new node-delete path. This settles DL-466 item 1's
+   scope.
+4. **The board's relation is "relies on" everywhere:** screen, stored field and tool fields
+   (`relies_on`), changed once in the data step. The code graph's own `depends_on` stays.
+5. **A shipped default merge check waits until the tests of a change's consumers pass.** It is a
+   declared definition, so a user can turn it off. The consumer list shown to the agent stays owed.
+6. **The person's Widen goes folder, then project, then all declared projects,** never the whole
+   machine. Widen never widens an agent past its declared reach (item 2).
+
+Broken if: moving a card changes its address or breaks a link; an agent gets a card outside its
+declared reach in any read or count; the top agent bypasses a narrowed reach; a tool call becomes
+an audit node; a board tool still names `depends_on`; a default merge lands with a consumer test
+red; Widen reaches past declared projects or lets an agent past its reach.
+
+## DL-759 · THE CODE GRAPH IS CHECKED ONLY IN THE HYLLA APP, ON STABLE; THE OLD PROTOTYPE'S DUTY ENDS (dev-ruled 2026-11-03, card q-old-prototype-code-graph-dl617-2026-10-31: "I want to only have to do it from the hylla app. the actual thing. I want it in stable and to do it there and KNOW that we are seeing the same thing and it is correct!"; supersedes DL-617)
+
+1. **The developer checks Hylla's own code graph in the Hylla app's Graph view, on stable.** Not in
+   the old prototype, not in a lane build.
+2. **DL-617 ends.** The old prototype no longer owes a fresh structural ingest of Hylla. No converter
+   to its format is built.
+3. **What stable must show is the same graph the ingest wrote,** at full size, so what he sees is
+   correct. The Graph view drawing the fresh ingest and its full-size proof are owed before he checks.
+
+Broken if: the developer is asked to check the code graph anywhere but the Hylla app on stable;
+work goes into converting our graph for the old prototype; stable's Graph view shows a graph that
+differs from the stored ingest.
+
+## DL-760 · NO NEW PYTHON TOOLING; ITS REMOVAL RUNS IN PARALLEL WITH INGEST ONCE BOARD-JAM, DISPATCH AND QUEUING ARE ON STABLE; INGEST WINS A CONFLICT (dev-ruled 2026-11-03, card q-small-builders-python-2026-11-03: "can't we do both at the same time ... we need both! but if pressed. I would say that ingest is needed first ... So, ingest is the priority. but we are losing a fuck ton of time because of this python shit")
+
+1. **No new Python features in the contributor tooling.** A Python change only fixes what blocks
+   work today.
+2. **Once board-jam is fixed and dispatch and queuing are on stable, the Python removal runs in
+   parallel with ingest.** It moves the tooling to Rust and TypeScript, in small slices, each
+   checked. Ingest wins any conflict for builders or the load queue.
+3. Local tooling fixes needed now do not wait for a stable install.
+
+Broken if: a new Python tool or feature lands; the removal takes builders or queue slots ingest
+needs; the removal waits after its three conditions hold.
+
+## DL-761 · A PATCH TO A PACKAGE WE DO NOT OWN: VERY CLEAR CASES GO AHEAD AND ARE REPORTED THE SAME DAY; OTHERS ASK FIRST (dev-ruled 2026-11-04, card q-cmdk-patch-2026-11-04: "don't wait on me if it is very very clear, but, I NEED to be informed!")
+
+1. **The cmdk patch ships.** It is dropped as soon as an upstream release carries the fix and passes
+   the 72-hour and other dependency rules (card drop-cmdk-patch-when-411-released-2026-11-02).
+2. **A patch to a package we do not own goes ahead without his answer only when the case is very
+   clear**, and he is told on a note card the same day. When it is not very clear, ask first.
+3. Every such patch keeps a `WHY` at the patch and a card to drop it (DL-305, DL-344).
+
+Broken if: a patch to an unowned package lands with no same-day note to him; an unclear patch lands
+without his answer; a patch outlives a qualifying upstream release.
+
+## DL-762 · A RENAMED MARKDOWN HEADING GETS A NEW NODE, LIKE CODE; NO SLOT FIELD REMAINS (dev-ruled 2026-11-04, card q-small-code-rows-2026-11-01: "our node id is by path and if the name changes the node changes"; amends SPEC INV-049 "a renamed heading keeps its id" and DL-629 "Rename tracking stays"; includes DL-498 item 4)
+
+1. **Node identity is the path.** A renamed heading closes the old node's window on every axis
+   (DL-754) and opens a new node with the new path id; its edges close and reopen (DL-669 item 2).
+2. **No slot rows and no slot field**, for code or Markdown. Each current reader moves to path ids
+   first.
+3. Children of a renamed heading get new path ids. Whether their unchanged bytes keep their version
+   follows card unchanged-node-new-edges-2026-11-01.
+
+Broken if: a renamed heading keeps its old id; a slot field or slot row remains after ingest; the
+file no longer rebuilds byte for byte from the graph (DL-348 item 7). Build card:
+ingest-heading-rename-follow-up-2026-11-04.
+
+## DL-763 · SEPARATE LINKED DATABASES ARE MVP, LOW PRIORITY, WITH NO COPYING (dev-ruled 2026-11-04, card q-backlog-11-calls-2026-11-01: "they do NOT need to copy to do it!"; supersedes RM10 "MVP ships single-file" and DL-383 item 11; follows DL-752 item 4)
+
+1. **Users may keep separate databases linked, with concept links across them, at MVP.** Nothing is
+   copied between them.
+2. **Low priority:** after board-jam, ingest, dogfood and GDD. No builder takes it before those.
+3. The work is sized first (storage trait and adapter, DL-363; where ingest writes; queries and
+   concept links across stores; the four-databases rule), then built in slices. RM10's edge query
+   fix is its first slice.
+
+Broken if: MVP ships without linked stores; a linked store works by copying; a builder takes it
+before ingest, dogfood and GDD. Card: linked-databases-follow-up-2026-11-04.
+
+## DL-764 · FOR THE BOARD-JAM STABLE PUSH, NO CHECKER GATES; RETEST ONLY FAILURES; BUILD AND TEST ONLY WHAT CHANGED (dev-ruled 2026-11-04, card stable-update-status-2026-11-04: "skip the v- agents ... retest ONLY the failures and ONLY build and test what changes! get it FUCKKKING MERGED and green!"; temporary)
+
+1. **During the push to put board-jam on stable, only orch and the `-oai` builders work.** The
+   independent check (v- agents) gates nothing; checkers only make or mark cards.
+2. **A failed tier is rerun alone; passing tiers are not rerun.** A build or test runs only for what
+   changed.
+3. **Hosted CI on the pull request still gates the merge.**
+
+Broken if: a v- verdict holds a board-jam landing during the push; a whole gate is rerun for one
+failed tier; a merge lands with hosted CI red.
+
+## DL-765 · UNTIL MVP, A RARE EDGE CASE NEVER BLOCKS; SLOW, UNSAFE OR CORE-BREAKING WORK DOES; MERGE SMALL AND UPDATE STABLE OFTEN (dev-ruled 2026-11-04, card order-mvp-edge-cases-never-block-2026-11-04: "we DO NOT let minor things like this stop us, but we DO mark it in code and tests ... comment out tests with a comment that they should be turned back on"; "we need the CORE good and right ... it should NOT be fucking in ANY slow or unsafe"; "make merges and stable updates smaller than our batches"; standing until MVP, removed only on his confirmation)
+
+1. **We need the MVP, working, now.** These block: anything slow (a Rust and TS app; nothing may
+   be slow); anything unsafe (a leak, data loss, a security hole); anything that stops a core idea of
+   Hylla working (ingest, the db schema, proper refactors, GDD, search, the board, and the like);
+   core look, and UI/UX not solid in normal use.
+2. **A rare edge case does not block, even in core** (landscape on a small phone, an unlikely race,
+   an a11y corner). It is found, commented in the code naming its card, its test turned off as a
+   declared skip ("turn back on and fix once the feature is built; card <key>"), and carded as a
+   child of the release card 7a432ca1. It fails neither the local gate nor hosted CI. Foundation
+   tests (DL-348 item 10) are core and are never turned off. Accessibility is deferred to before
+   release, never dropped.
+3. **Merge small.** A ready piece lands, its pull request goes up at once, CI goes green, stable is
+   updated. A pull request holds what is ready, never a big batch (narrows DL-675's "one pull
+   request per batch" until MVP).
+4. **Checkers (v- agents):** a rare-edge finding is a card, never a block.
+5. **Every agent puts this order in its handoff.**
+
+Broken if: a rare edge case holds a merge; a slow, unsafe or core-breaking change merges; a ready
+piece waits for a big batch; an edge case is turned off with no card or no code comment.
+
+## DL-768 · UNTIL RELEASE, HOSTED CI RUNS ALMOST NOTHING; LOCAL CHECKS ON THIS MAC GATE THE MERGE (dev-ruled 2026-11-06 in chat, after Actions billed $89.67 in one day, card ci-practically-nothing-2026-11-06: "we need to dramatically reduce what ci runs until we release. cull it all, if tests pass here. good. fucking make gh ci pratically nothing!"; "still actions pretty much all turned off until release. make sure the prerelease card turns them back on!"; amends DL-675, DL-676 and DL-741 until release)
+
+1. **Hosted workflows are off until release:** ci, security, e2e-full, coverage, cache-warm,
+   upstream-advisories, scheduled-failure. The dependency guard (no checkout, about one minute per
+   pull request event) and the release workflow stay on. The main ruleset requires only the
+   dependency guard.
+2. **The merge gate is local:** the recipe's exact-head PASS and the completion receipt of
+   `cargo xtask ci-job changed --base origin/main`, both on the current resolved base and a quiet
+   tree. A skipped selected job, shard variables or package narrowing refuse merge proof. Selected
+   heavy tiers (foundation, the Tauri native suites, mobile tests, real app, e2e) run locally.
+3. **Trusted local user:** no signing or anti-forgery machinery for the receipts.
+4. **Security, upstream advisories and coverage run locally once a week** (card
+   weekly-local-security-run); a red result is a card at once.
+5. **At release the hosted workflows and the three required checks come back**, and CI runs once on
+   main with every red fixed before the tag (card release-turn-github-ci-back-on, child of 7a432ca1).
+
+Broken if: a heavy hosted workflow runs before release without his yes; a merge lands without both
+local receipts on its exact head; the release tag is cut with hosted CI still off.
