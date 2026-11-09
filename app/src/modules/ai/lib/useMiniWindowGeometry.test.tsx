@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 
+import { LOCAL_KEYS } from "@/lib/storageNames";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { LOCAL_KEYS } from "@/lib/storageNames";
 import { useMiniWindowGeometry } from "./useMiniWindowGeometry";
 
 function Host() {
@@ -132,9 +132,10 @@ describe("CSS-owned default placement", () => {
       LOCAL_KEYS.miniWindowGeometry,
       expect.any(String),
     );
-    expect(
-      JSON.parse(window.localStorage.getItem(LOCAL_KEYS.miniWindowGeometry)!),
-    ).toEqual(expected);
+    const saved = window.localStorage.getItem(LOCAL_KEYS.miniWindowGeometry);
+    expect(saved).not.toBeNull();
+    if (saved === null) throw new Error("gesture geometry was not saved");
+    expect(JSON.parse(saved)).toEqual(expected);
     const fixed = {
       position: "fixed",
       left: `${expected.x}px`,

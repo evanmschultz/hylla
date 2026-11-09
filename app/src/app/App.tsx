@@ -814,7 +814,7 @@ export default function App() {
     fullWidthCardHost.current
       ?.querySelector<HTMLElement>('[data-testid="kanban-card-back"]')
       ?.focus({ preventScroll: true });
-  }, [fullWidthCard, focusedBeforeTakeover]);
+  }, [focusedBeforeTakeover]);
   const isTerminalTab = activeTab?.kind === "terminal";
   // A terminal on screen has been seen: what it said is read, so its count
   // leaves the phone's bar and the bell (DL-556 item 3).
