@@ -29,7 +29,6 @@ use crate::{cargo_delta, ci_job, gate_flakes, gate_stamp, ts_imports};
 pub enum Tier {
     OwnedPins,
     Lint,
-    LocalOnly,
     Clippy,
     Discovery,
     Tests,
@@ -40,7 +39,6 @@ pub enum Tier {
     Size,
     FeatureChecks,
     Foundation,
-    ToolSuites,
     FrontendStatic,
     VitestApp,
     VitestMobile,
@@ -54,10 +52,9 @@ pub enum Tier {
 }
 
 impl Tier {
-    pub const ALL: [Tier; 23] = [
+    pub const ALL: [Tier; 21] = [
         Tier::OwnedPins,
         Tier::Lint,
-        Tier::LocalOnly,
         Tier::Clippy,
         Tier::Discovery,
         Tier::Tests,
@@ -67,7 +64,6 @@ impl Tier {
         Tier::Size,
         Tier::FeatureChecks,
         Tier::Foundation,
-        Tier::ToolSuites,
         Tier::FrontendStatic,
         Tier::VitestApp,
         Tier::VitestMobile,
@@ -84,7 +80,6 @@ impl Tier {
         match self {
             Tier::OwnedPins => "owned-pins",
             Tier::Lint => "lint",
-            Tier::LocalOnly => "local-only",
             Tier::Clippy => "clippy",
             Tier::Discovery => "discovery",
             Tier::Tests => "tests",
@@ -94,7 +89,6 @@ impl Tier {
             Tier::Size => "size",
             Tier::FeatureChecks => "feature-checks",
             Tier::Foundation => "foundation",
-            Tier::ToolSuites => "tool-suites",
             Tier::FrontendStatic => "frontend-static",
             Tier::VitestApp => "vitest-app",
             Tier::VitestMobile => "vitest-mobile",
@@ -113,7 +107,6 @@ impl Tier {
         match self {
             Tier::OwnedPins => "no Cargo.toml or Cargo.lock changed",
             Tier::Lint => "only prose changed",
-            Tier::LocalOnly => "only prose changed, or tool-suites runs this suite with the rest",
             Tier::Clippy | Tier::Discovery => "no changed path reaches a workspace package",
             Tier::Coverage => COVERAGE_OFF_PUSH,
             Tier::Tests => {
@@ -125,10 +118,6 @@ impl Tier {
             Tier::Size => "no changed path reaches hylla-cli",
             Tier::FeatureChecks => "no changed path reaches hylla-fe-api",
             Tier::Foundation => "no changed path reaches hylla-foundation",
-            Tier::ToolSuites => {
-                "no changed path is dev tooling, the gate recipe, or what declare and pair drive \
-                 on the real desktop"
-            }
             Tier::FrontendStatic => "no changed path is front-end source, config or lockfile",
             Tier::VitestApp => "no changed path is app front-end code or read by an app test",
             Tier::VitestMobile => "only prose changed",
@@ -190,8 +179,6 @@ pub enum Effect {
     Tier(Tier),
     /// Only the vitest tests whose import graph holds this path (`vitest related`).
     VitestRelated(Project),
-    /// One named test file of the project, relative to its directory.
-    VitestFile(Project, &'static str),
     /// The project's whole suite.
     VitestFull(Project),
     /// The root lock: the workspace members whose resolved dependencies changed.
@@ -209,17 +196,19 @@ pub struct Rule {
 }
 
 use Effect::{
-    Everything, Owner, PackageAt, Prose, RootLock, RootManifest, Tier as T, VitestFile, VitestFull,
+    Everything, Owner, PackageAt, Prose, RootLock, RootManifest, Tier as T, VitestFull,
     VitestRelated,
 };
 
 /// The map. The FIRST matching rule decides; a path no rule matches selects every tier.
 pub const RULES: &[Rule] = &[
     // Files under prose-shaped paths that a suite reads as data come before the prose rules.
+    // xtask's own tests parse the gate recipe out of gate.md and run its bash, so a recipe edit
+    // must run them; as prose it would select nothing.
     Rule {
         pat: Pat::File("docs/constitution/gate.md"),
-        effects: &[T(Tier::ToolSuites)],
-        why: "lanes_test reads the gate recipe out of it",
+        effects: &[T(Tier::GateTests)],
+        why: "xtask's tests read and run the gate recipe out of it",
     },
     // The scanners' configuration: lint's advisory-ignores check reads both, and the hosted
     // deps-security job selects itself by path (`PATH_JOBS`).
@@ -317,17 +306,9 @@ pub const RULES: &[Rule] = &[
         why: "hosted CI's definition",
     },
     Rule {
-        pat: Pat::Under(".claude/tools/"),
-        effects: &[
-            T(Tier::ToolSuites),
-            VitestFile(Project::App, "tests/self-pair/self-pair.test.ts"),
-        ],
-        why: "dev tooling; the app's self-pair test drives it, and the frontend-unit job runs its declare and pair suites",
-    },
-    Rule {
         pat: Pat::Under(".claude/hooks/"),
-        effects: &[T(Tier::Lint), T(Tier::ToolSuites)],
-        why: "hook guards; lint runs some suites, tool-suites the rest (lane_owner_test.py)",
+        effects: &[T(Tier::Lint)],
+        why: "hook guards, whose suites the lint tier runs",
     },
     Rule {
         pat: Pat::Under(".githooks/"),
@@ -336,31 +317,8 @@ pub const RULES: &[Rule] = &[
     },
     Rule {
         pat: Pat::Under(".claude/"),
-        effects: &[T(Tier::Lint), T(Tier::ToolSuites)],
-        why: "Claude Code settings the hook and tool suites may read",
-    },
-    // What `lanes.py declare` and `pair` drive on the real desktop, which the tool suites build
-    // and run (`lanes_declare_test.py`, `lanes_pair_test.py`). Held to the tool's own calls by
-    // `a_change_to_what_declare_and_pair_drive_runs_the_tool_suites`.
-    Rule {
-        pat: Pat::File("app/src-tauri/src/lib.rs"),
-        effects: &[Owner, T(Tier::ToolSuites)],
-        why: "defines the remote_* commands declare and pair drive on the real desktop",
-    },
-    Rule {
-        pat: Pat::File("app/src-tauri/capabilities/default.json"),
-        effects: &[Owner, VitestFull(Project::App), T(Tier::ToolSuites)],
-        why: "grants the plugin commands (app|identifier, event|emit) lanes.py sends the real desktop",
-    },
-    Rule {
-        pat: Pat::File("crates/hylla-settings/src/phone_link.rs"),
-        effects: &[Owner, T(Tier::ToolSuites)],
-        why: "the phone-link row declare and pair save on the real desktop",
-    },
-    Rule {
-        pat: Pat::File("crates/hylla-settings/seed/phone_link_full_app.json"),
-        effects: &[Owner, T(Tier::ToolSuites)],
-        why: "the shipped list declare reads and puts on the real desktop",
+        effects: &[T(Tier::Lint)],
+        why: "Claude Code settings the hook suites may read",
     },
     // `licence lists current` (frontend-static) reads both Tauri graphs through cargo metadata.
     Rule {
@@ -646,9 +604,6 @@ pub const READS: &[(&str, &str)] = &[
     ),
     // The desktop crate's tests hold its Rust to the front end's own copies. Nothing depends on
     // the desktop crate, so a compiled-in read selects everything it reaches as well.
-    ("app/src-tauri/", ".claude/tools/focus.py"),
-    // The background launcher asks it for the declared scratch root its shared folder sits in.
-    ("app/src-tauri/", ".claude/tools/reap.py"),
     ("app/src-tauri/", "app/src/lib/appStore.ts"),
     ("app/src-tauri/", "app/src/app/hooks/useAppCloseGuard.ts"),
     ("app/src-tauri/", "app/src/modules/terminal/lib/reattach.ts"),
@@ -854,7 +809,6 @@ pub fn is_front_end(rule: &Rule) -> bool {
                 e,
                 Prose
                     | VitestRelated(_)
-                    | VitestFile(..)
                     | VitestFull(_)
                     | T(Tier::FrontendStatic | Tier::E2e | Tier::RealApp)
             )
@@ -938,13 +892,12 @@ const FE_API: &str = "hylla-fe-api";
 const XTASK: &str = "xtask";
 
 /// The tiers that run a suite. Tree-leaks runs after them, since any could write into the tree.
-const SUITES: [Tier; 12] = [
+const SUITES: [Tier; 11] = [
     Tier::Tests,
     Tier::GateTests,
     Tier::Doctests,
     Tier::Coverage,
     Tier::Foundation,
-    Tier::ToolSuites,
     Tier::VitestApp,
     Tier::VitestMobile,
     Tier::TauriTest,
@@ -1050,10 +1003,6 @@ pub const LOCAL_ONLY: &[(Tier, &str)] = &[
         Tier::OwnedPins,
         "network-bound against our owned packages' remotes",
     ),
-    (
-        Tier::LocalOnly,
-        "the machine-path scan of this host's paths",
-    ),
     (Tier::Discovery, "the hosted test job builds before it runs"),
     (Tier::Doctests, "no hosted job runs doctests"),
     (
@@ -1064,10 +1013,6 @@ pub const LOCAL_ONLY: &[(Tier, &str)] = &[
     (
         Tier::FeatureChecks,
         "one crate's feature gates, which no shipped build narrows to",
-    ),
-    (
-        Tier::ToolSuites,
-        "they drive this Mac's lanes and devices (DL-533 item 5)",
     ),
     (Tier::RealApp, REAL_APP_LOCAL),
     (Tier::TreeLeaks, "every hosted suite job ends with its own"),
@@ -1483,15 +1428,6 @@ pub fn plan_with(
                     related(&mut mobile, path.clone());
                     said.push("vitest-mobile related".to_owned());
                 }
-                VitestFile(proj, f) => {
-                    let v = if *proj == Project::App {
-                        &mut app
-                    } else {
-                        &mut mobile
-                    };
-                    related(v, format!("{}/{f}", proj.dir()));
-                    said.push(format!("{}/{f}", proj.dir()));
-                }
                 VitestFull(proj) => {
                     if *proj == Project::App {
                         app = Vitest::Full;
@@ -1547,12 +1483,11 @@ pub fn plan_with(
         ));
     }
 
-    // Repository-wide guards: lint's case and pin checks, the machine-path scan, and the
-    // phone suite's team-id search all read every tracked file, so any non-prose change owes them.
+    // Repository-wide guards: lint's case and pin checks and the phone suite's team-id search
+    // both read every tracked file, so any non-prose change owes them.
     if let Some(p) = not_prose {
         let why = format!("{p}: not prose, and these guards read every tracked file");
         hit.entry(Tier::Lint).or_insert_with(|| why.clone());
-        hit.entry(Tier::LocalOnly).or_insert_with(|| why.clone());
         mobile = Vitest::Full;
         hit.entry(Tier::VitestMobile).or_insert(why);
     }
@@ -1610,18 +1545,11 @@ pub fn plan_with(
             decisions.push((t, Err(COVERAGE_OFF_PUSH.to_owned())));
             continue;
         }
-        // Both would repeat a suite a sibling tier already runs over everything.
-        if everything.is_some() && matches!(t, Tier::LocalOnly | Tier::GateTests) {
-            let sibling = if t == Tier::LocalOnly {
-                "tool-suites"
-            } else {
-                "tests"
-            };
+        // It would repeat the suite `tests` already runs over everything.
+        if everything.is_some() && t == Tier::GateTests {
             decisions.push((
                 t,
-                Err(format!(
-                    "every tier runs, and {sibling} runs this suite with the rest"
-                )),
+                Err("every tier runs, and tests runs this suite with the rest".to_owned()),
             ));
             continue;
         }
@@ -1658,13 +1586,6 @@ pub fn plan_with(
                 Tier::VitestMobile => hit.get(&t).cloned().or_else(|| {
                     (mobile != Vitest::None).then(|| "the phone scripts' suite".to_owned())
                 }),
-                Tier::LocalOnly => {
-                    if hit.contains_key(&Tier::ToolSuites) {
-                        None
-                    } else {
-                        hit.get(&t).cloned()
-                    }
-                }
                 Tier::TreeLeaks => None,
                 _ => hit.get(&t).cloned(),
             }
@@ -1938,11 +1859,10 @@ pub(crate) fn delta_for(root: &Path, base: &str, pkgs: &Packages, changed: &[Str
 /// as well, the root lock and manifest are compared against that revision. `--shell` prints the
 /// recipe's assignments, `--heavy` running heavy tiers locally on demand. `--github-output`
 /// prints hosted CI's selection; `--event` other than `pull_request` selects every job.
-/// `--backend` prints `shared` or `lane`, a tab, and why, for the named paths:
-/// `lanes.py gate-backend` asks it about the tree's diff against the base's TIP, a different
-/// change set from the plan's merge-base one. `--shell` skips a tier a passing gate ran on this
-/// exact tree unless `--no-stamps`; `--record` is how the recipe records such a pass
-/// (`gate_stamp`).
+/// `--backend` prints `shared` or `lane`, a tab, and why, for the named paths: `shared` when no
+/// byte any binary is built from differs, so a base's prebuilt binaries could serve them.
+/// `--shell` skips a tier a passing gate ran on this exact tree unless `--no-stamps`; `--record`
+/// is how the recipe records such a pass (`gate_stamp`).
 pub fn run(root: &Path, args: &[String]) -> Result<()> {
     let mut base_arg: Option<String> = None;
     let mut paths: Vec<String> = Vec::new();
@@ -2193,6 +2113,20 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
                     .context("gate-plan: no shell backend commit")?
             )
         );
+        let hosted = hosted_selection(&p);
+        let selected_jobs: Vec<_> = ci_job::per_push_jobs()
+            .into_iter()
+            .filter(|job| {
+                !hosted
+                    .iter()
+                    .any(|(name, decision)| *name == job.name && decision.is_err())
+            })
+            .map(|job| job.name)
+            .collect();
+        println!(
+            "GATE_SELECTED_JOBS={}",
+            sh_quote(&serde_json::to_string(&selected_jobs)?)
+        );
         println!(
             "GATE_STAMP_SCOPE={}",
             sh_quote(&serde_json::to_string(&scope)?)
@@ -2235,6 +2169,9 @@ pub(crate) fn stamp_scope(pkgs: &Packages, p: &Plan, merge_base: &str) -> serde_
         "NEXTEST_PROFILE",
         "CI",
         "XTASK_CI_E2E_SHARD",
+        "XTASK_CI_TEST_SHARD",
+        "XTASK_CI_FRONTEND_UNIT_SHARD",
+        "XTASK_CI_TEST_PACKAGES",
     ]
     .into_iter()
     .map(|key| (key, std::env::var(key).ok()))
@@ -2400,11 +2337,10 @@ mod tests {
         ] {
             let p = of(&pkgs, &[f, "docs/notes.md"]);
             assert!(p.everything.is_some(), "{f}");
-            // Every tier but two whose suites a sibling already runs over everything, and
+            // Every tier but gate-tests, whose suite `tests` already runs over everything, and
             // coverage, which never runs on a push.
             let runs = run_set(&p);
-            assert_eq!(runs.len(), Tier::ALL.len() - 3, "{f}: {runs:?}");
-            assert!(!runs.contains("local-only") && runs.contains("tool-suites"));
+            assert_eq!(runs.len(), Tier::ALL.len() - 2, "{f}: {runs:?}");
             assert!(!runs.contains("gate-tests") && runs.contains("tests"));
             assert_eq!(p.app, Vitest::Full);
             let sh = shell(&root(), &pkgs, &p, &p.decisions, &Err("a test".to_owned()));
@@ -2580,142 +2516,40 @@ mod tests {
         );
     }
 
+    /// The hook suites run in lint, so a hooks-only or settings-only change runs lint and no
+    /// Rust test.
     #[test]
-    fn a_tool_change_runs_its_suites_and_the_self_pair_test_only() {
+    fn a_hook_change_runs_lint_and_no_rust_test() {
         let pkgs = real();
-        let p = of(&pkgs, &[".claude/tools/lanes.py"]);
-        let runs = run_set(&p);
-        for t in [
-            "tool-suites",
-            "vitest-app",
-            "lint",
-            "vitest-mobile",
-            "tree-leaks",
+        for f in [
+            ".claude/hooks/cargo_target_guard.py",
+            ".claude/settings.json",
         ] {
-            assert!(runs.contains(t), "{t}: {runs:?}");
-        }
-        assert!(!runs.contains("local-only"), "tool-suites already runs it");
-        assert!(!runs.contains("tests"));
-        assert_eq!(
-            p.app,
-            Vitest::Related(BTreeSet::from([
-                "app/tests/self-pair/self-pair.test.ts".to_owned()
-            ]))
-        );
-    }
-
-    /// A hook's own suite (`lane_owner_test.py` for `lane_owner.py`) runs in tool-suites, so a
-    /// hooks-only change must select it as well as lint.
-    #[test]
-    fn a_hook_change_runs_lint_and_the_tool_suites() {
-        let pkgs = real();
-        let p = of(&pkgs, &[".claude/hooks/lane_owner.py"]);
-        let runs = run_set(&p);
-        for t in ["lint", "tool-suites"] {
-            assert!(runs.contains(t), "{t}: {runs:?}");
-        }
-        assert!(!runs.contains("tests"), "{runs:?}");
-    }
-
-    /// Every `.rs` file under `dir`, root-relative.
-    fn rust_files(dir: &Path, out: &mut Vec<String>) {
-        for entry in std::fs::read_dir(dir).expect("read a source dir") {
-            let path = entry.expect("a dir entry").path();
-            if path.is_dir() {
-                rust_files(&path, out);
-            } else if path.extension().is_some_and(|e| e == "rs") {
-                let rel = path.strip_prefix(root()).expect("under the root");
-                out.push(rel.to_string_lossy().into_owned());
-            }
-        }
-    }
-
-    /// The files that define what `lanes.py declare` and `pair` drive on the real desktop: each
-    /// command they invoke, the capability granting their plugin commands, the row type the
-    /// save takes, and the shipped list they read. Found from the tool's own calls, so a command
-    /// it starts to invoke is held here without anyone naming it.
-    fn real_tier_files() -> BTreeSet<String> {
-        let lanes = std::fs::read_to_string(root().join(".claude/tools/lanes.py")).unwrap();
-        let mut commands = BTreeSet::new();
-        for (at, m) in lanes.match_indices("invoke(\"") {
-            let rest = &lanes[at + m.len()..];
-            commands.insert(rest[..rest.find('"').unwrap()].to_owned());
-        }
-        assert!(
-            commands.contains("plugin:app|identifier")
-                && commands.contains("remote_link_settings_save")
-                && commands.len() >= 6,
-            "the scan of lanes.py found too few commands: {commands:?}"
-        );
-        let mut sources = Vec::new();
-        rust_files(&root().join("app/src-tauri/src"), &mut sources);
-        let mut files = BTreeSet::new();
-        for cmd in &commands {
-            if let Some(plugin) = cmd.strip_prefix("plugin:") {
-                // Tauri's `core:default` is every core plugin's own default set, and those of
-                // `core:app` and `core:event` grant `identifier` and `emit`.
-                let grant = match plugin {
-                    "app|identifier" | "event|emit" => "core:default",
-                    other => panic!("a plugin command no rule here names: {other}"),
-                };
-                let caps = "app/src-tauri/capabilities/default.json";
-                let text = std::fs::read_to_string(root().join(caps)).unwrap();
-                assert!(
-                    text.contains(&format!("\"{grant}\"")),
-                    "{caps} grants no {grant}, which {cmd} needs"
-                );
-                files.insert(caps.to_owned());
-                continue;
-            }
-            let defining: Vec<&String> = sources
-                .iter()
-                .filter(|f| {
-                    let text = std::fs::read_to_string(root().join(f)).unwrap();
-                    text.contains(&format!("fn {cmd}(")) || text.contains(&format!("fn {cmd}<"))
-                })
-                .collect();
-            assert!(
-                !defining.is_empty(),
-                "no file under app/src-tauri/src defines {cmd}"
-            );
-            files.extend(defining.into_iter().cloned());
-        }
-        let row = "crates/hylla-settings/src/phone_link.rs";
-        let text = std::fs::read_to_string(root().join(row)).unwrap();
-        assert!(
-            text.contains("pub struct PhoneLink {"),
-            "{row} no longer holds the row"
-        );
-        files.insert(row.to_owned());
-        let seed = "crates/hylla-settings/seed/phone_link_full_app.json";
-        assert!(lanes.contains("phone_link_full_app.json") && root().join(seed).is_file());
-        files.insert(seed.to_owned());
-        files
-    }
-
-    /// The declare and pair suites run the real desktop (`lanes_declare_test.py`,
-    /// `lanes_pair_test.py`), so a change to what they drive must run them, while another file of
-    /// the same crates does not.
-    #[test]
-    fn a_change_to_what_declare_and_pair_drive_runs_the_tool_suites() {
-        let pkgs = real();
-        let files = real_tier_files();
-        assert!(files.contains("app/src-tauri/src/lib.rs"), "{files:?}");
-        for f in &files {
-            let p = of(&pkgs, &[f.as_str()]);
+            let p = of(&pkgs, &[f]);
             assert!(p.everything.is_none(), "{f}: {:?}", p.everything);
             let runs = run_set(&p);
-            assert!(runs.contains("tool-suites"), "{f}: {runs:?}");
+            assert!(runs.contains("lint"), "{f}: {runs:?}");
+            assert!(
+                !runs.contains("tests") && !runs.contains("vitest-app"),
+                "{f}: {runs:?}"
+            );
         }
-        for f in [
-            "app/src-tauri/src/cli_install.rs",
-            "app/src-tauri/capabilities/clipboard.json",
-            "crates/hylla-settings/src/lib.rs",
-        ] {
-            assert!(!files.contains(f), "{f} is one of them: {files:?}");
-            let runs = run_set(&of(&pkgs, &[f]));
-            assert!(!runs.contains("tool-suites"), "{f}: {runs:?}");
-        }
+    }
+
+    /// xtask's own tests read and run the recipe in gate.md, so a recipe edit runs them, and
+    /// only them among the Rust tiers.
+    #[test]
+    fn a_recipe_change_runs_the_gate_tests() {
+        let pkgs = real();
+        let p = of(&pkgs, &["docs/constitution/gate.md"]);
+        assert!(p.everything.is_none(), "{:?}", p.everything);
+        let runs = run_set(&p);
+        assert!(runs.contains("gate-tests"), "{runs:?}");
+        assert!(
+            !runs.contains("tests") && !runs.contains("clippy"),
+            "{runs:?}"
+        );
+        assert!(p.reached.is_empty(), "the recipe reaches no package");
     }
 
     #[test]
@@ -2739,7 +2573,7 @@ mod tests {
         let mut script =
             shell(&root(), &pkgs, &p, &p.decisions, &Err("a test".to_owned())).join("\n");
         script.push_str(
-            "\nprintf '%s\\n' \"$GATE_PLAN_DONE\" \"$GATE_RUN_clippy\" \"$GATE_RUN_tool_suites\" \
+            "\nprintf '%s\\n' \"$GATE_PLAN_DONE\" \"$GATE_RUN_clippy\" \"$GATE_RUN_coverage\" \
              \"${GATE_TEST_SCOPE[@]}\" -- \"${GATE_VITEST_APP[@]}\"\n",
         );
         let o = Command::new("bash")
@@ -2888,6 +2722,140 @@ mod tests {
         );
     }
 
+    /// Each tool picks its own thread and job count: the recipe declares none, and the
+    /// partitions run with no budget variable in the environment.
+    #[test]
+    fn the_recipe_leaves_parallelism_to_each_tool() {
+        let recipe = recipe();
+        let code: String = recipe
+            .lines()
+            .filter(|l| !l.trim_start().starts_with('#'))
+            .collect::<Vec<_>>()
+            .join("\n");
+        for fixed in [
+            "NEXTEST_TEST_THREADS",
+            "RUST_TEST_THREADS",
+            "CARGO_BUILD_JOBS",
+            "--test-threads",
+            "--jobs",
+            "PLAYWRIGHT_WORKERS",
+        ] {
+            assert!(!code.contains(fixed), "the recipe fixes {fixed}");
+        }
+        let partitions = recipe
+            .split_once("if runs tests; then\n")
+            .unwrap()
+            .1
+            .split_once("\nfi\n")
+            .unwrap()
+            .0;
+        let script = format!(
+            "step() {{ shift; \"$@\"; }}\n\
+             GATE_PARTITIONS=1\nGATE_TARGET=/unused\n\
+             GATE_TEST_SCOPE=(--workspace)\n{partitions}\n"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let cargo = dir.path().join("cargo");
+        std::fs::write(&cargo, "#!/bin/sh\nprintf '<%s>\\n' \"$@\"\n").unwrap();
+        let mut permissions = std::fs::metadata(&cargo).unwrap().permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
+        std::fs::set_permissions(&cargo, permissions).unwrap();
+        let path = format!(
+            "{}:{}",
+            dir.path().display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let output = Command::new("bash")
+            .args(["-c", &script])
+            .env("PATH", &path)
+            .env_remove("BASH_ENV")
+            .env_remove("NEXTEST_TEST_THREADS")
+            .env_remove("CARGO_BUILD_JOBS")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{stdout}{stderr}");
+        assert!(stdout.contains("<nextest>\n<run>"), "{stdout}");
+        assert!(
+            stdout.contains("<--partition>\n<count:1/1>"),
+            "the partition ran with another split: {stdout}"
+        );
+        assert!(
+            !stdout.contains("<--test-threads") && !stdout.contains("<-j"),
+            "the partition fixed a thread count: {stdout}"
+        );
+    }
+
+    /// The recipe's scratch-root check, run under bash: a marked root resolves to its real path,
+    /// and every way a root can be wrong fails the gate before anything is built. The same rule
+    /// as `scratch::root_from`.
+    #[test]
+    fn the_recipe_refuses_any_scratch_root_but_a_marked_one() {
+        let recipe = recipe();
+        let fail = recipe
+            .lines()
+            .find(|l| l.starts_with("gate_fail() {"))
+            .expect("the recipe defines gate_fail()");
+        let from = recipe
+            .find("GATE_ROOT=\"${CASCADE_SCRATCH_ROOT:-}\"\n")
+            .expect("the recipe reads CASCADE_SCRATCH_ROOT");
+        let to = recipe[from..]
+            .find("\nGATE_NAME=")
+            .expect("the build dirs follow the scratch root");
+        let check = &recipe[from..from + to];
+        assert!(!check.contains("python3"), "{check}");
+        let script = format!("{fail}\n{check}\nprintf 'ROOT=%s\\n' \"$GATE_ROOT\"\n");
+        let run = |root: Option<&str>| {
+            let mut command = Command::new("bash");
+            command
+                .args(["-c", &script])
+                .env_remove("BASH_ENV")
+                .env_remove("CASCADE_SCRATCH_ROOT");
+            if let Some(root) = root {
+                command.env("CASCADE_SCRATCH_ROOT", root);
+            }
+            let o = command.output().unwrap();
+            (o.status.success(), String::from_utf8(o.stdout).unwrap())
+        };
+        let marked = tempfile::tempdir().unwrap();
+        let real = marked.path().canonicalize().unwrap();
+        let marker = crate::scratch::MARKER;
+        std::fs::write(real.join(marker), format!("{}\n", real.display())).unwrap();
+        let (ok, out) = run(Some(marked.path().to_str().unwrap()));
+        assert!(ok, "{out}");
+        assert_eq!(out, format!("ROOT={}\n", real.display()));
+
+        let moved = tempfile::tempdir().unwrap();
+        std::fs::write(moved.path().join(marker), format!("{}\n", real.display())).unwrap();
+        let linked = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(real.join(marker), linked.path().join(marker)).unwrap();
+        let unmarked = tempfile::tempdir().unwrap();
+        let dir_marker = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir_marker.path().join(marker)).unwrap();
+        let absent = real.join("absent");
+        for bad in [
+            None,
+            Some(""),
+            Some("relative/root"),
+            Some("/"),
+            Some(absent.to_str().unwrap()),
+            Some(unmarked.path().to_str().unwrap()),
+            Some(moved.path().to_str().unwrap()),
+            Some(linked.path().to_str().unwrap()),
+            Some(dir_marker.path().to_str().unwrap()),
+        ] {
+            let (ok, out) = run(bad);
+            assert!(!ok, "{bad:?} passed: {out}");
+            assert!(out.contains("GATE_RESULT: FAIL ("), "{bad:?}: {out}");
+            // A line of its own: a refusal may name CASCADE_SCRATCH_ROOT=<value>.
+            assert!(
+                !out.lines().any(|l| l.starts_with("ROOT=")),
+                "{bad:?} went on: {out}"
+            );
+        }
+    }
+
     /// The one bash block in gate.md that prints the gate's verdict.
     fn recipe() -> String {
         let text = std::fs::read_to_string(root().join("docs/constitution/gate.md")).unwrap();
@@ -2978,69 +2946,6 @@ mod tests {
         }
     }
 
-    /// Embedded-only requirements must reach the runner so shared checks cannot hide their skips.
-    #[test]
-    fn embedded_origin_requirements_reach_the_shared_runner() {
-        let pkgs = real();
-        let p = of(&pkgs, &["app/src/app/App.tsx"]);
-        let decisions = local_decisions(&p, &BTreeSet::new(), None);
-        let lines = shell(&root(), &pkgs, &p, &decisions, &Ok("tree".to_owned()));
-        assert!(
-            lines
-                .iter()
-                .any(|line| line.starts_with("GATE_REALAPP_EMBEDDED="))
-        );
-        let recipe = std::fs::read_to_string(root().join("docs/constitution/gate.md")).unwrap();
-        assert!(recipe.contains("--embedded-tests \"$GATE_REALAPP_EMBEDDED\""));
-        let emitted = lines
-            .iter()
-            .find(|line| line.starts_with("GATE_REALAPP_EMBEDDED="))
-            .unwrap();
-        assert!(emitted.contains("real_app_files_local_pdf_draws_in_the_embedded_desktop"));
-    }
-
-    /// Partial shared coverage must not claim the embedded checks in the verdict or stamp.
-    #[test]
-    fn shared_embedded_skips_reach_verdict_and_partial_stamp() {
-        let recipe = recipe();
-        assert!(recipe.contains("--skip-report \"$GATE_REALAPP_SKIP_REPORT\""));
-        assert!(recipe.contains("real-app-shared-partial"));
-        assert!(recipe.contains("GATE_REALAPP_SKIP_NOTE"));
-        assert!(recipe.contains("GATE_RESULT: PASS$GATE_FLAKE_NOTE$GATE_REALAPP_SKIP_NOTE"));
-        let stamp = stamp_of(&["real-app-shared-partial"]);
-        assert!(stamp.passed("real-app").is_none());
-        let accounting = recipe
-            .split_once("    if [ ! -f \"$GATE_REALAPP_SKIP_REPORT\" ]; then\n")
-            .unwrap()
-            .1
-            .split_once("\n  else\n")
-            .unwrap()
-            .0;
-        let work = tempfile::tempdir().unwrap();
-        let report = work.path().join("skips.txt");
-        std::fs::write(&report, "SKIPPED binary::pdf: embedded origin required\n").unwrap();
-        let script = format!(
-            "set -eu\nGATE_REALAPP_SKIP_REPORT={}\nGATE_RAN=lint,real-app,tests\nGATE_SKIPS=''\nGATE_FAILURES=''\nGATE_REALAPP_SKIP_NOTE=''\nif [ ! -f \"$GATE_REALAPP_SKIP_REPORT\" ]; then\n{accounting}\nprintf '%s\\n' \"$GATE_RAN\" \"$GATE_SKIPS\" \"$GATE_REALAPP_SKIP_NOTE\"",
-            sh_quote(&report.display().to_string())
-        );
-        let output = Command::new("bash").args(["-c", &script]).output().unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let text = String::from_utf8(output.stdout).unwrap();
-        assert_eq!(
-            text.lines().next(),
-            Some("lint,real-app-shared-partial,tests")
-        );
-        assert_eq!(
-            text.matches("SKIPPED binary::pdf: embedded origin required")
-                .count(),
-            2
-        );
-    }
-
     /// A renamed embedded test must not leave a stale declaration that hides missing coverage.
     #[test]
     fn declared_embedded_tests_exist() {
@@ -3063,19 +2968,14 @@ mod tests {
         }
     }
 
-    /// DL-591 item 3 in the recipe: on a `shared` backend, real-app and e2e run through
-    /// `lanes.py gate-tier` and compile nothing; any other backend compiles them. A recipe that
-    /// always compiles passes every other suite, so this is what holds the branch.
+    /// Real-app and e2e build their backend from this checkout, in a gate build dir: no step
+    /// runs them on binaries built elsewhere, which could hide a backend this head breaks.
     #[test]
-    fn the_recipe_runs_real_app_and_e2e_prebuilt_on_a_shared_backend() {
+    fn the_recipe_builds_real_app_and_e2e_from_this_checkout() {
         let recipe = recipe();
-        let decided = recipe
-            .lines()
-            .find(|l| l.starts_with("GATE_BACKEND=\"$("))
-            .expect("the recipe assigns GATE_BACKEND");
         assert!(
-            decided.contains("lanes.py gate-backend --checkout ."),
-            "GATE_BACKEND comes from `lanes.py gate-backend`: {decided}"
+            !recipe.contains("GATE_BACKEND=") && !recipe.contains("gate-tier"),
+            "the recipe picks a prebuilt backend"
         );
         for tier in ["real-app", "e2e"] {
             let open = format!("if runs {tier}; then\n");
@@ -3083,35 +2983,21 @@ mod tests {
                 .find(&open)
                 .unwrap_or_else(|| panic!("no `{open}` block"));
             let block = recipe[at + open.len()..].split("\nfi\n").next().unwrap();
-            let (shared, compiled) = block
-                .split_once("if [ \"$GATE_BACKEND\" = shared ]; then\n")
-                .and_then(|(_, rest)| rest.split_once("\n  else\n"))
-                .unwrap_or_else(|| {
-                    panic!("`{tier}` has no shared-backend branch with an else:\n{block}")
-                });
-            let wants = format!("python3 -B .claude/tools/lanes.py gate-tier {tier} --checkout .");
-            assert!(
-                shared.contains(&wants),
-                "the shared `{tier}` branch does not run `{wants}`:\n{shared}"
-            );
-            assert!(
-                !shared.contains("cargo") && !shared.contains("pnpm test:e2e"),
-                "the shared `{tier}` branch compiles or runs the tier itself:\n{shared}"
-            );
-            assert!(
-                !compiled.contains("gate-tier"),
-                "the lane `{tier}` branch runs on prebuilt binaries:\n{compiled}"
-            );
             // Unset, the tier's cargo builds in `<checkout>/target`, outside the scratch root.
             assert!(
-                compiled.contains("CARGO_TARGET_DIR=\"$GATE_"),
-                "the compiling `{tier}` branch does not name a gate build dir:\n{compiled}"
+                block.contains("CARGO_TARGET_DIR=\"$GATE_"),
+                "the `{tier}` block does not name a gate build dir:\n{block}"
+            );
+            assert!(
+                !block.contains("python3"),
+                "the `{tier}` block runs a script:\n{block}"
             );
         }
     }
 
+    /// The real-app tier's executed command carries the card-text binary in its filter.
     #[test]
-    fn the_real_app_gate_executes_the_card_text_binary_on_both_backends() {
+    fn the_real_app_gate_executes_the_card_text_binary() {
         let recipe = recipe();
         let assignment = recipe
             .lines()
@@ -3124,83 +3010,68 @@ mod tests {
             .split_once("\nfi\n")
             .expect("the real-app tier ends")
             .0;
-        for backend in ["shared", "lane"] {
-            // Capture the command's arguments, not a matching word in a comment or unused filter.
-            // No app, build, shared archive or user data is reached by these shell functions:
-            // a step runs only when it is an `env` command, and `env` only prints its arguments.
-            let script = format!(
-                r#"
+        // Capture the command's arguments, not a matching word in a comment or unused filter.
+        // No app, build or user data is reached by these shell functions: a step runs only when
+        // it is an `env` command, and `env` only prints its arguments.
+        let script = format!(
+            r#"
 set -eu
 runs() {{ return 0; }}
 step() {{ shift; if [ "$1" = env ]; then "$@"; fi; }}
 env() {{ printf '%s\n' COMMAND "$@" END; }}
-GATE_BACKEND="$1"
 GATE_TARGET=unused
 GATE_TAURI=unused
 GATE_XTASK=unused
 GATE_ROOT=unused
 GATE_NAME=unused
 GATE_FLAKES=/nonexistent-gate-flakes
-GATE_REALAPP_EMBEDDED='[]'
 GATE_FAILURES=''
-GATE_BACKEND_COMMIT=unused
 {assignment}
 {block}
 "#
-            );
-            let output = Command::new("bash")
-                .args(["-c", &script, "real-app-gate-guard", backend])
-                .output()
-                .expect("bash runs the real-app recipe branch");
-            assert!(
-                output.status.success(),
-                "{backend}: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let stdout = String::from_utf8(output.stdout).expect("command arguments are UTF-8");
-            let commands: Vec<Vec<&str>> = stdout
-                .split("COMMAND\n")
-                .skip(1)
-                .map(|command| command.split("\nEND\n").next().unwrap().lines().collect())
-                .collect();
-            let flag = "--filter";
-            // The lane branch also runs a policy proof through `cargo nextest run`; the load-flake
-            // step is the one command that carries the real-app filter.
-            let runner: &[&str] = if backend == "shared" {
-                &[
-                    "python3",
-                    "-B",
-                    ".claude/tools/lanes.py",
-                    "gate-tier",
-                    "real-app",
-                ]
-            } else {
-                &["gate-flakes", "real-app"]
-            };
-            let runners: Vec<_> = commands
-                .iter()
-                .filter(|args| args.windows(runner.len()).any(|part| part == runner))
-                .collect();
-            assert_eq!(runners.len(), 1, "{backend}: {stdout}");
-            let filters: Vec<&str> = runners[0]
-                .windows(2)
-                .filter(|args| args[0] == flag)
-                .map(|args| args[1])
-                .collect();
-            assert_eq!(filters.len(), 1, "{backend}: {stdout}");
-            assert!(
-                filters[0].split(" | ").any(|term| matches!(
-                    term.trim(),
-                    "binary(real_app_card_text)" | "binary(=real_app_card_text)"
-                )),
-                "{backend}: the executed real-app command excludes real_app_card_text: {}",
-                filters[0]
-            );
-        }
+        );
+        let output = Command::new("bash")
+            .args(["-c", &script, "real-app-gate-guard"])
+            .output()
+            .expect("bash runs the real-app recipe branch");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8(output.stdout).expect("command arguments are UTF-8");
+        let commands: Vec<Vec<&str>> = stdout
+            .split("COMMAND\n")
+            .skip(1)
+            .map(|command| command.split("\nEND\n").next().unwrap().lines().collect())
+            .collect();
+        // The tier also runs a policy proof through `cargo nextest run`; the load-flake step is
+        // the one command that carries the real-app filter.
+        let runner: &[&str] = &["gate-flakes", "real-app"];
+        let runners: Vec<_> = commands
+            .iter()
+            .filter(|args| args.windows(runner.len()).any(|part| part == runner))
+            .collect();
+        assert_eq!(runners.len(), 1, "{stdout}");
+        let filters: Vec<&str> = runners[0]
+            .windows(2)
+            .filter(|args| args[0] == "--filter")
+            .map(|args| args[1])
+            .collect();
+        assert_eq!(filters.len(), 1, "{stdout}");
+        assert!(
+            filters[0].split(" | ").any(|term| matches!(
+                term.trim(),
+                "binary(real_app_card_text)" | "binary(=real_app_card_text)"
+            )),
+            "the executed real-app command excludes real_app_card_text: {}",
+            filters[0]
+        );
     }
 
+    /// The real-app tier proves the app host's board gate beside the real-app files.
     #[test]
-    fn the_policy_host_proof_runs_only_with_the_lane_backend() {
+    fn the_policy_host_proof_runs_with_the_real_app_tier() {
         let recipe = recipe();
         let tier = recipe
             .split_once("if runs real-app; then\n")
@@ -3209,31 +3080,31 @@ GATE_BACKEND_COMMIT=unused
             .split("\nfi\n")
             .next()
             .unwrap();
-        let branch = tier
-            .split_once("  if [ \"$GATE_BACKEND\" = shared ]; then\n")
-            .unwrap()
-            .1;
-        for backend in ["lane", "shared"] {
-            let script = format!(
-                "set -eu\nruns() {{ return 0; }}\nstep() {{ printf '%s\\n' \"$1\"; }}\nGATE_BACKEND={backend}\nGATE_TARGET=/owned/workspace\nGATE_TAURI=/owned/tauri\nGATE_XTASK=/owned/xtask\nGATE_FLAKES=/owned/flakes\nGATE_ROOT=/owned\nGATE_BACKEND_COMMIT=fixture\nGATE_REALAPP_FILTER=fixture\nGATE_REALAPP_EMBEDDED='[]'\nGATE_FAILURES=''\nif [ \"$GATE_BACKEND\" = shared ]; then\n{branch}"
-            );
-            let output = Command::new("bash")
-                .args(["-c", &script])
-                .output()
-                .expect("bash");
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let out = String::from_utf8(output.stdout).unwrap();
-            assert_eq!(
-                out.lines().any(|line| line == "real-app-policy"),
-                backend == "lane",
-                "{out}"
-            );
-        }
-        assert!(tier.contains("env CARGO_TARGET_DIR=\"$GATE_TARGET\" \\\n      HYLLA_POLICY_APP_BIN=\"$GATE_TAURI/debug/hylla-app\""));
+        let script = format!(
+            "set -eu\nstep() {{ printf '%s\\n' \"$1\"; }}\nGATE_TARGET=/owned/workspace\nGATE_TAURI=/owned/tauri\nGATE_XTASK=/owned/xtask\nGATE_FLAKES=/owned/flakes\nGATE_ROOT=/owned\nGATE_NAME=hylla-gate\nGATE_REALAPP_FILTER=fixture\nGATE_FAILURES=''\nif true; then\n{tier}\nfi\n"
+        );
+        let output = Command::new("bash")
+            .args(["-c", &script])
+            .output()
+            .expect("bash");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let out = String::from_utf8(output.stdout).unwrap();
+        let steps: Vec<&str> = out.lines().collect();
+        assert_eq!(
+            steps,
+            [
+                "real-app-evidence",
+                "real-app-frontend",
+                "real-app-files",
+                "real-app-policy"
+            ],
+            "{out}"
+        );
+        assert!(tier.contains("env CARGO_TARGET_DIR=\"$GATE_TARGET\" \\\n    HYLLA_POLICY_APP_BIN=\"$GATE_TAURI/debug/hylla-app\""));
         assert!(tier.contains("-p hylla-cli --test policy_mint_board --run-ignored only"));
         assert!(tier.contains("test(=the_app_host_serves_the_board_gate_and_channel)"));
     }
@@ -3272,18 +3143,18 @@ GATE_BACKEND_COMMIT=unused
             inventory.contains("binary(real_app_exit_failure_visual)"),
             "the exit-failure visual tests must run: {filter}"
         );
-        // Both branches run the filter through the load-flake step, which alone re-runs a
-        // timeout by id (DL-600); a bare nextest run of it would fail the gate on one.
+        // The filter runs through the load-flake step, which alone re-runs a timeout by id
+        // (DL-600); a bare nextest run of it would fail the gate on one.
         assert_eq!(
             recipe.matches("--filter \"$GATE_REALAPP_FILTER\"").count(),
-            2,
+            1,
             "{recipe}"
         );
         assert_eq!(
             recipe
                 .matches("\"$GATE_XTASK\" gate-flakes real-app")
                 .count(),
-            2,
+            1,
             "{recipe}"
         );
         assert!(!recipe.contains("-E \"$GATE_REALAPP_FILTER\""), "{recipe}");
@@ -3298,9 +3169,7 @@ GATE_BACKEND_COMMIT=unused
         let create = tier
             .find("step real-app-evidence mkdir -p \"$HYLLA_REALAPP_SHOT_DIR\"")
             .unwrap();
-        let run = tier
-            .find("if [ \"$GATE_BACKEND\" = shared ]; then")
-            .unwrap();
+        let run = tier.find("step real-app-files ").unwrap();
         assert!(evidence < create && create < run, "{tier}");
     }
 
@@ -3393,7 +3262,7 @@ GATE_BACKEND_COMMIT=unused
             ask(&["app/src/App.tsx"])
         );
         assert!(ask(&["app/src/App.tsx", "docs/DEFERRED.md"]).is_ok());
-        // The recipe is read by lanes_test, so it is dev tooling, not prose.
+        // xtask's tests read the recipe, so it is gate configuration, not prose.
         assert!(ask(&["docs/constitution/gate.md"]).is_err());
         assert!(ask(&["app/src/App.tsx", "crates/hylla-model/src/lib.rs"]).is_err());
         assert!(ask(&["no/rule/names/this"]).is_err());
@@ -3896,7 +3765,7 @@ GATE_BACKEND_COMMIT=unused
     #[test]
     fn playwright_warm_entry_infrastructure_changes_run_e2e() {
         let pkgs = real();
-        let ordinary = "app/tests/self-pair/self-pair.test.ts";
+        let ordinary = "app/tests/fixture-bound.test.ts";
         let control = of(&pkgs, &[ordinary]);
         assert!(!run_set(&control).contains("e2e"));
         assert_eq!(outputs(&pkgs, &control)["e2e"], "false");
@@ -3952,7 +3821,7 @@ GATE_BACKEND_COMMIT=unused
             "crates/hylla-model/src/lib.rs",
             "app/src/App.tsx",
             "app/tests/e2e/graph.spec.ts",
-            ".claude/tools/lanes.py",
+            ".claude/hooks/cargo_target_guard.py",
         ] {
             assert_eq!(sel(&[f]), "false", "{f}");
         }
@@ -3996,7 +3865,7 @@ GATE_BACKEND_COMMIT=unused
         assert_eq!(sel("app/src/App.tsx"), "true");
         assert_eq!(sel("crates/hylla-storage/src/lib.rs"), "true");
         assert_eq!(sel("docs/notes.md"), "false");
-        assert_eq!(sel(".claude/tools/lanes.py"), "false");
+        assert_eq!(sel(".claude/hooks/cargo_target_guard.py"), "false");
         assert_eq!(hosted_job(Tier::E2e), Some("e2e"));
     }
 
@@ -4286,8 +4155,8 @@ GATE_BACKEND_COMMIT=unused
         format!("{step}\n{}", &r[from..])
     }
 
-    /// A stamp tells every later gate on the same tree, and `land.py pr`, that this tree PASSED;
-    /// a failed run that wrote one would let its tiers be skipped and the tree be landed. Runs the
+    /// A stamp tells every later gate on the same tree, and the pull request's proof, that this
+    /// tree PASSED; a failed run that wrote one would let its tiers be skipped and the tree land. Runs the
     /// recipe's own verdict bytes: a failing run records nothing and fails, a passing run records
     /// once and passes, and a record that fails turns the pass into a failure.
     #[test]
@@ -4367,9 +4236,9 @@ GATE_BACKEND_COMMIT=unused
         );
     }
 
-    /// DL-600 items 2-3 in the recipe: vitest and both e2e branches run through `gate-flakes`
-    /// with this run's ledger, so no step reaches the verdict without the re-run rule, and the
-    /// shared branch calls the xtask the plan built, at the path cargo's alias builds it to.
+    /// DL-600 items 2-3 in the recipe: vitest and e2e run through `gate-flakes` with this run's
+    /// ledger, so no step reaches the verdict without the re-run rule, and `step()` reads the load
+    /// through the xtask the plan built, at the path cargo's alias builds it to.
     #[test]
     fn the_recipe_runs_vitest_and_e2e_under_the_load_flake_rule() {
         let r = recipe();
@@ -4379,8 +4248,7 @@ GATE_BACKEND_COMMIT=unused
             defined < r.find("step() {").unwrap(),
             "GATE_FLAKES is set after step()"
         );
-        // step() reads the load through the xtask the plan builds, the same path the shared
-        // e2e branch calls.
+        // step() reads the load through the xtask the plan builds.
         assert!(
             r.find("GATE_XTASK=\"$GATE_TARGET/debug/xtask\"\n")
                 .is_some_and(|at| at < r.find("step() {").unwrap()),
@@ -4413,18 +4281,11 @@ GATE_BACKEND_COMMIT=unused
             .map(str::trim)
             .filter(|l| l.starts_with("step e2e "))
             .collect();
-        assert_eq!(steps.len(), 2, "{block}");
+        assert_eq!(steps.len(), 1, "{block}");
         assert!(
-            steps[0].contains(&format!(
-                "-- \"$GATE_TARGET/debug/xtask\" gate-flakes e2e {keep}"
-            )),
+            steps[0].ends_with(&format!("cargo xtask gate-flakes e2e {keep}")),
             "{}",
             steps[0]
-        );
-        assert!(
-            steps[1].ends_with(&format!("cargo xtask gate-flakes e2e {keep}")),
-            "{}",
-            steps[1]
         );
         let code: Vec<&str> = r
             .lines()
@@ -4435,8 +4296,8 @@ GATE_BACKEND_COMMIT=unused
                 .all(|l| !l.contains("pnpm test:e2e") && !l.contains("node_modules/.bin/vitest")),
             "a step runs vitest or e2e outside the load-flake rule"
         );
-        // `cargo xtask` builds xtask's dev profile into CARGO_TARGET_DIR/debug, so the shared
-        // branch's path is the binary the plan just ran.
+        // `cargo xtask` builds xtask's dev profile into CARGO_TARGET_DIR/debug, so GATE_XTASK is
+        // the binary the plan just ran.
         let alias = std::fs::read_to_string(root().join(".cargo/config.toml")).unwrap();
         let line = alias
             .lines()
@@ -4588,65 +4449,6 @@ GATE_BACKEND_COMMIT=unused
             assert!(
                 has(&lines, &format!("GATE_RUN_{}=1", t.name())),
                 "{lines:?}"
-            );
-        }
-    }
-
-    /// `land.py pr --e2e-waiver` reads the light plan by this command and these lines; a rename on
-    /// one side would refuse every waived landing, or check a stamp against nothing.
-    #[test]
-    fn land_py_reads_the_light_plan_by_this_command() {
-        let root = crate::workspace_root().unwrap();
-        let land = std::fs::read_to_string(root.join(".claude/tools/land.py")).unwrap();
-        assert!(
-            land.contains(
-                r#"GATE_PLAN = ["cargo", "xtask", "gate-plan", "--shell", "--no-stamps"]"#
-            ),
-            "land.py runs another plan command"
-        );
-        assert!(
-            land.contains(r#"PLAN_RUN = re.compile(r"GATE_RUN_([a-z0-9_]+)=([01])")"#),
-            "land.py reads another tier line"
-        );
-        assert!(
-            land.contains(r#"PLAN_DONE = "GATE_PLAN_DONE=1""#),
-            "land.py reads another end line"
-        );
-        // land.py matches a PASS to the plan by this line, leaving `environment` out as the
-        // gate-run chain does; a rename on either side refuses every waived stamp.
-        assert!(
-            land.contains(r#"PLAN_SCOPE = "GATE_STAMP_SCOPE=""#)
-                && land.contains(r#"if k != "environment""#),
-            "land.py reads another scope line, or compares it another way"
-        );
-        // Only the code above the tests counts: these literals would otherwise match themselves.
-        let map = std::fs::read_to_string(root.join("xtask/src/gate_map.rs")).unwrap();
-        let map = map.split("\n#[cfg(test)]\nmod tests").next().unwrap();
-        let run = std::fs::read_to_string(root.join("xtask/src/gate_run.rs")).unwrap();
-        assert!(
-            map.contains(r#""GATE_STAMP_SCOPE={}","#) && map.contains(r#""environment": config,"#),
-            "gate-plan prints another scope line, or names the environment otherwise"
-        );
-        assert!(
-            run.contains(r#"o.remove("environment");"#),
-            "gate-run no longer leaves the environment out of a tier's scope"
-        );
-        assert!(
-            USAGE.contains("[--shell [--heavy <tier,...|all>] [--no-stamps]"),
-            "{USAGE}"
-        );
-        for t in Tier::ALL {
-            let var = t.name().replace('-', "_");
-            assert!(
-                var.chars()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'),
-                "land.py cannot read tier {}",
-                t.name()
-            );
-            assert_eq!(
-                var.replace('_', "-"),
-                t.name(),
-                "land.py maps {var} back wrongly"
             );
         }
     }
