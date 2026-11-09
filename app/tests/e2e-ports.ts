@@ -11,7 +11,7 @@
  * devserver port itself stays unbound for minutes while cargo builds.
  */
 import { execFileSync } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 
@@ -43,7 +43,7 @@ export const SLOT_COUNT = MAX_OFFSET / SLOT_STRIDE;
  */
 const SENTINEL_BASE = 5460;
 
-/** reap.py's lane-name rule; a `-tauri` suffix would alias another lane's dir. */
+/** The lane-name rule build dirs follow; a `-tauri` suffix would alias another lane's dir. */
 const LANE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/;
 
 const LANE_DIR_PREFIX = "wt-";
@@ -342,7 +342,7 @@ function insideRoot(variable: string, dir: string, root: string): string {
   return dir;
 }
 
-/** The variable a machine declares its build scratch root in (`reap.py`). */
+/** The variable a machine declares its build scratch root in. */
 const SCRATCH_ROOT_VAR = "CASCADE_SCRATCH_ROOT";
 
 /**
@@ -383,20 +383,42 @@ export function cargoTargetDir(
   return path.join(root, STANDING_GATE_DIR);
 }
 
-/** The declared, marker-verified scratch root, from the one tool that owns it. */
-export function scratchRootFromReap(toplevel: string): string {
-  const tool = path.join(toplevel, ".claude", "tools", "reap.py");
-  try {
-    return execFileSync("python3", ["-B", tool, "root"], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-    }).trim();
-  } catch (cause) {
-    const stderr = (cause as { stderr?: string }).stderr?.trim() ?? "";
+/**
+ * The declared, marker-verified scratch root: the same rule the cargo guard
+ * applies. The value is absolute, resolves to a dir other than `/`, and holds a
+ * regular (non-symlink) `.hylla-scratch-root` marker naming its real path; a
+ * moved or copied marker marks nothing.
+ */
+export function declaredScratchRoot(
+  env: Record<string, string | undefined>,
+): string {
+  const raw = (env[SCRATCH_ROOT_VAR] ?? "").trim();
+  const refuse = (why: string): never => {
     throw new Error(
-      `${SCRATCH_ROOT_VAR} is declared, so the e2e run's cargo builds must land under it, but ${tool} root failed: ${stderr}\n` +
+      `${SCRATCH_ROOT_VAR} is declared, so the e2e run's cargo builds must land under it, but ${why}.\n` +
         `Fix the declared root, or unset ${SCRATCH_ROOT_VAR} to build where cargo would.`,
-      { cause },
     );
+  };
+  if (raw === "") refuse(`${SCRATCH_ROOT_VAR} is empty`);
+  if (!path.isAbsolute(raw))
+    refuse(`${SCRATCH_ROOT_VAR}=${raw} is not absolute`);
+  let real = "";
+  try {
+    real = realpathSync(raw);
+  } catch {
+    refuse(`${SCRATCH_ROOT_VAR}=${raw} does not resolve`);
   }
+  if (real === path.sep) refuse(`${SCRATCH_ROOT_VAR}=${raw} resolves to /`);
+  if (!statSync(real).isDirectory()) refuse(`${real} is not a directory`);
+  const marker = path.join(real, ".hylla-scratch-root");
+  let isFile = false;
+  try {
+    isFile = lstatSync(marker).isFile();
+  } catch {
+    isFile = false;
+  }
+  if (!isFile) refuse(`${marker} is not a regular marker file`);
+  const recorded = readFileSync(marker, "utf8").trim();
+  if (recorded !== real) refuse(`${marker} names ${recorded}, not ${real}`);
+  return real;
 }

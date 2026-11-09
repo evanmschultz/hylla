@@ -48,7 +48,7 @@ use crate::{
     parse_node_id,
     work_board::{
         CardChangeError, CardDeleteError, KanbanBoardError, kanban_board, kanban_card_archive,
-        kanban_card_delete, kanban_card_move,
+        kanban_card_delete_settled, kanban_card_move,
     },
     workflow_start::{DeclaredRunError, WorkflowStartError, WorkflowStarter},
 };
@@ -1112,7 +1112,14 @@ async fn card_delete_route(
     WireJson(req): WireJson<CardDeleteRequest>,
 ) -> Result<Json<CardDeleteOutcome>, SettingsHttpError> {
     Ok(Json(
-        kanban_card_delete(&state.work, &req.card_id, &req.card_version, &req.thread).await?,
+        kanban_card_delete_settled(
+            &state.work,
+            &state.settings,
+            &req.card_id,
+            &req.card_version,
+            &req.thread,
+        )
+        .await?,
     ))
 }
 
@@ -1982,9 +1989,8 @@ impl From<WorkflowStartError> for SettingsHttpError {
                 | DeclaredRunError::Work(_)
                 | DeclaredRunError::Runtime(_)
                 | DeclaredRunError::Unaudited { .. }
-                | DeclaredRunError::FailedUnaudited { .. } => {
-                    SettingsHttpError::Internal(e.to_string())
-                }
+                | DeclaredRunError::FailedUnaudited { .. }
+                | DeclaredRunError::Unprojected(_) => SettingsHttpError::Internal(e.to_string()),
             },
         }
     }
@@ -2026,6 +2032,8 @@ impl IntoResponse for SettingsHttpError {
                     | SettingsError::InvalidBoardNames { .. }
                     // A recipient-picker window of no days.
                     | SettingsError::InvalidBoardSessions { .. }
+                    // A queue declaration it could not act on.
+                    | SettingsError::InvalidBoardQueue { .. }
                     // A thresholds row with a missing field, a blank model or
                     // a score outside 0 to 1.
                     | SettingsError::InvalidConceptAnalogyPolicy { .. }
