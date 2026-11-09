@@ -2176,10 +2176,11 @@ mod tests {
         );
     }
 
-    /// F4 (DL-46) reported-not-fatal: `--doi` on a CODE repo (zero `doc.Doc`
-    /// roots) commits the structural ingest and then fails the bind. `run` must
-    /// return `Ok` (the graph committed — not torn down), the committed counts
-    /// stay real + visible in `--json`, `doi_bind_error` carries the typed
+    /// F4 (DL-46) reported-not-fatal: `--doi` on a repo with no paged document
+    /// (one Markdown file, zero `doc.Doc` roots) commits the structural ingest
+    /// and then fails the bind. `run` must return `Ok` (the graph committed —
+    /// not torn down), the committed counts stay real + visible in `--json`,
+    /// `doi_bind_error` carries the typed
     /// NoDocRoot line, and the wrapped [`Report`](crate::report::Report) exits
     /// non-zero. Locks the exact JSON shape a scripting harness reads on a
     /// bind-failure run.

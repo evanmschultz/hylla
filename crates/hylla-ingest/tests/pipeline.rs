@@ -131,17 +131,6 @@ async fn open_edge_endpoint_violations(
     violations
 }
 
-/// Commits exactly `files` onto `main` and checks them out with an index, so
-/// the tree is clean and the pool may keep its servers warm across commits.
-fn commit_checked_out(repo: &testing::git_repo::GitRepo, files: &[(&str, &str)]) {
-    let files: Vec<(&str, &[u8])> = files
-        .iter()
-        .map(|(path, body)| (*path, body.as_bytes()))
-        .collect();
-    repo.commit("main", None, &files);
-    repo.checkout("main", &files);
-}
-
 /// The servers `pool` keeps warm, by OS process id.
 fn warm_pids(pool: &hylla_ingest::LspSessionPool) -> Vec<u32> {
     pool.warm().into_iter().flat_map(|held| held.pids).collect()
@@ -195,9 +184,7 @@ async fn retained_caller_reversioned_target_case(route: RetainedCallerRoute) {
         .with_session_pool(pool.clone());
     let git = testing::git_repo::GitRepo::init(repo.path());
     let fixture = |callee: &str| {
-        commit_checked_out(
-            &git,
-            &[
+        git.commit_checked_out(&[
                 (
                     "Cargo.toml",
                     "[package]\nname = \"edge_lock\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",

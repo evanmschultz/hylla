@@ -6811,17 +6811,6 @@ while True:
             .expect("commit");
     }
 
-    /// Commits exactly `files` onto `main` and checks them out with an index,
-    /// so the tree is clean and an ingest needs no dirty override.
-    fn commit_checked_out(repo: &crate::testing::git_repo::GitRepo, files: &[(&str, &str)]) {
-        let files: Vec<(&str, &[u8])> = files
-            .iter()
-            .map(|(path, body)| (*path, body.as_bytes()))
-            .collect();
-        repo.commit("main", None, &files);
-        repo.checkout("main", &files);
-    }
-
     /// A server kept warm across a commit answers from the new head (DL-603
     /// item 1): the file it had open from the first ingest is told its new
     /// bytes before anything is asked. `lib.rs` is asked first and calls into
@@ -7789,9 +7778,7 @@ while True:
         let repo = crate::testing::git_repo::GitRepo::init(root.as_std_path());
         let lib = format!("{CALLS_LIB}\nmod extra;\n");
         let fixture = |shapes: &str| {
-            commit_checked_out(
-                &repo,
-                &[
+            repo.commit_checked_out(&[
                     (
                         "rust/Cargo.toml",
                         "[package]\nname = \"calls_fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
@@ -8113,9 +8100,7 @@ while True:
         let root = utf8_root(&dir);
         let repo = crate::testing::git_repo::GitRepo::init(root.as_std_path());
         let fixture = |g_body: &str| {
-            commit_checked_out(
-                &repo,
-                &[
+            repo.commit_checked_out(&[
                     (
                         "rust/Cargo.toml",
                         "[package]\nname = \"dependants\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
