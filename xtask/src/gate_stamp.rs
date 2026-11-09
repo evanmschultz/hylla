@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::ci_job;
 
-/// The directory under the git common dir. `.claude/tools/land.py` names it too.
+/// The directory under the git common dir.
 pub const STAMP_DIR: &str = "hylla-gate-stamps";
 
 /// One passing gate run.
@@ -21,7 +21,7 @@ pub struct Pass {
     pub gate: String,
     pub tiers: BTreeSet<String>,
     pub scope: serde_json::Value,
-    /// The tests that timed out and then passed alone twice (DL-600), which `land.py pr` names.
+    /// The tests that timed out and then passed alone twice (DL-600), which the pull request names.
     pub flakes: Vec<String>,
 }
 
@@ -410,25 +410,6 @@ mod tests {
         assert!(format!("{e:#}").contains("tree moved"), "{e:#}");
         assert_eq!(record(root, "", "g", &tiers(&["tests"])).unwrap(), None);
         assert!(load(root, &tree).unwrap().is_none());
-    }
-
-    /// `land.py pr` reads these records and waits for the roll-up by name; a rename on one side
-    /// would make it refuse every landing, or wait for a check no workflow reports.
-    #[test]
-    fn land_py_reads_the_same_records_and_waits_for_the_same_roll_up() {
-        let root = crate::workspace_root().unwrap();
-        let land = std::fs::read_to_string(root.join(".claude/tools/land.py")).unwrap();
-        assert!(
-            land.contains(&format!("GATE_STAMP_DIR = \"{STAMP_DIR}\"")),
-            "land.py names another stamp directory"
-        );
-        assert!(
-            land.contains(&format!("ROLLUP_CHECK = \"{}\"", ci_job::ROLLUP_JOB)),
-            "land.py waits for another roll-up check"
-        );
-        for field in ["\"tree\"", "\"passes\"", "\"head\"", "\"flakes\""] {
-            assert!(land.contains(field), "land.py no longer reads {field}");
-        }
     }
 
     /// The load flakes a pass re-ran are recorded with it and read back; a pass without the
