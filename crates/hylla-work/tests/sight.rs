@@ -5,9 +5,11 @@ use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
 use hylla_model::NodeId;
 use hylla_settings::SettingsDb;
+use hylla_work::settings_request::DecisionsAhead;
 use hylla_work::{
-    AttachPolicy, AttachmentFile, Author, NewCard, NewWorkNode, Place, Reader, Sight, Subject,
-    WorkEdgeKind, WorkGraph, WorkNode, WorkNodeKind, board_columns,
+    AttachPolicy, AttachmentFile, Author, DraftTarget, DraftText, NewCard, NewWorkNode, Place,
+    Reader, Sight, Subject, WorkEdgeKind, WorkGraph, WorkLimits, WorkNode, WorkNodeKind,
+    board_columns,
 };
 
 fn cascade() -> Cascade {
@@ -162,6 +164,44 @@ async fn the_check_sees_by_reader_and_by_where_the_target_lives() {
     assert!(agent.sees_place(Place::Card { column: None }));
 }
 
+/// A card no longer on the board is seen only through a column declared now and not
+/// private: a name since removed may have been private, and nothing says it was not.
+#[tokio::test]
+async fn a_gone_card_is_seen_only_through_a_column_declared_now() {
+    let s = stores().await;
+    let columns = board_columns(&s.settings).await.expect("columns");
+    let public = columns
+        .list()
+        .iter()
+        .find(|column| !column.private)
+        .expect("a public column")
+        .name
+        .clone();
+    let private = columns
+        .list()
+        .iter()
+        .find(|column| column.private)
+        .expect("a private column")
+        .name
+        .clone();
+    let agent = Sight::of(Reader::Agent, &columns);
+    let gone = |column| Place::GoneCard { column };
+    assert!(agent.sees_place(gone(Some(public.as_str()))), "the control");
+    assert!(!agent.sees_place(gone(Some(private.as_str()))));
+    assert!(!agent.sees_place(gone(Some("removed-since"))));
+    assert!(!agent.sees_place(gone(None)));
+    assert!(
+        agent.sees_place(Place::Card {
+            column: Some("removed-since")
+        }),
+        "a card on the board goes by its column as before"
+    );
+    let person = Sight::of(Reader::Person, &columns);
+    assert!(person.sees_place(gone(Some("removed-since"))));
+    let no_list = Sight::new(Reader::Agent, std::collections::BTreeSet::new());
+    assert!(no_list.sees_place(gone(Some("removed-since"))));
+}
+
 /// A file attached to a card, or to a comment on it, lives where that card
 /// lives: an agent sees it only when it sees the card.
 #[tokio::test]
@@ -207,6 +247,61 @@ async fn a_file_is_seen_only_by_who_sees_its_card() {
     for id in [&on_open, &on_secret, &on_comment] {
         assert!(sees(&person, id), "the person sees {id:?}");
     }
+}
+
+/// A draft is the person's alone wherever it was written for, so on a card an agent
+/// sees, the person reads the stored draft and the agent does not.
+#[tokio::test]
+async fn a_stored_draft_is_seen_by_the_person_and_by_no_agent() {
+    let s = stores().await;
+    let open = card(&s, "open", "backlog").await;
+    let limits = WorkLimits::resolve(&cascade()).expect("limits");
+    s.work
+        .draft_save(
+            &DraftTarget::Comment {
+                card: open.id.clone(),
+            },
+            DraftText {
+                text: "a draft".to_owned(),
+                ..Default::default()
+            },
+            None,
+            &limits,
+        )
+        .await
+        .expect("saved");
+    let head = s.work.head().await.expect("head");
+    let drafts = head.ids_of(WorkNodeKind::Draft);
+    let [draft] = drafts.as_slice() else {
+        panic!("one draft: {drafts:?}");
+    };
+    let columns = board_columns(&s.settings).await.expect("columns");
+    let ahead = DecisionsAhead::default();
+    let at = s.work.high_water().await.expect("pin");
+    let person = Sight::of(Reader::Person, &columns);
+    let agent = Sight::of(Reader::Agent, &columns);
+
+    assert!(
+        person
+            .sees_stored(&s.work, &ahead, draft, at)
+            .await
+            .expect("check"),
+        "the person reads their own draft"
+    );
+    assert!(
+        !agent
+            .sees_stored(&s.work, &ahead, draft, at)
+            .await
+            .expect("check"),
+        "a draft is no agent's"
+    );
+    assert!(
+        agent
+            .sees_stored(&s.work, &ahead, &open.id, at)
+            .await
+            .expect("check"),
+        "the agent sees the card the draft is for"
+    );
 }
 
 /// Text written on a private card is the person's alone, so a link in it may
