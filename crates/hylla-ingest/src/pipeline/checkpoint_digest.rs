@@ -25,7 +25,7 @@ use crate::embedding::{ContentEmbeddingRuntime, ContentFallback, PreparedEmbeddi
 const REQUEST_DOMAIN: &[u8] = b"hylla.ingest.request";
 const WRITE_DOMAIN: &[u8] = b"hylla.ingest.write";
 const PUBLICATION_MAPPING_DOMAIN: &[u8] = b"hylla.ingest.publication-mapping";
-const DIGEST_SCHEMA_VERSION: u32 = 5;
+const DIGEST_SCHEMA_VERSION: u32 = 6;
 const PUBLICATION_MAPPING_SCHEMA_VERSION: u32 = 1;
 
 /// Complete pre-provider identity of one logical ingest request.
@@ -35,6 +35,7 @@ pub(crate) struct RequestDigestInput<'a> {
     pub(crate) candidate: Snapshot,
     pub(crate) publication_mapping: Option<&'a SnapshotVersion>,
     pub(crate) changes: &'a ChangeSet,
+    pub(crate) retained_summary_invalidations: &'a [hylla_storage::RetainedSummaryInvalidation],
     pub(crate) embedding: EmbeddingRequest<'a>,
 }
 
@@ -92,6 +93,15 @@ pub(crate) fn request_digest(
     encode_snapshot(&mut encoder, &input.candidate);
     encode_publication_mapping(&mut encoder, input.publication_mapping);
     encode_changeset(&mut encoder, input.changes)?;
+    let mut targets: Vec<_> = input.retained_summary_invalidations.iter().collect();
+    targets.sort_by(|a, b| a.node_id.cmp(&b.node_id));
+    encoder.count(targets.len(), "retained summary invalidations")?;
+    for target in targets {
+        encoder.bytes(target.node_id.as_str().as_bytes());
+        encoder.bytes(target.expected_uuid.as_bytes());
+        encode_snapshot(&mut encoder, &target.expected_version_start);
+        encoder.bytes(target.expected_content_fingerprint.as_str().as_bytes());
+    }
     encode_embedding_request(&mut encoder, input.changes, input.embedding)?;
     Ok(encoder.finish())
 }
@@ -863,10 +873,60 @@ mod tests {
             candidate: Snapshot::new(1),
             publication_mapping: None,
             changes,
+            retained_summary_invalidations: &[],
             embedding: EmbeddingRequest::Vectorless {
                 nodes_seen: changes.nodes.len(),
             },
         })
+    }
+
+    #[test]
+    fn replacement_due_digest_binds_exact_generation_and_is_order_independent() {
+        let artifact = artifact();
+        let changes = change_set(vec![], vec![], &[]);
+        let first = hylla_storage::RetainedSummaryInvalidation {
+            node_id: node("a", Some("a")).core.id,
+            expected_uuid: "11111111-1111-4111-8111-111111111111".into(),
+            expected_version_start: Snapshot::new(0),
+            expected_content_fingerprint: HashHex::parse("0123456789abcdef").unwrap(),
+        };
+        let mut second = first.clone();
+        second.node_id = node("b", Some("b")).core.id;
+        let digest = |targets: &[_]| {
+            request_digest(RequestDigestInput {
+                artifact: &artifact,
+                expected_base: Some(Snapshot::new(0)),
+                candidate: Snapshot::new(1),
+                publication_mapping: None,
+                changes: &changes,
+                retained_summary_invalidations: targets,
+                embedding: EmbeddingRequest::Vectorless { nodes_seen: 0 },
+            })
+            .unwrap()
+        };
+        assert_ne!(digest(&[]), digest(std::slice::from_ref(&first)));
+        assert_eq!(
+            digest(&[first.clone(), second.clone()]),
+            digest(&[second, first.clone()])
+        );
+        for field in ["uuid", "start", "fingerprint", "id"] {
+            let mut changed = first.clone();
+            match field {
+                "uuid" => changed.expected_uuid.push('x'),
+                "start" => changed.expected_version_start = Snapshot::new(2),
+                "fingerprint" => {
+                    changed.expected_content_fingerprint =
+                        HashHex::parse("fedcba9876543210").unwrap()
+                }
+                "id" => changed.node_id = node("different", Some("a")).core.id,
+                _ => unreachable!(),
+            }
+            assert_ne!(
+                digest(std::slice::from_ref(&first)),
+                digest(&[changed]),
+                "{field}"
+            );
+        }
     }
 
     fn write(node_id: NodeId, vector: Vec<f32>) -> EmbeddingWrite {
@@ -908,6 +968,7 @@ mod tests {
             candidate: Snapshot::new(1),
             publication_mapping: mapping,
             changes,
+            retained_summary_invalidations: &[],
             embedding: EmbeddingRequest::Vectorless {
                 nodes_seen: changes.nodes.len(),
             },
@@ -1332,6 +1393,7 @@ mod tests {
                 candidate,
                 publication_mapping: None,
                 changes: &changes,
+                retained_summary_invalidations: &[],
                 embedding: EmbeddingRequest::Vectorless { nodes_seen },
             })
             .unwrap()
@@ -1388,6 +1450,7 @@ mod tests {
             candidate: Snapshot::new(1),
             publication_mapping: None,
             changes: &changes,
+            retained_summary_invalidations: &[],
             embedding: EmbeddingRequest::Configured {
                 runtime: &runtime,
                 prepared: &prepared,
@@ -1418,6 +1481,7 @@ mod tests {
                 candidate: Snapshot::new(1),
                 publication_mapping: None,
                 changes: &changed,
+                retained_summary_invalidations: &[],
                 embedding: EmbeddingRequest::Configured {
                     runtime: &runtime,
                     prepared: &changed_prepared,
@@ -1499,6 +1563,7 @@ mod tests {
             candidate: Snapshot::new(1),
             publication_mapping: None,
             changes: &changes,
+            retained_summary_invalidations: &[],
             embedding: EmbeddingRequest::Configured {
                 runtime: &runtime,
                 prepared: &prepared,

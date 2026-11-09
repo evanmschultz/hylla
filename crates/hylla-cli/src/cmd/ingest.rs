@@ -291,6 +291,16 @@ pub struct IngestArgs {
     /// `.gitignore`. Repeat for more. Not saved: pass it every call.
     #[arg(long = "ignore")]
     pub ignore: Vec<String>,
+    /// Write LSP request events to this new JSONL file. No path disables the file.
+    #[arg(
+        long,
+        requires = "request_trace_capacity",
+        conflicts_with = "allow_dirty"
+    )]
+    pub request_trace_path: Option<Utf8PathBuf>,
+    /// Maximum queued trace events. Required with the trace path.
+    #[arg(long, requires = "request_trace_path")]
+    pub request_trace_capacity: Option<NonZeroUsize>,
     /// Split otherwise unparseable text files as plain text. The result is weaker:
     /// chunks do not preserve the file's structure. Reports name every such file.
     #[arg(long)]
@@ -365,6 +375,18 @@ pub async fn run(env: &common::HostEnv, args: IngestArgs) -> anyhow::Result<Inge
     // indistinguishable from the silent partial ingest it exists to prevent.
     // Matched exhaustively so a fourth tier fails to COMPILE rather than
     // silently inheriting whichever behaviour a wildcard named.
+    let request_trace = match (&args.request_trace_path, args.request_trace_capacity) {
+        (Some(path), Some(capacity)) if !args.allow_dirty => {
+            Some(hylla_ingest::lsp::trace::TraceDeclaration {
+                path: path.clone(),
+                capacity,
+            })
+        }
+        (None, None) => None,
+        _ => anyhow::bail!(
+            "request trace requires a path and capacity, and cannot use --allow-dirty"
+        ),
+    };
     let embed_content = match args.mode {
         IngestMode::Full => return Err(EnrichmentUnavailable.into()),
         IngestMode::Embeddings => true,
@@ -531,7 +553,13 @@ pub async fn run(env: &common::HostEnv, args: IngestArgs) -> anyhow::Result<Inge
             args.release_label.clone(),
         )?;
         pipeline
-            .ingest_with_publication(&args.repo, artifact.clone(), snapshot, mapping)
+            .ingest_with_publication_and_trace(
+                &args.repo,
+                artifact.clone(),
+                snapshot,
+                mapping,
+                request_trace.as_ref(),
+            )
             .await
     };
     let report = ingested
@@ -972,6 +1000,8 @@ mod tests {
                 allow_dirty: false,
                 doi: None,
                 split_max_chars: None,
+                request_trace_path: None,
+                request_trace_capacity: None,
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
@@ -1031,6 +1061,8 @@ mod tests {
             allow_dirty: false,
             doi: None,
             split_max_chars: None,
+            request_trace_path: None,
+            request_trace_capacity: None,
             artifact_type: "code".into(),
             prompt_profile: "default".into(),
             ignore: Vec::new(),
@@ -1205,6 +1237,8 @@ mod tests {
                 allow_dirty: false,
                 doi: None,
                 split_max_chars: None,
+                request_trace_path: None,
+                request_trace_capacity: None,
                 artifact_type: "paper".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
@@ -1284,6 +1318,8 @@ mod tests {
                 allow_dirty: false,
                 doi: None,
                 split_max_chars: None,
+                request_trace_path: None,
+                request_trace_capacity: None,
                 artifact_type: "paper".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
@@ -1328,6 +1364,8 @@ mod tests {
                 allow_dirty: false,
                 doi: None,
                 split_max_chars: None,
+                request_trace_path: None,
+                request_trace_capacity: None,
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
@@ -1350,16 +1388,38 @@ mod tests {
     ///
     /// The root is the sandbox's own: the `storage` row moves the corpus only,
     /// so without it `settings.db` and `blobs/` would resolve under the
-    /// developer's real platform root.
+    /// developer's real platform root. The caller holds the root for as long
+    /// as the test runs: nothing removes it at process exit.
     async fn write_file_db_config(
         db_path: &std::path::Path,
         rows: Vec<(&str, serde_json::Value)>,
-    ) -> common::HostEnv {
+    ) -> (tempfile::TempDir, common::HostEnv) {
         let config_dir = tempfile::tempdir().unwrap();
-        // Leak the tempdir so the root outlives this helper; the OS reclaims it
-        // at process exit (nextest runs each test in its own).
-        let config_dir = Box::leak(Box::new(config_dir));
-        data_root(config_dir.path(), db_path.to_str().unwrap(), rows).await
+        let env = data_root(config_dir.path(), db_path.to_str().unwrap(), rows).await;
+        (config_dir, env)
+    }
+
+    #[test]
+    fn a_file_db_config_leaves_nothing_behind() {
+        for test in [
+            "allow_dirty_records_no_mapping_row_even_with_release_version",
+            "default_snapshot_is_monotonic_ingest_count_across_repeat_ingests",
+            "doi_bind_failure_is_reported_not_fatal_report_prints_but_exits_nonzero",
+            "malformed_release_version_rejected_before_any_write_leaves_no_artifact",
+            "non_numeric_release_version_rejected_before_any_write_leaves_no_artifact",
+            "release_label_only_records_a_version_null_labelled_row",
+            "release_version_bitpacks_into_a_write_once_mapping_row",
+        ] {
+            let left = hylla_test_support::tmp_leak::left_in_tmp(
+                &format!("cmd::ingest::tests::{test}"),
+                false,
+            );
+            assert_eq!(
+                left,
+                Vec::<String>::new(),
+                "{test}: a data root outlived it"
+            );
+        }
     }
 
     fn tiny_repo() -> (tempfile::TempDir, camino::Utf8PathBuf) {
@@ -1377,7 +1437,7 @@ mod tests {
     async fn default_snapshot_is_monotonic_ingest_count_across_repeat_ingests() {
         let (_repo_dir, repo) = tiny_repo();
         let data_dir = tempfile::tempdir().unwrap();
-        let config_path =
+        let (_config_dir, config_path) =
             write_file_db_config(&data_dir.path().join("db.sqlite3"), embed_declaration()).await;
 
         let mk = || IngestArgs {
@@ -1390,6 +1450,8 @@ mod tests {
             allow_dirty: false,
             doi: None,
             split_max_chars: None,
+            request_trace_path: None,
+            request_trace_capacity: None,
             artifact_type: "code".into(),
             prompt_profile: "default".into(),
             ignore: Vec::new(),
@@ -1428,7 +1490,7 @@ mod tests {
     async fn release_version_bitpacks_into_a_write_once_mapping_row() {
         let (_repo_dir, repo) = tiny_repo();
         let data_dir = tempfile::tempdir().unwrap();
-        let config_path =
+        let (_config_dir, config_path) =
             write_file_db_config(&data_dir.path().join("db.sqlite3"), embed_declaration()).await;
 
         run(
@@ -1443,6 +1505,8 @@ mod tests {
                 allow_dirty: false,
                 doi: None,
                 split_max_chars: None,
+                request_trace_path: None,
+                request_trace_capacity: None,
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
@@ -1475,7 +1539,7 @@ mod tests {
     async fn release_label_only_records_a_version_null_labelled_row() {
         let (_repo_dir, repo) = tiny_repo();
         let data_dir = tempfile::tempdir().unwrap();
-        let config_path =
+        let (_config_dir, config_path) =
             write_file_db_config(&data_dir.path().join("db.sqlite3"), embed_declaration()).await;
 
         run(
@@ -1490,6 +1554,8 @@ mod tests {
                 allow_dirty: false,
                 doi: None,
                 split_max_chars: None,
+                request_trace_path: None,
+                request_trace_capacity: None,
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
@@ -1517,7 +1583,7 @@ mod tests {
     async fn allow_dirty_records_no_mapping_row_even_with_release_version() {
         let (_repo_dir, repo) = tiny_repo();
         let data_dir = tempfile::tempdir().unwrap();
-        let config_path =
+        let (_config_dir, config_path) =
             write_file_db_config(&data_dir.path().join("db.sqlite3"), embed_declaration()).await;
 
         run(
@@ -1532,6 +1598,8 @@ mod tests {
                 allow_dirty: true,
                 doi: None,
                 split_max_chars: None,
+                request_trace_path: None,
+                request_trace_capacity: None,
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
@@ -1558,7 +1626,7 @@ mod tests {
     async fn malformed_release_version_rejected_before_any_write_leaves_no_artifact() {
         let (_repo_dir, repo) = tiny_repo();
         let data_dir = tempfile::tempdir().unwrap();
-        let config_path =
+        let (_config_dir, config_path) =
             write_file_db_config(&data_dir.path().join("db.sqlite3"), Vec::new()).await;
         let artifact = ArtifactRef::new("github.com/hylla-io/overflow", "main").unwrap();
 
@@ -1574,6 +1642,8 @@ mod tests {
                 allow_dirty: false,
                 doi: None,
                 split_max_chars: None,
+                request_trace_path: None,
+                request_trace_capacity: None,
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
@@ -1620,7 +1690,7 @@ mod tests {
     async fn non_numeric_release_version_rejected_before_any_write_leaves_no_artifact() {
         let (_repo_dir, repo) = tiny_repo();
         let data_dir = tempfile::tempdir().unwrap();
-        let config_path =
+        let (_config_dir, config_path) =
             write_file_db_config(&data_dir.path().join("db.sqlite3"), Vec::new()).await;
         let artifact = ArtifactRef::new("github.com/hylla-io/badver", "main").unwrap();
 
@@ -1636,6 +1706,8 @@ mod tests {
                 allow_dirty: false,
                 doi: None,
                 split_max_chars: None,
+                request_trace_path: None,
+                request_trace_capacity: None,
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
@@ -2112,7 +2184,7 @@ mod tests {
     async fn doi_bind_failure_is_reported_not_fatal_report_prints_but_exits_nonzero() {
         let (_repo_dir, repo) = tiny_repo();
         let data_dir = tempfile::tempdir().unwrap();
-        let config_path =
+        let (_config_dir, config_path) =
             write_file_db_config(&data_dir.path().join("db.sqlite3"), embed_declaration()).await;
 
         // A tiny Rust repo produces NO `doc.Doc` root, so the post-commit
@@ -2130,6 +2202,8 @@ mod tests {
                 allow_dirty: false,
                 doi: Some("10.5/z".to_string()),
                 split_max_chars: None,
+                request_trace_path: None,
+                request_trace_capacity: None,
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
@@ -2651,6 +2725,56 @@ mod tests {
         assert_eq!(args.prompt_profile, "math-books");
         assert_eq!(args.artifact_type, "code");
         assert_eq!(args.ignore, ["*.jl", "LICENSE"]);
+    }
+
+    #[test]
+    fn request_trace_arguments_require_a_positive_paired_declaration() {
+        let base = [
+            "hylla",
+            "ingest",
+            "repo",
+            "/fixture/repo",
+            "--artifact-id",
+            "trace-fixture",
+            "--type",
+            "code",
+            "--prompt-profile",
+            "default",
+        ];
+        for extra in [
+            vec!["--request-trace-path", "requests.jsonl"],
+            vec!["--request-trace-capacity", "64"],
+            vec![
+                "--request-trace-path",
+                "requests.jsonl",
+                "--request-trace-capacity",
+                "0",
+            ],
+        ] {
+            assert!(crate::cmd::Cli::try_parse_from(base.iter().copied().chain(extra)).is_err());
+        }
+        for extra in [
+            Vec::new(),
+            vec![
+                "--request-trace-path",
+                "requests.jsonl",
+                "--request-trace-capacity",
+                "64",
+            ],
+        ] {
+            let cli = crate::cmd::Cli::try_parse_from(base.iter().copied().chain(extra))
+                .expect("absent or complete declaration is accepted");
+            let crate::cmd::Commands::Ingest {
+                action: IngestAction::Repo(args),
+            } = cli.command
+            else {
+                panic!("expected ingest repo");
+            };
+            assert_eq!(
+                args.request_trace_path.is_some(),
+                args.request_trace_capacity.is_some()
+            );
+        }
     }
 
     #[test]

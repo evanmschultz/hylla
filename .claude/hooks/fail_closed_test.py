@@ -1,9 +1,10 @@
 """The PreToolUse runner DENIES on every outcome but a guard's own verdict, within its timeout.
 
-Claude Code blocks a PreToolUse call only on exit 2 or a deny decision, and a hook that times out
-or exits otherwise lets the call run. These cases lock: the settings wiring (one runner line per
-matcher, `|| exit 2` behind it, and no PreToolUse hook outside a runner line); every way a guard
-can fail denies, naming the guard, the real queue_guard's own crash included; a guard that
+Claude Code blocks a PreToolUse call only on exit 2 or a deny decision, and without
+`onFailure: block` a hook that times out or exits otherwise lets the call run. These cases lock: the
+settings wiring (one runner line per matcher, `|| exit 2` behind it, `onFailure: block` on it, and no
+PreToolUse hook outside a runner line); every way a guard
+can fail denies, naming the guard, a guard crashing on a real payload included; a guard that
 never returns denies within the runner's timeout; a stall inside that timeout still gets a real
 verdict; and the real guards keep their own verdicts under every `python3` this host can resolve
 to. An optional argument names another runner to test.
@@ -27,11 +28,10 @@ REPO = HERE.parents[1]
 SETTINGS = REPO / ".claude" / "settings.json"
 RUNNER = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else HERE / "fail_closed.py"
 
-BASH_GUARDS = ["secret_guard.py", "tcc_guard.py", "lane_mint_guard.py", "subagent_gate.py",
-               "rg_replace_guard.py", "cargo_target_guard.py", "queue_guard.py", "graph_query_guard.py",
+BASH_GUARDS = ["secret_guard.py", "tcc_guard.py", "subagent_gate.py",
+               "rg_replace_guard.py", "interpreter_heredoc_guard.py", "cargo_target_guard.py",
                "app_control_guard.py", "signal_guard.py"]
 BOARD_GUARDS = ["board_write_guard.py"]
-GRAPH_GUARDS = ["graph_query_guard.py"]
 # The file tools reach the app's update token as surely as a shell does.
 FILE_MATCHER = "Read|Write|Edit|MultiEdit|NotebookEdit|Glob|Grep"
 FILE_GUARDS = ["app_control_guard.py"]
@@ -72,31 +72,27 @@ def file_tool(tool, args):
 BENIGN = payload("ls")
 HONEST = [payload("ls"), payload("git status --short"), payload("git log --oneline -1", True),
           payload("rg '^## DL-455' -A 20 docs/MVP_DECISIONS_LOG.md", True),
-          payload("python3 -B .claude/hooks/fail_closed_test.py", True)]
+          payload("python3 -B .claude/hooks/fail_closed_test.py", True),
+          payload("git worktree list")]
 HONEST_BOARD = [board("hylla_card_get", True), board("hylla_card_comment")]
 HONEST_FILE = [file_tool("Read", {"file_path": str(REPO / "HYLLA.md")}),
                file_tool("Grep", {"pattern": "fail_closed", "path": str(REPO / ".claude")})]
 KEY = "sk-or-v1-" + "".join(random.choice("0123456789abcdef") for _ in range(64))
 REFUSED = [
     ("cargo build with no target dir", payload("cargo build"), BASH_GUARDS),
-    ("git worktree add", payload("git worktree add ../lanes/wt-x -b work/x HEAD"), BASH_GUARDS),
     ("a subagent's git push", payload("git push", True), BASH_GUARDS),
     ("an OpenRouter key in argv", payload("curl -d " + KEY), BASH_GUARDS),
     ("rg -rn", payload("rg -rn x ."), BASH_GUARDS),
     ("a subagent's card comment", board("hylla_card_comment", True), BOARD_GUARDS),
-    ("a graphify query naming no graph", payload('graphify query "who calls x"'), BASH_GUARDS),
-    ("a graphify MCP call naming no checkout",
-     json.dumps({"hook_event_name": "PreToolUse", "tool_name": "mcp__graphify__query_graph",
-                 "tool_input": {"question": "x"}, "cwd": str(REPO)}), GRAPH_GUARDS),
     ("a shell read of the app's update token", payload("cat /x/app-control.token"), BASH_GUARDS),
     ("a Read of the app's update token",
      file_tool("Read", {"file_path": "/x/app-control.token"}), FILE_GUARDS),
 ]
 
-# Synthetic runs never write the machine's real timing log; the real-guard cases get the root back,
-# since the guards judge by it.
+# No case writes the machine's real logs, and the crash payloads would fill its failure file. A case
+# whose guards judge by a root declares its own (`marked_env`).
 SCRATCH_VAR = "CASCADE_SCRATCH_ROOT"
-REAL_SCRATCH = os.environ.pop(SCRATCH_VAR, None)
+os.environ.pop(SCRATCH_VAR, None)
 
 failures = []
 count = 0
@@ -146,44 +142,67 @@ RUNNER_LINE = re.compile(
 
 
 def unwrapped(groups):
-    """Every PreToolUse hook that is not a runner line. One such hook is a guard Claude Code runs
-    by itself, and a guard run by itself that crashes lets the call run."""
+    """Every PreToolUse hook that is not a blocking runner line. One such hook is a guard Claude
+    Code runs by itself, and a guard run by itself that crashes lets the call run. A line without
+    `onFailure: block` lets the call run when the hook stalls before the runner's own timer. A
+    `timeout` at or under the runner's would cut off the named deny; a long one holds a stalled
+    call for that long before it blocks."""
     found = []
     for g in groups:
         for h in g.get("hooks", []):
             command = h.get("command")
+            limit = h.get("timeout")
             if h.get("type") != "command" or not isinstance(command, str) \
-                    or not RUNNER_LINE.fullmatch(command):
+                    or not RUNNER_LINE.fullmatch(command) or h.get("onFailure") != "block" \
+                    or not isinstance(limit, int) or not TIMEOUT_S < limit <= TIMEOUT_S + 15:
                 found.append((g.get("matcher"), h))
     return found
 
 
 def settings_wiring():
-    groups = json.loads(SETTINGS.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
+    settings = json.loads(SETTINGS.read_text(encoding="utf-8"))["hooks"]
+    groups = settings["PreToolUse"]
     stray = unwrapped(groups)
-    check(not stray, "every PreToolUse hook is a runner line", "got %r" % stray)
+    check(not stray, "every PreToolUse hook is a runner line that blocks on failure",
+          "got %r" % stray)
     # Positive controls: each stray hook below lets a call run, so the check must find it beside
     # the runner lines. A shell tail after or before `|| exit 2` turns the runner's deny into 0.
-    runner = 'python3 -B "$CLAUDE_PROJECT_DIR/.claude/hooks/fail_closed.py" queue_guard.py'
-    good = {"type": "command", "command": runner + " || exit 2"}
+    # Each carries the key but the one that tests it, so a loosened line rule cannot pass unseen.
+    runner = 'python3 -B "$CLAUDE_PROJECT_DIR/.claude/hooks/fail_closed.py" secret_guard.py'
+
+    def hook(command, kind="command"):
+        return {"type": kind, "command": command, "onFailure": "block", "timeout": TIMEOUT_S + 5}
+    good = hook(runner + " || exit 2")
     for label, matcher, hooks in (
             ("a guard wired outside the runner", "Task",
-             [{"type": "command",
-               "command": 'python3 -B "$CLAUDE_PROJECT_DIR/.claude/hooks/queue_guard.py"'}]),
-            ("a runner line without || exit 2", "Task", [{"type": "command", "command": runner}]),
-            ("a runner line with a shell tail", "Task",
-             [{"type": "command", "command": runner + " || exit 2; true"}]),
+             [hook('python3 -B "$CLAUDE_PROJECT_DIR/.claude/hooks/secret_guard.py"')]),
+            ("a runner line without || exit 2", "Task", [hook(runner)]),
+            ("a runner line with a shell tail", "Task", [hook(runner + " || exit 2; true")]),
             ("a runner line with a command before || exit 2", "Task",
-             [{"type": "command", "command": runner + "; true || exit 2"}]),
+             [hook(runner + "; true || exit 2")]),
             ("a runner line in a hook that is not a command", "Task",
-             [{"type": "prompt", "command": runner + " || exit 2"}]),
-            ("a stray second hook in a group", "Task",
-             [good, {"type": "command", "command": "true"}]),
-            ("a stray hook under a file-tool matcher", "Edit",
-             [{"type": "command", "command": "true"}])):
+             [hook(runner + " || exit 2", "prompt")]),
+            ("a stray second hook in a group", "Task", [good, hook("true")]),
+            ("a stray hook under a file-tool matcher", "Edit", [hook("true")]),
+            ("a runner line with no onFailure", "Task",
+             [{"type": "command", "command": runner + " || exit 2", "timeout": TIMEOUT_S + 5}]),
+            ("a runner line whose onFailure does not block", "Task",
+             [dict(good, onFailure="warn")]),
+            ("a runner line with no timeout", "Task",
+             [{"type": "command", "command": runner + " || exit 2", "onFailure": "block"}]),
+            ("a runner line whose timeout cuts off the runner's", "Task",
+             [dict(good, timeout=TIMEOUT_S)]),
+            ("a runner line whose timeout holds a stall too long", "Task",
+             [dict(good, timeout=600)])):
         extra = {"matcher": matcher, "hooks": hooks}
         check([m for m, _ in unwrapped(groups + [extra])] == [matcher],
               "%s is found" % label, "got %r" % unwrapped(groups + [extra]))
+    check(unwrapped([{"matcher": "Task", "hooks": [good]}]) == [],
+          "control: a blocking runner line is not found", "got %r" % good)
+    # Elsewhere a stuck hook would stop an agent's own work, not a call a guard must judge.
+    elsewhere = [event for event, entries in settings.items() if event != "PreToolUse"
+                 for g in entries for h in g["hooks"] if "onFailure" in h]
+    check(not elsewhere, "onFailure stays on the guard lines", "got %r" % elsewhere)
     by_matcher = {g["matcher"]: [h["command"] for h in g["hooks"]] for g in groups}
     check(by_matcher.get("Bash") == [line(BASH_GUARDS)],
           "Bash runs every shell guard through ONE runner line",
@@ -191,13 +210,10 @@ def settings_wiring():
     check(by_matcher.get("mcp__hylla_board__.*") == [line(BOARD_GUARDS)],
           "the board matcher runs board_write_guard through the runner",
           "got %r" % by_matcher.get("mcp__hylla_board__.*"))
-    check(by_matcher.get("mcp__graphify__.*") == [line(GRAPH_GUARDS)],
-          "the graphify matcher runs graph_query_guard through the runner",
-          "got %r" % by_matcher.get("mcp__graphify__.*"))
     check(by_matcher.get(FILE_MATCHER) == [line(FILE_GUARDS)],
           "the file-tool matcher runs app_control_guard through the runner",
           "got %r" % by_matcher.get(FILE_MATCHER))
-    for guard in BASH_GUARDS + BOARD_GUARDS + GRAPH_GUARDS + FILE_GUARDS:
+    for guard in BASH_GUARDS + BOARD_GUARDS + FILE_GUARDS:
         check((HERE / guard).is_file(), "guard file exists: %s" % guard)
 
 
@@ -285,8 +301,8 @@ def stuck_run(directory, source, env, helper=None):
 
 
 def timeouts(tmp):
-    """A guard that never returns denies, naming itself, within the runner's own timeout: a hook
-    Claude Code times out lets the call run. The cases overlap, since each waits out the budget."""
+    """A guard that never returns denies, naming itself, within the runner's own timeout, well
+    before Claude Code's. The cases overlap, since each waits out the budget."""
     env = dict(os.environ, CLAUDE_PROJECT_DIR=str(REPO))
     cases = (
         ("sleeps forever", "import time\ndef main():\n    time.sleep(10 ** 6)\n"),
@@ -339,15 +355,17 @@ def timeouts(tmp):
 # Stops its own process, once the runner's timer runs, until the test continues it. A stopped
 # process makes no progress and its wall timer keeps counting: what starvation or a blocked file
 # read does to the chain, on demand and with no load.
-STALL_GUARD = ("import os, signal\ndef main():\n"
+STALL_GUARD = ("import os, signal, time\ndef main():\n"
                "    open(os.environ['STALL_MARK'], 'w').close()\n"
+               "    time.sleep(float(os.environ.get('STALL_LATE', '0')))\n"
                "    os.kill(os.getpid(), signal.SIGSTOP)\n"
                "    return 0\n")
 
 
-def stalled_run(directory, stdin, env, stall):
+def stalled_run(directory, stdin, env, stall, late=0):
     """A chain of the stall guard then every Bash guard, as the settings line runs it, stopped for
-    `stall` seconds: (exit, stdout, stderr)."""
+    `stall` seconds: (exit, stdout, stderr). `late` is how long the guard takes between its mark and
+    its stop, which load can stretch past the continue."""
     directory.mkdir()
     mark = directory / "stopped"
     guard = directory / "stall_guard.py"
@@ -357,7 +375,7 @@ def stalled_run(directory, stdin, env, stall):
     with source.open() as piped:
         p = subprocess.Popen(["/bin/sh", "-c", on_runner(line([str(guard)] + BASH_GUARDS))],
                              stdin=piped, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                             text=True, env=dict(env, STALL_MARK=str(mark)),
+                             text=True, env=dict(env, STALL_MARK=str(mark), STALL_LATE=str(late)),
                              start_new_session=True)
     try:
         arrived = time.monotonic() + TIMEOUT_S
@@ -368,8 +386,21 @@ def stalled_run(directory, stdin, env, stall):
             out, err = p.communicate(timeout=SLACK_S)
             return None, out, "the stall guard never ran: %s" % err
         time.sleep(stall)
-        os.killpg(p.pid, signal.SIGCONT)
-        out, err = p.communicate(timeout=TIMEOUT_S + SLACK_S)
+        # Sent until the verdict comes: the mark goes down before the stop does, so under load a
+        # single continue can arrive first, and then nothing would ever wake the guard.
+        verdict_by = time.monotonic() + TIMEOUT_S + SLACK_S
+        while True:
+            # A chain ending just before this send has left no group to wake; the verdict stands.
+            try:
+                os.killpg(p.pid, signal.SIGCONT)
+            except (PermissionError, ProcessLookupError):
+                pass
+            try:
+                out, err = p.communicate(timeout=0.2)
+                break
+            except subprocess.TimeoutExpired:
+                if time.monotonic() >= verdict_by:
+                    raise
     except subprocess.TimeoutExpired:
         os.killpg(p.pid, signal.SIGKILL)
         out, err = p.communicate()
@@ -377,27 +408,42 @@ def stalled_run(directory, stdin, env, stall):
     return p.returncode, out, err
 
 
+def marked_env(env, directory):
+    """`env` with a scratch root of its own at `directory`, emptied first. The marker must hold the
+    root's realpath: guards refuse any other, and that refusal also says CARGO_TARGET_DIR, so a
+    wrong marker would pass as the guard's own rule. The `does not resolve` checks hold that open."""
+    shutil.rmtree(directory, ignore_errors=True)
+    directory.mkdir()
+    real = os.path.realpath(directory)
+    Path(real, ".hylla-scratch-root").write_text(real, encoding="utf-8")
+    return dict(env, **{SCRATCH_VAR: real, "CASCADE_SCRATCH_REQUIRE_MOUNT": "0"})
+
+
 def stalls(tmp):
     """A chain that gets no progress for less than the budget still decides: load must never lock
     an agent out of the shell. Every guard still judges the call, and past the budget it denies."""
-    env = dict(os.environ, CLAUDE_PROJECT_DIR=str(REPO))
+    env = marked_env(dict(os.environ, CLAUDE_PROJECT_DIR=str(REPO)), tmp / "stall-scratch")
     env.pop("CARGO_TARGET_DIR", None)
-    if REAL_SCRATCH is not None:
-        env[SCRATCH_VAR] = REAL_SCRATCH
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=5) as pool:
         quick = pool.submit(stalled_run, tmp / "stall-none", payload("uptime"), env, 0)
+        late = pool.submit(stalled_run, tmp / "stall-late", payload("uptime"), env, 0, 1)
         within = pool.submit(stalled_run, tmp / "stall-within", payload("uptime"), env, STALL_S)
         heavy = pool.submit(stalled_run, tmp / "stall-cargo", payload("cargo build"), env, STALL_S)
         past = pool.submit(stalled_run, tmp / "stall-past", payload("uptime"), env, TIMEOUT_S + 3)
     code, out, err = quick.result()
     check(code == 0 and not out.strip(), "control: uptime through the stall guard, unstalled: ALLOWED",
           "exit=%s out=%r err=%r" % (code, out, err[-400:]))
+    code, out, err = late.result()
+    # Seen as a flake under load: a continue sent before the stop lands is lost.
+    check(code == 0 and not out.strip(), "a stop landing after the continue still reaches a verdict",
+          "exit=%s out=%r err=%r" % (code, out, err[-400:]))
     code, out, err = within.result()
     check(code == 0 and not out.strip(), "uptime stalled %ds: ALLOWED, not locked out" % STALL_S,
           "exit=%s out=%r err=%r" % (code, out, err[-400:]))
     code, out, err = heavy.result()
     # The guard's words, not only a block: a timer's deny blocks too, and proves no guard judged it.
-    check(code == 0 and '"deny"' in out and "CARGO_TARGET_DIR" in out,
+    check(code == 0 and '"deny"' in out and "CARGO_TARGET_DIR" in out
+          and "does not resolve" not in out,
           "cargo build stalled %ds: the guard's own DENY, so the rest still judged it" % STALL_S,
           "exit=%s out=%r err=%r" % (code, out[-200:], err[-400:]))
     code, out, err = past.result()
@@ -405,8 +451,7 @@ def stalls(tmp):
           "exit=%s out=%r err=%r" % (code, out, err[-400:]))
 
 
-def times_lines(root):
-    path = root / "hylla-hook-times.jsonl"
+def jsonl_lines(path):
     if not path.is_file():
         return []
     found = []
@@ -418,11 +463,20 @@ def times_lines(root):
     return found
 
 
+def times_lines(root):
+    return jsonl_lines(root / "hylla-hook-times.jsonl")
+
+
+def failure_lines(root):
+    return jsonl_lines(root / ".hylla-hook-failures.jsonl")
+
+
 def timing_log(tmp):
     """Every run appends one line to the declared scratch root's timing log: the whole run's time,
     each guard's, the verdict, load1 and where a timeout landed, never the command. It rolls past
     its size bound, writes nothing with no root declared, and a log it cannot write changes no
-    verdict."""
+    verdict. A timeout or crash also lands in a failure file that never rolls, and either file
+    failing leaves the other written."""
     root = tmp / "scratch"
     root.mkdir()
     (root / ".hylla-scratch-root").write_text("", encoding="utf-8")
@@ -433,6 +487,9 @@ def timing_log(tmp):
     deny.write_text("def main():\n    return 2\n", encoding="utf-8")
     stuck = tmp / "stuck_guard.py"
     stuck.write_text("def main():\n    while True:\n        pass\n", encoding="utf-8")
+    crash = tmp / "crash_guard.py"
+    crash.write_text("def main():\n    raise ValueError('late crash')\n", encoding="utf-8")
+    failures_file = root / ".hylla-hook-failures.jsonl"
     secret = payload("echo hylla-secret-mark")
     code, _, err = run_runner([allow, allow], secret, env=env)
     lines = times_lines(root)
@@ -449,8 +506,18 @@ def timing_log(tmp):
     lines = times_lines(root)
     check(len(lines) == 2 and lines[-1].get("verdict") == "deny",
           "timing log: a denied run is logged as deny", "lines=%r" % lines[-1:])
-    run_runner([stuck], BENIGN, env=env, timeout=TIMEOUT_S + SLACK_S)
+    check(not failures_file.exists(), "failure file: an allow and a deny write nothing",
+          "found %r" % failure_lines(root))
+    run_runner([stuck], secret, env=env, timeout=TIMEOUT_S + SLACK_S)
     lines = times_lines(root)
+    kept = failure_lines(root)
+    check(len(kept) == 1 and kept[0].get("verdict") == "timeout" and kept[0].get("tool") == "Bash"
+          and kept[0] == lines[-1],
+          "failure file: a timeout is kept, the same line the timing log gets",
+          "kept=%r line=%r" % (kept, lines[-1:]))
+    check("hylla-secret-mark" not in failures_file.read_text(encoding="utf-8")
+          if failures_file.is_file() else False,
+          "failure file: the command is never written", "kept=%r" % kept)
     landed = (lines[-1].get("timeout") or "") if lines else ""
     check(len(lines) == 3 and lines[-1].get("verdict") == "timeout"
           and re.search(r"stuck_guard\.py:[23] in main", landed)
@@ -464,11 +531,46 @@ def timing_log(tmp):
     check(rolled.is_file() and rolled.stat().st_size == 1 << 20 and len(times_lines(root)) == 1,
           "timing log: past its bound it rolls to .1 and starts again",
           "rolled=%s lines=%d" % (rolled.is_file(), len(times_lines(root))))
+    log.write_text("x" * (1 << 20), encoding="utf-8")
+    run_runner([allow], BENIGN, env=env)
+    check([k.get("verdict") for k in failure_lines(root)] == ["timeout"],
+          "failure file: the timeout outlives the timing log rolling past it twice",
+          "kept=%r" % failure_lines(root))
+    code, _, err = run_runner([crash], BENIGN, env=env)
+    kept = failure_lines(root)
+    check(code == 2 and "crash_guard.py" in err and [k.get("verdict") for k in kept]
+          == ["timeout", "crash"], "failure file: a crash is kept",
+          "exit=%s kept=%r err=%r" % (code, kept, err[-300:]))
+    with failures_file.open("a", encoding="utf-8") as grown:
+        grown.write(json.dumps({"padding": "x" * (1 << 20)}) + "\n")
+    run_runner([crash], BENIGN, env=env)
+    kept = failure_lines(root)
+    check(len(kept) == 4 and kept[-1].get("verdict") == "crash"
+          and not Path(str(failures_file) + ".1").exists(),
+          "failure file: past the timing log's bound it never rolls",
+          "lines=%d" % len(kept))
+    failures_file.unlink()
+    failures_file.mkdir()
+    code, out, err = run_runner([allow], BENIGN, env=env)
+    check(code == 0 and not out.strip() and "failure log" not in err,
+          "failure file: an allow never touches it, even when it cannot be written",
+          "exit=%s out=%r err=%r" % (code, out, err[-300:]))
+    before = len(times_lines(root))
+    code, out, err = run_runner([crash], BENIGN, env=env)
+    check(code == 2 and not out.strip() and "crash_guard.py" in err
+          and "failure log" in err and "was not written" in err
+          and len(times_lines(root)) == before + 1,
+          "failure file: one it cannot write leaves the deny and the timing log whole, and says so",
+          "exit=%s out=%r err=%r lines=%d" % (code, out, err[-300:], len(times_lines(root))))
+    failures_file.rmdir()
     unmarked = tmp / "unmarked"
     unmarked.mkdir()
     code, _, _ = run_runner([allow], BENIGN, env=dict(env, **{SCRATCH_VAR: str(unmarked)}))
     check(code == 0 and not list(unmarked.iterdir()),
           "timing log: a root without its marker gets no log", "found %r" % list(unmarked.iterdir()))
+    code, _, _ = run_runner([crash], BENIGN, env=dict(env, **{SCRATCH_VAR: str(unmarked)}))
+    check(code == 2 and not list(unmarked.iterdir()),
+          "failure file: a root without its marker gets none", "found %r" % list(unmarked.iterdir()))
     for p in (log, rolled):
         if p.is_file():
             p.unlink()
@@ -480,7 +582,12 @@ def timing_log(tmp):
     code, _, err = run_runner([allow, deny], BENIGN, env=env)
     check(code == 2, "timing log: a log it cannot write still lets a guard deny",
           "exit=%s err=%r" % (code, err[-300:]))
+    code, _, err = run_runner([crash], BENIGN, env=env)
+    check(code == 2 and [k.get("verdict") for k in failure_lines(root)] == ["crash"],
+          "failure file: a timing log it cannot write still keeps the crash",
+          "exit=%s kept=%r err=%r" % (code, failure_lines(root), err[-300:]))
     log.rmdir()
+    failures_file.unlink(missing_ok=True)
     load_fails(root)
 
 
@@ -503,6 +610,7 @@ def load_fails(root):
     try:
         try:
             runner.log_times(BENIGN.encode("utf-8"), "allow", [], None)
+            runner.log_times(BENIGN.encode("utf-8"), "crash", [], None)
             raised = None
         except Exception as exc:  # noqa: BLE001 - the case asserts it never escapes
             raised = exc
@@ -516,6 +624,9 @@ def load_fails(root):
     check(raised is None and "was not written" in said,
           "timing log: a record it cannot build raises nothing and says so",
           "raised=%r said=%r" % (raised, said))
+    kept = failure_lines(root)
+    check(len(kept) == 1 and kept[0].get("verdict") == "crash" and kept[0].get("load1") is None,
+          "failure file: a load it cannot read still keeps the failure", "kept=%r" % kept)
 
 
 def path_bin(tmp, name, python, newer):
@@ -554,10 +665,10 @@ def real_guards(tmp, python, newer):
     """The literal settings lines under a shell whose `python3` is `python`, a capable python3.N
     beside it as Homebrew or python.org put one."""
     bindir = path_bin(tmp, "bin", python, newer)
-    env = dict(os.environ, CLAUDE_PROJECT_DIR=str(REPO), PATH="%s:/usr/bin:/bin" % bindir)
+    root = tmp / "guard-scratch"
+    env = marked_env(dict(os.environ, CLAUDE_PROJECT_DIR=str(REPO),
+                          PATH="%s:/usr/bin:/bin" % bindir), root)
     env.pop("CARGO_TARGET_DIR", None)
-    if REAL_SCRATCH is not None:
-        env[SCRATCH_VAR] = REAL_SCRATCH
     tag ="%s (%s)" % (python, ".".join(map(str, version_of(python))))
     for stdin in HONEST:
         code, out, err = run_line(line(BASH_GUARDS), stdin, env)
@@ -578,27 +689,45 @@ def real_guards(tmp, python, newer):
             tag, json.loads(stdin)["tool_name"]), "out=%r err=%r" % (out, err[-300:]))
     for label, stdin, guards in REFUSED:
         code, out, err = run_line(line(guards), stdin, env)
-        check(blocked(code, out) and "hook failed" not in err,
+        check(blocked(code, out) and "hook failed" not in err and "does not resolve" not in out,
               "under %s, %s: the guard's own DENY" % (tag, label),
               "exit=%s out=%r err=%r" % (code, out[-200:], err[-300:]))
     for guards in (BASH_GUARDS, BOARD_GUARDS, FILE_GUARDS):
         code, out, err = run_line(line(guards), "[1]", env)
         check(blocked(code, out), "under %s, a non-object payload to %s: blocked" % (
             tag, guards[0]), "exit=%s out=%r err=%r" % (code, out, err[-300:]))
-    # A NUL byte in the cwd raises inside queue_guard's deny path, which, run by itself, exits 1
-    # and so lets the heavy command run; under the runner it must deny, naming the guard. The
-    # guard alone runs under `newer`, so the crash is that payload's, not an old Python's import.
+    # A guard that raises on a NUL byte in the cwd: run by itself it exits 1 and so lets the
+    # command run; under the runner it must deny, naming the guard. The guard alone runs under
+    # `newer`, so the crash is that payload's, not an old Python's import.
+    crashing = tmp / "crashing-guard" / "nul_crash_guard.py"
+    shutil.rmtree(crashing.parent, ignore_errors=True)
+    crashing.parent.mkdir()
+    crashing.write_text(
+        "import json, sys\n"
+        "def main():\n"
+        "    event = json.load(sys.stdin)\n"
+        "    if '\\0' in event.get('cwd', ''):\n"
+        "        raise ValueError('embedded null byte')\n"
+        "    return 0\n"
+        "if __name__ == '__main__':\n"
+        "    sys.exit(main())\n", encoding="utf-8")
     crash = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": "/tmp/a\0b",
                         "tool_input": {"command": "cargo build", "run_in_background": True}})
-    alone = subprocess.run([newer, "-B", str(HERE / "queue_guard.py")],
+    alone = subprocess.run([newer, "-B", str(crashing)],
                            input=crash, capture_output=True, text=True, env=env, timeout=60)
     check(alone.returncode not in (0, 2) and "ValueError" in alone.stderr,
-          "under %s, the crash payload crashes queue_guard run by itself" % newer,
+          "under %s, the crash payload crashes the guard run by itself" % newer,
           "exit=%s out=%r err=%r" % (alone.returncode, alone.stdout, alone.stderr[-300:]))
-    code, out, err = run_line(line(["queue_guard.py"]), crash, env)
-    check(code == 2 and "queue_guard.py hook failed" in err and "ValueError" in err,
-          "under %s, queue_guard crashing under the runner: DENIES, naming it" % tag,
+    code, out, err = run_line(line([str(crashing)]), crash, env)
+    check(code == 2 and "nul_crash_guard.py hook failed" in err and "ValueError" in err,
+          "under %s, a guard crashing under the runner: DENIES, naming it" % tag,
           "exit=%s out=%r err=%r" % (code, out, err[-300:]))
+    # The non-object payload to the Bash guards crashes too. Both must land in this case's own root:
+    # these lines in the machine's real log would read as real denies.
+    crashes = [l for l in times_lines(root) if l.get("verdict") == "crash"]
+    check(len(crashes) == 2 and failure_lines(root) == crashes,
+          "under %s, the crash payloads log only to the suite's own root" % tag,
+          "crashes=%r kept=%r" % (crashes, failure_lines(root)))
     # Python trusts cached bytecode by source size and whole-second time, so a same-size edit right
     # after a run would keep the old guard running, unseen. Old Pythons re-execute: both paths.
     fresh = tmp / "no-bytecode"

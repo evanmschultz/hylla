@@ -14,7 +14,7 @@ from pathlib import Path
 
 GUARD = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).with_name("board_write_guard.py")
 REGISTRY = Path(__file__).resolve().parents[2] / "crates" / "hylla-mcp" / "src" / "registry.rs"
-BOARD_FAMILY = ("hylla_card_", "hylla_board_", "hylla_question_", "hylla_settings_board_")
+BOARD_FAMILY = ("hylla_card_", "hylla_board_", "hylla_question_", "hylla_settings_board_", "hylla_assignment_")
 # A board search is a read only in keyword mode (the cases below); the registry marks it mutating
 # because vector and mixed embed first.
 KEYWORD_ONLY = {"hylla_board_search"}
@@ -93,7 +93,8 @@ def main() -> int:
             failures.append(f"agent should be DENIED: {tool}")
     for tool in ["hylla_card_get", "hylla_board_get", "hylla_board_search",
                  "hylla_board_entry_get", "hylla_card_children", "hylla_board_columns",
-                 "hylla_card_history", "hylla_board_pending"]:
+                 "hylla_card_history", "hylla_board_pending",
+                 "hylla_board_holes", "hylla_board_queue"]:
         if decide("mcp__hylla_board__" + tool) != "allow":
             failures.append(f"agent should be ALLOWED: {tool}")
     search = "mcp__hylla_board__hylla_board_search"

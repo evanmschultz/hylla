@@ -1,8 +1,10 @@
-"""Refuse a cargo invocation whose build artefacts would land outside the declared scratch root, or
-that compiles with no CPU bound.
+"""Refuse a cargo invocation whose build artefacts would land outside the declared scratch root.
 
-Build output outside CASCADE_SCRATCH_ROOT is invisible to `reap.py sweep` and fills the boot disk; a
-rule in a brief did not stop agents building into session scratch, so the rule sits at the tool call.
+Build output outside CASCADE_SCRATCH_ROOT fills the boot disk where nothing cleans it; a rule in a
+brief did not stop agents building into session scratch, so the rule sits at the tool call. The
+root is an absolute, existing dir other than `/`, holding a regular (non-symlink) marker file
+`.hylla-scratch-root` that names the dir's real path; CASCADE_SCRATCH_REQUIRE_MOUNT=1 also
+requires it to be a mounted volume root.
 
 ONLY AN INVOCATION IS JUDGED. The command is lexed the way a POSIX shell reads it (quotes, escapes,
 `$(...)`, backticks, heredocs, separators, reserved words) and the executable position of every
@@ -44,17 +46,10 @@ command. Clean removes the WHOLE dir it is given, files cargo never wrote includ
 it would clean must be under the root, a `<dir with a Cargo.toml>/target`, a dir holding cargo's
 CACHEDIR.TAG, or not there yet. With no override and no config, it cleans the default `target/`.
 
-A COMPILING INVOCATION MUST NAME A JOB BOUND. Cargo defaults to one job per core, so every lane
-demands the whole machine and N lanes thrash it. Every invocation that can start rustc (anything
-but the read-only commands and NON_COMPILING_SUBS; an unknown subcommand counts) needs
-CARGO_BUILD_JOBS on the command or in the environment, a whole number from 1 to the core count,
-and any `-j`/`--jobs` (also inside a short-flag cluster), `--config build.jobs=<n>` or
-`--build-jobs` it passes must be one too, since each outranks the variable. Inside nextest's own
-words (`cargo nextest`, and `cargo llvm-cov ... nextest` wherever `nextest` stands) `-j` is test
-threads; when that `nextest` may be an llvm-cov option's value, `-j` there is checked too. Every
-`--config` must be KEY=VALUE with a key cargo documents (CONFIG_KEYS), and must name no existing
-file, since cargo reads a file of that name instead; any `unset`, `env -u`, `export -n` or
-`declare`/`typeset`/`local +x` of CARGO_BUILD_JOBS on the line is refused as unreadable.
+JOB AND THREAD COUNTS ARE THE TOOLS' OWN DEFAULTS: no count is required or judged here. Every
+`--config` an invocation that can start rustc passes (anything but the read-only commands and
+NON_COMPILING_SUBS; an unknown subcommand counts) must be KEY=VALUE with a key cargo documents
+(CONFIG_KEYS), and must name no existing file, since cargo reads a file of that name instead.
 
 REFUSED as undecidable or as removing coverage: an assignment of CARGO_HOME; `unset`, `export -n`,
 `declare +x` or `env -u` of CARGO_HOME or a TARGET_VARS name; `env -i` / `env -`; a cwd the tool
@@ -72,7 +67,7 @@ KNOWN OPEN, and this list is the ones that have been LOOKED FOR, never a proof t
   standing for the name (`carg? build`);
 - an assignment credited without proving it reaches cargo: `CARGO_TARGET_DIR=<in-root>; cargo build`
   is allowed although a bare assignment is not exported, and a prefix assignment binds only the one
-  command it prefixes; CARGO_BUILD_JOBS is credited the same way;
+  command it prefixes;
 - an assignment made by `read` or `printf -v` (of CARGO_TARGET_DIR, CARGO_ALIAS_*, any name) is not
   seen;
 - a command name known only at runtime is denied even when it cannot be cargo; loosening it is owed
@@ -85,7 +80,6 @@ KNOWN OPEN, and this list is the ones that have been LOOKED FOR, never a proof t
 - rustc's own output options (`-o`, `--emit <kind>=<path>`, an `@argfile`) after `cargo rustc --`
   or in RUSTFLAGS, and RUSTFLAGS-style values exported in the environment, are not read;
 - a payload that is not JSON, which is allowed.
-`reap.py sweep` remains the backstop.
 """
 
 import codecs
@@ -95,8 +89,9 @@ import re
 import sys
 import tomllib
 
-HOOKS = os.path.dirname(os.path.abspath(__file__))
-TOOLS = os.path.join(os.path.dirname(HOOKS), "tools")
+SCRATCH_VAR = "CASCADE_SCRATCH_ROOT"
+REQUIRE_MOUNT_VAR = "CASCADE_SCRATCH_REQUIRE_MOUNT"
+SCRATCH_MARKER = ".hylla-scratch-root"
 VAR = "CARGO_TARGET_DIR"
 HOME_VAR = "CARGO_HOME"
 # Every env name cargo reads for an artefact location. All are checked; none may point outside.
@@ -132,7 +127,6 @@ NON_COMPILING_SUBS = frozenset({
     "locate-project", "login", "logout", "metadata", "new", "owner", "pkgid", "read-manifest",
     "remove", "report", "search", "tree", "uninstall", "update", "vendor", "verify-project",
     "version", "yank"})
-JOBS_VAR = "CARGO_BUILD_JOBS"
 # External subcommands whose every word after the subcommand is their own and that never start
 # rustc. cargo-deny's `--config` is its deny.toml, and it reads the graph through `cargo metadata`
 # alone. An external absent here keeps the full reading: its words are scanned as cargo's.
@@ -192,17 +186,43 @@ class Undecidable(Exception):
     """A value this cannot resolve. Carries the reason a denial should print."""
 
 
-def _scratch_root():
-    """The marker-verified scratch root, or a reason it cannot be resolved."""
-    sys.path.insert(0, TOOLS)
+def _scratch_root(env=None):
+    """The marker-verified scratch root, or a reason it cannot be resolved.
+
+    The marker must be a regular file, not a symlink, naming this dir's real path: a moved or
+    copied marker initialises nothing. WHY THE MOUNT CHECK: an unmounted external volume leaves its
+    mount point as a plain dir on the boot disk, and cargo would fill the boot disk through it."""
+    env = os.environ if env is None else env
+    raw = (env.get(SCRATCH_VAR) or "").strip()
+    if not raw:
+        return None, (f"{SCRATCH_VAR} is not declared: set the dir build scratch lives under "
+                      f"(e.g. {SCRATCH_VAR}=/Volumes/<your build volume>); refusing")
+    if not os.path.isabs(raw):
+        return None, f"{SCRATCH_VAR}={raw!r} is not an absolute path; refusing"
+    real = os.path.realpath(raw)
+    if real == os.sep:
+        return None, f"{SCRATCH_VAR}={raw!r} resolves to /; refusing"
+    if not os.path.isdir(real):
+        return None, f"{SCRATCH_VAR}={raw!r} does not exist or is not a directory; refusing"
+    mount = (env.get(REQUIRE_MOUNT_VAR) or "").strip()
+    if mount not in ("", "0", "1"):
+        return None, f"{REQUIRE_MOUNT_VAR}={mount!r} must be 1 or 0; refusing"
+    if mount == "1" and not os.path.ismount(real):
+        return None, (f"{SCRATCH_VAR}={real!r} is not a mounted volume root and "
+                      f"{REQUIRE_MOUNT_VAR}=1: is the volume mounted? refusing")
+    marker = os.path.join(real, SCRATCH_MARKER)
+    if os.path.islink(marker) or not os.path.isfile(marker):
+        return None, (f"{SCRATCH_VAR}={real!r}: no {SCRATCH_MARKER} marker file there: a scratch "
+                      f"root must be initialised deliberately, its marker holding {real!r}; refusing")
     try:
-        import reap
-    except Exception as e:  # noqa: BLE001
-        return None, f"reap.py could not be imported ({e})"
-    try:
-        return reap.scratch_root(), None
-    except Exception as e:  # noqa: BLE001
-        return None, str(e)
+        with open(marker, encoding="utf-8") as fh:
+            recorded = fh.read().strip()
+    except (OSError, UnicodeDecodeError) as e:
+        return None, f"{SCRATCH_VAR}={real!r}: {marker} is unreadable ({e}); refusing"
+    if recorded != real:
+        return None, (f"{SCRATCH_VAR}={real!r}: {marker} names {recorded!r}, not this dir: a "
+                      "moved or copied marker initialises nothing; refusing")
+    return real, None
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1101,8 +1121,15 @@ def _mutation_config(cwd, assigned):
     merged, why = merged_config(cwd)
     if why:
         return [], why
+    # Cargo takes the target dir from `--target-dir`, then CARGO_TARGET_DIR, then the config's
+    # `build.target-dir`, where CARGO_BUILD_TARGET_DIR outranks every file (`target_dir()` in
+    # cargo's src/context/mod.rs). A file's `build.target-dir` under either variable is never where
+    # this run builds; the variable itself is judged as a destination like any other.
+    overridden = any((name in assigned and assigned[name] is not None) or name in os.environ
+                     for name in (VAR, "CARGO_BUILD_TARGET_DIR"))
     named = [(f"{path} build.{key}", target, None)
-             for key, (target, path) in merged.items() if key in FILE_KEYS]
+             for key, (target, path) in merged.items()
+             if key in FILE_KEYS and not (key == "target-dir" and overridden)]
     directory = os.path.realpath(cwd)
     while not os.path.lexists(os.path.join(directory, ".git")):
         parent = os.path.dirname(directory)
@@ -1530,21 +1557,11 @@ def _compiles(name, args):
         and sub not in OWN_FLAG_EXTERNALS
 
 
-def _jobs_problem(value):
-    """Why `value` is not a job bound, or None."""
-    cores = os.cpu_count() or 1
-    # Cargo reads a negative count as "all cores but N" and `default` as every core: no bound.
-    if not value.isdigit() or not 1 <= int(value) <= cores:
-        return f"{value!r} is not a whole number from 1 to {cores}, the cores here"
-    return None
-
-
 # Cargo's short options that take a value: in a cluster, the rest of the word after one is its
-# value, so a `j` there is not the job flag.
+# value.
 SHORT_VALUE_OPTS = frozenset("pFZCj")
-CONFIG_JOBS = re.compile(r"\s*build\s*\.\s*jobs\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s\"']*)\s*")
 # A `--config` value read as KEY=VALUE: bare dotted key segments only. A quoted segment
-# (`build."jobs"`, which cargo reads as build.jobs) does not match and so is refused.
+# (`"build".target-dir`, which cargo reads as build.target-dir) does not match and so is refused.
 CONFIG_KEY_VALUE = re.compile(r"\s*([A-Za-z0-9_-]+(?:\s*\.\s*[A-Za-z0-9_-]+)*)\s*=.*", re.S)
 
 
@@ -1603,149 +1620,40 @@ def _config_values(name, args):
             yield a[len("--config="):]
 
 
-def _config_jobs(value):
-    """(the job count a `--config` value sets or None, why it cannot be read or None).
+def _config_shape_problem(value):
+    """Why a `--config` value may be a config FILE whose locations are not read here, or None.
 
-    Only KEY=VALUE with a documented key is read. Anything else may be a config FILE (cargo tries
-    the argument as a path first), whose `build.jobs` this does not read and which outranks
-    CARGO_BUILD_JOBS.
-    """
+    Cargo tries the argument as a path first, so only KEY=VALUE with a key cargo documents is
+    read as a setting."""
     m = CONFIG_KEY_VALUE.fullmatch(value)
     if not m:
-        return None, (f"`--config {value}` is not KEY=VALUE, so it may be a config file whose "
-                      "build.jobs is not read here")
+        return (f"`--config {value}` is not KEY=VALUE, so it may be a config file whose "
+                "build.target-dir is not read here")
     key = re.sub(r"\s+", "", m.group(1))
     if not _documented(key):
-        return None, (f"`--config {value}` sets `{key}`, which is no key cargo documents, so it "
-                      "may be a config file whose build.jobs is not read here")
-    if key != "build.jobs":
-        return None, None
-    jobs = CONFIG_JOBS.fullmatch(value)
-    if not jobs:
-        return None, f"`--config {value}` sets a job count in a shape this cannot read"
-    return _unquote(jobs.group(1)), None
+        return (f"`--config {value}` sets `{key}`, which is no key cargo documents, so it may be "
+                "a config file whose build.target-dir is not read here")
+    return None
 
 
-# cargo-llvm-cov flags that take no value, so a `nextest` right after one is the subcommand
-# (measured with cargo-llvm-cov 0.9.1: `--release nextest`, `--no-report nextest`, `-v nextest`).
-LLVM_COV_BARE_FLAGS = frozenset({"--release", "--no-report", "-v", "--verbose", "-q", "--quiet"})
-
-
-def _nextest_at(name, args):
-    """(index where nextest's own words begin, whether that `nextest` is surely the subcommand), or
-    (None, False) when nextest does not run.
-
-    `cargo llvm-cov` takes its options before `nextest` too and still hands nextest's
-    `--build-jobs` on to cargo (measured with cargo-llvm-cov 0.9.1 `-v`). A `nextest` that follows
-    an llvm-cov option this cannot read may be that option's VALUE, so it is not sure.
-    """
-    if name == "cargo-nextest":
-        return 0, True
-    sub, k = _subcommand(args)
-    if sub == "nextest":
-        return k + 1, True
-    if sub != "llvm-cov":
-        return None, False
-    for j in range(k + 1, len(args)):
-        if args[j] == "--":
-            break
-        if args[j] == "nextest":
-            prev = args[j - 1]
-            sure = (j == k + 1 or not _is_option(prev) or "=" in prev
-                    or prev in LLVM_COV_BARE_FLAGS)
-            return j + 1, sure
-    return None, False
-
-
-def _cargo_jobs(a, nxt):
-    """The job counts one word of a cargo argv passes with `-j`/`--jobs`."""
-    if a == "--jobs":
-        return [nxt]
-    if a.startswith("--jobs="):
-        return [a[len("--jobs="):]]
-    if a[:1] == "-" and a[1:2] not in ("", "-"):
-        # A short flag or a cluster (`-rj12`, `-vj 12`): clap reads the `j` inside it.
-        for k in range(1, len(a)):
-            if a[k] == "j":
-                return [a[k + 1:] or nxt]
-            if a[k] in SHORT_VALUE_OPTS:
-                break
-    return []
-
-
-def _job_flags(name, args):
-    """([job counts `args` pass by flag, as texts], why a job setting cannot be read or None).
-
-    The flag and `--config build.jobs` both outrank CARGO_BUILD_JOBS. Inside nextest's words `-j`
-    is its TEST thread count, so there only `--build-jobs` bounds the build; `--build-jobs` is read
-    wherever it appears. Every `--config` must be KEY=VALUE with a documented key.
-    """
-    start, sure = _nextest_at(name, args)
-    out = []
-    for value in _config_values(name, args):
-        jobs, why = _config_jobs(value)
-        if why:
-            return out, f"{why}, and it outranks CARGO_BUILD_JOBS"
-        if jobs is not None:
-            out.append(jobs)
-    for i, a in enumerate(args):
-        if a == "--":
-            break
-        nxt = args[i + 1] if i + 1 < len(args) else ""
-        if a == "--config":
+def config_refusal(invocations):
+    """Why a compiling invocation here passes a `--config` this cannot read, or None."""
+    for name, args in invocations:
+        if not _compiles(name, args):
             continue
-        if a == "--build-jobs":
-            out.append(nxt)
-        elif a.startswith("--build-jobs="):
-            out.append(a[len("--build-jobs="):])
-        elif start is None or i < start or not sure:
-            out.extend(_cargo_jobs(a, nxt))
-    return out, None
-
-
-def jobs_refusal(invocations, found, assigned):
-    """Why a compiling invocation here runs without a CPU bound, or None.
-
-    Cargo defaults to one job per core, so every lane that compiles demands the whole machine and
-    N lanes thrash it. CARGO_BUILD_JOBS on the command or in the environment is the bound.
-    """
-    compiling = [(n, a) for n, a in invocations if _compiles(n, a)]
-    if not compiling:
-        return None
-    fix = (f"Set {JOBS_VAR}=<n> on the command (`lanes.py env <job>` prints the lane's share) so "
-           "N lanes do not each demand every core.")
-    for name, args in compiling:
-        values, unreadable = _job_flags(name, args)
-        if unreadable:
-            return f"{unreadable}. {fix}"
-        for value in values:
-            why = _jobs_problem(value)
+        for value in _config_values(name, args):
+            why = _config_shape_problem(value)
             if why:
-                return f"`{name}` is given a job count {why}. {fix}"
-    if JOBS_VAR in found.unset:
-        # Whether the removal runs before or after an assignment on the same line is not read, and
-        # `X=4 env -u X cargo` removes the very bound it names.
-        return (f"this command unsets {JOBS_VAR}, so whether cargo still sees a bound cannot be "
-                f"read. {fix}")
-    if JOBS_VAR in assigned:
-        value = assigned[JOBS_VAR]
-        if value is None:
-            return f"{JOBS_VAR} holds a value this cannot evaluate. {fix}"
-    elif JOBS_VAR in os.environ:
-        value = os.environ[JOBS_VAR]
-    else:
-        return (f"this cargo command compiles and names no {JOBS_VAR}: cargo then runs one job per "
-                f"core. {fix}")
-    why = _jobs_problem(value.strip())
-    return f"{JOBS_VAR}={why}. {fix}" if why else None
+                return f"{why}. Pass each setting as KEY=VALUE with a key cargo documents."
+    return None
 
 
 def refusal(command, cwd):
     """Why this command must not run, or None."""
-    why, invocations, found, assigned = _target_refusal(command, cwd)
+    why, invocations, _found, _assigned = _target_refusal(command, cwd)
     if why or not invocations:
         return why
-    return jobs_refusal(invocations, found, assigned)
+    return config_refusal(invocations)
 
 
 def _target_refusal(command, cwd, expected_baseline=None):
@@ -1768,8 +1676,8 @@ def _config_file_problem(value, cwd, relocates):
 
     Cargo tries the argument as a path before it parses KEY=VALUE, so `j=.toml` or even
     `net.retry=3` is a file when one of that name exists (measured: a `j=.toml` holding
-    `[build] jobs = 0` failed on the 0 under CARGO_BUILD_JOBS=4). Its contents are not read here,
-    and a config file can set build.target-dir and build.jobs.
+    `[build] jobs = 0` failed on the 0). Its contents are not read here, and a config file can set
+    build.target-dir.
     """
     fix = "Pass the setting itself as KEY=VALUE, from a dir holding no file of that name."
     if UNKNOWN in value:
@@ -1783,7 +1691,7 @@ def _config_file_problem(value, cwd, relocates):
         full = os.path.join(cwd, path)
         if os.path.lexists(full):
             return (f"`--config {value}` names an existing file ({full}), which cargo reads as a "
-                    f"config file whose build.target-dir and build.jobs are not read here. {fix}")
+                    f"config file whose build.target-dir is not read here. {fix}")
     return None
 
 
@@ -1876,9 +1784,9 @@ def _target_verdict(command, cwd, found, expected_baseline=None):
     found.expanded = invocations
     mutation = any(_mutation_run(name, args) for name, args in invocations)
     if mutation:
-        jobs_why = jobs_refusal(invocations, found, assigned)
-        if jobs_why:
-            return jobs_why
+        config_why = config_refusal(invocations)
+        if config_why:
+            return config_why
         if found.relocates:
             return "mutation cargo config cannot be checked after a working directory move"
         config_named, why = _mutation_config(cwd, assigned)
@@ -1915,7 +1823,7 @@ def _target_verdict(command, cwd, found, expected_baseline=None):
         if not _inside(target, root):
             return (f"{source}={target!r} is outside the declared scratch root {root}. Build "
                     "scratch goes on the declared volume and nowhere else — a target dir "
-                    "elsewhere is invisible to `reap.py sweep` and fills the boot disk. "
+                    "elsewhere is never cleaned and fills the boot disk. "
                     f"Use {root}/hylla-gate-lane-<lane> (or -mut-<unit>).")
     if all(_read_only(name, args) for name, args in invocations):
         return None

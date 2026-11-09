@@ -24,12 +24,84 @@ use hylla_work::{Author, NewWorkNode, WorkEdgeKind, WorkGraph, WorkNode, WorkNod
 
 use crate::dto::KanbanBoard;
 
+#[tokio::test]
+async fn question_history_preparation_batches_deduplicates_and_reuses_pairs() {
+    let dir = tempfile::tempdir().unwrap();
+    let (work, spy) = counted_work(dir.path()).await;
+    let settings = seeded_settings().await;
+    let columns = hylla_work::DeclaredColumns::new(["todo"]).unwrap();
+    let card = work
+        .create_card(
+            hylla_work::NewCard {
+                key: "prepared-pair".into(),
+                author: author("orchestrator"),
+                title: "Before".into(),
+                column: "todo".into(),
+                body: "Before body".into(),
+                to: Vec::new(),
+            },
+            &columns,
+        )
+        .await
+        .unwrap();
+    let mut cascade = hylla_config::Cascade::new();
+    cascade.push(hylla_config::Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML).unwrap());
+    let limits = hylla_work::WorkLimits::resolve(&cascade).unwrap();
+    let question = work
+        .ask_about_card(&card, author("orchestrator"), &limits, None)
+        .await
+        .unwrap();
+    work.answer(&question, author("developer"), "yes")
+        .await
+        .unwrap();
+    hylla_work::Board::new(&work, &settings)
+        .edit(
+            &card,
+            &author("orchestrator"),
+            None,
+            Some("After body".into()),
+            &limits,
+        )
+        .await
+        .unwrap();
+    let mut head = work.head().await.unwrap();
+    let pair = (question.id.clone(), card.id.clone());
+    spy.take();
+    spy.history_pairs.store(0, Ordering::SeqCst);
+    head.prepare_question_words(&hylla_work::Sight::person(), &[pair.clone(), pair.clone()])
+        .await
+        .unwrap();
+    assert_eq!(spy.take(), (1, 0), "one batch, no point reads");
+    assert_eq!(
+        spy.history_pairs.load(Ordering::SeqCst),
+        1,
+        "duplicate pair read once"
+    );
+    assert_eq!(
+        head.card_question_words(&hylla_work::Sight::person(), &question, &card.id)
+            .await
+            .unwrap()
+            .1,
+        "Before body"
+    );
+    assert_eq!(spy.take(), (0, 0), "projection uses prepared history");
+    head.prepare_question_words(&hylla_work::Sight::person(), &[pair])
+        .await
+        .unwrap();
+    assert_eq!(spy.take(), (0, 0), "same pin needs no second preparation");
+    assert_eq!(spy.history_pairs.load(Ordering::SeqCst), 1);
+}
+
+#[path = "question_words_measure.rs"]
+mod question_words_measure;
+
 /// Counts every storage call a read makes, over the real adapter, changing
 /// nothing it forwards.
 pub(crate) struct CallCount {
     inner: Arc<dyn Storage>,
     pub(crate) calls: AtomicUsize,
     pub(crate) streams: AtomicUsize,
+    history_pairs: AtomicUsize,
     /// Runs once, before the next edge read starts: a write landing between
     /// two reads of one board read.
     before_edges: std::sync::Mutex<Option<futures::future::BoxFuture<'static, ()>>>,
@@ -41,6 +113,7 @@ impl CallCount {
             inner,
             calls: AtomicUsize::new(0),
             streams: AtomicUsize::new(0),
+            history_pairs: AtomicUsize::new(0),
             before_edges: std::sync::Mutex::new(None),
         }
     }
@@ -178,6 +251,15 @@ impl Storage for CallCount {
         self.call();
         self.inner.get_node_at(scope, id, at).await
     }
+    async fn get_node_pairs(
+        &self,
+        scope: &Scope,
+        pairs: &[(NodeId, Snapshot)],
+    ) -> Result<Vec<Result<Node, StorageError>>, StorageError> {
+        self.call();
+        self.history_pairs.fetch_add(pairs.len(), Ordering::SeqCst);
+        self.inner.get_node_pairs(scope, pairs).await
+    }
     async fn work_recipient_removals(
         &self,
         scope: &Scope,
@@ -187,13 +269,14 @@ impl Storage for CallCount {
         self.call();
         self.inner.work_recipient_removals(scope, card, at).await
     }
-    async fn work_card_facts(
+    async fn work_card_facts_of(
         &self,
         scope: &Scope,
+        cards: &hylla_storage::WorkCardSelection,
         at: Snapshot,
     ) -> Result<Vec<WorkCardFacts>, StorageError> {
         self.call();
-        self.inner.work_card_facts(scope, at).await
+        self.inner.work_card_facts_of(scope, cards, at).await
     }
     fn work_pending_request_ids(
         &self,
@@ -212,6 +295,16 @@ impl Storage for CallCount {
         self.call();
         self.streams.fetch_add(1, Ordering::SeqCst);
         self.inner.nodes_by_ids_at(scope, ids, at)
+    }
+    fn node_versions_by_ids_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        self.call();
+        self.streams.fetch_add(1, Ordering::SeqCst);
+        self.inner.node_versions_by_ids_at(scope, ids, at)
     }
     fn edges_by_ids_at(
         &self,
@@ -533,6 +626,208 @@ pub(crate) async fn seeded_settings() -> SettingsDb {
         settings.vocab_column_declare(name, at).await.unwrap();
     }
     settings
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn answered_automatic_preparation_cost_is_measured_interleaved() {
+    let mut fixtures = Vec::new();
+    let limits = hylla_work::WorkLimits::resolve(&{
+        let mut c = hylla_config::Cascade::new();
+        c.push(hylla_config::Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML).unwrap());
+        c
+    })
+    .unwrap();
+    for changed in [0, 10, 100] {
+        let dir = tempfile::tempdir().unwrap();
+        let (work, spy) = counted_work(dir.path()).await;
+        seed_board(&work, 500, dir.path()).await;
+        let settings = seeded_settings().await;
+        let head = work.head().await.unwrap();
+        for (i, id) in head
+            .ids_of(WorkNodeKind::Card)
+            .into_iter()
+            .filter(|id| head.node(id).unwrap().title.is_some())
+            .take(200)
+            .enumerate()
+        {
+            let card = head.node(&id).unwrap();
+            let question = work
+                .ask_about_card(&card, author("orchestrator"), &limits, None)
+                .await
+                .unwrap();
+            if i >= changed {
+                hylla_work::Board::new(&work, &settings)
+                    .edit(
+                        &card,
+                        &work.maker(&card.id).await.unwrap(),
+                        None,
+                        Some("Edited card words".into()),
+                        &limits,
+                    )
+                    .await
+                    .unwrap();
+            }
+            work.answer(&question, author("developer"), "yes")
+                .await
+                .unwrap();
+            if i < changed {
+                hylla_work::Board::new(&work, &settings)
+                    .edit(
+                        &card,
+                        &work.maker(&card.id).await.unwrap(),
+                        None,
+                        Some("Edited card words".into()),
+                        &limits,
+                    )
+                    .await
+                    .unwrap();
+            }
+        }
+        crate::work_board::kanban_board(&work, &settings, None)
+            .await
+            .unwrap();
+        fixtures.push((dir, work, spy, settings, changed, Vec::new()));
+    }
+    for round in 0..9 {
+        for offset in 0..3 {
+            let index = (round + offset) % 3;
+            let (_, work, spy, settings, changed, samples) = &mut fixtures[index];
+            spy.take();
+            let start = Instant::now();
+            let board = crate::work_board::kanban_board(work, settings, None)
+                .await
+                .unwrap();
+            let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+            let (calls, drains) = spy.take();
+            assert_eq!(board.free_cards.len(), 490);
+            assert_eq!((calls, drains), (5 + usize::from(*changed > 0), 3));
+            samples.push(elapsed);
+        }
+    }
+    for (_, _, _, _, changed, samples) in &mut fixtures {
+        samples.sort_by(f64::total_cmp);
+        eprintln!(
+            "ANSWER_MATCHED answered=200 changed={changed} samples={} mean_ms={:.3} median_ms={:.3} min_ms={:.3} max_ms={:.3}",
+            samples.len(),
+            samples.iter().sum::<f64>() / samples.len() as f64,
+            samples[samples.len() / 2],
+            samples[0],
+            samples[samples.len() - 1]
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn answered_automatic_history_read_alternatives() {
+    measure_answered_history(20).await;
+    measure_answered_history(200).await;
+}
+
+async fn measure_answered_history(total: usize) {
+    use futures::TryStreamExt;
+    use hylla_model::SnapshotPredicate;
+    let dir = tempfile::tempdir().unwrap();
+    let (work, spy) = counted_work(dir.path()).await;
+    seed_board(&work, 500, dir.path()).await;
+    let settings = seeded_settings().await;
+    let limits = hylla_work::WorkLimits::resolve(&{
+        let mut c = hylla_config::Cascade::new();
+        c.push(hylla_config::Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML).unwrap());
+        c
+    })
+    .unwrap();
+    let scope =
+        Scope::Artifact(ArtifactRef::new(super::WORK_ARTIFACT_ID, super::WORK_BRANCH).unwrap());
+    let original = work.head().await.unwrap();
+    let mut wanted = Vec::new();
+    let mut answered_count = 0;
+    for (i, id) in original
+        .ids_of(WorkNodeKind::Card)
+        .into_iter()
+        .filter(|id| original.node(id).unwrap().title.is_some())
+        .take(total)
+        .enumerate()
+    {
+        let card = original.node(&id).unwrap();
+        let q = work
+            .ask_about_card(&card, author("orchestrator"), &limits, None)
+            .await
+            .unwrap();
+        let answer = work.answer(&q, author("developer"), "yes").await.unwrap();
+        answered_count += 1;
+        let at = work
+            .node_version(&answer.id)
+            .await
+            .unwrap()
+            .window
+            .version_start;
+        if i % 2 == 0 {
+            hylla_work::Board::new(&work, &settings)
+                .edit(
+                    &card,
+                    &work.maker(&card.id).await.unwrap(),
+                    None,
+                    Some("Changed after the answer".into()),
+                    &limits,
+                )
+                .await
+                .unwrap();
+            wanted.push((id, at));
+        }
+    }
+    let (_, (calls, drains), elapsed) = measure(&spy, 5, || async {
+        crate::work_board::kanban_board(&work, &settings, None)
+            .await
+            .unwrap()
+    })
+    .await;
+    eprintln!(
+        "ANSWER_BOARD answered={answered_count} changed={} mean_ms={:.3} calls={calls} drains={drains}",
+        wanted.len(),
+        elapsed.as_secs_f64() * 1000.0
+    );
+    let head = work.head().await.unwrap();
+    spy.take();
+    let start = Instant::now();
+    let mut stream_rows = 0;
+    for _ in 0..5 {
+        let rows: Vec<Node> = work
+            .storage()
+            .nodes(NodeQuery {
+                scope: Some(scope.clone()),
+                kinds: vec![WorkNodeKind::Card.as_str().into()],
+                snapshot: Some(SnapshotPredicate::AtOrBefore(head.at())),
+                ..NodeQuery::default()
+            })
+            .try_collect()
+            .await
+            .unwrap();
+        stream_rows = rows.len();
+        for (id, at) in &wanted {
+            assert_eq!(
+                rows.iter()
+                    .filter(|row| row.core.id == *id
+                        && row.version.version_start <= *at
+                        && row.version.version_end.is_none_or(|end| end > *at))
+                    .count(),
+                1
+            );
+        }
+    }
+    let stream_ms = start.elapsed().as_secs_f64() * 1000.0 / 5.0;
+    let stream_calls = spy.take();
+    let start = Instant::now();
+    for _ in 0..5 {
+        for (id, at) in &wanted {
+            work.storage().get_node_at(&scope, id, *at).await.unwrap();
+        }
+    }
+    let point_ms = start.elapsed().as_secs_f64() * 1000.0 / 5.0;
+    let point_calls = spy.take();
+    eprintln!(
+        "ANSWER_HISTORY answered_automatic={answered_count} changed_answered_automatic={} stream_rows={stream_rows} stream_mean_ms={stream_ms:.3} point_mean_ms={point_ms:.3} stream_calls={stream_calls:?} point_calls={point_calls:?}",
+        wanted.len()
+    );
 }
 
 /// THE NUMBERS: one board read over 500 free cards with threads and fifty
