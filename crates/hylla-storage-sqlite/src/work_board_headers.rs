@@ -806,7 +806,8 @@ mod tests {
             assert_eq!(promoted.runs, None);
             // A closed non-run committed successor still suppresses a working close.
             tx.execute("INSERT INTO graph_high_water_floors(scope_kind,artifact_id,branch,floor)
-                VALUES('artifact','hylla.work','main',5000000)", [])?;
+                VALUES('artifact','hylla.work','main',5000000)
+                ON CONFLICT(scope_kind,artifact_id,branch) DO UPDATE SET floor=excluded.floor", [])?;
             assert_eq!(feed_with_runs(&tx, &scope(), None, Some(promoted.runs_revision))?.runs, None);
             tx.execute("UPDATE nodes SET kind='work.card',version_end=5000000 WHERE node_id=? AND version_start=4000000", [id])?;
             let hidden = feed_with_runs(&tx, &scope(), None, Some(promoted.runs_revision))?;
@@ -832,7 +833,8 @@ mod tests {
             let working = feed_with_runs(&tx, &scope(), None, None)?;
             assert_eq!(working.runs.as_ref().unwrap()[0].2, "{\"body\":\"working\"}");
             tx.execute("INSERT INTO graph_high_water_floors(scope_kind,artifact_id,branch,floor)
-                VALUES('artifact','hylla.work','main',3000000)", [])?;
+                VALUES('artifact','hylla.work','main',3000000)
+                ON CONFLICT(scope_kind,artifact_id,branch) DO UPDATE SET floor=excluded.floor", [])?;
             let committed = feed_with_runs(&tx, &scope(), None, Some(working.runs_revision))?;
             assert_eq!(committed.runs.as_ref().unwrap()[0].2, "{\"body\":\"committed\"}");
             tx.execute("UPDATE graph_high_water_floors SET floor=3000001 WHERE artifact_id='hylla.work'", [])?;
