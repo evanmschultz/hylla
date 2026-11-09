@@ -6880,7 +6880,7 @@ mod tests {
             .await
             .expect("version");
         let version: String = rows.next().expect("row").get(0).expect("text");
-        assert_eq!(version, "3.53.2");
+        assert_eq!(version, "3.54.1");
         // Only the replaced engine defines this function.
         assert_eq!(
             code(conn.query("SELECT libsql_version()", ()).await),
