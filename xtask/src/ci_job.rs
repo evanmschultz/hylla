@@ -1173,6 +1173,9 @@ fn steps_with_packages(job: &Job, root: &Path, mapped_packages: Option<&str>) ->
                 // Always, so it is the one tier that sees a package.json-only
                 // change, and the FE half of the rule is unguarded anywhere else.
                 task("exact-pins", exact_pins::check),
+                // The gate map sends a constitution edit here, not to the test tiers, so its digest
+                // and budget are checked wherever it can change.
+                task("constitution check", crate::constitution::check),
             ];
             // Unused and duplicate dependencies (DL-401), every graph. Independent: each reads
             // manifests and source alone, so a red one must not hide the others or the build
@@ -3097,6 +3100,28 @@ pub(crate) mod tests {
         assert!(
             all.iter().any(|s| s.label == "cargo fmt --all -- --check"),
             "fmt stays in lint-no-clippy"
+        );
+    }
+
+    /// The gate map sends a constitution edit to lint, not the test tiers, so lint must validate the
+    /// document; in both lint variants, since the local gate runs `lint-no-clippy`.
+    #[test]
+    fn lint_validates_the_constitution_document() {
+        let all = steps(job("lint").unwrap(), &root());
+        let check = all
+            .iter()
+            .find(|s| s.label == "constitution check")
+            .expect("lint has no constitution check step");
+        assert!(
+            matches!(check.action, Action::Task(f) if std::ptr::fn_addr_eq(
+                f,
+                crate::constitution::check as fn(&Path) -> Result<()>
+            )),
+            "the constitution check step does not run constitution::check"
+        );
+        assert!(
+            !is_workspace_build(check),
+            "lint-no-clippy must keep the constitution check"
         );
     }
 

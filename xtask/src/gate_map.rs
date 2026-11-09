@@ -223,6 +223,11 @@ pub const RULES: &[Rule] = &[
         why: "osv-scanner's configuration, read by lint's advisory-ignores check",
     },
     Rule {
+        pat: Pat::Under("constitutions/"),
+        effects: &[T(Tier::Lint)],
+        why: "the contributor constitutions, which lint's constitution check validates",
+    },
+    Rule {
         pat: Pat::Under("docs/evidence/"),
         effects: &[Prose],
         why: "captured evidence",
@@ -3718,6 +3723,31 @@ mod tests {
                 assert!(runs.contains("frontend-static"), "{files:?}: {runs:?}");
                 assert_eq!(outputs(&pkgs, &p)["e2e"], "true", "{files:?}");
             }
+        }
+    }
+
+    /// A constitution edit is data only lint's `constitution check` reads. As an unknown path it
+    /// would run every tier, so a red anywhere in main's code or locks would block a JSON-only lane.
+    #[test]
+    fn a_constitution_document_runs_lint_not_every_tier() {
+        let pkgs = real();
+        for f in ["constitutions/hylla.json", "constitutions/other.json"] {
+            let p = of(&pkgs, &[f]);
+            assert!(p.everything.is_none(), "{f}: {:?}", p.everything);
+            let runs = run_set(&p);
+            assert!(runs.contains("lint"), "{f}: {runs:?}");
+            // gate-tests and vitest-mobile run on every non-prose path, as for deny.toml.
+            for t in [
+                "tests",
+                "foundation",
+                "vitest-app",
+                "tauri-test",
+                "real-app",
+                "e2e",
+            ] {
+                assert!(!runs.contains(t), "{f} selects {t}: {runs:?}");
+            }
+            assert_eq!(outputs(&pkgs, &p)["deps_security"], "false", "{f}");
         }
     }
 
