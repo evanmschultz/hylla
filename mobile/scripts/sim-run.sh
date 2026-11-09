@@ -36,17 +36,56 @@ if [[ ! -d "$app" ]]; then
   exit 1
 fi
 
-# The runtime the device must run, and the device type to make one with:
-# `lanes.py sim-pick`, the choice `lanes.py sim` makes, so the two never
-# disagree. SIM_RUNTIME and SIM_DEVICE_TYPE narrow it; omitted, it is the
-# newest available iOS runtime and its own iPhone. A fixed default goes stale
-# as Xcode adds and drops runtimes.
-lanes="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/.claude/tools/lanes.py"
-pick_args=()
-[[ -z ${SIM_RUNTIME-} ]] || pick_args+=(--runtime "$SIM_RUNTIME")
-[[ -z ${SIM_DEVICE_TYPE-} ]] || pick_args+=(--device-type "$SIM_DEVICE_TYPE")
-if ! picked=$(python3 -B "$lanes" sim-pick ${pick_args[@]+"${pick_args[@]}"}); then
-  echo "sim-run: refused: no runtime and device type to check against (lanes.py sim-pick, above)." >&2
+# The runtime the device must run, and the device type to make one with, from
+# `xcrun simctl list runtimes --json`. SIM_RUNTIME and SIM_DEVICE_TYPE narrow
+# it; omitted, it is the newest available iOS runtime and its own first iPhone.
+# A fixed default goes stale as Xcode adds and drops runtimes.
+if ! runtimes_json=$(xcrun simctl list runtimes --json); then
+  echo "sim-run: refused: xcrun simctl list runtimes --json failed." >&2
+  exit 3
+fi
+if ! picked=$(printf '%s' "$runtimes_json" | python3 -c '
+import json, re, sys
+want_rt, want_type = sys.argv[1] or None, sys.argv[2] or None
+def fail(why):
+    print(why, file=sys.stderr); sys.exit(1)
+try:
+    entries = json.load(sys.stdin).get("runtimes") or []
+except ValueError as e:
+    fail("xcrun simctl list runtimes --json printed no JSON: %s" % e)
+installed = ", ".join("%s (%s)" % (r.get("identifier"), r.get("name")) for r in entries) or "none"
+if want_rt is None:
+    ios = [r for r in entries if r.get("platform") == "iOS" and r.get("isAvailable", False)
+           and r.get("identifier")]
+    if not ios:
+        fail("no available iOS runtime is installed; installed: %s. Install one in Xcode, "
+             "or set SIM_RUNTIME" % installed)
+    rt = max(ios, key=lambda r: tuple(int(n) for n in re.findall(r"\d+", r.get("version") or "")))
+else:
+    found = [r for r in entries if want_rt in (r.get("identifier"), r.get("name"))]
+    if not found:
+        fail("runtime %s is not installed; installed: %s" % (want_rt, installed))
+    rt = found[0]
+    if not rt.get("isAvailable", False):
+        fail("runtime %s is installed but unavailable: %s"
+             % (want_rt, rt.get("availabilityError") or "simctl gives no reason"))
+types = rt.get("supportedDeviceTypes") or []
+if not types:
+    fail("runtime %s supports no device type" % rt["identifier"])
+if want_type is None:
+    phones = [t for t in types if t.get("productFamily") == "iPhone"]
+    chosen = (phones or types)[0]["identifier"]
+else:
+    hits = [t["identifier"] for t in types if want_type in (t.get("name"), t.get("identifier"))]
+    if not hits:
+        fail("runtime %s does not support device type %r; it supports: %s. Set "
+             "SIM_DEVICE_TYPE to one of them, or unset it"
+             % (rt["identifier"], want_type,
+                ", ".join(t.get("name") or t.get("identifier") for t in types)))
+    chosen = hits[0]
+print(rt["identifier"], chosen)
+' "${SIM_RUNTIME-}" "${SIM_DEVICE_TYPE-}"); then
+  echo "sim-run: refused: no runtime and device type to check against (above)." >&2
   exit 3
 fi
 read -r runtime device_type <<<"$picked"

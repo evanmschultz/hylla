@@ -296,7 +296,7 @@ pub const JOBS: &[Job] = &[
             Tool {
                 what: "python3",
                 probe: Probe::OnPath(&["python3"]),
-                hint: "install Python 3; the lanes declare and pair suites run on it",
+                hint: "install Python 3; the hook guard suites run on it",
             },
         ],
     },
@@ -582,9 +582,9 @@ fn test_job_steps(root: &Path, packages: Option<&str>, shard: Option<&str>) -> V
 pub const FRONTEND_UNIT: &str = "frontend-unit";
 
 /// How many hosted jobs the frontend unit tier is split across. Unsplit, app's vitest alone ran
-/// past the job's 35-minute limit on a 4-core hosted runner, so mobile's suite and the lanes suites
-/// never started. Each shard runs a third of app's spec files (vitest splits by file); the first
-/// also runs mobile's suite and the lanes suites. `workflow_drift` holds ci.yml's shard list and
+/// past the job's 35-minute limit on a 4-core hosted runner, so mobile's suite never started. Each
+/// shard runs a third of app's spec files (vitest splits by file); the first also runs mobile's
+/// suite. `workflow_drift` holds ci.yml's shard list and
 /// each shard's [`FRONTEND_UNIT_SHARD_ENV`] to this number.
 pub const FRONTEND_UNIT_SHARDS: u32 = 3;
 
@@ -632,7 +632,6 @@ fn frontend_unit_steps(root: &Path, shard: Option<(u32, u32)>) -> Vec<Step> {
     });
     std::iter::once(task("vitest projects", vitest_projects_check))
         .chain(vitest)
-        .chain(first.then(|| task("lanes declare and pair suites", lanes_suites_check)))
         .map(independent)
         .collect()
 }
@@ -1002,6 +1001,17 @@ fn with_env(mut step: Step, key: &'static str, value: &'static str) -> Step {
     step
 }
 
+/// The upstream-advisories job has no checker: its Python tool was removed and no native one is
+/// built yet. It fails loudly so no run reads as "no advisory", and the check is owed by hand.
+fn upstream_advisories_unchecked(_root: &Path) -> Result<()> {
+    anyhow::bail!(
+        "upstream-advisories: no checker runs. The Python checker was removed and no native one \
+         is built yet, so `.github/upstream-advisories.toml`'s repositories are NOT checked. \
+         Check them by hand until the native check lands (card \
+         remove-all-python-tools-2026-11-08)."
+    )
+}
+
 fn task(label: &str, f: fn(&Path) -> Result<()>) -> Step {
     Step {
         label: label.to_owned(),
@@ -1099,8 +1109,6 @@ fn lint_build_steps(root: &Path) -> Vec<Step> {
             "RUSTDOCFLAGS",
             RUSTDOC_FLAGS,
         ),
-        // The `.claude/tools` suites are not here: they drive this Mac's lanes and devices, so
-        // the local gate runs them (`cargo xtask tool-suites`, DL-533 item 5).
         // The hook that keeps cargo builds on the scratch volume; a refusal nothing runs is
         // a refusal that has quietly stopped firing.
         cmd(
@@ -1127,14 +1135,11 @@ fn lint_build_steps(root: &Path) -> Vec<Step> {
 /// The remaining guards' suites: each refusal is one no other gate re-checks. The first proves a
 /// crashing PreToolUse guard denies, since Claude Code runs a call whose hook exits 1. The
 /// `.githooks/` suites drive the commit hook through real `git commit`s.
-const HOOK_GUARD_SUITES: [&str; 15] = [
+const HOOK_GUARD_SUITES: [&str; 12] = [
     ".claude/hooks/fail_closed_test.py",
     ".claude/hooks/app_control_guard_test.py",
     ".claude/hooks/subagent_gate_test.py",
     ".claude/hooks/board_write_guard_test.py",
-    ".claude/hooks/lane_mint_guard_test.py",
-    ".claude/hooks/queue_guard_regression_test.py",
-    ".claude/hooks/queue_guard_test.py",
     ".claude/hooks/rg_replace_guard_test.py",
     ".claude/hooks/interpreter_heredoc_guard_test.py",
     ".claude/hooks/tcc_guard_test.py",
@@ -1372,10 +1377,9 @@ fn steps_with_packages(job: &Job, root: &Path, mapped_packages: Option<&str>) ->
         }
         dependency_guard::JOB => vec![task("dependency guard", dependency_guard::check)],
         // The declared repositories live in `.github/upstream-advisories.toml`, not here.
-        UPSTREAM_ADVISORIES => vec![cmd(
-            root,
-            "python3",
-            &["-B", ".claude/tools/upstream_advisories.py", "check"],
+        UPSTREAM_ADVISORIES => vec![task(
+            "upstream advisories (no checker)",
+            upstream_advisories_unchecked,
         )],
         other => unreachable!("job {other} is registered without steps"),
     }
@@ -1850,91 +1854,6 @@ fn vitest_projects_check(root: &Path) -> Result<()> {
     bail!("{} vitest project problem(s), listed above", problems.len())
 }
 
-/// The `.claude/tools` suites hosted CI runs after vitest. They drive `lanes.py declare` and
-/// `pair` against stand-in device tools; `tool-suites`, which also runs their real tier, is local
-/// only (DL-533 item 5), so without this step no hosted job would run them.
-const LANES_SUITES: [&str; 2] = [
-    ".claude/tools/lanes_declare_test.py",
-    ".claude/tools/lanes_pair_test.py",
-];
-
-/// The one SKIP these suites may print here: the real-desktop tier builds under this Mac's
-/// scratch root, which this step withholds.
-const REAL_DESKTOP_SKIP: &str = "SKIP the real-desktop tier (";
-
-/// What the suites never see here: a value that would lead them to a real root or build, or
-/// require the real tier this step withholds.
-const LANES_SUITES_UNSET: [&str; 3] = [
-    "CASCADE_SCRATCH_ROOT",
-    "CARGO_TARGET_DIR",
-    crate::tool_suites::REQUIRE_VAR,
-];
-
-/// What is wrong with one run of `suite`: it failed, it never said every case passed, or it
-/// skipped anything but the real-desktop tier. Empty when it passed.
-fn lanes_suite_problems(suite: &str, succeeded: bool, out: &str) -> Vec<String> {
-    let stem = Path::new(suite)
-        .file_stem()
-        .map(|s| s.to_string_lossy().trim_end_matches("_test").to_owned())
-        .unwrap_or_default();
-    let mut problems = Vec::new();
-    if !succeeded {
-        problems.push(format!("{suite} failed"));
-    }
-    let summary = out.lines().map(str::trim).any(|l| {
-        l.strip_prefix(&format!("{stem}: "))
-            .and_then(|rest| rest.strip_suffix(" case(s), 0 failure(s)"))
-            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-    });
-    if !summary {
-        problems.push(format!(
-            "{suite} never said `{stem}: N case(s), 0 failure(s)`"
-        ));
-    }
-    for line in out.lines() {
-        if line.contains("SKIP") && !line.starts_with(REAL_DESKTOP_SKIP) {
-            problems.push(format!("{suite} skipped: {}", line.trim()));
-        }
-    }
-    problems
-}
-
-/// `python3 -B <suite>` in `root`, without [`LANES_SUITES_UNSET`].
-fn lanes_suite_command(root: &Path, suite: &str) -> Command {
-    let mut command = Command::new("python3");
-    command.arg("-B").arg(suite).current_dir(root);
-    for key in LANES_SUITES_UNSET {
-        command.env_remove(key);
-    }
-    command
-}
-
-fn lanes_suites_check(root: &Path) -> Result<()> {
-    let mut problems = Vec::new();
-    for suite in LANES_SUITES {
-        println!("\n▶ python3 -B {suite}");
-        let started = std::time::Instant::now();
-        let run = lanes_suite_command(root, suite)
-            .output()
-            .with_context(|| format!("failed to spawn python3 for {suite}"))?;
-        let out = format!(
-            "{}{}",
-            String::from_utf8_lossy(&run.stdout),
-            String::from_utf8_lossy(&run.stderr)
-        );
-        print!("{out}");
-        println!("{suite}: {:.1} s", started.elapsed().as_secs_f64());
-        problems.extend(lanes_suite_problems(suite, run.status.success(), &out));
-    }
-    if problems.is_empty() {
-        return Ok(());
-    }
-    for p in &problems {
-        eprintln!("  {p}");
-    }
-    bail!("{} lanes suite problem(s), listed above", problems.len())
-}
-
 #[cfg(test)]
 fn read_toml(path: &Path) -> Result<toml::Table> {
     let text =
@@ -2376,8 +2295,10 @@ pub(crate) mod tests {
         assert!(!path.exists());
     }
 
+    /// The completion receipt is written only for a clean tree whose selected jobs all PASSED, and
+    /// a run after HEAD moves writes one for the new identity.
     #[test]
-    fn published_receipts_round_trip_through_python_land_validation() {
+    fn completion_receipts_are_written_only_for_a_clean_fully_passed_run() {
         let d = tempfile::tempdir().unwrap();
         let root = d.path();
         let git = |args: &[&str]| {
@@ -2431,25 +2352,7 @@ pub(crate) mod tests {
             &decisions,
             &Ok(before["tree"].as_str().unwrap().to_owned()),
         ));
-        let plan_path = d.path().join(".git/consumer-plan");
-        std::fs::write(&plan_path, lines.join("\n")).unwrap();
-        let tools = self::root().join(".claude/tools");
-        let consume = |expected: &str| {
-            let out = Command::new("python3")
-                .arg("-B")
-                .arg(tools.join("land_receipt_consumer_test.py"))
-                .arg(&tools)
-                .arg(root)
-                .arg(&plan_path)
-                .arg(expected)
-                .current_dir(root)
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "{expected}: {out:?}");
-            print!("{}", String::from_utf8_lossy(&out.stdout));
-        };
+        assert!(lines.iter().any(|l| l.starts_with("GATE_STAMP_SCOPE=")));
         let recipe = || {
             let tree = crate::gate_stamp::clean_tree(root).unwrap().unwrap();
             let tiers: Vec<_> = decisions
@@ -2466,43 +2369,11 @@ pub(crate) mod tests {
             .map(|name| ((*name).to_owned(), Verdict::Pass))
             .collect();
         let recipe_path = recipe();
-        consume("no readable ci-job changed completion receipt");
+        assert!(recipe_path.exists());
         let changed_path = complete_changed(root, &before, &scope, &jobs, &passes).unwrap();
-        consume("accept");
-        let valid_receipt = std::fs::read(&changed_path).unwrap();
-        for (field, value, reason) in [
-            (
-                "head",
-                serde_json::json!("f".repeat(40)),
-                "ci-job changed receipt has wrong head",
-            ),
-            (
-                "base",
-                serde_json::json!("f".repeat(40)),
-                "ci-job changed receipt has wrong base",
-            ),
-            (
-                "jobs",
-                serde_json::json!([]),
-                "ci-job changed receipt has wrong jobs",
-            ),
-        ] {
-            let mut receipt: serde_json::Value = serde_json::from_slice(&valid_receipt).unwrap();
-            receipt[field] = value;
-            std::fs::write(&changed_path, serde_json::to_vec(&receipt).unwrap()).unwrap();
-            consume(reason);
-            std::fs::write(&changed_path, &valid_receipt).unwrap();
-            consume("accept");
-        }
-        let mut narrowed: serde_json::Value = serde_json::from_slice(&valid_receipt).unwrap();
-        narrowed["scope"]["environment"][TEST_SHARD_ENV] = serde_json::json!("");
-        std::fs::write(&changed_path, serde_json::to_vec(&narrowed).unwrap()).unwrap();
-        consume("ci-job changed receipt has a narrowing override");
-        std::fs::write(&changed_path, &valid_receipt).unwrap();
-        consume("accept");
-        std::fs::remove_file(&recipe_path).unwrap();
-        consume("no gate PASS is recorded");
-        recipe();
+        let receipt: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&changed_path).unwrap()).unwrap();
+        assert!(receipt.is_object(), "{receipt}");
         std::fs::remove_file(&changed_path).unwrap();
         let skipped: Vec<_> = jobs
             .iter()
@@ -2523,7 +2394,6 @@ pub(crate) mod tests {
             )
         );
         assert!(!changed_path.exists());
-        consume("no readable ci-job changed completion receipt");
         std::fs::write(root.join("README.md"), "dirty\n").unwrap();
         assert_eq!(
             complete_changed(root, &before, &scope, &jobs, &passes)
@@ -2536,12 +2406,8 @@ pub(crate) mod tests {
         complete_changed(root, &before, &scope, &jobs, &passes).unwrap();
         git(&["commit", "-q", "--allow-empty", "-m", "new head"]);
         recipe();
-        consume("no readable ci-job changed completion receipt");
         let moved = crate::gate_stamp::completion_identity(root).unwrap();
         complete_changed(root, &moved, &scope, &jobs, &passes).unwrap();
-        consume("accept");
-        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
-        consume("the gate plan base no longer equals origin/main");
     }
 
     #[test]
@@ -3350,10 +3216,6 @@ pub(crate) mod tests {
     #[test]
     fn lint_runs_every_guard_suite() {
         let l = labels("lint");
-        assert!(
-            !l.iter().any(|s| s.contains(".claude/tools/")),
-            "lint runs a .claude/tools suite; the local gate owns those: {l:?}"
-        );
         for suite in [
             ".claude/hooks/cargo_target_guard_test.py",
             ".claude/hooks/secret_guard_test.py",
@@ -3361,7 +3223,6 @@ pub(crate) mod tests {
             ".claude/hooks/app_control_guard_test.py",
             ".claude/hooks/subagent_gate_test.py",
             ".claude/hooks/board_write_guard_test.py",
-            ".claude/hooks/lane_mint_guard_test.py",
             ".claude/hooks/rg_replace_guard_test.py",
             ".claude/hooks/interpreter_heredoc_guard_test.py",
             ".claude/hooks/tcc_guard_test.py",
@@ -3428,32 +3289,8 @@ pub(crate) mod tests {
     #[test]
     fn every_frontend_unit_step_runs_whatever_a_sibling_reports() {
         let s = steps(job("frontend-unit").unwrap(), &root());
-        assert_eq!(s.len(), 2 + VITEST_PROJECTS.len());
+        assert_eq!(s.len(), 1 + VITEST_PROJECTS.len());
         assert!(s.iter().all(|x| x.independent));
-    }
-
-    /// Hosted CI runs the lanes declare and pair suites once, after vitest, as their own step.
-    #[test]
-    fn frontend_unit_runs_the_lanes_suites_after_vitest() {
-        let l = labels("frontend-unit");
-        let at = |want: &str| l.iter().position(|s| s == want);
-        let suites = at("lanes declare and pair suites").expect("the lanes suites step");
-        assert_eq!(suites, l.len() - 1, "{l:?}");
-        assert!(
-            l.iter().filter(|s| s.contains("/vitest ")).count() == VITEST_PROJECTS.len(),
-            "{l:?}"
-        );
-        assert_eq!(
-            LANES_SUITES,
-            [
-                ".claude/tools/lanes_declare_test.py",
-                ".claude/tools/lanes_pair_test.py"
-            ]
-        );
-        for suite in LANES_SUITES {
-            assert!(root().join(suite).is_file(), "{suite}");
-        }
-        assert!(LANES_SUITES_UNSET.contains(&crate::tool_suites::REQUIRE_VAR));
     }
 
     /// Across the shards, app's vitest runs once per shard with that shard's slice, and every
@@ -3482,11 +3319,6 @@ pub(crate) mod tests {
             let runs = l.iter().filter(|s| s.contains("/vitest ")).count();
             let want = if i == 1 { VITEST_PROJECTS.len() } else { 1 };
             assert_eq!(runs, want, "shard {i}: {l:?}");
-            assert_eq!(
-                l.iter().any(|s| s == "lanes declare and pair suites"),
-                i == 1,
-                "shard {i}: {l:?}"
-            );
             every.extend(l.into_iter().skip(1));
         }
         // Beside app's slices, the shards run exactly the unsharded job's other steps.
@@ -3513,61 +3345,6 @@ pub(crate) mod tests {
         for bad in ["0/3", "4/3", "1", "a/3", "1/b"] {
             let e = shard_value(var, Some(bad)).unwrap_err();
             assert!(e.starts_with(var), "{bad}: {e}");
-        }
-    }
-
-    /// Each suite runs without the scratch root, the build dir, or the gate's demand for its real
-    /// tier, so it never reaches this Mac's real root.
-    #[test]
-    fn a_lanes_suite_never_sees_a_real_root_or_the_real_tier_demand() {
-        let command = lanes_suite_command(Path::new("/r"), PAIR);
-        let removed: BTreeSet<String> = command
-            .get_envs()
-            .filter(|(_, v)| v.is_none())
-            .map(|(k, _)| k.to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(
-            removed,
-            BTreeSet::from([
-                "CASCADE_SCRATCH_ROOT".to_owned(),
-                "CARGO_TARGET_DIR".to_owned(),
-                "XTASK_TOOL_SUITES_REQUIRE_REAL".to_owned(),
-            ])
-        );
-        let args: Vec<_> = command.get_args().collect();
-        assert_eq!(args, ["-B", PAIR]);
-        assert_eq!(command.get_current_dir(), Some(Path::new("/r")));
-    }
-
-    const PAIR: &str = ".claude/tools/lanes_pair_test.py";
-
-    #[test]
-    fn a_lanes_suite_that_passed_every_case_is_clean() {
-        let out = "ok one\nSKIP the real-desktop tier (every real case): no root\nlanes_pair: 12 case(s), 0 failure(s)\n";
-        assert_eq!(lanes_suite_problems(PAIR, true, out), Vec::<String>::new());
-    }
-
-    #[test]
-    fn a_lanes_suite_that_skipped_anything_else_is_red() {
-        let out = "SKIP the shared tier (every real shared-build case): stale\nlanes_pair: 12 case(s), 0 failure(s)\n";
-        let p = lanes_suite_problems(PAIR, true, out);
-        assert_eq!(p.len(), 1, "{p:?}");
-        assert!(p[0].contains("skipped: SKIP the shared tier"), "{p:?}");
-    }
-
-    #[test]
-    fn a_lanes_suite_that_failed_or_never_summed_up_is_red() {
-        let failed = lanes_suite_problems(PAIR, false, "lanes_pair: 12 case(s), 0 failure(s)\n");
-        assert_eq!(failed, [format!("{PAIR} failed")]);
-        for out in [
-            "lanes_pair: 12 case(s), 1 failure(s)\n",
-            "lanes_declare: 12 case(s), 0 failure(s)\n",
-            "lanes_pair:  case(s), 0 failure(s)\n",
-            "",
-        ] {
-            let p = lanes_suite_problems(PAIR, true, out);
-            assert_eq!(p.len(), 1, "{out:?}: {p:?}");
-            assert!(p[0].contains("never said"), "{out:?}: {p:?}");
         }
     }
 
@@ -3934,7 +3711,6 @@ pub(crate) mod tests {
             "xtask/src/ci_job.rs",
             ".github/workflows/ci.yml",
             ".github/actions/language-servers/action.yml",
-            ".claude/tools/focus.py",
         ] {
             assert!(tauri(&[f]), "{f}");
         }
