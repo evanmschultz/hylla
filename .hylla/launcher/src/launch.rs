@@ -3,7 +3,7 @@
 use camino::{Utf8Path, Utf8PathBuf};
 
 use crate::error::LaunchError;
-use crate::record::{AgentRecord, HOOKS_FILE, MCP_FILE};
+use crate::record::{AgentRecord, MCP_FILE, SETTINGS_FILE};
 
 /// The program run when none is declared.
 pub const DEFAULT_PROGRAM: &str = "claude";
@@ -91,16 +91,38 @@ pub fn parse_claim(stdout: &str) -> Option<String> {
 /// filter. Each would reach the agent with a server the gate never narrowed.
 const MCP_FLAGS: [&str; 3] = ["--mcp-config", "--strict-mcp-config", "--agents"];
 
-/// Refuses a declared argument that uses one of [`MCP_FLAGS`], alone or as `<flag>=<value>`.
-/// Any token is judged, since claude may read it as a flag whatever comes before it.
+/// Claude flags a declared argument may not use because each would undo a launcher check: a
+/// second settings layer or other setting sources, which the sandbox and write-scope checks
+/// never read; a mode other than the record's; a folder added past the records check; and allow
+/// rules, since an `Edit` allow rule widens what the sandbox lets the agent write.
+const AUTHORITY_FLAGS: [&str; 8] = [
+    "--settings",
+    "--setting-sources",
+    "--permission-mode",
+    "--dangerously-skip-permissions",
+    "--allow-dangerously-skip-permissions",
+    "--add-dir",
+    "--allowedTools",
+    "--allowed-tools",
+];
+
+/// Refuses a declared argument that uses one of [`MCP_FLAGS`] or [`AUTHORITY_FLAGS`], alone or
+/// as `<flag>=<value>`. Any token is judged, since claude may read it as a flag whatever comes
+/// before it.
 pub fn check_args(args: &[String]) -> Result<(), LaunchError> {
+    let uses = |arg: &str, flag: &str| {
+        arg.strip_prefix(flag)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
+    };
     for arg in args {
-        let flag = MCP_FLAGS.into_iter().find(|flag| {
-            arg.strip_prefix(flag)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
-        });
-        if let Some(flag) = flag {
+        if let Some(flag) = MCP_FLAGS.into_iter().find(|flag| uses(arg, flag)) {
             return Err(LaunchError::ArgReachesMcp {
+                arg: arg.clone(),
+                flag,
+            });
+        }
+        if let Some(flag) = AUTHORITY_FLAGS.into_iter().find(|flag| uses(arg, flag)) {
+            return Err(LaunchError::ArgWidensAuthority {
                 arg: arg.clone(),
                 flag,
             });
@@ -110,9 +132,9 @@ pub fn check_args(args: &[String]) -> Result<(), LaunchError> {
 }
 
 /// The argv, one token per value: the program, the agent's name, its model, one `--add-dir` per
-/// worktree in record order, the launcher's settings layer and the minted MCP config alone, both
-/// from the agent's records outside its home, the declared extra arguments, then `--continue`,
-/// or `--` and the restart prompt.
+/// worktree in record order, the merged settings, the record's permission mode, the minted MCP
+/// config alone, both files from the agent's records outside its home, the declared extra
+/// arguments, then `--continue`, or `--` and the restart prompt.
 pub fn argv(record: &AgentRecord, records: &Utf8Path, mode: Mode, program: &str) -> Vec<String> {
     let mut argv = vec![program.to_owned(), format!("--name={}", record.name)];
     if let Some(model) = &record.model {
@@ -121,7 +143,8 @@ pub fn argv(record: &AgentRecord, records: &Utf8Path, mode: Mode, program: &str)
     for wt in &record.worktrees {
         argv.push(format!("--add-dir={wt}"));
     }
-    argv.push(format!("--settings={}", records.join(HOOKS_FILE)));
+    argv.push(format!("--settings={}", records.join(SETTINGS_FILE)));
+    argv.push(format!("--permission-mode={}", record.permission_mode));
     argv.push(format!("--mcp-config={}", records.join(MCP_FILE)));
     argv.push("--strict-mcp-config".to_owned());
     argv.extend(record.args.iter().cloned());

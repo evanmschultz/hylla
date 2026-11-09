@@ -17,11 +17,13 @@ use crate::isolation::{
 };
 use crate::launch::{Launch, Mode, argv, check_args};
 use crate::record::{
-    AGENTS_FILE, AgentRecord, HOOKS_FILE, Level, MCP_FILE, NOTICE_FILE, Notice, OLD_LAUNCHER_DIR,
-    Post, RECORD_FILE, RECORDS_DIR, RECORDS_DIR_MODE, SETTINGS_FILE, STAMP_FILE, STATE_FILE, Stamp,
-    State, default_restart_prompt, read_json, utf8, write_file, write_json,
+    AGENTS_FILE, AgentRecord, DECLARED_SETTINGS_FILE, DEFAULT_PERMISSION_MODE, HOME_SETTINGS_FILES,
+    Level, MCP_FILE, NOTICE_FILE, Notice, OLD_LAUNCHER_DIR, Post, RECORD_FILE, RECORDS_DIR,
+    RECORDS_DIR_MODE, SETTINGS_FILE, STAMP_FILE, STATE_FILE, Stamp, State, default_restart_prompt,
+    read_json, utf8, write_file, write_json, write_private,
 };
 use crate::render::{agents_md, skill_md_light};
+use crate::settings::{self, Layer, Scope};
 
 /// Where a home keeps its skills, relative to the home.
 const SKILLS_DIR: &str = ".claude/skills";
@@ -124,7 +126,7 @@ impl Place {
 }
 
 /// The longest part of `path` that exists, and its canonical form.
-fn existing_prefix(path: &Path) -> Result<Option<(&Path, PathBuf)>, LaunchError> {
+pub(crate) fn existing_prefix(path: &Path) -> Result<Option<(&Path, PathBuf)>, LaunchError> {
     for dir in path.ancestors() {
         match std::fs::canonicalize(dir) {
             Ok(canonical) => return Ok(Some((dir, canonical))),
@@ -144,6 +146,133 @@ fn check_not_old_layout(home: &Utf8Path) -> Result<(), LaunchError> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(io(old)(e)),
     }
+}
+
+/// Refuses a home holding project or local settings, which Claude Code would load from it. The
+/// agent can make either between starts, so every start checks.
+fn check_home_settings(home: &Utf8Path) -> Result<(), LaunchError> {
+    for rel in HOME_SETTINGS_FILES {
+        let path = home.join(rel);
+        match std::fs::symlink_metadata(&path) {
+            Ok(_) => return Err(LaunchError::HomeHoldsSettings { path: path.into() }),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) => {}
+            Err(e) => return Err(io(path)(e)),
+        }
+    }
+    Ok(())
+}
+
+/// Where in the home Claude Code loads skills, subagents and commands, each of which can carry
+/// hooks that run outside the sandbox.
+const HOME_CONFIG_DIRS: [&str; 3] = [SKILLS_DIR, ".claude/agents", ".claude/commands"];
+
+/// Refuses a file or link under [`HOME_CONFIG_DIRS`] that the launcher neither writes now nor
+/// stamped before: the agent made it, and its next session would load it. Empty folders load
+/// nothing and pass.
+fn check_home_config(
+    home: &Utf8Path,
+    records: &Utf8Path,
+    files: &BTreeMap<String, Vec<u8>>,
+) -> Result<(), LaunchError> {
+    let stamp_path = records.as_std_path().join(STAMP_FILE);
+    let stamp: Stamp = if stamp_path.exists() {
+        read_json(&stamp_path)?
+    } else {
+        Stamp::default()
+    };
+    // A path the launcher writes, or a folder on the way to one, is judged when it is written,
+    // where a link or a file in a folder's place is refused by name.
+    let known = |rel: &str| {
+        files.keys().chain(stamp.files.keys()).any(|k| {
+            k == rel
+                || k.strip_prefix(rel)
+                    .is_some_and(|tail| tail.starts_with('/'))
+        })
+    };
+    fn walk(home: &Utf8Path, rel: &str, known: &dyn Fn(&str) -> bool) -> Result<(), LaunchError> {
+        let path = home.join(rel);
+        let meta = match std::fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Ok(());
+            }
+            Err(e) => return Err(io(path)(e)),
+        };
+        let on_the_way = known(rel);
+        if meta.is_dir() {
+            for entry in std::fs::read_dir(&path).map_err(io(&path))? {
+                let entry = entry.map_err(io(&path))?;
+                let name = utf8(entry.path())?;
+                let name = name.file_name().unwrap_or_default();
+                walk(home, &format!("{rel}/{name}"), known)?;
+            }
+            return Ok(());
+        }
+        if on_the_way {
+            return Ok(());
+        }
+        Err(LaunchError::HomeHoldsConfig { path: path.into() })
+    }
+    for dir in HOME_CONFIG_DIRS {
+        walk(home, dir, &known)?;
+    }
+    Ok(())
+}
+
+/// The agent's settings for this start: `declared` merged with the launcher's layer, after the
+/// sandbox and write-scope checks.
+fn agent_settings(
+    declared: (&Path, &serde_json::Value),
+    records: &Utf8Path,
+    records_root: &Utf8Path,
+    home: &Utf8Path,
+    record: &AgentRecord,
+    env: &Environment,
+    exe: &Path,
+) -> Result<serde_json::Value, LaunchError> {
+    let (hook_command, hook_timeout) = hook(records, record, exe)?;
+    let user_config =
+        settings::user_config_dir(env.claude_config_dir.as_deref(), env.user_home.as_deref());
+    let merged = settings::merge(
+        declared.1,
+        declared.0,
+        &Layer {
+            hook_command,
+            hook_timeout,
+            records_root,
+            home,
+            user_config: user_config.as_deref(),
+        },
+    )?;
+    let user = settings::read_user(user_config.as_deref())?;
+    let user = user.as_ref().map(|(p, v)| (p.as_path(), v));
+    let loaded = (declared.0, &merged);
+    settings::check_sandbox(loaded, user)?;
+    settings::check_hooks_on(loaded, user)?;
+    settings::check_settings_env(loaded, user)?;
+    settings::check_write_scope(
+        loaded,
+        user,
+        &Scope {
+            home,
+            user_home: env.user_home.as_deref(),
+            user_config: user_config.as_deref(),
+            settings_dir: records.as_std_path(),
+            tmp_root: env.claude_tmp_root.as_deref(),
+            uid: current_uid()?,
+        },
+        records_root,
+    )?;
+    Ok(merged)
 }
 
 /// Refuses a home inside the records, or records inside the home: either way the agent could
@@ -255,8 +384,11 @@ pub struct NewAgent {
     pub role: String,
     /// The checkout holding `constitutions/hylla.json`.
     pub source: PathBuf,
-    /// Copied once to the home's `.claude/settings.json`; the owner edits it from then on.
+    /// Copied once to the records' `declared-settings.json`, which the owner edits from then on;
+    /// every start merges it with the launcher's layer into the file passed with `--settings`.
     pub settings: PathBuf,
+    /// Passed as `--permission-mode`. None takes [`DEFAULT_PERMISSION_MODE`].
+    pub permission_mode: Option<String>,
     /// Declares the board server alone, by `board_server`. Its command and args are replaced by
     /// the mint's; its env may name only the data root. The agent's `mcp.json` is minted from it
     /// on every start.
@@ -323,7 +455,11 @@ pub fn new_agent(
         }
     }
     check_skill_dirs(&skills, &skill_dirs, &home)?;
-    let settings = read_settings(&spec.settings)?;
+    let (settings_bytes, settings_value) = settings::read(&spec.settings)?;
+    let permission_mode = spec
+        .permission_mode
+        .unwrap_or_else(|| DEFAULT_PERMISSION_MODE.to_owned());
+    settings::check_permission_mode(&permission_mode)?;
     let hylla_data_dir = read_mcp_config(&spec.mcp_config, &spec.board_server)?;
     let record = AgentRecord {
         name: spec.name,
@@ -342,8 +478,18 @@ pub fn new_agent(
         board_timeout_secs: spec.board_timeout_secs,
         hylla_program,
         hylla_data_dir,
+        permission_mode,
     };
     let files = generated(&doc, &record)?;
+    let merged = agent_settings(
+        (&spec.settings, &settings_value),
+        &records,
+        &records_root,
+        &home,
+        &record,
+        env,
+        exe,
+    )?;
 
     if std::fs::symlink_metadata(&home).is_ok() {
         check_not_old_layout(&home)?;
@@ -385,11 +531,14 @@ pub fn new_agent(
         _ => io(&records)(e),
     })?;
     check_private_dir(&records)?;
-    write_file(&home.as_std_path().join(SETTINGS_FILE), &settings)?;
+    write_private(
+        &records.as_std_path().join(DECLARED_SETTINGS_FILE),
+        &settings_bytes,
+    )?;
     write_json(&records.as_std_path().join(RECORD_FILE), &record)?;
     write_json(&records.as_std_path().join(STATE_FILE), &State::default())?;
     regenerate(&home, &records, &files)?;
-    write_hooks(&records, &record, exe)?;
+    write_json(&records.as_std_path().join(SETTINGS_FILE), &merged)?;
     Ok(home)
 }
 
@@ -536,21 +685,6 @@ pub fn check_selection(doc: &Document, role: &str, skills: &[String]) -> Result<
         return Err(LaunchError::MissingRequiredSkills { missing });
     }
     Ok(())
-}
-
-fn read_settings(path: &Path) -> Result<Vec<u8>, LaunchError> {
-    let bytes = std::fs::read(path).map_err(io(path))?;
-    let value: serde_json::Value =
-        serde_json::from_slice(&bytes).map_err(|source| LaunchError::SettingsNotJson {
-            path: path.to_owned(),
-            source,
-        })?;
-    if !value.is_object() {
-        return Err(LaunchError::SettingsNotObject {
-            path: path.to_owned(),
-        });
-    }
-    Ok(bytes)
 }
 
 /// The data root the declared MCP config names for the board, if any. Refuses any server but
@@ -709,12 +843,16 @@ fn regenerate(
     write_json(&stamp_path, &stamp)
 }
 
-/// The launcher's own settings layer, passed with `--settings`: one PostCompact hook, for manual
-/// and automatic compactions alike, that counts the compaction. The owner's settings are never
-/// touched for it. The hook's timeout sits above the board post's own bound, so the post always
-/// ends, and the hook records how it went, before Claude Code would stop the hook. The command
-/// names the root and project the records sit under, so it finds them as `start` did.
-fn write_hooks(records: &Utf8Path, record: &AgentRecord, exe: &Path) -> Result<(), LaunchError> {
+/// The launcher's PostCompact hook, for manual and automatic compactions alike, that counts the
+/// compaction: its command and its timeout. The timeout sits above the board post's own bound,
+/// so the post always ends, and the hook records how it went, before Claude Code would stop the
+/// hook. The command names the root and project the records sit under, so it finds them as
+/// `start` did.
+fn hook(
+    records: &Utf8Path,
+    record: &AgentRecord,
+    exe: &Path,
+) -> Result<(String, u64), LaunchError> {
     let name = record.name.as_str();
     let timeout = record.board_timeout_secs.saturating_add(HOOK_MARGIN_SECS);
     let exe = utf8(exe.to_owned())?;
@@ -729,12 +867,7 @@ fn write_hooks(records: &Utf8Path, record: &AgentRecord, exe: &Path) -> Result<(
         sh_quote(project),
         sh_quote(name)
     );
-    let hooks = serde_json::json!({
-        "hooks": {"PostCompact": [{"hooks": [
-            {"type": "command", "command": command, "timeout": timeout}
-        ]}]}
-    });
-    write_json(&records.as_std_path().join(HOOKS_FILE), &hooks)
+    Ok((command, timeout))
 }
 
 /// The hook's time beyond the board post: reading the record and state and writing the notice.
@@ -761,6 +894,7 @@ pub fn prepare(
 ) -> Result<Launch, LaunchError> {
     check_environment(env)?;
     let (home, records) = place.agent(name)?;
+    check_home_settings(&home)?;
     let record_path = records.as_std_path().join(RECORD_FILE);
     let mut record: AgentRecord = read_json(&record_path)?;
     // The record's name is the board name the mint binds and the one that proves which run dir
@@ -772,8 +906,9 @@ pub fn prepare(
             recorded: record.name,
         });
     }
-    // Checked again here, since the owner can edit the record's args between starts.
+    // Checked again here, since the owner can edit the record between starts.
     check_args(&record.args)?;
+    settings::check_permission_mode(&record.permission_mode)?;
     let recorded = record.worktrees.len();
     for path in add_worktrees {
         let wt = canonical_worktree(path)?;
@@ -791,6 +926,17 @@ pub fn prepare(
         check_worktree_apart(wt, &records_root)?;
     }
     check_skill_dirs(&record.skills, &record.skill_dirs, &home)?;
+    let declared_path = records.as_std_path().join(DECLARED_SETTINGS_FILE);
+    let (_, declared) = settings::read(&declared_path)?;
+    let merged = agent_settings(
+        (&declared_path, &declared),
+        &records,
+        &records_root,
+        &home,
+        &record,
+        env,
+        exe,
+    )?;
     let ceiling = gate::ceiling_for_role(&record.role).ok_or_else(|| LaunchError::NoCeiling {
         role: record.role.clone(),
     })?;
@@ -798,6 +944,7 @@ pub fn prepare(
     let state_path = records.as_std_path().join(STATE_FILE);
     let state: State = read_json(&state_path)?;
     let files = generated(&doc, &record)?;
+    check_home_config(&home, &records, &files)?;
     let minted = gate::mint(
         MintRequest {
             program: &hylla,
@@ -818,7 +965,7 @@ pub fn prepare(
             gate::check_removable(previous, &minted.data_root, &record.name)?;
         }
         regenerate(&home, &records, &files)?;
-        write_hooks(&records, &record, exe)?;
+        write_json(&records.as_std_path().join(SETTINGS_FILE), &merged)?;
         write_json(&records.as_std_path().join(MCP_FILE), &minted.config)?;
         if record.worktrees.len() != recorded {
             write_json(&record_path, &record)?;

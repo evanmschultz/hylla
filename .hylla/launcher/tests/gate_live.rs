@@ -47,14 +47,17 @@ fn hylla_bin() -> PathBuf {
     std::fs::canonicalize(path).expect("canonical hylla")
 }
 
-/// `command` with no inherited `HYLLA_` variable, so the operator's own paths and declarations
-/// cannot reach the mint or the server.
+/// `command` with no inherited `HYLLA_` variable and no moved Claude Code config or temp folder,
+/// so the operator's own paths, declarations and settings cannot reach the mint or the server.
 fn scrubbed(mut command: Command) -> Command {
     for (key, _) in std::env::vars_os() {
         if key.as_encoded_bytes().starts_with(b"HYLLA_") {
             command.env_remove(key);
         }
     }
+    command
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env_remove("CLAUDE_CODE_TMPDIR");
     command
 }
 

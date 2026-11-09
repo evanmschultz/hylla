@@ -14,11 +14,14 @@ use hylla_agent_launch::agents_md;
 
 const NOWHERE: &str = "/nonexistent/hylla-test/claude";
 
-/// The binary with a hermetic environment: a fake user home, and no added-dir setting.
+/// The binary with a hermetic environment: a fake user home, no added-dir setting, and no
+/// moved user config or temp folder, so the operator's own settings are never read.
 fn bin(w: &World) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_hylla-agent"));
     cmd.env("HOME", w.base().join("user"))
         .env_remove("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD")
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env_remove("CLAUDE_CODE_TMPDIR")
         .arg("--root")
         .arg(&w.root);
     cmd
@@ -96,7 +99,8 @@ fn new_show_and_worktree_through_the_binary() {
             "--name=o1",
             "--model=opus",
             format!("--add-dir={}", wt.display()),
-            format!("--settings={r}/hooks.json"),
+            format!("--settings={r}/settings.json"),
+            "--permission-mode=auto",
             format!("--mcp-config={r}/mcp.json"),
             "--strict-mcp-config",
             "--channels=x",
@@ -365,10 +369,10 @@ fn new_seeded(w: &World, name: &str, extra: &[&str]) -> Command {
     cmd
 }
 
-/// The PostCompact command written into the agent's hooks.json.
+/// The PostCompact command written into the agent's merged settings.
 fn hook_command(records: &Path) -> String {
     let hooks: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(records.join("hooks.json")).unwrap()).unwrap();
+        serde_json::from_slice(&std::fs::read(records.join("settings.json")).unwrap()).unwrap();
     hooks["hooks"]["PostCompact"][0]["hooks"][0]["command"]
         .as_str()
         .unwrap()
@@ -884,6 +888,41 @@ fn an_argument_that_would_let_a_server_past_the_gate_is_refused() {
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(said.contains("past the lagom gate"), "{said}");
     assert!(w.run_dirs().is_empty(), "the refusal minted first");
+}
+
+/// A declared argument that would bring a second settings layer, change the sources or the
+/// mode, or widen the sandbox's write scope past the launcher's checks is refused.
+#[test]
+fn an_argument_that_would_widen_the_agents_authority_is_refused() {
+    let w = World::new();
+    for arg in [
+        "--settings=/tmp/other.json",
+        "--setting-sources=user,project",
+        "--permission-mode=bypassPermissions",
+        "--dangerously-skip-permissions",
+        "--allow-dangerously-skip-permissions",
+        "--add-dir=/",
+        "--allowedTools=Edit(//**)",
+        "--allowed-tools",
+    ] {
+        let out = run(new(&w, "x1").arg(format!("--arg={arg}")));
+        assert!(!out.status.success(), "{arg} was accepted");
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            said.contains("widen the agent's authority"),
+            "{arg}: {said}"
+        );
+        assert!(!w.home("x1").exists(), "{arg}: a refusal makes no home");
+    }
+    let out = run(new(&w, "x1").args(["--permission-mode", "plan"]));
+    assert!(
+        out.status.success(),
+        "the control, the mode declared: {out:?}"
+    );
+    assert_eq!(
+        shown(&w, "x1", &[])["record"]["permission_mode"],
+        serde_json::json!("plan")
+    );
 }
 
 /// Only the board server is gated, so `new` refuses any other server, a role with no ceiling and

@@ -1,5 +1,5 @@
 //! The launcher's own files for an agent: the record, the stamp of what it generated, the
-//! compaction count and notice, the hooks layer and the minted MCP config. They live in the
+//! compaction count and notice, the agent's settings and the minted MCP config. They live in the
 //! agent's records folder, outside its home, because the launcher runs the record's program
 //! outside the agent's sandbox and the agent can edit its home.
 
@@ -23,11 +23,34 @@ pub const RECORD_FILE: &str = "agent.json";
 pub const STAMP_FILE: &str = "stamp.json";
 pub const STATE_FILE: &str = "state.json";
 pub const NOTICE_FILE: &str = "notice.json";
-pub const HOOKS_FILE: &str = "hooks.json";
+/// The owner's settings as declared at `new`; the owner edits this copy.
+pub const DECLARED_SETTINGS_FILE: &str = "declared-settings.json";
+/// The declared settings merged with the launcher's layer, rebuilt on every start and passed
+/// with `--settings`.
+pub const SETTINGS_FILE: &str = "settings.json";
 pub const MCP_FILE: &str = "mcp.json";
 /// Each below the home.
 pub const AGENTS_FILE: &str = "AGENTS.md";
-pub const SETTINGS_FILE: &str = ".claude/settings.json";
+/// The project and local settings Claude Code loads from the folder it starts in. A home never
+/// holds them: the agent can write its home, and either would load into its next session.
+pub const HOME_SETTINGS_FILES: [&str; 2] = [".claude/settings.json", ".claude/settings.local.json"];
+
+/// Every value Claude Code's `--permission-mode` takes; `manual` is its alias for `default`.
+pub const PERMISSION_MODES: &[&str] = &[
+    "default",
+    "acceptEdits",
+    "plan",
+    "auto",
+    "dontAsk",
+    "bypassPermissions",
+    "manual",
+];
+/// The mode the owner's agents run in today, unless `new` declares another.
+pub const DEFAULT_PERMISSION_MODE: &str = "auto";
+
+fn default_permission_mode() -> String {
+    DEFAULT_PERMISSION_MODE.to_owned()
+}
 
 /// The mode of the records folders: the owner's alone.
 pub const RECORDS_DIR_MODE: u32 = 0o700;
@@ -98,6 +121,9 @@ pub struct AgentRecord {
     /// mints against the program's own default root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hylla_data_dir: Option<Utf8PathBuf>,
+    /// Passed as `--permission-mode`, which overrides any `defaultMode` in the settings.
+    #[serde(default = "default_permission_mode")]
+    pub permission_mode: String,
 }
 
 /// The digest of each generated file as last written, keyed by its path in the home.
@@ -176,6 +202,11 @@ pub(crate) fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), Lau
     })?;
     text.push('\n');
     write_with_mode(path, text.as_bytes(), RECORDS_FILE_MODE)
+}
+
+/// Writes a records file as the bytes given, readable by the owner alone.
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), LaunchError> {
+    write_with_mode(path, bytes, RECORDS_FILE_MODE)
 }
 
 /// Writes a file in the home.

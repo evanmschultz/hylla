@@ -85,6 +85,66 @@ pub enum LaunchError {
     },
     #[error("the settings file {path} is not a JSON object")]
     SettingsNotObject { path: PathBuf },
+    #[error("in the settings file {path}, {key} is not {want}")]
+    SettingsShape {
+        path: PathBuf,
+        key: &'static str,
+        want: &'static str,
+    },
+    #[error(
+        "{path} is in the agent home; Claude Code would load it, and the agent can write it. \
+         The agent's settings live in its records' declared-settings.json; remove this file"
+    )]
+    HomeHoldsSettings { path: PathBuf },
+    #[error(
+        "the agent's settings {path} must set {key} to {want}; the launcher starts an agent only \
+         inside the sandbox"
+    )]
+    SandboxOff {
+        path: PathBuf,
+        key: &'static str,
+        want: &'static str,
+    },
+    #[error(
+        "the settings {path} set disableAllHooks; Claude Code would then never run the launcher's \
+         compaction hook. Remove it, or set it to false in the agent's declared settings"
+    )]
+    HooksDisabled { path: PathBuf },
+    #[error(
+        "the settings {path} set {var} in env; it would move what the launcher checks. Remove it"
+    )]
+    SettingsEnvRefused { path: PathBuf, var: &'static str },
+    #[error(
+        "{path} is in the agent home and the launcher did not write it; Claude Code would load \
+         it, and a skill, subagent or command can carry hooks. Remove it"
+    )]
+    HomeHoldsConfig { path: PathBuf },
+    #[error(
+        "{source_name} lets the agent write {path}, which is, holds or sits inside the launcher's \
+         records {records}; the agent could edit what the launcher runs"
+    )]
+    WriteScopeCoversRecords {
+        source_name: String,
+        path: PathBuf,
+        records: PathBuf,
+    },
+    #[error("{source_name} names {entry:?}, a path the launcher cannot resolve to check it")]
+    WritePathUnresolved { source_name: String, entry: String },
+    #[error("permission mode {mode:?} is not one Claude Code takes ({})", known.join(", "))]
+    BadPermissionMode {
+        mode: String,
+        known: &'static [&'static str],
+    },
+    #[error(
+        "permission mode {mode:?} skips the permission checks; the launcher does not start an \
+         agent in it"
+    )]
+    PermissionModeRefused { mode: String },
+    #[error(
+        "the declared argument {arg:?} uses {flag}, which would widen the agent's authority past \
+         the launcher's checks"
+    )]
+    ArgWidensAuthority { arg: String, flag: &'static str },
     #[error("the MCP config {path} is not JSON: {source}")]
     McpConfigNotJson {
         path: PathBuf,

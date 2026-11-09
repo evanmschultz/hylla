@@ -67,11 +67,16 @@ fn new_writes_exactly_the_home_files() {
         "---\nname: plan\ndescription: Use plan.\n---\n\n# Skill plan\n\nIndex plan\n\
          \nRequires: shared.\n\n## Title plan-a\n\nBody plan-a\n"
     );
-    assert_eq!(
-        std::fs::read_to_string(home.join(".claude/settings.json")).unwrap(),
-        SETTINGS
+    assert!(
+        !home.join(".claude/settings.json").exists(),
+        "the agent's settings never live where it can edit them"
     );
     let records = w.records("o1");
+    assert_eq!(
+        std::fs::read_to_string(records.join("declared-settings.json")).unwrap(),
+        SETTINGS,
+        "the owner's declared settings are kept as declared"
+    );
     assert!(
         !records.join("mcp.json").exists(),
         "the MCP config is minted at start, never copied"
@@ -109,6 +114,7 @@ fn new_writes_exactly_the_home_files() {
             board_timeout_secs: 20,
             hylla_program: w.hylla.clone().try_into().unwrap(),
             hylla_data_dir: Some(w.data_dir.clone().try_into().unwrap()),
+            permission_mode: "auto".into(),
         }
     );
     assert_eq!(state(&records), State::default());
@@ -127,19 +133,628 @@ fn new_writes_exactly_the_home_files() {
     }
     assert_eq!(stamp.files, want);
 
-    let hooks: serde_json::Value = read_json(&records.join("hooks.json"));
+    assert!(!records.join("hooks.json").exists(), "one settings file");
+    let settings: serde_json::Value = read_json(&records.join("settings.json"));
     let command = format!(
         "'{}' compacted --root '{}' --project 'hylla' 'o1'",
         w.exe.display(),
         w.root.display()
     );
+    let all = w.root.join("hylla/.records");
     assert_eq!(
-        hooks,
-        serde_json::json!({"hooks": {"PostCompact": [{"hooks": [
-            {"type": "command", "command": command, "timeout": 30}
-        ]}]}}),
-        "the hook outlasts the board post's 20 s bound, so the post always ends first"
+        settings,
+        serde_json::json!({
+            "permissions": {
+                "allow": ["Read"],
+                "deny": [
+                    format!("Edit(/{}/**)", all.display()),
+                    format!("Edit(/{}/.claude/**)", home.display()),
+                ],
+            },
+            "sandbox": {
+                "enabled": true,
+                "failIfUnavailable": true,
+                "allowUnsandboxedCommands": false,
+                "filesystem": {"denyWrite": [all]},
+            },
+            "hooks": {"PostCompact": [{"hooks": [
+                {"type": "command", "command": command, "timeout": 30}
+            ]}]},
+        }),
+        "the owner's settings merged with the launcher's layer; the hook outlasts the board \
+         post's 20 s bound, so the post always ends first"
     );
+}
+
+/// The owner's own hooks and denies are kept, and the launcher's are added beside them.
+#[test]
+fn the_launchers_layer_merges_into_the_owners_hooks_and_denies() {
+    let w = World::new();
+    let declared = serde_json::json!({
+        "permissions": {"deny": ["Bash(rm:*)"]},
+        "hooks": {"PostCompact": [{"hooks": [{"type": "command", "command": "mine"}]}],
+                  "Stop": [{"hooks": [{"type": "command", "command": "stop"}]}]},
+        "sandbox": {"enabled": true, "failIfUnavailable": true,
+                    "allowUnsandboxedCommands": false,
+                    "filesystem": {"denyWrite": ["/etc"]}},
+    });
+    std::fs::write(&w.settings, declared.to_string()).unwrap();
+    new_agent(
+        &w.place(),
+        &clean_env(),
+        w.spec("b1", "builder", &[]),
+        &w.exe,
+    )
+    .unwrap();
+    start(&w, "b1", Mode::Start, &[]).unwrap();
+    let merged: serde_json::Value = read_json(&w.records("b1").join("settings.json"));
+    let all = w.root.join("hylla/.records");
+    assert_eq!(
+        merged["permissions"]["deny"],
+        serde_json::json!([
+            "Bash(rm:*)",
+            format!("Edit(/{}/**)", all.display()),
+            format!("Edit(/{}/.claude/**)", w.home("b1").display()),
+        ])
+    );
+    let post = merged["hooks"]["PostCompact"].as_array().unwrap();
+    assert_eq!(post.len(), 2, "{merged}");
+    assert_eq!(post[0]["hooks"][0]["command"], "mine");
+    assert!(
+        post[1]["hooks"][0]["command"]
+            .as_str()
+            .unwrap()
+            .contains("compacted"),
+        "{merged}"
+    );
+    assert_eq!(merged["hooks"]["Stop"], declared["hooks"]["Stop"]);
+    assert_eq!(
+        merged["sandbox"]["filesystem"]["denyWrite"],
+        serde_json::json!(["/etc", all])
+    );
+}
+
+/// The agent can write its home between starts, and Claude Code loads a home's project and
+/// local settings, so a start refuses a home holding either.
+#[test]
+fn prepare_refuses_a_home_holding_project_or_local_settings() {
+    let w = World::new();
+    let home = new_agent(
+        &w.place(),
+        &clean_env(),
+        w.spec("b1", "builder", &[]),
+        &w.exe,
+    )
+    .unwrap()
+    .into_std_path_buf();
+    for rel in [".claude/settings.json", ".claude/settings.local.json"] {
+        let planted = home.join(rel);
+        touch(&planted);
+        for mode in [Mode::Start, Mode::Resume, Mode::Restart] {
+            match start(&w, "b1", mode, &[]) {
+                Err(LaunchError::HomeHoldsSettings { path }) => assert_eq!(path, planted),
+                other => panic!("{rel} {mode:?}: {other:?}"),
+            }
+        }
+        assert!(w.run_dirs().is_empty(), "a refusal mints nothing");
+        std::fs::remove_file(&planted).unwrap();
+    }
+    start(&w, "b1", Mode::Start, &[]).expect("a home with no settings starts");
+}
+
+/// Writes `settings` as the agent's declared copy in its records, as the owner edits it.
+fn declare(w: &World, name: &str, settings: &serde_json::Value) {
+    std::fs::write(
+        w.records(name).join("declared-settings.json"),
+        settings.to_string(),
+    )
+    .unwrap();
+}
+
+/// The settings the launcher requires, with `edit` applied to them.
+fn settings_with(edit: impl FnOnce(&mut serde_json::Value)) -> serde_json::Value {
+    let mut s = serde_json::json!({"sandbox": common::sandbox_on()});
+    edit(&mut s);
+    s
+}
+
+#[test]
+fn settings_without_the_sandbox_on_are_refused_at_new_and_at_start() {
+    let w = World::new();
+    std::fs::write(&w.settings, "{\"permissions\": {}}").unwrap();
+    assert!(matches!(
+        new_agent(&w.place(), &clean_env(), w.spec("x1", "builder", &[]), &w.exe),
+        Err(LaunchError::SandboxOff { key, .. }) if key == "sandbox.enabled"
+    ));
+    assert!(!w.home("x1").exists(), "a refusal makes no home");
+
+    std::fs::write(&w.settings, SETTINGS).unwrap();
+    new_agent(
+        &w.place(),
+        &clean_env(),
+        w.spec("b1", "builder", &[]),
+        &w.exe,
+    )
+    .unwrap();
+    type Edit = fn(&mut serde_json::Value);
+    let cases: [(&str, Edit); 7] = [
+        ("sandbox.enabled", |s| {
+            s["sandbox"]["enabled"] = false.into()
+        }),
+        ("sandbox.enabled", |s| {
+            s["sandbox"].as_object_mut().unwrap().remove("enabled");
+        }),
+        ("sandbox.enabled", |s| {
+            s["sandbox"]["enabled"] = "true".into()
+        }),
+        ("sandbox.failIfUnavailable", |s| {
+            s["sandbox"]
+                .as_object_mut()
+                .unwrap()
+                .remove("failIfUnavailable");
+        }),
+        ("sandbox.allowUnsandboxedCommands", |s| {
+            s["sandbox"]["allowUnsandboxedCommands"] = true.into();
+        }),
+        ("sandbox.allowUnsandboxedCommands", |s| {
+            s["sandbox"]
+                .as_object_mut()
+                .unwrap()
+                .remove("allowUnsandboxedCommands");
+        }),
+        ("sandbox.excludedCommands", |s| {
+            s["sandbox"]["excludedCommands"] = serde_json::json!(["docker *"]);
+        }),
+    ];
+    for (want, edit) in cases {
+        let s = settings_with(edit);
+        declare(&w, "b1", &s);
+        match start(&w, "b1", Mode::Start, &[]) {
+            Err(LaunchError::SandboxOff { key, .. }) => assert_eq!(key, want, "{s}"),
+            other => panic!("{s}: {other:?}"),
+        }
+    }
+    assert!(w.run_dirs().is_empty(), "a refusal mints nothing");
+    declare(&w, "b1", &settings_with(|_| {}));
+    start(&w, "b1", Mode::Start, &[]).expect("the sandbox on starts");
+}
+
+#[test]
+fn a_write_path_covering_the_records_is_refused() {
+    let w = World::new();
+    new_agent(
+        &w.place(),
+        &clean_env(),
+        w.spec("b1", "builder", &[]),
+        &w.exe,
+    )
+    .unwrap();
+    let all = w.root.join("hylla/.records");
+    let project = w.root.join("hylla");
+    let s = |p: &Path| p.to_str().unwrap().to_owned();
+    let allow = |paths: Vec<String>| {
+        settings_with(|v| v["sandbox"]["filesystem"] = serde_json::json!({"allowWrite": paths}))
+    };
+    let dirs = |paths: Vec<String>| {
+        settings_with(|v| v["permissions"] = serde_json::json!({"additionalDirectories": paths}))
+    };
+    let cases = [
+        allow(vec![s(&all)]),
+        allow(vec![s(&w.records("b1"))]),
+        allow(vec![s(&w.records("b1").join("inner"))]),
+        allow(vec![s(&project)]),
+        allow(vec!["/".into()]),
+        allow(vec![format!("/{}", s(&all))]),
+        allow(vec![format!("{}/**", s(&project))]),
+        allow(vec![format!("{}/b1/../.records", s(&project))]),
+        // Relative entries resolve against the home, whose parent holds the records.
+        allow(vec!["../.records".into()]),
+        dirs(vec![s(&all)]),
+        dirs(vec![s(&project)]),
+    ];
+    for settings in cases {
+        declare(&w, "b1", &settings);
+        assert!(
+            matches!(
+                start(&w, "b1", Mode::Start, &[]),
+                Err(LaunchError::WriteScopeCoversRecords { .. })
+            ),
+            "{settings}"
+        );
+    }
+
+    // `~/` is the user's home, and the user's own settings widen the scope too.
+    let user_home = w.base().join("user");
+    std::fs::create_dir_all(&user_home).unwrap();
+    let user = Environment {
+        user_home: Some(user_home.clone()),
+        ..clean_env()
+    };
+    let link = user_home.join("agents-link");
+    std::os::unix::fs::symlink(&project, &link).unwrap();
+    declare(&w, "b1", &allow(vec!["~/agents-link".into()]));
+    assert!(
+        matches!(
+            prepare(&w.place(), &user, "b1", Mode::Start, &[], "claude", &w.exe),
+            Err(LaunchError::WriteScopeCoversRecords { .. })
+        ),
+        "a link to the project, named from the user's home"
+    );
+    declare(&w, "b1", &settings_with(|_| {}));
+    touch(&user_home.join(".claude/settings.json"));
+    std::fs::write(
+        user_home.join(".claude/settings.json"),
+        serde_json::json!({"sandbox": {"filesystem": {"allowWrite": [s(&all)]}}}).to_string(),
+    )
+    .unwrap();
+    assert!(
+        matches!(
+            prepare(&w.place(), &user, "b1", Mode::Start, &[], "claude", &w.exe),
+            Err(LaunchError::WriteScopeCoversRecords { .. })
+        ),
+        "the user's own settings"
+    );
+    std::fs::remove_file(user_home.join(".claude/settings.json")).unwrap();
+
+    // The per-user temp folder Claude Code makes writable holds the records.
+    let tmp_root = w.base().join("claude-tmp");
+    let uid = String::from_utf8(
+        std::process::Command::new("/usr/bin/id")
+            .arg("-u")
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let under_tmp = tmp_root
+        .join(format!("claude-{}", uid.trim()))
+        .join("agents");
+    let place = w.place_at(&under_tmp);
+    let tmp_env = Environment {
+        claude_tmp_root: Some(tmp_root.clone()),
+        ..clean_env()
+    };
+    assert!(matches!(
+        new_agent(&place, &tmp_env, w.spec("t1", "builder", &[]), &w.exe),
+        Err(LaunchError::WriteScopeCoversRecords { .. })
+    ));
+    new_agent(&place, &clean_env(), w.spec("t1", "builder", &[]), &w.exe)
+        .expect("with the temp folder elsewhere it is made");
+    assert!(matches!(
+        prepare(&place, &tmp_env, "t1", Mode::Start, &[], "claude", &w.exe),
+        Err(LaunchError::WriteScopeCoversRecords { .. })
+    ));
+
+    // The controls: a build folder beside the project, and a sibling of the records.
+    let build = w.base().join("build");
+    declare(
+        &w,
+        "b1",
+        &allow(vec![s(&build), format!("{}/.records-not", s(&project))]),
+    );
+    start(&w, "b1", Mode::Start, &[]).expect("paths beside the records are accepted");
+}
+
+/// Claude Code grants the sandbox write on every `Edit` allow rule's path, so one reaching the
+/// records is refused like an `allowWrite` entry, from the agent's settings or the user's.
+#[test]
+fn an_edit_allow_rule_covering_the_records_is_refused() {
+    let w = World::new();
+    new_agent(
+        &w.place(),
+        &clean_env(),
+        w.spec("b1", "builder", &[]),
+        &w.exe,
+    )
+    .unwrap();
+    let all = w.root.join("hylla/.records");
+    let project = w.root.join("hylla");
+    let user_home = w.base().join("user");
+    let user_settings = user_home.join(".claude/settings.json");
+    touch(&user_settings);
+    std::fs::write(&user_settings, "{}").unwrap();
+    std::os::unix::fs::symlink(&project, user_home.join("agents-link")).unwrap();
+    let env = Environment {
+        user_home: Some(user_home.clone()),
+        ..clean_env()
+    };
+    let allow = |rules: Vec<String>| {
+        settings_with(|v| v["permissions"] = serde_json::json!({"allow": rules}))
+    };
+    let go = || prepare(&w.place(), &env, "b1", Mode::Start, &[], "claude", &w.exe);
+    for rules in [
+        vec![format!("Edit(/{}/**)", all.display())],
+        vec![format!("Edit(/{}/b1/../.records/x)", project.display())],
+        vec!["Edit".into()],
+        vec!["Edit(//)".into()],
+        vec!["Edit(~/agents-link/**)".into()],
+        // A `/path` rule in a `--settings` file has no documented anchor, and that file sits in
+        // the records.
+        vec!["Edit(/notes/**)".into()],
+    ] {
+        declare(&w, "b1", &allow(rules.clone()));
+        assert!(
+            matches!(go(), Err(LaunchError::WriteScopeCoversRecords { .. })),
+            "{rules:?}"
+        );
+    }
+    declare(&w, "b1", &settings_with(|_| {}));
+    std::fs::write(
+        &user_settings,
+        serde_json::json!({"permissions": {"allow": ["Edit(~/agents-link/b1/../.records/**)"]}})
+            .to_string(),
+    )
+    .unwrap();
+    assert!(
+        matches!(go(), Err(LaunchError::WriteScopeCoversRecords { .. })),
+        "the user's own rule"
+    );
+
+    // The controls: rules beside the records, and one on another tool.
+    std::fs::write(
+        &user_settings,
+        serde_json::json!({"permissions": {"allow": [
+            "Edit(~/.claude/projects/**/workflows/scripts/**)", "Edit(/notes/**)"
+        ]}})
+        .to_string(),
+    )
+    .unwrap();
+    declare(
+        &w,
+        "b1",
+        &allow(vec![
+            "Read(//**)".into(),
+            "Edit(./src/**)".into(),
+            "Edit(**/*.rs)".into(),
+            format!("Edit(/{}/**)", w.base().join("build").display()),
+        ]),
+    );
+    go().expect("rules beside the records are accepted");
+}
+
+/// The sandbox's filesystem layer, the hooks and the checked variables can each be switched in
+/// the agent's settings or fall through from the user's, and each is refused either way.
+#[test]
+fn settings_that_switch_off_a_check_are_refused_from_either_layer() {
+    let w = World::new();
+    new_agent(
+        &w.place(),
+        &clean_env(),
+        w.spec("b1", "builder", &[]),
+        &w.exe,
+    )
+    .unwrap();
+    let declared_path = w.records("b1").join("declared-settings.json");
+    let user_home = w.base().join("user");
+    let user_settings = user_home.join(".claude/settings.json");
+    touch(&user_settings);
+    let env = Environment {
+        user_home: Some(user_home.clone()),
+        ..clean_env()
+    };
+    let go = |declared: serde_json::Value, user: serde_json::Value| {
+        declare(&w, "b1", &declared);
+        std::fs::write(&user_settings, user.to_string()).unwrap();
+        prepare(&w.place(), &env, "b1", Mode::Start, &[], "claude", &w.exe)
+    };
+    let json = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap();
+    let fs_off = |v: &mut serde_json::Value| {
+        v["sandbox"]["filesystem"] = serde_json::json!({"disabled": true})
+    };
+
+    match go(settings_with(fs_off), json("{}")) {
+        Err(LaunchError::SandboxOff { key, path, .. }) => {
+            assert_eq!(key, "sandbox.filesystem.disabled");
+            assert_eq!(path, declared_path);
+        }
+        other => panic!("{other:?}"),
+    }
+    let user_fs_off = json(r#"{"sandbox": {"filesystem": {"disabled": true}}}"#);
+    match go(settings_with(|_| {}), user_fs_off.clone()) {
+        Err(LaunchError::SandboxOff { key, path, .. }) => {
+            assert_eq!(key, "sandbox.filesystem.disabled");
+            assert_eq!(path, user_settings);
+        }
+        other => panic!("{other:?}"),
+    }
+    match go(
+        settings_with(|_| {}),
+        json(r#"{"sandbox": {"excludedCommands": ["docker *"]}}"#),
+    ) {
+        Err(LaunchError::SandboxOff { key, path, .. }) => {
+            assert_eq!(key, "sandbox.excludedCommands");
+            assert_eq!(path, user_settings);
+        }
+        other => panic!("{other:?}"),
+    }
+    match go(
+        settings_with(|v| v["disableAllHooks"] = true.into()),
+        json("{}"),
+    ) {
+        Err(LaunchError::HooksDisabled { path }) => assert_eq!(path, declared_path),
+        other => panic!("{other:?}"),
+    }
+    match go(settings_with(|_| {}), json(r#"{"disableAllHooks": true}"#)) {
+        Err(LaunchError::HooksDisabled { path }) => assert_eq!(path, user_settings),
+        other => panic!("{other:?}"),
+    }
+    for (declared, user, want) in [
+        (
+            settings_with(|v| v["env"] = serde_json::json!({"CLAUDE_CODE_TMPDIR": "/x"})),
+            json("{}"),
+            "CLAUDE_CODE_TMPDIR",
+        ),
+        (
+            settings_with(|_| {}),
+            json(r#"{"env": {"CLAUDE_CONFIG_DIR": "/x"}}"#),
+            "CLAUDE_CONFIG_DIR",
+        ),
+        (
+            settings_with(|_| {}),
+            json(r#"{"env": {"CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD": "1"}}"#),
+            "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD",
+        ),
+    ] {
+        match go(declared, user) {
+            Err(LaunchError::SettingsEnvRefused { var, .. }) => assert_eq!(var, want),
+            other => panic!("{want}: {other:?}"),
+        }
+    }
+    assert!(w.run_dirs().is_empty(), "a refusal mints nothing");
+
+    // The controls: the agent's own false outranks the user's switch, and other env is kept.
+    go(
+        settings_with(|v| {
+            v["disableAllHooks"] = false.into();
+            v["sandbox"]["filesystem"] = serde_json::json!({"disabled": false});
+            v["env"] = serde_json::json!({"RUST_LOG": "info"});
+        }),
+        json(r#"{"disableAllHooks": true, "sandbox": {"filesystem": {"disabled": true}}}"#),
+    )
+    .expect("the agent's settings outrank the user's");
+}
+
+/// Claude Code reads the user config from `CLAUDE_CONFIG_DIR` when it is set, so that folder's
+/// settings are the ones checked, and its loaded files are denied to the agent's file tools.
+#[test]
+fn the_user_config_folder_follows_claude_config_dir() {
+    let w = World::new();
+    new_agent(
+        &w.place(),
+        &clean_env(),
+        w.spec("b1", "builder", &[]),
+        &w.exe,
+    )
+    .unwrap();
+    let all = w.root.join("hylla/.records");
+    let user_home = w.base().join("user");
+    std::fs::create_dir_all(&user_home).unwrap();
+    let config = w.base().join("config");
+    touch(&config.join("settings.json"));
+    std::fs::write(
+        config.join("settings.json"),
+        serde_json::json!({"sandbox": {"filesystem": {"allowWrite": [all]}}}).to_string(),
+    )
+    .unwrap();
+    let env = Environment {
+        user_home: Some(user_home.clone()),
+        claude_config_dir: Some(config.clone()),
+        ..clean_env()
+    };
+    let go = || prepare(&w.place(), &env, "b1", Mode::Start, &[], "claude", &w.exe);
+    assert!(
+        matches!(go(), Err(LaunchError::WriteScopeCoversRecords { .. })),
+        "the moved user settings are read"
+    );
+    std::fs::write(config.join("settings.json"), "{}").unwrap();
+    go().expect("with the moved settings clean it starts");
+    let merged: serde_json::Value = read_json(&w.records("b1").join("settings.json"));
+    let deny = merged["permissions"]["deny"].as_array().unwrap();
+    for tail in [
+        "settings.json",
+        "skills/**",
+        "agents/**",
+        "hooks/**",
+        "plugins/**",
+    ] {
+        let rule = serde_json::json!(format!("Edit(/{}/{tail})", config.display()));
+        assert!(deny.contains(&rule), "{rule} in {deny:?}");
+    }
+    assert!(
+        !deny.iter().any(|r| r
+            .as_str()
+            .unwrap()
+            .contains(&format!("{}/.claude/", user_home.display()))),
+        "the unused default folder is not named: {deny:?}"
+    );
+}
+
+/// Skills, subagents and commands load from the home and can carry hooks that run outside the
+/// sandbox, so a start refuses one the launcher did not write.
+#[test]
+fn prepare_refuses_a_skill_subagent_or_command_the_launcher_did_not_write() {
+    let w = World::new();
+    let home = new_agent(
+        &w.place(),
+        &clean_env(),
+        w.spec("b1", "builder", &[]),
+        &w.exe,
+    )
+    .unwrap()
+    .into_std_path_buf();
+    for rel in [
+        ".claude/skills/x/SKILL.md",
+        ".claude/agents/x.md",
+        ".claude/commands/c.md",
+    ] {
+        let planted = home.join(rel);
+        touch(&planted);
+        match start(&w, "b1", Mode::Start, &[]) {
+            Err(LaunchError::HomeHoldsConfig { path }) => assert_eq!(path, planted),
+            other => panic!("{rel}: {other:?}"),
+        }
+        assert!(w.run_dirs().is_empty(), "a refusal mints nothing");
+        std::fs::remove_file(&planted).unwrap();
+    }
+    let link = home.join(".claude/agents/y.md");
+    std::os::unix::fs::symlink(w.base(), &link).unwrap();
+    match start(&w, "b1", Mode::Start, &[]) {
+        Err(LaunchError::HomeHoldsConfig { path }) => assert_eq!(path, link),
+        other => panic!("{other:?}"),
+    }
+    std::fs::remove_file(&link).unwrap();
+    start(&w, "b1", Mode::Start, &[]).expect("empty folders load nothing and pass");
+}
+
+#[test]
+fn the_permission_mode_is_recorded_checked_and_passed() {
+    let w = World::new();
+    let mut spec = w.spec("x1", "builder", &[]);
+    spec.permission_mode = Some("yolo".into());
+    assert!(matches!(
+        new_agent(&w.place(), &clean_env(), spec, &w.exe),
+        Err(LaunchError::BadPermissionMode { mode, .. }) if mode == "yolo"
+    ));
+    assert!(!w.home("x1").exists());
+    let mut spec = w.spec("x1", "builder", &[]);
+    spec.permission_mode = Some("bypassPermissions".into());
+    assert!(matches!(
+        new_agent(&w.place(), &clean_env(), spec, &w.exe),
+        Err(LaunchError::PermissionModeRefused { mode }) if mode == "bypassPermissions"
+    ));
+    assert!(!w.home("x1").exists());
+
+    let mut spec = w.spec("p1", "builder", &[]);
+    spec.permission_mode = Some("plan".into());
+    new_agent(&w.place(), &clean_env(), spec, &w.exe).unwrap();
+    assert_eq!(record(&w.records("p1")).permission_mode, "plan");
+    let argv = start(&w, "p1", Mode::Start, &[]).unwrap();
+    assert!(
+        argv.contains(&"--permission-mode=plan".to_owned()),
+        "{argv:?}"
+    );
+
+    // A record edited to a mode Claude Code does not know is refused at start.
+    let path = w.records("p1").join("agent.json");
+    let mut r: serde_json::Value = read_json(&path);
+    r["permission_mode"] = "yolo".into();
+    std::fs::write(&path, r.to_string()).unwrap();
+    assert!(matches!(
+        start(&w, "p1", Mode::Start, &[]),
+        Err(LaunchError::BadPermissionMode { .. })
+    ));
+    // A record edited to the mode that skips the permission checks is refused at every start.
+    r["permission_mode"] = "bypassPermissions".into();
+    std::fs::write(&path, r.to_string()).unwrap();
+    for mode in [Mode::Start, Mode::Resume, Mode::Restart] {
+        assert!(
+            matches!(
+                start(&w, "p1", mode, &[]),
+                Err(LaunchError::PermissionModeRefused { .. })
+            ),
+            "{mode:?}"
+        );
+    }
 }
 
 #[test]
@@ -396,7 +1011,7 @@ fn rules_above_the_home_are_refused_except_the_user_config_folder() {
     touch(&base.join(".claude/skills/x/SKILL.md"));
     let user = Environment {
         user_home: Some(base.clone()),
-        added_dir_instructions: false,
+        ..clean_env()
     };
     assert!(matches!(
         new_agent(&place, &clean_env(), w.spec("u1", "builder", &[]), &w.exe),
@@ -539,8 +1154,8 @@ fn the_added_dir_instructions_setting_is_refused() {
     )
     .unwrap();
     let on = Environment {
-        user_home: None,
         added_dir_instructions: true,
+        ..clean_env()
     };
     assert!(matches!(
         prepare(&w.place(), &on, "b1", Mode::Start, &[], "claude", &w.exe),
@@ -578,7 +1193,8 @@ fn worktrees_are_added_dropped_and_reattached_in_order() {
         format!("--add-dir={}", a.display()),
         format!("--add-dir={}", b.display()),
         format!("--add-dir={}", c.display()),
-        format!("--settings={r}/hooks.json"),
+        format!("--settings={r}/settings.json"),
+        "--permission-mode=auto".into(),
         format!("--mcp-config={r}/mcp.json"),
         "--strict-mcp-config".into(),
         "--channels=plugin:hylla".into(),
@@ -634,13 +1250,14 @@ fn start_rewrites_generated_files_from_the_current_document() {
     let plan = std::fs::read_to_string(home.join(".claude/skills/plan/SKILL.md")).unwrap();
     assert_eq!(plan, skill_md_light(&doc.skills[2]));
     assert!(plan.contains("A new plan index."), "{plan}");
-    // The owner's settings are never rewritten.
-    std::fs::write(home.join(".claude/settings.json"), "{\"mine\": true}").unwrap();
+    // The owner's declared settings are never rewritten, and their edit reaches the next start.
+    let declared = w.records("o1").join("declared-settings.json");
+    let mine = settings_with(|s| s["mine"] = true.into()).to_string();
+    std::fs::write(&declared, &mine).unwrap();
     start(&w, "o1", Mode::Start, &[]).unwrap();
-    assert_eq!(
-        std::fs::read_to_string(home.join(".claude/settings.json")).unwrap(),
-        "{\"mine\": true}"
-    );
+    assert_eq!(std::fs::read_to_string(&declared).unwrap(), mine);
+    let merged: serde_json::Value = read_json(&w.records("o1").join("settings.json"));
+    assert_eq!(merged["mine"], true);
 }
 
 #[test]
@@ -1036,7 +1653,8 @@ fn the_launchers_files_live_in_owner_only_records_outside_the_home() {
         "agent.json",
         "stamp.json",
         "state.json",
-        "hooks.json",
+        "declared-settings.json",
+        "settings.json",
         "mcp.json",
     ] {
         assert_eq!(mode(&records.join(file)), 0o600, "{file}");

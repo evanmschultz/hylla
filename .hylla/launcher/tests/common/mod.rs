@@ -170,7 +170,16 @@ pub struct World {
     pub data_dir: PathBuf,
 }
 
-pub const SETTINGS: &str = "{\"permissions\": {\"allow\": [\"Read\"]}}\n";
+/// The owner's declared settings: one permission of their own, and the sandbox the launcher
+/// requires before it starts an agent.
+pub const SETTINGS: &str = "{\"permissions\": {\"allow\": [\"Read\"]}, \"sandbox\": {\"enabled\": \
+                            true, \"failIfUnavailable\": true, \"allowUnsandboxedCommands\": \
+                            false}}\n";
+
+/// The sandbox block the launcher requires, for tests that write settings of their own.
+pub fn sandbox_on() -> serde_json::Value {
+    serde_json::json!({"enabled": true, "failIfUnavailable": true, "allowUnsandboxedCommands": false})
+}
 
 impl World {
     pub fn new() -> Self {
@@ -258,6 +267,7 @@ impl World {
             skills: skills.iter().map(|s| (*s).to_owned()).collect(),
             skill_dirs: vec![],
             model: None,
+            permission_mode: None,
             args: vec![],
             compaction_warn: hylla_agent_launch::DEFAULT_COMPACTION_WARN,
             compaction_alarm: hylla_agent_launch::DEFAULT_COMPACTION_ALARM,
@@ -280,5 +290,7 @@ pub fn clean_env() -> Environment {
     Environment {
         user_home: None,
         added_dir_instructions: false,
+        claude_tmp_root: None,
+        claude_config_dir: None,
     }
 }

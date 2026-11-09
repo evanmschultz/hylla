@@ -47,14 +47,17 @@ fn hylla_bin() -> PathBuf {
     path
 }
 
-/// `command` with no inherited `HYLLA_` variable, so the operator's own paths and declarations
-/// cannot reach the server.
+/// `command` with no inherited `HYLLA_` variable and no moved Claude Code config or temp folder,
+/// so the operator's own paths, declarations and settings cannot reach the test.
 fn scrubbed(mut command: Command) -> Command {
     for (key, _) in std::env::vars_os() {
         if key.as_encoded_bytes().starts_with(b"HYLLA_") {
             command.env_remove(key);
         }
     }
+    command
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env_remove("CLAUDE_CODE_TMPDIR");
     command
 }
 
@@ -195,7 +198,7 @@ fn the_real_board_takes_the_warn_card_and_the_alarm_comment_for_the_developer() 
     ok(&mut new);
     let records = w.records(AGENT);
     let hooks: Value =
-        serde_json::from_slice(&std::fs::read(records.join("hooks.json")).expect("hooks"))
+        serde_json::from_slice(&std::fs::read(records.join("settings.json")).expect("settings"))
             .expect("hooks json");
     let command = hooks["hooks"]["PostCompact"][0]["hooks"][0]["command"]
         .as_str()

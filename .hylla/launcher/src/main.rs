@@ -28,6 +28,8 @@ struct Cli {
     command: Command,
 }
 
+// Parsed once per run, so the size of its largest variant costs nothing worth boxing for.
+#[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
 enum Command {
     /// Make a new agent home.
@@ -38,9 +40,13 @@ enum Command {
         /// The checkout holding constitutions/hylla.json.
         #[arg(long)]
         source: PathBuf,
-        /// Copied once to the home's .claude/settings.json.
+        /// Copied once to the agent's records as declared-settings.json, which you edit from
+        /// then on; must turn the sandbox on. Every start merges it with the launcher's hook.
         #[arg(long)]
         settings: PathBuf,
+        /// Claude Code's permission mode for the agent. Default: auto.
+        #[arg(long)]
+        permission_mode: Option<String>,
         /// Declares the board server alone; its env may name HYLLA_DATA_DIR. The agent's mcp.json
         /// is minted from it through the lagom gate on every start.
         #[arg(long)]
@@ -169,6 +175,8 @@ fn main() -> Result<()> {
             hylla_agent_launch::isolation::ADDED_DIR_INSTRUCTIONS_VAR,
         )
         .is_some(),
+        claude_tmp_root: std::env::var_os("CLAUDE_CODE_TMPDIR").map(PathBuf::from),
+        claude_config_dir: std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from),
     };
     let exe = || std::env::current_exe().context("finding this binary for the compaction hook");
     match cli.command {
@@ -177,6 +185,7 @@ fn main() -> Result<()> {
             role,
             source,
             settings,
+            permission_mode,
             mcp_config,
             hylla,
             skills,
@@ -205,6 +214,7 @@ fn main() -> Result<()> {
                 role,
                 source,
                 settings,
+                permission_mode,
                 mcp_config,
                 skills,
                 skill_dirs,
