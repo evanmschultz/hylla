@@ -123,6 +123,8 @@ pub(crate) enum IngestToolError {
          without summaries."
     )]
     EnrichmentUnavailable,
+    #[error("request trace requires both request_trace_path and request_trace_capacity")]
+    RequestTraceDeclaration,
     /// The declared language servers could not be read from settings.db.
     #[error("read the declared language servers ingest detects: {0}")]
     LanguageServerDeclarations(#[source] hylla_settings::SettingsError),
@@ -337,6 +339,18 @@ impl From<IngestError<DocLoadError>> for IngestToolError {
 /// classification rather than matched at the top level.
 impl From<IngestToolError> for rmcp::ErrorData {
     fn from(err: IngestToolError) -> Self {
+        let err = match err {
+            IngestToolError::Ingest(inner) => match *inner {
+                IngestError::IngestAndRequestTrace { primary, trace } => {
+                    let mut classified = Self::from(IngestToolError::Ingest(primary));
+                    classified.message =
+                        format!("{}; additionally, {trace}", classified.message).into();
+                    return classified;
+                }
+                other => IngestToolError::Ingest(Box::new(other)),
+            },
+            other => other,
+        };
         let storage_cause = match &err {
             IngestToolError::Storage(source) => Some(source),
             IngestToolError::Ingest(inner) => match inner.as_ref() {
@@ -365,7 +379,8 @@ impl From<IngestToolError> for rmcp::ErrorData {
             IngestToolError::PromptProfile(inner) if inner.is_declaration_refusal() => {
                 return rmcp::ErrorData::invalid_params(message, None);
             }
-            IngestToolError::PromptProfileUnresolvable { .. }
+            IngestToolError::RequestTraceDeclaration
+            | IngestToolError::PromptProfileUnresolvable { .. }
             | IngestToolError::CallIgnore(_)
             | IngestToolError::BlobRootUndeclared => {
                 return rmcp::ErrorData::invalid_params(message, None);
@@ -383,6 +398,24 @@ impl From<IngestToolError> for rmcp::ErrorData {
                 return rmcp::ErrorData::invalid_params(message, None);
             }
             _ => {}
+        }
+        if let IngestToolError::Ingest(inner) = &err
+            && let IngestError::RequestTrace(trace) = inner.as_ref()
+        {
+            use hylla_ingest::lsp::trace::TraceFailureKind;
+            return match trace.kind {
+                TraceFailureKind::DestinationExists
+                | TraceFailureKind::InvalidPath
+                | TraceFailureKind::InvalidCapacity => {
+                    rmcp::ErrorData::invalid_params(message, None)
+                }
+                TraceFailureKind::Open
+                | TraceFailureKind::Write
+                | TraceFailureKind::Sync
+                | TraceFailureKind::ChannelFull
+                | TraceFailureKind::ChannelClosed
+                | TraceFailureKind::WriterTask => rmcp::ErrorData::internal_error(message, None),
+            };
         }
         if let IngestToolError::Ingest(inner) = &err
             && let Some(missing) = inner.missing_server_executable()
@@ -659,6 +692,14 @@ impl Storage for StorageAdapter {
         self.0.get_node_at(scope, id, at).await
     }
 
+    async fn get_node_pairs(
+        &self,
+        scope: &Scope,
+        pairs: &[(NodeId, hylla_model::Snapshot)],
+    ) -> Result<Vec<Result<Node, StorageError>>, StorageError> {
+        self.0.get_node_pairs(scope, pairs).await
+    }
+
     async fn work_recipient_removals(
         &self,
         scope: &Scope,
@@ -668,12 +709,13 @@ impl Storage for StorageAdapter {
         self.0.work_recipient_removals(scope, card, at).await
     }
 
-    async fn work_card_facts(
+    async fn work_card_facts_of(
         &self,
         scope: &Scope,
+        cards: &hylla_storage::WorkCardSelection,
         at: hylla_model::Snapshot,
     ) -> Result<Vec<hylla_storage::WorkCardFacts>, StorageError> {
-        self.0.work_card_facts(scope, at).await
+        self.0.work_card_facts_of(scope, cards, at).await
     }
 
     fn work_addressed_ids(
@@ -702,6 +744,15 @@ impl Storage for StorageAdapter {
         self.0.nodes_by_ids_at(scope, ids, at)
     }
 
+    fn node_versions_by_ids_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        at: hylla_model::Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        self.0.node_versions_by_ids_at(scope, ids, at)
+    }
+
     fn work_validation_nodes_at(
         &self,
         scope: &Scope,
@@ -720,6 +771,84 @@ impl Storage for StorageAdapter {
         at: hylla_model::Snapshot,
     ) -> BoxStream<'_, Result<Edge, StorageError>> {
         self.0.edges_by_ids_at(scope, ids, incoming, kinds, at)
+    }
+
+    async fn admit_work_embedding_job(
+        &self,
+        scope: &ArtifactRef,
+        declaration: &hylla_storage::WorkEmbeddingDeclarationId,
+    ) -> Result<hylla_storage::WorkEmbeddingJob, StorageError> {
+        self.0.admit_work_embedding_job(scope, declaration).await
+    }
+
+    async fn claim_work_embedding_job(
+        &self,
+        job_uuid: &str,
+        owner_uuid: &str,
+        lease: hylla_storage::WorkEmbeddingJobLease,
+    ) -> Result<hylla_storage::WorkEmbeddingJobFence, StorageError> {
+        self.0
+            .claim_work_embedding_job(job_uuid, owner_uuid, lease)
+            .await
+    }
+
+    async fn renew_work_embedding_job(
+        &self,
+        fence: &hylla_storage::WorkEmbeddingJobFence,
+        lease: hylla_storage::WorkEmbeddingJobLease,
+    ) -> Result<hylla_storage::WorkEmbeddingJobFence, StorageError> {
+        self.0.renew_work_embedding_job(fence, lease).await
+    }
+
+    async fn validate_work_embedding_job_fence(
+        &self,
+        fence: &hylla_storage::WorkEmbeddingJobFence,
+        now_ms: i64,
+    ) -> Result<(), StorageError> {
+        self.0
+            .validate_work_embedding_job_fence(fence, now_ms)
+            .await
+    }
+
+    async fn checkpoint_work_embedding_result(
+        &self,
+        fence: &hylla_storage::WorkEmbeddingJobFence,
+        batch: hylla_storage::WorkEmbeddingAcceptedBatch,
+        now_ms: i64,
+    ) -> Result<hylla_storage::WorkEmbeddingJobResult, StorageError> {
+        self.0
+            .checkpoint_work_embedding_result(fence, batch, now_ms)
+            .await
+    }
+
+    async fn publish_work_embedding_accepted_attempt(
+        &self,
+        fence: &hylla_storage::WorkEmbeddingJobFence,
+        attempt_uuid: &str,
+        scope: &ArtifactRef,
+        declaration: &hylla_storage::WorkEmbeddingDeclarationId,
+        now_ms: i64,
+    ) -> Result<hylla_storage::WorkEmbeddingJobResult, StorageError> {
+        self.0
+            .publish_work_embedding_accepted_attempt(
+                fence,
+                attempt_uuid,
+                scope,
+                declaration,
+                now_ms,
+            )
+            .await
+    }
+
+    async fn work_embedding_result(
+        &self,
+        fence: &hylla_storage::WorkEmbeddingJobFence,
+        attempt_uuid: &str,
+        now_ms: i64,
+    ) -> Result<Option<hylla_storage::WorkEmbeddingJobResult>, StorageError> {
+        self.0
+            .work_embedding_result(fence, attempt_uuid, now_ms)
+            .await
     }
 
     async fn ensure_work_receipt_schema(&self) -> Result<(), StorageError> {
@@ -961,6 +1090,14 @@ impl Storage for StorageAdapter {
         self.0.node_ids(q)
     }
 
+    fn open_nodes_with_id_prefix(
+        &self,
+        scope: &hylla_model::Scope,
+        prefix: &str,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        self.0.open_nodes_with_id_prefix(scope, prefix)
+    }
+
     fn vector(&self) -> Option<&dyn VectorIndex> {
         self.0.vector()
     }
@@ -1047,6 +1184,12 @@ pub struct IngestParams {
     /// the quiet degrade splitting exists to prevent.
     #[serde(default)]
     pub split_max_chars: Option<NonZeroUsize>,
+    /// New JSONL destination for this call's LSP request events. Omitted disables the file.
+    #[serde(default)]
+    pub request_trace_path: Option<String>,
+    /// Maximum queued events; required together with request_trace_path.
+    #[serde(default)]
+    pub request_trace_capacity: Option<NonZeroUsize>,
 }
 
 /// One skipped file, wire-shaped — mirrors [`SkippedFile`] field-for-field.
@@ -1536,6 +1679,10 @@ impl From<hylla_ingest::SplitUnit> for ContentSplitDto {
 /// cap however small it looks.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct IngestOutput {
+    /// This run's trace destination; null means no file was requested.
+    pub request_trace_path: Option<String>,
+    /// Explicit trace status for a caller that did not declare a file.
+    pub request_trace_status: String,
     /// Total files the repo walk yielded, before routing/skip decisions.
     pub files_walked: u64,
     /// Files actually built into nodes/edges and applied to storage.
@@ -1666,6 +1813,12 @@ impl From<hylla_ingest::IngestReport> for IngestOutput {
             .map(|omissions| omissions.iter().map(IneligibleOmissionDto::from).collect());
         let (not_read, not_read_folded) = fold_not_read(r.not_read.groups);
         Self {
+            request_trace_status: if r.request_trace_path.is_some() {
+                "written".to_owned()
+            } else {
+                "disabled: no path declared".to_owned()
+            },
+            request_trace_path: r.request_trace_path.map(|path| path.into_string()),
             files_walked: r.files_walked,
             files_ingested: r.files_ingested,
             files_skipped: r.files_skipped,
@@ -1783,6 +1936,14 @@ impl HyllaServer {
         // per ingest, which would let two ingests on one server embed under
         // different declarations and surface a resolve failure only after the
         // structural write. Clone shares the declared embedder's `Arc`.
+        let request_trace = match (&params.request_trace_path, params.request_trace_capacity) {
+            (Some(path), Some(capacity)) => Some(hylla_ingest::lsp::trace::TraceDeclaration {
+                path: path.into(),
+                capacity,
+            }),
+            (None, None) => None,
+            _ => return Err(IngestToolError::RequestTraceDeclaration),
+        };
         let content_embedding = match params.mode {
             IngestMode::Full => return Err(IngestToolError::EnrichmentUnavailable),
             IngestMode::Embeddings => Some(self.content_embedding()?.clone()),
@@ -1911,7 +2072,13 @@ impl HyllaServer {
             git_hash: None,
         };
         let report = pipeline
-            .ingest_with_publication(&repo, artifact.clone(), snapshot, Some(mapping))
+            .ingest_with_publication_and_trace(
+                &repo,
+                artifact.clone(),
+                snapshot,
+                Some(mapping),
+                request_trace.as_ref(),
+            )
             .await
             .map_err(|err| match err {
                 IngestError::PlanRefused(refusal) => {
@@ -2598,6 +2765,8 @@ mod tests {
             prompt_profile: "default".into(),
             ignore: Vec::new(),
             split_max_chars: None,
+            request_trace_path: None,
+            request_trace_capacity: None,
         }
     }
 
@@ -2646,6 +2815,8 @@ mod tests {
             .expect("artifact ref");
         let params = || IngestParams {
             split_max_chars: Some(NonZeroUsize::new(60).expect("positive")),
+            request_trace_path: None,
+            request_trace_capacity: None,
             ..split_params(&repo, &blob_dir)
         };
         let err = server
@@ -2681,6 +2852,8 @@ mod tests {
         server
             .run_ingest(IngestParams {
                 split_max_chars: Some(NonZeroUsize::new(60).expect("positive")),
+                request_trace_path: None,
+                request_trace_capacity: None,
                 ..split_params(&repo, &blob_dir)
             })
             .await
@@ -2713,6 +2886,8 @@ mod tests {
         let output = server
             .run_ingest(IngestParams {
                 split_max_chars: Some(NonZeroUsize::new(60).expect("positive")),
+                request_trace_path: None,
+                request_trace_capacity: None,
                 ..split_params(&repo, &blob_dir)
             })
             .await
@@ -2853,6 +3028,8 @@ mod tests {
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
                 split_max_chars: None,
+                request_trace_path: None,
+                request_trace_capacity: None,
             })
             .await;
         // SAFETY: see above.
@@ -2979,6 +3156,8 @@ mod tests {
         let err = server
             .run_ingest(IngestParams {
                 split_max_chars: Some(NonZeroUsize::new(500).expect("positive")),
+                request_trace_path: None,
+                request_trace_capacity: None,
                 ..split_params(&repo, &blob_dir)
             })
             .await
@@ -3008,6 +3187,8 @@ mod tests {
         let sized = |mode| IngestParams {
             mode,
             split_max_chars: Some(NonZeroUsize::new(60).expect("positive")),
+            request_trace_path: None,
+            request_trace_capacity: None,
             ..split_params(&repo, &blob_dir)
         };
 
@@ -3026,6 +3207,8 @@ mod tests {
         let reject_err = rejecting
             .run_ingest(IngestParams {
                 split_max_chars: Some(NonZeroUsize::new(60).expect("positive")),
+                request_trace_path: None,
+                request_trace_capacity: None,
                 ..split_params(&repo, &reject_blobs)
             })
             .await
@@ -3107,6 +3290,132 @@ mod tests {
         let backend: rmcp::ErrorData =
             IngestToolError::Storage(StorageError::IngestCheckpointUnsupported).into();
         assert_eq!(backend.code, rmcp::model::ErrorCode::INTERNAL_ERROR);
+    }
+
+    #[test]
+    fn request_trace_status_reaches_mcp_output() {
+        for path in [None, Some(Utf8PathBuf::from("evidence/requests.jsonl"))] {
+            let output = IngestOutput::from(hylla_ingest::IngestReport {
+                request_trace_path: path.clone(),
+                ..Default::default()
+            });
+            let wire = serde_json::to_value(output).expect("wire report");
+            match path {
+                Some(path) => {
+                    assert_eq!(wire["request_trace_path"], path.as_str());
+                    assert_eq!(wire["request_trace_status"], "written");
+                }
+                None => {
+                    assert!(wire["request_trace_path"].is_null());
+                    assert_eq!(wire["request_trace_status"], "disabled: no path declared");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn combined_request_trace_failure_keeps_mcp_primary_classification() {
+        let primary = || {
+            IngestError::<DocLoadError>::EditSessionOpen(hylla_ingest::EditSessionOpen {
+                artifact: ArtifactRef::new("trace-primary", "main").unwrap(),
+                band: 1,
+                row_count: 1,
+            })
+        };
+        let direct: rmcp::ErrorData = IngestToolError::from(primary()).into();
+        let combined: rmcp::ErrorData = IngestToolError::from(IngestError::IngestAndRequestTrace {
+            primary: Box::new(primary()),
+            trace: hylla_ingest::lsp::trace::TraceError {
+                path: "trace.jsonl".into(),
+                kind: hylla_ingest::lsp::trace::TraceFailureKind::Write,
+                cause: "disk write refused".into(),
+            },
+        })
+        .into();
+        assert_eq!(combined.code, direct.code);
+        assert_eq!(combined.data, direct.data);
+        assert!(combined.message.contains("disk write refused"));
+    }
+
+    #[test]
+    fn request_trace_destination_failure_is_caller_actionable() {
+        let error: rmcp::ErrorData = IngestToolError::from(
+            IngestError::<DocLoadError>::RequestTrace(hylla_ingest::lsp::trace::TraceError {
+                path: "/declared/evidence/existing.jsonl".into(),
+                kind: hylla_ingest::lsp::trace::TraceFailureKind::DestinationExists,
+                cause: "File exists".to_owned(),
+            }),
+        )
+        .into();
+        assert_eq!(error.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        assert!(error.message.contains("/declared/evidence/existing.jsonl"));
+    }
+
+    fn trace_failure_code(
+        kind: hylla_ingest::lsp::trace::TraceFailureKind,
+    ) -> rmcp::model::ErrorCode {
+        let error: rmcp::ErrorData = IngestToolError::from(
+            IngestError::<DocLoadError>::RequestTrace(hylla_ingest::lsp::trace::TraceError {
+                path: "/declared/evidence/trace.jsonl".into(),
+                kind,
+                cause: "retained real cause".to_owned(),
+            }),
+        )
+        .into();
+        assert!(error.message.contains("retained real cause"));
+        error.code
+    }
+
+    macro_rules! trace_failure_arm {
+        ($test:ident, $kind:ident, $code:ident) => {
+            #[test]
+            fn $test() {
+                assert_eq!(
+                    trace_failure_code(hylla_ingest::lsp::trace::TraceFailureKind::$kind),
+                    rmcp::model::ErrorCode::$code
+                );
+            }
+        };
+    }
+    trace_failure_arm!(
+        request_trace_bad_path_is_invalid_params,
+        InvalidPath,
+        INVALID_PARAMS
+    );
+    trace_failure_arm!(
+        request_trace_invalid_capacity_is_invalid_params,
+        InvalidCapacity,
+        INVALID_PARAMS
+    );
+    trace_failure_arm!(request_trace_open_failure_is_internal, Open, INTERNAL_ERROR);
+    trace_failure_arm!(
+        request_trace_write_failure_is_internal,
+        Write,
+        INTERNAL_ERROR
+    );
+    trace_failure_arm!(request_trace_sync_failure_is_internal, Sync, INTERNAL_ERROR);
+    trace_failure_arm!(
+        request_trace_full_channel_is_internal,
+        ChannelFull,
+        INTERNAL_ERROR
+    );
+    trace_failure_arm!(
+        request_trace_closed_channel_is_internal,
+        ChannelClosed,
+        INTERNAL_ERROR
+    );
+    trace_failure_arm!(
+        request_trace_writer_task_failure_is_internal,
+        WriterTask,
+        INTERNAL_ERROR
+    );
+
+    #[test]
+    fn incomplete_request_trace_declaration_is_caller_actionable() {
+        let error: rmcp::ErrorData = IngestToolError::RequestTraceDeclaration.into();
+        assert_eq!(error.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        assert!(error.message.contains("request_trace_path"));
+        assert!(error.message.contains("request_trace_capacity"));
     }
 
     /// The MCP `IngestOutput` must mirror the reconcile sweep the underlying
@@ -3342,6 +3651,8 @@ mod tests {
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
                 split_max_chars: None,
+                request_trace_path: None,
+                request_trace_capacity: None,
             })
             .await
             .expect("ingest a real fixture repo");
@@ -3395,6 +3706,8 @@ mod tests {
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
                 split_max_chars: None,
+                request_trace_path: None,
+                request_trace_capacity: None,
             })
             .await
             .expect("ingest eligible content through the MCP surface");
@@ -3510,6 +3823,8 @@ mod tests {
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
                 split_max_chars: None,
+                request_trace_path: None,
+                request_trace_capacity: None,
             })
             .await
             .expect("a zero-eligible ingest is a pass, never a failure");
@@ -3584,6 +3899,8 @@ mod tests {
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
                 split_max_chars: None,
+                request_trace_path: None,
+                request_trace_capacity: None,
             })
             .await
             .expect_err("over-cap content under reject must refuse the ingest");
@@ -3715,6 +4032,8 @@ mod tests {
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
                 split_max_chars: None,
+                request_trace_path: None,
+                request_trace_capacity: None,
             })
             .await
             .expect_err("over-cap content under reject must refuse the ingest");
@@ -3853,6 +4172,8 @@ mod tests {
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
                 split_max_chars: None,
+                request_trace_path: None,
+                request_trace_capacity: None,
             })
             .await;
         // SAFETY: see above.
@@ -3904,6 +4225,8 @@ mod tests {
             prompt_profile: "default".into(),
             ignore: Vec::new(),
             split_max_chars: None,
+            request_trace_path: None,
+            request_trace_capacity: None,
         };
 
         // Caller supplies release identity 0.0.5 — the SNAPSHOT ignores it,
@@ -3986,6 +4309,8 @@ mod tests {
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
                 split_max_chars: None,
+                request_trace_path: None,
+                request_trace_capacity: None,
             })
             .await
             .expect("ingest");
@@ -4055,6 +4380,19 @@ mod tests {
     /// real adapter's behaviour silently replaced by the trait's — the method
     /// set is ranged over from the trait's own bytes, never counted, so a NEW
     /// trait method reddens this until it is forwarded.
+    #[tokio::test]
+    async fn the_ingest_adapter_forwards_durable_embedding_jobs() {
+        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        storage
+            .configure_embedding_dim(std::num::NonZeroU32::new(3).unwrap())
+            .unwrap();
+        storage.ensure_schema().await.unwrap();
+        storage.ensure_vector_schema().await.unwrap();
+        storage.ensure_work_receipt_schema().await.unwrap();
+        let adapter = StorageAdapter(Arc::new(storage));
+        crate::testing::assert_work_embedding_job_round_trip(&adapter).await;
+    }
+
     #[test]
     fn the_ingest_adapter_forwards_every_storage_method() {
         let trait_methods = crate::testing::storage_trait_methods();
@@ -4105,6 +4443,8 @@ mod tests {
             prompt_profile: "default".into(),
             ignore: Vec::new(),
             split_max_chars: None,
+            request_trace_path: None,
+            request_trace_capacity: None,
         };
         server.run_ingest(params("0.0.1")).await.expect("ingest");
 
@@ -4221,6 +4561,8 @@ mod tests {
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
                 split_max_chars: None,
+                request_trace_path: None,
+                request_trace_capacity: None,
             })
             .await
             .expect("ingest");
@@ -4267,6 +4609,8 @@ mod tests {
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
                 split_max_chars: None,
+                request_trace_path: None,
+                request_trace_capacity: None,
             })
             .await
             .expect_err("malformed release version must be a loud reject");
@@ -4324,6 +4668,8 @@ mod tests {
                     prompt_profile: "default".into(),
                     ignore: Vec::new(),
                     split_max_chars: None,
+                    request_trace_path: None,
+                    request_trace_capacity: None,
                 })
                 .await
                 .expect("ingest");
@@ -4403,6 +4749,8 @@ mod tests {
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
                 split_max_chars: None,
+                request_trace_path: None,
+                request_trace_capacity: None,
             })
             .await
             .expect("an invalid-UTF-8 omission is a reported outcome, never a failure");
@@ -4709,6 +5057,8 @@ mod tests {
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
                 split_max_chars: None,
+                request_trace_path: None,
+                request_trace_capacity: None,
             })
             .await
             .expect("an explicitly declared narrow ingest is not refused");
@@ -4735,6 +5085,8 @@ mod tests {
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
                 split_max_chars: None,
+                request_trace_path: None,
+                request_trace_capacity: None,
             })
             .await
             .expect("structural publishes eligible content under a label");

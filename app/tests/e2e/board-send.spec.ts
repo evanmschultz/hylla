@@ -286,7 +286,119 @@ async function axeClean(page: Page, include: string): Promise<void> {
   expect(axe.violations, JSON.stringify(axe.violations, null, 2)).toEqual([]);
 }
 
+// Whole-body equality catches loss anywhere, not only at a visible prefix.
+const RESPONSE_LOSS_BODY = [
+  "START keyK — café / 東京 / é",
+  ...Array.from(
+    { length: 48 },
+    (_, i) => `Before ${i + 1}: keep this whole line — naïve, Ελληνικά, 漢字.`,
+  ),
+  "MIDDLE keyK — neither half may disappear / مرحبا",
+  ...Array.from(
+    { length: 48 },
+    (_, i) =>
+      `After ${i + 1}: preserve whitespace and Unicode — résumé, 한국어.`,
+  ),
+  "FINAL keyK — the last line must survive / fin.",
+].join("\n");
+
 test.describe("who the person's writes go to (live devserver)", () => {
+  for (const lost of [false, true]) {
+    test(`comment commit with ${lost ? "lost" : "intact"} HTTP response preserves the whole body without a false not-saved claim`, async ({
+      page,
+    }, info) => {
+      const card = mint(info);
+      const detail = await openCard(page, card.id);
+      const form = detail.getByTestId("kanban-comment-form");
+      const box = form.getByRole("textbox");
+      await box.fill(RESPONSE_LOSS_BODY);
+      await expect(box).toHaveValue(RESPONSE_LOSS_BODY);
+
+      type Committed = { keyK: string; nodeId: string };
+      let resolveCommit!: (value: Committed) => void;
+      let rejectCommit!: (reason: unknown) => void;
+      const committed = new Promise<Committed>((resolve, reject) => {
+        resolveCommit = resolve;
+        rejectCommit = reject;
+      });
+      // Install the rejection observer before the route can fail.
+      const completion = committed.then(
+        (value) => ({ value, error: undefined }),
+        (error: unknown) => ({ value: undefined, error }),
+      );
+      let posts = 0;
+      const readStored = async (nodeId: string): Promise<string> => {
+        const response = await page.request.get(`${BACKEND_URL}/kanban_card`, {
+          params: { id: card.id },
+        });
+        expect(response.ok()).toBe(true);
+        const read = (await response.json()) as {
+          free_card: { comments: { id: string; body: string }[] } | null;
+        };
+        const matches = read.free_card?.comments.filter((c) => c.id === nodeId);
+        expect(matches).toHaveLength(1);
+        return matches![0].body;
+      };
+      await page.route(`${BACKEND_URL}/card_comment`, async (route) => {
+        try {
+          posts += 1;
+          const request = route.request();
+          expect(request.method()).toBe("POST");
+          const body = request.postDataJSON() as {
+            card_id: string;
+            key: string;
+            text: string;
+          };
+          const keyK = body.key;
+          expect(keyK).toBeTruthy();
+          expect(body.card_id).toBe(card.id);
+          expect(body.text).toBe(RESPONSE_LOSS_BODY);
+          // Fetch executes the production write; no Hylla client or server is replaced.
+          const response = await route.fetch({ maxRetries: 0 });
+          expect(response.ok()).toBe(true);
+          const saved = (await response.json()) as { node_id: string };
+          expect(saved.node_id).toBeTruthy();
+          // A separate real read proves persistence BEFORE the reply is dropped.
+          expect(await readStored(saved.node_id)).toBe(RESPONSE_LOSS_BODY);
+          if (lost) await route.abort("failed");
+          else await route.fulfill({ response });
+          resolveCommit({ keyK, nodeId: saved.node_id });
+        } catch (error) {
+          rejectCommit(error);
+          await route.abort("failed");
+        }
+      });
+
+      await form
+        .getByRole("button", { name: "Send comment", exact: true })
+        .click();
+      const result = await completion;
+      if (result.error !== undefined) throw result.error;
+      expect(result.value).toBeDefined();
+      const saved = result.value!;
+      expect(saved.keyK).toBeTruthy();
+      // Require this send's outcome, not an unrelated draft-storage alert.
+      if (lost) {
+        await expect(
+          form.locator('[role="alert"], [data-tone="error"]').filter({
+            hasText: /Comment not saved|No reply yet/,
+          }),
+        ).toBeVisible();
+        await expect(box).toHaveValue(RESPONSE_LOSS_BODY);
+      } else {
+        await expect(box).toHaveValue("");
+      }
+      expect(await readStored(saved.nodeId)).toBe(RESPONSE_LOSS_BODY);
+      expect(posts).toBe(1);
+      if (!lost) await expect(box).toHaveValue("");
+      await expect(
+        form
+          .locator('[role="alert"], [data-tone="error"]')
+          .filter({ hasText: "Comment not saved" }),
+      ).toHaveCount(0);
+    });
+  }
+
   test("the comment box starts at the card's own recipients; Respond and Respond all address exactly whom they say, by keyboard", async ({
     page,
   }, info) => {

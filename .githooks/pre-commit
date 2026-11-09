@@ -32,10 +32,9 @@ if [ "$branch" = "$default" ] && [ ! -f "$git_dir/MERGE_HEAD" ]; then
 	cat >&2 <<EOF
 DENIED: direct commit on $branch.
 
-Work on a lane, then land it:
-  python3 -B .claude/tools/lanes.py new <job>
-  # ...commit there...
-  python3 -B .claude/tools/land.py <job> -m "<message>"
+Work on a branch in its own worktree, then land it through a pull request:
+  git worktree add ../lanes/wt-<job> -b work/<job> main
+  # ...commit there, push the branch, open the pull request...
 
 A merge commit on $branch is allowed; this one is not a merge.
 EOF

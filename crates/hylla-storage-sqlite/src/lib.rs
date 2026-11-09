@@ -17,6 +17,7 @@ pub mod artifact;
 pub mod artifact_mutation;
 #[cfg(test)]
 mod baseline_tests;
+mod board_embedding_settings;
 mod conn;
 pub mod contention;
 pub mod cursor;
@@ -33,7 +34,12 @@ pub mod search;
 pub mod snapshot_time;
 mod text;
 pub mod vector;
+mod work_embedding_jobs;
+pub use board_embedding_settings::{BoardEmbeddingPublicationError, BoardEmbeddingSettings};
+pub use work_embedding_jobs::BoardEmbeddingPublication;
 mod work_receipts;
+#[cfg(test)]
+mod write_cost_tests;
 
 use std::collections::HashMap;
 use std::num::NonZeroU32;
@@ -61,6 +67,7 @@ use crate::conn::Conn;
 pub use contention::WriteContention;
 pub use distance::vector_score;
 pub use hylla_sqlite::contention::RetrySnapshot;
+pub use vector::{EmbeddingSweepWarning, RefusedEmbeddingRow};
 
 /// What kind of fault the database file itself has, read from SQLite's
 /// result code, so a person can be told in plain words what is wrong without
@@ -282,6 +289,14 @@ impl std::error::Error for BackendError {
 /// impl below.
 #[derive(Debug, Error)]
 pub enum SqliteError {
+    /// Durable Work job ownership was refused.
+    #[error(transparent)]
+    WorkEmbeddingJob(#[from] hylla_storage::WorkEmbeddingJobError),
+
+    /// Job admission is restricted to an explicitly initialized Work store.
+    #[error("work embedding job admission requires Work schema initialization")]
+    WorkEmbeddingJobSchemaRequired,
+
     /// `get_artifact` was asked for a key with no row — never a
     /// silently-returned zero-value `ArtifactMeta` (SPEC identity-triple
     /// round-trip contract).
@@ -1097,6 +1112,12 @@ impl From<SqliteError> for hylla_storage::StorageError {
     /// contract `hylla_storage::StorageError`'s own doc comment describes.
     fn from(err: SqliteError) -> Self {
         match err {
+            SqliteError::WorkEmbeddingJob(error) => {
+                hylla_storage::StorageError::WorkEmbeddingJob(error)
+            }
+            SqliteError::WorkEmbeddingJobSchemaRequired => {
+                hylla_storage::StorageError::WorkEmbeddingJobSchemaRequired
+            }
             SqliteError::WorkNodeCorrupt { id, reason } => {
                 hylla_storage::StorageError::WorkNodeCorrupt { id, reason }
             }
@@ -1317,6 +1338,32 @@ pub struct SqliteStorage {
     /// `configure` on any handle is seen by every clone) and set exactly once
     /// (a re-configure to a DIFFERENT width fails loud — see the setter).
     pub(crate) embedding_dim: Arc<OnceLock<NonZeroU32>>,
+    /// What the last open-time embedding sweep on this file could not repair,
+    /// or why it failed, shared by every clone. `None` when it repaired
+    /// everything.
+    embedding_sweep_warning: Arc<std::sync::Mutex<Option<EmbeddingSweepWarning>>>,
+}
+
+impl SqliteStorage {
+    /// The rows the last schema open left open because their history is
+    /// corrupt, or the error that stopped its sweep; `None` when neither. The
+    /// store opened anyway; a host shows this at start, and a write that
+    /// closes such a row's node refuses.
+    #[must_use]
+    pub fn embedding_sweep_warning(&self) -> Option<EmbeddingSweepWarning> {
+        self.embedding_sweep_warning
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Holds the latest open-time sweep's warning, replacing an earlier one.
+    pub(crate) fn record_embedding_sweep_warning(&self, warning: Option<EmbeddingSweepWarning>) {
+        *self
+            .embedding_sweep_warning
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = warning;
+    }
 }
 
 impl SqliteStorage {
@@ -1339,6 +1386,7 @@ impl SqliteStorage {
             reader_payload_rows: Arc::new(AtomicU64::new(0)),
             cas_commits: Arc::new(AtomicU64::new(0)),
             work_projection_schema: Arc::new(AtomicBool::new(false)),
+            embedding_sweep_warning: Arc::new(std::sync::Mutex::new(None)),
         })
     }
 
@@ -1361,6 +1409,7 @@ impl SqliteStorage {
             reader_payload_rows: Arc::new(AtomicU64::new(0)),
             cas_commits: Arc::new(AtomicU64::new(0)),
             work_projection_schema: Arc::new(AtomicBool::new(false)),
+            embedding_sweep_warning: Arc::new(std::sync::Mutex::new(None)),
         })
     }
 
@@ -1377,6 +1426,7 @@ impl SqliteStorage {
             reader_payload_rows: Arc::new(AtomicU64::new(0)),
             cas_commits: Arc::new(AtomicU64::new(0)),
             work_projection_schema: Arc::new(AtomicBool::new(false)),
+            embedding_sweep_warning: Arc::new(std::sync::Mutex::new(None)),
         })
     }
 
@@ -1461,6 +1511,14 @@ impl SqliteStorage {
     #[must_use]
     pub fn read_timing(&self) -> hylla_sqlite::OperationTimingSnapshot {
         self.conn.read_timing()
+    }
+
+    /// Cumulative writer gate, blocking-pool queue and operation elapsed time.
+    /// A rising queue time shows a write's closure began on the blocking pool;
+    /// a rising operation time shows it ended, whoever still waits for it.
+    #[must_use]
+    pub fn write_timing(&self) -> hylla_sqlite::OperationTimingSnapshot {
+        self.conn.write_timing()
     }
 
     /// Cumulative reader high-water aggregate statement dispatches, including
@@ -1889,12 +1947,13 @@ impl Storage for SqliteStorage {
             .map_err(StorageError::from)
     }
 
-    async fn work_card_facts(
+    async fn work_card_facts_of(
         &self,
         scope: &Scope,
+        cards: &hylla_storage::WorkCardSelection,
         at: Snapshot,
     ) -> Result<Vec<hylla_storage::WorkCardFacts>, StorageError> {
-        SqliteStorage::work_card_facts(self, scope, at)
+        SqliteStorage::work_card_facts_of(self, scope, cards, at)
             .await
             .map_err(StorageError::from)
     }
@@ -1910,6 +1969,21 @@ impl Storage for SqliteStorage {
             .map_err(StorageError::from)
     }
 
+    async fn get_node_pairs(
+        &self,
+        scope: &Scope,
+        pairs: &[(NodeId, Snapshot)],
+    ) -> Result<Vec<Result<Node, StorageError>>, StorageError> {
+        SqliteStorage::get_node_pairs(self, scope, pairs)
+            .await
+            .map(|rows| {
+                rows.into_iter()
+                    .map(|row| row.map_err(StorageError::from))
+                    .collect()
+            })
+            .map_err(StorageError::from)
+    }
+
     fn nodes_by_ids_at(
         &self,
         scope: &Scope,
@@ -1918,6 +1992,18 @@ impl Storage for SqliteStorage {
     ) -> BoxStream<'_, Result<Node, StorageError>> {
         Box::pin(futures::StreamExt::map(
             SqliteStorage::nodes_by_ids_at(self, scope, ids, at),
+            |row| row.map_err(StorageError::from),
+        ))
+    }
+
+    fn node_versions_by_ids_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        Box::pin(futures::StreamExt::map(
+            SqliteStorage::node_versions_by_ids_at(self, scope, ids, at),
             |row| row.map_err(StorageError::from),
         ))
     }
@@ -1946,6 +2032,89 @@ impl Storage for SqliteStorage {
             SqliteStorage::edges_by_ids_at(self, scope, ids, incoming, kinds, at),
             |row| row.map_err(StorageError::from),
         ))
+    }
+
+    async fn admit_work_embedding_job(
+        &self,
+        scope: &ArtifactRef,
+        declaration: &hylla_storage::WorkEmbeddingDeclarationId,
+    ) -> Result<hylla_storage::WorkEmbeddingJob, StorageError> {
+        SqliteStorage::admit_work_embedding_job(self, scope, declaration)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn claim_work_embedding_job(
+        &self,
+        job_uuid: &str,
+        owner_uuid: &str,
+        lease: hylla_storage::WorkEmbeddingJobLease,
+    ) -> Result<hylla_storage::WorkEmbeddingJobFence, StorageError> {
+        SqliteStorage::claim_work_embedding_job(self, job_uuid, owner_uuid, lease)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn renew_work_embedding_job(
+        &self,
+        fence: &hylla_storage::WorkEmbeddingJobFence,
+        lease: hylla_storage::WorkEmbeddingJobLease,
+    ) -> Result<hylla_storage::WorkEmbeddingJobFence, StorageError> {
+        SqliteStorage::renew_work_embedding_job(self, fence, lease)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn validate_work_embedding_job_fence(
+        &self,
+        fence: &hylla_storage::WorkEmbeddingJobFence,
+        now_ms: i64,
+    ) -> Result<(), StorageError> {
+        SqliteStorage::validate_work_embedding_job_fence(self, fence, now_ms)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn checkpoint_work_embedding_result(
+        &self,
+        fence: &hylla_storage::WorkEmbeddingJobFence,
+        batch: hylla_storage::WorkEmbeddingAcceptedBatch,
+        now_ms: i64,
+    ) -> Result<hylla_storage::WorkEmbeddingJobResult, StorageError> {
+        SqliteStorage::checkpoint_work_embedding_result(self, fence, batch, now_ms)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn publish_work_embedding_accepted_attempt(
+        &self,
+        fence: &hylla_storage::WorkEmbeddingJobFence,
+        attempt_uuid: &str,
+        scope: &ArtifactRef,
+        declaration: &hylla_storage::WorkEmbeddingDeclarationId,
+        now_ms: i64,
+    ) -> Result<hylla_storage::WorkEmbeddingJobResult, StorageError> {
+        SqliteStorage::publish_work_embedding_accepted_attempt(
+            self,
+            fence,
+            attempt_uuid,
+            scope,
+            declaration,
+            now_ms,
+        )
+        .await
+        .map_err(StorageError::from)
+    }
+
+    async fn work_embedding_result(
+        &self,
+        fence: &hylla_storage::WorkEmbeddingJobFence,
+        attempt_uuid: &str,
+        now_ms: i64,
+    ) -> Result<Option<hylla_storage::WorkEmbeddingJobResult>, StorageError> {
+        SqliteStorage::work_embedding_result(self, fence, attempt_uuid, now_ms)
+            .await
+            .map_err(StorageError::from)
     }
 
     async fn ensure_work_receipt_schema(&self) -> Result<(), StorageError> {
@@ -2041,6 +2210,19 @@ impl Storage for SqliteStorage {
     fn node_ids(&self, q: NodeQuery) -> BoxStream<'_, Result<NodeId, StorageError>> {
         Box::pin(futures::StreamExt::map(
             SqliteStorage::node_ids(self, q),
+            |r| r.map_err(StorageError::from),
+        ))
+    }
+
+    // Overrides the trait's whole-scope default: the primary key leads with the
+    // id inside a scope, so this seeks the range and never touches another row.
+    fn open_nodes_with_id_prefix(
+        &self,
+        scope: &Scope,
+        prefix: &str,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        Box::pin(futures::StreamExt::map(
+            SqliteStorage::open_nodes_with_id_prefix(self, scope, prefix),
             |r| r.map_err(StorageError::from),
         ))
     }

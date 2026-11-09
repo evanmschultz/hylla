@@ -246,6 +246,7 @@ describe("WorkflowEventPoller cadence is the desktop's declaration", () => {
     const { client, polls } = declaring(() => ({
       mark_poll_ms: 2500,
       archived_page_bytes: 1,
+      comment_timeout_ms: 60_000,
     }));
     const poller = new WorkflowEventPoller(client, () => {});
     poller.start();

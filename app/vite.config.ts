@@ -201,6 +201,7 @@ export default defineConfig(
           extends: true,
           test: {
             name: "app",
+            setupFiles: ["tests/serve-folder.setup.ts"],
             exclude: [
               ...SPEC_EXCLUDE,
               ...PHONE_SPECS,
@@ -442,6 +443,22 @@ export default defineConfig(
       watch: {
         ignored: ["**/src-tauri/**"],
       },
+      // The settings page and the lazy board are compiled on first request, so
+      // whichever page opens them first pays that compile in its own time; the
+      // first e2e test of a run did, and ran out of it. Warmed at server start
+      // instead. Not for the phone server, which serves neither, nor vitest,
+      // which loads modules its own way.
+      ...(mode === "mobile" || process.env.VITEST
+        ? {}
+        : {
+            warmup: {
+              clientFiles: [
+                "./settings.html",
+                "./src/settings/SettingsApp.tsx",
+                "./src/features/kanban/KanbanPage.tsx",
+              ],
+            },
+          }),
     },
   }),
 );

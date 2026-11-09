@@ -32,6 +32,25 @@ async fn settings() -> SettingsDb {
     settings
 }
 
+#[tokio::test]
+async fn board_sync_decl_returns_the_edited_comment_timeout() {
+    let settings = settings().await;
+    settings.seed_default_board_sync().await.expect("seed");
+    for timeout in [73_000, 1, 91_234] {
+        let mut declared = settings
+            .board_sync()
+            .await
+            .expect("read")
+            .expect("declaration");
+        declared.comment_timeout_ms = std::num::NonZeroU64::new(timeout).expect("positive");
+        settings.board_sync_set(&declared).await.expect("edit");
+        let actual = board_sync_decl(&settings)
+            .await
+            .expect("frontend declaration");
+        assert_eq!(actual.comment_timeout_ms, timeout);
+    }
+}
+
 fn evan() -> Author {
     Author::new("evan").expect("author")
 }
@@ -1266,6 +1285,7 @@ async fn the_archived_lane_pages_every_card_once_within_the_budget() {
         .board_sync_set(&hylla_settings::BoardSync {
             mark_poll_ms: std::num::NonZeroU64::new(1000).unwrap(),
             archived_page_bytes: std::num::NonZeroU64::new(u64::try_from(budget).unwrap()).unwrap(),
+            comment_timeout_ms: std::num::NonZeroU64::new(60_000).unwrap(),
         })
         .await
         .unwrap();

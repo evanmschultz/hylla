@@ -28,7 +28,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { heldFoot } from "./Composer";
+import { stuckHeldFoot } from "./Composer";
 
 const BODY = '[data-testid="kanban-card-body"]';
 const DOCK = "[data-card-dock]";
@@ -62,7 +62,8 @@ export function leavesTooLittleRoom(panel: HTMLElement): boolean {
  * Whether the box being written in cannot show its last line and Send
  * together, however its pinned area scrolls: the area is shorter than the
  * span from the top of that line to the foot of Send, plus what is held over
- * the box at the area's top (`heldFoot`). The caret is at the end of what is
+ * the box at its sticky stop. Its current position can rise as the area
+ * scrolls, so that position must not force a fold. The caret is at the end of what is
  * being typed, on that last line. Nothing laid out, as while hidden, says
  * nothing.
  */
@@ -89,7 +90,9 @@ export function typedLineOutOfRoom(panel: HTMLElement): boolean {
     ?.querySelector('[data-composer-send-row] button[type="submit"]');
   const foot = send?.getBoundingClientRect().bottom ?? b.bottom;
   const held =
-    heldFoot(box, dock) - dock.getBoundingClientRect().top - dock.clientTop;
+    stuckHeldFoot(box, dock) -
+    dock.getBoundingClientRect().top -
+    dock.clientTop;
   return dock.clientHeight + 1 < foot - lineTop + held;
 }
 
