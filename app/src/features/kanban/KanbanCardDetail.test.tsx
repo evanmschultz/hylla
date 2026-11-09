@@ -3696,6 +3696,82 @@ describe("a comment arriving while the card is open", () => {
       expect(body.scrollTop).toBe(811);
     });
 
+    it("a no-op dock pin cannot claim a reader's delayed scroll before readiness", () => {
+      const callbacks: (() => void)[] = [];
+      vi.stubGlobal(
+        "ResizeObserver",
+        class {
+          constructor(callback: ResizeObserverCallback) {
+            callbacks.push(() =>
+              callback([], this as unknown as ResizeObserver),
+            );
+          }
+          observe() {}
+          disconnect() {}
+        },
+      );
+      let height = 385;
+      let dockHeight = 100;
+      vi.spyOn(
+        HTMLElement.prototype,
+        "getBoundingClientRect",
+      ).mockImplementation(function (this: HTMLElement) {
+        return {
+          top: 0,
+          bottom: 0,
+          left: 0,
+          right: 0,
+          width: 0,
+          x: 0,
+          y: 0,
+          height: this.hasAttribute("data-card-dock") ? dockHeight : height,
+          toJSON() {},
+        };
+      });
+      const { body, details, ready } = openCachedThreadWithFoldGeometry(true);
+      const text = within(details).getByText(boardCard().body);
+      let top = 0;
+      const total = () =>
+        (text.closest("[hidden]") === null ? 2064 : 1196) - (dockHeight - 100);
+      const clamp = (value: number) =>
+        Math.max(0, Math.min(value, total() - height));
+      const writes: number[] = [];
+      Object.defineProperties(body, {
+        clientHeight: { configurable: true, get: () => height },
+        scrollHeight: { configurable: true, get: total },
+        scrollTop: {
+          configurable: true,
+          get: () => (top = clamp(top)),
+          set: (value: number) => {
+            top = clamp(value);
+            writes.push(top);
+          },
+        },
+      });
+      // The reader's native write precedes its queued scroll event.
+      body.scrollTop = total() - height;
+      act(() => {
+        for (const callback of callbacks) callback();
+      });
+      // A simultaneous layout change leaves the bottom at the same position.
+      height -= 85;
+      dockHeight += 85;
+      act(() => {
+        for (const callback of callbacks) callback();
+      });
+      expect(writes).toEqual([1679, 1679]);
+      fireEvent.scroll(body);
+
+      ready();
+
+      expect(shown).toEqual([]);
+      expect(body.scrollTop).toBe(811);
+      expect(body.scrollTop + body.clientHeight).toBe(body.scrollHeight);
+      ready();
+      expect(shown).toEqual([]);
+      expect(body.scrollTop).toBe(811);
+    });
+
     it("still reveals the tall initial comment once with no reader input when its own reveal dispatches scroll", () => {
       const { body, ready } = openCachedThreadWithFoldGeometry();
       expect(body.scrollTop).toBe(0);

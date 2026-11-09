@@ -269,13 +269,20 @@ function revealInCard(
 }
 
 function scrollInCard(body: HTMLElement, change: () => void): void {
-  const own = { active: true, top: body.scrollTop };
+  const previous = cardScrolls.get(body);
+  const before = body.scrollTop;
+  const own = { active: true, top: before };
   cardScrolls.set(body, own);
   try {
     change();
   } finally {
     own.top = body.scrollTop;
     own.active = false;
+    // A no-op must not claim a reader's queued scroll, or erase a real reveal.
+    if (own.top === before && cardScrolls.get(body) === own) {
+      if (previous === undefined) cardScrolls.delete(body);
+      else cardScrolls.set(body, previous);
+    }
   }
 }
 
@@ -4400,6 +4407,7 @@ export function KanbanCardDetail({
           aria-labelledby={titleId}
           data-testid="kanban-card-detail"
           data-card-id={card.id}
+          data-thread-loaded={threadLoaded}
           data-card-kind={board ? "board" : "step"}
           // Gives way to the thread and its box where the keyboard leaves too
           // little room for all of it (`phoneInputs.css`).
