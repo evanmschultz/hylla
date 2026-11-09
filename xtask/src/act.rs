@@ -663,7 +663,7 @@ fn clean_workspace_units(docker: &Path, root: &Path, arch: &str) -> Result<usize
 /// or a step, and no other run may begin until it cannot.
 ///
 /// It must never be deleted while held: the next run would lock a new file beside the holder.
-/// It is a regular file, and `reap.py sweep` removes only directories and links at the root.
+/// It is a regular file at the scratch root; remove it only when no run holds it.
 pub const TARGET_LOCK: &str = "hylla-lin-target.lock";
 
 /// Declares, in whole seconds, how long a run waits for another run's [`TARGET_LOCK`] before
@@ -686,50 +686,18 @@ pub fn lock_wait(declared: Option<&str>) -> Result<Option<Duration>> {
     }
 }
 
-/// The checkout's own copy of the scratch-root tool: the one reader of the declaration, so this
-/// and the cargo guard can never disagree about where scratch lives.
-pub const REAP_TOOL: &str = ".claude/tools/reap.py";
-
-fn reap_root_command(python: &Path, root: &Path) -> Command {
-    let mut c = Command::new(python);
-    c.arg("-B")
-        .arg(root.join(REAP_TOOL))
-        .arg("root")
-        .current_dir(root)
-        .stdin(Stdio::null());
-    c
-}
-
-fn reap_root(mut cmd: Command) -> Result<PathBuf> {
-    let out = cmd
-        .output()
-        .context("running reap.py to find the declared scratch root")?;
-    if !out.status.success() {
-        bail!(
-            "`reap.py root` exited {}: {}",
-            out.status,
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
-    }
-    let output =
-        std::str::from_utf8(&out.stdout).context("`reap.py root` returned non-UTF-8 output")?;
-    let dir = PathBuf::from(output.trim());
-    if !dir.is_absolute() || !dir.is_dir() {
-        bail!(
-            "`reap.py root` answered {:?}, which is not an existing absolute directory",
-            dir.display().to_string()
-        );
-    }
-    Ok(dir)
-}
-
-/// Where [`TARGET_LOCK`] lives: the declared scratch root, as `reap.py root` resolves it.
+/// Where [`TARGET_LOCK`] lives: the declared scratch root ([`crate::scratch::root`]), the same
+/// rule the cargo guard applies.
 ///
 /// A git common dir is one per clone and a temp dir one per shell's `TMPDIR`, so either lets two
 /// runs that share the volume hold two different locks. An undeclared or unmarked root FAILS the
 /// run, never falls back: an unlocked job could pass on another checkout's build.
-pub(crate) fn target_lock_dir(python: &Path, root: &Path) -> Result<PathBuf> {
-    reap_root(reap_root_command(python, root))
+pub(crate) fn target_lock_dir(env: &Declarations) -> Result<PathBuf> {
+    let raw = env(crate::scratch::VAR).map(std::ffi::OsString::from);
+    crate::scratch::root_from(
+        raw.as_deref(),
+        env(crate::scratch::REQUIRE_MOUNT_VAR).as_deref(),
+    )
 }
 
 /// Takes [`TARGET_LOCK`] in `dir`, waiting at most `wait` for another run to let go of it.
@@ -995,9 +963,9 @@ pub(crate) struct Programs {
     pub act: PathBuf,
     /// Arguments that precede act's own, as [`Runner::program`] gives them.
     pub act_prefix: Vec<String>,
-    pub python: PathBuf,
     pub label: &'static str,
-    /// Reads a declaration ([`LOCK_WAIT_ENV`], [`ARCH_ENV`], [`BUILD_JOBS_ENV`]). The process
+    /// Reads a declaration ([`LOCK_WAIT_ENV`], [`ARCH_ENV`], [`BUILD_JOBS_ENV`], the scratch
+    /// root). The process
     /// environment in production; a test hands in its own, so what a declaration does to a run
     /// is observable without racing other tests over the process environment.
     pub env: Declarations,
@@ -1013,7 +981,6 @@ impl Programs {
             docker: "docker".into(),
             act: prog.into(),
             act_prefix: prefix.iter().map(|s| s.to_string()).collect(),
-            python: "python3".into(),
             label: runner.label(),
             env: Box::new(|k| std::env::var(k).ok()),
         }
@@ -1484,28 +1451,18 @@ pub(crate) fn run_scanning(mut cmd: Command) -> Result<(ExitStatus, Scan)> {
     ))
 }
 
-/// The one implementation of the act-container ownership rule; a second one here would drift.
-pub const SWEEP_TOOL: &str = ".claude/tools/devices.py";
-
-/// Run BOTH of `devices.py sweep`'s arms: act's containers and volumes, AND every agent simulator
-/// whose owning pid is gone. Naming only the containers would hide a real deletion from the reader.
+/// Says what act may have left behind, and deletes nothing.
 ///
 /// act's `--reuse` defaults to false but is documented as removing containers only on a
-/// SUCCESSFULLY COMPLETED workflow, so a red job — the case a pre-push hook exists to produce —
-/// keeps its container and both of its volumes forever.
-///
-/// Never fails the run: a leak is a disk cost, a false red is a blocked push.
-fn sweep_agent_resources(python: &Path, root: &Path) {
-    println!("\n\x1b[1m■ act teardown: containers, volumes, orphaned simulators\x1b[0m");
-    match Command::new(python)
-        .args(["-B", SWEEP_TOOL, "sweep"])
-        .current_dir(root)
-        .status()
-    {
-        Ok(s) if s.success() => {}
-        Ok(s) => println!("act teardown: {SWEEP_TOOL} exited {s}; resources may remain"),
-        Err(e) => println!("act teardown: cannot run {SWEEP_TOOL} ({e}); resources may remain"),
-    }
+/// SUCCESSFULLY COMPLETED workflow, so a red job — the case a pre-push run exists to produce —
+/// keeps its container and both of its volumes. No sweep runs here: removing a container is the
+/// owner's, by exact name, after checking it is not running.
+fn report_act_leftovers() {
+    println!(
+        "\n\x1b[1m■ act teardown\x1b[0m\nact: a red job keeps its container and volumes. List \
+         them with `docker ps -a --format '{{{{.Names}}}}'` and `docker volume ls`; remove only an \
+         `act-` one that is not running, by its exact name."
+    );
 }
 
 /// Runs each job in act, continuing past a failure so one run reports every red.
@@ -1519,7 +1476,7 @@ fn run_jobs_with(root: &Path, p: &Programs, jobs: &[&Job]) -> Result<()> {
     println!("\nact: {}", arch_note(&arch));
     let here = checkout_key(root)?;
     let bridge = if linked_gitdir(root)?.is_some() {
-        GitBridge::create(root, &target_lock_dir(&p.python, root)?)?
+        GitBridge::create(root, &target_lock_dir(&p.env)?)?
     } else {
         None
     };
@@ -1559,7 +1516,7 @@ fn run_jobs_with(root: &Path, p: &Programs, jobs: &[&Job]) -> Result<()> {
     let verdicts = guarded_run(
         jobs,
         || {
-            let scratch = target_lock_dir(&p.python, root)?;
+            let scratch = target_lock_dir(&p.env)?;
             let held = lock_target_volume(&scratch, lock_wait)?;
             refuse_running_writers(&p.docker)?;
             // Under the lock too, so another run's chown container is never running when this
@@ -1603,7 +1560,7 @@ fn run_jobs_with(root: &Path, p: &Programs, jobs: &[&Job]) -> Result<()> {
         },
     );
     let results: Vec<(&str, JobVerdict)> = jobs.iter().map(|j| j.name).zip(verdicts).collect();
-    sweep_agent_resources(&p.python, root);
+    report_act_leftovers();
 
     println!("\nact summary ({arch}):");
     let (mut failed, mut skipped) = (Vec::new(), Vec::new());
@@ -1667,16 +1624,6 @@ mod tests {
 
     fn j(name: &str) -> &'static Job {
         crate::ci_job::job(name).expect("declared job")
-    }
-
-    /// A moved or renamed sweep tool would turn teardown into a printed warning nobody reads.
-    #[test]
-    fn the_act_teardown_tool_exists_at_the_path_run_jobs_calls() {
-        let p = Path::new(crate::test_package_dir())
-            .parent()
-            .expect("workspace root")
-            .join(SWEEP_TOOL);
-        assert!(p.is_file(), "{} is missing", p.display());
     }
 
     #[test]
@@ -1922,7 +1869,7 @@ mod tests {
     }
 
     /// Without both caches every push rebuilds the whole Linux dependency graph from nothing.
-    /// The names are the volumes `devices.py` keeps; the mounts must be where cargo looks.
+    /// The volumes keep their names across runs; the mounts must be where cargo looks.
     #[test]
     fn every_linux_job_builds_into_the_persistent_target_and_registry_volumes() {
         for job in linux_jobs() {
@@ -2575,54 +2522,31 @@ version = "0.0.0"
         }
     }
 
-    /// Two separate clones, each asking its own copy of the real `reap.py`, resolve the lock to
-    /// the one declared scratch root, so they serialise though their git common dirs differ. An
-    /// undeclared root, an unmarked one, and a checkout with no tool are errors, never a fallback.
+    /// Every run on the host resolves the lock to the one declared scratch root, whichever
+    /// checkout it runs from. An undeclared root and an unmarked one are errors, never a fallback.
     #[cfg(unix)]
     #[test]
-    fn every_clone_on_the_host_shares_the_lock_under_the_declared_scratch_root() {
+    fn every_run_on_the_host_shares_the_lock_under_the_declared_scratch_root() {
         let d = tempfile::tempdir().unwrap();
         let scratch = d.path().join("scratch");
         std::fs::create_dir_all(&scratch).unwrap();
         let real = scratch.canonicalize().unwrap();
         std::fs::write(real.join(".hylla-scratch-root"), real.display().to_string()).unwrap();
-        let tool = Path::new(crate::test_package_dir())
-            .parent()
-            .unwrap()
-            .join(REAP_TOOL);
-        let clones: Vec<PathBuf> = ["clone-a", "clone-b"]
-            .iter()
-            .map(|c| {
-                let root = d.path().join(c);
-                let to = root.join(REAP_TOOL);
-                std::fs::create_dir_all(to.parent().unwrap()).unwrap();
-                std::fs::copy(&tool, &to).unwrap();
-                std::fs::create_dir_all(root.join(".git")).unwrap();
-                root
-            })
-            .collect();
-        let ask = |root: &Path, declared: Option<&Path>| {
-            let mut c = reap_root_command(Path::new("python3"), root);
-            c.env_remove("CASCADE_SCRATCH_REQUIRE_MOUNT");
-            match declared {
-                Some(p) => c.env("CASCADE_SCRATCH_ROOT", p),
-                None => c.env_remove("CASCADE_SCRATCH_ROOT"),
-            };
-            reap_root(c).map_err(|e| format!("{e:#}"))
+        let ask = |declared: Option<PathBuf>| {
+            let env: Declarations = Box::new(move |k| {
+                (k == crate::scratch::VAR)
+                    .then(|| declared.as_ref().map(|p| p.display().to_string()))
+                    .flatten()
+            });
+            target_lock_dir(&env).map_err(|e| format!("{e:#}"))
         };
-        for c in &clones {
-            assert_eq!(ask(c, Some(&scratch)).unwrap(), real, "{}", c.display());
-        }
-
-        let e = ask(&clones[0], None).unwrap_err();
+        assert_eq!(ask(Some(scratch.clone())).unwrap(), real);
+        let e = ask(None).unwrap_err();
         assert!(e.contains("CASCADE_SCRATCH_ROOT"), "{e}");
         let unmarked = d.path().join("unmarked");
         std::fs::create_dir_all(&unmarked).unwrap();
-        let e = ask(&clones[0], Some(&unmarked)).unwrap_err();
+        let e = ask(Some(unmarked)).unwrap_err();
         assert!(e.contains(".hylla-scratch-root"), "{e}");
-        let bare = d.path().join("no-tool");
-        std::fs::create_dir_all(&bare).unwrap();
-        assert!(ask(&bare, Some(&scratch)).is_err());
     }
 
     /// Whether a separate process can take the lock at `path` now: `held` or `free`. Separate,
@@ -2647,14 +2571,13 @@ version = "0.0.0"
         String::from_utf8_lossy(&out.stdout).trim().to_owned()
     }
 
-    /// A stand-in for docker, act and python, recording what [`run_jobs_with`] does to the host
-    /// and whether the REAL lock file is held at each step. The fake python answers `reap.py
-    /// root` with `scratch` (refusing while `root.fails` exists, answering `root.answer`'s text
-    /// while that does). docker's orphan listing fails while `ps.fails` exists, else prints the
-    /// file `ps`, plus the container named in `ctr` (`<pid> <name>`) while that pid lives. The
-    /// volume's owner record is the file `owner`; writing it fails while `tee.fails` exists. act
-    /// records whether its stdin IS the lock file, and its whole argv. Every declaration reads as
-    /// undeclared.
+    /// A stand-in for docker and act, recording what [`run_jobs_with`] does to the host and
+    /// whether the REAL lock file is held at each step. The scratch root `scratch` is marked and
+    /// declared ([`FakeHost::declaring`]). docker's orphan listing fails while `ps.fails` exists,
+    /// else prints the file `ps`, plus the container named in `ctr` (`<pid> <name>`) while that pid
+    /// lives. The volume's owner record is the file `owner`; writing it fails while `tee.fails`
+    /// exists. act records whether its stdin IS the lock file, and its whole argv. Every other
+    /// declaration reads as undeclared.
     #[cfg(unix)]
     struct FakeHost {
         _d: Option<tempfile::TempDir>,
@@ -2687,6 +2610,14 @@ version = "0.0.0"
             let root = d.join("root");
             let scratch = d.join("scratch");
             std::fs::create_dir_all(&scratch).unwrap();
+            // Resolved, as the run resolves the declared root, so every path here names the
+            // same dir the run does.
+            let scratch = scratch.canonicalize().unwrap();
+            std::fs::write(
+                scratch.join(".hylla-scratch-root"),
+                scratch.display().to_string(),
+            )
+            .unwrap();
             let lock = scratch.join(TARGET_LOCK);
             std::fs::create_dir_all(root.join(".git")).unwrap();
             std::fs::write(
@@ -2771,20 +2702,6 @@ version = "0.0.0"
                      printf '%s\\n' \"$@\" '{ARGV_END}' >> '{base_s}/act.argv'\n{act_tail}\n"
                 ),
             );
-            let python = script(
-                "python",
-                format!(
-                    "case \"$3\" in\n\
-                     root) if [ -e '{base_s}/root.fails' ]; then \
-                     echo 'CASCADE_SCRATCH_ROOT is not declared' >&2; exit 1; fi; \
-                     if [ -e '{base_s}/root.answer' ]; then cat '{base_s}/root.answer'; exit 0; fi; \
-                     echo '{}' ;;\n\
-                     sweep) echo sweep >> '{ev}' ;;\n\
-                     *) echo \"unexpected python $*\" >> '{ev}'; exit 9 ;;\n\
-                     esac\n",
-                    scratch.display()
-                ),
-            );
             FakeHost {
                 _d: None,
                 base: d.to_path_buf(),
@@ -2795,11 +2712,30 @@ version = "0.0.0"
                     docker,
                     act,
                     act_prefix: Vec::new(),
-                    python,
                     label: "fake act",
-                    env: Box::new(|_| None),
+                    env: Self::declaring(&scratch, |_| None),
                 },
             }
+        }
+
+        /// Declarations that name `scratch` as the scratch root and otherwise answer `rest`.
+        fn declaring(
+            scratch: &Path,
+            rest: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+        ) -> Declarations {
+            let scratch = scratch.display().to_string();
+            Box::new(move |k| {
+                if k == crate::scratch::VAR {
+                    Some(scratch.clone())
+                } else {
+                    rest(k)
+                }
+            })
+        }
+
+        /// The fake scratch root: where the lock lives.
+        fn scratch(&self) -> PathBuf {
+            self.lock.parent().unwrap().to_path_buf()
         }
 
         fn events(&self) -> Vec<String> {
@@ -2859,20 +2795,19 @@ version = "0.0.0"
 
     #[cfg(unix)]
     #[test]
-    fn a_linked_worktree_uses_the_injected_resolver_and_preserves_its_refusal() {
+    fn a_linked_worktree_uses_the_declared_root_and_preserves_its_refusal() {
         let mut h = FakeHost::new(0);
         let tree = h.base.join("linked");
         std::fs::create_dir_all(&tree).unwrap();
         std::fs::write(tree.join(".git"), format!("gitdir: {}\n", h.root.display())).unwrap();
-        let interpreter = h.programs.python.clone();
-        std::fs::write(&interpreter, format!("#!/bin/sh\nprintf 'injected-resolver' > '{}'\nprintf 'linked scratch marker refused' >&2\nexit 7\n", h.events.display())).unwrap();
+        std::fs::remove_file(h.scratch().join(".hylla-scratch-root")).unwrap();
         h.root = tree;
         let error = run_jobs_with(&h.root, &h.programs, &two_linux_jobs()).unwrap_err();
         assert!(
-            format!("{error:#}").contains("linked scratch marker refused"),
+            format!("{error:#}").contains(".hylla-scratch-root"),
             "{error:#}"
         );
-        assert_eq!(h.events(), ["injected-resolver"]);
+        assert_eq!(h.events(), Vec::<String>::new());
         assert!(!h.lock.exists());
         assert!(h.act_argvs().is_empty());
     }
@@ -2903,7 +2838,6 @@ version = "0.0.0"
             "find held".to_owned(),
             rm,
             format!("act held stdin-lock {}", jobs[1].name),
-            "sweep".to_owned(),
         ]);
         assert_eq!(h.events(), want);
         assert_eq!(probe_lock(&h.lock), "free", "the run must release the lock");
@@ -2946,7 +2880,6 @@ version = "0.0.0"
             format!("act held stdin-lock {}", jobs[0].name),
             "owner held".to_owned(),
             format!("act held stdin-lock {}", jobs[1].name),
-            "sweep".to_owned(),
         ]);
         assert_eq!(h.events(), want);
         assert_eq!(std::fs::read_to_string(h.base.join("owner")).unwrap(), here);
@@ -3141,8 +3074,8 @@ version = "0.0.0"
     #[cfg(unix)]
     #[test]
     fn an_undeclared_scratch_root_fails_the_run_and_nothing_touches_the_volume() {
-        let h = FakeHost::new(0);
-        std::fs::write(h.base.join("root.fails"), "").unwrap();
+        let mut h = FakeHost::new(0);
+        h.programs.env = Box::new(|_| None);
         let jobs = two_linux_jobs();
         let e = format!(
             "{:#}",
@@ -3151,7 +3084,8 @@ version = "0.0.0"
         for j in &jobs {
             assert!(e.contains(j.name), "{e}");
         }
-        assert_eq!(h.events(), ["sweep"]);
+        assert!(e.contains("CASCADE_SCRATCH_ROOT is not declared"), "{e}");
+        assert_eq!(h.events(), Vec::<String>::new());
     }
 
     /// A lock another run holds, with no wait declared, fails every job at once and nothing
@@ -3184,7 +3118,7 @@ version = "0.0.0"
             "{e}"
         );
         assert!(took < Duration::from_secs(5), "waited undeclared: {took:?}");
-        assert_eq!(events, ["sweep"]);
+        assert_eq!(events, Vec::<String>::new());
     }
 
     /// A container still mounting the volume under the lock is an orphan of a killed run: the run
@@ -3202,7 +3136,7 @@ version = "0.0.0"
         for j in &jobs {
             assert!(e.contains(j.name), "{e}");
         }
-        assert_eq!(h.events(), ["ps held", "sweep"]);
+        assert_eq!(h.events(), ["ps held"]);
 
         let e = format!(
             "{:#}",
@@ -3244,7 +3178,7 @@ version = "0.0.0"
         for j in &jobs {
             assert!(e.contains(j.name), "{e}");
         }
-        assert_eq!(h.events(), ["ps held", "sweep"]);
+        assert_eq!(h.events(), ["ps held"]);
         let e = format!(
             "{:#}",
             refuse_running_writers(&h.programs.docker).unwrap_err()
@@ -3252,40 +3186,38 @@ version = "0.0.0"
         assert!(e.contains("Cannot connect to the Docker daemon"), "{e}");
     }
 
-    /// `reap.py root` answering anything but an existing absolute directory fails the run: a
-    /// relative answer would put the lock under each checkout's own working directory, one lock
-    /// per clone.
+    /// A declared scratch root that is blank, relative or absent fails the run: a relative one
+    /// would put the lock under each checkout's own working directory, one lock per clone.
     #[cfg(unix)]
     #[test]
-    fn a_blank_or_relative_scratch_root_answer_fails_the_run() {
-        let h = FakeHost::new(0);
-        let answer = h.base.join("root.answer");
+    fn a_blank_or_relative_scratch_root_fails_the_run() {
+        let mut h = FakeHost::new(0);
         // Asked directly, so a missing check cannot take a lock in this process's own directory.
-        for bad in ["", ".", "src", "rel/dir"] {
-            std::fs::write(&answer, bad).unwrap();
-            let e = format!(
-                "{:#}",
-                target_lock_dir(&h.programs.python, &h.root).unwrap_err()
-            );
-            assert!(
-                e.contains("not an existing absolute directory"),
-                "{bad:?}: {e}"
-            );
+        for (bad, want) in [
+            ("", "not declared"),
+            (".", "not an absolute path"),
+            ("src", "not an absolute path"),
+            ("rel/dir", "not an absolute path"),
+        ] {
+            let env: Declarations =
+                Box::new(move |k| (k == crate::scratch::VAR).then(|| bad.to_owned()));
+            let e = format!("{:#}", target_lock_dir(&env).unwrap_err());
+            assert!(e.contains(want), "{bad:?}: {e}");
         }
         let jobs = two_linux_jobs();
-        for bad in ["rel/does-not-exist", "/does/not/exist"] {
-            std::fs::write(&answer, bad).unwrap();
+        for (bad, want) in [
+            ("rel/does-not-exist", "not an absolute path"),
+            ("/does/not/exist", "does not resolve"),
+        ] {
+            h.programs.env = Box::new(move |k| (k == crate::scratch::VAR).then(|| bad.to_owned()));
             // Absent before the first run; each run is judged on its own events.
             let _ = std::fs::remove_file(&h.events);
             let e = format!(
                 "{:#}",
                 run_jobs_with(&h.root, &h.programs, &jobs).unwrap_err()
             );
-            assert!(
-                e.contains("not an existing absolute directory"),
-                "{bad:?}: {e}"
-            );
-            assert_eq!(h.events(), ["sweep"], "{bad:?}");
+            assert!(e.contains(want), "{bad:?}: {e}");
+            assert_eq!(h.events(), Vec::<String>::new(), "{bad:?}");
         }
     }
 
@@ -3295,7 +3227,9 @@ version = "0.0.0"
     #[test]
     fn a_declared_lock_wait_bounds_the_run() {
         let mut h = FakeHost::new(0);
-        h.programs.env = Box::new(|k| (k == LOCK_WAIT_ENV).then(|| "1".to_owned()));
+        h.programs.env = FakeHost::declaring(&h.scratch(), |k| {
+            (k == LOCK_WAIT_ENV).then(|| "1".to_owned())
+        });
         let other = lock_target_volume(h.lock.parent().unwrap(), None).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         let run = std::thread::spawn(move || {
@@ -3321,7 +3255,7 @@ version = "0.0.0"
             took < Duration::from_secs(3),
             "overran the declared 1s: {took:?}"
         );
-        assert_eq!(events, ["sweep"]);
+        assert_eq!(events, Vec::<String>::new());
     }
 
     /// The declared container architecture and cargo job count reach every job act runs; with
@@ -3338,7 +3272,7 @@ version = "0.0.0"
         let jobs = two_linux_jobs();
         let run = |env: Declarations| {
             let mut h = FakeHost::new(0);
-            h.programs.env = env;
+            h.programs.env = FakeHost::declaring(&h.scratch(), env);
             run_jobs_with(&h.root, &h.programs, &jobs).unwrap();
             let argvs = h.act_argvs();
             assert_eq!(argvs.len(), jobs.len(), "{argvs:?}");
@@ -3390,7 +3324,9 @@ version = "0.0.0"
     #[test]
     fn a_malformed_lock_wait_fails_the_run_before_anything_runs() {
         let mut h = FakeHost::new(0);
-        h.programs.env = Box::new(|k| (k == LOCK_WAIT_ENV).then(|| "ten".to_owned()));
+        h.programs.env = FakeHost::declaring(&h.scratch(), |k| {
+            (k == LOCK_WAIT_ENV).then(|| "ten".to_owned())
+        });
         let e = format!(
             "{:#}",
             run_jobs_with(&h.root, &h.programs, &two_linux_jobs()).unwrap_err()
@@ -3555,11 +3491,7 @@ version = "0.0.0"
             e.lines().any(|l| l == "docker rm -f act-orphan-job"),
             "the refusal must end with the exact command: {e}"
         );
-        assert_eq!(
-            refused_events,
-            ["ps held", "sweep"],
-            "nothing may touch the volume"
-        );
+        assert_eq!(refused_events, ["ps held"], "nothing may touch the volume");
         assert!(orphan_removed);
         after_removal.expect("with the orphan gone, the run must pass");
         assert!(
