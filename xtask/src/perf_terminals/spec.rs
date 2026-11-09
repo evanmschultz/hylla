@@ -38,11 +38,11 @@ pub struct Spec {
     pub observe_mutations: bool,
     /// IPC commands sent by the WebDriver plugin rather than the app, by prefix.
     pub driver_command_prefixes: Vec<String>,
-    /// Run `lanes.py focus-check` beside each step.
+    /// Observe focus beside each step through the external lifecycle tools.
     pub focus_watch: bool,
     /// Added to a step's measured windows for the focus watch, to cover opening its terminals.
     pub focus_open_allowance_seconds: f64,
-    /// `lanes.py app --backend`: `auto`, `main` or `lane`.
+    /// The external launcher's backend selection: `auto`, `main` or `lane`.
     pub backend: String,
     /// The terminal-sessions daemon's program, found beside the app's own executable.
     pub daemon_program: String,
@@ -227,7 +227,7 @@ impl Spec {
         }
         if !["auto", "main", "lane"].contains(&self.backend.as_str()) {
             why.push(format!(
-                "backend is {:?}: lanes.py app takes auto, main or lane",
+                "backend is {:?}: expected auto, main or lane",
                 self.backend
             ));
         }
