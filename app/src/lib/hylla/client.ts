@@ -66,6 +66,10 @@ import type {
   KanbanAttachment,
   KanbanBoard,
   KanbanBoardChanges,
+  KanbanBoardHeaders,
+  KanbanBoardHeadersRequest,
+  KanbanCardDetailRequest,
+  KanbanCardDetailResponse,
   KanbanBoardMark,
   KanbanBoardSinceRequest,
   KanbanCardRead,
@@ -907,6 +911,12 @@ export interface HyllaClient {
    * declared order.
    */
   kanbanBoard(): Promise<KanbanBoard>;
+  kanbanBoardHeaders(
+    request: KanbanBoardHeadersRequest,
+  ): Promise<KanbanBoardHeaders>;
+  kanbanCardDetail(
+    request: KanbanCardDetailRequest,
+  ): Promise<KanbanCardDetailResponse>;
   /**
    * What a board reader polls instead of the board: it moves whenever
    * {@link kanbanBoard} would read differently, and costs two small reads.
@@ -1815,6 +1825,24 @@ class HyllaTransportClient implements HyllaClient {
     return t.kind === "tauri"
       ? tauriInvoke("hylla_kanban_board")
       : httpRequest(t.baseUrl, "/kanban_board");
+  }
+
+  async kanbanBoardHeaders(
+    request: KanbanBoardHeadersRequest,
+  ): Promise<KanbanBoardHeaders> {
+    const t = this.transport;
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_kanban_board_headers", { request })
+      : httpRequest(t.baseUrl, "/kanban_board_headers", { body: request });
+  }
+
+  async kanbanCardDetail(
+    request: KanbanCardDetailRequest,
+  ): Promise<KanbanCardDetailResponse> {
+    const t = this.transport;
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_kanban_card_detail", { request })
+      : httpRequest(t.baseUrl, "/kanban_card_detail", { body: request });
   }
 
   async kanbanBoardMark(): Promise<KanbanBoardMark> {

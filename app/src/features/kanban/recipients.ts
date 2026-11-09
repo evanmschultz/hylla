@@ -390,6 +390,7 @@ export function cardUnreceived(
   card: AnyCard,
   aliases: Aliases = NO_ALIASES,
 ): boolean {
+  if (card.header !== undefined) return card.header.unreceived_count > 0;
   const items: Sent[] = [
     // A run's step card is made by its run and sent to no one.
     ...(isBoardCard(card) ? [card] : []),

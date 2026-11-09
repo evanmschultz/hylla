@@ -264,7 +264,9 @@ async fn two_step_run_projects_one_run_two_cards_and_versioned_column_history() 
         settings.clone(),
         Author::new("hylla-runtime").expect("author"),
         RUN_ID,
-    );
+    )
+    .await
+    .expect("associate projection settings");
     let (report, _projection) = run_admitted_projected(
         &admitted,
         RunComposition {
@@ -465,7 +467,9 @@ async fn padded_step_id_is_refused_before_the_run_writes_a_card() {
         settings,
         Author::new("hylla-runtime").expect("author"),
         RUN_ID,
-    );
+    )
+    .await
+    .expect("associate projection settings");
     let driven = run_admitted_projected(
         &admitted,
         RunComposition {
@@ -542,7 +546,9 @@ async fn lagged_subscriber_recovers_from_the_durable_log() {
         settings.clone(),
         Author::new("hylla-runtime").expect("author"),
         RUN_ID,
-    );
+    )
+    .await
+    .expect("associate projection settings");
     let (done_tx, done_rx) = tokio::sync::oneshot::channel();
     done_tx.send(()).expect("signal done");
     let lagged = projection
@@ -591,7 +597,9 @@ async fn step_event_without_declared_column_is_refused_by_name() {
         settings,
         Author::new("hylla-runtime").expect("author"),
         RUN_ID,
-    );
+    )
+    .await
+    .expect("associate projection settings");
     let (done_tx, done_rx) = tokio::sync::oneshot::channel();
     done_tx.send(()).expect("signal done");
     let err = projection

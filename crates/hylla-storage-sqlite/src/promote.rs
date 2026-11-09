@@ -127,12 +127,12 @@ impl SqliteStorage {
             .ok_or(hylla_model::ModelError::SnapshotBandOverflow { band: req.band })?;
         let next_scale = committed_snapshot.value();
 
-        self.conn
-            .with_conn(move |conn| {
+        self.with_header_settings(move |conn, aliases| {
                 let scope = hylla_model::Scope::Artifact(req.artifact.clone());
                 let (scope_kind, artifact_id, branch) = scope_columns(&scope);
 
                 let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let publication = crate::work_board_header_graph::begin_publication(&tx, &scope, aliases.as_ref())?;
                 reject_applied_checkpoint(&tx, &req.artifact, "promote_working")?;
 
                 // FORWARD GUARD (DL-72 ruling 2): the resulting committed(N+1) MUST be
@@ -290,6 +290,23 @@ impl SqliteStorage {
                         other_working_bands.push(row.get::<_, i64>(0)?);
                     }
                 }
+
+                let headers = crate::work_board_header_graph::installed(&tx, &scope)?;
+                let mut header_seeds = std::collections::BTreeSet::new();
+                if headers {
+                    let mut stmt = tx.prepare("SELECT node_id FROM nodes WHERE scope_kind=?1 AND artifact_id=?2 AND branch=?3 AND ((version_start>?4 AND version_start<?5) OR (version_end>?4 AND version_end<?5)) UNION SELECT from_id FROM edges WHERE scope_kind=?1 AND artifact_id=?2 AND branch=?3 AND ((version_start>?4 AND version_start<?5) OR (version_end>?4 AND version_end<?5)) UNION SELECT to_id FROM edges WHERE scope_kind=?1 AND artifact_id=?2 AND branch=?3 AND ((version_start>?4 AND version_start<?5) OR (version_end>?4 AND version_end<?5))")?;
+                    let mut rows = stmt.query((scope_kind, artifact_id, branch, band_scale, next_scale))?;
+                    while let Some(row) = rows.next()? {
+                        let text: String = row.get(0)?;
+                        header_seeds.insert(serde_json::from_value::<NodeId>(serde_json::Value::String(text))
+                            .map_err(|e| SqliteError::CorruptRow(e.to_string()))?);
+                    }
+                }
+                let header_roots = if headers {
+                    crate::work_board_header_graph::roots(&tx, &scope, &header_seeds)?
+                } else {
+                    std::collections::BTreeSet::new()
+                };
 
                 // RE-STAMP open working rows of band N to committed(N+1). The
                 // `version_start > band_scale AND < next_scale` interval selects exactly
@@ -519,6 +536,13 @@ impl SqliteStorage {
                     ),
                 )?;
 
+                if headers {
+                    let ids: Vec<_> = header_seeds.iter().cloned().collect();
+                    let receipt_changed = crate::work_metadata::prune_closed_targets_changed(
+                        &tx, scope_kind, artifact_id, branch, &ids,
+                    )?;
+                    crate::work_board_header_graph::finish(&tx, &scope, header_roots, &header_seeds, receipt_changed, aliases.as_ref(), publication)?;
+                }
                 bump_mutation_epoch(&tx, &req.artifact)?;
                 tx.commit()?;
                 Ok(PromoteReport {

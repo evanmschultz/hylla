@@ -44,6 +44,7 @@ import {
   MATCH_MARK,
   type MatchMark,
   NO_FILTER,
+  openQuestions,
   viewBoard,
 } from "./boardView";
 import { type Box, ghostBox } from "./cardDrag";
@@ -129,10 +130,8 @@ function StepCard({
   mark?: MatchMark;
   onOpenCard?: OpenCard;
 }): ReactElement {
-  const comments = card.comments.length;
-  const openQuestions = card.questions.filter(
-    (q) => q.answers.length === 0,
-  ).length;
+  const comments = card.header?.comment_count ?? card.comments.length;
+  const openCount = openQuestions(card);
   const authorId = useId();
   return (
     <button
@@ -161,12 +160,9 @@ function StepCard({
             {comments}c
           </Badge>
         )}
-        {openQuestions > 0 && (
-          <Badge
-            variant="secondary"
-            aria-label={`${openQuestions} open questions`}
-          >
-            {openQuestions}?
+        {openCount > 0 && (
+          <Badge variant="secondary" aria-label={`${openCount} open questions`}>
+            {openCount}?
           </Badge>
         )}
       </span>
@@ -264,7 +260,7 @@ function cardMarks(
   return {
     pinned: card.pinned === true,
     mark,
-    open: card.questions.filter((q) => q.answers.length === 0).length,
+    open: openQuestions(card),
     files: attachmentCount(card),
     kind,
     colour: card.colour ?? null,

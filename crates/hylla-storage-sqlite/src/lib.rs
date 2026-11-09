@@ -18,6 +18,8 @@ pub mod artifact_mutation;
 #[cfg(test)]
 mod baseline_tests;
 mod board_embedding_settings;
+mod board_header_settings;
+pub use board_header_settings::BoardHeaderSettings;
 mod conn;
 pub mod contention;
 pub mod cursor;
@@ -35,6 +37,8 @@ pub mod search;
 pub mod snapshot_time;
 mod text;
 pub mod vector;
+mod work_board_header_graph;
+pub mod work_board_headers;
 mod work_embedding_jobs;
 pub use board_embedding_settings::{BoardEmbeddingPublicationError, BoardEmbeddingSettings};
 pub use work_embedding_jobs::BoardEmbeddingPublication;
@@ -291,6 +295,14 @@ impl std::error::Error for BackendError {
 /// impl below.
 #[derive(Debug, Error)]
 pub enum SqliteError {
+    #[error("addressed board headers require the settings participant")]
+    BoardHeaderFenceRequired,
+    #[error("board header settings participant is already associated")]
+    BoardHeaderSettingsAlreadyAssociated,
+    #[error("invalid board aliases: {0}")]
+    BoardHeaderAliases(String),
+    #[error("board header paired operation failed: {0}")]
+    BoardHeaderPair(String),
     /// Durable Work job ownership was refused.
     #[error(transparent)]
     WorkEmbeddingJob(#[from] hylla_storage::WorkEmbeddingJobError),
@@ -1321,6 +1333,7 @@ impl From<SqliteError> for hylla_storage::StorageError {
 #[derive(Clone)]
 pub struct SqliteStorage {
     pub(crate) conn: Conn,
+    pub(crate) board_header_settings: Arc<OnceLock<BoardHeaderSettings>>,
     /// Reader high-water aggregates only, not all SQL or write-side checks.
     reader_high_water_queries: Arc<AtomicU64>,
     reader_payload_rows: Arc<AtomicU64>,
@@ -1390,6 +1403,7 @@ impl SqliteStorage {
     pub async fn open_in_memory() -> Result<Self, SqliteError> {
         Ok(Self {
             conn: Conn::open_in_memory().await?,
+            board_header_settings: Arc::new(OnceLock::new()),
             embedding_dim: Arc::new(OnceLock::new()),
             reader_high_water_queries: Arc::new(AtomicU64::new(0)),
             reader_payload_rows: Arc::new(AtomicU64::new(0)),
@@ -1415,6 +1429,7 @@ impl SqliteStorage {
     pub async fn open_local(path: impl AsRef<Path>) -> Result<Self, SqliteError> {
         Ok(Self {
             conn: Conn::open_local(path).await?,
+            board_header_settings: Arc::new(OnceLock::new()),
             embedding_dim: Arc::new(OnceLock::new()),
             reader_high_water_queries: Arc::new(AtomicU64::new(0)),
             reader_payload_rows: Arc::new(AtomicU64::new(0)),
@@ -1434,6 +1449,7 @@ impl SqliteStorage {
     pub async fn open_read_only(path: impl AsRef<Path>) -> Result<Self, SqliteError> {
         Ok(Self {
             conn: Conn::open_read_only(path).await?,
+            board_header_settings: Arc::new(OnceLock::new()),
             embedding_dim: Arc::new(OnceLock::new()),
             reader_high_water_queries: Arc::new(AtomicU64::new(0)),
             reader_payload_rows: Arc::new(AtomicU64::new(0)),
@@ -2167,6 +2183,47 @@ impl Storage for SqliteStorage {
         scope: &Scope,
     ) -> Result<Vec<hylla_storage::WorkNoticeMetadata>, StorageError> {
         SqliteStorage::work_notices_metadata(self, scope)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn work_board_header_feed(
+        &self,
+        scope: &Scope,
+        after_revision: Option<i64>,
+    ) -> Result<hylla_storage::WorkBoardHeaderFeed, StorageError> {
+        SqliteStorage::work_board_header_feed(self, scope, after_revision)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn work_board_header_feed_with_runs(
+        &self,
+        scope: &Scope,
+        after_revision: Option<i64>,
+        runs_revision: Option<i64>,
+    ) -> Result<hylla_storage::WorkBoardHeaderFeed, StorageError> {
+        let participant = self
+            .board_header_settings
+            .get()
+            .ok_or(SqliteError::BoardHeaderFenceRequired)?;
+        participant
+            .header_feed_with_runs(
+                self.conn.publication_seam(),
+                scope.clone(),
+                after_revision,
+                runs_revision,
+            )
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn work_board_header_capture(
+        &self,
+        scope: &Scope,
+        card: &NodeId,
+    ) -> Result<hylla_storage::WorkBoardHeaderCapture, StorageError> {
+        SqliteStorage::work_board_header_capture(self, scope, card)
             .await
             .map_err(StorageError::from)
     }

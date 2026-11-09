@@ -313,8 +313,10 @@ pub fn router(state: RouterState) -> Router {
         .route("/kanban_board", get(kanban_board_route))
         .route("/kanban_board_mark", get(kanban_board_mark_route))
         .route("/kanban_card", get(kanban_card_route))
+        .route("/kanban_card_detail", post(kanban_card_detail_route))
         .route("/card_viewed", post(card_viewed_route))
         .route("/kanban_board_since", post(kanban_board_since_route))
+        .route("/kanban_board_headers", post(kanban_board_headers_route))
         .route("/kanban_archived", post(kanban_archived_route))
         .route("/board_sync_settings", get(board_sync_settings_route))
         .route("/board_search", post(board_search_route))
@@ -647,6 +649,36 @@ async fn kanban_card_route(
 ) -> Result<Json<crate::dto::KanbanCardRead>, SettingsHttpError> {
     Ok(Json(
         crate::work_board::kanban_card_now(&state.work, &state.settings, &q.id).await?,
+    ))
+}
+
+/// `POST /kanban_card_detail`: trusted person detail, or a payload-free match.
+async fn kanban_card_detail_route(
+    State(state): State<RouterState>,
+    WireJson(request): WireJson<crate::dto::KanbanCardDetailRequest>,
+) -> Result<Json<crate::dto::KanbanCardDetailResponse>, SettingsHttpError> {
+    match crate::work_board::kanban_card_detail(&state.work, &state.settings, &request).await {
+        Ok(response) => Ok(Json(response)),
+        Err(error @ KanbanBoardError::DetailChanged { .. }) => {
+            Err(SettingsHttpError::Conflict(error.to_string()))
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// `POST /kanban_board_headers`: indexed header changes, without card detail.
+async fn kanban_board_headers_route(
+    State(state): State<RouterState>,
+    WireJson(request): WireJson<crate::dto::KanbanBoardHeadersRequest>,
+) -> Result<Json<crate::dto::KanbanBoardHeaders>, SettingsHttpError> {
+    Ok(Json(
+        crate::board_sync::kanban_board_headers(
+            &state.work,
+            &state.settings,
+            state.board_person.as_ref(),
+            &request,
+        )
+        .await?,
     ))
 }
 
@@ -1878,6 +1910,9 @@ impl From<KanbanBoardError> for SettingsHttpError {
     fn from(e: KanbanBoardError) -> Self {
         match e {
             KanbanBoardError::Settings(e) => SettingsHttpError::Settings(e),
+            error @ KanbanBoardError::DetailChanged { .. } => {
+                SettingsHttpError::Conflict(error.to_string())
+            }
             KanbanBoardError::NotACard { .. }
             | KanbanBoardError::BadCursor { .. }
             | KanbanBoardError::BadSince { .. } => SettingsHttpError::Bad(e.to_string()),

@@ -79,6 +79,12 @@ impl From<Fault> for SqliteError {
             Fault::Driver(source) => Self::from(source),
             Fault::TransactionLeftOpen => Self::TransactionLeftOpen,
             Fault::OperationNeverRan => Self::OperationNeverRan,
+            fault @ (Fault::DatabaseIdentityUnavailable | Fault::DatabaseIdentityIo { .. }) => {
+                Self::Backend(BackendError {
+                    code: None,
+                    source: Box::new(fault),
+                })
+            }
         }
     }
 }

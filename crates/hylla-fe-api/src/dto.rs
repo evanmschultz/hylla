@@ -1552,6 +1552,111 @@ pub struct KanbanCardRead {
     pub free_card: Option<KanbanFreeCard>,
 }
 
+/// Conditional detail is separate from the header list contract.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KanbanCardDetailRequest {
+    pub id: String,
+    #[serde(default)]
+    pub if_none_match: Option<String>,
+}
+
+/// A detail token covers the header's last change and the settings overlay.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum KanbanCardDetailResponse {
+    Unchanged {
+        token: String,
+    },
+    Missing,
+    Fresh {
+        token: String,
+        detail: Box<KanbanCardRead>,
+    },
+}
+
+/// A card list entry. Sequence numbers count writes, never packed snapshots.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanBoardHeader {
+    pub id: String,
+    pub title: Option<String>,
+    pub step_key: Option<String>,
+    pub run_id: Option<String>,
+    pub column: Option<String>,
+    pub parent: Option<String>,
+    pub author: String,
+    pub version: String,
+    pub pinned: bool,
+    pub manual_order_key: Option<i64>,
+    pub manual_order_seq: Option<i64>,
+    pub activity_seq: i64,
+    pub created_seq: i64,
+    pub topped_seq: i64,
+    pub updated_seq: i64,
+    pub touched_seq: i64,
+    pub kind: Option<String>,
+    pub colour: Option<String>,
+    pub archived: bool,
+    pub comment_count: i64,
+    pub open_question_count: i64,
+    pub last_other_comment_seq: Option<i64>,
+    pub last_open_question_seq: Option<i64>,
+    pub attachment_count: i64,
+    pub unreceived_count: i64,
+    pub last_change: i64,
+}
+
+/// Header cursors use the metadata clock, which also advances on receipts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KanbanBoardHeaderCursor {
+    pub store_id: String,
+    pub revision: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs_revision: Option<i64>,
+}
+
+/// No cursor asks for all current headers, including archived cards.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KanbanBoardHeadersRequest {
+    #[serde(default)]
+    pub cursor: Option<KanbanBoardHeaderCursor>,
+}
+
+/// A settings decision already recorded but not yet written to the graph.
+/// Replace the whole overlay on each reply; never persist it into held headers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanBoardHeaderOverlay {
+    pub id: String,
+    /// Only free cards take this column. Run cards keep their graph column.
+    pub column: Option<String>,
+    /// Subtract from the stored open count while this overlay is present.
+    pub answered_question_count: i64,
+}
+
+/// An indexed header delta and fresh settings declarations, without thread data.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanBoardHeaders {
+    /// A reset replaces the reader's entire header map.
+    pub reset: bool,
+    pub cursor: KanbanBoardHeaderCursor,
+    /// Complete replacement when present; omission preserves the held runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs: Option<Vec<KanbanRun>>,
+    pub at: i64,
+    pub headers: Vec<KanbanBoardHeader>,
+    pub removed: Vec<String>,
+    /// Complete replacement, also sent when the graph has not changed. Apply
+    /// moves in this order, to the top of the destination's pinned/unpinned group.
+    pub settings_overlay: Vec<KanbanBoardHeaderOverlay>,
+    pub columns: Vec<KanbanColumn>,
+    pub recipients_default: Vec<String>,
+    pub looks: KanbanBoardLooks,
+    pub people: KanbanBoardPeople,
+    pub person: Option<String>,
+}
+
 /// The fingerprints of the board's declarations a reader holds. Each one that
 /// differs from the desktop's comes back whole; one the reader does not hold
 /// (`None`, or a column it has no order for) differs from every value.

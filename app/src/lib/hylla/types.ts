@@ -916,6 +916,10 @@ export interface KanbanRun {
 
 /** One card at its current column — mirror of `hylla_fe_api::KanbanCard`. */
 export interface KanbanCard {
+  /** List counts remain authoritative even while an older detail is shown. */
+  header?: KanbanBoardHeader;
+  /** Empty thread arrays on a header projection mean not loaded, never no entries. */
+  header_only?: boolean;
   /** Work-graph node id. */
   id: string;
   run_id: string;
@@ -1766,6 +1770,10 @@ export interface BoardDeliverySettings {
 
 /** One card tied to no run — mirror of `hylla_fe_api::KanbanFreeCard`. */
 export interface KanbanFreeCard {
+  /** List counts remain authoritative even while an older detail is shown. */
+  header?: KanbanBoardHeader;
+  /** Empty body and thread arrays mean not loaded, never empty detail. */
+  header_only?: boolean;
   /** Work-graph node id. */
   id: string;
   title: string;
@@ -1841,6 +1849,71 @@ export interface KanbanFreeCard {
    */
   parent?: string;
 }
+
+export interface KanbanBoardHeader {
+  id: string;
+  title: string | null;
+  step_key: string | null;
+  run_id: string | null;
+  column: string | null;
+  parent: string | null;
+  author: string;
+  version: string;
+  pinned: boolean;
+  manual_order_key: number | null;
+  manual_order_seq: number | null;
+  activity_seq: number;
+  created_seq: number;
+  topped_seq: number;
+  updated_seq: number;
+  touched_seq: number;
+  kind: string | null;
+  colour: string | null;
+  archived: boolean;
+  comment_count: number;
+  last_other_comment_seq: number | null;
+  open_question_count: number;
+  last_open_question_seq: number | null;
+  attachment_count: number;
+  unreceived_count: number;
+  last_change: number;
+}
+
+export interface KanbanBoardHeaderCursor {
+  store_id: string;
+  revision: number;
+  runs_revision?: number;
+}
+export interface KanbanBoardHeadersRequest {
+  cursor?: KanbanBoardHeaderCursor | null;
+}
+export interface KanbanBoardHeaderOverlay {
+  id: string;
+  column: string | null;
+  answered_question_count: number;
+}
+export interface KanbanBoardHeaders {
+  reset: boolean;
+  cursor: KanbanBoardHeaderCursor;
+  runs?: KanbanRun[];
+  at: number;
+  headers: KanbanBoardHeader[];
+  removed: string[];
+  settings_overlay: KanbanBoardHeaderOverlay[];
+  columns: KanbanColumn[];
+  recipients_default: string[];
+  looks: KanbanBoardLooks;
+  people: KanbanBoardPeople;
+  person: string | null;
+}
+export interface KanbanCardDetailRequest {
+  id: string;
+  if_none_match?: string | null;
+}
+export type KanbanCardDetailResponse =
+  | { status: "unchanged"; token: string }
+  | { status: "missing" }
+  | { status: "fresh"; token: string; detail: KanbanCardRead };
 
 /** The fingerprints of the board's declarations a reader holds. */
 export interface KanbanBoardHeld {

@@ -37,10 +37,12 @@ async fn world(files: &[(&str, &[u8])]) -> World {
     let settings = SettingsDb::open_in_memory().await.expect("settings");
     let storage = SqliteStorage::open_in_memory().await.expect("open");
     // As every surface that writes opens it: each writer stored by id.
-    let work = WorkGraph::from_storage(std::sync::Arc::new(storage))
+    let work = WorkGraph::from_sqlite(std::sync::Arc::new(storage))
         .await
         .expect("schema")
-        .with_author_ids(settings.clone());
+        .with_author_ids(settings.clone())
+        .await
+        .expect("associate author settings");
     settings
         .seed_default_attachment_limits()
         .await

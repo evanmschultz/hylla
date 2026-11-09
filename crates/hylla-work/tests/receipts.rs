@@ -42,7 +42,10 @@ async fn empty_receipt_batch_does_not_resolve_a_corrupt_writer_id() {
         .expect("malformed writer id");
     let work = open(&dir).await;
     let on = card(&work, "empty-corrupt-author", &[]).await;
-    let work = work.with_author_ids(settings);
+    let work = work
+        .with_author_ids(settings)
+        .await
+        .expect("associate author settings");
     let mark = work.high_water().await.expect("mark");
     let revision = work.metadata_revision().await.expect("revision");
     for stage in [ReceiptStage::Delivered, ReceiptStage::Received] {

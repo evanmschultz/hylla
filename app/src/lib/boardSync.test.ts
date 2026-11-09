@@ -1,12 +1,139 @@
 import type {
   KanbanBoard,
   KanbanBoardChanges,
+  KanbanBoardHeader,
+  KanbanBoardHeaders,
   KanbanReceipt,
 } from "@/lib/hylla";
 import { describe, expect, it } from "vitest";
 import vectors from "./board-sync-vectors.json";
-import { applyChanges, boardDigest, boardOf, digestOf } from "./boardSync";
+import {
+  applyHeaders,
+  applyChanges,
+  boardDigest,
+  boardOf,
+  digestOf,
+} from "./boardSync";
 import { wholeChanges } from "./boardSync.test-support";
+
+function header(id: string, activity_seq = 1): KanbanBoardHeader {
+  return {
+    id,
+    title: id,
+    step_key: null,
+    run_id: null,
+    column: "todo",
+    parent: null,
+    author: "orch",
+    version: "v1",
+    pinned: false,
+    manual_order_key: null,
+    manual_order_seq: null,
+    activity_seq,
+    created_seq: 1,
+    topped_seq: 1,
+    updated_seq: activity_seq,
+    touched_seq: activity_seq,
+    kind: null,
+    colour: null,
+    archived: false,
+    comment_count: 3,
+    open_question_count: 2,
+    attachment_count: 4,
+    unreceived_count: 1,
+    last_other_comment_seq: activity_seq,
+    last_open_question_seq: activity_seq,
+    last_change: activity_seq,
+  };
+}
+function headers(
+  headers: KanbanBoardHeader[],
+  reset = true,
+): KanbanBoardHeaders {
+  return {
+    reset,
+    headers,
+    cursor: { store_id: "s", revision: 1 },
+    at: 1,
+    removed: [],
+    settings_overlay: [],
+    columns: [{ name: "todo", position: 0 }],
+    recipients_default: [],
+    looks: {
+      archived_lane_shown: false,
+      card_kinds: [],
+      entry_labels: [],
+      colours: [],
+    },
+    people: { participants: [], sessions: [], aliases: {} },
+    person: null,
+  };
+}
+
+describe("header copies", () => {
+  it("replaces current runs, preserves omitted runs, and drops foreign stale runs", () => {
+    const initial = headers([]);
+    initial.cursor.runs_revision = 1;
+    initial.runs = [
+      { id: "orphan", run_id: "decoded/run", workflow: "before" },
+    ];
+    const first = applyHeaders(null, initial);
+    expect(first.runs).toEqual(initial.runs);
+    const unchanged = applyHeaders(first, headers([], false));
+    expect(unchanged.runs).toEqual(initial.runs);
+    const rewritten = headers([], false);
+    rewritten.cursor.runs_revision = 2;
+    rewritten.runs = [{ ...initial.runs[0], workflow: "after" }];
+    const next = applyHeaders(unchanged, rewritten);
+    expect(next.runs).toEqual(rewritten.runs);
+    const deleted = headers([], false);
+    deleted.runs = [];
+    expect(applyHeaders(next, deleted).runs).toEqual([]);
+    const foreign = headers([]);
+    foreign.cursor.store_id = "foreign";
+    expect(applyHeaders(next, foreign).runs).toEqual([]);
+  });
+  it("merges zero and one changed headers without thread identities", () => {
+    const first = applyHeaders(null, headers([header("a"), header("b")]));
+    const zero = applyHeaders(first, headers([], false));
+    expect(Object.keys(zero.headers!)).toEqual(["a", "b"]);
+    const one = applyHeaders(
+      zero,
+      headers([{ ...header("a", 2), comment_count: 4 }], false),
+    );
+    expect(one.free.a.header?.comment_count).toBe(4);
+    expect(one.free.b.header?.comment_count).toBe(3);
+    expect(one.free.a.comments).toEqual([]);
+    expect(one.free.a.header_only).toBe(true);
+  });
+  it("computes dense positions and expires manual order on activity", () => {
+    const a = { ...header("a", 2), manual_order_key: 0, manual_order_seq: 2 };
+    const first = applyHeaders(
+      null,
+      headers([a, header("b", 3), { ...header("p"), pinned: true }]),
+    );
+    expect(first.orders.todo).toEqual(["p", "a", "b"]);
+    expect(boardOf(first).free_cards.map((c) => c.position)).toEqual([1, 2, 0]);
+    const next = applyHeaders(
+      first,
+      headers([{ ...a, activity_seq: 4 }], false),
+    );
+    expect(next.orders.todo).toEqual(["p", "a", "b"]);
+  });
+  it("replaces overlays without persisting them into graph headers", () => {
+    const reply = headers([header("a")]);
+    reply.settings_overlay = [
+      { id: "a", column: "done", answered_question_count: 1 },
+    ];
+    const first = applyHeaders(null, reply);
+    expect(first.free.a.column).toBe("done");
+    expect(first.free.a.header?.open_question_count).toBe(1);
+    expect(first.headers?.a.column).toBe("todo");
+    const next = applyHeaders(first, headers([], false));
+    expect(next.free.a.column).toBe("todo");
+    expect(next.free.a.header?.open_question_count).toBe(2);
+  });
+});
 
 describe("the test desktop's board answers", () => {
   // `board-sync-vectors.json` is the real desktop's whole board and its first

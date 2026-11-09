@@ -12200,14 +12200,21 @@ mod tests {
         .await
         .unwrap();
         let settings = hylla_settings::SettingsDb::open_in_memory().await.unwrap();
-        let bound = server(Some(work.with_author_ids(settings.clone())), None)
-            .await
-            .with_settings(settings.clone())
-            .with_board_channel(crate::board_channel::BoardChannel::new(
-                std::time::Duration::from_secs(1),
-                Author::new("unregistered-builder").unwrap(),
-                None,
-            ));
+        let bound = server(
+            Some(
+                work.with_author_ids(settings.clone())
+                    .await
+                    .expect("associate author settings"),
+            ),
+            None,
+        )
+        .await
+        .with_settings(settings.clone())
+        .with_board_channel(crate::board_channel::BoardChannel::new(
+            std::time::Duration::from_secs(1),
+            Author::new("unregistered-builder").unwrap(),
+            None,
+        ));
         assert!(settings.board_authors().await.unwrap().is_empty());
         let err = bound
             .run_card_archive(

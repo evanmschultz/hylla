@@ -1,30 +1,10 @@
 /**
- * The one reader of the board for everything in the app that shows it: the
- * board page and the desktop's notices. The desktop is the only truth, and the
- * board is loaded lazily from it:
- *
- * - It polls the board's mark, two small reads, at the cadence the desktop's
- *   `board.sync` declares. Only when the mark moved does it ask for what
- *   changed since the copy it holds (`kanbanBoardSince`), so after the first
- *   light list only changes cross.
- * - Every answer carries the desktop's digest of the board. A copy whose own
- *   digest differs is never trusted: the board is read whole instead, and the
- *   mismatch is said at WARN.
- * - The list is light: threads' texts are read only for the cards a view
- *   holds open (`hold`), and read again when one of them changes.
- * - Where a {@link BoardCopyStore} is given (the phone, as its owner
- *   declares), the last matched copy is saved, and shown on the next start
- *   marked `stale` until it matches the desktop again.
+ * Shared header reader for board views and notices. The server cursor owns
+ * reset and delta decisions. Detail is fetched only on demand, conditionally,
+ * and stays cached when a view closes so reopening never clears shown text.
  */
 
-import {
-  applyChanges,
-  askOf,
-  type BoardCopy,
-  boardOf,
-  digestOf,
-  withReceiptMetadata,
-} from "@/lib/boardSync";
+import { applyHeaders, type BoardCopy, boardOf } from "@/lib/boardSync";
 import type {
   HyllaClient,
   KanbanBoard,
@@ -99,7 +79,9 @@ type WholeCard = KanbanFreeCard | KanbanCard;
 
 /** Which state of a card a read holds: a board card's version, a run card's last write. */
 function stamp(c: WholeCard): string {
-  return "version" in c ? `version ${c.version}` : `write ${c.updated_seq}`;
+  return c.header
+    ? `header ${c.header.last_change}`
+    : `write ${c.touched_seq ?? c.updated_seq}`;
 }
 
 function message(err: unknown): string {
@@ -113,6 +95,12 @@ function message(err: unknown): string {
  * those are compared too.
  */
 function readsDifferently(was: WholeCard, now: WholeCard): boolean {
+  if (was.header || now.header)
+    return (
+      stamp(was) !== stamp(now) ||
+      was.column !== now.column ||
+      was.header?.open_question_count !== now.header?.open_question_count
+    );
   const answers = (c: WholeCard): string =>
     c.questions.map((q) => `${q.id}:${q.answers.length}`).join(",");
   // A run's card carries no body of its own.
@@ -126,7 +114,7 @@ function readsDifferently(was: WholeCard, now: WholeCard): boolean {
 }
 
 /** The read every board view needs, which a desktop built before it lacks. */
-export const BOARD_SINCE_CMD = "hylla_kanban_board_since";
+export const BOARD_SINCE_CMD = "hylla_kanban_board_headers";
 
 /**
  * Why a board read failed, in words that say what to do. A desktop that does
@@ -164,7 +152,7 @@ export class BoardReader {
   /** The copy the board is built from; null until the first read or load. */
   private copy: BoardCopy | null = null;
   /** The mark read before the copy held now, so a write after it shows. */
-  private mark: string | null = null;
+  private readonly detailTokens = new Map<string, string>();
   private running: Promise<Outcome> | null = null;
   /** A read was asked for while one ran, which may predate the change. */
   private forceAgain = false;
@@ -248,6 +236,8 @@ export class BoardReader {
    */
   hold(id: string): () => void {
     this.held.set(id, (this.held.get(id) ?? 0) + 1);
+    if (this.copy !== null && this.whole.has(id))
+      this.publish({ ...this.state, board: this.shown(this.copy) });
     void this.readWhole(id);
     let let_go = false;
     return () => {
@@ -257,7 +247,6 @@ export class BoardReader {
       if (n > 0) this.held.set(id, n);
       else {
         this.held.delete(id);
-        this.whole.delete(id);
         this.wholeFailed.delete(id);
       }
     };
@@ -312,36 +301,36 @@ export class BoardReader {
     if (this.whole.size === 0) return board;
     const lay = <T extends WholeCard>(c: T): T => {
       const w = this.whole.get(c.id) as T | undefined;
-      if (w === undefined) return c;
-      if (
-        stamp(w) === stamp(c) &&
-        !(
-          w.touched_seq !== undefined &&
-          c.touched_seq !== undefined &&
-          w.touched_seq !== c.touched_seq
-        )
-      )
-        return copy.receiptMetadata === undefined
-          ? { ...w, position: c.position }
-          : withReceiptMetadata(
-              { ...w, position: c.position },
-              copy.receiptMetadata,
-            );
-      const retained = {
-        ...c,
-        questions: w.questions,
-        comments: w.comments,
-        thread_held: w.thread_held,
-        thread_stale: true,
+      if (w === undefined || !this.held.has(c.id)) return c;
+      return {
+        ...w,
+        header: c.header,
+        position: c.position,
+        column: c.column,
+        updated_seq: c.updated_seq,
+        touched_seq: c.touched_seq,
+        topped_seq: c.topped_seq,
+        ...("title" in c
+          ? {
+              title: c.title,
+              version: c.version,
+              pinned: c.pinned,
+              kind: c.kind,
+              colour: c.colour,
+              archived: c.archived,
+              parent: c.parent,
+            }
+          : {}),
+        header_only: false,
+        thread_held: true,
+        thread_stale: readsDifferently(w, c),
       };
-      return copy.receiptMetadata === undefined
-        ? retained
-        : withReceiptMetadata(retained, copy.receiptMetadata);
     };
     return {
       ...board,
       free_cards: board.free_cards.map(lay),
       cards: board.cards.map(lay),
+      archived_cards: board.archived_cards?.map(lay),
     };
   }
 
@@ -354,12 +343,43 @@ export class BoardReader {
     const asked = (this.wholeAsked.get(id) ?? 0) + 1;
     this.wholeAsked.set(id, asked);
     this.wholeFailed.delete(id);
+    const header =
+      this.copy?.free[id]?.header ?? this.copy?.runCards[id]?.header;
     try {
-      const read = await this.client.kanbanCard(id);
-      const card = read.free_card ?? read.card;
-      if (!this.held.has(id) || this.wholeAsked.get(id) !== asked) return;
-      if (card === null) this.whole.delete(id);
-      else this.whole.set(id, card);
+      const read = await this.client.kanbanCardDetail({
+        id,
+        if_none_match: this.detailTokens.get(id) ?? null,
+      });
+      if (this.wholeAsked.get(id) !== asked) return;
+      if (read.status === "missing") {
+        this.whole.delete(id);
+        this.detailTokens.delete(id);
+        if (this.copy !== null) {
+          delete this.copy.free[id];
+          delete this.copy.runCards[id];
+          if (this.copy.headers !== undefined) delete this.copy.headers[id];
+        }
+      } else if (read.status === "fresh") {
+        const card = read.detail.free_card ?? read.detail.card;
+        if (card === null) {
+          this.whole.delete(id);
+          this.detailTokens.delete(id);
+        } else {
+          if (
+            header !== undefined &&
+            (("version" in card && card.version !== header.version) ||
+              (card.touched_seq !== undefined &&
+                card.touched_seq !== header.touched_seq))
+          )
+            throw new Error("Card detail does not match the requested header.");
+          this.whole.set(id, { ...card, header, header_only: false });
+          this.detailTokens.set(id, read.token);
+        }
+      } else {
+        if (!this.whole.has(id))
+          throw new Error("Unchanged detail has no cached card.");
+        this.detailTokens.set(id, read.token);
+      }
       if (this.copy !== null) {
         this.publish({ ...this.state, board: this.shown(this.copy) });
       }
@@ -429,40 +449,31 @@ export class BoardReader {
 
   /** The copy after the changes since it, checked against the desktop. */
   private async caughtUp(copy: BoardCopy | null): Promise<BoardCopy> {
-    const changes = await this.client.kanbanBoardSince(askOf(copy));
-    const next = applyChanges(copy, changes);
-    if (digestOf(next) === changes.ids_digest) return next;
-    console.warn(
-      `board: the copy held (as of write ${copy?.at ?? 0}) does not match the desktop's board at write ${changes.at}; reading the board whole`,
-    );
-    const again = await this.client.kanbanBoardSince(askOf(null));
-    const whole = applyChanges(null, again);
-    if (digestOf(whole) !== again.ids_digest) {
-      throw new Error(
-        `The board read whole does not match the desktop's own digest of it (write ${again.at}).`,
-      );
-    }
-    return whole;
+    const reply = await this.client.kanbanBoardHeaders({
+      cursor: copy?.headerCursor ?? null,
+    });
+    return applyHeaders(copy, reply);
   }
 
-  private async pass(force: boolean): Promise<Outcome> {
+  private async pass(_force: boolean): Promise<Outcome> {
     await this.loadSaved();
     await this.declared();
     try {
-      // The mark first: a write landing between it and the read is in the
-      // read, and the next poll's mark differs, so it is read again.
-      const { mark } = await this.client.kanbanBoardMark();
-      const matched = this.copy !== null && !this.state.stale;
-      if (!force && matched && mark === this.mark) {
-        for (const id of this.wholeFailed) void this.readWhole(id);
-        if (this.state.error !== this.declError)
-          this.publish({ ...this.state, error: this.declError });
-        return { ok: true };
-      }
       const before = this.copy;
       const next = await this.caughtUp(this.copy);
       this.copy = next;
-      this.mark = mark;
+      if (before !== null && before.storeId !== next.storeId) {
+        this.whole.clear();
+        this.detailTokens.clear();
+        for (const [id, asked] of this.wholeAsked)
+          this.wholeAsked.set(id, asked + 1);
+      }
+      for (const id of this.whole.keys()) {
+        if (next.free[id] === undefined && next.runCards[id] === undefined) {
+          this.whole.delete(id);
+          this.detailTokens.delete(id);
+        }
+      }
       // A held card that changed is read whole again; until it arrives the
       // thread shown is the one read before.
       for (const id of this.held.keys()) {
@@ -486,7 +497,14 @@ export class BoardReader {
         stale: false,
         savedAt,
       });
-      for (const heard of [...readHeard]) heard();
+      if (
+        before?.headerCursor?.revision !== next.headerCursor?.revision ||
+        before?.headerCursor?.store_id !== next.headerCursor?.store_id ||
+        JSON.stringify(before?.headerReply?.settings_overlay) !==
+          JSON.stringify(next.headerReply?.settings_overlay)
+      ) {
+        for (const heard of [...readHeard]) heard();
+      }
       if (this.store !== null) {
         this.store.save(next, savedAt).then(
           () => {

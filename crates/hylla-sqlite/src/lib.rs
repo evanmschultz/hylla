@@ -80,6 +80,34 @@ pub enum Fault {
     /// came, so none of it ran.
     #[error("the runtime shut down before the database operation ran; nothing was read or written")]
     OperationNeverRan,
+
+    /// Without a driver-reported identity, association cannot be checked safely.
+    #[error("SQLite did not expose the database file identity")]
+    DatabaseIdentityUnavailable,
+
+    /// File association must use a real canonical path, not a guessed filename.
+    #[error("could not resolve the SQLite database file identity: {0}")]
+    DatabaseIdentityIo(#[source] std::io::Error),
+}
+
+/// A token comparable only on the same connection or its clones.
+/// External commits and local row writes invalidate separate counters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChangeToken {
+    data_version: i64,
+    total_changes: u64,
+}
+
+/// Sample inside the caller's connection turn and retry/fencing policy.
+/// Keep the observation only after its dependent reads or repairs succeed.
+///
+/// # Errors
+/// Returns the driver's error if the data-version query fails.
+pub fn change_token(conn: &Connection) -> rusqlite::Result<ChangeToken> {
+    Ok(ChangeToken {
+        data_version: conn.pragma_query_value(None, "data_version", |row| row.get(0))?,
+        total_changes: conn.total_changes(),
+    })
 }
 
 /// One store's connection. Clones share the connection and its turn order.
@@ -87,6 +115,7 @@ pub enum Fault {
 pub struct Conn {
     gate: Arc<Mutex<Connection>>,
     timing: Arc<OperationTiming>,
+    canonical_file: Option<Arc<std::path::PathBuf>>,
 }
 
 /// Admission failures stay separate from existing single-connection faults.
@@ -180,7 +209,9 @@ impl Conn {
     /// than the file, such as a scalar function.
     ///
     /// # Errors
-    /// [`Fault::Driver`] if SQLite refuses the open, or
+    /// [`Fault::Driver`] if SQLite refuses the open;
+    /// [`Fault::DatabaseIdentityUnavailable`] or [`Fault::DatabaseIdentityIo`]
+    /// if its file identity cannot be established;
     /// [`Fault::OperationNeverRan`] if the runtime shut down first.
     pub async fn open<F>(open: F) -> Result<Self, Fault>
     where
@@ -192,13 +223,40 @@ impl Conn {
             // choosing. A store waits only as long as its host DECLARED, so an
             // undeclared one must not wait at all.
             conn.busy_timeout(Duration::ZERO)?;
-            Ok::<_, Fault>(conn)
+            let canonical_file = match conn.path() {
+                Some("") => None,
+                Some(path) => Some(Arc::new(
+                    std::fs::canonicalize(path).map_err(Fault::DatabaseIdentityIo)?,
+                )),
+                None => return Err(Fault::DatabaseIdentityUnavailable),
+            };
+            Ok::<_, Fault>((conn, canonical_file))
         }))
         .await?;
         Ok(Self {
-            gate: Arc::new(Mutex::new(conn)),
+            gate: Arc::new(Mutex::new(conn.0)),
             timing: Arc::new(OperationTiming::default()),
+            canonical_file: conn.1,
         })
+    }
+
+    /// The real database file recorded at open, absent for memory or temporary stores.
+    #[must_use]
+    pub fn canonical_file(&self) -> Option<&std::path::Path> {
+        self.canonical_file
+            .as_deref()
+            .map(std::path::PathBuf::as_path)
+    }
+
+    /// File-backed handles share a source by canonical path; anonymous stores
+    /// share a source only when they share the same connection gate.
+    #[must_use]
+    pub fn same_source(&self, other: &Self) -> bool {
+        match (self.canonical_file(), other.canonical_file()) {
+            (Some(left), Some(right)) => left == right,
+            (None, None) => Arc::ptr_eq(&self.gate, &other.gate),
+            _ => false,
+        }
     }
 
     /// Holds both gates for one synchronous operation, in caller-specified order.
@@ -410,9 +468,17 @@ impl Conn {
     /// A store over a connection the test built, in whatever state it left it.
     #[must_use]
     pub fn from_connection(conn: Connection) -> Self {
+        let canonical_file = match conn.path() {
+            Some("") => None,
+            Some(path) => Some(Arc::new(
+                std::fs::canonicalize(path).expect("raw fixture database path must resolve"),
+            )),
+            None => panic!("raw fixture database identity is unavailable"),
+        };
         Self {
             gate: Arc::new(Mutex::new(conn)),
             timing: Arc::new(OperationTiming::default()),
+            canonical_file,
         }
     }
 }
@@ -465,6 +531,99 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+
+    #[tokio::test]
+    async fn change_token_detects_external_and_clone_writes() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("tokens.db");
+        let first_path = path.clone();
+        let first = Conn::open(move || {
+            let conn = Connection::open(first_path)?;
+            conn.execute_batch("CREATE TABLE values_for_token(value TEXT)")?;
+            Ok(conn)
+        })
+        .await
+        .unwrap();
+        let second = Conn::open(move || Connection::open(path)).await.unwrap();
+        let before = first
+            .with_conn(|conn| change_token(conn).map_err(Fault::from))
+            .await
+            .unwrap();
+        assert_eq!(
+            before,
+            first
+                .with_conn(|conn| change_token(conn).map_err(Fault::from))
+                .await
+                .unwrap()
+        );
+        second
+            .with_conn(|conn| {
+                conn.execute("INSERT INTO values_for_token VALUES('external')", [])?;
+                Ok::<_, Fault>(())
+            })
+            .await
+            .unwrap();
+        let external = first
+            .with_conn(|conn| change_token(conn).map_err(Fault::from))
+            .await
+            .unwrap();
+        assert_ne!(before, external);
+        let clone = first.clone();
+        clone
+            .with_conn(|conn| {
+                conn.execute("INSERT INTO values_for_token VALUES('local')", [])?;
+                Ok::<_, Fault>(())
+            })
+            .await
+            .unwrap();
+        let local = first
+            .with_conn(|conn| change_token(conn).map_err(Fault::from))
+            .await
+            .unwrap();
+        assert_eq!(external.data_version, local.data_version);
+        assert_ne!(external.total_changes, local.total_changes);
+        assert_eq!(
+            local,
+            clone
+                .with_conn(|conn| change_token(conn).map_err(Fault::from))
+                .await
+                .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn database_source_uses_canonical_file_or_shared_memory_gate() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("settings.db");
+        let first_path = path.clone();
+        let first = Conn::open(move || Connection::open(first_path))
+            .await
+            .unwrap();
+        let second = Conn::open(move || Connection::open(path)).await.unwrap();
+        let other_path = dir.path().join("other.db");
+        let other = Conn::open(move || Connection::open(other_path))
+            .await
+            .unwrap();
+        assert!(first.same_source(&second));
+        assert!(!first.same_source(&other));
+        assert_eq!(
+            first.canonical_file(),
+            Some(
+                dir.path()
+                    .join("settings.db")
+                    .canonicalize()
+                    .unwrap()
+                    .as_path()
+            )
+        );
+
+        let memory = Conn::open(Connection::open_in_memory).await.unwrap();
+        let distinct = Conn::open(Connection::open_in_memory).await.unwrap();
+        assert_eq!(memory.canonical_file(), None);
+        assert!(memory.same_source(&memory.clone()));
+        assert!(!memory.same_source(&distinct));
+        assert!(!memory.same_source(&first));
+    }
 
     /// A store's error, as the seam sees one: its own failures, and the
     /// seam's faults arriving through `From`.
@@ -821,6 +980,7 @@ mod tests {
         let store = Conn {
             gate: Arc::new(Mutex::new(conn)),
             timing: Arc::new(OperationTiming::default()),
+            canonical_file: None,
         };
 
         store.with_conn(|conn| insert(conn, "next")).await.unwrap();

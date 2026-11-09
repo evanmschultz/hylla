@@ -315,11 +315,7 @@ pub struct SettingsDb {
 ///
 /// File commits from other connections and writes through this handle each
 /// invalidate it, including a write that restores the previous value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SettingsChangeToken {
-    data_version: i64,
-    total_changes: u64,
-}
+pub use hylla_sqlite::ChangeToken as SettingsChangeToken;
 
 impl SettingsDb {
     /// Samples external commits and this handle's writes in one connection turn.
@@ -344,16 +340,7 @@ impl SettingsDb {
             .with_conn(move |conn| {
                 // Both counters belong to one turn, including a fresh sample
                 // after a refusal. No partial token can leave the retry budget.
-                retry::run_in_turn_with_lock_retry(
-                    || {
-                        Ok(SettingsChangeToken {
-                            data_version: conn
-                                .pragma_query_value(None, "data_version", |row| row.get(0))?,
-                            total_changes: conn.total_changes(),
-                        })
-                    },
-                    on_retry,
-                )
+                retry::run_in_turn_with_lock_retry(|| hylla_sqlite::change_token(conn), on_retry)
             })
             .await
     }

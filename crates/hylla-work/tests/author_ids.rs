@@ -49,6 +49,8 @@ impl Files {
             .await
             .expect("work.db")
             .with_author_ids(self.settings().await)
+            .await
+            .expect("associate author settings")
     }
 
     /// A handle that looks up nothing: what it reads is what the row holds.

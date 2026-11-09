@@ -486,6 +486,17 @@ pub async fn hylla_kanban_board_since(
     .map_err(|e| e.to_string())
 }
 
+/// Header deltas keep the list separate from selected-card detail.
+#[tauri::command]
+pub async fn hylla_kanban_board_headers(
+    state: State<'_, HyllaState>,
+    request: hylla_fe_api::KanbanBoardHeadersRequest,
+) -> Result<hylla_fe_api::KanbanBoardHeaders, String> {
+    hylla_fe_api::board_sync::kanban_board_headers(
+        state.work(), state.settings(), Some(state.card_answer().developer()), &request,
+    ).await.map_err(|e| e.to_string())
+}
+
 /// The Tauri leg of the devserver's `POST /kanban_archived`: one page of the
 /// Archived lane, read only when the lane is opened.
 #[tauri::command]
@@ -579,6 +590,16 @@ pub async fn hylla_board_search_settings_set(
         settings,
     )
     .await?)
+}
+
+/// Conditional detail keeps an opened card current without rereading its thread.
+#[tauri::command]
+pub async fn hylla_kanban_card_detail(
+    state: State<'_, HyllaState>,
+    request: hylla_fe_api::KanbanCardDetailRequest,
+) -> Result<hylla_fe_api::KanbanCardDetailResponse, String> {
+    hylla_fe_api::kanban_card_detail(state.work(), state.settings(), &request)
+        .await.map_err(|e| e.to_string())
 }
 
 /// The Tauri leg of the devserver's `GET /kanban_card`: one card as the board

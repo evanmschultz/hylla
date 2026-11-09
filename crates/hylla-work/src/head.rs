@@ -24,6 +24,19 @@ use crate::Reader;
 #[path = "head/receipt_tests.rs"]
 mod receipt_tests;
 
+impl WorkGraph {
+    /// Captures only this card's header and current invalidation clocks.
+    pub async fn board_header_capture(
+        &self,
+        card: &NodeId,
+    ) -> Result<hylla_storage::WorkBoardHeaderCapture, WorkError> {
+        Ok(self
+            .storage
+            .work_board_header_capture(&self.scope, card)
+            .await?)
+    }
+}
+
 type QuestionWordResult = Result<(Option<String>, String), Arc<WorkError>>;
 
 /// Item lookups share the capture's order without converting unrelated receipts.
@@ -1050,6 +1063,35 @@ fn facts_error(error: StorageError) -> WorkError {
 }
 
 impl WorkGraph {
+    /// Current board headers changed after a metadata revision, without graph bodies.
+    ///
+    /// # Errors
+    /// Storage failure or a revision outside this store's range.
+    pub async fn board_header_feed(
+        &self,
+        after: Option<i64>,
+    ) -> Result<hylla_storage::WorkBoardHeaderFeed, WorkError> {
+        Ok(self
+            .storage
+            .work_board_header_feed(&self.scope, after)
+            .await?)
+    }
+
+    /// Captures header changes and conditional current runs under one storage snapshot.
+    ///
+    /// # Errors
+    /// Storage failure or an invalid metadata cursor.
+    pub async fn board_header_feed_with_runs(
+        &self,
+        after: Option<i64>,
+        runs_revision: Option<i64>,
+    ) -> Result<hylla_storage::WorkBoardHeaderFeed, WorkError> {
+        Ok(self
+            .storage
+            .work_board_header_feed_with_runs(&self.scope, after, runs_revision)
+            .await?)
+    }
+
     /// A file-change token comparable only on this graph's persistent reader.
     ///
     /// `None` means storage was supplied through the port or has no separate

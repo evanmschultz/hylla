@@ -136,6 +136,12 @@ impl From<rusqlite::Error> for SettingsError {
 /// Everything a `settings.db` repo call can fail with.
 #[derive(Debug, Error)]
 pub enum SettingsError {
+    /// Alias writes must update board delivery summaries through their owner.
+    #[error("setting {key:?} requires the coordinated board_aliases_set entry point")]
+    CoordinatedBoardAliasesRequired {
+        /// The protected setting key.
+        key: String,
+    },
     /// `prompt_get(group, node_type, action)` found no row. There is
     /// deliberately NO generic fallback template (HYLLA.md §1: "missing type =
     /// fail-loud"), so a miss is a hard, typed error carrying the exact lookup
@@ -870,7 +876,8 @@ impl SettingsError {
             | Self::UnknownLagomAsset { .. }
             | Self::InvalidBoardSearch { .. }
             | Self::InvalidBoardDeclaration { .. } => true,
-            Self::LagomAssetInUse { .. }
+            Self::CoordinatedBoardAliasesRequired { .. }
+            | Self::LagomAssetInUse { .. }
             | Self::UnknownBoardDeclaration { .. }
             | Self::BoardDeclarationInUse { .. }
             | Self::PromptNotFound { .. }

@@ -14,7 +14,7 @@
 import { sharedBoardReader } from "@/lib/boardReader";
 import type { KanbanBoard } from "@/lib/hylla";
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { countCommentsOnce, openOn, useSeenQuestions } from "./seen";
+import { countCommentsOnce, unseenIdsOn, useSeenQuestions } from "./seen";
 
 let cleared: ReadonlySet<string> = new Set();
 const listeners = new Set<() => void>();
@@ -35,7 +35,7 @@ function unseenIds(
 ): Map<string, string[]> {
   const out = new Map<string, string[]>();
   for (const card of [...board.cards, ...board.free_cards]) {
-    const ids = openOn(card).filter((id) => !seen.has(id));
+    const ids = unseenIdsOn(card, seen);
     if (ids.length > 0) out.set(card.id, ids);
   }
   return out;

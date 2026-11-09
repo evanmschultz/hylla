@@ -407,7 +407,11 @@ enum PlacementCase {
 
 async fn placement_authors(prior: &str, mover: &str, case: PlacementCase) {
     let mut s = stores().await;
-    s.work = s.work.with_author_ids(s.settings.clone());
+    s.work = s
+        .work
+        .with_author_ids(s.settings.clone())
+        .await
+        .expect("associate author settings");
     let board = Board::new(&s.work, &s.settings);
     let prior = Author::new(prior).expect("prior author");
     let mover = Author::new(mover).expect("mover");

@@ -509,9 +509,7 @@ export default function KanbanPage({
   useEffect(() => {
     if (board === null) return;
     dropAnsweredQuestions(board);
-    forgetClosed(
-      new Set([...board.cards, ...board.free_cards].flatMap(openOn)),
-    );
+    forgetClosed([...board.cards, ...board.free_cards]);
   }, [board]);
   const boardCards = board?.free_cards.length ?? 0;
   // A shown Archived lane holding cards is the only way back to them.

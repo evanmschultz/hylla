@@ -81,6 +81,9 @@ pub enum KanbanBoardError {
         "No board sync setting (`board.sync`) is declared, so Hylla will not guess how often a board view checks for changes or how large an Archived lane page is. Restart Hylla to seed it, or declare it."
     )]
     BoardSyncUndeclared,
+    /// The detail changed while its independently pinned pieces were read.
+    #[error("card {id} changed while it was read; request its detail again")]
+    DetailChanged { id: String },
     /// Work-graph failure.
     #[error(transparent)]
     Work(#[from] WorkError),
@@ -524,6 +527,68 @@ pub async fn kanban_card_now(
         name_tagged_free(card, &names);
     }
     Ok(read)
+}
+
+/// Conditional detail for the trusted person surface, including private columns.
+/// A racing write refuses the response instead of labeling newer detail with an old token.
+pub async fn kanban_card_detail(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    request: &crate::dto::KanbanCardDetailRequest,
+) -> Result<crate::dto::KanbanCardDetailResponse, KanbanBoardError> {
+    use crate::dto::KanbanCardDetailResponse as Response;
+    let id = crate::parse_node_id(&request.id).map_err(|_| KanbanBoardError::NotACard {
+        id: request.id.clone(),
+    })?;
+    if WorkNodeKind::of_id(&id) != Some(WorkNodeKind::Card) {
+        return Err(KanbanBoardError::NotACard {
+            id: request.id.clone(),
+        });
+    }
+    let before = work.board_header_capture(&id).await?;
+    let Some(header) = before.header.as_ref().filter(|header| !header.deleted) else {
+        // Match the existing detail surface's missing/non-card distinction.
+        return match work.node_version_at(&id, before.graph_pin).await {
+            Ok(node) if node.node.kind != WorkNodeKind::Card => Err(KanbanBoardError::NotACard {
+                id: request.id.clone(),
+            }),
+            Ok(_) if before.header.is_none() => Err(corrupt(&id, "current card has no header")),
+            Ok(_) | Err(WorkError::Storage(StorageError::NodeNotFound { .. })) => {
+                Ok(Response::Missing)
+            }
+            Err(error) => Err(error.into()),
+        };
+    };
+    // Existence/type precede matching. Person detail permits all private columns,
+    // unlike agent delivery; this token grants no authority on an agent surface.
+    let token = hylla_model::BoardEmbeddingIdentity::from_public_fields(BTreeMap::from([
+        ("domain".into(), "hylla.work.card.detail.v1".into()),
+        ("store".into(), before.store_id.clone()),
+        ("card".into(), id.to_string()),
+        ("header".into(), header.last_change.to_string()),
+        ("version".into(), header.card_version.clone()),
+        // Stages and other recipients can change without changing outstanding count.
+        ("metadata".into(), before.revision.to_string()),
+        ("settings".into(), before.settings_digest.clone()),
+    ]))
+    .declaration_digest();
+    if request.if_none_match.as_deref() == Some(token.as_str()) {
+        return Ok(Response::Unchanged { token });
+    }
+    let detail = kanban_card_now(work, settings, &request.id).await?;
+    let after = work.board_header_capture(&id).await?;
+    if before != after {
+        return Err(KanbanBoardError::DetailChanged {
+            id: request.id.clone(),
+        });
+    }
+    if detail.card.is_none() && detail.free_card.is_none() {
+        return Ok(Response::Missing);
+    }
+    Ok(Response::Fresh {
+        token,
+        detail: Box::new(detail),
+    })
 }
 
 /// How far `item` has got with each of its recipients, in the order recorded.
@@ -1863,6 +1928,29 @@ impl BoardView {
 }
 
 /// Every run `head` holds, by node id, with its escaped key.
+pub(crate) fn header_runs(
+    rows: Vec<(NodeId, String, String)>,
+) -> Result<Vec<KanbanRun>, KanbanBoardError> {
+    #[derive(serde::Deserialize)]
+    struct RunPayload {
+        body: String,
+    }
+    rows.into_iter()
+        .map(|(id, key, payload)| {
+            let payload: RunPayload =
+                serde_json::from_str(&payload).map_err(|e| KanbanBoardError::Corrupt {
+                    id: id.to_string(),
+                    reason: format!("run payload: {e}"),
+                })?;
+            Ok(KanbanRun {
+                run_id: unescape(&id, &key)?,
+                id: id.to_string(),
+                workflow: payload.body,
+            })
+        })
+        .collect()
+}
+
 fn runs_in(head: &WorkHead) -> Result<BTreeMap<NodeId, (String, KanbanRun)>, KanbanBoardError> {
     let mut runs = BTreeMap::new();
     for id in head.ids_of(WorkNodeKind::Run) {
@@ -2929,6 +3017,247 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+
+    async fn conditional_fixture() -> (WorkGraph, SettingsDb, SqliteStorage, WorkNode) {
+        let settings = SettingsDb::open_in_memory().await.unwrap();
+        let storage = SqliteStorage::open_in_memory()
+            .await
+            .unwrap()
+            .with_board_header_settings(settings.board_header_participant())
+            .unwrap();
+        let work = WorkGraph::from_storage(std::sync::Arc::new(storage.clone()))
+            .await
+            .unwrap();
+        let columns = hylla_work::board_columns(&settings)
+            .await
+            .unwrap()
+            .declared()
+            .unwrap();
+        let mut new = free_card("conditional");
+        new.column = "running".into();
+        let card = work.create_card(new, &columns).await.unwrap();
+        (work, settings, storage, card)
+    }
+
+    async fn conditional(
+        work: &WorkGraph,
+        settings: &SettingsDb,
+        id: &NodeId,
+        token: Option<String>,
+    ) -> crate::dto::KanbanCardDetailResponse {
+        kanban_card_detail(
+            work,
+            settings,
+            &crate::dto::KanbanCardDetailRequest {
+                id: id.to_string(),
+                if_none_match: token,
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    fn fresh_token(response: crate::dto::KanbanCardDetailResponse) -> String {
+        match response {
+            crate::dto::KanbanCardDetailResponse::Fresh { token, .. } => token,
+            other => panic!("expected fresh detail, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn conditional_match_reads_no_payload_and_missing_stays_distinct() {
+        use crate::dto::KanbanCardDetailResponse as R;
+        let (work, settings, storage, card) = conditional_fixture().await;
+        let token = fresh_token(conditional(&work, &settings, &card.id, None).await);
+        let before = storage.reader_payload_row_count();
+        assert!(matches!(
+            conditional(&work, &settings, &card.id, Some(token)).await,
+            R::Unchanged { .. }
+        ));
+        assert_eq!(storage.reader_payload_row_count(), before);
+        let missing = work.id_for(WorkNodeKind::Card, "missing-detail").unwrap();
+        assert_eq!(
+            conditional(&work, &settings, &missing, None).await,
+            R::Missing
+        );
+        assert!(
+            kanban_card_detail(
+                &work,
+                &settings,
+                &crate::dto::KanbanCardDetailRequest {
+                    id: work
+                        .id_for(WorkNodeKind::Comment, "not-card")
+                        .unwrap()
+                        .to_string(),
+                    if_none_match: None,
+                }
+            )
+            .await
+            .is_err()
+        );
+        work.delete_card_seen(&card, &BTreeSet::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            conditional(&work, &settings, &card.id, None).await,
+            R::Missing
+        );
+    }
+
+    #[tokio::test]
+    async fn conditional_comment_refreshes_same_card_uuid_without_other_payloads() {
+        let (work, settings, storage, card) = conditional_fixture().await;
+        let token = fresh_token(conditional(&work, &settings, &card.id, None).await);
+        work.create(
+            node(WorkNodeKind::Comment, "conditional-comment", "new words"),
+            &[(WorkEdgeKind::On, card.id.clone())],
+        )
+        .await
+        .unwrap();
+        let changed =
+            fresh_token(conditional(&work, &settings, &card.id, Some(token.clone())).await);
+        assert_ne!(changed, token);
+        let first = storage.reader_payload_row_count();
+        let _ = conditional(&work, &settings, &card.id, None).await;
+        let selected_cost = storage.reader_payload_row_count() - first;
+        // A separate card is not allowed to change the selected detail's payload cost.
+        let columns = hylla_work::board_columns(&settings)
+            .await
+            .unwrap()
+            .declared()
+            .unwrap();
+        let mut new = free_card("unrelated-detail");
+        new.column = "running".into();
+        work.create_card(new, &columns).await.unwrap();
+        let before = storage.reader_payload_row_count();
+        let _ = conditional(&work, &settings, &card.id, Some(token)).await;
+        assert_eq!(
+            storage.reader_payload_row_count() - before,
+            selected_cost,
+            "another card must not hydrate"
+        );
+        assert_eq!(work.node(&card.id).await.unwrap().uuid, card.uuid);
+    }
+
+    #[tokio::test]
+    async fn conditional_receipt_stage_invalidates_without_graph_or_count_change() {
+        use hylla_storage::{WorkReceiptMetadata, WorkReceiptStage};
+        let (work, settings, storage, card) = conditional_fixture().await;
+        let token = fresh_token(conditional(&work, &settings, &card.id, None).await);
+        let pin = work.high_water().await.unwrap();
+        let before = work.board_header_capture(&card.id).await.unwrap();
+        let part = |s: &str| {
+            s.replace('%', "%25")
+                .replace('/', "%2F")
+                .replace('.', "%2E")
+        };
+        let id: NodeId = serde_json::from_value(serde_json::Value::String(format!(
+            "hylla.work@main/receipt/{}.board-test.delivered",
+            part(card.id.as_str())
+        )))
+        .unwrap();
+        let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").unwrap());
+        storage
+            .write_work_receipt_metadata(
+                &scope,
+                &[WorkReceiptMetadata {
+                    id,
+                    uuid: "00000000-0000-4000-8000-000000000001".into(),
+                    item: card.id.clone(),
+                    recipient: "board-test".into(),
+                    stage: WorkReceiptStage::Delivered,
+                    author_id: None,
+                    at: "2026-11-08T00:00:00Z".into(),
+                }],
+            )
+            .await
+            .unwrap();
+        assert_eq!(work.high_water().await.unwrap(), pin);
+        let after = work.board_header_capture(&card.id).await.unwrap();
+        assert_eq!(
+            before.header.as_ref().unwrap().unreceived_count,
+            after.header.as_ref().unwrap().unreceived_count
+        );
+        assert_ne!(
+            fresh_token(conditional(&work, &settings, &card.id, Some(token.clone())).await),
+            token
+        );
+    }
+
+    #[tokio::test]
+    async fn conditional_settings_decision_transition_invalidates_without_graph_write() {
+        use hylla_settings::{RowChange, SettingsChangeSet, SettingsDecision, SqlValue};
+        let (work, settings, _, card) = conditional_fixture().await;
+        let mut cascade = hylla_config::Cascade::new();
+        cascade
+            .push(hylla_config::Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML).unwrap());
+        let limits = hylla_work::WorkLimits::resolve(&cascade).unwrap();
+        let changes = SettingsChangeSet {
+            rows: vec![RowChange {
+                table: "settings".into(),
+                key: BTreeMap::from([("key".into(), SqlValue::Text("conditional.example".into()))]),
+                before: None,
+                after: Some(BTreeMap::from([
+                    ("key".into(), SqlValue::Text("conditional.example".into())),
+                    ("value".into(), SqlValue::Text("true".into())),
+                ])),
+            }],
+        };
+        let question = work
+            .ask_settings(
+                &card.id,
+                hylla_work::NewQuestion {
+                    key: "conditional-request".into(),
+                    author: Author::new("board-test").unwrap(),
+                    title: "Change setting?".into(),
+                    body: "Please decide".into(),
+                    refs: Vec::new(),
+                    to: Vec::new(),
+                    terminal: None,
+                },
+                hylla_work::AskedChange {
+                    reason: None,
+                    calls: Vec::new(),
+                    changes: changes.clone(),
+                },
+                &limits,
+            )
+            .await
+            .unwrap();
+        let token = fresh_token(conditional(&work, &settings, &card.id, None).await);
+        let pin = work.high_water().await.unwrap();
+        settings
+            .settings_request_decide(
+                question.id.as_str(),
+                SettingsDecision::Deny {
+                    comment: Some("Keep it".into()),
+                },
+                &changes,
+            )
+            .await
+            .unwrap();
+        assert_eq!(work.high_water().await.unwrap(), pin);
+        let response = conditional(&work, &settings, &card.id, Some(token.clone())).await;
+        match response {
+            crate::dto::KanbanCardDetailResponse::Fresh {
+                token: next,
+                detail,
+            } => {
+                assert_ne!(next, token);
+                let question = &detail.free_card.unwrap().questions[0];
+                assert_eq!(question.answers.len(), 1);
+                assert_eq!(
+                    question.answers[0]
+                        .settings_decision
+                        .as_ref()
+                        .unwrap()
+                        .approved,
+                    false
+                );
+            }
+            other => panic!("decision must refresh: {other:?}"),
+        }
+    }
 
     /// A refusal names an item in the board's word, with the article it takes.
     #[test]

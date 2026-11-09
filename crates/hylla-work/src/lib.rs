@@ -1601,6 +1601,11 @@ pub enum WorkError {
     /// These records must use the current metadata write path.
     #[error("{kind:?} is metadata, not a graph node")]
     MetadataOnlyKind { kind: WorkNodeKind },
+    /// The supplied storage port cannot associate the settings connection.
+    #[error(
+        "board author settings require a concrete WorkGraph-owned SQLite handle; supplied storage exposes no settings association capability"
+    )]
+    AuthorSettingsAssociationUnsupported,
     /// An author name was blank.
     #[error("work node author must not be empty")]
     EmptyAuthor,
@@ -2358,7 +2363,7 @@ fn branch_key(branch: &str) -> String {
 /// The key of `column`'s order node: the column name as one key segment,
 /// escaped as a branch is, behind a prefix so no name reads as `.` or `..`.
 fn order_key(column: &str) -> String {
-    format!("column-{}", branch_key(column))
+    hylla_model::work_order_key(column)
 }
 
 fn refuse_padded(name: &str) -> Result<(), WorkError> {
@@ -2816,8 +2821,8 @@ pub struct WorkGraph {
     /// long a card write re-reads a column other cards keep landing in.
     /// `None` for storage handed in whole, which declared nothing here.
     lock: Option<WriteContention>,
-    /// The adapter `storage` is, when this graph opened `work.db` itself, for
-    /// what only a file can answer: whether it holds a vector index yet.
+    /// The retained concrete adapter enables settings association and adapter
+    /// diagnostics without reopening or inspecting a storage trait object.
     file: Option<Arc<SqliteStorage>>,
     // One corrupt generation must not make every channel tick scan receipt history.
     receipt_projection_failure: Arc<tokio::sync::Mutex<Option<ReceiptProjectionFailure>>>,
@@ -2976,7 +2981,11 @@ impl WorkGraph {
         dim: NonZeroU32,
     ) -> Result<Self, WorkError> {
         let path = self.path.as_deref().ok_or(WorkError::VectorsNeedAFile)?;
-        let storage = Arc::new(open_sqlite_at(path, cascade).await?);
+        let mut storage = open_sqlite_at(path, cascade).await?;
+        if let Some(owner) = &self.file {
+            storage = storage.share_board_header_settings_from(owner);
+        }
+        let storage = Arc::new(storage);
         storage
             .configure_embedding_dim(dim)
             .map_err(StorageError::from)?;
@@ -3007,7 +3016,11 @@ impl WorkGraph {
         dim: NonZeroU32,
     ) -> Result<Self, WorkError> {
         let path = self.path.as_deref().ok_or(WorkError::VectorsNeedAFile)?;
-        let storage = Arc::new(open_sqlite_at(path, cascade).await?);
+        let mut storage = open_sqlite_at(path, cascade).await?;
+        if let Some(owner) = &self.file {
+            storage = storage.share_board_header_settings_from(owner);
+        }
+        let storage = Arc::new(storage);
         self.over_held_index(storage, dim).await
     }
 
@@ -3020,9 +3033,12 @@ impl WorkGraph {
     /// As [`reading_vectors`](Self::reading_vectors).
     pub(crate) async fn trying_vectors(&self, dim: NonZeroU32) -> Result<Self, WorkError> {
         let path = self.path.as_deref().ok_or(WorkError::VectorsNeedAFile)?;
-        let storage = SqliteStorage::open_local(path.as_std_path())
+        let mut storage = SqliteStorage::open_local(path.as_std_path())
             .await
             .map_err(StorageError::from)?;
+        if let Some(owner) = &self.file {
+            storage = storage.share_board_header_settings_from(owner);
+        }
         // One attempt with no in-statement wait: the try is the whole point,
         // so there is nothing here a declaration could tune.
         let once = WriteContention::new(
@@ -3077,12 +3093,31 @@ impl WorkGraph {
         })
     }
 
-    /// The same graph, writing each writer's id from `settings`: every node
-    /// written from then on stores the id its writer's name means.
-    #[must_use]
-    pub fn with_author_ids(mut self, settings: hylla_settings::SettingsDb) -> Self {
+    /// The same graph, writing each writer's id from `settings` and fencing
+    /// addressed header publication against that settings connection.
+    ///
+    /// # Errors
+    /// [`WorkError::AuthorSettingsAssociationUnsupported`] for supplied storage
+    /// without a concrete association capability; storage association or repair failure.
+    pub async fn with_author_ids(
+        mut self,
+        settings: hylla_settings::SettingsDb,
+    ) -> Result<Self, WorkError> {
+        let file = self
+            .file
+            .as_ref()
+            .ok_or(WorkError::AuthorSettingsAssociationUnsupported)?;
+        let associated = file
+            .as_ref()
+            .clone()
+            .with_board_header_settings(settings.board_header_participant())
+            .map_err(StorageError::from)?;
+        associated
+            .ensure_board_header_metadata()
+            .await
+            .map_err(StorageError::from)?;
         self.author_ids = Some(settings);
-        self
+        Ok(self)
     }
 
     /// `author` known by the id its name means now: through an alias, a
@@ -3115,6 +3150,36 @@ impl WorkGraph {
             node.author = self.identified(node.author.clone()).await?;
         }
         Ok(())
+    }
+
+    /// Shares this exact store and its settings association, locks and failure
+    /// observations. No schema work or second connection is needed.
+    #[must_use]
+    pub fn same_storage(&self) -> Self {
+        Self {
+            storage: Arc::clone(&self.storage),
+            artifact: self.artifact.clone(),
+            scope: self.scope.clone(),
+            hylla_data: self.hylla_data.clone(),
+            path: self.path.clone(),
+            author_ids: self.author_ids.clone(),
+            lock: self.lock,
+            file: self.file.clone(),
+            receipt_projection_failure: Arc::clone(&self.receipt_projection_failure),
+            addressed_projection_failure: Arc::clone(&self.addressed_projection_failure),
+        }
+    }
+
+    /// Retains an owned SQLite adapter so author settings can use its actual
+    /// connection, including when the store has no database file.
+    ///
+    /// # Errors
+    /// Schema or receipt projection failure.
+    pub async fn from_sqlite(storage: Arc<SqliteStorage>) -> Result<Self, WorkError> {
+        let mut graph = Self::from_storage(Arc::clone(&storage) as Arc<dyn Storage>).await?;
+        graph.lock = storage.write_contention();
+        graph.file = Some(storage);
+        Ok(graph)
     }
 
     /// Wraps any storage port and ensures its schema.
@@ -7364,6 +7429,50 @@ fn receipt_metadata_value(row: &hylla_storage::WorkReceiptMetadata) -> Receipt {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn concrete_constructor_retains_store_and_same_storage_state() {
+        let storage = Arc::new(SqliteStorage::open_in_memory().await.unwrap());
+        let settings = hylla_settings::SettingsDb::open_in_memory().await.unwrap();
+        let graph = WorkGraph::from_sqlite(Arc::clone(&storage))
+            .await
+            .unwrap()
+            .with_author_ids(settings.clone())
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(graph.file.as_ref().unwrap(), &storage));
+        let shared = graph.same_storage();
+        assert!(Arc::ptr_eq(&graph.storage, &shared.storage));
+        assert!(Arc::ptr_eq(
+            graph.file.as_ref().unwrap(),
+            shared.file.as_ref().unwrap()
+        ));
+        assert!(Arc::ptr_eq(
+            &graph.receipt_projection_failure,
+            &shared.receipt_projection_failure
+        ));
+        assert!(Arc::ptr_eq(
+            &graph.addressed_projection_failure,
+            &shared.addressed_projection_failure
+        ));
+        assert_eq!(graph.path, shared.path);
+        assert_eq!(graph.hylla_data, shared.hylla_data);
+        assert!(shared.author_ids.is_some());
+        let shared = shared.with_author_ids(settings).await.unwrap();
+        let different = hylla_settings::SettingsDb::open_in_memory().await.unwrap();
+        assert!(shared.with_author_ids(different).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn trait_constructor_refuses_author_settings_without_concrete_handle() {
+        let storage = Arc::new(SqliteStorage::open_in_memory().await.unwrap());
+        let graph = WorkGraph::from_storage(storage).await.unwrap();
+        let settings = hylla_settings::SettingsDb::open_in_memory().await.unwrap();
+        assert!(matches!(
+            graph.with_author_ids(settings).await,
+            Err(WorkError::AuthorSettingsAssociationUnsupported)
+        ));
+    }
 
     #[tokio::test]
     async fn invalid_metadata_migration_rolls_back_without_losing_legacy_rows() {

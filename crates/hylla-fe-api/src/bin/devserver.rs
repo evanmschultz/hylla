@@ -160,7 +160,7 @@ async fn open_work(dirs: Option<&DataDirs>, cascade: &Cascade) -> Result<WorkGra
         }
         (None, Some(dirs)) => WorkGraph::open(dirs, cascade).await?,
         (None, None) => {
-            WorkGraph::from_storage(Arc::new(SqliteStorage::open_in_memory().await?)).await?
+            WorkGraph::from_sqlite(Arc::new(SqliteStorage::open_in_memory().await?)).await?
         }
     })
 }
@@ -200,13 +200,12 @@ async fn project_unprojected_runs(
     let author = Author::new(PROJECTION_AUTHOR)?;
     for run in &fresh {
         let mut projection = WorkProjection::new(
-            WorkGraph::from_storage(work.storage().clone())
-                .await?
-                .with_lock_policy(work.lock_policy()),
+            work.same_storage(),
             settings.clone(),
             author.clone(),
             run.clone(),
-        );
+        )
+        .await?;
         // `apply` ignores every other run's events.
         for event in &logged.items {
             projection.apply(event).await?;
@@ -792,7 +791,8 @@ async fn main() -> Result<(), BoxError> {
     // Every item written through this host stores its writer's id.
     let work = open_work(dirs.as_ref(), &cascade)
         .await?
-        .with_author_ids(settings.clone());
+        .with_author_ids(settings.clone())
+        .await?;
     if let Some(path) = board_seed::seed_board_arg()? {
         board_seed::seed_board(&work, &settings, &path).await?;
     }
@@ -1022,7 +1022,7 @@ mod tests {
 
         let settings = SettingsDb::open_in_memory().await.expect("settings");
         let emitter = EventEmitter::new(settings.clone(), 16);
-        let work = WorkGraph::from_storage(Arc::new(
+        let work = WorkGraph::from_sqlite(Arc::new(
             SqliteStorage::open_in_memory().await.expect("open"),
         ))
         .await

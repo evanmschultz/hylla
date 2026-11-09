@@ -454,6 +454,8 @@ impl Fixture {
             .await
             .expect("open work graph")
             .with_author_ids(self.settings().await)
+            .await
+            .expect("associate author settings")
     }
 
     /// A handle on `settings.db` opened as every Hylla host opens it, under

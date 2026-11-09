@@ -5795,7 +5795,11 @@ mod tests {
             .seed_default_board_aliases()
             .await
             .expect("aliases");
-        let work = Arc::new(work.with_author_ids(settings.clone()));
+        let work = Arc::new(
+            work.with_author_ids(settings.clone())
+                .await
+                .expect("associate author settings"),
+        );
         let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
         let handed = watcher.poll().await.expect("delivery candidates");
         assert!(handed.iter().any(|event| event.item == on.id));

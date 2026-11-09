@@ -187,7 +187,14 @@ pub(super) async fn prepare_fixture_sized(
         .expect("template utf8 path");
     let work = WorkGraph::open_at(&template_path, cascade)
         .await
-        .expect("open template graph");
+        .expect("open template graph")
+        .with_author_ids(
+            hylla_settings::SettingsDb::open_in_memory()
+                .await
+                .expect("template settings"),
+        )
+        .await
+        .expect("attach template settings");
     let writer = Author::new("writer").expect("author");
     let reader = Author::new(READER).expect("author");
     let declared = DeclaredColumns::new([COLUMN, MOVE_COLUMN]).expect("columns");
@@ -618,7 +625,14 @@ pub async fn settled_board() -> SettledBoard {
     let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8 path");
     let work = WorkGraph::open_at(&path, &cascade)
         .await
-        .expect("open work graph");
+        .expect("open work graph")
+        .with_author_ids(
+            hylla_settings::SettingsDb::open_in_memory()
+                .await
+                .expect("board settings"),
+        )
+        .await
+        .expect("attach board settings");
     let limits = WorkLimits::resolve(&cascade).expect("limits");
     eprintln!(
         "selection fixture phase=open event=complete elapsed={:?}",

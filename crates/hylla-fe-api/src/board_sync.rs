@@ -514,6 +514,167 @@ async fn kanban_board_since_observed(
     })
 }
 
+impl From<hylla_storage::WorkBoardHeader> for crate::dto::KanbanBoardHeader {
+    fn from(header: hylla_storage::WorkBoardHeader) -> Self {
+        Self {
+            id: header.card_id.to_string(),
+            title: header.title,
+            step_key: header.step_key,
+            run_id: header.run_id.map(|id| id.to_string()),
+            column: header.column_name,
+            parent: header.parent_id.map(|id| id.to_string()),
+            author: header.author,
+            version: header.card_version,
+            pinned: header.pinned,
+            manual_order_key: header.manual_order_key,
+            manual_order_seq: header.manual_order_seq.map(write_number),
+            activity_seq: write_number(header.activity_seq),
+            created_seq: write_number(header.created_seq),
+            topped_seq: write_number(header.topped_seq),
+            updated_seq: write_number(header.updated_seq),
+            touched_seq: write_number(header.touched_seq),
+            kind: header.kind,
+            colour: header.colour,
+            archived: header.archived,
+            comment_count: header.comment_count,
+            open_question_count: header.open_question_count,
+            last_other_comment_seq: header.last_other_comment_seq.map(write_number),
+            last_open_question_seq: header.last_open_question_seq.map(write_number),
+            attachment_count: header.attachment_count,
+            unreceived_count: header.unreceived_count,
+            last_change: header.last_change,
+        }
+    }
+}
+
+/// Current headers, or only the indexed changes after a held metadata revision.
+/// Settings are read on every call because their changes need no graph write.
+///
+/// # Errors
+/// A negative revision, malformed pending decision, or store/settings read failure.
+pub async fn kanban_board_headers(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    person: Option<&Author>,
+    request: &crate::dto::KanbanBoardHeadersRequest,
+) -> Result<crate::dto::KanbanBoardHeaders, KanbanBoardError> {
+    use crate::dto::{KanbanBoardHeaderCursor, KanbanBoardHeaderOverlay, KanbanBoardHeaders};
+    use hylla_work::settings_request::DecisionsAhead;
+
+    if let Some(cursor) = &request.cursor
+        && cursor.revision < 0
+    {
+        return Err(KanbanBoardError::BadSince {
+            since: cursor.revision,
+        });
+    }
+    if let Some(runs_revision) = request
+        .cursor
+        .as_ref()
+        .and_then(|cursor| cursor.runs_revision)
+        && runs_revision < 0
+    {
+        return Err(KanbanBoardError::BadSince {
+            since: runs_revision,
+        });
+    }
+    let revision = work.metadata_revision().await?;
+    let mut reset = request
+        .cursor
+        .as_ref()
+        .is_none_or(|cursor| cursor.revision > revision);
+    let after = if reset {
+        None
+    } else {
+        request.cursor.as_ref().map(|c| c.revision)
+    };
+    let held_runs_revision = if reset {
+        None
+    } else {
+        request
+            .cursor
+            .as_ref()
+            .and_then(|cursor| cursor.runs_revision)
+    };
+    let mut feed = work
+        .board_header_feed_with_runs(after, held_runs_revision)
+        .await?;
+    // Identity and the run revision belong to the same captured transaction.
+    let mut store_id = feed.store_id.clone();
+    if !reset
+        && request
+            .cursor
+            .as_ref()
+            .is_some_and(|c| c.store_id != store_id)
+    {
+        reset = true;
+        feed = work.board_header_feed_with_runs(None, None).await?;
+        store_id = feed.store_id.clone();
+    }
+
+    // Only pending settings requests are inspected, never the board's card facts.
+    let pin = work
+        .recipient_items_head_at(Vec::new(), feed.graph_pin)
+        .await?;
+    let ahead = DecisionsAhead::read(work, &pin, settings).await?;
+    let mut settings_overlay = Vec::new();
+    for id in ahead.cards() {
+        let answered_question_count = i64::try_from(
+            ahead
+                .by_question
+                .values()
+                .filter(|decision| decision.card == id)
+                .count(),
+        )
+        .map_err(|e| KanbanBoardError::Corrupt {
+            id: id.to_string(),
+            reason: e.to_string(),
+        })?;
+        settings_overlay.push(KanbanBoardHeaderOverlay {
+            id: id.to_string(),
+            column: ahead.column.clone(),
+            answered_question_count,
+        });
+    }
+    let looks = board_looks(settings).await?;
+    let people = board_people(settings).await?;
+    Ok(KanbanBoardHeaders {
+        reset,
+        cursor: KanbanBoardHeaderCursor {
+            store_id,
+            revision: feed.revision,
+            runs_revision: Some(feed.runs_revision),
+        },
+        runs: feed.runs.map(crate::work_board::header_runs).transpose()?,
+        at: write_number(feed.graph_pin),
+        headers: feed.headers.into_iter().map(Into::into).collect(),
+        removed: if reset {
+            Vec::new()
+        } else {
+            feed.tombstones
+                .into_iter()
+                .map(|header| header.card_id.to_string())
+                .collect()
+        },
+        settings_overlay,
+        columns: declared_columns(settings).await?,
+        recipients_default: default_recipients(settings).await?,
+        looks: KanbanBoardLooks {
+            archived_lane_shown: looks.archived_lane_shown,
+            sub_cards_separate: looks.sub_cards_separate,
+            card_kinds: looks.card_kinds,
+            entry_labels: looks.entry_labels,
+            colours: looks.colours,
+        },
+        people: KanbanBoardPeople {
+            participants: people.participants,
+            sessions: people.sessions,
+            aliases: people.aliases,
+        },
+        person: person.map(|p| p.as_str().to_owned()),
+    })
+}
+
 /// How a board view keeps up, as `board.sync` declares it.
 ///
 /// # Errors

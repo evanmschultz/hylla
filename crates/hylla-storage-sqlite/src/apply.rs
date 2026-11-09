@@ -226,41 +226,51 @@ impl SqliteStorage {
         expected_mutation_epoch: Option<u64>,
     ) -> Result<ApplyReport, SqliteError> {
         let batch_version = prevalidate_apply_batch(&cs)?;
-        self.conn
-            .with_conn(move |conn| {
-                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                let artifact = match &cs.scope {
-                    Scope::Artifact(artifact) => Some(artifact),
-                    Scope::Corpus => None,
+        self.with_header_settings(move |conn, aliases| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let artifact = match &cs.scope {
+                Scope::Artifact(artifact) => Some(artifact),
+                Scope::Corpus => None,
+            };
+            if let Some(artifact) = artifact {
+                reject_applied_checkpoint(&tx, artifact, "apply")?;
+            }
+            if let Some(expected) = expected_mutation_epoch {
+                let actual = match artifact {
+                    Some(artifact) => Some(mutation_epoch_in_transaction(&tx, artifact)?),
+                    None => None,
                 };
-                if let Some(artifact) = artifact {
-                    reject_applied_checkpoint(&tx, artifact, "apply")?;
+                if actual != Some(expected) {
+                    return Err(SqliteError::MutationEpochDrift {
+                        scope: cs.scope.clone(),
+                        expected,
+                        actual,
+                    });
                 }
-                if let Some(expected) = expected_mutation_epoch {
-                    let actual = match artifact {
-                        Some(artifact) => Some(mutation_epoch_in_transaction(&tx, artifact)?),
-                        None => None,
-                    };
-                    if actual != Some(expected) {
-                        return Err(SqliteError::MutationEpochDrift {
-                            scope: cs.scope.clone(),
-                            expected,
-                            actual,
-                        });
-                    }
-                }
-                if landing == Landing::AboveHighWater {
-                    let (scope_kind, artifact_id, branch) = scope_columns(&cs.scope);
-                    reject_stale_landing(&tx, scope_kind, artifact_id, branch, &cs)?;
-                }
-                let report = write_prevalidated_batch(&tx, &cs, batch_version)?;
-                if let Some(artifact) = artifact {
-                    bump_mutation_epoch(&tx, artifact)?;
-                }
-                tx.commit()?;
-                Ok(report)
-            })
-            .await
+            }
+            if landing == Landing::AboveHighWater {
+                let (scope_kind, artifact_id, branch) = scope_columns(&cs.scope);
+                reject_stale_landing(&tx, scope_kind, artifact_id, branch, &cs)?;
+            }
+            let publication = crate::work_board_header_graph::begin_publication(
+                &tx,
+                &cs.scope,
+                aliases.as_ref(),
+            )?;
+            let report = write_prevalidated_batch_with_aliases(
+                &tx,
+                &cs,
+                batch_version,
+                aliases.as_ref(),
+                publication,
+            )?;
+            if let Some(artifact) = artifact {
+                bump_mutation_epoch(&tx, artifact)?;
+            }
+            tx.commit()?;
+            Ok(report)
+        })
+        .await
     }
 
     /// The shared compare-and-set write: applies `cs` only when the selected
@@ -902,22 +912,22 @@ impl SqliteStorage {
         // Every step of an attempt, BEGIN and COMMIT included, is inside the
         // retry: a lock failure anywhere leaves the attempt's outcome unknown.
         let this = self.clone();
-        self.conn
-            .with_conn(move |conn| {
-                this.apply_cas_attempt(
-                    conn,
-                    &cs,
-                    &expect,
-                    batch_version,
-                    CasAttemptOptions {
-                        summary_vector: summary_vector.as_ref(),
-                        landing,
-                        receipt_routes: receipt_routes.as_deref(),
-                        addressed_routes: addressed_routes.as_deref(),
-                    },
-                )
-            })
-            .await
+        self.with_header_settings(move |conn, aliases| {
+            this.apply_cas_attempt(
+                conn,
+                &cs,
+                &expect,
+                batch_version,
+                CasAttemptOptions {
+                    summary_vector: summary_vector.as_ref(),
+                    landing,
+                    receipt_routes: receipt_routes.as_deref(),
+                    addressed_routes: addressed_routes.as_deref(),
+                    header_aliases: aliases.as_ref(),
+                },
+            )
+        })
+        .await
     }
 
     /// One fresh-transaction attempt of [`apply_cas`](Self::apply_cas).
@@ -940,6 +950,7 @@ impl SqliteStorage {
             landing,
             receipt_routes,
             addressed_routes,
+            header_aliases,
         } = options;
         let (scope_kind, artifact_id, branch) = scope_columns(&cs.scope);
         let artifact = match &cs.scope {
@@ -1014,6 +1025,8 @@ impl SqliteStorage {
             }
         }
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let publication =
+            crate::work_board_header_graph::begin_publication(&tx, &cs.scope, header_aliases)?;
         let addressed_projection_ready = addressed_routes.is_some()
             && crate::work_receipts::addressed_state(&tx, scope_kind, artifact_id, branch)?.ready;
         let receipt_projection_ready = receipt_routes.is_some()
@@ -1111,7 +1124,7 @@ impl SqliteStorage {
             )?;
         }
 
-        let write_outcome = write_batch(
+        let write_outcome = write_batch_with_aliases(
             &tx,
             &cs_attempt,
             scope_kind,
@@ -1119,6 +1132,8 @@ impl SqliteStorage {
             branch,
             batch_version,
             true,
+            header_aliases,
+            publication,
         )?;
 
         // After the batch, never before: its own closes are what clear the
@@ -2330,8 +2345,28 @@ pub(crate) fn write_prevalidated_batch(
     cs: &ChangeSet,
     batch_version: Option<Snapshot>,
 ) -> Result<ApplyReport, SqliteError> {
+    write_prevalidated_batch_with_aliases(tx, cs, batch_version, None, None)
+}
+
+fn write_prevalidated_batch_with_aliases(
+    tx: &Connection,
+    cs: &ChangeSet,
+    batch_version: Option<Snapshot>,
+    aliases: Option<&crate::board_header_settings::Aliases>,
+    publication: Option<i64>,
+) -> Result<ApplyReport, SqliteError> {
     let (scope_kind, artifact_id, branch) = scope_columns(&cs.scope);
-    let outcome = write_batch(tx, cs, scope_kind, artifact_id, branch, batch_version, true)?;
+    let outcome = write_batch_with_aliases(
+        tx,
+        cs,
+        scope_kind,
+        artifact_id,
+        branch,
+        batch_version,
+        true,
+        aliases,
+        publication,
+    )?;
     crate::vector::close_retired_embedding_windows(
         tx,
         scope_kind,
@@ -2381,6 +2416,76 @@ fn write_batch(
     batch_version: Option<Snapshot>,
     enforce_non_overlap: bool,
 ) -> Result<BatchWriteOutcome, SqliteError> {
+    write_batch_with_aliases(
+        tx,
+        cs,
+        scope_kind,
+        artifact_id,
+        branch,
+        batch_version,
+        enforce_non_overlap,
+        None,
+        None,
+    )
+}
+
+fn write_batch_with_aliases(
+    tx: &Connection,
+    cs: &ChangeSet,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+    batch_version: Option<Snapshot>,
+    enforce_non_overlap: bool,
+    aliases: Option<&crate::board_header_settings::Aliases>,
+    publication: Option<i64>,
+) -> Result<BatchWriteOutcome, SqliteError> {
+    let headers = enforce_non_overlap && crate::work_board_header_graph::installed(tx, &cs.scope)?;
+    if scope_kind == "artifact"
+        && artifact_id == "hylla.work"
+        && branch == "main"
+        && aliases.is_none()
+    {
+        for node in &cs.nodes {
+            if matches!(
+                node.core.kind.as_str(),
+                "work.card" | "work.comment" | "work.question" | "work.answer"
+            ) {
+                let raw: Option<String> = node.core.content.clone();
+                if let Some(raw) = raw {
+                    let payload: serde_json::Value = serde_json::from_str(&raw)?;
+                    if payload
+                        .get("to")
+                        .and_then(serde_json::Value::as_array)
+                        .is_some_and(|to| !to.is_empty())
+                    {
+                        return Err(SqliteError::BoardHeaderFenceRequired);
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(test)]
+    let header_started = std::time::Instant::now();
+    let header_seeds = if headers {
+        crate::work_board_header_graph::batch_seeds(tx, cs)?
+    } else {
+        BTreeSet::new()
+    };
+    let header_roots = if headers {
+        crate::work_board_header_graph::roots(tx, &cs.scope, &header_seeds)?
+    } else {
+        BTreeSet::new()
+    };
+    #[cfg(test)]
+    if header_seeds.len() > 1_000 {
+        eprintln!(
+            "header write before seeds={} roots={} elapsed={:?}",
+            header_seeds.len(),
+            header_roots.len(),
+            header_started.elapsed()
+        );
+    }
     let mut outcome = BatchWriteOutcome::default();
     let probes = ProbePlan::for_scope(tx, scope_kind, artifact_id, branch, enforce_non_overlap)?;
 
@@ -2447,6 +2552,25 @@ fn write_batch(
         )?;
     }
 
+    if headers {
+        let ids: Vec<_> = header_seeds.iter().cloned().collect();
+        let receipt_changed = crate::work_metadata::prune_closed_targets_changed(
+            tx,
+            scope_kind,
+            artifact_id,
+            branch,
+            &ids,
+        )?;
+        crate::work_board_header_graph::finish(
+            tx,
+            &cs.scope,
+            header_roots,
+            &header_seeds,
+            receipt_changed,
+            aliases,
+            publication,
+        )?;
+    }
     Ok(outcome)
 }
 
@@ -4092,6 +4216,7 @@ struct CasAttemptOptions<'a> {
     landing: Landing,
     receipt_routes: Option<&'a [hylla_storage::WorkReceiptRoute]>,
     addressed_routes: Option<&'a [hylla_storage::WorkAddressedRoute]>,
+    header_aliases: Option<&'a crate::board_header_settings::Aliases>,
 }
 
 /// Where a CAS batch may land relative to what its scope already recorded.

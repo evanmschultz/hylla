@@ -65,6 +65,71 @@ pub enum WorkCardSelection {
     Columns(Vec<String>),
 }
 
+/// A current board card projection. Graph sequence fields use packed snapshots;
+/// `last_change` uses the existing Work metadata revision, not a graph clock.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkBoardHeader {
+    pub uuid: String,
+    pub card_id: NodeId,
+    /// UUID of the current graph card version, used by edit preconditions.
+    pub card_version: String,
+    pub title: Option<String>,
+    pub run_id: Option<NodeId>,
+    pub step_key: Option<String>,
+    pub column_name: Option<String>,
+    pub parent_id: Option<NodeId>,
+    /// The first version's author, not the last editor.
+    pub author: String,
+    pub pinned: bool,
+    pub archived: bool,
+    pub deleted: bool,
+    pub kind: Option<String>,
+    pub colour: Option<String>,
+    pub created_seq: Snapshot,
+    pub topped_seq: Snapshot,
+    pub updated_seq: Snapshot,
+    pub touched_seq: Snapshot,
+    pub activity_seq: Snapshot,
+    /// Usable only while `activity_seq <= manual_order_seq`.
+    pub manual_order_key: Option<i64>,
+    pub manual_order_seq: Option<Snapshot>,
+    pub comment_count: i64,
+    pub open_question_count: i64,
+    /// Latest current comment not written by the developer; card edits are not news.
+    pub last_other_comment_seq: Option<Snapshot>,
+    /// Latest current question with no current answers; answers are not independent news.
+    pub last_open_question_seq: Option<Snapshot>,
+    pub attachment_count: i64,
+    /// Outstanding recipients across card/comments/questions/answers; excludes outcomes.
+    pub unreceived_count: i64,
+    pub last_change: i64,
+}
+
+/// One fully drained current-header delta. Tombstones remain in storage so a
+/// client can remove cards without fetching graph bodies. No server seen state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkBoardHeaderFeed {
+    pub store_id: String,
+    pub graph_pin: Snapshot,
+    pub revision: i64,
+    pub headers: Vec<WorkBoardHeader>,
+    pub tombstones: Vec<WorkBoardHeader>,
+    pub runs_revision: i64,
+    /// Complete current run replacement: (path id, escaped key, stored payload).
+    pub runs: Option<Vec<(NodeId, String, String)>>,
+}
+
+/// One indexed card header and the clocks captured in the same fenced read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkBoardHeaderCapture {
+    pub store_id: String,
+    pub graph_pin: Snapshot,
+    pub revision: i64,
+    pub header: Option<WorkBoardHeader>,
+    /// Settings state, including selected decision values and alias identity.
+    pub settings_digest: String,
+}
+
 /// Metadata about an artifact tracked by storage, separate from the graph
 /// content itself.
 ///
@@ -3036,6 +3101,36 @@ pub trait Storage: Send + Sync {
         &self,
         _scope: &Scope,
     ) -> Result<Vec<crate::WorkNoticeMetadata>, StorageError> {
+        Err(StorageError::WorkReceiptProjectionUnsupported)
+    }
+
+    /// Drains current headers with `last_change > after_revision` through the
+    /// captured metadata revision. `None` requests all retained rows, including
+    /// revision-zero backfill. Future or negative cursors fail, never truncate.
+    async fn work_board_header_feed(
+        &self,
+        _scope: &Scope,
+        _after_revision: Option<i64>,
+    ) -> Result<WorkBoardHeaderFeed, StorageError> {
+        Err(StorageError::WorkReceiptProjectionUnsupported)
+    }
+
+    /// Captures headers and the conditional current-run replacement in one read transaction.
+    async fn work_board_header_feed_with_runs(
+        &self,
+        _scope: &Scope,
+        _after_revision: Option<i64>,
+        _runs_revision: Option<i64>,
+    ) -> Result<WorkBoardHeaderFeed, StorageError> {
+        Err(StorageError::WorkReceiptProjectionUnsupported)
+    }
+
+    /// Reads only the named current header under the settings participant fence.
+    async fn work_board_header_capture(
+        &self,
+        _scope: &Scope,
+        _card: &NodeId,
+    ) -> Result<WorkBoardHeaderCapture, StorageError> {
         Err(StorageError::WorkReceiptProjectionUnsupported)
     }
 

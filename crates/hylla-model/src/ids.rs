@@ -15,6 +15,12 @@ use smol_str::SmolStr;
 
 use crate::artifact::ArtifactRef;
 
+/// One column's manual-order key, with separators escaped before ID construction.
+#[must_use]
+pub fn work_order_key(column: &str) -> String {
+    format!("column-{}", column.replace('%', "%25").replace('/', "%2F"))
+}
+
 /// A stable, hierarchical identifier for a node in the graph.
 ///
 /// Newtype over `SmolStr` (most node IDs are short and this is the hot type

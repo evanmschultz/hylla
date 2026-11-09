@@ -181,15 +181,25 @@ pub(crate) fn prune_closed_targets(
     branch: &str,
     ids: &[hylla_model::NodeId],
 ) -> Result<(), SqliteError> {
-    if ids.is_empty() {
-        return Ok(());
-    }
-    let ids = serde_json::to_string(ids).map_err(|e| corrupt(e.to_string()))?;
-    let removed = conn.execute("DELETE FROM work_current_receipts WHERE scope_kind=?1 AND artifact_id=?2 AND branch=?3 AND item IN (SELECT value FROM json_each(?4)) AND NOT EXISTS(SELECT 1 FROM nodes n WHERE n.scope_kind=?1 AND n.artifact_id=?2 AND n.branch=?3 AND n.node_id=work_current_receipts.item AND n.version_end IS NULL)", (kind,artifact,branch,ids))?;
-    if removed != 0 {
+    if prune_closed_targets_changed(conn, kind, artifact, branch, ids)? {
         bump(conn, kind, artifact, branch)?;
     }
     Ok(())
+}
+
+pub(crate) fn prune_closed_targets_changed(
+    conn: &Connection,
+    kind: &str,
+    artifact: &str,
+    branch: &str,
+    ids: &[hylla_model::NodeId],
+) -> Result<bool, SqliteError> {
+    if ids.is_empty() {
+        return Ok(false);
+    }
+    let ids = serde_json::to_string(ids).map_err(|e| corrupt(e.to_string()))?;
+    let removed = conn.execute("DELETE FROM work_current_receipts WHERE scope_kind=?1 AND artifact_id=?2 AND branch=?3 AND item IN (SELECT value FROM json_each(?4)) AND NOT EXISTS(SELECT 1 FROM nodes n WHERE n.scope_kind=?1 AND n.artifact_id=?2 AND n.branch=?3 AND n.node_id=work_current_receipts.item AND n.version_end IS NULL)", (kind,artifact,branch,ids))?;
+    Ok(removed != 0)
 }
 
 fn validate_legacy_receipt_windows(conn: &Connection) -> Result<(), SqliteError> {
@@ -272,12 +282,16 @@ fn validate_legacy_receipt_windows(conn: &Connection) -> Result<(), SqliteError>
 
 /// The format stamp and the copied state commit with graph cleanup. A second opener
 /// rechecks the stamp after taking the write lock, so it cannot import late legacy writes.
-pub(crate) fn ensure_schema(conn: &mut Connection) -> Result<(), SqliteError> {
+pub(crate) fn ensure_schema_with_aliases(
+    conn: &mut Connection,
+    aliases: Option<&crate::board_header_settings::Aliases>,
+) -> Result<(), SqliteError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute_batch("CREATE TABLE IF NOT EXISTS work_current_metadata (
         uuid TEXT NOT NULL DEFAULT (lower(hex(randomblob(16)))),
         scope_kind TEXT NOT NULL, artifact_id TEXT NOT NULL, branch TEXT NOT NULL,
         format INTEGER NOT NULL, revision INTEGER NOT NULL DEFAULT 0,
+        applied_aliases_digest TEXT NULL,
         PRIMARY KEY(scope_kind,artifact_id,branch));
         CREATE TABLE IF NOT EXISTS work_current_receipts (
         scope_kind TEXT NOT NULL, artifact_id TEXT NOT NULL, branch TEXT NOT NULL,
@@ -291,8 +305,21 @@ pub(crate) fn ensure_schema(conn: &mut Connection) -> Result<(), SqliteError> {
         scope_kind TEXT NOT NULL, artifact_id TEXT NOT NULL, branch TEXT NOT NULL,
         id TEXT NOT NULL, uuid TEXT NOT NULL, key TEXT NOT NULL, record TEXT NOT NULL CHECK(json_valid(record)),
         PRIMARY KEY(scope_kind,artifact_id,branch,key));")?;
+    let has_alias_stamp = {
+        let mut columns = tx.prepare("PRAGMA table_info(work_current_metadata)")?;
+        let names = columns
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<Result<Vec<_>, _>>()?;
+        names.iter().any(|name| name == "applied_aliases_digest")
+    };
+    if !has_alias_stamp {
+        tx.execute_batch(
+            "ALTER TABLE work_current_metadata ADD COLUMN applied_aliases_digest TEXT NULL",
+        )?;
+    }
     let initialized: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM work_current_metadata WHERE scope_kind='artifact' AND artifact_id='hylla.work' AND branch='main' AND format=1)", [], |row| row.get(0))?;
     if initialized {
+        crate::work_board_header_graph::ensure_backfill(&tx, aliases)?;
         tx.commit()?;
         return Ok(());
     }
@@ -441,6 +468,7 @@ pub(crate) fn ensure_schema(conn: &mut Connection) -> Result<(), SqliteError> {
     tx.execute("DELETE FROM nodes WHERE scope_kind=? AND artifact_id=? AND branch=? AND kind IN ('work.receipt','work.notice')", (kind,artifact,branch))?;
     tx.execute("INSERT INTO artifact_mutation_epochs(artifact_id,branch,epoch) VALUES(?,?,1) ON CONFLICT(artifact_id,branch) DO UPDATE SET epoch=epoch+1", (artifact,branch))?;
     tx.execute("INSERT INTO work_current_metadata(scope_kind,artifact_id,branch,format,revision) VALUES(?,?,?,1,0)", (kind,artifact,branch))?;
+    crate::work_board_header_graph::ensure_backfill(&tx, aliases)?;
     tx.commit()?;
     Ok(())
 }
@@ -670,9 +698,13 @@ impl SqliteStorage {
         let scope = scope.clone();
         let rows = rows.to_vec();
         let accepted = serde_json::to_string(accepted).map_err(|e| corrupt(e.to_string()))?;
-        self.conn.with_conn(move |conn| {
+        self.with_header_settings(move |conn, aliases| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let publication = crate::work_board_header_graph::begin_publication(&tx, &scope, aliases.as_ref())?;
             let (kind,artifact,branch) = scope_columns(&scope);
+            let seeds = rows.iter().map(|row| row.item.clone()).collect();
+            let headers = crate::work_board_header_graph::installed(&tx, &scope)?;
+            let roots = if headers { crate::work_board_header_graph::roots(&tx, &scope, &seeds)? } else { Default::default() };
             if let Some(card) = &card {
                 // This route belongs only to the trusted person, who may read private columns.
                 // Return one sealed refusal for absent, foreign and unaddressed targets.
@@ -702,7 +734,11 @@ impl SqliteStorage {
                 };
                 out.push(WorkReceiptMetadataWrite { receipt: stored, written });
             }
-            if changed { bump(&tx,kind,artifact,branch)?; }
+            if headers {
+                crate::work_board_header_graph::finish(&tx, &scope, roots, &seeds, changed, aliases.as_ref(), publication)?;
+            } else if changed {
+                bump(&tx,kind,artifact,branch)?;
+            }
             tx.commit()?;
             Ok(out)
         }).await

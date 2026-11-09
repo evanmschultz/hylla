@@ -22,6 +22,15 @@ use crate::retry::{
 use crate::util::{self, Listing};
 use crate::{SealDriverError, SettingsDb, SettingsError};
 
+fn refuse_alias_write(key: &str) -> Result<(), SettingsError> {
+    if key == crate::BOARD_ALIASES_KEY {
+        return Err(SettingsError::CoordinatedBoardAliasesRequired {
+            key: key.to_owned(),
+        });
+    }
+    Ok(())
+}
+
 const SETTING_CREATE_SQL: &str = "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
      ON CONFLICT(key) DO NOTHING
      RETURNING key";
@@ -47,6 +56,7 @@ impl SettingsDb {
     /// # Errors
     /// JSON serialization, timestamp formatting, or driver failures.
     pub async fn setting_create(&self, key: &str, value: &Json) -> Result<bool, SettingsError> {
+        refuse_alias_write(key)?;
         self.setting_create_with_retry_observer(key, value, |_| std::future::ready(()))
             .await
     }
@@ -85,6 +95,7 @@ impl SettingsDb {
     /// # Errors
     /// JSON serialization, timestamp formatting, or driver failures.
     pub async fn setting_set(&self, key: &str, value: &Json) -> Result<(), SettingsError> {
+        refuse_alias_write(key)?;
         let value_text = serde_json::to_string(value)?;
         let now = util::now_rfc3339()?;
         // Bound once and cloned per attempt: the retry re-executes the same
@@ -115,6 +126,9 @@ impl SettingsDb {
     /// JSON serialization, timestamp formatting, contention past the budget,
     /// or driver failures; on any of them nothing is stored.
     pub async fn setting_set_all(&self, rows: &[(String, Json)]) -> Result<(), SettingsError> {
+        for (key, _) in rows {
+            refuse_alias_write(key)?;
+        }
         let now = util::now_rfc3339()?;
         let rows = rows
             .iter()
@@ -167,6 +181,7 @@ impl SettingsDb {
     /// # Errors
     /// Driver failures.
     pub async fn setting_delete(&self, key: &str) -> Result<bool, SettingsError> {
+        refuse_alias_write(key)?;
         let params = vec![Value::Text(key.to_string())];
         let affected = count_returned_with_lock_retry(
             || {
@@ -318,6 +333,31 @@ mod tests {
         atomic::{AtomicUsize, Ordering},
     };
     use tokio::sync::Barrier;
+
+    #[tokio::test]
+    async fn generic_alias_writes_refuse_before_any_mutation() {
+        let db = SettingsDb::open_in_memory().await.unwrap();
+        let key = crate::BOARD_ALIASES_KEY;
+        let value = json!({"aliases": {"old": "new"}});
+        for result in [
+            db.setting_create(key, &value).await.map(|_| ()),
+            db.setting_set(key, &value).await,
+            db.setting_delete(key).await.map(|_| ()),
+            db.setting_set_all(&[("control".into(), json!(1)), (key.into(), value)])
+                .await,
+        ] {
+            assert!(
+                matches!(result, Err(SettingsError::CoordinatedBoardAliasesRequired { key: named }) if named == key)
+            );
+        }
+        assert!(db.setting_get(key).await.unwrap().is_none());
+        assert!(db.setting_get("control").await.unwrap().is_none());
+        db.setting_set("control", &json!(2)).await.unwrap();
+        assert_eq!(
+            db.setting_get("control").await.unwrap().unwrap().value,
+            json!(2)
+        );
+    }
 
     /// A reader meets a rival's EXCLUSIVE lock that clears inside the
     /// per-statement budget: the read succeeds rather than surfacing the lock.

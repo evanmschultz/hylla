@@ -745,6 +745,14 @@ impl SqliteStorage {
                 conn.execute_batch(HIGH_WATER_INDEX_SQL)?;
                 conn.execute_batch(OPEN_NODE_INDEX_SQL)?;
                 conn.execute_batch(ENRICHMENT_INDEX_SQL)?;
+                {
+                    let tx = rusqlite::Transaction::new_unchecked(
+                        conn,
+                        rusqlite::TransactionBehavior::Immediate,
+                    )?;
+                    crate::work_board_headers::ensure_run_schema(&tx)?;
+                    tx.commit()?;
+                }
                 Self::ensure_search_schema_ungated(conn)?;
                 this.ensure_vector_schema_ungated(conn)?;
                 for table in ["nodes", "edges"] {
@@ -775,13 +783,12 @@ impl SqliteStorage {
 
 impl SqliteStorage {
     pub async fn ensure_work_receipt_schema(&self) -> Result<(), SqliteError> {
-        self.conn
-            .with_conn(|conn| {
-                ensure_work_receipt_projection(conn)?;
-                crate::work_embedding_jobs::ensure_schema(conn)?;
-                crate::work_metadata::ensure_schema(conn)
-            })
-            .await?;
+        self.with_header_settings(|conn, aliases| {
+            ensure_work_receipt_projection(conn)?;
+            crate::work_embedding_jobs::ensure_schema(conn)?;
+            crate::work_metadata::ensure_schema_with_aliases(conn, aliases.as_ref())
+        })
+        .await?;
         self.work_projection_schema
             .store(true, std::sync::atomic::Ordering::Release);
         Ok(())

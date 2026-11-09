@@ -208,6 +208,8 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         // The lazy board: the light list then only changes, the Archived lane
         // when it is opened, and how often to ask. Nothing heavier crosses.
         settings_cmds::hylla_kanban_board_since("request"),
+        settings_cmds::hylla_kanban_board_headers("request"),
+        settings_cmds::hylla_kanban_card_detail("request"),
         settings_cmds::hylla_kanban_archived("request"),
         settings_cmds::hylla_board_sync_settings(),
         settings_cmds::hylla_board_search("request"),

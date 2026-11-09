@@ -237,7 +237,30 @@ impl SettingsDb {
     /// # Errors
     /// A malformed shipped seed, timestamp, or driver failures.
     pub async fn seed_default_board_aliases(&self) -> Result<usize, SettingsError> {
-        let value = serde_json::to_string(&shipped_board_aliases()?)?;
+        self.write_board_aliases(&shipped_board_aliases()?, true)
+            .await
+    }
+
+    async fn write_board_aliases(
+        &self,
+        aliases: &BoardAliases,
+        seed: bool,
+    ) -> Result<usize, SettingsError> {
+        aliases.check()?;
+        let value = serde_json::to_string(aliases)?;
+        if !seed {
+            let now = util::now_rfc3339()?;
+            crate::retry::execute_with_lock_retry(
+                || self.conn().execute(
+                    "INSERT INTO settings(key,value,updated_at) VALUES(?1,?2,?3)
+                     ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
+                    [crate::db::Value::Text(BOARD_ALIASES_KEY.into()),
+                     crate::db::Value::Text(value.clone()), crate::db::Value::Text(now.clone())],
+                ),
+                |_| std::future::ready(()),
+            ).await?;
+            return Ok(1);
+        }
         let now = util::now_rfc3339()?;
         seed_set(
             self.conn(),
@@ -303,8 +326,8 @@ impl SettingsDb {
             // an alias with the writer on one side, which this refuses.
             queue.check_aliases(aliases)?;
         }
-        self.setting_set(BOARD_ALIASES_KEY, &serde_json::to_value(aliases)?)
-            .await
+        self.write_board_aliases(aliases, false).await?;
+        Ok(())
     }
 
     /// Records that a session connected as `name`, stamping it as seen now.
@@ -517,6 +540,17 @@ mod tests {
                 .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
                 .collect(),
         }
+    }
+
+    #[tokio::test]
+    async fn successful_alias_set_is_committed_for_a_fresh_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).unwrap();
+        let db = SettingsDb::open(&path).await.unwrap();
+        let expected = aliases(&[("old", "new")]);
+        db.board_aliases_set(&expected).await.unwrap();
+        let fresh = SettingsDb::open(&path).await.unwrap();
+        assert_eq!(fresh.board_aliases().await.unwrap(), expected);
     }
 
     /// The shipped aliases land once; a later seed keeps the user's edit.
@@ -800,12 +834,17 @@ mod tests {
     #[tokio::test]
     async fn a_refused_row_reads_as_corrupt() {
         let db = SettingsDb::open_in_memory().await.expect("open");
-        db.setting_set(
-            BOARD_ALIASES_KEY,
-            &serde_json::json!({"aliases": {"a": "a"}}),
-        )
-        .await
-        .expect("raw");
+        db.conn()
+            .execute(
+                "INSERT INTO settings(key,value,updated_at) VALUES(?1,?2,?3)",
+                [
+                    crate::db::Value::Text(BOARD_ALIASES_KEY.into()),
+                    crate::db::Value::Text(serde_json::json!({"aliases": {"a": "a"}}).to_string()),
+                    crate::db::Value::Text(util::now_rfc3339().unwrap()),
+                ],
+            )
+            .await
+            .expect("raw corrupted store fixture");
         assert!(matches!(
             db.board_aliases().await,
             Err(SettingsError::CorruptRow(_))

@@ -308,7 +308,8 @@ pub async fn run(env: &common::HostEnv, args: WorkflowArgs) -> anyhow::Result<Wo
         db.clone(),
         Author::new(PROJECTION_AUTHOR).context("name the projection's author")?,
         admitted.record().workflow_run_id.clone(),
-    );
+    )
+    .await?;
 
     let emitter = Arc::new(EventEmitter::new(
         db,

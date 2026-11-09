@@ -433,7 +433,8 @@ impl CardAnswerRunner {
     ) -> Result<Self, WorkError> {
         let work = WorkGraph::open(&dirs, &cascade)
             .await?
-            .with_author_ids(settings.clone());
+            .with_author_ids(settings.clone())
+            .await?;
         // Not a refusal to open: a host that is never answered needs neither declaration.
         let undeclared = hylla_config::resolve_workflow_run_bounds(&cascade)
             .err()

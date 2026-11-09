@@ -13,6 +13,15 @@ use hylla_storage_sqlite::{BoardEmbeddingPublication, BoardEmbeddingSettings};
 mod tests;
 
 impl SettingsDb {
+    /// Retains this settings connection for board header write fencing.
+    pub fn board_header_participant(&self) -> hylla_storage_sqlite::BoardHeaderSettings {
+        hylla_storage_sqlite::BoardHeaderSettings::new(
+            self.conn().publication_seam().clone(),
+            self.lock_budget()
+                .map(crate::OpenLockBudget::publication_policy),
+        )
+    }
+
     pub fn board_embedding_participant(&self) -> BoardEmbeddingSettings {
         BoardEmbeddingSettings::new(
             self.conn().publication_seam().clone(),

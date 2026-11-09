@@ -602,7 +602,8 @@ async fn build_server(env: &common::HostEnv, args: &ServeArgs) -> anyhow::Result
     // Every item an agent writes through this serve stores its writer's id.
     let work = open_work_graph(&dirs, &cascade)
         .await?
-        .with_author_ids(settings.clone());
+        .with_author_ids(settings.clone())
+        .await?;
     // A corrupt embedding row does not stop either store opening: it is
     // logged here once per start, on stderr, and refused by the write that
     // closes its node.

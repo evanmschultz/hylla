@@ -1039,7 +1039,8 @@ pub mod run {
             host.settings.clone(),
             host.author.clone(),
             admitted.run_id().to_owned(),
-        );
+        )
+        .await?;
         let emitter = host
             .emitter(bound(bounds.emitter_capacity.value, "emitter_capacity")?)
             .await;
