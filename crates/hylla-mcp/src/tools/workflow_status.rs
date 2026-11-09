@@ -160,10 +160,14 @@ pub(crate) enum WorkflowStatusToolError {
 impl From<WorkflowStatusToolError> for rmcp::ErrorData {
     fn from(err: WorkflowStatusToolError) -> Self {
         match err {
-            WorkflowStatusToolError::UnknownRun { .. } => rmcp::ErrorData::invalid_params(
-                err.to_string(),
-                Some(serde_json::json!({ "hylla_error": "workflow-unknown-run" })),
-            ),
+            // The data names the id, so a caller can tell which run the log never saw.
+            WorkflowStatusToolError::UnknownRun { ref run_id } => {
+                let data = serde_json::json!({
+                    "hylla_error": "workflow-unknown-run",
+                    "run_id": run_id,
+                });
+                rmcp::ErrorData::invalid_params(err.to_string(), Some(data))
+            }
             WorkflowStatusToolError::SettingsNotConfigured
             | WorkflowStatusToolError::Settings(_) => {
                 rmcp::ErrorData::internal_error(err.to_string(), None)
@@ -353,7 +357,7 @@ mod tests {
         let rest = status(&server, "wr-a", first.next_after.as_deref(), None)
             .await
             .expect("the rest");
-        assert_eq!(ids(&rest), [ended.clone()]);
+        assert_eq!(ids(&rest), std::slice::from_ref(&ended));
         assert!(!rest.truncated);
         assert_eq!(rest.limit, None);
         assert_eq!(rest.next_after.as_deref(), Some(ended.as_str()));
@@ -375,7 +379,9 @@ mod tests {
     async fn the_state_is_the_last_end_event_or_an_open_gate() {
         use EventName as E;
         let (_dir, emitter, server) = logged().await;
-        let runs: [(&str, Vec<(EventName, Option<&str>)>, WorkflowRunState); 8] = [
+        // A run's name, the events it logged with their step keys, and the state they give.
+        type Case<'a> = (&'a str, Vec<(EventName, Option<&'a str>)>, WorkflowRunState);
+        let runs: [Case; 8] = [
             (
                 "running",
                 vec![(E::RunStarted, None), (E::StepStarted, Some("a"))],
@@ -464,7 +470,7 @@ mod tests {
         let wire = rmcp::ErrorData::from(err);
         assert_eq!(
             wire.data,
-            Some(json!({ "hylla_error": "workflow-unknown-run" }))
+            Some(json!({ "hylla_error": "workflow-unknown-run", "run_id": "wr-never" }))
         );
 
         let storage = SqliteStorage::open_in_memory().await.expect("open storage");

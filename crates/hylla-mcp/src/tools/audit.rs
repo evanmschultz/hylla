@@ -1,15 +1,17 @@
-//! `hylla_audit_query_{workflow,agent,run}` — read-only projections over the
+//! `hylla_audit_query_{workflow,agent,run,workflow_run}` — read-only projections over the
 //! `audit.db` tool-call stream (SPEC §1.1.31 / §14.5).
 //!
 //! Ground truth for honesty checks lives in the THIRD database (`audit.db`,
 //! distinct from corpus + settings): every hylla-spawned agent's finished run
 //! promotes its transcript there, keyed by `workflow_id` / `agent_id` /
-//! `run_id`. These three tools expose that stream over MCP:
+//! `run_id`. These tools expose that stream over MCP:
 //!   - `..._workflow` / `..._agent` → the run rows for one workflow / agent,
 //!     newest-started first ([`hylla_audit::RunMeta`]);
 //!   - `..._run` → one run's ORDERED tool-call stream
 //!     ([`hylla_audit::ToolCallRecord`]) — the per-run rows the audit exists
-//!     to surface.
+//!     to surface;
+//!   - `..._workflow_run` → one workflow run's end-of-run report and the agent
+//!     runs it spawned, oldest-started first.
 //!
 //! Cursor-drained by default (SPEC §1.1.22 NO SILENT CAPS): a limit-less query
 //! drains fully (`truncated=false`); an explicit `limit` is the ONLY thing that
@@ -641,7 +643,7 @@ mod tests {
         };
 
         let whole = read("wr-1", None).await.expect("whole read");
-        let recorded = whole.audit.expect("wr-1 was audited");
+        let recorded = whole.audit.as_ref().expect("wr-1 was audited");
         assert_eq!(recorded.workflow_id, "wf1");
         assert_eq!(recorded.created_ms, 1_000);
         assert_eq!(recorded.report_json, report);
@@ -724,18 +726,19 @@ mod tests {
         assert!(matches!(err, AuditQueryToolError::AuditNotConfigured));
     }
 
-    /// AC4 (doc surface 1 — the human-readable table): the three audit tools
-    /// appear in the GENERATED markdown docs (SPEC §1.1.26), driven from
+    /// AC4 (doc surface 1 — the human-readable table): every audit tool
+    /// appears in the GENERATED markdown docs (SPEC §1.1.26), driven from
     /// `registry::REGISTRY`. This table is wire-name/status/summary only — the
     /// PARAM SCHEMAS are the SECOND generated doc surface, asserted separately
     /// in `generated_tool_schemas_expose_each_audit_tools_params` below.
     #[test]
-    fn generated_docs_include_the_three_audit_tools() {
+    fn generated_docs_include_every_audit_tool() {
         let docs = crate::view::generate_docs();
         for wire in [
             "hylla_audit_query_workflow",
             "hylla_audit_query_agent",
             "hylla_audit_query_run",
+            "hylla_audit_query_workflow_run",
         ] {
             assert!(
                 docs.contains(&format!("`{wire}`")),
@@ -757,6 +760,10 @@ mod tests {
             ("hylla_audit_query_workflow", &["workflow_id", "limit"][..]),
             ("hylla_audit_query_agent", &["agent_id", "limit"][..]),
             ("hylla_audit_query_run", &["run_id", "limit"][..]),
+            (
+                "hylla_audit_query_workflow_run",
+                &["workflow_run_id", "limit"][..],
+            ),
         ] {
             let tool = tools
                 .iter()
@@ -777,8 +784,8 @@ mod tests {
     /// on each audit wrapper rejects a `tools_deny`-ed wire name with the typed
     /// [`McpError::ToolNotEnabled`] path BEFORE touching `audit.db` (so no audit
     /// handle is even needed). The generic view.rs `tools_deny` tests cover the
-    /// list-visibility half; this covers the direct-`call_tool` half for exactly
-    /// these three tools.
+    /// list-visibility half; this covers the direct-`call_tool` half for every
+    /// audit tool.
     #[tokio::test]
     async fn denied_scope_rejects_each_audit_tool_before_touching_audit_db() {
         let storage = SqliteStorage::open_in_memory().await.expect("open storage");
@@ -788,6 +795,7 @@ mod tests {
             "hylla_audit_query_workflow",
             "hylla_audit_query_agent",
             "hylla_audit_query_run",
+            "hylla_audit_query_workflow_run",
         ]
         .into_iter()
         .map(String::from)
@@ -830,5 +838,20 @@ mod tests {
             panic!("denied run tool must reject");
         };
         assert!(run.message.contains("hylla_audit_query_run"));
+
+        let Err(workflow_run) = server
+            .hylla_audit_query_workflow_run_tool(Parameters(AuditQueryWorkflowRunParams {
+                workflow_run_id: "wr-1".into(),
+                limit: None,
+            }))
+            .await
+        else {
+            panic!("denied workflow-run tool must reject");
+        };
+        assert!(
+            workflow_run
+                .message
+                .contains("hylla_audit_query_workflow_run")
+        );
     }
 }

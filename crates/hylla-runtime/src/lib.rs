@@ -1101,7 +1101,8 @@ pub mod run {
         )
         .await?;
         let (composition, projection) = compose(host, &admitted, hook_seed).await?;
-        // Card workflow-command-step-2026-11-05 owes a detached start and a run-end board message.
+        // The drive holds this call until the run ends; a detached start and a run-end
+        // message are owed on card workflow-run-detached-start-2026-11-05.
         let drive = drive_projected(&admitted, composition, projection, CancelToken::new()).await;
         audit_drive(host, &admitted, drive).await
     }

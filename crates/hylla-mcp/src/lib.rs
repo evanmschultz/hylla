@@ -4554,6 +4554,10 @@ mod tests {
                 "tools/workflow_run.rs",
                 include_str!("tools/workflow_run.rs"),
             ),
+            (
+                "tools/workflow_status.rs",
+                include_str!("tools/workflow_status.rs"),
+            ),
         ];
 
         let mut swept: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
