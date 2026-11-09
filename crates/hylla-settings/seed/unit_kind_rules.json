@@ -195,7 +195,7 @@
     "requires_server": false,
     "why": {
       "unit": "the document carries the prose as content plus summary; nothing inside it is a function-level unit",
-      "graph_only": "list items, link definitions and the interstitial runs between them are sub-paragraph fragments"
+      "graph_only": "headings, paragraphs, quotes, fenced code, table rows, list items, link definitions and the runs between them are the blocks an agent edits by; the document's prose embeds once, at file level"
     },
     "unit": [
       "file.Source"
@@ -203,8 +203,15 @@
     "container": [],
     "graph_only": [
       "interstitial",
+      "atx_heading",
+      "block_quote",
+      "fenced_code_block",
       "link_reference_definition",
-      "list_item"
+      "list_item",
+      "paragraph",
+      "pipe_table_header",
+      "pipe_table_row",
+      "setext_heading"
     ]
   },
   "python": {
