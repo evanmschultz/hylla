@@ -1422,9 +1422,12 @@ mod tests {
         }
     }
 
+    /// A one-file Markdown repo. The tests on it read snapshot bands, mapping
+    /// rows and the `--doi` line, never code edges, so it needs no language
+    /// server and no test here pays for a cold one.
     fn tiny_repo() -> (tempfile::TempDir, camino::Utf8PathBuf) {
         let repo_dir = tempfile::tempdir().unwrap();
-        hylla_test_support::fixtures::write_rust_crate(repo_dir.path(), "pub fn f() {}\n");
+        std::fs::write(repo_dir.path().join("README.md"), "# Tiny\n\nSome prose.\n").unwrap();
         let repo = camino::Utf8PathBuf::from_path_buf(repo_dir.path().to_path_buf()).unwrap();
         (repo_dir, repo)
     }
@@ -1680,12 +1683,12 @@ mod tests {
     /// `auto_git_rows_resolve_by_ordinal_and_git_hash_identically` /
     /// `mixed_scheme_rows_ambiguous_none_resolve_per_scheme` (synthetic
     /// [`CommitProvenance`] into REAL SQLite + the REAL `hylla_mcp` resolver). The
-    /// `head_provenance` WIRING through `run` is NOT exercised end-to-end here: a
-    /// real git fixture needs a `gix` dev-dep (not on `hylla-cli`, and agents
-    /// never add deps) or a `git` subprocess (forbidden in tests). That first-
-    /// parent-ordinal wiring — two commits ⇒ consecutive ordinals 1,2 — IS covered
-    /// by `hylla-ingest`'s own `git.rs` `head_provenance` tests against real gix
-    /// fixtures; this suite composes onto those verified ordinals.
+    /// `head_provenance` WIRING through `run` is NOT exercised end-to-end here.
+    /// This crate's `gix` dev-dependency can commit the fixture such a test
+    /// needs; until one exists, the first-parent ordinals themselves — two
+    /// commits ⇒ consecutive ordinals 1,2 — are covered by `hylla-ingest`'s own
+    /// `git.rs` `head_provenance` tests against real gix fixtures, and this
+    /// suite composes onto those verified ordinals.
     #[tokio::test]
     async fn non_numeric_release_version_rejected_before_any_write_leaves_no_artifact() {
         let (_repo_dir, repo) = tiny_repo();
@@ -1901,7 +1904,7 @@ mod tests {
     /// version-range `[1, 2]` to the SAME [`SnapshotBounds`] as the equivalent
     /// git-hash range over the two commit hashes — byte-equal, matching the two
     /// committed snapshots. Provenance is synthetic (ordinals 1,2 + hashes) so no
-    /// `gix` dev-dep / forbidden `git` subprocess is needed; `hylla-ingest`'s
+    /// git fixture is needed; `hylla-ingest`'s
     /// `git.rs` `head_provenance` tests prove a real two-commit repo yields exactly
     /// those consecutive ordinals, so this composes onto verified inputs.
     #[tokio::test]
@@ -2187,9 +2190,9 @@ mod tests {
         let (_config_dir, config_path) =
             write_file_db_config(&data_dir.path().join("db.sqlite3"), embed_declaration()).await;
 
-        // A tiny Rust repo produces NO `doc.Doc` root, so the post-commit
-        // `--doi` bind fails NoDocRoot — but the structural ingest already
-        // committed and must survive.
+        // A Markdown file is a `doc.File`, never a paged `doc.Doc` root, so
+        // the post-commit `--doi` bind fails NoDocRoot — but the structural
+        // ingest already committed and must survive.
         let report = run(
             &config_path,
             IngestArgs {

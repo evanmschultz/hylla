@@ -131,6 +131,50 @@ async fn open_edge_endpoint_violations(
     violations
 }
 
+/// Commits exactly `files` onto `main` and checks them out with an index, so
+/// the tree is clean and the pool may keep its servers warm across commits.
+fn commit_checked_out(repo: &testing::git_repo::GitRepo, files: &[(&str, &str)]) {
+    let files: Vec<(&str, &[u8])> = files
+        .iter()
+        .map(|(path, body)| (*path, body.as_bytes()))
+        .collect();
+    repo.commit("main", None, &files);
+    repo.checkout("main", &files);
+}
+
+/// The servers `pool` keeps warm, by OS process id.
+fn warm_pids(pool: &hylla_ingest::LspSessionPool) -> Vec<u32> {
+    pool.warm().into_iter().flat_map(|held| held.pids).collect()
+}
+
+fn retained_caller_bounds() -> hylla_ingest::SessionBounds {
+    hylla_ingest::SessionBounds {
+        initialize_timeout: std::time::Duration::from_secs(60),
+        call_timeout: std::time::Duration::from_secs(10),
+        rename_deadline: std::time::Duration::from_secs(10),
+        rename_retry: std::time::Duration::from_millis(50),
+        query_deadline: std::time::Duration::from_secs(10),
+        query_retry: std::time::Duration::from_millis(50),
+        ready_deadline: std::time::Duration::from_secs(120),
+        ready_retry: std::time::Duration::from_millis(50),
+        shutdown_timeout: std::time::Duration::from_secs(2),
+        exit_deadline: std::time::Duration::from_secs(2),
+        exit_poll: std::time::Duration::from_millis(20),
+        ..Default::default()
+    }
+}
+
+/// Kept warm between the two ingests, so the second is told the changed
+/// file instead of starting rust-analyzer cold.
+fn retained_caller_policy() -> hylla_ingest::SessionPoolPolicy {
+    hylla_ingest::SessionPoolPolicy {
+        idle_timeout: std::time::Duration::from_secs(60),
+        max_idle: 1,
+        query_parallelism: std::num::NonZeroUsize::MIN,
+        query_in_flight: std::num::NonZeroUsize::new(4).expect("nonzero"),
+    }
+}
+
 async fn retained_caller_reversioned_target_case(route: RetainedCallerRoute) {
     use hylla_model::{NodeQuery, Scope, SnapshotPredicate};
 
@@ -140,46 +184,33 @@ async fn retained_caller_reversioned_target_case(route: RetainedCallerRoute) {
     let root = utf8_root(&repo);
     let workspace_dir = TempDir::new().expect("workspace tempdir");
     let workspace = utf8_root(&workspace_dir);
-    let pipeline = embedding_pipeline(storage.clone(), blobs).with_language_servers(
-        testing::rust_analyzer()
-            .in_workspace_root(workspace.clone())
-            .with_session_bounds(hylla_ingest::SessionBounds {
-                initialize_timeout: std::time::Duration::from_secs(60),
-                call_timeout: std::time::Duration::from_secs(10),
-                rename_deadline: std::time::Duration::from_secs(10),
-                rename_retry: std::time::Duration::from_millis(50),
-                query_deadline: std::time::Duration::from_secs(10),
-                query_retry: std::time::Duration::from_millis(50),
-                ready_deadline: std::time::Duration::from_secs(120),
-                ready_retry: std::time::Duration::from_millis(50),
-                shutdown_timeout: std::time::Duration::from_secs(2),
-                exit_deadline: std::time::Duration::from_secs(2),
-                exit_poll: std::time::Duration::from_millis(20),
-                ..Default::default()
-            })
-            .with_session_pool_policy(hylla_ingest::SessionPoolPolicy {
-                idle_timeout: std::time::Duration::ZERO,
-                max_idle: 0,
-                query_parallelism: std::num::NonZeroUsize::MIN,
-                query_in_flight: std::num::NonZeroUsize::new(4).expect("nonzero"),
-            }),
-    );
-    std::fs::create_dir(root.join("src")).expect("src dir");
-    std::fs::write(
-        root.join("Cargo.toml"),
-        "[package]\nname = \"edge_lock\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
-    )
-    .expect("manifest");
-    std::fs::write(
-        root.join("src/lib.rs"),
-        "mod callee;\nuse std::mem::take;\nuse callee::bar;\npub fn drain(values: &mut Vec<i32>) -> Vec<i32> {\n    take(values)\n}\npub fn foo() -> i32 {\n    bar()\n}\n",
-    )
-    .expect("caller file");
-    std::fs::write(
-        root.join("src/callee.rs"),
-        "pub fn bar() -> i32 {\n    2\n}\n",
-    )
-    .expect("callee file");
+    let pool = hylla_ingest::LspSessionPool::new();
+    let pipeline = embedding_pipeline(storage.clone(), blobs)
+        .with_language_servers(
+            testing::rust_analyzer()
+                .in_workspace_root(workspace.clone())
+                .with_session_bounds(retained_caller_bounds())
+                .with_session_pool_policy(retained_caller_policy()),
+        )
+        .with_session_pool(pool.clone());
+    let git = testing::git_repo::GitRepo::init(repo.path());
+    let fixture = |callee: &str| {
+        commit_checked_out(
+            &git,
+            &[
+                (
+                    "Cargo.toml",
+                    "[package]\nname = \"edge_lock\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+                ),
+                (
+                    "src/lib.rs",
+                    "mod callee;\nuse std::mem::take;\nuse callee::bar;\npub fn drain(values: &mut Vec<i32>) -> Vec<i32> {\n    take(values)\n}\npub fn foo() -> i32 {\n    bar()\n}\n",
+                ),
+                ("src/callee.rs", callee),
+            ],
+        );
+    };
+    fixture("pub fn bar() -> i32 {\n    2\n}\n");
     let artifact =
         ArtifactRef::new(format!("github.com/me/edge-{}", route.name()), "main").unwrap();
     let scope = Scope::Artifact(artifact.clone());
@@ -256,11 +287,14 @@ async fn retained_caller_reversioned_target_case(route: RetainedCallerRoute) {
     assert_eq!(old_edge.len(), 1, "one caller-to-callee edge");
     let old_edge_uuid = old_edge[0].uuid.clone();
 
-    std::fs::write(
-        repo.path().join("src/callee.rs"),
-        "pub fn bar() -> i32 {\n    3\n}\n",
-    )
-    .expect("edit only the callee declaration");
+    let first_servers = warm_pids(&pool);
+    assert!(
+        !first_servers.is_empty(),
+        "the first ingest left no server warm"
+    );
+
+    // Edit only the callee declaration, as a commit.
+    fixture("pub fn bar() -> i32 {\n    3\n}\n");
     if matches!(route, RetainedCallerRoute::Full) {
         let pipeline =
             IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blob_store().0)
@@ -272,27 +306,10 @@ async fn retained_caller_reversioned_target_case(route: RetainedCallerRoute) {
                 .with_language_servers(
                     testing::rust_analyzer()
                         .in_workspace_root(workspace.clone())
-                        .with_session_bounds(hylla_ingest::SessionBounds {
-                            initialize_timeout: std::time::Duration::from_secs(60),
-                            call_timeout: std::time::Duration::from_secs(10),
-                            rename_deadline: std::time::Duration::from_secs(10),
-                            rename_retry: std::time::Duration::from_millis(50),
-                            query_deadline: std::time::Duration::from_secs(10),
-                            query_retry: std::time::Duration::from_millis(50),
-                            ready_deadline: std::time::Duration::from_secs(120),
-                            ready_retry: std::time::Duration::from_millis(50),
-                            shutdown_timeout: std::time::Duration::from_secs(2),
-                            exit_deadline: std::time::Duration::from_secs(2),
-                            exit_poll: std::time::Duration::from_millis(20),
-                            ..Default::default()
-                        })
-                        .with_session_pool_policy(hylla_ingest::SessionPoolPolicy {
-                            idle_timeout: std::time::Duration::ZERO,
-                            max_idle: 0,
-                            query_parallelism: std::num::NonZeroUsize::MIN,
-                            query_in_flight: std::num::NonZeroUsize::new(4).expect("nonzero"),
-                        }),
-                );
+                        .with_session_bounds(retained_caller_bounds())
+                        .with_session_pool_policy(retained_caller_policy()),
+                )
+                .with_session_pool(pool.clone());
         let full = pipeline
             .ingest(&root, artifact.clone(), s2)
             .await
@@ -304,6 +321,11 @@ async fn retained_caller_reversioned_target_case(route: RetainedCallerRoute) {
             .await
             .expect("re-ingest changed callee");
     }
+    assert_eq!(
+        warm_pids(&pool),
+        first_servers,
+        "a commit changing only a `.rs` file started the server over"
+    );
 
     let new_nodes = storage
         .nodes_page(

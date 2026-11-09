@@ -6811,6 +6811,17 @@ while True:
             .expect("commit");
     }
 
+    /// Commits exactly `files` onto `main` and checks them out with an index,
+    /// so the tree is clean and an ingest needs no dirty override.
+    fn commit_checked_out(repo: &crate::testing::git_repo::GitRepo, files: &[(&str, &str)]) {
+        let files: Vec<(&str, &[u8])> = files
+            .iter()
+            .map(|(path, body)| (*path, body.as_bytes()))
+            .collect();
+        repo.commit("main", None, &files);
+        repo.checkout("main", &files);
+    }
+
     /// A server kept warm across a commit answers from the new head (DL-603
     /// item 1): the file it had open from the first ingest is told its new
     /// bytes before anything is asked. `lib.rs` is asked first and calls into
@@ -7775,19 +7786,23 @@ while True:
     async fn unchanged_rows_are_kept_and_a_one_file_change_writes_only_what_depends_on_it() {
         let dir = TempDir::new().expect("tempdir");
         let root = utf8_root(&dir);
-        std::fs::create_dir_all(root.join("rust/src")).expect("src dir");
+        let repo = crate::testing::git_repo::GitRepo::init(root.as_std_path());
         let lib = format!("{CALLS_LIB}\nmod extra;\n");
-        for (path, body) in [
-            (
-                "rust/Cargo.toml",
-                "[package]\nname = \"calls_fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
-            ),
-            ("rust/src/lib.rs", lib.as_str()),
-            ("rust/src/shapes.rs", CALLS_SHAPES),
-            ("rust/src/extra.rs", "pub fn extra() -> i32 {\n    3\n}\n"),
-        ] {
-            std::fs::write(root.join(path), body).expect("write fixture");
-        }
+        let fixture = |shapes: &str| {
+            commit_checked_out(
+                &repo,
+                &[
+                    (
+                        "rust/Cargo.toml",
+                        "[package]\nname = \"calls_fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+                    ),
+                    ("rust/src/lib.rs", lib.as_str()),
+                    ("rust/src/shapes.rs", shapes),
+                    ("rust/src/extra.rs", "pub fn extra() -> i32 {\n    3\n}\n"),
+                ],
+            );
+        };
+        fixture(CALLS_SHAPES);
         let (_ws, workspace) = workspace_base();
         let artifact = ArtifactRef::new("github.com/me/unchanged", "main").unwrap();
         let scope = Scope::Artifact(artifact.clone());
@@ -7795,6 +7810,10 @@ while True:
         let (blobs, _bd) = blob_store();
         let mut bounds = session_bounds(std::time::Duration::from_secs(60));
         bounds.ready_deadline = std::time::Duration::from_secs(120);
+        // One server for all three ingests: a committed tree lets the pool
+        // keep it warm, and a change to a `.rs` file is told to it rather
+        // than paid for with a cold start.
+        let pool = crate::LspSessionPool::new();
         let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
             .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(crate::testing::content_embedding_runtime())
@@ -7803,8 +7822,9 @@ while True:
                 rust_analyzer()
                     .in_workspace_root(workspace)
                     .with_session_bounds(bounds)
-                    .with_session_pool_policy(warm(std::time::Duration::ZERO)),
-            );
+                    .with_session_pool_policy(warm(std::time::Duration::from_secs(60))),
+            )
+            .with_session_pool(pool.clone());
         let ingest = |at: i64| {
             let pipeline = &pipeline;
             let root = root.clone();
@@ -7894,13 +7914,18 @@ while True:
         // change (DL-217, DL-348 item 3), restated with its whole file — and
         // the artifact above both. Every row of a file holding no dependant
         // keeps the window it opened at snapshot 1.
-        std::fs::write(
-            root.join("rust/src/shapes.rs"),
-            CALLS_SHAPES.replace("side * side", "side * side * 1.0"),
-        )
-        .expect("edit fixture");
+        fixture(
+            CALLS_SHAPES
+                .replace("side * side", "side * side * 1.0")
+                .as_str(),
+        );
         let third = ingest(3).await;
         assert!(third.nodes_written > 0, "{third:?}");
+        assert_eq!(
+            pool.spawned().len(),
+            1,
+            "a commit changing only a `.rs` file started the server over"
+        );
         let open = node_rows(&storage, &scope, None).await;
         let rewritten: Vec<&Node> = open
             .iter()
@@ -8086,30 +8111,33 @@ while True:
     async fn a_dependant_of_a_changed_node_is_restated_and_owes_a_new_summary() {
         let dir = TempDir::new().expect("tempdir");
         let root = utf8_root(&dir);
-        std::fs::create_dir_all(root.join("rust/src")).expect("src dir");
-        let fixture = [
-            (
-                "rust/Cargo.toml",
-                "[package]\nname = \"dependants\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
-            ),
-            (
-                "rust/src/lib.rs",
-                "pub mod a;\npub mod b;\npub mod c;\npub mod d;\n",
-            ),
-            (
-                "rust/src/a.rs",
-                "pub fn f() -> i32 {\n    crate::b::g()\n}\n",
-            ),
-            ("rust/src/b.rs", "pub fn g() -> i32 {\n    1\n}\n"),
-            (
-                "rust/src/c.rs",
-                "pub fn k() -> i32 {\n    crate::b::g() + 1\n}\n",
-            ),
-            ("rust/src/d.rs", "pub fn lone() -> i32 {\n    7\n}\n"),
-        ];
-        for (path, body) in fixture {
-            std::fs::write(root.join(path), body).expect("write fixture");
-        }
+        let repo = crate::testing::git_repo::GitRepo::init(root.as_std_path());
+        let fixture = |g_body: &str| {
+            commit_checked_out(
+                &repo,
+                &[
+                    (
+                        "rust/Cargo.toml",
+                        "[package]\nname = \"dependants\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+                    ),
+                    (
+                        "rust/src/lib.rs",
+                        "pub mod a;\npub mod b;\npub mod c;\npub mod d;\n",
+                    ),
+                    (
+                        "rust/src/a.rs",
+                        "pub fn f() -> i32 {\n    crate::b::g()\n}\n",
+                    ),
+                    ("rust/src/b.rs", g_body),
+                    (
+                        "rust/src/c.rs",
+                        "pub fn k() -> i32 {\n    crate::b::g() + 1\n}\n",
+                    ),
+                    ("rust/src/d.rs", "pub fn lone() -> i32 {\n    7\n}\n"),
+                ],
+            );
+        };
+        fixture("pub fn g() -> i32 {\n    1\n}\n");
         let (_ws, workspace) = workspace_base();
         let artifact = ArtifactRef::new("github.com/me/dependants", "main").unwrap();
         let scope = Scope::Artifact(artifact.clone());
@@ -8117,6 +8145,9 @@ while True:
         let (blobs, _bd) = blob_store();
         let mut bounds = session_bounds(std::time::Duration::from_secs(60));
         bounds.ready_deadline = std::time::Duration::from_secs(120);
+        // One server for both ingests: the change to `b.rs` is told to the
+        // warm server rather than paid for with a cold start.
+        let pool = crate::LspSessionPool::new();
         let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
             .with_content_embedding(crate::testing::content_embedding_runtime())
             .with_embedding_units(crate::testing::shipped_embedding_units())
@@ -8124,8 +8155,9 @@ while True:
                 rust_analyzer()
                     .in_workspace_root(workspace)
                     .with_session_bounds(bounds)
-                    .with_session_pool_policy(warm(std::time::Duration::ZERO)),
-            );
+                    .with_session_pool_policy(warm(std::time::Duration::from_secs(60))),
+            )
+            .with_session_pool(pool.clone());
         let unit = |name: &str| {
             let file = match name {
                 "f" => "a",
@@ -8153,15 +8185,16 @@ while True:
         }
         summarize(&storage, &scope, &unit("f"), "f returns g").await;
 
-        std::fs::write(
-            root.join("rust/src/b.rs"),
-            "pub fn g() -> i32 {\n    2\n}\n",
-        )
-        .expect("edit g");
+        fixture("pub fn g() -> i32 {\n    2\n}\n");
         let second = pipeline
             .ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
             .await
             .expect("second ingest");
+        assert_eq!(
+            pool.spawned().len(),
+            1,
+            "a commit changing only a `.rs` file started the server over"
+        );
 
         let at = |snapshot: i64| Snapshot::committed(snapshot).unwrap();
         for name in ["f", "k"] {
