@@ -714,11 +714,13 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
       wd.find('[data-testid="kanban-card-detail"]'),
     );
     await wd.until(
-      "its thread",
+      "its full thread ready for later arrivals",
       async () =>
-        (await wd.run<number>(
-          `return document.querySelectorAll('[data-testid="kanban-card-detail"] [data-entry-id]').length;`,
-        )) === 2
+        (await wd.run<boolean>(
+          `const card = document.querySelector('[data-testid="kanban-card-detail"]');
+           return card?.getAttribute('data-thread-loaded') === 'true'
+             && card.querySelectorAll('[data-entry-id]').length === 2;`,
+        ))
           ? true
           : null,
       30_000,
