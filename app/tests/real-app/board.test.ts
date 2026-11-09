@@ -6,6 +6,7 @@ import { entryHeadClashes } from "../e2e/entry-head";
 import { foldBarFaults } from "../e2e/fold-bars";
 import { threadBesideNewComment, typedLineFaults } from "../e2e/typed-line";
 import { workWrite, workWrites } from "../e2e/work-writes";
+import { isFixtureBoundExpiry } from "../fixture-bound";
 import { type PagePoint, WebDriver } from "./webdriver";
 
 /**
@@ -16,9 +17,8 @@ import { type PagePoint, WebDriver } from "./webdriver";
  *
  * Opt-in, as every test that opens a window is: it needs a desktop built
  * with the `wdio` feature, running in the background on a data dir of its
- * own (`lanes.py app <job> --wdio`). Without that it reports SKIP. Run it
- * between `lanes.py focus-check <job>` calls: a test build never comes to
- * the front.
+ * own. Without that it reports SKIP. The app must stay parked off the active
+ * workspace: a test build must never take the person's focus.
  *
  *   HYLLA_REALAPP_WEBDRIVER  the app's WebDriver, http://127.0.0.1:<port>
  *   HYLLA_REALAPP_DATA_DIR   the app's HYLLA_DATA_DIR, whose work graph
@@ -1116,10 +1116,60 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
     // one that did not yet opens on Details, folded here first by its word.
     const first = await wd.until("the Details bar", details);
     if (first.open === "true") await click(first.word);
-    const closed = await wd.until("the Details bar, folded", async () => {
-      const d = await details();
-      return d?.open === "false" ? d : null;
-    });
+    const closed = await wd
+      .until("the Details bar, folded", async () => {
+        const d = await details();
+        return d?.open === "false" ? d : null;
+      })
+      .catch(async (error: unknown) => {
+        if (isFixtureBoundExpiry(error)) {
+          // Keep the failed transition visible without changing its verdict.
+          const capture = async (
+            name: string,
+            read: () => Promise<unknown>,
+          ) => {
+            try {
+              console.error(`Details fold bound: ${name}`, await read());
+            } catch (captureError) {
+              console.error(
+                `Details fold bound: ${name} capture failed`,
+                captureError,
+              );
+            }
+          };
+          await capture("DOM and focus", () =>
+            wd.run(`
+          const press = document.querySelector('[data-testid="kanban-card-detail"] button[aria-label$=" details"]');
+          const bar = press?.closest('[data-fold-bar]');
+          const body = document.getElementById(press?.getAttribute('aria-controls') ?? '');
+          const state = el => el ? {
+            html: el.outerHTML,
+            attributes: Object.fromEntries([...el.attributes].map(a => [a.name, a.value])),
+            rect: el.getBoundingClientRect().toJSON(),
+            height: getComputedStyle(el).height,
+            transition: getComputedStyle(el).transition,
+            hidden: el.hidden,
+          } : null;
+          return { bar: state(bar), press: state(press), body: state(body),
+            window: { width: innerWidth, height: innerHeight, outerWidth, outerHeight,
+              devicePixelRatio, focused: document.hasFocus(), visibility: document.visibilityState },
+            activeElement: document.activeElement?.outerHTML };
+        `),
+          );
+          await capture("native window size", () => wd.size());
+          await capture("screenshot", async () => {
+            const directory = process.env.HYLLA_REALAPP_SHOT_DIR ?? reports;
+            mkdirSync(directory, { recursive: true });
+            const file = path.join(
+              directory,
+              `details-fold-bound-${stamp}.png`,
+            );
+            writeFileSync(file, await wd.screenshot());
+            return file;
+          });
+        }
+        throw error;
+      });
     expect(closed.open).toBe("false");
     expect(closed.shown).toBe(false);
     expect(closed.height).toBeGreaterThanOrEqual(44);

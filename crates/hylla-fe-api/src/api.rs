@@ -1858,6 +1858,13 @@ mod tests {
         ) -> Result<Node, StorageError> {
             self.inner.get_node_at(scope, id, at).await
         }
+        async fn get_node_pairs(
+            &self,
+            scope: &Scope,
+            pairs: &[(NodeId, Snapshot)],
+        ) -> Result<Vec<Result<Node, StorageError>>, StorageError> {
+            self.inner.get_node_pairs(scope, pairs).await
+        }
         async fn work_recipient_removals(
             &self,
             scope: &Scope,
@@ -1889,6 +1896,15 @@ mod tests {
         ) -> BoxStream<'_, Result<Node, StorageError>> {
             self.node_streams.fetch_add(1, Ordering::SeqCst);
             self.inner.nodes_by_ids_at(scope, ids, at)
+        }
+        fn node_versions_by_ids_at(
+            &self,
+            scope: &Scope,
+            ids: &[NodeId],
+            at: Snapshot,
+        ) -> BoxStream<'_, Result<Node, StorageError>> {
+            self.node_streams.fetch_add(1, Ordering::SeqCst);
+            self.inner.node_versions_by_ids_at(scope, ids, at)
         }
         fn edges_by_ids_at(
             &self,

@@ -1797,6 +1797,16 @@ describe("the pinned box's To row on a narrow screen", () => {
       const form = await refuseLong();
       // Too short for the least of the row, the words, the box and Send.
       expect(form.hasAttribute("data-composer-squeezed")).toBe(true);
+      const hint = form.querySelector<HTMLElement>("[data-composer-hint]");
+      expect(hint).not.toBeNull();
+      expect(hint?.className).toContain("sr-only");
+      const send = form.querySelector<HTMLButtonElement>(
+        'button[type="submit"]',
+      );
+      expect(send?.getAttribute("aria-describedby")?.split(" ")).toContain(
+        hint?.id,
+      );
+      expect(hint?.textContent).toContain("sends.");
       // The card's thread gives its floor up to it: the stylesheet's own
       // rule, keyed on the form saying so.
       const body = screen.getByTestId("kanban-card-body");

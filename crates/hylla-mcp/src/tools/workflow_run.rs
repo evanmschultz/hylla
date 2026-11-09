@@ -101,12 +101,19 @@ pub enum WorkflowRefusal {
     GateExpired,
     /// The gate was opened by another definition.
     GateMismatch,
-    /// Composing or driving the run failed in this server.
+    /// Composing or driving the run failed in this server, or the run ended and its board
+    /// projection failed. A run that ended has its id and status in the error's data, whatever
+    /// that status is, so the caller does not run finished work again.
     Failed,
     /// The run ENDED but its audit report was not recorded. When the drive returned a
     /// disposition, the error's data carries the run's id and status, so the caller does not run
-    /// finished work again; when it ended on an error, the message names both failures.
+    /// finished work again, whether or not its projection also failed. When the drive or its
+    /// projection ended on an error, the data carries the run's id, the message is fixed words,
+    /// and the server log has both failures.
     Unaudited,
+    /// A board write refused by a fault no read cures. It holds no id and no row text; the server
+    /// log has the detail. A run that ended has its id and status in the error's data too.
+    ReadCannotComplete,
 }
 
 impl WorkflowRefusal {
@@ -121,6 +128,7 @@ impl WorkflowRefusal {
             Self::GateMismatch => "workflow-gate-mismatch",
             Self::Failed => "workflow-run-failed",
             Self::Unaudited => "workflow-run-unaudited",
+            Self::ReadCannotComplete => "read-cannot-complete",
         }
     }
 }
@@ -131,9 +139,15 @@ impl WorkflowRefusal {
 pub struct WorkflowControlError {
     /// What the caller branches on.
     pub refusal: WorkflowRefusal,
-    /// The real cause, rendered through its whole source chain. Never carries the capability.
+    /// The cause, rendered through its whole source chain. A drift or a raw storage refusal that
+    /// lost a race says only the fixed sentence in place of its own words, and a storage fault says
+    /// only that board data failed a check, so neither names a row or another writer's change. A
+    /// run that hit an error and went unaudited says only that. A raw refusal's real error and an
+    /// unaudited run's failures are in the server log. Never carries the capability.
     pub message: String,
-    /// What the drive returned, when the run was driven to an end before the refusal.
+    /// What the drive returned, when the run was driven to an end before the refusal. A drive
+    /// that hit an error and went unaudited returned nothing, so this holds its id and `failed`,
+    /// or `unknown` when the drive cannot say whether it started the run.
     pub run: Option<WorkflowRunOutput>,
 }
 
@@ -157,6 +171,12 @@ fn refused(tool: &'static str, err: WorkflowControlError) -> rmcp::ErrorData {
         data["run"] = serde_json::json!({ "run_id": run.run_id, "status": run.status });
     }
     let data = Some(data);
+    if err.refusal == WorkflowRefusal::ReadCannotComplete {
+        return rmcp::ErrorData::internal_error(
+            format!("`{tool}` cannot complete: {}", err.message),
+            data,
+        );
+    }
     let message = format!("`{tool}` refused: {}", err.message);
     match err.refusal {
         WorkflowRefusal::Failed | WorkflowRefusal::Unaudited => {
@@ -258,6 +278,38 @@ mod tests {
         assert_eq!(
             plain.data,
             Some(serde_json::json!({ "hylla_error": "workflow-run-failed" }))
+        );
+    }
+
+    /// A storage fault's wire says only that the call cannot complete, as the board tools do, and
+    /// a run that ended stays named beside it.
+    #[test]
+    fn a_fault_reads_as_cannot_complete_on_the_wire() {
+        let err = refused(
+            "hylla_workflow_run",
+            WorkflowControlError {
+                refusal: WorkflowRefusal::ReadCannotComplete,
+                message: crate::tools::card::BOARD_DATA_FAILED.to_owned(),
+                run: Some(WorkflowRunOutput {
+                    run_id: "wr-1".to_owned(),
+                    status: "completed".to_owned(),
+                    error: None,
+                    suspended: None,
+                }),
+            },
+        );
+        assert_eq!(err.code, rmcp::model::ErrorCode::INTERNAL_ERROR);
+        assert_eq!(
+            err.message,
+            "`hylla_workflow_run` cannot complete: board data failed a check; the server log has \
+             the detail"
+        );
+        assert_eq!(
+            err.data,
+            Some(serde_json::json!({
+                "hylla_error": "read-cannot-complete",
+                "run": { "run_id": "wr-1", "status": "completed" }
+            }))
         );
     }
 }
