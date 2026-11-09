@@ -346,8 +346,8 @@ dependencies = [
 
 [[package]]
 name = "bage"
-version = "0.19.0"
-source = "git+https://github.com/hylla-io/bage?tag=v0.19.0#1cee746849c90674fb947de3a14ef653ef93f720"
+version = "0.20.0"
+source = "git+https://github.com/hylla-io/bage?tag=v0.20.0#567c417079d877b8744e30c36a10eb9a1566a160"
 dependencies = [
  "base64 0.23.1",
  "clap",
@@ -2494,6 +2494,7 @@ dependencies = [
  "anyhow",
  "camino",
  "clap",
+ "gix",
  "hylla-audit",
  "hylla-blob-fs",
  "hylla-checks",
@@ -2990,6 +2991,8 @@ dependencies = [
  "hylla-llm",
  "hylla-model",
  "hylla-sqlite",
+ "hylla-storage",
+ "hylla-storage-sqlite",
  "lagom-core",
  "rusqlite",
  "serde",
@@ -3049,6 +3052,8 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "futures",
+ "hylla-config",
+ "hylla-llm",
  "hylla-model",
  "hylla-sqlite",
  "hylla-storage",
@@ -6414,6 +6419,7 @@ name = "xtask"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "hylla-runtime",
  "serde",
  "serde_json",
  "sha2 0.11.0",

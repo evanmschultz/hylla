@@ -26,6 +26,8 @@ use hylla_work::{
 };
 use serde_json::{Value, json};
 
+#[path = "support/board_send_load.rs"]
+mod board_send_load;
 mod common;
 mod settings_rows;
 
@@ -43,6 +45,217 @@ const PERSON: &str = "developer";
 const INTERVAL_MS: u64 = 50;
 /// A column every `settings.db` declares from its first migration.
 const COLUMN: &str = "backlog";
+
+#[tokio::test]
+async fn delivery_policy_archived_pending_restores_without_receipts() {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    let original = card(&work, CARD).await;
+    let hidden = raw_comment(&work, CARD, "archived-unreceived", PERSON, &[ASKER]).await;
+    let archived = work
+        .archive_card(&original, author(PERSON))
+        .await
+        .expect("archive");
+    card(&work, OTHER_CARD).await;
+    let control = raw_comment(&work, OTHER_CARD, "visible-control", PERSON, &[ASKER]).await;
+
+    for _ in 0..2 {
+        let mut serve = Serve::spawn(&fixture.data_dir, true);
+        serve.initialize();
+        let (pending, events) = serve.call_with_events("hylla_board_pending", json!({}));
+        assert!(
+            events
+                .iter()
+                .all(|event| event["meta"]["item_id"] != hidden.id.to_string())
+        );
+        let items = pending["result"]["structuredContent"]["items"]
+            .as_array()
+            .expect("pending items");
+        assert!(
+            items
+                .iter()
+                .any(|item| item["item_id"] == control.id.to_string()),
+            "{pending}"
+        );
+        assert!(
+            !items
+                .iter()
+                .any(|item| item["item_id"] == hidden.id.to_string()),
+            "archived item is not due: {pending}"
+        );
+        serve.finish();
+    }
+    let head = work.head().await.expect("head");
+    assert!(head.receipts_of(&hidden.id).expect("receipts").is_empty());
+    work.unarchive_card(&archived, author(PERSON))
+        .await
+        .expect("restore");
+    let mut serve = Serve::spawn(&fixture.data_dir, true);
+    serve.initialize();
+    let (pending, _restored_events) = serve.call_with_events("hylla_board_pending", json!({}));
+    assert!(
+        pending["result"]["structuredContent"]["items"]
+            .as_array()
+            .expect("restored pending")
+            .iter()
+            .any(|item| item["item_id"] == hidden.id.to_string()),
+        "{pending}"
+    );
+    serve.finish();
+}
+
+#[tokio::test]
+async fn delivery_policy_live_skip_and_settings_only_restore() {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    let original = card(&work, CARD).await;
+    work.archive_card(&original, author(PERSON))
+        .await
+        .expect("archive");
+    card(&work, OTHER_CARD).await;
+    let hidden = raw_comment(&work, CARD, "live-hidden", PERSON, &[ASKER]).await;
+    let control = raw_comment(&work, OTHER_CARD, "live-control", PERSON, &[ASKER]).await;
+    let mut serve = Serve::spawn(&fixture.data_dir, true);
+    serve.initialize();
+    assert_eq!(
+        serve.next_event()["meta"]["item_id"],
+        control.id.to_string()
+    );
+    assert!(
+        work.head()
+            .await
+            .expect("head")
+            .receipts_of(&hidden.id)
+            .expect("receipts")
+            .is_empty()
+    );
+    fixture
+        .settings()
+        .await
+        .setting_set(
+            "board.delivery",
+            &json!({"skip_states":[],"skip_columns":[]}),
+        )
+        .await
+        .expect("allow all without a work write");
+    assert_eq!(serve.next_event()["meta"]["item_id"], hidden.id.to_string());
+    serve.finish();
+}
+
+#[tokio::test]
+async fn delivery_policy_column_excluded_prefix_keeps_pagination_and_move_restores() {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    let hidden_card = card(&work, CARD).await;
+    card(&work, OTHER_CARD).await;
+    let columns = DeclaredColumns::new([COLUMN, "done"]).expect("columns");
+    work.move_card(&hidden_card, author(PERSON), "done", &columns)
+        .await
+        .expect("move");
+    for index in 0..4 {
+        raw_comment(&work, CARD, &format!("a-hidden-{index}"), PERSON, &[ASKER]).await;
+    }
+    let visible = raw_comment(&work, OTHER_CARD, "z-visible", PERSON, &[ASKER]).await;
+    fixture
+        .settings()
+        .await
+        .setting_set(
+            "board.delivery",
+            &json!({"skip_states":[],"skip_columns":["done"]}),
+        )
+        .await
+        .expect("policy");
+    let mut serve = Serve::spawn(&fixture.data_dir, true);
+    serve.initialize();
+    let (pending, events) = serve.call_with_events("hylla_board_pending", json!({"limit":1}));
+    assert!(
+        events
+            .iter()
+            .all(|event| event["meta"]["item_id"] == visible.id.to_string()),
+        "only the visible item is due: {events:?}"
+    );
+    let output = &pending["result"]["structuredContent"];
+    assert_eq!(
+        output["items"].as_array().expect("items").len(),
+        1,
+        "{pending}"
+    );
+    assert_eq!(
+        output["items"][0]["item_id"],
+        visible.id.to_string(),
+        "{pending}"
+    );
+    assert_eq!(output["truncated"], false, "{pending}");
+    let hidden = raw_comment(&work, CARD, "restore-column-item", PERSON, &[ASKER]).await;
+    let current = work
+        .head()
+        .await
+        .expect("head")
+        .node(&hidden_card.id)
+        .expect("current card");
+    work.move_card(&current, author(PERSON), COLUMN, &columns)
+        .await
+        .expect("restore column");
+    let (pending, _restored_events) = serve.call_with_events("hylla_board_pending", json!({}));
+    assert!(
+        pending["result"]["structuredContent"]["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .any(|item| item["item_id"] == hidden.id.to_string()),
+        "{pending}"
+    );
+    serve.finish();
+}
+
+#[tokio::test]
+async fn delivery_policy_waiting_uses_unaddressed_question_and_answer() {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    card(&work, CARD).await;
+    card(&work, OTHER_CARD).await;
+    let question = ask(&work, "unaddressed-question", PERSON).await;
+    let hidden = raw_comment(&work, CARD, "waiting-comment", PERSON, &[ASKER]).await;
+    let control = raw_comment(&work, OTHER_CARD, "not-waiting-control", PERSON, &[ASKER]).await;
+    fixture
+        .settings()
+        .await
+        .setting_set(
+            "board.delivery",
+            &json!({"skip_states":["waiting"],"skip_columns":[]}),
+        )
+        .await
+        .expect("policy");
+    let mut serve = Serve::spawn(&fixture.data_dir, true);
+    serve.initialize();
+    assert_eq!(
+        serve.next_event()["meta"]["item_id"],
+        control.id.to_string()
+    );
+    let pending = serve.call("hylla_board_pending", json!({}));
+    assert!(
+        !pending["result"]["structuredContent"]["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .any(|item| item["item_id"] == hidden.id.to_string()),
+        "{pending}"
+    );
+    work.create(
+        NewWorkNode {
+            kind: WorkNodeKind::Answer,
+            key: "unaddressed-answer".into(),
+            author: author(PERSON),
+            body: "Answered".into(),
+            to: vec![],
+        },
+        &[(WorkEdgeKind::Answers, question.id)],
+    )
+    .await
+    .expect("answer");
+    assert_eq!(serve.next_event()["meta"]["item_id"], hidden.id.to_string());
+    serve.finish();
+}
 
 #[tokio::test]
 async fn live_delivery_during_delivered_only_replay() {
@@ -516,6 +729,25 @@ impl Serve {
         let msg = self.recv();
         assert_eq!(msg["id"], json!(id), "{msg}");
         msg
+    }
+
+    /// A pending read may race the live events whose eligibility it inspects.
+    fn call_with_events(&mut self, tool: &str, arguments: Value) -> (Value, Vec<Value>) {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send(&json!({
+            "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"name": tool, "arguments": arguments},
+        }));
+        let mut events = Vec::new();
+        loop {
+            let msg = self.recv();
+            if msg["id"] == json!(id) {
+                return (msg, events);
+            }
+            assert_eq!(msg["method"], json!(CHANNEL_METHOD), "{msg}");
+            events.push(msg["params"].clone());
+        }
     }
 
     /// `hylla_card_ack` for `item` on `card`.
@@ -1347,6 +1579,14 @@ impl Serve {
         Self::spawn_command(command)
     }
 
+    /// `hylla serve` with `RUST_LOG` unset, whatever this test's own environment holds, so a test
+    /// sees what the compiled default logs.
+    fn spawn_with_default_log(data_dir: &Path) -> Self {
+        let mut command = settings_rows::hylla(data_dir);
+        command.env_remove("RUST_LOG").arg("serve");
+        Self::spawn_command(command)
+    }
+
     /// The serve's whole stderr once it has ended on its own, which must be a failure: the
     /// client still holds stdin open, as a session does.
     fn failed_stderr(mut self) -> String {
@@ -1377,12 +1617,9 @@ impl Serve {
 /// error line, no Rust type paths, `cause` once in the whole of stderr (so no INFO line repeats
 /// it either), and the way back at its end.
 fn the_one_error_line(stderr: &str, says: &str, cause: &str) -> String {
-    let errors: Vec<&str> = stderr
-        .lines()
-        .filter(|line| line.starts_with("error: "))
-        .collect();
+    let errors = error_lines(stderr);
     assert_eq!(errors.len(), 1, "one line says why\n{stderr}");
-    let line = errors[0];
+    let line = &errors[0];
     assert!(line.contains(says), "{line}");
     assert!(!line.contains("::"), "no Rust paths: {line}");
     assert!(!line.contains('<'), "no Rust types: {line}");
@@ -1421,12 +1658,58 @@ async fn a_serve_whose_work_db_fails_says_why_in_one_plain_line() {
     ask(&work, "b-moves-the-head", "someone-else").await;
 
     let stderr = serve.failed_stderr();
+    assert_eq!(
+        error_lines(&stderr).len(),
+        1,
+        "single-error control\n{stderr}"
+    );
     let line = the_one_error_line(
         &stderr,
         "board channel could not use work.db",
         "is not a well-formed work row",
     );
     assert!(line.ends_with("reconnect (/mcp)"), "{line}");
+}
+
+/// A row that cannot be read reaches the real serve's stderr by id, at the level a serve
+/// logs by default, and the reply over stdio holds no id.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_malformed_row_is_named_in_the_serve_log_and_not_in_the_reply() {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    let bad = card(&work, CARD).await;
+    let mut serve = Serve::spawn_with_default_log(&fixture.data_dir);
+    serve.initialize();
+
+    let corrupted: Vec<String> = rusqlite::Connection::open(fixture.work_db.as_std_path())
+        .expect("open work.db")
+        .prepare("UPDATE nodes SET content = 'not a payload' WHERE kind = ?1 RETURNING kind")
+        .expect("prepare the corruption")
+        .query_map([WorkNodeKind::Card.as_str()], |row| row.get(0))
+        .expect("corrupt the card")
+        .collect::<Result<_, _>>()
+        .expect("corrupted rows");
+    assert_eq!(corrupted, [WorkNodeKind::Card.as_str()]);
+
+    let reply = serve.call("hylla_board_get", json!({}));
+    assert_eq!(reply["error"]["code"], json!(-32603), "{reply}");
+    assert_eq!(
+        reply["error"]["data"]["hylla_error"],
+        json!("read-cannot-complete"),
+        "{reply}"
+    );
+    assert!(!reply.to_string().contains(bad.id.as_str()), "{reply}");
+
+    let deadline = Instant::now() + response_ceiling();
+    while !serve.io.stderr_so_far().contains(bad.id.as_str()) {
+        assert!(
+            Instant::now() < deadline,
+            "the log must name the row\n--- stderr ---\n{}",
+            serve.io.stderr_so_far()
+        );
+        std::thread::sleep(Duration::from_millis(INTERVAL_MS));
+    }
+    serve.finish();
 }
 
 /// A `settings.db` that fails while the session runs ends the serve with one plain line.
@@ -1481,6 +1764,764 @@ async fn a_serve_whose_start_fails_says_why_in_one_plain_line() {
         "could not start a session",
         "did not ask to start a session",
     );
+}
+
+/// What the audit close's own cause says, and the session's, in the tests that break both.
+const RUN_CAUSE: &str = "is not running";
+const SESSION_CAUSE: &str = "is not a well-formed work row";
+
+/// What a run the serve could not close is left as, in the words its line uses for each.
+const STILL_OPEN: &str = "it stays open in audit.db";
+const CLOSED_ELSEWHERE: &str = "it was closed elsewhere in audit.db";
+const MISSING: &str = "it is missing from audit.db";
+/// What a line says when the close failed before it read what the run is: no claim about it.
+const NOTHING_WRITTEN: &str = "nothing was written to audit.db";
+
+/// `audit.db` as another writer of it opens it, with the serve's one live run.
+async fn the_live_run(fixture: &Fixture) -> (hylla_audit::AuditDb, hylla_audit::RunMeta) {
+    let audit = hylla_audit::AuditDb::open(
+        Utf8PathBuf::from_path_buf(fixture.data_dir.join("audit.db")).expect("utf8"),
+        hylla_test_support::shipped_lock_policy(),
+    )
+    .await
+    .expect("open audit.db");
+    let mut runs = audit
+        .runs_by_agent("board-channel-test", None)
+        .await
+        .expect("runs");
+    assert_eq!(runs.items.len(), 1, "{:?}", runs.items);
+    let run = runs.items.remove(0);
+    (audit, run)
+}
+
+/// Closes the serve's open audit run from a second connection, as any other writer of
+/// `audit.db` could, so the serve's own close at the end of the session fails. Answers the
+/// run's id.
+async fn close_the_live_run_elsewhere(fixture: &Fixture) -> String {
+    let (audit, run) = the_live_run(fixture).await;
+    audit
+        .finish_live_run(
+            &run.run_id,
+            &hylla_audit::LiveRunFinish {
+                ended_ms: run.started_ms + 1,
+                outcome: "exited".to_owned(),
+                usage_json: "{}".to_owned(),
+                transcript_xxh64: "ef46db3751d8e999".to_owned(),
+            },
+        )
+        .await
+        .expect("the run closes elsewhere");
+    run.run_id
+}
+
+/// A raw connection on `audit.db`, as any other writer of the file could hold, and the serve's
+/// live run's id.
+async fn raw_audit(fixture: &Fixture) -> (rusqlite::Connection, String) {
+    let (_, run) = the_live_run(fixture).await;
+    let audit = rusqlite::Connection::open(fixture.data_dir.join("audit.db")).expect("audit.db");
+    (audit, run.run_id)
+}
+
+/// The line a session that ends cleanly leaves when its run could not be closed: the close's
+/// cause once, the run's id once, the true words for what the run is left as and no other, and
+/// the way back.
+fn the_close_line(stderr: &str, run_id: &str, cause: &str, left: &str) -> String {
+    let line = the_one_error_line(stderr, "could not close audit run", cause);
+    assert_eq!(line.matches(run_id).count(), 1, "the run's id once: {line}");
+    for words in [STILL_OPEN, CLOSED_ELSEWHERE, MISSING, NOTHING_WRITTEN] {
+        assert_eq!(
+            line.matches(words).count(),
+            usize::from(words == left),
+            "only {left:?}, once: {line}"
+        );
+    }
+    assert!(line.ends_with("reconnect (/mcp)"), "{line}");
+    line
+}
+
+/// `line` without its terminal colour codes: the serve's log colours its level unless
+/// `NO_COLOR` is set, and a person reads the words, not the codes.
+fn plain(line: &str) -> String {
+    let mut out = String::new();
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            for code in chars.by_ref() {
+                if code.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Every line of `stderr` a person reads as an error: the CLI's own `error:` line, and each
+/// ERROR record of the serve's log.
+fn error_lines(stderr: &str) -> Vec<String> {
+    stderr
+        .lines()
+        .map(plain)
+        .filter(|line| {
+            line.starts_with("error: ") || line.split_whitespace().nth(1) == Some("ERROR")
+        })
+        .collect()
+}
+
+/// A session that fails, and whose audit run then cannot be closed, leaves exactly two error
+/// lines, one per failure: first the serve's record of the run it could not close, then the
+/// CLI's line for the session. Each names its own cause once and never the other's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_session_whose_audit_run_cannot_close_says_each_failure_once() {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    card(&work, CARD).await;
+    ask(&work, "a-mine", ASKER).await;
+    let mut serve = Serve::spawn_logged(&fixture.data_dir, true);
+    serve.initialize();
+    serve.call("hylla_board_get", json!({}));
+    let run_id = close_the_live_run_elsewhere(&fixture).await;
+
+    let corrupted: Vec<String> = rusqlite::Connection::open(fixture.work_db.as_std_path())
+        .expect("open work.db")
+        .prepare("UPDATE nodes SET content = 'not a payload' WHERE kind = ?1 RETURNING kind")
+        .expect("prepare the corruption")
+        .query_map([WorkNodeKind::Question.as_str()], |row| row.get(0))
+        .expect("corrupt the question")
+        .collect::<Result<_, _>>()
+        .expect("corrupted rows");
+    assert_eq!(corrupted, [WorkNodeKind::Question.as_str()]);
+    ask(&work, "b-moves-the-head", "someone-else").await;
+
+    let stderr = serve.failed_stderr();
+    let errors = error_lines(&stderr);
+    // Kept in the test's output, so a run shows the lines a person reads.
+    eprintln!("the serve's lines:\n{}", errors.join("\n"));
+    assert_eq!(errors.len(), 2, "one line per failure\n{stderr}");
+    assert!(
+        errors[0].contains("could not close audit run"),
+        "the run's line comes first: {}",
+        errors[0]
+    );
+    assert_eq!(
+        errors[0].matches(&run_id).count(),
+        1,
+        "the run's id once: {}",
+        errors[0]
+    );
+    assert!(
+        errors[0].contains(CLOSED_ELSEWHERE),
+        "what the run is left as: {}",
+        errors[0]
+    );
+    assert!(
+        errors[1].starts_with("error: serve MCP over stdio: board channel could not use work.db"),
+        "the session's line comes last: {}",
+        errors[1]
+    );
+    for (line, own, other) in [
+        (&errors[0], RUN_CAUSE, SESSION_CAUSE),
+        (&errors[1], SESSION_CAUSE, RUN_CAUSE),
+    ] {
+        assert_eq!(line.matches(own).count(), 1, "its own cause once: {line}");
+        assert_eq!(line.matches(other).count(), 0, "not the other's: {line}");
+        assert!(!line.contains("::"), "no Rust paths: {line}");
+        assert!(line.ends_with("reconnect (/mcp)"), "the way back: {line}");
+    }
+    for cause in [RUN_CAUSE, SESSION_CAUSE] {
+        assert_eq!(
+            stderr.matches(cause).count(),
+            1,
+            "no other line repeats {cause:?}\n{stderr}"
+        );
+    }
+    // A distinct cause in the ERROR record must not hide a second error from the oracle.
+    let single_line_verdict = std::panic::catch_unwind(|| {
+        the_one_error_line(
+            &stderr,
+            "board channel could not use work.db",
+            SESSION_CAUSE,
+        )
+    });
+    assert!(
+        single_line_verdict.is_err(),
+        "the single-error oracle accepted a tracing ERROR plus a CLI error\n{stderr}"
+    );
+}
+
+/// A session that ends cleanly but whose audit run another writer already closed ends the serve
+/// with one plain line saying the run was closed elsewhere.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_serve_whose_audit_run_cannot_close_says_why_in_one_plain_line() {
+    let fixture = Fixture::new();
+    let mut serve = Serve::spawn_logged(&fixture.data_dir, false);
+    serve.initialize();
+    serve.call("hylla_board_get", json!({}));
+    let run_id = close_the_live_run_elsewhere(&fixture).await;
+    drop(serve.stdin.take());
+
+    the_close_line(&serve.failed_stderr(), &run_id, RUN_CAUSE, CLOSED_ELSEWHERE);
+}
+
+/// A run another writer removed from `audit.db` is said to be missing, never to stay open.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_serve_whose_audit_run_is_gone_says_it_is_missing() {
+    let fixture = Fixture::new();
+    let mut serve = Serve::spawn_logged(&fixture.data_dir, false);
+    serve.initialize();
+    serve.call("hylla_board_get", json!({}));
+    let (audit, run_id) = raw_audit(&fixture).await;
+    for table in ["tool_calls", "runs"] {
+        audit
+            .execute(&format!("DELETE FROM {table} WHERE run_id = ?1"), [&run_id])
+            .expect("remove the run");
+    }
+    drop(serve.stdin.take());
+
+    the_close_line(&serve.failed_stderr(), &run_id, MISSING, MISSING);
+}
+
+/// A close the store's driver refuses says nothing was written, since a driver failure does not
+/// say whether the run was read; the row shows the run as the serve opened it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_serve_whose_audit_close_is_refused_says_nothing_was_written() {
+    const REFUSED: &str = "a writer of audit.db refuses every close";
+    let fixture = Fixture::new();
+    let mut serve = Serve::spawn_logged(&fixture.data_dir, false);
+    serve.initialize();
+    serve.call("hylla_board_get", json!({}));
+    let (audit, run_id) = raw_audit(&fixture).await;
+    audit
+        .execute_batch(&format!(
+            "CREATE TRIGGER refuse_close BEFORE UPDATE OF ended_at ON runs \
+             BEGIN SELECT RAISE(ABORT, '{REFUSED}'); END;"
+        ))
+        .expect("refuse the close");
+    drop(serve.stdin.take());
+
+    the_close_line(&serve.failed_stderr(), &run_id, REFUSED, NOTHING_WRITTEN);
+    let open: Option<String> = audit
+        .query_row(
+            "SELECT ended_at FROM runs WHERE run_id = ?1",
+            [&run_id],
+            |row| row.get(0),
+        )
+        .expect("the run is still there");
+    assert_eq!(open, None, "the run stays open");
+}
+
+/// A run that still has a call with no result was read as open and is left open, so its line
+/// says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_serve_whose_run_has_a_pending_call_says_it_stays_open() {
+    let fixture = Fixture::new();
+    let mut serve = Serve::spawn_logged(&fixture.data_dir, false);
+    serve.initialize();
+    serve.call("hylla_board_get", json!({}));
+    let (db, run) = the_live_run(&fixture).await;
+    db.start_live_tool_call(
+        &run.run_id,
+        &hylla_audit::LiveToolCallStart {
+            ts_ms: run.started_ms + 1,
+            tool_name: "another-writer".to_owned(),
+            args_json: "{}".to_owned(),
+        },
+    )
+    .await
+    .expect("a call with no result");
+    drop(serve.stdin.take());
+
+    the_close_line(
+        &serve.failed_stderr(),
+        &run.run_id,
+        "1 pending tool call(s)",
+        STILL_OPEN,
+    );
+    let (audit, _) = raw_audit(&fixture).await;
+    let ended: Option<String> = audit
+        .query_row(
+            "SELECT ended_at FROM runs WHERE run_id = ?1",
+            [&run.run_id],
+            |row| row.get(0),
+        )
+        .expect("the run is still there");
+    assert_eq!(ended, None, "the run stays open");
+}
+
+/// Every column of the run's row that a close writes, as stored, or `None` once it is gone.
+type StoredRun = Option<(String, Option<String>, String, String, String)>;
+
+fn the_stored_run(audit: &rusqlite::Connection, run_id: &str) -> StoredRun {
+    audit
+        .query_row(
+            "SELECT started_at, ended_at, outcome, usage_json, transcript_xxh64 FROM runs \
+             WHERE run_id = ?1",
+            [run_id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )
+        .map(Some)
+        .or_else(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => Ok(None),
+            other => Err(other),
+        })
+        .expect("read the run")
+}
+
+/// How another writer of `audit.db` leaves the serve's run before the serve closes it.
+#[derive(Clone, Copy, Debug)]
+enum LeftAs {
+    /// Marked ended but with no end time: neither open nor closed.
+    Mixed,
+    /// Closed, with a start later than the serve's clock reads, so the end the serve gives it
+    /// is refused before its state is read.
+    ClosedWithLaterStart,
+}
+
+/// A close that fails before it reads what the run is claims nothing about the run: its line says
+/// nothing was written, names the run once and no state, and the row is as the other writer left
+/// it. With a failed session too, each failure has its own line.
+async fn a_close_that_read_no_state_claims_none(left: LeftAs, session_fails: bool) {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    card(&work, CARD).await;
+    ask(&work, "a-mine", ASKER).await;
+    let mut serve = Serve::spawn_logged(&fixture.data_dir, session_fails);
+    serve.initialize();
+    serve.call("hylla_board_get", json!({}));
+    let (audit, run_id) = raw_audit(&fixture).await;
+    let set = match left {
+        LeftAs::Mixed => "outcome = 'exited'",
+        LeftAs::ClosedWithLaterStart => {
+            "started_at = '2200-01-01T00:00:00.000Z', ended_at = '2200-01-01T00:00:01.000Z', \
+             outcome = 'exited', transcript_xxh64 = 'ef46db3751d8e999'"
+        }
+    };
+    audit
+        .execute(
+            &format!("UPDATE runs SET {set} WHERE run_id = ?1"),
+            [&run_id],
+        )
+        .expect("another writer changes the run");
+    let before = the_stored_run(&audit, &run_id);
+    if session_fails {
+        rusqlite::Connection::open(fixture.work_db.as_std_path())
+            .expect("open work.db")
+            .execute(
+                "UPDATE nodes SET content = 'not a payload' WHERE kind = ?1",
+                [WorkNodeKind::Question.as_str()],
+            )
+            .expect("corrupt the question");
+        ask(&work, "b-moves-the-head", "someone-else").await;
+    } else {
+        drop(serve.stdin.take());
+    }
+
+    let stderr = serve.failed_stderr();
+    let errors = error_lines(&stderr);
+    eprintln!(
+        "{left:?}, session fails {session_fails}:\n{}",
+        errors.join("\n")
+    );
+    assert_eq!(
+        errors.len(),
+        1 + usize::from(session_fails),
+        "one line per failure\n{stderr}"
+    );
+    let line = errors
+        .iter()
+        .find(|l| l.contains("could not close audit run"))
+        .unwrap_or_else(|| panic!("no close line\n{stderr}"));
+    assert_eq!(
+        line.matches(&run_id).count(),
+        1,
+        "the run's id once: {line}"
+    );
+    let (cause, other_cause, explanation) = match left {
+        LeftAs::Mixed => (
+            "has mixed running/terminal columns",
+            "ended_ms precedes started_ms",
+            "its row in audit.db is malformed",
+        ),
+        LeftAs::ClosedWithLaterStart => (
+            "ended_ms precedes started_ms",
+            "has mixed running/terminal columns",
+            "its close was refused",
+        ),
+    };
+    assert!(line.contains(explanation), "{left:?}: {line}");
+    assert_eq!(
+        line.matches(cause).count(),
+        1,
+        "its close cause once: {line}"
+    );
+    assert_eq!(
+        stderr.matches(cause).count(),
+        1,
+        "no other stderr line repeats the close cause\n{stderr}"
+    );
+    assert!(
+        !stderr.contains(other_cause),
+        "not the other close cause\n{stderr}"
+    );
+    assert!(
+        !line.contains(SESSION_CAUSE),
+        "not the session's cause: {line}"
+    );
+    assert_eq!(line.matches(NOTHING_WRITTEN).count(), 1, "{line}");
+    for state in [STILL_OPEN, CLOSED_ELSEWHERE, MISSING] {
+        assert!(!line.contains(state), "no claim about the run: {line}");
+    }
+    assert!(line.ends_with("reconnect (/mcp)"), "{line}");
+    assert!(!line.contains("::"), "{line}");
+    assert_eq!(
+        the_stored_run(&audit, &run_id),
+        before,
+        "nothing was written"
+    );
+    if session_fails {
+        let session_line = &errors[1];
+        assert!(
+            session_line
+                .starts_with("error: serve MCP over stdio: board channel could not use work.db"),
+            "the session's line comes last: {session_line}"
+        );
+        assert_eq!(
+            session_line.matches(SESSION_CAUSE).count(),
+            1,
+            "{session_line}"
+        );
+        assert!(
+            !session_line.contains(cause),
+            "not the close cause: {session_line}"
+        );
+        assert_eq!(
+            stderr.matches(SESSION_CAUSE).count(),
+            1,
+            "the session's cause once\n{stderr}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clean_session_whose_run_row_is_mixed_claims_nothing_about_it() {
+    a_close_that_read_no_state_claims_none(LeftAs::Mixed, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_session_whose_run_row_is_mixed_claims_nothing_about_it() {
+    a_close_that_read_no_state_claims_none(LeftAs::Mixed, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clean_session_whose_run_closed_with_a_later_start_claims_nothing_about_it() {
+    a_close_that_read_no_state_claims_none(LeftAs::ClosedWithLaterStart, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_session_whose_run_closed_with_a_later_start_claims_nothing_about_it() {
+    a_close_that_read_no_state_claims_none(LeftAs::ClosedWithLaterStart, true).await;
+}
+
+/// A close that meets another writer's lock through the whole declared wait says so once, names
+/// the run once, claims nothing about the run, and leaves its row as it was. The wait is declared
+/// short, as any install may declare it, so the test meets the end of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_close_that_outwaits_the_declared_lock_says_nothing_was_written() {
+    const LOCKED: &str = "stayed locked by another connection";
+    let fixture = Fixture::new();
+    settings_rows::settings_set(
+        &fixture.data_dir,
+        hylla_config::STORAGE_WRITE_ROW,
+        r#"{"busy_timeout_ms":20,"max_attempts":2,"base_backoff_ms":5,"max_backoff_ms":5}"#,
+    );
+    let mut serve = Serve::spawn_logged(&fixture.data_dir, false);
+    serve.initialize();
+    serve.call("hylla_board_get", json!({}));
+    let (audit, run_id) = raw_audit(&fixture).await;
+    let before = the_stored_run(&audit, &run_id);
+    audit
+        .execute_batch("BEGIN IMMEDIATE")
+        .expect("another writer takes the lock");
+    drop(serve.stdin.take());
+
+    let stderr = serve.failed_stderr();
+    let line = the_one_error_line(&stderr, "could not close audit run", LOCKED);
+    assert!(line.contains("2 attempts"), "the declared wait: {line}");
+    assert_eq!(
+        line.matches(&run_id).count(),
+        1,
+        "the run's id once: {line}"
+    );
+    assert_eq!(line.matches(NOTHING_WRITTEN).count(), 1, "{line}");
+    for state in [STILL_OPEN, CLOSED_ELSEWHERE, MISSING] {
+        assert!(!line.contains(state), "no claim about the run: {line}");
+    }
+    audit.execute_batch("ROLLBACK").expect("the lock ends");
+    assert_eq!(
+        the_stored_run(&audit, &run_id),
+        before,
+        "nothing was written"
+    );
+}
+
+/// A comment whose label the board cannot check, because its entry-label declarations do not
+/// read, names that read: the label is checked on its own path, apart from the board's other
+/// declarations.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bad_entry_label_row_is_named_when_a_comment_is_labelled() {
+    a_failed_read_is_named(
+        Unreadable::Row("board_entry_labels"),
+        "hylla_card_comment",
+        json!({"card_key": CARD, "author": ASKER, "body": "b", "label": "finding"}),
+        READING_ENTRY_LABELS,
+    )
+    .await;
+}
+
+/// A bad `board.aliases` row fails the board read with words that name the board's names and
+/// aliases, never its columns. The tool list reads no aliases, so it still answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bad_aliases_row_is_named_as_the_read_that_failed() {
+    let fixture = Fixture::new();
+    let mut serve = Serve::spawn(&fixture.data_dir, false);
+    serve.initialize();
+    fixture
+        .settings()
+        .await
+        .setting_set(hylla_settings::BOARD_ALIASES_KEY, &json!({"aliases": 42}))
+        .await
+        .expect("a malformed declaration");
+
+    let id = serve.next_id;
+    serve.next_id += 1;
+    serve.send(&json!({"jsonrpc": "2.0", "id": id, "method": "tools/list"}));
+    let listed = serve.recv();
+    assert_eq!(listed["id"], json!(id), "{listed}");
+    assert!(listed["result"]["tools"].is_array(), "{listed}");
+
+    let got = serve.call("hylla_board_get", json!({}));
+    let message = the_read_named(&got, "hylla_board_get", READING_NAMES);
+    assert!(!message.contains("column"), "{message}");
+    assert_eq!(message.matches("board.aliases").count(), 1, "{message}");
+    serve.finish();
+}
+
+/// What each `settings.db` read a board tool makes is called when it fails.
+const READING_NAMES: &str = "reading the board's session names and aliases";
+const READING_RECIPIENTS: &str = "reading the board's default recipients";
+const READING_COLUMNS: &str = "reading the board's columns";
+const READING_CARD_KINDS: &str = "reading the board's card kinds";
+const READING_ENTRY_LABELS: &str = "reading the board's entry labels";
+const READING_COLOURS: &str = "reading the board's colours";
+const READING_ARCHIVED_LANE: &str = "reading whether the board shows its archived cards";
+const READING_ATTACHMENT_LIMITS: &str = "reading the attachment size limit";
+const READING_OPEN_PROJECT: &str = "reading the project the desktop has open";
+const FINDING_MENTION: &str = "finding the id a mention names";
+const USING_DECLARATIONS: &str = "using the board's declarations";
+const READS: [&str; 11] = [
+    READING_NAMES,
+    READING_RECIPIENTS,
+    READING_COLUMNS,
+    READING_CARD_KINDS,
+    READING_ENTRY_LABELS,
+    READING_COLOURS,
+    READING_ARCHIVED_LANE,
+    READING_ATTACHMENT_LIMITS,
+    READING_OPEN_PROJECT,
+    FINDING_MENTION,
+    USING_DECLARATIONS,
+];
+
+/// `got`'s failure message, which must name `what` as the read `tool` failed, once, and no other
+/// read.
+fn the_read_named<'a>(got: &'a Value, tool: &str, what: &str) -> &'a str {
+    let message = got["error"]["message"]
+        .as_str()
+        .unwrap_or_else(|| panic!("not a failure: {got}"));
+    assert!(
+        message.starts_with(&format!("`{tool}` failed {what}: ")),
+        "{message}"
+    );
+    for read in READS {
+        assert_eq!(
+            message.matches(read).count(),
+            usize::from(read == what),
+            "only {what:?}, once: {message}"
+        );
+    }
+    message
+}
+
+/// How a test makes one `settings.db` read fail, as any other writer of the file could.
+enum Unreadable {
+    /// A declaration row no reader accepts.
+    Setting(&'static str, Value),
+    /// A row of one of the board's own tables whose position is not a number.
+    Row(&'static str),
+}
+
+/// A board tool whose one `settings.db` read is made to fail names that read, once, and no other.
+/// The session, its card and a small file to attach are in place first, so every earlier read
+/// of the call succeeds; a `paths` argument is set to that file.
+async fn a_failed_read_is_named(unreadable: Unreadable, tool: &str, arguments: Value, what: &str) {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    card(&work, CARD).await;
+    // Beside the data folder, never in it: Hylla attaches nothing from its own data folder.
+    let file = fixture.data_dir.with_file_name("note.txt");
+    std::fs::write(&file, "a note").expect("a file to attach");
+    let mut arguments = arguments;
+    if arguments.get("paths").is_some() {
+        arguments["paths"] = json!([file.to_str().expect("utf8")]);
+    }
+    let mut serve = Serve::spawn(&fixture.data_dir, false);
+    serve.initialize();
+    match unreadable {
+        Unreadable::Setting(key, value) => fixture
+            .settings()
+            .await
+            .setting_set(key, &value)
+            .await
+            .expect("a malformed declaration"),
+        Unreadable::Row(table) => {
+            rusqlite::Connection::open(fixture.data_dir.join("settings.db"))
+                .expect("settings.db")
+                .execute(
+                    &format!(
+                        "INSERT INTO {table} (name, position) VALUES ('unreadable', 'not a number')"
+                    ),
+                    [],
+                )
+                .expect("a malformed row");
+        }
+    }
+
+    let got = serve.call(tool, arguments);
+    the_read_named(&got, tool, what);
+    serve.finish();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bad_recipients_row_is_named_when_a_comment_is_addressed() {
+    a_failed_read_is_named(
+        Unreadable::Setting("board.recipients", json!({"default": 42})),
+        "hylla_card_comment",
+        json!({"card_key": CARD, "author": ASKER, "body": "b", "to": ["planner"]}),
+        READING_RECIPIENTS,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bad_column_row_is_named_by_the_declarations_read() {
+    a_failed_read_is_named(
+        Unreadable::Row("workflow_board_columns"),
+        "hylla_board_columns",
+        json!({}),
+        READING_COLUMNS,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bad_card_kind_row_is_named_by_the_declarations_read() {
+    a_failed_read_is_named(
+        Unreadable::Row("board_card_kinds"),
+        "hylla_board_columns",
+        json!({}),
+        READING_CARD_KINDS,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bad_entry_label_row_is_named_by_the_declarations_read() {
+    a_failed_read_is_named(
+        Unreadable::Row("board_entry_labels"),
+        "hylla_board_columns",
+        json!({}),
+        READING_ENTRY_LABELS,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bad_colour_row_is_named_by_the_declarations_read() {
+    a_failed_read_is_named(
+        Unreadable::Row("board_colours"),
+        "hylla_board_columns",
+        json!({}),
+        READING_COLOURS,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bad_archived_lane_row_is_named_by_the_declarations_read() {
+    a_failed_read_is_named(
+        Unreadable::Setting("board.archived_lane", json!({"shown": 42})),
+        "hylla_board_columns",
+        json!({}),
+        READING_ARCHIVED_LANE,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bad_attachment_limit_row_is_named_when_a_file_is_attached() {
+    a_failed_read_is_named(
+        Unreadable::Setting("board.attachment_limits", json!({"max_bytes": 0})),
+        "hylla_card_attach",
+        json!({"card_key": CARD, "author": ASKER, "paths": []}),
+        READING_ATTACHMENT_LIMITS,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bad_open_project_row_is_named_when_a_file_is_attached() {
+    a_failed_read_is_named(
+        Unreadable::Setting("board.open_project", json!({"project": 42})),
+        "hylla_card_attach",
+        json!({"card_key": CARD, "author": ASKER, "paths": []}),
+        READING_OPEN_PROJECT,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bad_recipients_row_is_named_when_a_mention_needs_an_id() {
+    a_failed_read_is_named(
+        Unreadable::Setting("board.recipients", json!({"default": 42})),
+        "hylla_card_comment",
+        json!({
+            "card_key": CARD, "author": ASKER, "body": "see [them](./ref/p)",
+            "links": [{"key": "p", "target": {"kind": "person", "name": "nobody-yet"}}],
+        }),
+        FINDING_MENTION,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bad_card_kind_row_is_named_when_a_card_is_styled() {
+    a_failed_read_is_named(
+        Unreadable::Row("board_card_kinds"),
+        "hylla_card_style",
+        json!({"card_key": CARD, "author": ASKER, "kind": "bug"}),
+        USING_DECLARATIONS,
+    )
+    .await;
 }
 
 /// No flag: the cadence row alone declares nothing and sends nothing within

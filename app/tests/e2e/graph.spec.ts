@@ -1,7 +1,11 @@
 import { collectBrowserErrors } from "./console-collectors";
 import { pickCandidateNode } from "./hover-sweep";
 import { expect, type Page, test } from "./protocol-capture";
-import { ingestStandalone, makeStandaloneRepo } from "./standalone-repo";
+import {
+  ingestStandalone,
+  makeStandaloneRepo,
+  type StandaloneRepo,
+} from "./standalone-repo";
 
 /**
  * FE1e — the DURABLE graph e2e suite: locks the full FE1a–d lifecycle end to
@@ -41,9 +45,12 @@ const GROWTH_ARTIFACT = { artifact_id: "graph-e2e-growth", branch: "main" };
 
 /** Synthesised: see `standalone-repo.ts` for why no in-repo crate can be an
  * ingest root, and why this tree is smaller than the seeded fixture. */
-const growthRepo = makeStandaloneRepo("graph-growth");
+let growthRepo: StandaloneRepo;
 
-test.afterAll(() => growthRepo.remove());
+test.beforeAll(() => {
+  growthRepo = makeStandaloneRepo("graph-growth");
+});
+test.afterAll(() => growthRepo?.remove());
 
 /**
  * Narrow, data-only DEV seam. Renderer methods and point coordinates remain

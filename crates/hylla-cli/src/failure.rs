@@ -221,6 +221,35 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn combined_request_trace_failure_keeps_cli_primary_classification() {
+        let primary = || {
+            hylla_ingest::IngestError::<hylla_doc::DocLoadError>::EditSessionOpen(
+                hylla_ingest::EditSessionOpen {
+                    artifact: hylla_model::ArtifactRef::new("trace-primary", "main").unwrap(),
+                    band: 1,
+                    row_count: 1,
+                },
+            )
+        };
+        let direct = Failure::from_error(&anyhow::Error::new(primary()));
+        let combined = Failure::from_error(&anyhow::Error::new(
+            hylla_ingest::IngestError::IngestAndRequestTrace {
+                primary: Box::new(primary()),
+                trace: hylla_ingest::lsp::trace::TraceError {
+                    path: "trace.jsonl".into(),
+                    kind: hylla_ingest::lsp::trace::TraceFailureKind::Write,
+                    cause: "disk write refused".into(),
+                },
+            },
+        ));
+        assert_eq!(
+            serde_json::to_value(&combined).unwrap()["error"],
+            serde_json::to_value(&direct).unwrap()["error"]
+        );
+        assert!(combined.message.contains("disk write refused"));
+    }
+
     /// Transparent pass variants must retain structured details in CLI JSON.
     #[test]
     fn missing_tool_in_each_pass_serializes_with_server_and_hint() {

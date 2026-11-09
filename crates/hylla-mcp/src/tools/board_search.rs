@@ -18,6 +18,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::HyllaServer;
+use crate::tools::card::{BOARD_DATA_FAILED, DRIFT_TO_AN_AGENT, log_raw_cas_refusal};
 use crate::tools::settings::SettingsModelToolError;
 
 const TOOL: &str = "hylla_board_search";
@@ -162,7 +163,10 @@ pub struct BoardSearchCardDto {
     pub reasons: Vec<MatchReasonDto>,
 }
 
-/// What the search left out, and why.
+/// What the search left out, and why. A keyword hit only on a row's stored
+/// metadata (such as its author, recipients or ids) is neither returned nor counted here: that
+/// metadata can hold what this reader may not see, so a count of it would answer
+/// whether a hidden word is on the board.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct BoardSearchReportDto {
     /// Cards on the board an agent may read, archived ones included; the
@@ -174,9 +178,6 @@ pub struct BoardSearchReportDto {
     pub not_in_states: usize,
     /// Kept by the filters and matched by no part of the query.
     pub not_matched: usize,
-    /// Keyword index hits whose words were only in stored metadata (author,
-    /// ids), never returned.
-    pub metadata_only_hits: usize,
     /// Pieces of text this search embedded before ranking.
     pub embedded_now: usize,
     /// Node ids of text the embedding model's input cap refuses; vector
@@ -232,6 +233,9 @@ pub struct BoardSearchSettingsDto {
     /// How much the meaning ranking counts in a mixed search, 0.0 to 1.0;
     /// not both 0.
     pub vector_weight: f64,
+    /// A positive search deadline in milliseconds is required.
+    #[serde(default)]
+    pub search_deadline_ms: Option<u64>,
 }
 
 impl BoardSearchSettingsDto {
@@ -242,6 +246,7 @@ impl BoardSearchSettingsDto {
             similarity_threshold: self.similarity_threshold,
             keyword_weight: self.keyword_weight,
             vector_weight: self.vector_weight,
+            search_deadline_ms: self.search_deadline_ms,
         }
     }
 }
@@ -289,6 +294,14 @@ pub(crate) enum BoardSearchToolError {
         cause: hylla_work::IndexFailCause,
         reason: String,
     },
+    /// A storage refusal that lost a race on the board's own write. It holds no id
+    /// and no row text; the log has the detail.
+    #[error("`{TOOL}` failed: {}", DRIFT_TO_AN_AGENT)]
+    LostRace,
+    /// A storage refusal no read cures. It holds no id and no row text; the log
+    /// has the detail.
+    #[error("`{TOOL}` cannot complete: {}", BOARD_DATA_FAILED)]
+    ReadCannotComplete,
     /// The shared board search refused or failed.
     #[error("`{TOOL}`: {0}")]
     Search(#[from] BoardSearchRefusal),
@@ -303,6 +316,8 @@ impl BoardSearchToolError {
         match self {
             Self::WorkNotConfigured => "work-not-configured",
             Self::OrchOnly { .. } => "settings-admin-forbidden",
+            Self::LostRace => "work-graph-failed",
+            Self::ReadCannotComplete => "read-cannot-complete",
             Self::Search(R::EmbeddingsOff { .. }) => "board-embeddings-off",
             Self::Search(R::ModelsNotWired) => "board-models-not-wired",
             Self::Search(R::GettingReady { .. }) => "board-search-getting-ready",
@@ -354,7 +369,11 @@ impl BoardSearchToolError {
 
     fn is_internal(&self) -> bool {
         match self {
-            Self::WorkNotConfigured | Self::Settings(_) | Self::ServeIndexFailed { .. } => true,
+            Self::WorkNotConfigured
+            | Self::Settings(_)
+            | Self::ServeIndexFailed { .. }
+            | Self::LostRace
+            | Self::ReadCannotComplete => true,
             Self::Search(refusal) => !refusal.is_caller_error(),
             Self::OrchOnly { .. } => false,
         }
@@ -391,6 +410,24 @@ impl From<BoardSearchToolError> for rmcp::ErrorData {
     }
 }
 
+/// A raw storage refusal's text names a row and its detail, so an agent reads fixed
+/// words as on every other board tool, and the log keeps the real error.
+pub(crate) fn sealing_raw_refusal(err: BoardSearchToolError) -> BoardSearchToolError {
+    match err {
+        BoardSearchToolError::Search(BoardSearchRefusal::Work(work))
+            if work.is_raw_cas_refusal() =>
+        {
+            log_raw_cas_refusal(TOOL, &work);
+            if work.is_raw_cas_fault() {
+                BoardSearchToolError::ReadCannotComplete
+            } else {
+                BoardSearchToolError::LostRace
+            }
+        }
+        other => other,
+    }
+}
+
 fn settings_dto(s: &BoardSearchSettings) -> BoardSearchSettingsDto {
     BoardSearchSettingsDto {
         embeddings: s.embeddings,
@@ -398,6 +435,7 @@ fn settings_dto(s: &BoardSearchSettings) -> BoardSearchSettingsDto {
         similarity_threshold: s.similarity_threshold,
         keyword_weight: s.keyword_weight,
         vector_weight: s.vector_weight,
+        search_deadline_ms: s.search_deadline_ms,
     }
 }
 
@@ -457,7 +495,6 @@ fn output(page: BoardSearchAnswer) -> BoardSearchOutput {
             not_in_columns: page.filtered.not_in_columns,
             not_in_states: page.filtered.not_in_states,
             not_matched: page.filtered.not_matched,
-            metadata_only_hits: page.filtered.metadata_only_hits,
             embedded_now: page.filtered.embedded_now,
             not_embedded: page
                 .filtered
@@ -483,7 +520,7 @@ impl HyllaServer {
     /// One search over the board (orch-only).
     #[tool(
         name = "hylla_board_search",
-        description = "Orch-only: searches the board in one call. Filters keep cards in any of the given columns and any of the given states (active, archived, waiting); omit both for every card. A query matches by keyword (any word in a card's title, text, comments, questions, answers, outcomes or file names, ranked by relevance; the last word, with nothing after it, also matches words it begins), vector (nearest meaning, only cards at or above the model's declared similarity threshold) or mixed (both, fused by the declared keyword and vector weights). Each card says why it matched. Every match is returned unless limit pages them; filtered counts what was left out."
+        description = "Orch-only: searches the board in one call. Filters keep cards in any of the given columns and any of the given states (active, archived, waiting); omit both for every card. A query matches by keyword (any word in a card's title, text, comments, questions, answers, outcomes or file names, ranked by relevance; the last word, with nothing after it, also matches words it begins), vector (nearest meaning, only cards at or above the model's declared similarity threshold) or mixed (both, fused by the declared keyword and vector weights). Each card says why it matched. Every match is returned unless limit pages them; filtered counts what was left out, except a keyword hit only on a row's stored metadata (such as its author, recipients or ids), which is neither returned nor counted."
     )]
     async fn hylla_board_search_tool(
         &self,
@@ -591,7 +628,8 @@ impl HyllaServer {
         )
         .await
         .map_err(|e| self.naming_unreadable(e))
-        .map_err(|e| self.naming_index_failure(e))?;
+        .map_err(|e| self.naming_index_failure(e))
+        .map_err(sealing_raw_refusal)?;
         Ok(output(page))
     }
 
@@ -674,21 +712,19 @@ impl HyllaServer {
 fn narrow_modes(tool: &mut rmcp::model::Tool, modes: &[BoardSearchMode]) {
     let keep = |name: &str| modes.iter().any(|m| m.as_str() == name);
     let mut schema = (*tool.input_schema).clone();
-    for defs in ["$defs", "definitions"] {
-        let Some(def) = schema
-            .get_mut(defs)
-            .and_then(|d| d.get_mut("BoardSearchMode"))
-            .and_then(serde_json::Value::as_object_mut)
-        else {
-            continue;
-        };
-        if let Some(names) = def
+    let mode = schema
+        .get_mut("properties")
+        .and_then(|properties| properties.get_mut("mode"))
+        .expect("board search input schema must declare mode");
+    fn narrow(schema: &mut serde_json::Value, keep: &impl Fn(&str) -> bool) -> bool {
+        if let Some(names) = schema
             .get_mut("enum")
             .and_then(serde_json::Value::as_array_mut)
         {
-            names.retain(|n| n.as_str().is_some_and(keep));
+            names.retain(|name| name.as_str().is_some_and(keep));
+            return true;
         }
-        if let Some(arms) = def
+        if let Some(arms) = schema
             .get_mut("oneOf")
             .and_then(serde_json::Value::as_array_mut)
         {
@@ -697,8 +733,25 @@ fn narrow_modes(tool: &mut rmcp::model::Tool, modes: &[BoardSearchMode]) {
                     .and_then(serde_json::Value::as_str)
                     .is_some_and(keep)
             });
+            return true;
         }
+        let mut found = false;
+        for keyword in ["anyOf", "allOf"] {
+            if let Some(arms) = schema
+                .get_mut(keyword)
+                .and_then(serde_json::Value::as_array_mut)
+            {
+                for arm in arms {
+                    found |= narrow(arm, keep);
+                }
+            }
+        }
+        found
     }
+    assert!(
+        narrow(mode, &keep),
+        "board search mode schema must declare choices"
+    );
     tool.input_schema = std::sync::Arc::new(schema);
     if modes.len() < ALL_MODES.len() {
         let said = tool.description.as_deref().unwrap_or_default();
@@ -733,6 +786,9 @@ mod tests {
         let strings = |v: &serde_json::Value| v.as_str().map(str::to_owned);
         if let Some(names) = def.get("enum").and_then(serde_json::Value::as_array) {
             return names.iter().filter_map(strings).collect();
+        }
+        if let Some(arms) = def.get("anyOf").and_then(serde_json::Value::as_array) {
+            return arms.iter().flat_map(schema_modes).collect();
         }
         def.get("oneOf")
             .and_then(serde_json::Value::as_array)
@@ -791,6 +847,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_declared_deadline_roundtrips_and_invalid_changes_preserve_the_row() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
+        let server = server(&dir, Some(db.clone())).await;
+        let declaration = serde_json::json!({
+            "embeddings": false,
+            "embedding_model": null,
+            "similarity_threshold": null,
+            "keyword_weight": 1.0,
+            "vector_weight": 1.0,
+            "search_deadline_ms": 250
+        });
+        let written = server
+            .run_board_search_settings_set(
+                serde_json::from_value(declaration.clone()).expect("wire declaration"),
+            )
+            .await
+            .expect("set");
+        assert_eq!(written.settings.search_deadline_ms, Some(250));
+        let read = server.run_board_search_settings_get().await.expect("get");
+        assert!(read.found);
+        assert_eq!(read.settings, Some(written.settings));
+        let before = db.setting_get(BOARD_SEARCH_KEY).await.expect("raw row");
+        assert!(before.is_some());
+        assert_eq!(
+            before.as_ref().expect("row").value["search_deadline_ms"],
+            serde_json::json!(250)
+        );
+
+        for deadline in [serde_json::json!(0), serde_json::Value::Null] {
+            let mut invalid = declaration.clone();
+            invalid["search_deadline_ms"] = deadline;
+            let err = server
+                .run_board_search_settings_set(
+                    serde_json::from_value(invalid).expect("wire shape decodes"),
+                )
+                .await
+                .expect_err("invalid deadline");
+            let wire = rmcp::ErrorData::from(err);
+            assert_eq!(wire.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+            let data = wire.data.expect("data");
+            assert_eq!(data["hylla_error"], "invalid-board-search");
+            assert_eq!(data["field"], "search_deadline_ms");
+            assert_eq!(
+                db.setting_get(BOARD_SEARCH_KEY).await.expect("raw row"),
+                before
+            );
+        }
+        for deadline in [serde_json::json!("250"), serde_json::json!(-1)] {
+            let mut invalid = declaration.clone();
+            invalid["search_deadline_ms"] = deadline;
+            assert!(serde_json::from_value::<BoardSearchSettingsDto>(invalid).is_err());
+            assert_eq!(
+                db.setting_get(BOARD_SEARCH_KEY).await.expect("raw row"),
+                before
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn keyword_search_runs_with_the_shipped_setting_and_filters_by_column() {
         let dir = tempfile::tempdir().expect("tempdir");
         let server = server(&dir, Some(seeded().await)).await;
@@ -843,7 +961,7 @@ mod tests {
                 assert_eq!(data["hylla_error"], "board-embeddings-off");
                 assert_eq!(data["setting"], BOARD_SEARCH_KEY);
             }
-            let mut tools = HyllaServer::combined_tool_router().list_all();
+            let mut tools = server.visible_router_tools();
             server.advertise_board_search_modes(&mut tools).await;
             let tool = tools
                 .iter()
@@ -851,7 +969,7 @@ mod tests {
                 .expect("served");
             let schema = serde_json::to_value(&*tool.input_schema).expect("schema");
             assert_eq!(
-                schema_modes(&schema["$defs"]["BoardSearchMode"]),
+                schema_modes(&schema["properties"]["mode"]),
                 vec!["keyword"],
                 "{schema}"
             );
@@ -876,10 +994,35 @@ mod tests {
             .expect("served");
         let schema = serde_json::to_value(&*tool.input_schema).expect("schema");
         assert_eq!(
-            schema_modes(&schema["$defs"]["BoardSearchMode"]),
+            schema_modes(&schema["properties"]["mode"]),
             vec!["keyword", "vector", "mixed"],
             "{schema}"
         );
+    }
+
+    #[tokio::test]
+    async fn enabled_setting_without_a_cascade_advertises_keyword_only() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = seeded().await;
+        db.setting_set(
+            BOARD_SEARCH_KEY,
+            &serde_json::json!({
+                "embeddings": true, "embedding_model": "missing",
+                "similarity_threshold": 0.3, "keyword_weight": 1.0, "vector_weight": 1.0
+            }),
+        )
+        .await
+        .expect("setting");
+        let mut server = server(&dir, Some(db)).await;
+        server.board_cascade = None;
+        let mut tools = server.visible_router_tools();
+        server.advertise_board_search_modes(&mut tools).await;
+        let tool = tools
+            .iter()
+            .find(|tool| tool.name.as_ref() == TOOL)
+            .expect("served");
+        let schema = serde_json::to_value(&*tool.input_schema).expect("schema");
+        assert_eq!(schema_modes(&schema["properties"]["mode"]), ["keyword"]);
     }
 
     #[tokio::test]
@@ -927,13 +1070,14 @@ mod tests {
                 similarity_threshold: Some(0.3),
                 keyword_weight: 1.0,
                 vector_weight: 1.0,
+                search_deadline_ms: Some(250),
             })
             .await
             .expect("on");
         assert!(on.settings.embeddings);
         assert_eq!(on.settings.similarity_threshold, Some(0.3));
 
-        let mut tools = HyllaServer::combined_tool_router().list_all();
+        let mut tools = server.visible_router_tools();
         server.advertise_board_search_modes(&mut tools).await;
         let tool = tools
             .iter()
@@ -941,7 +1085,7 @@ mod tests {
             .expect("served");
         let schema = serde_json::to_value(&*tool.input_schema).expect("schema");
         assert_eq!(
-            schema_modes(&schema["$defs"]["BoardSearchMode"]),
+            schema_modes(&schema["properties"]["mode"]),
             vec!["keyword", "vector", "mixed"]
         );
 
@@ -1027,6 +1171,14 @@ mod tests {
             .await
             .expect("keyword search needs no setting");
         assert_eq!(keyword.cards.len(), 2);
+        let mut tools = server.visible_router_tools();
+        server.advertise_board_search_modes(&mut tools).await;
+        let tool = tools
+            .iter()
+            .find(|tool| tool.name.as_ref() == TOOL)
+            .expect("served");
+        let schema = serde_json::to_value(&*tool.input_schema).expect("schema");
+        assert_eq!(schema_modes(&schema["properties"]["mode"]), ["keyword"]);
     }
 
     /// Turning embeddings on checks the named model first; one that does not
@@ -1043,6 +1195,7 @@ mod tests {
                 similarity_threshold: Some(0.3),
                 keyword_weight: 1.0,
                 vector_weight: 1.0,
+                search_deadline_ms: Some(250),
             })
             .await
             .expect_err("no models.embed_board declared");
@@ -1068,6 +1221,7 @@ mod tests {
                 similarity_threshold: None,
                 keyword_weight: 0.5,
                 vector_weight: 1.0,
+                search_deadline_ms: Some(250),
             })
             .await
             .expect("off needs no model");
@@ -1084,6 +1238,7 @@ mod tests {
                     similarity_threshold: None,
                     keyword_weight: weight,
                     vector_weight: weight,
+                    search_deadline_ms: Some(250),
                 })
                 .await
                 .expect_err("refused");

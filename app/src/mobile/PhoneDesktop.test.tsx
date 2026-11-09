@@ -2535,6 +2535,21 @@ describe("a held link says what is true, and what to do about it", () => {
  * the user holds it lifts the hold, as Resume does. It never dials a phone that
  * is locked: a dial does not get a phone out of its lock.
  */
+describe("cold locked startup", () => {
+  it("starts exactly one dial when the mounted phone unlocks", async () => {
+    declare();
+    const view = render(phone(true));
+    await sleep(POLICY.maxMs * 2);
+    expect(desktop.dials).toBe(0);
+    view.rerender(phone(false));
+    await live();
+    expect(desktop.dials).toBe(1);
+    view.rerender(phone(false));
+    await sleep(POLICY.maxMs * 2);
+    expect(desktop.dials).toBe(1);
+  });
+});
+
 describe("a terminal's Reconnect", () => {
   // The spec above leaves a slow dial in flight, and the one IPC handler
   // answers it from whichever desktop is current: it would open, then close,

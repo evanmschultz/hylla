@@ -125,6 +125,7 @@ pub fn declare_board_embedding(data_dir: &Path) {
             "similarity_threshold": 0.3,
             "keyword_weight": 1.0,
             "vector_weight": 1.0,
+            "search_deadline_ms": 30_000,
         }),
     );
     crate::settings_approval::approve(data_dir, &asked);

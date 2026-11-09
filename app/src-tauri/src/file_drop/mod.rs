@@ -421,6 +421,28 @@ mod tests {
         holding: PathBuf,
     }
 
+    /// The fixture's folders, the staging folder named as macOS names it
+    /// included, are gone once a test that used them has ended.
+    #[test]
+    fn a_fixture_leaves_nothing_behind() {
+        for test in [
+            "a_staged_screenshot_removed_after_the_drop_is_still_readable_at_the_typed_path",
+            "a_persons_own_file_keeps_its_path",
+            "a_folder_is_never_copied",
+            "a_file_gone_before_the_drop_is_said",
+            "promised_files_are_waited_for_and_never_overwrite",
+            "a_promise_never_kept_is_said",
+            "a_copy_that_fails_is_said_and_the_doomed_path_is_never_typed",
+            "the_kept_paths_keep_drag_order_and_every_problem_is_said",
+        ] {
+            let left = hylla_test_support::tmp_leak::left_in_tmp(
+                &format!("file_drop::tests::{test}"),
+                false,
+            );
+            assert_eq!(left, Vec::<String>::new(), "{test}: a fixture outlived it");
+        }
+    }
+
     fn fixture() -> Fixture {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = std::fs::canonicalize(dir.path()).expect("real tempdir");

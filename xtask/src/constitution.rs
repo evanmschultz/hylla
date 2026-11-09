@@ -18,6 +18,11 @@
 //! budget's `hook_char_cap`), an `@import` is not; the hook proves the imported file is the
 //! installed one, because a missing import drops out silently.
 
+mod board_export;
+mod board_folder;
+pub mod board_pipeline;
+pub mod board_source;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{BufRead, Read};
@@ -99,6 +104,8 @@ pub struct Skill {
     pub title: String,
     /// The skill listing's description: when to load it.
     pub trigger: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disable_model_invocation: bool,
     pub index: String,
     /// Constitution ids and skill names this skill relies on.
     #[serde(default)]
@@ -114,9 +121,29 @@ struct Stamp {
     /// Checkout-relative path to the SHA-256 of what was written there.
     files: BTreeMap<String, String>,
     hook_digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    board: Option<BoardStamp>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct BoardStamp {
+    transport: board_export::Declaration,
+    source: String,
+    approval: String,
+    metadata: serde_json::Value,
 }
 
 pub fn run(args: &[String], default_root: impl FnOnce() -> Result<PathBuf>) -> Result<()> {
+    if args.first().is_some_and(|arg| arg == "board-propose") {
+        return board_export::run(&args[1..]);
+    }
+    if args.first().is_some_and(|arg| arg == "board-export") {
+        return board_export_document(&args[1..], default_root);
+    }
+    if args.first().is_some_and(|arg| arg == "board-install") {
+        return board_install(&args[1..], default_root);
+    }
     let (verb, root) = parse(args)?;
     if verb == "hook" {
         // The hook answers in JSON whatever happens; its root is the session's project.
@@ -183,6 +210,10 @@ fn is_slug(s: &str) -> bool {
 
 /// Every defect of `doc`, each named; empty when it is valid.
 fn defects(doc: &Document) -> Result<Vec<String>> {
+    document_defects(doc, false)
+}
+
+fn document_defects(doc: &Document, shared_references: bool) -> Result<Vec<String>> {
     let mut bad = Vec::new();
     if doc.format != FORMAT {
         bad.push(format!(
@@ -230,16 +261,22 @@ fn defects(doc: &Document) -> Result<Vec<String>> {
             "exactly one constitution must be shared, found {shared}"
         ));
     }
-    let mut rule_ids = BTreeSet::new();
+    let mut rule_ids = BTreeMap::new();
     let mut rules = |owner: &str, list: &[Rule], bad: &mut Vec<String>| {
         if list.is_empty() {
             bad.push(format!("{owner} holds no rule"));
         }
+        let mut local_ids = BTreeSet::new();
         for r in list {
+            if !local_ids.insert(r.id.as_str()) {
+                bad.push(format!("rule id {:?} is used twice in {owner}", r.id));
+            }
             if !is_slug(&r.id) {
                 bad.push(format!("rule id {:?} in {owner} is not a plain slug", r.id));
             }
-            if !rule_ids.insert(r.id.clone()) {
+            if let Some(previous) = rule_ids.insert(r.id.clone(), r.clone())
+                && (!shared_references || previous != *r)
+            {
                 bad.push(format!("rule id {:?} is used twice", r.id));
             }
             if r.title.trim().is_empty() || r.body.trim().is_empty() || r.source.trim().is_empty() {
@@ -369,13 +406,11 @@ fn role_md(doc: &Document, role: &str) -> Option<String> {
 }
 
 fn skill_md(s: &Skill) -> String {
-    let mut out = format!(
-        "---\nname: {}\ndescription: {}\n---\n\n# {}\n\n{}\n",
-        s.name,
-        s.trigger,
-        s.title,
-        s.index.trim()
-    );
+    let mut out = format!("---\nname: {}\ndescription: {}\n", s.name, s.trigger);
+    if s.disable_model_invocation {
+        out.push_str("disable-model-invocation: true\n");
+    }
+    out.push_str(&format!("---\n\n# {}\n\n{}\n", s.title, s.index.trim()));
     if !s.requires.is_empty() {
         out.push_str(&format!("\nRequires: {}.\n", s.requires.join(", ")));
     }
@@ -390,16 +425,42 @@ fn tokens_estimate(chars: usize) -> u64 {
     chars.div_ceil(4) as u64
 }
 
-struct RoleCost {
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct RoleCost {
     role: String,
     role_chars: usize,
     /// Everything the hook sends for the role, header included: what the hook cap applies to.
     context_chars: usize,
+    hook_char_margin: i128,
+    /// A character-based cold-start estimate, not a measured token count.
     tokens: u64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CostReport {
+    budget: Budget,
+    token_cap: u64,
+    roles: Vec<RoleCost>,
+}
+
+fn cost_report(doc: &Document) -> CostReport {
+    cost_report_with_notice(doc, None)
+}
+
+fn cost_report_with_notice(doc: &Document, notice: Option<&str>) -> CostReport {
+    CostReport {
+        budget: doc.budget.clone(),
+        token_cap: token_cap(&doc.budget),
+        roles: costs_with_notice(doc, notice),
+    }
 }
 
 /// What each role costs at cold start: the shared file, its hook context, and the skill listing.
 fn costs(doc: &Document) -> Vec<RoleCost> {
+    costs_with_notice(doc, None)
+}
+
+fn costs_with_notice(doc: &Document, notice: Option<&str>) -> Vec<RoleCost> {
     let shared = shared_md(doc).chars().count();
     let listing: usize = doc
         .skills
@@ -411,11 +472,14 @@ fn costs(doc: &Document) -> Vec<RoleCost> {
         .map(|role| {
             let file = role_md(doc, role);
             let role_chars = file.as_ref().map_or(0, |m| m.chars().count());
-            let context_chars = role_context(role, file.as_deref()).chars().count();
+            let context_chars = role_context_with_notice(role, file.as_deref(), notice)
+                .chars()
+                .count();
             RoleCost {
                 role: role.clone(),
                 role_chars,
                 context_chars,
+                hook_char_margin: doc.budget.hook_char_cap as i128 - context_chars as i128,
                 tokens: tokens_estimate(shared + context_chars + listing),
             }
         })
@@ -431,10 +495,14 @@ fn token_cap(b: &Budget) -> u64 {
 
 /// Every role that would start over its budget or carry a role file over the hook cap, each named.
 fn over_budget(doc: &Document) -> Vec<String> {
+    over_budget_with_notice(doc, None)
+}
+
+fn over_budget_with_notice(doc: &Document, notice: Option<&str>) -> Vec<String> {
     let b = &doc.budget;
     let cap = token_cap(b);
     let mut over = Vec::new();
-    for c in costs(doc) {
+    for c in costs_with_notice(doc, notice) {
         if c.tokens > cap {
             over.push(format!(
                 "role {:?} starts at ~{} tokens, over its budget of {cap} (the lower of {} and {} of {})",
@@ -571,9 +639,195 @@ fn ignored(root: &Path, rel: &str) -> Result<bool> {
     }
 }
 
+fn board_export_document(
+    args: &[String],
+    default_root: impl FnOnce() -> Result<PathBuf>,
+) -> Result<()> {
+    let mut options = BTreeMap::new();
+    for pair in args.chunks(2) {
+        if pair.len() != 2
+            || !matches!(
+                pair[0].as_str(),
+                "--root" | "--mcp" | "--source" | "--approval"
+            )
+            || options.insert(pair[0].as_str(), pair[1].as_str()).is_some()
+        {
+            bail!(
+                "usage: constitution board-export --mcp declaration --source key --approval entry [--root dir]"
+            );
+        }
+    }
+    let transport = board_export::Declaration::read(Path::new(
+        options.get("--mcp").context("--mcp required")?,
+    ))?;
+    let source = *options.get("--source").context("--source required")?;
+    let approval = *options.get("--approval").context("--approval required")?;
+    let root = match options.get("--root") {
+        Some(root) => PathBuf::from(*root),
+        None => default_root()?,
+    };
+    let root = fs::canonicalize(root).context("resolving export root")?;
+    let mut reader = transport.connect().context("current board read failed")?;
+    let prepared = board_pipeline::prepare(&mut reader, source, approval)
+        .map_err(|e| anyhow::anyhow!("board export refused: {e:?}"))?;
+    export_approved(&root, &prepared, &mut reader, |from, to| {
+        fs::rename(from, to)
+    })?;
+    println!("constitution board-export: wrote {DOCUMENT}");
+    Ok(())
+}
+
+fn export_approved(
+    root: &Path,
+    prepared: &board_pipeline::ApprovedPrepared,
+    reader: &mut impl board_pipeline::BoardRead,
+    publish: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+) -> Result<()> {
+    use std::io::Write;
+
+    let bytes = serde_json::to_string_pretty(&prepared.document)? + "\n";
+    let targets = BTreeSet::from([DOCUMENT]);
+    let before = target_state(root, &targets)?;
+    let target = root.join(DOCUMENT);
+    let staging = target.with_extension("tmp-export");
+    fs::create_dir_all(target.parent().context("export target has no parent")?)?;
+    // Exclusive staging preserves another export's work and refuses a planted symlink.
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&staging)
+        .with_context(|| format!("creating {}", staging.display()))?;
+    let result = (|| -> Result<()> {
+        file.write_all(bytes.as_bytes())
+            .context("writing export staging file")?;
+        file.sync_all().context("syncing export staging file")?;
+        prepared
+            .revalidate(reader)
+            .map_err(|e| anyhow::anyhow!("source/approval drift or read failure: {e:?}"))?;
+        if target_state(root, &targets)? != before {
+            bail!("export target changed before publication");
+        }
+        publish(&staging, &target).context("publishing approved board document")?;
+        Ok(())
+    })();
+    drop(file);
+    if let Err(error) = result {
+        fs::remove_file(&staging).with_context(|| {
+            format!(
+                "export failed: {error:#}; cleanup failed for {}",
+                staging.display()
+            )
+        })?;
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn board_install(args: &[String], default_root: impl FnOnce() -> Result<PathBuf>) -> Result<()> {
+    let mut options = BTreeMap::new();
+    for pair in args.chunks(2) {
+        if pair.len() != 2
+            || !matches!(
+                pair[0].as_str(),
+                "--root" | "--mcp" | "--source" | "--approval"
+            )
+            || options.insert(pair[0].as_str(), pair[1].as_str()).is_some()
+        {
+            bail!(
+                "usage: constitution board-install --mcp declaration --source key --approval entry [--root dir]"
+            );
+        }
+    }
+    let transport = board_export::Declaration::read(Path::new(
+        options.get("--mcp").context("--mcp required")?,
+    ))?;
+    let source = *options.get("--source").context("--source required")?;
+    let approval = *options.get("--approval").context("--approval required")?;
+    let root = match options.get("--root") {
+        Some(r) => PathBuf::from(*r),
+        None => default_root()?,
+    };
+    let root = fs::canonicalize(root).context("resolving install root")?;
+    let mut reader = transport.connect().context("current board read failed")?;
+    let prepared = board_pipeline::prepare(&mut reader, source, approval).map_err(|e| match e {
+        board_pipeline::PipelineError::Approval(detail) => {
+            anyhow::anyhow!("board installation approval refused: {detail}")
+        }
+        other => anyhow::anyhow!("board installation refused: {other:?}"),
+    })?;
+    install_approved(
+        &root,
+        &mut std::io::stdin().lock(),
+        transport,
+        source,
+        approval,
+        &prepared,
+        &mut reader,
+    )
+}
+
+fn install_approved(
+    root: &Path,
+    answer: &mut impl BufRead,
+    transport: board_export::Declaration,
+    source: &str,
+    approval: &str,
+    prepared: &board_pipeline::ApprovedPrepared,
+    reader: &mut impl board_pipeline::BoardRead,
+) -> Result<()> {
+    let provenance = BoardStamp {
+        transport,
+        source: source.into(),
+        approval: approval.into(),
+        metadata: prepared.metadata(),
+    };
+    install_generation(
+        root,
+        answer,
+        &prepared.document,
+        prepared.files(),
+        Some(provenance),
+        || {
+            prepared
+                .revalidate(reader)
+                .map_err(|e| anyhow::anyhow!("source/approval drift or read failure: {e:?}"))
+        },
+    )
+}
+
 fn install(root: &Path, answer: &mut impl BufRead) -> Result<()> {
     let doc = within_budget(root)?;
     let files = plan(&doc);
+    install_generation(root, answer, &doc, &files, None, || {
+        if within_budget(root)? != doc {
+            bail!("document changed during install");
+        }
+        Ok(())
+    })
+}
+
+fn install_generation(
+    root: &Path,
+    answer: &mut impl BufRead,
+    doc: &Document,
+    files: &BTreeMap<String, Vec<u8>>,
+    board: Option<BoardStamp>,
+    mut revalidate: impl FnMut() -> Result<()>,
+) -> Result<()> {
+    let notice = board.as_ref().and_then(|b| b.transport.notice.as_deref());
+    let over = over_budget_with_notice(doc, notice);
+    if !over.is_empty() {
+        bail!(
+            "constitution install refused; nothing written:\n  {}",
+            over.join("\n  ")
+        );
+    }
+    if notice.is_some() {
+        println!(
+            "constitution transport cost: {}",
+            serde_json::to_string(&cost_report_with_notice(doc, notice))?
+        );
+    }
     let old = read_stamp(root)?;
     let owned: BTreeSet<&str> = old
         .as_ref()
@@ -614,8 +868,15 @@ fn install(root: &Path, answer: &mut impl BufRead) -> Result<()> {
         );
     }
 
+    let targets: BTreeSet<&str> = files
+        .keys()
+        .map(String::as_str)
+        .chain(removals.iter().copied())
+        .chain([STAMP, HOOK_BIN])
+        .collect();
+    let before = target_state(root, &targets)?;
     println!("constitution install will write, in {}:", root.display());
-    for (rel, bytes) in &files {
+    for (rel, bytes) in files {
         println!(
             "  write {rel} ({} bytes, ~{} tokens)",
             bytes.len(),
@@ -638,12 +899,26 @@ fn install(root: &Path, answer: &mut impl BufRead) -> Result<()> {
         bail!("constitution install not accepted; nothing written");
     }
 
+    revalidate()?;
+    if read_stamp(root)? != old || target_state(root, &targets)? != before {
+        bail!("install ownership or targets changed during acceptance; nothing written");
+    }
+    for rel in &targets {
+        if !ignored(root, rel)? {
+            bail!("{rel} is not ignored; nothing written");
+        }
+    }
+    // An interrupted generation must not inherit a previous generation's usable stamp.
+    if old.is_some() {
+        fs::remove_file(root.join(STAMP)).context("invalidating prior stamp")?;
+    }
     let mut stamp = Stamp {
         document_digest: doc.digest.clone(),
         files: BTreeMap::new(),
         hook_digest: sha256(&exe_bytes),
+        board,
     };
-    for (rel, bytes) in &files {
+    for (rel, bytes) in files {
         write_file(&root.join(rel), bytes)?;
         stamp.files.insert(rel.clone(), sha256(bytes));
     }
@@ -660,6 +935,9 @@ fn install(root: &Path, answer: &mut impl BufRead) -> Result<()> {
     }
     write_file(&root.join(HOOK_BIN), &exe_bytes)?;
     set_executable(&root.join(HOOK_BIN))?;
+    verify_generation(root, files, &stamp.hook_digest)?;
+    revalidate()?;
+    verify_generation(root, files, &stamp.hook_digest)?;
     write_file(
         &root.join(STAMP),
         (serde_json::to_string_pretty(&stamp)? + "\n").as_bytes(),
@@ -669,6 +947,59 @@ fn install(root: &Path, answer: &mut impl BufRead) -> Result<()> {
         files.len() + 1,
         removals.len()
     );
+    Ok(())
+}
+
+fn target_state(
+    root: &Path,
+    targets: &BTreeSet<&str>,
+) -> Result<BTreeMap<String, Option<Vec<u8>>>> {
+    let mut state = BTreeMap::new();
+    for rel in targets {
+        let path = root.join(rel);
+        let mut current = path.as_path();
+        while current != root {
+            match fs::symlink_metadata(current) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    bail!("symlink target refused: {}", current.display())
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e).context("inspecting install target"),
+            }
+            current = current.parent().context("target outside root")?;
+        }
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => Some(bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+        };
+        state.insert((*rel).to_owned(), bytes);
+    }
+    Ok(state)
+}
+
+fn verify_generation(
+    root: &Path,
+    files: &BTreeMap<String, Vec<u8>>,
+    hook_digest: &str,
+) -> Result<()> {
+    let targets = files.keys().map(String::as_str).chain([HOOK_BIN]).collect();
+    let state = target_state(root, &targets)?;
+    for (rel, bytes) in files {
+        if state.get(rel).and_then(Option::as_ref) != Some(bytes) {
+            bail!("artifact drift: {rel} is missing or was changed");
+        }
+    }
+    if state
+        .get(HOOK_BIN)
+        .and_then(Option::as_ref)
+        .map(|b| sha256(b))
+        .as_deref()
+        != Some(hook_digest)
+    {
+        bail!("hook binary differs from the stamped binary");
+    }
     Ok(())
 }
 
@@ -728,6 +1059,12 @@ fn hook_context() -> Result<String> {
         .with_context(|| {
             format!("{ROLE_ENV} is not set in the launch line; no role is ever assumed")
         })?;
+    let installed = read_stamp(&root)?;
+    if let Some(stamp) = &installed
+        && let Some(board) = &stamp.board
+    {
+        return board_hook_context(&root, &role, stamp, board);
+    }
     let doc = valid(&root)?;
     if !doc.roles.contains(&role) {
         bail!(
@@ -765,6 +1102,68 @@ fn hook_context() -> Result<String> {
     // just proved this one is the file the install wrote.
     let text = fs::read_to_string(root.join(&rel)).with_context(|| format!("reading {rel}"))?;
     Ok(role_context(&role, Some(&text)))
+}
+
+fn board_hook_context(
+    root: &Path,
+    role: &str,
+    stamp: &Stamp,
+    board: &BoardStamp,
+) -> Result<String> {
+    let mut reader = board
+        .transport
+        .connect()
+        .context("current board read failed")?;
+    let prepared =
+        board_pipeline::prepare(&mut reader, &board.source, &board.approval).map_err(|e| {
+            anyhow::anyhow!("current board source/approval drift or read failure: {e:?}")
+        })?;
+    if prepared.metadata() != board.metadata || prepared.document.digest != stamp.document_digest {
+        bail!(
+            "source/approval drift: installed board pins or metadata differ from current authorized reads"
+        );
+    }
+    let expected: BTreeMap<_, _> = prepared
+        .files()
+        .iter()
+        .map(|(p, b)| (p.clone(), sha256(b)))
+        .collect();
+    if expected != stamp.files {
+        bail!("artifact membership or hashes differ from required board generation");
+    }
+    if !prepared.document.roles.iter().any(|r| r == role) {
+        bail!("{ROLE_ENV}={role:?} is not a role the board declares");
+    }
+    verify_generation(root, prepared.files(), &stamp.hook_digest)?;
+    let exe = std::env::current_exe()?;
+    if sha256(&fs::read(exe)?) != stamp.hook_digest {
+        bail!("hook binary is not the stamped binary");
+    }
+    prepared.revalidate(&mut reader).map_err(|e| {
+        anyhow::anyhow!("current board source/approval drift or read failure: {e:?}")
+    })?;
+    verify_generation(root, prepared.files(), &stamp.hook_digest)?;
+    let notice = board.transport.notice.as_deref();
+    let over = over_budget_with_notice(&prepared.document, notice);
+    if !over.is_empty() {
+        bail!("board hook refused:\n  {}", over.join("\n  "));
+    }
+    let rel = format!("{ROLES_DIR}/{role}.md");
+    let text = prepared
+        .files()
+        .get(&rel)
+        .map(|b| std::str::from_utf8(b))
+        .transpose()?;
+    Ok(role_context_with_notice(role, text, notice))
+}
+
+fn role_context_with_notice(role: &str, role_file: Option<&str>, notice: Option<&str>) -> String {
+    let mut context = role_context(role, role_file);
+    if let Some(notice) = notice {
+        context.push_str("\n\n");
+        context.push_str(notice);
+    }
+    context
 }
 
 /// What the hook sends for `role`: a header, then its role file when it has one. The budget
@@ -827,6 +1226,7 @@ mod tests {
                 name: "build".into(),
                 title: "B".into(),
                 trigger: "Use it.".into(),
+                disable_model_invocation: false,
                 index: "I".into(),
                 requires: vec!["shared".into()],
                 rules: vec![rule("b-a")],
@@ -839,6 +1239,78 @@ mod tests {
     #[test]
     fn a_sealed_document_has_no_defect() {
         assert_eq!(defects(&doc()).unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn shared_rule_references_require_identical_bytes_and_distinct_artifacts() {
+        let mut d = doc();
+        d.skills[0].rules[0] = d.constitutions[0].rules[0].clone();
+        d.digest = content_digest(&d).unwrap();
+        assert!(
+            defects(&d)
+                .unwrap()
+                .iter()
+                .any(|m| m.contains("used twice"))
+        );
+        assert!(document_defects(&d, true).unwrap().is_empty());
+        let mut repeated = d.clone();
+        let duplicate = repeated.skills[0].rules[0].clone();
+        repeated.skills[0].rules.push(duplicate);
+        repeated.digest = content_digest(&repeated).unwrap();
+        assert!(
+            document_defects(&repeated, true)
+                .unwrap()
+                .iter()
+                .any(|m| m.contains("used twice"))
+        );
+        for field in ["title", "body", "source"] {
+            let mut changed = d.clone();
+            let rule = &mut changed.skills[0].rules[0];
+            match field {
+                "title" => rule.title.push('!'),
+                "body" => rule.body.push('!'),
+                "source" => rule.source.push('!'),
+                _ => unreachable!(),
+            }
+            changed.digest = content_digest(&changed).unwrap();
+            assert!(
+                document_defects(&changed, true)
+                    .unwrap()
+                    .iter()
+                    .any(|m| m.contains("used twice")),
+                "accepted changed {field}"
+            );
+        }
+    }
+
+    #[test]
+    fn absent_and_false_invocation_flags_preserve_serialized_bytes_and_digest() {
+        let legacy = r#"{"name":"build","title":"B","trigger":"Use it.","index":"I","requires":["shared"],"rules":[{"id":"b-a","title":"T b-a","body":"B b-a","source":"DL-1"}]}"#;
+        let absent: Skill = serde_json::from_str(legacy).unwrap();
+        assert!(!absent.disable_model_invocation);
+        assert_eq!(serde_json::to_string(&absent).unwrap(), legacy);
+        let explicit = legacy.replacen(
+            "\"index\":",
+            "\"disable_model_invocation\":false,\"index\":",
+            1,
+        );
+        let explicit: Skill = serde_json::from_str(&explicit).unwrap();
+        assert_eq!(serde_json::to_string(&explicit).unwrap(), legacy);
+        let mut d = doc();
+        let digest = d.digest.clone();
+        d.skills[0] = absent;
+        assert_eq!(content_digest(&d).unwrap(), digest);
+        d.skills[0] = explicit;
+        assert_eq!(content_digest(&d).unwrap(), digest);
+        assert_eq!(
+            skill_md(&d.skills[0]),
+            "---\nname: build\ndescription: Use it.\n---\n\n# B\n\nI\n\nRequires: shared.\n\n## T b-a (rule b-a)\n\nB b-a\n\nSource: DL-1\n"
+        );
+        d.skills[0].disable_model_invocation = true;
+        assert_ne!(content_digest(&d).unwrap(), digest);
+        assert!(skill_md(&d.skills[0]).starts_with(
+            "---\nname: build\ndescription: Use it.\ndisable-model-invocation: true\n---\n"
+        ));
     }
 
     #[test]
@@ -974,6 +1446,77 @@ mod tests {
         assert_eq!(get("orch").role_chars, file.chars().count());
         assert_eq!(get("orch").context_chars, orch);
         assert_eq!(get("builder").context_chars, builder);
+    }
+
+    #[test]
+    fn notice_costs_match_independent_character_and_token_totals() {
+        let mut d = doc();
+        d.budget.hook_char_cap = 200;
+        // These literal totals keep the oracle independent of the cost arithmetic:
+        // shared 49, listing 16, orch context 153, builder context 109.
+        // The notice has two characters, plus two separator newlines.
+        assert_eq!(
+            shared_md(&d),
+            "# S\n\nI\n\n## T s-a (rule s-a)\n\nB s-a\n\nSource: DL-1\n"
+        );
+        assert_eq!(
+            costs_with_notice(&d, Some("鷺é")),
+            vec![
+                RoleCost {
+                    role: "orch".into(),
+                    role_chars: 49,
+                    context_chars: 153,
+                    hook_char_margin: 47,
+                    tokens: 55,
+                },
+                RoleCost {
+                    role: "builder".into(),
+                    role_chars: 0,
+                    context_chars: 109,
+                    hook_char_margin: 91,
+                    tokens: 44,
+                },
+            ]
+        );
+        // Removing the 16-character listing removes exactly four estimated tokens.
+        d.skills.clear();
+        let without_listing = costs_with_notice(&d, Some("鷺é"));
+        assert_eq!(without_listing[0].tokens, 51);
+        assert_eq!(without_listing[1].tokens, 40);
+        d.budget.hook_char_cap = 152;
+        let margins = costs_with_notice(&d, Some("鷺é"));
+        assert_eq!(margins[0].hook_char_margin, -1);
+        assert_eq!(margins[1].hook_char_margin, 43);
+    }
+
+    #[test]
+    fn notice_token_budget_admits_exact_cap_and_names_one_token_over() {
+        let mut d = doc();
+        d.budget.max_tokens = 55;
+        assert!(over_budget_with_notice(&d, Some("鷺é")).is_empty());
+        d.budget.max_tokens = 54;
+        assert_eq!(
+            over_budget_with_notice(&d, Some("鷺é")),
+            vec![
+                "role \"orch\" starts at ~55 tokens, over its budget of 54 (the lower of 54 and 0.15 of 200000)"
+            ]
+        );
+    }
+
+    #[test]
+    fn cost_report_uses_renderer_costs_and_declared_caps() {
+        let mut d = doc();
+        d.budget.hook_char_cap = 12345;
+        let report = cost_report(&d);
+        assert_eq!(report.roles, costs(&d));
+        assert_eq!(report.budget, d.budget);
+        assert_eq!(report.token_cap, token_cap(&d.budget));
+        for role in &report.roles {
+            assert_eq!(role.hook_char_margin, 12345 - role.context_chars as i128);
+        }
+        let wire = serde_json::to_value(&report).unwrap();
+        assert_eq!(wire["budget"]["hook_char_cap"], 12345);
+        assert_eq!(wire["roles"].as_array().unwrap().len(), d.roles.len());
     }
 
     /// The budget's every edge: a role exactly at a cap fits, one token or character more does not.

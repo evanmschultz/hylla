@@ -950,6 +950,8 @@ export interface KanbanCard {
   touched_seq?: number;
   /** As {@link KanbanFreeCard.thread_held}. */
   thread_held?: boolean;
+  /** As {@link KanbanFreeCard.thread_stale}. */
+  thread_stale?: boolean;
 }
 
 /** What a thread entry is — `hylla_fe_api::KanbanEntry::kind`. */
@@ -1358,6 +1360,8 @@ export interface FileTrustRow {
 /** One question with the answers that settle it — mirror of
  * `hylla_fe_api::KanbanQuestion`. Open while `answers` is empty. */
 export interface KanbanQuestion {
+  /** A scoped read failure; no question words may stand in for it. */
+  error?: string;
   /** Work-graph node id, the `question_id` an answer names. */
   id: string;
   author: string;
@@ -1457,6 +1461,8 @@ export interface CardAnswerOutcome {
   step_key: string | null;
   /** `completed`, `failed`, `cancelled` or `suspended`. */
   run_status: string | null;
+  /** Why what the answer released was not pushed to the agents it held. */
+  queue_push_failed?: string;
 }
 
 /**
@@ -1522,6 +1528,8 @@ export interface CardChangeOutcome {
   kind?: string | null;
   /** Its colour now. */
   colour?: string | null;
+  /** Why what a move, an archive or a restore released was not pushed to the agents it held. */
+  queue_push_failed?: string;
 }
 
 /** A move preserves the card fields even when no new version is written. */
@@ -1547,6 +1555,10 @@ export interface CardDeleteOutcome {
   card_id: string;
   /** The card and every node of its thread. */
   nodes_closed: number;
+  /** Each duty left naming the card, which a delete does not close. */
+  assignments_left?: string[];
+  /** Why what the delete stopped could not be settled on the queue. */
+  queue_push_failed?: string;
 }
 
 /**
@@ -1738,6 +1750,14 @@ export interface BoardSearchSettings {
   keyword_weight: number;
   /** How much the meaning ranking counts in a mixed search, 0 to 1. */
   vector_weight: number;
+  /** How long one board search may run, in milliseconds, before it is cut off. */
+  search_deadline_ms: number;
+}
+
+/** Card eligibility controls delivery, not durable acknowledgement receipts. */
+export interface BoardDeliverySettings {
+  skip_states: ("active" | "archived" | "waiting")[];
+  skip_columns: string[];
 }
 
 /** One card tied to no run — mirror of `hylla_fe_api::KanbanFreeCard`. */
@@ -1805,6 +1825,8 @@ export interface KanbanFreeCard {
    * empty until the card is read whole with `kanbanCard`. Absent means held.
    */
   thread_held?: boolean;
+  /** The reader retained an earlier thread until a compatible whole read lands. */
+  thread_stale?: boolean;
   /** What the card's own text links to, as {@link KanbanEntry.links}. */
   links?: KanbanLink[];
   /**
@@ -1901,6 +1923,8 @@ export interface BoardSyncDecl {
   /** How often an open board asks whether anything moved, in ms. */
   mark_poll_ms: number;
   archived_page_bytes: number;
+  /** Confirmation wait for a comment send, in milliseconds. */
+  comment_timeout_ms: number;
 }
 
 /** One declared card kind or entry label — mirror of `hylla_fe_api::KanbanTag`. */

@@ -365,12 +365,13 @@ impl Storage for StaleOnce {
         self.inner.work_recipient_removals(scope, card, at).await
     }
 
-    async fn work_card_facts(
+    async fn work_card_facts_of(
         &self,
         scope: &Scope,
+        cards: &hylla_storage::WorkCardSelection,
         at: Snapshot,
     ) -> Result<Vec<hylla_storage::WorkCardFacts>, StorageError> {
-        self.inner.work_card_facts(scope, at).await
+        self.inner.work_card_facts_of(scope, cards, at).await
     }
 
     fn work_pending_request_ids(
@@ -389,6 +390,16 @@ impl Storage for StaleOnce {
     ) -> BoxStream<'_, Result<Node, StorageError>> {
         self.inner.nodes_by_ids_at(scope, ids, at)
     }
+
+    fn node_versions_by_ids_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        self.inner.node_versions_by_ids_at(scope, ids, at)
+    }
+
     fn edges_by_ids_at(
         &self,
         scope: &Scope,

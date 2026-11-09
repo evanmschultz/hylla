@@ -88,6 +88,7 @@ type Props = {
   onOpenFile?: (path: string, linked: LinkedFile) => void;
   /** Whether the view is on screen now, rather than kept behind a tab. */
   shown?: boolean;
+  onCardOpenChange?: (open: boolean) => void;
 };
 
 /**
@@ -101,6 +102,7 @@ export function FeatureSurface({
   actions,
   focusKey = null,
   onOpenFile,
+  onCardOpenChange,
   shown = true,
 }: Props) {
   const title = FEATURE_TITLE[kind];
@@ -121,7 +123,12 @@ export function FeatureSurface({
   );
   const page =
     kind === "kanban" ? (
-      <PAGES.kanban actions={actions} onOpenFile={onOpenFile} shown={shown} />
+      <PAGES.kanban
+        actions={actions}
+        onOpenFile={onOpenFile}
+        shown={shown}
+        onCardOpenChange={onCardOpenChange}
+      />
     ) : (
       <PAGES.graph />
     );

@@ -58,14 +58,6 @@ id = "RUSTSEC-2024-0429"
 ignoreUntil = 2026-11-21
 reason = "glib 0.18.5 unsound VariantStrIter; the fix is 0.20.0, which needs Tauri and tauri-plugin-wdio-webdriver off gtk/cairo-rs 0.18 (Linux webview only)"
 
-# zod 3.25.76: memory DoS fixed only in 4.6.6, and no 3.x release carries the fix. In
-# app/pnpm-lock.yaml only, through shadcn (dev), which requires zod ^3.24.1. The shipped app pins
-# zod 4.6.7 exactly in package.json, so this id ignore cannot hide the shipped copy.
-[[IgnoredVulns]]
-id = "GHSA-mrhx-c7xc-m3w5"
-ignoreUntil = 2026-11-07
-reason = "npm: zod 3.25.76 memory DoS, no 3.x fix (fixed only in 4.6.6); dev-only via the shadcn CLI, which requires zod ^3.24.1; the shipped app pins zod 4.6.7 exactly"
-
 # deepmerge 4.3.1: mergeObject() lets a merged object poison the returned object's prototype. No
 # fixed release exists (4.3.1 is the latest and the last affected). In app/pnpm-lock.yaml only,
 # through the shadcn CLI (dev), which merges its own config files; the shipped app does not bundle it.
@@ -74,10 +66,15 @@ id = "GHSA-gcqx-w48m-w2h4"
 ignoreUntil = 2026-11-27
 reason = "npm: deepmerge 4.3.1 prototype poisoning, no fixed release; dev-only via the shadcn CLI; the shipped app does not bundle it"
 
-# @hono/node-server 1.19.17: serveStatic decodes a path twice, so middleware on a static prefix can
-# be skipped. Fixed only in 2.1.3, a major that @modelcontextprotocol/sdk 1.x does not take. In
-# app/pnpm-lock.yaml only, through shadcn (dev) and its MCP SDK; the shipped app serves nothing with it.
+# @hono/node-server and minimatch are fixed by overrides in app/pnpm-workspace.yaml, so they are no
+# longer ignored here: an ignore the lock no longer needs would hide a regression of the same id.
+
+# zod 3.25.76: memory DoS fixed only in 4.6.6, and no 3.x release carries the fix. In
+# app/pnpm-lock.yaml only, through shadcn (dev), which requires zod ^3.24.1. Forcing 4.6.7 onto it
+# with an override breaks the CLI outright (`shadcn --version` exits 1, `TypeError:
+# s.deepPartial is not a function`), so the ignore stands until a zod 3.x backport or a shadcn
+# release on zod 4 exists. The shipped app pins zod 4.6.7 exactly and imports only that copy.
 [[IgnoredVulns]]
-id = "GHSA-rmxm-3fg6-px4f"
-ignoreUntil = 2026-11-28
-reason = "npm: @hono/node-server 1.19.17 serveStatic double decode, fixed only in 2.1.3; dev-only via the shadcn CLI's MCP SDK; the shipped app does not bundle it"
+id = "GHSA-mrhx-c7xc-m3w5"
+ignoreUntil = 2026-11-20
+reason = "npm: zod 3.25.76 memory DoS, no 3.x fix (fixed only in 4.6.6); the override that would force 4.6.7 breaks the shadcn CLI (s.deepPartial is not a function on zod 4); dev-only via that CLI; the shipped app pins zod 4.6.7 exactly"
