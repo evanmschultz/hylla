@@ -21734,3 +21734,21 @@ before release.
 
 Broken if: a heavy hosted workflow runs before release without his yes; a merge lands without both
 local receipts on its exact head; the release tag is cut with hosted CI still off.
+
+## DL-770 · MAIN IS WHERE AGENTS ARE CALLED; THE BARE ROOT IS NEVER A SESSION ROOT; THE DIRECTORY SETUP IS REBUILT ON CLAUDE CODE'S WORKTREE PRACTICE (dev-ruled 2026-11-07, Q11 on card q-dropped-work-decisions-2026-11-07: "yes. main is where we call agents. we need to overhaul our whole dir setup up, completely, and use claude code best practices for worktrees!"; supersedes DL-129's "all future orchestration starts from the bare Git root")
+
+1. **Every session starts in `main/` or in a lane checkout.** Orch's root is `main/`. No session
+   starts at the bare root.
+2. **The bare root refuses a session** with a clear message naming `main/`. Its stub `.claude`
+   files and broken links go, with his yes on the exact set.
+3. **The directory setup is rebuilt on Claude Code's documented worktree practice** (a normal
+   checkout that owns `.git`; worktrees as Claude Code documents them). The plan and its backup
+   come to him first (card dir-setup-claude-code-worktrees-2026-11-07).
+4. **When (Q12, same day):** "later, but WE NEED to do it before we start more meaningful work
+   again." It runs once every WIP lane has landed or been closed by his census, and before new
+   feature work starts: the same gate the HyllaBuild wipe was meant to wait for.
+
+Broken if: a doc or rule calls the bare root the orchestration root; a session runs at the bare
+root with no refusal; the layout change starts without his yes on the plan and a verified backup;
+new feature work starts before the layout change lands; the layout change starts while WIP lanes
+remain open.
