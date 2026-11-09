@@ -2259,7 +2259,7 @@ function useArrivingComments(
     const newest = came[came.length - 1];
     const author =
       card?.comments.find((c) => c.id === newest)?.author ?? "someone";
-    const follow = atEnd.current && bodyIntent.current === 0;
+    const follow = atEnd.current;
     setArrivals((was) => {
       const prior = was?.cardId === cardId ? was.fresh : NONE_FRESH;
       return {

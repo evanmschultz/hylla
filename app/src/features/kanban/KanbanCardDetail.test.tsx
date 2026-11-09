@@ -3725,17 +3725,16 @@ describe("a comment arriving while the card is open", () => {
         "keydown",
         (body: HTMLElement) => fireEvent.keyDown(body, { key: "ArrowUp" }),
       ],
-    ] as const)("does not follow a true later arrival after %s, even pinned", (_kind, interact) => {
+    ] as const)("follows a true later arrival after %s when the reader repins", (_kind, interact) => {
       const { body, hydrate, arrive } = openLightCard();
       hydrate();
-      scrolledTo(body, 2000, 2400);
       interact(body);
+      scrolledTo(body, 2000, 2400);
       shown = [];
       arrive();
-      expect(shown).toEqual([]);
-      expect(entry(ARRIVED.body).hasAttribute("data-entry-new")).toBe(true);
-      fireEvent.click(screen.getByRole("button", { name: "New comment" }));
       expect(shown).toContain(entry(ARRIVED.body));
+      expect(entry(ARRIVED.body).hasAttribute("data-entry-new")).toBe(true);
+      expect(screen.queryByRole("button", { name: "New comment" })).toBeNull();
     });
 
     it("does not follow hydration when the reader is already unpinned", () => {
