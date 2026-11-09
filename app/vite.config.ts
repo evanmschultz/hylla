@@ -207,6 +207,8 @@ export default defineConfig(
               ...PHONE_SPECS,
               ...DESKTOP_LINK_SPECS,
               ...PHONE_MARKUP_SPECS,
+              // The cleanup wrapper runs this whole suite under its Node config.
+              "tests/page-server.test.ts",
             ],
           },
         },
