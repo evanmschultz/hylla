@@ -203,8 +203,7 @@ impl std::fmt::Display for ClobberRemedy {
 /// outcome": a fresh read, a different request, the GDD session resolving, or
 /// nothing short of repairing stored state.
 ///
-/// Matched exhaustively by design; a new cause is a compile error at every
-/// branching caller rather than a silent fall-through.
+/// A new cause breaks only exhaustive matches; `WorkError::is_raw_cas_race` reads it as a fault.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CasDriftCause {
     /// Live state read inside the write transaction no longer matches what the

@@ -41,7 +41,7 @@
 #   v6.1.0 (2026-09-05) · Swatinem/rust-cache v2.9.2 (2026-08-06) ·
 #   astral-sh/setup-uv v10.2.0 (2026-09-21) · actions/setup-python v7.0.0
 #   (2026-07-20) · taiki-e/install-action v2.87.18
-#   (2026-09-22) · dtolnay/rust-toolchain: publishes no releases; master at
+#   (2026-09-22) · actions/upload-artifact v7.0.1 (2026-04-10) · dtolnay/rust-toolchain: publishes no releases; master at
 #   2026-09-12 · cargo-nextest 0.9.146 (2026-09-21) · cargo-deny 0.20.2
 #   (2026-07-09) · cargo-shear 1.14.0 (2026-09-22) · Python 3.14.10 (CPython
 #   release 2026-10-25, actions/python-versions build 2026-10-26).
@@ -625,6 +625,23 @@ jobs:
               env:
                   XTASK_CI_E2E_SHARD: ${{ matrix.shard }}/1
               run: cargo xtask ci-job e2e
+
+            # A failed test keeps its trace (`retain-on-first-failure`,
+            # app/tests/e2e-failure-evidence.ts) and Playwright's error
+            # context in the run dir; this keeps them once the runner is gone.
+            # The run passes `--fail-on-flaky-tests`, so a test that passed
+            # only on retry fails the job too and its first try's trace is
+            # kept. Not under act, which has no artifact service.
+            - name: Upload e2e failure evidence
+              if: ${{ failure() && !env.ACT }}
+              uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+              with:
+                  name: e2e-failure-evidence-shard-${{ matrix.shard }}
+                  path: |
+                      app/test-results/run-*/**/trace.zip
+                      app/test-results/run-*/**/error-context.md
+                      app/test-results/run-*/page-server-failure.json
+                  if-no-files-found: ignore
 
     # The one required check this workflow adds (DL-676 item 6). It needs every
     # job, runs whatever they ended as, and fails on any failure or

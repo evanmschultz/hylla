@@ -1,10 +1,10 @@
-"""Deny an agent the app's "update now" socket and its token, except through the install tool.
+"""Deny an agent the app's "update now" socket and its token.
 
 Hylla quits for an update when a program of the user's asks on `app-control.sock` with this
 launch's token from `app-control.token` (`app/src-tauri/src/update_now.rs`). Any program the user
-runs may ask, and the app names who asked; agents may ask only through
-`.claude/tools/stable_install.py`, which checks every terminal survives the update (DL-645 item
-2). The data directory is any directory holding either file.
+runs may ask, and the app names who asked; no agent route asks (DL-645 item 2), so an update of
+the stable app is the developer's to start. The data directory is any directory holding either
+file.
 
 WHAT IT REFUSES:
 
@@ -25,14 +25,10 @@ WHAT IT REFUSES:
 
 WHAT IT LETS THROUGH:
 
-- the install tool, only when the script run is, by `realpath`, THIS repository's
-  `.claude/tools/stable_install.py`: a file of the same name elsewhere is anyone's code;
-- the audit file `app-control-audit.jsonl`: it is where every request is recorded;
-- a shell argument naming a lane's own test dir, or anything in it but the two files: a
-  `hylla-lanetest-<job>` dir directly under the declared scratch root, with the marker
-  `lanetest.py` mints it with. Its app is a lane's test app, never the developer's, and a lane
-  hands that app its data dir. Naming either file, a glob or link reaching one, and a searching
-  command on the dir stay refused there too.
+- the audit file `app-control-audit.jsonl`: it is where every request is recorded.
+
+A test app's data directory gets no exception: naming it, or anything in it, is refused like
+the developer's own.
 
 WHAT IT DOES NOT SEE. A CONVENIENCE, LIKE signal_guard.py, NOT A BOUNDARY:
 
@@ -61,7 +57,6 @@ import json
 import os
 import re
 import sys
-from pathlib import Path
 
 from shell_words import _segment_tokens, bound_expansion, split_segments
 
@@ -78,9 +73,6 @@ AUDIT = "app-control-audit.jsonl"
 MOVERS = frozenset({"cd", "pushd"})
 GLOB_CHARS = re.compile(r"[*?\[]")
 
-TOOLS = Path(__file__).resolve().parent.parent / "tools"
-TOOL = TOOLS / "stable_install.py"
-PYTHONS = re.compile(r"^python3?(\.\d+)?$")
 # Commands that read every file under a directory they are given.
 SEARCHERS = frozenset({
     "rg", "grep", "egrep", "fgrep", "ag", "ack", "find", "fd", "tar", "zip", "rsync", "cp", "scp",
@@ -144,30 +136,6 @@ def in_data_dir(path: str) -> bool:
         here = parent
 
 
-def in_lane_test_dir(path: str) -> bool:
-    """Whether `path` lies in a lane's own test dir: `hylla-lanetest-<job>`, a direct child of the
-    declared scratch root, carrying the marker naming its job that `lanetest.py` mints it with. Its
-    app is a lane's test app, never the developer's, so handing that app its own data dir is not a
-    reach for his update socket. The two files themselves stay refused by name and by real path.
-    The scratch root and the minting rule are the tooling's own, read through it."""
-    try:
-        if str(TOOLS) not in sys.path:
-            sys.path.insert(0, str(TOOLS))
-        import lanetest  # noqa: PLC0415 - only a data-dir argument needs it
-        import reap  # noqa: PLC0415
-
-        root = os.path.realpath(reap._root(None))
-    except Exception:  # noqa: BLE001 - no declared root, or no tooling: nothing is a lane's
-        return False
-    if os.path.commonpath([path, root]) != root or path == root:
-        return False
-    test = os.path.relpath(path, root).split(os.sep)[0]
-    if not test.startswith(lanetest.TESTDIR_PREFIX):
-        return False
-    job = test[len(lanetest.TESTDIR_PREFIX):]
-    return lanetest.refusal(os.path.join(root, test), job, root) is None
-
-
 def holds_secret(directory: str) -> bool:
     """Whether `directory` holds either file, itself or up to LEVELS below it."""
     budget = [BUDGET]
@@ -201,21 +169,9 @@ def reaches(word: str, cwd: str, searching: bool, shell: bool = False) -> bool:
         for path in resolve(part, cwd):
             if is_secret(path) or (searching and holds_secret(path)):
                 return True
-            if shell and in_data_dir(path) and not in_lane_test_dir(path):
+            if shell and in_data_dir(path):
                 return True
     return False
-
-
-def runs_the_install_tool(tokens: list[str], cwd: str) -> bool:
-    """`python3 [-B] <this repo's .claude/tools/stable_install.py> ...`, by real path."""
-    words = [t for t in tokens if not re.match(r"^\w+=", t)]
-    if len(words) < 2 or not PYTHONS.match(os.path.basename(words[0])):
-        return False
-    script = next((w for w in words[1:] if not w.startswith("-")), "")
-    if not script:
-        return False
-    path = script if os.path.isabs(script) else os.path.join(cwd, script)
-    return os.path.realpath(path) == str(TOOL)
 
 
 def offending_segment(segment: str, cwd: str) -> tuple[bool, str]:
@@ -224,9 +180,6 @@ def offending_segment(segment: str, cwd: str) -> tuple[bool, str]:
     if not tokens:
         # Not tokenizable: judged by name alone.
         return names_it(segment), cwd
-    runs_inside = any(opener in segment for opener in ("$(", "`", "<(", ">("))
-    if not runs_inside and runs_the_install_tool(tokens, cwd):
-        return False, cwd
     words = [t.lstrip("(") for t in tokens if not re.match(r"^\(?\w+=", t)]
     words = [w for w in words if w]
     program = os.path.basename(words[0]) if words else ""
@@ -308,10 +261,8 @@ def main() -> int:
                     "hookEventName": "PreToolUse",
                     "permissionDecision": "deny",
                     "permissionDecisionReason": (
-                        f"Refused: {why}. Asking Hylla to update now quits it, so an agent asks "
-                        "only through the install tool, which keeps every terminal and waits "
-                        "for unsaved files: `python3 -B .claude/tools/stable_install.py --app "
-                        "<installed .app> --new <built .app> --data-dir <its data dir>`. Who "
+                        f"Refused: {why}. Asking Hylla to update now quits it, so no agent "
+                        "asks; updating the stable app is the developer's to start. Who "
                         "asked, and what came of it, is in app-control-audit.jsonl (DL-645). "
                         "To search the source for these names, search for `SOCKET_FILE` or "
                         "`TOKEN_FILE` in update_now.rs instead."
