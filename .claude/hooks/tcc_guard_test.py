@@ -366,6 +366,25 @@ UNPROVEN_FIELD_CASES = [
     "for c in a b; do ls -la ${c}/src; done",
     "X=safe; rg -e needle /Volumes/Scratch/$X",
     "X=safe; grep -R -e needle /Volumes/Scratch/${X}",
+    # An assignment's value is not split, but the operands after it still are.
+    "PATH=$HOME/.cargo/bin:$PATH cat $UNSET_DIR",
+    "A=1 echo $UNSET",
+    # Arguments that look like assignments are split: env, make and export receive words.
+    "env PATH=$UNSET_DIR true",
+    "make A=$UNSET",
+    "export A=$UNSET",
+    "true; true A=$UNSET",
+]
+
+# Bash neither splits nor globs the value of an assignment written before the command name, so an
+# expansion there cannot change the command's operands.
+ASSIGNMENT_VALUE_CASES = [
+    "PATH=$HOME/.cargo/bin:$PATH true",
+    "A=$UNSET B=${UNSET_DIR} true",
+    "A=$UNSET",
+    "PATH=$HOME/.cargo/bin:$PATH CARGO_BUILD_JOBS=12 cargo --version",
+    "true && PATH=$HOME/.cargo/bin:$PATH true",
+    'A="x y" B=$UNSET true',
 ]
 
 # Commands stay JSON data for the real guard; no search command is executed.
@@ -593,6 +612,10 @@ def main() -> int:
         got = decide(command)
         if got != "allow":
             failures.append(f"should ALLOW: {command!r} -> {got}")
+    for command in ASSIGNMENT_VALUE_CASES:
+        got = decide(command)
+        if got != "allow":
+            failures.append(f"should ALLOW (assignment value): {command!r} -> {got}")
 
     for command, expected in PATTERN_CASES:
         got = decide(command)
@@ -683,6 +706,7 @@ def main() -> int:
         print(line)
     total = (len(DENIED_WALKS) + len(DENIED_PRIVACY) + len(DENIED_SUDO) + len(DENIED_HEREDOC)
              + len(DENIED_LOOPS) + len(UNPROVEN_FIELD_CASES) + len(ALLOWED)
+             + len(ASSIGNMENT_VALUE_CASES)
              + len(PATTERN_CASES) + len(PATTERN_CWD_CASES))
     print(f"tcc_guard: {total} cases, {len(failures)} failure(s)")
     return 1 if failures else 0
