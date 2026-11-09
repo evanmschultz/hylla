@@ -630,12 +630,33 @@ def _single_words(segment: str, tokens: list[str]) -> set[int]:
             and not any(_parameter_uses(word))}
 
 
+_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
+# Characters that end a simple command, so the next word is in command position again.
+_COMMAND_BREAKS = ";&|(\n"
+
+
 def _parameter_uses(text: str):
-    """Source quoting distinguishes literal dollars from expansions that can change argv."""
+    """Source quoting distinguishes literal dollars from expansions that can change argv.
+
+    The value of an assignment written before the command name is neither split nor globbed, so
+    an expansion there counts as quoted. A word only looks like an assignment after the command
+    name (`env A=$x`, `make A=$x`, `export A=$x`): those programs receive split words.
+    """
     i, quote, inherited = 0, "", False
     parameters = []
+    command_position, in_word, assigning = True, False, False
     while i < len(text):
         c = text[i]
+        if not (quote or inherited or parameters):
+            if c in " \t" or c in _COMMAND_BREAKS:
+                if in_word:
+                    command_position = command_position and assigning
+                    in_word = assigning = False
+                if c in _COMMAND_BREAKS:
+                    command_position = True
+            elif not in_word:
+                in_word = True
+                assigning = command_position and bool(_ASSIGNMENT.match(text, i))
         if quote == "'":
             quote = "" if c == "'" else quote
             i += 1
@@ -651,7 +672,7 @@ def _parameter_uses(text: str):
         elif c == "}" and parameters and not quote:
             quote, inherited = parameters.pop()
         elif c == "$":
-            quoted = bool(quote or inherited)
+            quoted = bool(quote or inherited or assigning)
             plain = re.match(r"\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)", text[i:])
             if plain:
                 yield True, not quoted, False
