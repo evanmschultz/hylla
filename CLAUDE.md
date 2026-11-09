@@ -60,10 +60,10 @@
 > release card (7a432ca1) says so.
 >
 > **NOTIFY HIM ONLY WHEN IT NEEDS HIM (DL-695).** A comment, card or move notifies the developer
-> only when it asks him something or answers his question. Every other write is addressed to the
-> session it is for (`to: ["orch"]` and so on); a write for no session is sent with `notify: false`.
-> **Never pass both `to` and `notify: false`**: the session never receives it. Status goes on the
-> card, silently.
+> only when it asks him something or answers his question. **Address a session (`to: ["orch"]` and
+> so on) only for a state change it must act on: red, green, ready to land, blocked, or needs a
+> ruling.** Progress and status go on the card silently, with `notify: false` and no `to`.
+> **Never pass both `to` and `notify: false`**: the session never receives it.
 >
 > **MORE THAN TWO QUESTIONS FOR HIM: ONE `Q:` CARD, EACH QUESTION ASKED SEPARATELY ON IT**
 > (one `ask` per decision), so he answers each with one word. **Send the card and all its questions in
