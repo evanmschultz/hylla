@@ -137,6 +137,49 @@ describe("who a write goes to (DL-554, DL-555 item 3)", () => {
     expect(defaultRecipients(names, ME)).toEqual(["orch", "planner"]);
   });
 
+  it("a default unticked in Drafts stays off, though the line's words name no one (DL-694)", () => {
+    const sent = (change: Record<string, unknown>) =>
+      ({
+        id: "card",
+        author: ME,
+        body: "",
+        to: ["planner"],
+        comments: [
+          {
+            id: "line",
+            author: ME,
+            body: "Changed who it goes to.",
+            change: { action: "recipients", ...change },
+          },
+        ],
+        questions: [],
+        outcomes: [],
+      }) as unknown as Parameters<typeof defaultRecipients>[2];
+    const names = { ...BOARD, defaults: ["orchestrator", "planner"] };
+    const kept = { names: ["orchestrator", "planner"], seen: null };
+    const off = sent({ removed: ["orchestrator"] });
+    // The three that read the removal: where a default fills the box, the reply
+    // to a question, and a pick kept from before the change. The card's own
+    // comment box starts from `card.to`, which no longer holds the name, so
+    // `cardRecipients` cannot tell these two cards apart.
+    expect(defaultRecipients(names, ME, off)).toEqual(["planner"]);
+    expect(replyRecipients("valv", names, ME, off)).toEqual([
+      "valv",
+      "planner",
+    ]);
+    expect(keptOnCard(kept, names, off)).toEqual(["planner"]);
+    // The control: the same words and the same `to` with no stored removal, so
+    // only the change the person's route keeps can leave the default off.
+    const none = sent({});
+    expect(defaultRecipients(names, ME, none)).toEqual(["orch", "planner"]);
+    expect(replyRecipients("valv", names, ME, none)).toEqual([
+      "valv",
+      "orch",
+      "planner",
+    ]);
+    expect(keptOnCard(kept, names, none)).toEqual(["orch", "planner"]);
+  });
+
   it("a pick kept on a card loses a name only a change after it took off the card (DL-694)", () => {
     const card = (
       to: string[],
