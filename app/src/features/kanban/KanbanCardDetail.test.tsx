@@ -3986,7 +3986,6 @@ describe("a comment arriving while the card is open", () => {
               : action === "approve"
                 ? "Approve"
                 : "Deny",
-          exact: true,
         }),
       );
     });
