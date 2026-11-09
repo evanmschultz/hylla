@@ -43,8 +43,8 @@ const MAX_ONEOFF_GATE_DIRS: usize = 0;
 /// `hylla-gate-mobile` = `app/` and `mobile/`, which are workspace-excluded and cannot share it.
 const STANDING_GATE_DIRS: [&str; 3] = ["hylla-gate", "hylla-gate-tauri", "hylla-gate-mobile"];
 
-/// Per-lane and per-reviewer build dirs share the gate prefix but are `reap.py`'s to measure and
-/// sweep, so they are neither standing nor one-off here.
+/// Per-lane and per-reviewer build dirs share the gate prefix but belong to their lanes, whose
+/// owners `cargo clean` them, so they are neither standing nor one-off here.
 const LANE_DIR_PREFIXES: [&str; 2] = ["hylla-gate-lane-", "hylla-gate-mut-"];
 
 /// Gate dirs' combined size above this warns. WHY a SIZE tripwire on top of the COUNT one:
@@ -210,7 +210,7 @@ pub fn reclaim(workspace_root: &Path, execute: bool) -> Result<()> {
         Some(scratch) => gate_dirs(&scratch),
         None => {
             println!(
-                "{:>12}  gate dirs NOT measured: `reap.py root` resolves no declared scratch root",
+                "{:>12}  gate dirs NOT measured: CASCADE_SCRATCH_ROOT declares no marked scratch root",
                 "n/a"
             );
             Vec::new()
