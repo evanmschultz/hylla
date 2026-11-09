@@ -33,6 +33,10 @@ pub enum LaunchError {
     BadCompactionAlarm,
     #[error("the compaction alarm count {alarm} must be above the warn count {warn}")]
     CompactionAlarmNotAboveWarn { warn: u32, alarm: u32 },
+    #[error("the board server name must not be empty")]
+    BadBoardServer,
+    #[error("the board post timeout must be at least 1 second")]
+    BadBoardTimeout,
     #[error("the skill folder {path} does not exist")]
     SkillDirMissing { path: PathBuf },
     #[error("the skill folder {path} is not a folder")]
@@ -59,6 +63,21 @@ pub enum LaunchError {
     HomeExists { home: PathBuf },
     #[error("no agent home at {home}")]
     NoSuchAgent { home: PathBuf },
+    #[error(
+        "{path} holds the launcher's files in the agent's home, the old layout the agent could \
+         edit; make the agent again"
+    )]
+    OldLayout { path: PathBuf },
+    #[error("the launcher's records {path} already exist; this agent was made before")]
+    RecordsExist { path: PathBuf },
+    #[error("no launcher records at {path} for this agent; make the agent again")]
+    NoRecords { path: PathBuf },
+    #[error("{path} {why}; the launcher keeps its records only in folders that are yours alone")]
+    RecordsUnsafe { path: PathBuf, why: &'static str },
+    #[error("the agent home {home} and the launcher's records {records} overlap")]
+    HomeOverlapsRecords { home: PathBuf, records: PathBuf },
+    #[error("finding the current user's id with /usr/bin/id: {why}")]
+    UserId { why: String },
     #[error("the settings file {path} is not JSON: {source}")]
     SettingsNotJson {
         path: PathBuf,
@@ -66,6 +85,66 @@ pub enum LaunchError {
     },
     #[error("the settings file {path} is not a JSON object")]
     SettingsNotObject { path: PathBuf },
+    #[error("in the settings file {path}, {key} is not {want}")]
+    SettingsShape {
+        path: PathBuf,
+        key: &'static str,
+        want: &'static str,
+    },
+    #[error(
+        "{path} is in the agent home; Claude Code would load it, and the agent can write it. \
+         The agent's settings live in its records' declared-settings.json; remove this file"
+    )]
+    HomeHoldsSettings { path: PathBuf },
+    #[error(
+        "the agent's settings {path} must set {key} to {want}; the launcher starts an agent only \
+         inside the sandbox"
+    )]
+    SandboxOff {
+        path: PathBuf,
+        key: &'static str,
+        want: &'static str,
+    },
+    #[error(
+        "the settings {path} set disableAllHooks; Claude Code would then never run the launcher's \
+         compaction hook. Remove it, or set it to false in the agent's declared settings"
+    )]
+    HooksDisabled { path: PathBuf },
+    #[error(
+        "the settings {path} set {var} in env; it would move what the launcher checks. Remove it"
+    )]
+    SettingsEnvRefused { path: PathBuf, var: &'static str },
+    #[error(
+        "{path} is in the agent home and the launcher did not write it; Claude Code would load \
+         it, and a skill, subagent or command can carry hooks. Remove it"
+    )]
+    HomeHoldsConfig { path: PathBuf },
+    #[error(
+        "{source_name} lets the agent write {path}, which is, holds or sits inside the launcher's \
+         records {records}; the agent could edit what the launcher runs"
+    )]
+    WriteScopeCoversRecords {
+        source_name: String,
+        path: PathBuf,
+        records: PathBuf,
+    },
+    #[error("{source_name} names {entry:?}, a path the launcher cannot resolve to check it")]
+    WritePathUnresolved { source_name: String, entry: String },
+    #[error("permission mode {mode:?} is not one Claude Code takes ({})", known.join(", "))]
+    BadPermissionMode {
+        mode: String,
+        known: &'static [&'static str],
+    },
+    #[error(
+        "permission mode {mode:?} skips the permission checks; the launcher does not start an \
+         agent in it"
+    )]
+    PermissionModeRefused { mode: String },
+    #[error(
+        "the declared argument {arg:?} uses {flag}, which would widen the agent's authority past \
+         the launcher's checks"
+    )]
+    ArgWidensAuthority { arg: String, flag: &'static str },
     #[error("the MCP config {path} is not JSON: {source}")]
     McpConfigNotJson {
         path: PathBuf,
@@ -73,6 +152,45 @@ pub enum LaunchError {
     },
     #[error("the MCP config {path} is not a JSON object with an mcpServers object")]
     McpConfigShape { path: PathBuf },
+    #[error(
+        "the MCP config {path} declares {server:?}; only the board server {board:?} is served, \
+         through the lagom gate"
+    )]
+    McpServerNotGated {
+        path: PathBuf,
+        server: String,
+        board: String,
+    },
+    #[error(
+        "the MCP config {path} gives {server:?} the env {name:?}; only {var} is read from it, \
+         and it must be an absolute path"
+    )]
+    McpServerEnv {
+        path: PathBuf,
+        server: String,
+        name: String,
+        var: &'static str,
+    },
+    #[error(
+        "role {role:?} has no lagom ceiling (builder, planner, researcher have one); the launcher \
+         does not start it"
+    )]
+    NoCeiling { role: String },
+    #[error(
+        "the declared argument {arg:?} uses {flag}, which would let an MCP server past the lagom \
+         gate"
+    )]
+    ArgReachesMcp { arg: String, flag: &'static str },
+    #[error(
+        "the record in {home} names the agent {recorded:?}, not {name:?}; make the agent again"
+    )]
+    RecordNameChanged {
+        home: PathBuf,
+        name: String,
+        recorded: String,
+    },
+    #[error(transparent)]
+    Mint(#[from] MintError),
     #[error("the agent home {home} is inside the git repo at {git_dir}; its rules would load")]
     HomeInsideRepo { home: PathBuf, git_dir: PathBuf },
     #[error("running git in {dir}: {source}")]
@@ -96,6 +214,11 @@ pub enum LaunchError {
     WorktreeCarriesConfig { path: PathBuf },
     #[error("the worktree {worktree} is, holds or sits inside the agent home {home}")]
     WorktreeOverlapsHome { worktree: PathBuf, home: PathBuf },
+    #[error(
+        "the worktree {worktree} is, holds or sits inside the launcher's records {records}; the \
+         agent could edit what the launcher runs"
+    )]
+    WorktreeOverlapsRecords { worktree: PathBuf, records: PathBuf },
     #[error("the worktree {path} is already recorded")]
     WorktreeAlreadyRecorded { path: PathBuf },
     #[error("the worktree {path} is not recorded")]
@@ -135,6 +258,68 @@ pub enum LaunchError {
         "{program} claim printed {stdout:?}, not one line CARGO_TARGET_DIR=<absolute path>; the start is refused"
     )]
     BuildClaimOutput { program: String, stdout: String },
+}
+
+/// Every way one board post fails. None of them stops the agent: the hook records it and goes on.
+#[derive(Debug, thiserror::Error)]
+pub enum BoardError {
+    #[error("the board post timeout of {secs} s is too long to keep time for")]
+    TimeoutTooLong { secs: u64 },
+    #[error(transparent)]
+    Mint(#[from] MintError),
+    #[error("starting {command}: {source}")]
+    Spawn {
+        command: String,
+        source: std::io::Error,
+    },
+    #[error("writing to the board server: {source}")]
+    Write { source: std::io::Error },
+    #[error("no reply from the board server within {secs} s; it was stopped")]
+    Timeout { secs: u64 },
+    #[error("the board server closed its output before replying")]
+    Closed,
+    #[error("the board server sent a line that is not JSON-RPC: {line:?}")]
+    BadReply { line: String },
+    #[error("the board server refused {method}: {error}")]
+    Rpc { method: String, error: String },
+    #[error("{tool} failed: {text}")]
+    Tool { tool: String, text: String },
+}
+
+/// Every way minting the gated board server, or removing a run dir, fails.
+#[derive(Debug, thiserror::Error)]
+pub enum MintError {
+    #[error("the hylla program {path} {why}")]
+    BadProgram { path: PathBuf, why: &'static str },
+    #[error("{path} is not UTF-8; the agent record stores paths as text")]
+    NotUtf8 { path: PathBuf },
+    #[error("running {program} policy mint: {source}")]
+    Spawn {
+        program: String,
+        source: std::io::Error,
+    },
+    #[error("{program} policy mint did not finish in time; it was stopped")]
+    Timeout { program: String },
+    #[error("{program} policy mint refused (exit {code:?}): {stderr}")]
+    Refused {
+        program: String,
+        code: Option<i32>,
+        stderr: String,
+    },
+    #[error("policy mint printed what the launcher cannot serve: {why}. It printed {stdout:?}")]
+    Output { why: String, stdout: String },
+    #[error("{path} {why}; the launcher removes only a run dir a mint made")]
+    NotARunDir { path: PathBuf, why: &'static str },
+    #[error(
+        "{path} does not serve the board name {channel:?}; the launcher removes only a run dir \
+         minted for this agent"
+    )]
+    NotOwnRunDir { path: PathBuf, channel: String },
+    #[error("{path}: {source}")]
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
 }
 
 /// Ties an IO error to the path it happened on.

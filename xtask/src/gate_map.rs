@@ -566,6 +566,11 @@ pub const RULES: &[Rule] = &[
 /// every dependent too, so it is a [`RULES`] entry instead. Both are held to the source by
 /// `every_read_out_of_a_package_is_routed_to_its_reader`.
 pub const READS: &[(&str, &str)] = &[
+    // The launcher's tests check each role's ceiling against the seeded lagom policies.
+    (
+        ".hylla/launcher/",
+        "crates/hylla-settings/seed/lagom_policies.json",
+    ),
     // The reasoning-effort domain test reads the surfaces that spell the domain out.
     ("crates/hylla-config/", "README.md"),
     (

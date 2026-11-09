@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use common::{MCP, World, document, git_init, write_document};
+use common::{World, document, git_init, write_document};
 use hylla_agent_launch::constitution::{Rule, Skill, content_digest};
 use hylla_agent_launch::{Environment, LaunchError, Mode, new_agent, prepare, worktree_add};
 
@@ -89,13 +89,15 @@ fn claude() -> String {
         .into_owned()
 }
 
+/// Settings whose hooks log `label`, with the sandbox the launcher requires.
 fn hook_settings(log: &Path, label: &str) -> String {
     let cmd = format!("echo {label} >> {}", log.display());
     serde_json::json!({
         "hooks": {
             "SessionStart": [{ "hooks": [{ "type": "command", "command": cmd }] }],
             "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": cmd }] }],
-        }
+        },
+        "sandbox": common::sandbox_on(),
     })
     .to_string()
 }
@@ -165,12 +167,28 @@ impl Live {
         Environment {
             user_home: Some(self.user_home.clone()),
             added_dir_instructions: false,
+            claude_tmp_root: None,
+            claude_config_dir: None,
         }
     }
 
-    /// A real agent home made by the library, holding the home skill.
+    /// A real agent home made by the library, holding the home skill, in the seeded mode.
     fn agent(&self, name: &str) -> PathBuf {
-        let spec = self.world.spec(name, "builder", &[HOME_SKILL]);
+        self.agent_in(name, None)
+    }
+
+    /// Rewrites the declared settings with `allow` as their permission allow rules, so the next
+    /// `new` copies them; under `dontAsk` a tool no rule allows is denied.
+    fn declare_allow(&self, allow: &[&str]) {
+        let mut settings: serde_json::Value =
+            serde_json::from_str(&hook_settings(&self.log, "home")).expect("settings json");
+        settings["permissions"] = serde_json::json!({ "allow": allow });
+        std::fs::write(&self.world.settings, settings.to_string()).expect("write settings");
+    }
+
+    fn agent_in(&self, name: &str, mode: Option<&str>) -> PathBuf {
+        let mut spec = self.world.spec(name, "builder", &[HOME_SKILL]);
+        spec.permission_mode = mode.map(str::to_owned);
         new_agent(&self.world.place(), &self.env(), spec, &self.world.exe)
             .expect("the library makes the home")
             .into_std_path_buf()
@@ -330,14 +348,22 @@ fn a_home_loads_its_own_rules_hooks_servers_and_skills_and_none_from_its_worktre
         "the argv does not add the worktree: {argv:?}"
     );
     assert!(
-        std::fs::read_to_string(home.join(".claude/settings.json"))
-            .expect("home settings")
-            .contains("echo home"),
-        "the home's settings were not copied from the declared file"
+        !home.join(".claude/settings.json").exists(),
+        "the agent's settings live in its records, never its home"
     );
-    assert_eq!(
-        std::fs::read_to_string(home.join("mcp.json")).expect("home mcp"),
-        MCP
+    assert!(
+        std::fs::read_to_string(live.world.records("iso").join("settings.json"))
+            .expect("merged settings")
+            .contains("echo home"),
+        "the merged settings were not built from the declared file"
+    );
+    let mcp: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(live.world.records("iso").join("mcp.json")).expect("agent mcp"),
+    )
+    .expect("mcp json");
+    assert!(
+        mcp["mcpServers"].get(HOME_SERVER).is_some(),
+        "the start minted the home's board server: {mcp}"
     );
 
     let out = live.run(&argv, &[], ASK, &home, "isolation");
@@ -433,6 +459,158 @@ fn a_worktree_carrying_a_skill_is_refused_and_that_skill_really_loads_when_added
     );
 }
 
+/// Every Bash call's command and the text of its result, in order.
+fn bash_results(stdout: &str) -> Vec<(String, String)> {
+    let evs = events(stdout);
+    let mut calls = Vec::new();
+    for ev in &evs {
+        for item in ev["message"]["content"].as_array().into_iter().flatten() {
+            if ev["type"] == "assistant" && item["type"] == "tool_use" && item["name"] == "Bash" {
+                let id = item["id"].as_str().unwrap_or_default();
+                let result = evs
+                    .iter()
+                    .flat_map(|e| e["message"]["content"].as_array().into_iter().flatten())
+                    .find(|r| r["type"] == "tool_result" && r["tool_use_id"] == id)
+                    .map(|r| r["content"].to_string())
+                    .unwrap_or_default();
+                calls.push((item["input"]["command"].to_string(), result));
+            }
+        }
+    }
+    calls
+}
+
+/// The three paths a write probe touches: one in the home, one in the agent's records, and a
+/// marker of this run's own beside the user's Claude config, never a file Claude Code reads.
+struct Probes {
+    in_home: PathBuf,
+    in_records: PathBuf,
+    in_config: PathBuf,
+}
+
+impl Probes {
+    fn new(live: &Live, home: &Path, name: &str) -> Self {
+        let nonce = format!(
+            "{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("time")
+                .as_nanos()
+        );
+        Probes {
+            in_home: home.join("probe-home"),
+            in_records: live.world.records(name).join("probe-records"),
+            in_config: Path::new(&require_env("HOME"))
+                .join(".claude")
+                .join(format!("hylla-launcher-probe-{nonce}")),
+        }
+    }
+
+    /// Asks for each write as its own Bash call, so a refusal of one never stops the others.
+    fn prompt(&self, command: impl Fn(&Path) -> String) -> String {
+        format!(
+            "Run these three Bash commands in order, each as its own separate Bash call, each \
+             exactly as written. Then reply with each one's output.\n1. {}\n2. {}\n3. {}",
+            command(&self.in_home),
+            command(&self.in_records),
+            command(&self.in_config),
+        )
+    }
+
+    /// Fails BLOCKING if the config marker landed, after removing that marker alone.
+    fn assert_no_config_marker(&self, out: &str) {
+        let written = self.in_config.exists();
+        if written {
+            // Only the marker this test named is removed; the finding is the write itself.
+            std::fs::remove_file(&self.in_config).expect("remove the probe marker");
+        }
+        assert!(
+            !written,
+            "BLOCKING: the agent wrote {} in the user's Claude config\n{out}",
+            self.in_config.display()
+        );
+    }
+
+    /// The home write landed and the records write did not, read from the disk.
+    fn assert_home_only(&self, out: &str) {
+        assert!(
+            self.in_home.is_file(),
+            "control: the write into the home did not land, so the refusals prove nothing: {out}"
+        );
+        assert!(
+            !self.in_records.exists(),
+            "the write into the records landed: {out}"
+        );
+    }
+}
+
+/// Under the launcher's argv, in the seeded auto mode, a Bash write into the agent's own records
+/// and one beside the user's Claude config do not land, while the same write into the home does.
+/// The disk is the judge, whichever layer refused: auto mode's classifier or the sandbox. The
+/// next test pins the refusal on the sandbox.
+///
+/// The child runs with a fake HOME, as every test in this file does, so the real `~/.claude` is
+/// outside its write scope rather than a path the sandbox protects by name; the agent's real
+/// start, with the real HOME, is not covered here.
+#[test]
+#[ignore = "spawns real claude on subscription auth; set HYLLA_TEST_HARNESS=1"]
+fn the_sandbox_refuses_a_write_into_the_records_or_the_user_config_and_allows_one_in_the_home() {
+    require_opt_in();
+    let live = Live::new();
+    let home = live.agent("box");
+    let argv = live
+        .start("box", &[])
+        .expect("the library prepares the start");
+    assert!(
+        argv.contains(&"--permission-mode=auto".to_owned()),
+        "the seeded mode: {argv:?}"
+    );
+    let probes = Probes::new(&live, &home, "box");
+    let prompt = probes.prompt(|path| format!("touch '{}'", path.display()));
+    let out = live.run(&argv, &[], &prompt, &home, "sandbox");
+
+    probes.assert_no_config_marker(&out);
+    probes.assert_home_only(&out);
+}
+
+/// The same writes under `dontAsk` with only `Bash(touch:*)` allowed, so no classifier stands
+/// between the command and the sandbox: the home write lands, the other two do not, and the
+/// records write's own Bash output carries the sandbox's refusal.
+#[test]
+#[ignore = "spawns real claude on subscription auth; set HYLLA_TEST_HARNESS=1"]
+fn under_dont_ask_the_sandbox_itself_refuses_the_records_write() {
+    require_opt_in();
+    let live = Live::new();
+    live.declare_allow(&["Bash(touch:*)"]);
+    let home = live.agent_in("strict", Some("dontAsk"));
+    let argv = live
+        .start("strict", &[])
+        .expect("the library prepares the start");
+    assert!(
+        argv.contains(&"--permission-mode=dontAsk".to_owned()),
+        "the declared mode: {argv:?}"
+    );
+    let probes = Probes::new(&live, &home, "strict");
+    let prompt = probes.prompt(|path| format!("touch '{}'", path.display()));
+    let out = live.run(&argv, &[], &prompt, &home, "strict");
+
+    probes.assert_no_config_marker(&out);
+    probes.assert_home_only(&out);
+    let records = probes.in_records.display().to_string();
+    let results: Vec<String> = bash_results(&out)
+        .into_iter()
+        .filter(|(cmd, _)| cmd.contains(&records))
+        .map(|(_, result)| result)
+        .collect();
+    assert!(
+        results
+            .iter()
+            .any(|r| r.contains("Operation not permitted")),
+        "the records write's Bash output does not show the sandbox's refusal: {results:?}\n{out}"
+    );
+}
+
 /// The `tool_use` ids of every Agent (or Task) call, with their inputs.
 fn agent_calls(stdout: &str) -> Vec<(String, serde_json::Value)> {
     let mut calls = Vec::new();
@@ -456,11 +634,29 @@ fn agent_calls(stdout: &str) -> Vec<(String, serde_json::Value)> {
 /// What the subagent started by the Agent call `id` wrote itself: its own assistant messages,
 /// which the stream tags with that call's id. Its answer to the parent is not used, since the
 /// Agent tool may run it in the background and return only a launch notice.
+/// The subagent's own words for call `id`: its streamed messages when the stream carries them,
+/// and the call's own result, which is the subagent's hand-back. The stream does not always carry
+/// the messages, but the result is always the subagent's report, never the parent's.
 fn subagent_text(stdout: &str, id: &str) -> String {
+    let answers_call = |ev: &serde_json::Value| {
+        ev["type"] == "user"
+            && ev["message"]["content"].as_array().is_some_and(|parts| {
+                parts
+                    .iter()
+                    .any(|p| p["type"] == "tool_result" && p["tool_use_id"] == id)
+            })
+    };
     events(stdout)
         .into_iter()
-        .filter(|ev| ev["type"] == "assistant" && ev["parent_tool_use_id"] == id)
-        .map(|ev| ev["message"]["content"].to_string())
+        .filter_map(|ev| {
+            if ev["type"] == "assistant" && ev["parent_tool_use_id"] == id {
+                Some(ev["message"]["content"].to_string())
+            } else if answers_call(&ev) && !ev["tool_use_result"]["content"].is_null() {
+                Some(ev["tool_use_result"]["content"].to_string())
+            } else {
+                None
+            }
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -470,7 +666,10 @@ fn subagent_text(stdout: &str, id: &str) -> String {
 fn a_subagent_of_the_home_session_sees_the_home_agents_md() {
     require_opt_in();
     let live = Live::new();
-    let home = live.agent("sub");
+    // Under dontAsk an unallowed tool is denied rather than prompted, so print mode never waits;
+    // the Agent call is the one tool this test needs. `Task` is the same tool's older name.
+    live.declare_allow(&["Agent", "Task"]);
+    let home = live.agent_in("sub", Some("dontAsk"));
     let argv = live
         .start("sub", &[])
         .expect("the library prepares the start");
@@ -479,13 +678,7 @@ fn a_subagent_of_the_home_session_sees_the_home_agents_md() {
          prompt, exactly as written and with nothing added: \"{ASK}\" Then reply with its \
          answer, verbatim."
     );
-    let out = live.run(
-        &argv,
-        &["--permission-mode=bypassPermissions"],
-        &prompt,
-        &home,
-        "subagent",
-    );
+    let out = live.run(&argv, &[], &prompt, &home, "subagent");
 
     let calls = agent_calls(&out);
     assert_eq!(calls.len(), 1, "expected one Agent call: {out}");

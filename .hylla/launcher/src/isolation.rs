@@ -37,6 +37,12 @@ pub struct Environment {
     pub user_home: Option<PathBuf>,
     /// Whether `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD` is set.
     pub added_dir_instructions: bool,
+    /// `CLAUDE_CODE_TMPDIR`, under which Claude Code makes the per-user temp folder the sandbox
+    /// lets the agent write. None is Claude Code's own default, `/tmp`.
+    pub claude_tmp_root: Option<PathBuf>,
+    /// `CLAUDE_CONFIG_DIR`, the user config folder Claude Code reads in place of
+    /// `<user home>/.claude`. None is that default.
+    pub claude_config_dir: Option<PathBuf>,
 }
 
 /// Refuses an environment that would load each worktree's CLAUDE.md.

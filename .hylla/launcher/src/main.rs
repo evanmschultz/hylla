@@ -6,9 +6,10 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use hylla_agent_launch::{
-    DEFAULT_BUILD_CLAIM, DEFAULT_COMPACTION_ALARM, DEFAULT_COMPACTION_WARN, DEFAULT_PROGRAM,
-    Environment, Level, Mode, NewAgent, Place, TARGET_DIR_VAR, claim_build_dir, compacted,
-    new_agent, prepare, show, worktree_add, worktree_drop,
+    DEFAULT_BOARD_SERVER, DEFAULT_BOARD_TIMEOUT_SECS, DEFAULT_BUILD_CLAIM,
+    DEFAULT_COMPACTION_ALARM, DEFAULT_COMPACTION_WARN, DEFAULT_PROGRAM, Environment, Level, Mode,
+    NewAgent, Place, TARGET_DIR_VAR, claim_build_dir, compacted, new_agent, prepare, show,
+    worktree_add, worktree_drop,
 };
 
 #[derive(Parser)]
@@ -27,6 +28,8 @@ struct Cli {
     command: Command,
 }
 
+// Parsed once per run, so the size of its largest variant costs nothing worth boxing for.
+#[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
 enum Command {
     /// Make a new agent home.
@@ -37,12 +40,21 @@ enum Command {
         /// The checkout holding constitutions/hylla.json.
         #[arg(long)]
         source: PathBuf,
-        /// Copied once to the home's .claude/settings.json.
+        /// Copied once to the agent's records as declared-settings.json, which you edit from
+        /// then on; must turn the sandbox on. Every start merges it with the launcher's hook.
         #[arg(long)]
         settings: PathBuf,
-        /// Copied once to the home's mcp.json.
+        /// Claude Code's permission mode for the agent. Default: auto.
+        #[arg(long)]
+        permission_mode: Option<String>,
+        /// Declares the board server alone; its env may name HYLLA_DATA_DIR. The agent's mcp.json
+        /// is minted from it through the lagom gate on every start.
         #[arg(long)]
         mcp_config: PathBuf,
+        /// The hylla binary that mints and serves the gated board. Default: the stable CLI,
+        /// ~/.cargo/bin/hylla.
+        #[arg(long)]
+        hylla: Option<PathBuf>,
         #[arg(long = "skill")]
         skills: Vec<String>,
         /// A folder holding a SKILL.md, copied whole into the home; repeat for more.
@@ -61,6 +73,12 @@ enum Command {
         compaction_alarm: u32,
         #[arg(long)]
         restart_prompt: Option<String>,
+        /// The server in the agent's mcp.json that the compaction hook posts to the board through.
+        #[arg(long, default_value = DEFAULT_BOARD_SERVER)]
+        board_server: String,
+        /// How long one board post may take in all, in seconds.
+        #[arg(long, default_value_t = DEFAULT_BOARD_TIMEOUT_SECS)]
+        board_timeout_secs: u64,
     },
     /// Start the agent: a fresh session, or its last one with --resume.
     Start {
@@ -157,6 +175,8 @@ fn main() -> Result<()> {
             hylla_agent_launch::isolation::ADDED_DIR_INSTRUCTIONS_VAR,
         )
         .is_some(),
+        claude_tmp_root: std::env::var_os("CLAUDE_CODE_TMPDIR").map(PathBuf::from),
+        claude_config_dir: std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from),
     };
     let exe = || std::env::current_exe().context("finding this binary for the compaction hook");
     match cli.command {
@@ -165,7 +185,9 @@ fn main() -> Result<()> {
             role,
             source,
             settings,
+            permission_mode,
             mcp_config,
+            hylla,
             skills,
             skill_dirs,
             model,
@@ -173,12 +195,26 @@ fn main() -> Result<()> {
             compaction_warn,
             compaction_alarm,
             restart_prompt,
+            board_server,
+            board_timeout_secs,
         } => {
+            let hylla_program = match hylla {
+                Some(path) => path,
+                None => dirs::home_dir()
+                    .context("no home folder is known; pass --hylla")?
+                    .join(".cargo")
+                    .join("bin")
+                    .join("hylla"),
+            };
             let spec = NewAgent {
+                hylla_program,
+                board_server,
+                board_timeout_secs,
                 name,
                 role,
                 source,
                 settings,
+                permission_mode,
                 mcp_config,
                 skills,
                 skill_dirs,
@@ -229,6 +265,23 @@ fn main() -> Result<()> {
                      then hylla-agent restart {name}",
                     done.compactions, done.alarm
                 ),
+            }
+            // A failed post never fails the hook: the agent must not stop over the board.
+            match &done.post {
+                None => {}
+                Some(post) if post.posted => eprintln!(
+                    "hylla-agent: {name}: posted to the board ({}) for the developer",
+                    post.tool
+                ),
+                Some(post) => eprintln!(
+                    "hylla-agent: {name}: board post failed ({}): {}; the developer was NOT \
+                     told, the notice is only in its records' notice.json",
+                    post.tool,
+                    post.error.as_deref().unwrap_or("no reason given")
+                ),
+            }
+            if let Some(why) = done.post.as_ref().and_then(|p| p.cleanup_error.as_deref()) {
+                eprintln!("hylla-agent: {name}: the post's run dir was not removed: {why}");
             }
         }
         Command::Show {
