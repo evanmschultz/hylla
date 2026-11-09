@@ -53,7 +53,9 @@ target dir — they write no artefacts, and the guard lets them through. Machine
 ## Mutation testing (DL-581, DL-587) — never a gate
 
 - **Agents do not mutate code by hand to test a test.** They run these tools, on changed code only,
-  in their own lane.
+  in their own lane. One exception: where the tools cannot reach, a checker may inject a temporary
+  fault by hand in its own lane, to watch a guard fire, then remove it and show the restored code.
+  A checker never repairs code.
 - **Neither tool is a gate.** No gate, `cargo xtask ci` or push step runs them, and a low score
   never fails anything. They run on demand and nightly.
 - **Every finding is a claim.** A surviving mutant may be a weak test, or an equivalent mutant
