@@ -11,7 +11,7 @@ fn this_binary_runs_on_stock_sqlite_and_no_other_engine() {
     let version: String = conn
         .query_row("SELECT sqlite_version()", [], |row| row.get(0))
         .expect("engine version");
-    assert_eq!(version, "3.53.2");
+    assert_eq!(version, "3.54.1");
     conn.query_row("SELECT libsql_version()", [], |row| row.get::<_, String>(0))
         .expect_err("stock SQLite defines no fork-only function");
 }
