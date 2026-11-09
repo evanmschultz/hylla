@@ -389,7 +389,8 @@ Decided and load-bearing:
   Hylla hardcodes no workflow/fusion/review/hook/isolation/taxonomy policy; it enforces what the
   user declared and hard-fails, surfacing the real error, when it cannot — · **EMBEDDINGS ALWAYS**
   (outside an explicitly declared, LABELLED structural-only ingest — DL-320 item 4; a summary is
-  embedded whenever one exists).
+  embedded whenever one exists; the embedding runs after the write, never before it answers, and
+  the item is keyword-only and loudly "embedding pending" until it lands — DL-766 item 1).
 - **EMBEDDINGS ARE SIZED SO SEARCH WORKS AND NOTHING IS LOST (DL-319, DL-320).** Content splits by a
   USER-DECLARED size in CHARACTERS, set in settings.db through BOTH Tauri and MCP, globally AND per
   ingest — never a compiled limit. A size the embedding model cannot take is a LOUD failure, never a
@@ -487,8 +488,8 @@ Decided and load-bearing:
   GDD/edit tools refuse on untrusted). On trusted repos git status/LSP/format (bage GDD-IDE tools) =
   legitimate wanted features. Verify-stage discipline: agents do NOT hunt untrusted-repo exec vulns on
   GDD paths (trusted by definition); they DO hunt them on ingest/static-analysis/PDF surfaces.
-  pdfium hostile-PDF class: pure-Rust pre-parse gate + subprocess+OS-sandbox worker (roadmap RM22;
-  SPEC DES-171).
+  pdfium hostile-PDF class: a pure-Rust pre-parse gate is MVP; only the subprocess+OS-sandbox
+  worker is roadmap (RM22; SPEC DES-171).
   (3) **EVERYTHING THAT COULD CARRY MALWARE ASKS "DO YOU TRUST THIS SOURCE?" FIRST (DL-420)** —
   ingesting, and opening a file to view it: approve or deny, an expandable why, and an invitation to
   help make it safe. Sandboxing stays roadmap; the prompt is the MVP answer, and it amends "no trust
