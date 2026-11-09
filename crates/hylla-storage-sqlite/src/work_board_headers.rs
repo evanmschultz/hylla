@@ -271,11 +271,20 @@ fn run_selection_changed_sql(table: &str, event: &str, side: &str) -> String {
             selected(&after, "pin.after")
         )
     };
-    // CASE is lazy: the ordinary write never scans the other run identities.
+    let introduces_run = if table == "nodes" && has_new {
+        format!("NEW.kind='work.run' AND {}", same_scope_sql("NEW", side))
+    } else {
+        "0".into()
+    };
+    // Without run history or a proposed run, no pin can select a run. CASE
+    // avoids the watermark and identity work without excluding non-run successors.
     format!(
-        "WITH pin AS MATERIALIZED (SELECT MAX({}) AS before,MAX({}) AS after)
+        "SELECT CASE WHEN ({introduces_run}) OR EXISTS (
+            SELECT 1 FROM nodes held INDEXED BY idx_work_run_identity
+            WHERE {scoped} AND kind='work.run')
+        THEN (WITH pin AS MATERIALIZED (SELECT MAX({}) AS before,MAX({}) AS after)
         SELECT CASE WHEN (before%{scale}=0) IS NOT (after%{scale}=0)
-          THEN {} ELSE {} END FROM pin",
+          THEN {} ELSE {} END FROM pin) ELSE 0 END",
         watermark(false),
         watermark(true),
         differs(&all),
