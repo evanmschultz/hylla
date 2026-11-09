@@ -374,22 +374,62 @@ describe("the phone's terminal list", () => {
   it("lists a reused number as the shell that has it now, never the tab's ended one", async () => {
     computer.sessions = [session(2, 999)];
     const onAttach = vi.fn();
-    render(
-      <TerminalsList
-        terminals={[showing(2, 2, 200)]}
-        activeId={2}
-        onPick={vi.fn()}
-        onNew={vi.fn()}
-        desktop={{ device: "iPhone", onAttach }}
-        shells={SHELLS}
-      />,
-    );
-    await waitFor(() => expect(allLines()).toHaveLength(1));
-    fireEvent.click(screen.getByRole("button", { name: /^Terminal 2/ }));
-    expect(onAttach.mock.calls[0][0]).toMatchObject({
-      sessionId: 2,
-      shellPid: 999,
-    });
+    const onPick = vi.fn();
+    const real = invoke.getMockImplementation();
+    if (!real) throw new Error("the computer's answers are not set");
+    let answer: (v: Session[]) => void = () => {};
+    const listing = new Promise<Session[]>((resolve) => (answer = resolve));
+    try {
+      invoke.mockImplementation((cmd, args) =>
+        cmd === "remote_sessions" ? listing : real(cmd, args),
+      );
+      render(
+        <TerminalsList
+          terminals={[showing(2, 2, 200)]}
+          activeId={2}
+          onPick={onPick}
+          onNew={vi.fn()}
+          desktop={{ device: "iPhone", onAttach }}
+          shells={SHELLS}
+        />,
+      );
+      // One row is also the old tab while the computer's answer is pending.
+      expect(screen.getByText("Loading...")).toBeTruthy();
+      expect(
+        screen
+          .getByRole("button", { name: /^Terminal 2/ })
+          .getAttribute("aria-current"),
+      ).toBe("page");
+      await act(async () => {
+        answer([session(2, 999)]);
+        await listing;
+      });
+      await waitFor(() => {
+        expect(screen.queryByText("Loading...")).toBeNull();
+        expect(allLines().map((line) => line[0])).toEqual(["Terminal 2"]);
+        expect(
+          screen
+            .getByRole("button", { name: /^Terminal 2/ })
+            .getAttribute("aria-current"),
+        ).toBeNull();
+      });
+      fireEvent.click(screen.getByRole("button", { name: /^Terminal 2/ }));
+      expect(onAttach).toHaveBeenCalledTimes(1);
+      expect(onAttach.mock.calls[0][0]).toMatchObject({
+        sessionId: 2,
+        shellPid: 999,
+      });
+      expect(onPick).not.toHaveBeenCalled();
+    } finally {
+      try {
+        await act(async () => {
+          answer([session(2, 999)]);
+          await listing;
+        });
+      } finally {
+        invoke.mockImplementation(real);
+      }
+    }
   });
 
   // DL-660 item 2: a terminal closed from any device is on no list. The tab
