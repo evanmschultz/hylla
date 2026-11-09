@@ -680,7 +680,7 @@ mod tests {
             .with_conn(|conn| text(conn, "SELECT sqlite_version()"))
             .await
             .unwrap();
-        assert_eq!(version, "3.53.2");
+        assert_eq!(version, "3.54.1");
 
         let err = store
             .with_conn(|conn| text(conn, "SELECT libsql_version()"))

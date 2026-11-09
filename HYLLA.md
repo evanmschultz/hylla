@@ -217,7 +217,7 @@ it before touching its subsystem.**
 - **SEVEN INVARIANTS**: NO SILENT CAPS · SEARCH-FIRST · AGENT-DRIVEN ENRICHMENT · PER-MODEL
   THRESHOLDS · GENERATED TOOL DOCS (SPEC INV-003, INV-124, INV-095, INV-116, INV-141, in that
   order) · **ENFORCE-THE-DECLARATION** · **EMBEDDINGS ALWAYS** (except a labelled structural-only
-  ingest, DL-320 item 4).
+  ingest, DL-320 item 4; embedded after the write, never before it answers, DL-766).
 - **EMBEDDINGS ARE SIZED SO SEARCH WORKS AND NOTHING IS LOST (DL-319, DL-320)**: split size is
   user-declared in characters (settings.db via Tauri AND MCP, global AND per ingest); a size the model
   cannot take fails loud, never clamps; an oversized unit splits into `_N` nodes that carry edges.
@@ -232,8 +232,12 @@ it before touching its subsystem.**
 - **EMBEDDINGS REQUIRED is a GRAPH-VALIDITY invariant, not a provider policy (DL-161)**: users
   declare provider, model, dimension, guards and fallback; Hylla chooses NONE. A missing declaration
   on an embedding-enabled ingest is rejected before publication; code embeds by declared mode and the
-  language's declared unit rule (DL-328, DL-348 item 6); an ingest with eligible content never
-  publishes vector-less, unless a declared loud override publishes it labelled limited (DL-625 item 4).
+  language's declared unit rule (DL-328, DL-348 item 6); every eligible item gets its vector.
+  **A WRITE NEVER WAITS FOR ITS EMBEDDING (DL-766 item 1)**: board writes, ingest and GDD writes
+  publish at once and queue the embedding job; until it lands the item is keyword-only, never a
+  vector match, loudly "embedding pending", and every search reply counts the unembedded items; the
+  edited item's old vector closes in the same write; a failed job is loud and stops that artifact's
+  work. A declared loud override may still publish an ingest labelled limited (DL-625 item 4).
   - **VERIFY BY READING ROWS**, never a success report, never `sqlite3` `count(*)` on
     `node_embeddings` (DL-192, §11).
   - **WHEN EMBEDDINGS FAIL, THEY FAIL LOUDLY AND THE PROCESS STOPS** (dev-ruled 2026-09-10). A hang
