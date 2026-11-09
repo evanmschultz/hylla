@@ -28,8 +28,17 @@ const RETRY_GAP: Duration = Duration::from_millis(25);
 /// lives.
 #[derive(Debug)]
 pub struct BoardNameClaim {
+    name: String,
     // Held, never read: while it is open the name is this serve's.
     _lock: File,
+}
+
+impl BoardNameClaim {
+    /// The literal name this hold is on.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
 }
 
 /// The person's hold on a free name while a session is taken off the board:
@@ -174,7 +183,10 @@ pub fn claim_board_name(dir: &Path, name: &str) -> Result<BoardNameClaim, BoardN
     };
     let said = serde_json::to_string(&holder).map_err(|e| io("write", &path)(e.into()))?;
     say(&mut file, &path, &said)?;
-    Ok(BoardNameClaim { _lock: file })
+    Ok(BoardNameClaim {
+        name: name.to_owned(),
+        _lock: file,
+    })
 }
 
 /// Holds `name` while it is free, so no serve takes it until the hold is
@@ -200,6 +212,7 @@ mod tests {
     fn a_held_name_is_refused_naming_its_holder_until_it_is_let_go() {
         let dir = tempfile::tempdir().expect("tempdir");
         let first = claim_board_name(dir.path(), "orch").expect("first");
+        assert_eq!(first.name(), "orch");
         for refused in [
             claim_board_name(dir.path(), "orch").map(drop),
             hold_free_board_name(dir.path(), "orch").map(drop),
