@@ -531,8 +531,7 @@ mod tests {
             let id = v["identifier"].as_str().unwrap();
             assert!(is_hylla_bundle_id(id), "{conf}: {id}");
         }
-        // `lanes.py app <job>` builds its slot's `app.hylla.test.slot<k>`; a
-        // lane built before slots ran as `app.hylla.test.<job>`.
+        // Slot and named test builds must recognise each other's CLI links.
         assert!(is_hylla_bundle_id("app.hylla.test.slot1"));
         assert!(is_hylla_bundle_id("app.hylla.test.aboutcli"));
         for other in ["app.hyllax", "app.hylla-fork", "io.hylla.mobile", "app"] {

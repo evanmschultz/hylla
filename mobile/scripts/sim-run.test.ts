@@ -178,7 +178,7 @@ describe("sim-run.sh runtime pin", () => {
   });
 });
 
-describe("sim-run.sh takes its runtime and device type from lanes.py sim-pick", () => {
+describe("sim-run.sh takes its runtime and device type from simctl's runtime list", () => {
   const booted = (runtime: string) => devicesJson({ [runtime]: [{ udid: UDID, state: "Booted" }] });
 
   it("names the declared runtime's own device type in the command that fixes it", () => {
