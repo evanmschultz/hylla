@@ -3502,6 +3502,270 @@ describe("a comment arriving while the card is open", () => {
   const entry = (body: string) =>
     screen.getByText(body).closest("li") as HTMLElement;
 
+  describe("light-card thread hydration", () => {
+    const hydratedComments = Array.from({ length: 12 }, (_, index) => ({
+      id: `hylla.work@main/comment/hydrated-${index}`,
+      author: "builder",
+      body: `Thread note ${index + 1}: ${"The checked result is ready for review. ".repeat(12).trim()}`,
+    }));
+    const newest = hydratedComments[hydratedComments.length - 1];
+
+    function openLightCard(height = 400) {
+      const light: KanbanFreeCard = {
+        ...withComments(),
+        questions: [],
+      };
+      const hydrated: KanbanFreeCard = {
+        ...light,
+        updated_seq: light.updated_seq + 1,
+        comments: hydratedComments,
+      };
+      const view = render(
+        <KanbanCardDetail card={light} threadLoaded={false} {...props} />,
+      );
+      const body = screen.getByTestId("kanban-card-body");
+      scrolledTo(body, 0, height);
+      shown = [];
+      return {
+        body,
+        arrive: () =>
+          view.rerender(
+            <KanbanCardDetail
+              card={{ ...hydrated, comments: [...hydratedComments, ARRIVED] }}
+              threadLoaded
+              {...props}
+            />,
+          ),
+        hydrate: () => {
+          Object.defineProperty(body, "scrollHeight", {
+            configurable: true,
+            value: 2400,
+          });
+          view.rerender(
+            <KanbanCardDetail card={hydrated} threadLoaded {...props} />,
+          );
+          expect(body.querySelectorAll("[data-entry-new]")).toHaveLength(0);
+          expect(
+            screen.queryByRole("button", { name: "New comment" }),
+          ).toBeNull();
+          expect(screen.getByTestId("kanban-card-body")).toBe(body);
+          expect(body.querySelectorAll("[data-entry-id]")).toHaveLength(
+            hydratedComments.length,
+          );
+        },
+      };
+    }
+
+    it.each([
+      ["pointerdown", (body: HTMLElement) => fireEvent.pointerDown(body)],
+      ["wheel", (body: HTMLElement) => fireEvent.wheel(body, { deltaY: -80 })],
+      ["touchstart", (body: HTMLElement) => fireEvent.touchStart(body)],
+      [
+        "keydown",
+        (body: HTMLElement) => fireEvent.keyDown(body, { key: "ArrowUp" }),
+      ],
+    ] as const)("does not auto-scroll after %s intent on the short bottom-pinned card", (_kind, interact) => {
+      const { body, hydrate } = openLightCard();
+      const scrollEvents = vi.fn();
+      body.addEventListener("scroll", scrollEvents);
+      try {
+        expect(body.scrollHeight - body.clientHeight - body.scrollTop).toBe(0);
+        interact(body);
+        expect(body.scrollTop).toBe(0);
+        expect(scrollEvents).not.toHaveBeenCalled();
+
+        hydrate();
+
+        expect(scrollEvents).not.toHaveBeenCalled();
+        expect(body.scrollTop).toBe(0);
+        expect(shown).toEqual([]);
+        expect(
+          screen.queryByRole("button", { name: "New comment" }),
+        ).toBeNull();
+      } finally {
+        body.removeEventListener("scroll", scrollEvents);
+      }
+    });
+
+    it("adopts the Details hydration baseline without replacing its body", () => {
+      const { hydrate } = openLightCard();
+      const details = screen.getByTestId("kanban-card-details");
+      const text = within(details).getByText(boardCard().body);
+      expect(
+        within(details).getByRole("button", { name: "Hide details" }),
+      ).toBeTruthy();
+      hydrate();
+      expect(screen.getByTestId("kanban-card-details")).toBe(details);
+      expect(within(details).getByText(boardCard().body)).toBe(text);
+      expect(
+        within(details).getByRole("button", { name: "Show details" }),
+      ).toBeTruthy();
+    });
+
+    it.each([
+      false,
+      true,
+    ])("preserves an intentional Details fold through readiness: %s", (reopen) => {
+      const { hydrate } = openLightCard();
+      const details = screen.getByTestId("kanban-card-details");
+      fireEvent.click(
+        within(details).getByRole("button", { name: "Hide details" }),
+      );
+      if (reopen)
+        fireEvent.click(
+          within(details).getByRole("button", { name: "Show details" }),
+        );
+      hydrate();
+      expect(screen.getByTestId("kanban-card-details")).toBe(details);
+      expect(
+        within(details).getByRole("button", {
+          name: reopen ? "Hide details" : "Show details",
+        }),
+      ).toBeTruthy();
+    });
+
+    it.each([
+      "none",
+      "wheel",
+      "open",
+      "fold",
+    ] as const)("adopts cached history baseline, preserving explicit folds: %s", (input) => {
+      const cached = { ...withComments(...hydratedComments), questions: [] };
+      const view = render(
+        <KanbanCardDetail card={cached} threadLoaded={false} {...props} />,
+      );
+      const old = entry(hydratedComments[0].body);
+      const latest = entry(newest.body);
+      if (input === "wheel")
+        fireEvent.wheel(screen.getByTestId("kanban-card-body"));
+      if (input === "open") {
+        fireEvent.click(
+          within(old).getByRole("button", { name: "Hide comment by builder" }),
+        );
+        fireEvent.click(
+          within(old).getByRole("button", { name: "Show comment by builder" }),
+        );
+      }
+      if (input === "fold")
+        fireEvent.click(
+          within(latest).getByRole("button", {
+            name: "Hide comment by builder",
+          }),
+        );
+      view.rerender(<KanbanCardDetail card={cached} threadLoaded {...props} />);
+      expect(entry(hydratedComments[0].body)).toBe(old);
+      expect(entry(newest.body)).toBe(latest);
+      expect(
+        within(old).getByRole("button", {
+          name:
+            input === "open"
+              ? "Hide comment by builder"
+              : "Show comment by builder",
+        }),
+      ).toBeTruthy();
+      expect(
+        within(latest).getByRole("button", {
+          name:
+            input === "fold"
+              ? "Show comment by builder"
+              : "Hide comment by builder",
+        }),
+      ).toBeTruthy();
+    });
+
+    it("reveals the first full thread once before any animation frame, without marking history New", () => {
+      const frames = vi.fn();
+      vi.stubGlobal("requestAnimationFrame", frames);
+      const { hydrate, arrive } = openLightCard();
+      hydrate();
+      expect(shown).toEqual([entry(newest.body)]);
+      expect(entry(newest.body).hasAttribute("data-entry-new")).toBe(false);
+      expect(
+        within(entry(hydratedComments[0].body)).getByRole("button", {
+          name: "Show comment by builder",
+        }),
+      ).toBeTruthy();
+      expect(
+        within(entry(newest.body)).getByRole("button", {
+          name: "Hide comment by builder",
+        }),
+      ).toBeTruthy();
+      shown = [];
+      arrive();
+      expect(shown).not.toContain(entry(newest.body));
+    });
+
+    it("sets the history fold baseline even after body input before readiness", () => {
+      const { body, hydrate } = openLightCard();
+      fireEvent.wheel(body);
+      hydrate();
+      expect(
+        within(entry(hydratedComments[0].body)).getByRole("button", {
+          name: "Show comment by builder",
+        }),
+      ).toBeTruthy();
+      expect(shown).toEqual([]);
+    });
+
+    it("follows a true later arrival only after the full-thread baseline, when pinned", () => {
+      const { body, hydrate, arrive } = openLightCard();
+      hydrate();
+      scrolledTo(body, 2000, 2400);
+      shown = [];
+      arrive();
+      expect(shown).toContain(entry(ARRIVED.body));
+      expect(entry(ARRIVED.body).hasAttribute("data-entry-new")).toBe(true);
+    });
+
+    it.each([
+      ["pointerdown", (body: HTMLElement) => fireEvent.pointerDown(body)],
+      ["wheel", (body: HTMLElement) => fireEvent.wheel(body)],
+      ["touchstart", (body: HTMLElement) => fireEvent.touchStart(body)],
+      [
+        "keydown",
+        (body: HTMLElement) => fireEvent.keyDown(body, { key: "ArrowUp" }),
+      ],
+    ] as const)("does not follow a true later arrival after %s, even pinned", (_kind, interact) => {
+      const { body, hydrate, arrive } = openLightCard();
+      hydrate();
+      scrolledTo(body, 2000, 2400);
+      interact(body);
+      shown = [];
+      arrive();
+      expect(shown).toEqual([]);
+      expect(entry(ARRIVED.body).hasAttribute("data-entry-new")).toBe(true);
+      fireEvent.click(screen.getByRole("button", { name: "New comment" }));
+      expect(shown).toContain(entry(ARRIVED.body));
+    });
+
+    it("does not follow hydration when the reader is already unpinned", () => {
+      const { body, hydrate } = openLightCard(1000);
+      fireEvent.wheel(body);
+      expect(body.scrollHeight - body.clientHeight - body.scrollTop).toBe(600);
+
+      hydrate();
+
+      expect(body.scrollTop).toBe(0);
+      expect(shown).toEqual([]);
+      expect(screen.queryByRole("button", { name: "New comment" })).toBeNull();
+    });
+
+    it("still lets the reader explicitly jump to a true later comment when unpinned", () => {
+      const { body, hydrate, arrive } = openLightCard(1000);
+      fireEvent.wheel(body);
+      hydrate();
+      arrive();
+      expect(shown).toEqual([]);
+
+      fireEvent.click(screen.getByRole("button", { name: "New comment" }));
+
+      const arrived = entry(ARRIVED.body);
+      expect(shown).toContain(arrived);
+      expect(document.activeElement).toBe(arrived);
+      expect(screen.queryByRole("button", { name: "New comment" })).toBeNull();
+    });
+  });
+
   it("shows it marked New and brings it into view when the reader was at the end", () => {
     const view = render(
       <KanbanCardDetail card={withComments(EARLIER)} {...props} />,
@@ -3574,6 +3838,212 @@ describe("a comment arriving while the card is open", () => {
     );
     expect(shown).toEqual([]);
     expect(screen.getByRole("button", { name: "New comment" })).toBeTruthy();
+  });
+
+  it.each([
+    false,
+    true,
+  ])("a queued own-comment reveal respects later body intent: %s", async (interact) => {
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) => {
+      frames.push(run);
+      return frames.length;
+    });
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    const desk = desktop({
+      hylla_card_comment: () => ({ node_id: OWN.id }),
+    });
+    const shared = {
+      ...props,
+      client: desk.client,
+      person: PERSON,
+      recipientsDefault: DEFAULT_TO,
+    };
+    const initial = { ...withComments(EARLIER), questions: [] };
+    const view = render(<KanbanCardDetail card={initial} {...shared} />);
+    openPinnedBox();
+    fireEvent.change(screen.getByLabelText("Comment"), {
+      target: { value: OWN.body },
+    });
+    await act(async () => {
+      fireEvent.submit(screen.getByTestId("kanban-comment-form"));
+    });
+    view.rerender(
+      <KanbanCardDetail
+        card={{ ...initial, comments: [EARLIER, OWN] }}
+        {...shared}
+      />,
+    );
+    const body = screen.getByTestId("kanban-card-body");
+    shown = [];
+    if (interact) fireEvent.pointerDown(body);
+    act(() => {
+      for (const run of frames.splice(0)) run(0);
+    });
+    expect(shown.includes(entry(OWN.body))).toBe(!interact);
+  });
+
+  it.each([
+    "none",
+    "pointerdown",
+    "wheel",
+    "touchstart",
+    "keydown",
+  ] as const)("a pending own-comment save preserves action-start intent: %s", async (input) => {
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) => {
+      frames.push(run);
+      return frames.length;
+    });
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    let resolveSave!: (value: { node_id: string }) => void;
+    const saved = new Promise<{ node_id: string }>((resolve) => {
+      resolveSave = resolve;
+    });
+    const save = vi.fn(() => saved);
+    const desk = desktop({ hylla_card_comment: save });
+    const shared = {
+      ...props,
+      client: desk.client,
+      person: PERSON,
+      recipientsDefault: DEFAULT_TO,
+    };
+    const initial = { ...withComments(EARLIER), questions: [] };
+    const view = render(<KanbanCardDetail card={initial} {...shared} />);
+    openPinnedBox();
+    fireEvent.change(screen.getByLabelText("Comment"), {
+      target: { value: OWN.body },
+    });
+    await act(async () => {
+      fireEvent.submit(screen.getByTestId("kanban-comment-form"));
+    });
+    expect(save).toHaveBeenCalledOnce();
+    const body = screen.getByTestId("kanban-card-body");
+    if (input !== "none") fireEvent(body, new Event(input, { bubbles: true }));
+    shown = [];
+    await act(async () => resolveSave({ node_id: OWN.id }));
+    view.rerender(
+      <KanbanCardDetail
+        card={{ ...initial, comments: [EARLIER, OWN] }}
+        {...shared}
+      />,
+    );
+    act(() => {
+      for (const run of frames.splice(0)) run(0);
+    });
+    expect(shown.includes(entry(OWN.body))).toBe(input === "none");
+    expect(entry(OWN.body).hasAttribute("data-entry-new")).toBe(false);
+  });
+
+  it.each(
+    (["reply", "approve", "deny"] as const).flatMap((action) =>
+      (["none", "pointerdown", "wheel", "touchstart", "keydown"] as const).map(
+        (input) => ({ action, input }),
+      ),
+    ),
+  )("a pending $action preserves action-start intent: $input", async ({
+    action,
+    input,
+  }) => {
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) => {
+      frames.push(run);
+      return frames.length;
+    });
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    let resolveSave!: (value: CardAnswerOutcome) => void;
+    const pending = new Promise<CardAnswerOutcome>((resolve) => {
+      resolveSave = resolve;
+    });
+    const save = vi.fn(() => pending);
+    const desk = desktop({
+      hylla_card_answer: save,
+      hylla_card_decide: save,
+    });
+    render(
+      <KanbanCardDetail
+        card={action === "reply" ? boardCard() : settingsCard()}
+        {...props}
+        client={desk.client}
+        person={PERSON}
+        recipientsDefault={DEFAULT_TO}
+      />,
+    );
+    openPinnedBox();
+    if (action === "reply")
+      fireEvent.change(
+        screen.getByLabelText(
+          "Your reply to: Which name should the release use?",
+        ),
+        { target: { value: "Fjord" } },
+      );
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole("button", {
+          name:
+            action === "reply"
+              ? "Send reply"
+              : action === "approve"
+                ? "Approve"
+                : "Deny",
+        }),
+      );
+    });
+    expect(save).toHaveBeenCalledOnce();
+    const body = screen.getByTestId("kanban-card-body");
+    if (input !== "none") fireEvent(body, new Event(input, { bubbles: true }));
+    shown = [];
+    await act(async () => resolveSave(boardOutcome));
+    const sentLine = screen.getByTestId("kanban-answer-sent");
+    act(() => {
+      for (const run of frames.splice(0)) run(0);
+    });
+    expect(shown.includes(sentLine), `${action}: ${input}`).toBe(
+      input === "none",
+    );
+  });
+
+  it("opens a ready card on its last comment before any animation frame", () => {
+    render(
+      <KanbanCardDetail card={withComments(EARLIER, ARRIVED)} {...props} />,
+    );
+    expect(shown).toContain(entry(ARRIVED.body));
+    expect(entry(EARLIER.body).hasAttribute("data-entry-new")).toBe(false);
+    expect(entry(ARRIVED.body).hasAttribute("data-entry-new")).toBe(false);
+  });
+
+  it("resets intent and the full-thread baseline when the same card closes and reopens", () => {
+    const view = render(
+      <KanbanCardDetail card={withComments(EARLIER)} {...props} />,
+    );
+    fireEvent.pointerDown(screen.getByTestId("kanban-card-body"));
+    view.rerender(
+      <KanbanCardDetail card={withComments(EARLIER, ARRIVED)} {...props} />,
+    );
+    expect(entry(ARRIVED.body).hasAttribute("data-entry-new")).toBe(true);
+    view.rerender(<KanbanCardDetail card={null} {...props} />);
+    shown = [];
+    view.rerender(
+      <KanbanCardDetail card={withComments(EARLIER, ARRIVED)} {...props} />,
+    );
+    expect(shown).toContain(entry(ARRIVED.body));
+    expect(entry(ARRIVED.body).hasAttribute("data-entry-new")).toBe(false);
+    expect(screen.queryByRole("button", { name: "New comment" })).toBeNull();
+    const body = screen.getByTestId("kanban-card-body");
+    scrolledTo(body, 600, 1000);
+    shown = [];
+    const later = {
+      ...ARRIVED,
+      id: "later-after-reopen",
+      body: "A later note.",
+    };
+    view.rerender(
+      <KanbanCardDetail
+        card={withComments(EARLIER, ARRIVED, later)}
+        {...props}
+      />,
+    );
+    expect(shown).toContain(entry(later.body));
   });
 
   it("releases the scroller when the card closes", () => {
