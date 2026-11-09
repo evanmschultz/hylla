@@ -1237,13 +1237,8 @@ fn parts_of(t: Tier) -> Vec<String> {
         | Tier::TauriTest
         | Tier::MobileClippy
         | Tier::MobileTest => RUST,
-        // Lint and the tool suites run Python too; the app tiers build Rust and serve the front end.
-        Tier::Lint
-        | Tier::LocalOnly
-        | Tier::ToolSuites
-        | Tier::RealApp
-        | Tier::E2e
-        | Tier::TreeLeaks => ALL_PARTS,
+        // Lint runs the hook suites' Python too; the app tiers build Rust and serve the front end.
+        Tier::Lint | Tier::RealApp | Tier::E2e | Tier::TreeLeaks => ALL_PARTS,
     };
     parts.iter().map(|p| (*p).to_owned()).collect()
 }
@@ -2773,7 +2768,7 @@ mod tests {
         let e = format!("{:#}", run(root, &args).unwrap_err());
         assert!(e.contains("unexpected argument '--bogus'"), "{e}");
         // Every verb takes the base the gate planned against; accept also the heavy tiers and
-        // the head `land.py pr --gate-run` holds it to.
+        // the head the pull request's proof holds it to.
         for verb in [
             vec!["accept", "--run", "x", "--base", "main"],
             vec![
@@ -2864,7 +2859,7 @@ mod tests {
             assert_eq!(kind_of(t), Kind::Tests, "{}", t.name());
         }
         assert_eq!(kind_of(Tier::Lint), Kind::Command);
-        assert_eq!(kind_of(Tier::ToolSuites), Kind::Command);
+        assert_eq!(kind_of(Tier::TreeLeaks), Kind::Command);
     }
 
     /// Reading the inputs writes nothing into the checkout: a pnpm pinned by `packageManager`
@@ -3327,48 +3322,5 @@ mod tests {
         assert!(same_head("d", &a, Some(&a)).is_ok());
         let e = format!("{:#}", same_head("d", &a, Some(&b)).unwrap_err());
         assert!(e.contains(&a) && e.contains(&b), "{e}");
-    }
-
-    /// `land.py pr --gate-run` lands on this verb with these flags; a rename on one side would
-    /// refuse every fix landing.
-    #[test]
-    fn land_py_accepts_a_chain_by_this_verb() {
-        let root = crate::workspace_root().unwrap();
-        let land = std::fs::read_to_string(root.join(".claude/tools/land.py")).unwrap();
-        assert!(
-            land.contains(r#"GATE_ACCEPT = ["cargo", "xtask", "gate-run", "accept"]"#),
-            "land.py runs another accept command"
-        );
-        for flag in ["\"--run\"", "\"--base\"", "\"--heavy\"", "\"--head\""] {
-            assert!(land.contains(flag), "land.py passes no {flag}");
-        }
-        assert!(
-            land.contains("GATE_RUN_ACCEPT: PASS"),
-            "land.py reads another verdict line"
-        );
-        assert!(
-            USAGE.contains(
-                "accept --run <payload digest> [--base <rev>] [--heavy <tier,...|all>] \
-                 [--head <commit>]"
-            ),
-            "{USAGE}"
-        );
-    }
-
-    /// `land.py` prunes after a reap by this verb; a rename on one side would fail every land.
-    #[test]
-    fn land_py_prunes_by_this_verb() {
-        let root = crate::workspace_root().unwrap();
-        let land = std::fs::read_to_string(root.join(".claude/tools/land.py")).unwrap();
-        assert!(
-            land.contains(r#"GATE_PRUNE = ["cargo", "xtask", "gate-run", "prune"]"#),
-            "land.py runs another prune command"
-        );
-        assert!(USAGE.contains("prune [--dry-run]"), "{USAGE}");
-        let main = std::fs::read_to_string(root.join("xtask/src/main.rs")).unwrap();
-        assert!(
-            main.matches("prune [--dry-run]").count() >= 2,
-            "main.rs's module doc and usage both name the prune verb"
-        );
     }
 }
