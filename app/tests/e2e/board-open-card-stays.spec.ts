@@ -354,8 +354,9 @@ test.describe("an open card stays open (live devserver)", () => {
       } else {
         await expect(detail.getByTestId("draft-card-gone")).toBeVisible();
         await expect(send).toHaveAttribute("aria-disabled", "true");
+        // The held reason leads; the shortcut hint shares the description.
         await expect(send).toHaveAccessibleDescription(
-          "This card was deleted, so nothing can be sent to it.",
+          /^This card was deleted, so nothing can be sent to it\./,
         );
         const attempted: string[] = [];
         page.on("request", (request) => {

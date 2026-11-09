@@ -2,6 +2,11 @@ import type { Page } from "@playwright/test";
 import { AxeBuilder } from "./a11y-scan";
 import { collectBrowserErrors } from "./console-collectors";
 import { expect, test } from "./strict-page";
+import {
+  type IpcPage,
+  installSettingsIpc,
+  SETTINGS_WINDOW,
+} from "./tauri-ipc-mock";
 import { noticesUndeclared } from "./tauri-shell-bridge";
 
 /**
@@ -30,21 +35,19 @@ async function installTauriMock(
   page: Page,
   { failRead = false }: { failRead?: boolean } = {},
 ): Promise<void> {
-  const notices = noticesUndeclared();
+  await installSettingsIpc(page, {
+    origin: ORIGIN,
+    answers: {
+      ...SETTINGS_WINDOW,
+      hylla_app_store_entries: { value: [] },
+      pty_list_shells: { value: [] },
+      wsl_list_distros: { value: [] },
+      hylla_bell_list: { value: [] },
+      hylla_notices_get: { value: noticesUndeclared() },
+    },
+  });
   await page.addInitScript(
-    ({ origin, notices, failRead }) => {
-      const w = window as unknown as {
-        __TAURI_INTERNALS__?: Record<string, unknown>;
-        __TAURI_EVENT_PLUGIN_INTERNALS__?: Record<string, unknown>;
-      };
-      w.__TAURI_INTERNALS__ = w.__TAURI_INTERNALS__ ?? {};
-      w.__TAURI_EVENT_PLUGIN_INTERNALS__ =
-        w.__TAURI_EVENT_PLUGIN_INTERNALS__ ?? {};
-      w.__TAURI_INTERNALS__.metadata = {
-        currentWindow: { label: "settings" },
-        currentWebview: { windowLabel: "settings", label: "settings" },
-      };
-      const callbacks = new Map<number, (data: unknown) => unknown>();
+    ({ origin, failRead }) => {
       // A Tauri command's Err crosses as the error's own string, or, for a
       // command that answers a body (the thresholds set), as that body; the
       // devserver's refusal is unwrapped the same way before it reaches the
@@ -70,64 +73,33 @@ async function installTauriMock(
         }
         return res.json();
       };
-      w.__TAURI_INTERNALS__.invoke = async (
-        cmd: string,
-        payload?: Record<string, unknown>,
-      ) => {
-        switch (cmd) {
-          case "hylla_concept_analogy_policy_get":
-            if (failRead) {
-              throw "settings.db: database is locked (code 5): SQLITE_BUSY";
-            }
-            return checked(`${origin}/concept_analogy_policy`);
-          case "hylla_concept_analogy_policy_set":
-            return checked(
-              `${origin}/concept_analogy_policy_set`,
-              {
-                method: "POST",
-                headers: { "content-type": "application/json" },
-                body: JSON.stringify({
-                  policy: payload?.policy,
-                  expected: payload?.expected,
-                }),
-              },
-              true,
-            );
-          // The Models page's other panels read these on mount.
-          case "hylla_model_settings_list":
-            return checked(`${origin}/model_settings`);
-          case "hylla_provider_settings_list":
-            return checked(`${origin}/provider_settings`);
-          case "hylla_app_store_entries":
-          case "pty_list_shells":
-          case "wsl_list_distros":
-          case "hylla_bell_list":
-            return [];
-          case "hylla_notices_get":
-            return notices;
-          default:
-            return null;
-        }
-      };
-      w.__TAURI_INTERNALS__.transformCallback = (
-        cb?: (data: unknown) => unknown,
-        once = false,
-      ) => {
-        const id = Math.floor(Math.random() * 2 ** 31);
-        callbacks.set(id, (data: unknown) => {
-          if (once) callbacks.delete(id);
-          return cb?.(data);
-        });
-        return id;
-      };
-      w.__TAURI_INTERNALS__.unregisterCallback = (id: number) =>
-        callbacks.delete(id);
-      w.__TAURI_INTERNALS__.runCallback = (id: number, data: unknown) =>
-        callbacks.get(id)?.(data);
-      w.__TAURI_INTERNALS__.callbacks = callbacks;
-      w.__TAURI_EVENT_PLUGIN_INTERNALS__.unregisterListener = () => {};
+      (window as unknown as IpcPage).__e2eIpc.handle({
+        hylla_concept_analogy_policy_get: async () => {
+          if (failRead) {
+            throw "settings.db: database is locked (code 5): SQLITE_BUSY";
+          }
+          return checked(`${origin}/concept_analogy_policy`);
+        },
+        hylla_concept_analogy_policy_set: (payload) =>
+          checked(
+            `${origin}/concept_analogy_policy_set`,
+            {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({
+                policy: payload?.policy,
+                expected: payload?.expected,
+              }),
+            },
+            true,
+          ),
+        // The Models page's other panels read these on mount.
+        hylla_model_settings_list: () => checked(`${origin}/model_settings`),
+        hylla_provider_settings_list: () =>
+          checked(`${origin}/provider_settings`),
+      });
     },
-    { origin: ORIGIN, notices, failRead },
+    { origin: ORIGIN, failRead },
   );
 }
 
