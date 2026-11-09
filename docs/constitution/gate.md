@@ -87,12 +87,30 @@ target dir — they write no artefacts, and the guard lets them through. Machine
 ### Rust: cargo-mutants 27.1.0
 
 - Installed as a tool at `~/.cargo/bin/cargo-mutants`, **never in `Cargo.toml`**.
+- **Every run goes through the memory watchdog `hylla-mutant-watch`** (macOS only; card
+  mac-restart-mutant-memory-2026-11-03). Build it first:
+  `CARGO_TARGET_DIR=$GATE_TARGET cargo build -p xtask --bin hylla-mutant-watch`.
+  - Launch with `CARGO=$GATE_TARGET/debug/hylla-mutant-watch`, so every cargo call passes through it.
+  - Call `cargo-mutants mutants ...` directly, never `cargo mutants`: cargo sets `CARGO` to itself
+    for a subcommand, and the watchdog would be skipped.
+  - Test phases are watched: the whole tree's `phys_footprint`, sampled every 200 ms, is killed
+    past the cap. Every other phase passes straight through.
+  - The cap has ONE declared place: `<scratch root>/.hylla-mutant-cap.json`, key
+    `mutants_memory_cap_bytes` (bytes). It is its own file, never a key in
+    `.hylla-run-guards.json`: that file refuses unknown keys. No file or no key: 4 GiB per run. A
+    file that cannot be read or parsed, or a zero cap, refuses the run.
+  - A cap kill never reads as caught or as a pass. The watchdog holds the phase open until
+    cargo-mutants' own test timeout ends it: the outcome is `Timeout`, and the scenario log carries
+    `HYLLA MUTANT MEMORY CAP`.
+  - **Always pass `--timeout`**, so the hold has a declared bound. With none, the watchdog kills
+    itself after two hours.
 - Run on the lane's changed Rust. Keep its mutation target separate from the baseline target:
 
 ```bash
 git diff main > <scratchpad>/lane.diff
 CARGO_TARGET_DIR=<scratch root>/hylla-gate-lane-<job>-mutants \
-  cargo mutants --in-diff <scratchpad>/lane.diff -p <crate> --jobs 1 \
+  CARGO=$GATE_TARGET/debug/hylla-mutant-watch \
+  cargo-mutants mutants --in-diff <scratchpad>/lane.diff -p <crate> --jobs 1 --timeout 1800 \
   --output <scratch root>/hylla-mutants-<job>
 ```
 
@@ -112,7 +130,8 @@ CARGO_TARGET_DIR=<scratch root>/hylla-gate-lane-<job>-mutants \
 ```bash
 git diff --relative=app/src-tauri --output=<scratchpad>/tauri.diff <merge base> -- app/src-tauri
 cd app/src-tauri && git status --short && CARGO_TARGET_DIR=<scratch root>/hylla-gate-lane-<job>-mutants \
-  cargo mutants --in-place --in-diff <scratchpad>/tauri.diff \
+  CARGO=$GATE_TARGET/debug/hylla-mutant-watch \
+  cargo-mutants mutants --in-place --in-diff <scratchpad>/tauri.diff --timeout 1800 \
   --output <scratch root>/hylla-mutants-<job>-tauri && git status --short
 ```
 

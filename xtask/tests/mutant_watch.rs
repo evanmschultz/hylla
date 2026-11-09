@@ -1,8 +1,7 @@
 //! The mutant memory watchdog's controls and fail-closed rules, run against
-//! the two binaries of this crate with synthetic memory workloads. A real
-//! mutation run is deliberately absent: the standing pause on card
-//! mac-restart-mutant-memory-2026-11-03 forbids one until the orchestrator's
-//! watched control run passes.
+//! the two binaries of this crate with synthetic memory workloads, so no test
+//! here can itself run the machine out of memory. The watchdog is macOS-only.
+#![cfg(target_os = "macos")]
 
 use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt;
@@ -39,7 +38,7 @@ struct Watch {
     stderr: Receiver<String>,
 }
 
-fn drain(out: std::process::ChildStdout) -> Receiver<String> {
+fn drain<R: std::io::Read + Send + 'static>(out: R) -> Receiver<String> {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
         for line in BufReader::new(out).lines() {
@@ -106,6 +105,22 @@ fn alive(pid: u32) -> bool {
     unsafe { libc::kill(libc::c_int::try_from(pid).unwrap_or(-1), 0) == 0 }
 }
 
+/// Whether `pid` is gone within `within`. `alive` counts a zombie as alive
+/// (`kill(pid, 0)` succeeds on one), and a killed pid whose parent died with
+/// it lingers as a zombie until launchd reaps it, so a killed pid is polled
+/// rather than read once. Launchd reaps within moments; the deadline is
+/// generous so a loaded machine cannot fail a correct kill.
+fn gone_within(pid: u32, within: Duration) -> bool {
+    let deadline = Instant::now() + within;
+    while alive(pid) {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    true
+}
+
 fn kill_quietly(pid: u32) {
     // SAFETY: a plain kill to a pid the test itself recorded.
     unsafe { libc::kill(libc::c_int::try_from(pid).unwrap_or(-1), libc::SIGKILL) };
@@ -163,9 +178,12 @@ fn a_runaway_tree_is_killed_and_named_memory_cap() {
     let cap_line = line_within(&watch.stderr, "MEMORY CAP", Duration::from_secs(30));
     let code = exit_code(&mut watch.child, Duration::from_secs(30));
     // The evidence is read before any cleanup: both counted pids are gone.
-    assert!(!alive(parent), "burn parent {parent} survived the cap kill");
     assert!(
-        !alive(child),
+        gone_within(parent, Duration::from_secs(10)),
+        "burn parent {parent} survived the cap kill"
+    );
+    assert!(
+        gone_within(child, Duration::from_secs(10)),
         "setsid burn child {child} survived the cap kill"
     );
     kill_quietly(watch.child.id());
@@ -298,7 +316,7 @@ fn a_malformed_guards_file_refuses_before_anything_starts() {
 fn a_dead_watchdog_stops_the_run_it_was_watching() {
     let root = scratch();
     write_guards(root.path(), r#"{"mutants_memory_cap_bytes": 100663296}"#);
-    let mut watch = start(
+    let watch = start(
         root.path(),
         &[
             "run",
@@ -360,7 +378,10 @@ fn a_cap_kill_in_proxy_mode_holds_the_phase_open_for_the_runners_timeout() {
     let burn_pid = token_after(&burn_line, "burn-pid ").expect("the fake cargo named the burn pid");
     let cap_line = line_within(&stderr, "MEMORY CAP", Duration::from_secs(30));
     // The tree is dead; the phase is not.
-    assert!(!alive(burn_pid), "the watched tree was killed: {cap_line}");
+    assert!(
+        gone_within(burn_pid, Duration::from_secs(10)),
+        "the watched tree was killed: {cap_line}"
+    );
     std::thread::sleep(Duration::from_millis(1500));
     match proxy_run.try_wait().expect("try_wait refused") {
         None => {} // still running: the hold is the point

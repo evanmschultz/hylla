@@ -1,8 +1,7 @@
 //! The mutant test-run memory watchdog (`hylla-mutant-watch`).
 //!
 //! A cargo-mutants test run can run away past every memory guard the machine
-//! has (the standing pause on card mac-restart-mutant-memory-2026-11-03). The
-//! watchdog wraps each `cargo test`/`cargo nextest run` invocation: it sums
+//! has (card mac-restart-mutant-memory-2026-11-03). The watchdog wraps each `cargo test`/`cargo nextest run` invocation: it sums
 //! the running child's whole descendant tree's `phys_footprint` every 200 ms
 //! and kills every process it counted once the sum passes a declared cap.
 //!
@@ -14,9 +13,9 @@
 //! `mutants_memory_cap_bytes`). A FILE OF ITS OWN, not a key in
 //! `.hylla-run-guards.json`: `lanetest.read_guards` refuses a guards file
 //! holding any key beyond its four, so a cap declared there would refuse
-//! every heavy run on the machine — the same reason the simulator boot limit
-//! got `.hylla-sim-boot-guard.json`. When the file is absent or has no key
-//! the ruled default is 4 GiB.
+//! every heavy run on the machine (`.hylla-sim-boot-guard.json` is separate
+//! for the same reason). When the file is absent or has no key the ruled
+//! default is 4 GiB.
 //!
 //! Outcome mapping (cargo-mutants 27.1.0, `src/outcome.rs`/`src/process.rs`):
 //! a killed test phase maps to `Exit::Signalled`, whose `SummaryOutcome` is
@@ -69,7 +68,7 @@ pub const CAP_LINE: &str = "HYLLA MUTANT MEMORY CAP: the watched process tree cr
 
 /// Why a tree reading failed. The run must stop and name it; an unreadable
 /// process is never a reason to keep watching with partial information.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReaderError {
     pub what: &'static str,
     pub errno: i32,
@@ -144,13 +143,12 @@ fn errno() -> i32 {
     std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
 }
 
-/// `proc_listchildpids`'s real contract, probed on this host (macOS 27.2),
-/// not the `libproc.h` comment: with a buffer it returns the NUMBER OF PIDS
-/// written (1 child → 1, 5 → 5, 0 → 0), `-1` on error; a buffer smaller than
-/// the child list silently truncates (return 0), so a wrong size reads as
-/// "no children" — the size below is always a fixed generous maximum, never
-/// a probe. A null-buffer call sizes ALL processes (~1000 here), so it is
-/// never used to size.
+/// `proc_listchildpids`'s observed contract, which differs from the
+/// `libproc.h` comment: with a buffer it returns the NUMBER OF PIDS written,
+/// `-1` on error; a buffer smaller than the child list silently truncates
+/// (return 0), so a wrong size reads as "no children" — the size below is a
+/// fixed generous maximum, never a probe. A null-buffer call sizes ALL
+/// processes, so it is never used to size.
 fn list_child_pids(ppid: libc::c_int) -> Result<Option<Vec<u32>>, ReaderError> {
     unsafe extern "C" {
         fn proc_listchildpids(
@@ -160,15 +158,19 @@ fn list_child_pids(ppid: libc::c_int) -> Result<Option<Vec<u32>>, ReaderError> {
         ) -> libc::c_int;
     }
     let mut buf = vec![0u32; MAX_CHILD_PIDS];
-    // SAFETY: the buffer is live, writable and `buf.len() * 4` bytes long,
-    // the size the call fills.
-    let wrote = unsafe {
-        proc_listchildpids(
-            ppid,
-            buf.as_mut_ptr().cast(),
-            c_int_of(buf.len() as u32).unwrap_or(0),
-        )
-    };
+    // The call takes its buffer size in BYTES; a size in pids would hand it a
+    // quarter of the buffer and truncate silently.
+    let buf_bytes = buf
+        .len()
+        .checked_mul(std::mem::size_of::<u32>())
+        .and_then(|bytes| libc::c_int::try_from(bytes).ok())
+        .ok_or(ReaderError {
+            what: "child-pid buffer size does not fit c_int",
+            errno: 0,
+        })?;
+    // SAFETY: the buffer is live and writable, and `buf_bytes` is exactly its
+    // length in bytes, so the call never writes past its end.
+    let wrote = unsafe { proc_listchildpids(ppid, buf.as_mut_ptr().cast(), buf_bytes) };
     if wrote < 0 {
         return match errno() {
             libc::ESRCH => Ok(None),
@@ -279,13 +281,14 @@ pub fn watch(child: &mut Child, reader: &mut dyn TreeReader, cap: u64) -> Watche
             Ok(None) => {}
             Err(e) => return stop_on_failure(child, format!("wait refused: {e}")),
         }
-        let sample_root = root;
-        match sample(reader, sample_root) {
+        match sample(reader, root) {
             Ok((total, counted)) => {
                 peak = peak.max(total);
                 if total > cap {
-                    eprintln!("{MARKER} {CAP_LINE} (peak {total} bytes, cap {cap} bytes)");
+                    // The line follows the kill, so a reader that sees it
+                    // knows every counted pid has already been signalled.
                     kill_all(&counted);
+                    eprintln!("{MARKER} {CAP_LINE} (peak {total} bytes, cap {cap} bytes)");
                     let _ = child.wait();
                     report_peak(peak, cap);
                     return Watched::Cap(peak);
@@ -393,10 +396,7 @@ mod tests {
                 .unwrap_or_else(|| Ok(Vec::new()))
         }
         fn footprint(&mut self, pid: u32) -> Result<Option<u64>, ReaderError> {
-            self.footprints
-                .get(&pid)
-                .cloned()
-                .unwrap_or_else(|| Ok(Some(1)))
+            self.footprints.get(&pid).cloned().unwrap_or(Ok(Some(1)))
         }
     }
 
@@ -462,16 +462,39 @@ mod tests {
         let _ = child.wait();
     }
 
-    /// The real reader walks by parent pid on this host: a shell whose
-    /// background sleep is its child is one live tree.
-    #[cfg(target_os = "macos")]
+    /// The real reader walks by parent pid: a shell whose background sleep is
+    /// its child is one live tree.
     #[test]
     fn the_real_reader_walks_the_tree_by_parent_pid() {
         let mut sh = std::process::Command::new("/bin/sh")
             .args(["-c", "sleep 600 & wait"])
             .spawn()
             .expect("start the shell");
-        let (total, counted) = sample(&mut RealReader, sh.id()).expect("the walk succeeds");
+        // The shell forks its sleep some time after spawn returns, so the walk
+        // is retried until the tree is whole or the deadline passes.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let walked = loop {
+            match sample(&mut RealReader, sh.id()) {
+                Ok((total, counted)) if counted.len() == 2 => break Ok((total, counted)),
+                Ok(_) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                other => break other,
+            }
+        };
+        // Cleanup runs before any assertion, and walks the tree once more, so
+        // a failed or partial walk still leaves no `sleep 600` behind.
+        let mut doomed = walked
+            .as_ref()
+            .map(|(_, counted)| counted.clone())
+            .unwrap_or_default();
+        if let Ok((_, now)) = sample(&mut RealReader, sh.id()) {
+            doomed.extend(now);
+        }
+        kill_all(&doomed);
+        let _ = sh.kill();
+        let _ = sh.wait();
+        let (total, counted) = walked.expect("the walk succeeds");
         assert!(counted.contains(&sh.id()), "the walk includes the root pid");
         assert_eq!(
             counted.len(),
@@ -479,7 +502,5 @@ mod tests {
             "the walk reaches the shell's child sleep: {counted:?}"
         );
         assert!(total > 0, "the footprint sum is read, not assumed: {total}");
-        kill_all(&counted);
-        let _ = sh.wait();
     }
 }
