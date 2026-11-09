@@ -4,7 +4,13 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { cliEnv, serveFolder, workWrite, workWrites } from "../e2e/work-writes";
+import {
+  cliEnv,
+  serveFolder,
+  type WorkCall,
+  workWrite,
+  workWrites,
+} from "../e2e/work-writes";
 import { type PagePoint, WebDriver } from "./webdriver";
 
 /**
@@ -459,17 +465,34 @@ describe.skipIf(!declared)(
       return (read.ok as { free_card: never }).free_card;
     }
 
-    function mint(what: string, to: string[]): { key: string; id: string } {
-      const key = `realapp-at-${what}-${stamp}`;
-      const made = workWrite("hylla_card_create", {
-        card_id: key,
+    const mintKey = (what: string) => `realapp-at-${what}-${stamp}`;
+
+    /** The call that makes {@link mint}'s card, for a session sending more. */
+    const mintCall = (what: string, to: string[]): WorkCall => [
+      "hylla_card_create",
+      {
+        card_id: mintKey(what),
         author: ORCH,
         column: "backlog",
         title: `At picker ${what} ${stamp}`,
         body: "Minted by atpicker.test.ts.",
         to,
-      }) as { node_id: string };
-      return { key, id: made.node_id };
+      },
+    ];
+
+    /**
+     * A card to the developer and `to`; `after` goes in the same serve
+     * session, for writes the app is first asked about once all are in.
+     */
+    function mint(
+      what: string,
+      to: string[],
+      after: readonly WorkCall[] = [],
+    ): { key: string; id: string } {
+      const [made] = workWrites([mintCall(what, to), ...after]) as [
+        { node_id: string },
+      ];
+      return { key: mintKey(what), id: made.node_id };
     }
 
     beforeAll(async () => {
@@ -573,6 +596,8 @@ describe.skipIf(!declared)(
       await wd.until("the session told", async () =>
         peer.about(card.key).length > 0 ? true : null,
       );
+      // An absence, which no event shows: a second telling would come on a
+      // later check of the channel, so the channel is given several.
       await new Promise((r) => setTimeout(r, 4 * POLL_MS));
       expect(peer.about(card.key)).toHaveLength(1);
     }, 240_000);
@@ -615,19 +640,29 @@ describe.skipIf(!declared)(
     }, 240_000);
 
     it("[[ shows one kind at a time from a tab row; a comment is picked inside its card, and the link names both", async () => {
-      const rule = workWrite("hylla_card_create", {
-        card_id: `realapp-at-rule-${stamp}`,
-        author: ORCH,
-        column: "backlog",
-        title: `Attachments ride ${stamp}`,
-        body: "The rule every file follows.",
-      }) as { node_id: string };
-      workWrite("hylla_card_comment", {
-        card_key: `realapp-at-rule-${stamp}`,
-        author: ORCH,
-        body: "A linked file is a pointer.",
-      });
-      const card = mint("modes", ["developer"]);
+      // One serve session: the picker is first opened once all three are in.
+      const [rule, , made] = workWrites([
+        [
+          "hylla_card_create",
+          {
+            card_id: `realapp-at-rule-${stamp}`,
+            author: ORCH,
+            column: "backlog",
+            title: `Attachments ride ${stamp}`,
+            body: "The rule every file follows.",
+          },
+        ],
+        [
+          "hylla_card_comment",
+          {
+            card_key: `realapp-at-rule-${stamp}`,
+            author: ORCH,
+            body: "A linked file is a pointer.",
+          },
+        ],
+        mintCall("modes", ["developer"]),
+      ]) as [{ node_id: string }, unknown, { node_id: string }];
+      const card = { key: mintKey("modes"), id: made.node_id };
       await openCard(card.id);
       await typeKeys("see [[");
       const tabs = await wd.until("the tab row", () =>
@@ -826,6 +861,8 @@ describe.skipIf(!declared)(
       await wd.until("the added session told", async () =>
         peer.about(card.key).length > 0 ? true : null,
       );
+      // An absence, which no event shows: a second telling would come on a
+      // later check of the channel, so the channel is given several.
       await new Promise((r) => setTimeout(r, 4 * POLL_MS));
       const told = peer.about(card.key);
       expect(told).toHaveLength(1);
@@ -849,6 +886,8 @@ describe.skipIf(!declared)(
         to: after,
       });
       await wd.until("the later comment", () => entry("After the removal."));
+      // An absence, which no event shows: a telling of the later comment
+      // would come on a later check of the channel, so it is given several.
       await new Promise((r) => setTimeout(r, 4 * POLL_MS));
       expect(peer.about(card.key)).toHaveLength(1);
       await shot("to-3-removed");
@@ -1320,21 +1359,30 @@ describe.skipIf(!declared)(
 
     /** A card by `WRITER` to the developer and both defaults, asking one question. */
     function mintAsked(what: string): { key: string; id: string } {
-      const key = `realapp-at-${what}-${stamp}`;
-      const made = workWrite("hylla_card_create", {
-        card_id: key,
-        author: WRITER,
-        column: "backlog",
-        title: `At picker ${what} ${stamp}`,
-        body: "Minted by atpicker.test.ts.",
-        to: ["developer", ORCH, PEER],
-      }) as { node_id: string };
-      workWrite("hylla_question_ask", {
-        card_id: key,
-        author: WRITER,
-        title: "Ship it?",
-        body: "Say yes or no.",
-      });
+      const key = mintKey(what);
+      // One serve session: the card is first opened once it holds its question.
+      const [made] = workWrites([
+        [
+          "hylla_card_create",
+          {
+            card_id: key,
+            author: WRITER,
+            column: "backlog",
+            title: `At picker ${what} ${stamp}`,
+            body: "Minted by atpicker.test.ts.",
+            to: ["developer", ORCH, PEER],
+          },
+        ],
+        [
+          "hylla_question_ask",
+          {
+            card_id: key,
+            author: WRITER,
+            title: "Ship it?",
+            body: "Say yes or no.",
+          },
+        ],
+      ]) as [{ node_id: string }];
       return { key, id: made.node_id };
     }
 
@@ -1531,15 +1579,21 @@ describe.skipIf(!declared)(
     }, 240_000);
 
     it("an arrow key brings the chosen name into a long @ list's view", async () => {
-      const card = mint("long-list", ["developer"]);
       const many = Array.from(
         { length: 14 },
         (_, i) => `realapp-m${String(i).padStart(2, "0")}`,
       );
-      workWrites(
+      const card = mint(
+        "long-list",
+        ["developer"],
         many.map((author) => [
           "hylla_card_comment",
-          { card_key: card.key, author, body: `From ${author}.`, to: [ORCH] },
+          {
+            card_key: mintKey("long-list"),
+            author,
+            body: `From ${author}.`,
+            to: [ORCH],
+          },
         ]),
       );
       await openCard(card.id);

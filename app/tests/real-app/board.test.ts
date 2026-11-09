@@ -52,19 +52,29 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
   /** A board card asking one question, as an orchestrator makes it. */
   function mint(what: string, body: string, question: string) {
     const key = `realapp-${what}-${stamp}`;
-    const card = workWrite("hylla_card_create", {
-      card_id: key,
-      author: ORCH,
-      column: "backlog",
-      title: `Real app ${what}`,
-      body,
-    }) as { node_id: string };
-    const asked = workWrite("hylla_question_ask", {
-      card_id: key,
-      author: ORCH,
-      title: question,
-      body: "Asked by the real-app board test.",
-    }) as { node_id: string };
+    // One serve session for both: the app is asked about the card only once
+    // it holds its question.
+    const [card, asked] = workWrites([
+      [
+        "hylla_card_create",
+        {
+          card_id: key,
+          author: ORCH,
+          column: "backlog",
+          title: `Real app ${what}`,
+          body,
+        },
+      ],
+      [
+        "hylla_question_ask",
+        {
+          card_id: key,
+          author: ORCH,
+          title: question,
+          body: "Asked by the real-app board test.",
+        },
+      ],
+    ]) as [{ node_id: string }, { node_id: string }];
     return { key, cardId: card.node_id, questionId: asked.node_id };
   }
 
@@ -157,11 +167,23 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
   }, 60_000);
 
   /**
-   * Shows the board where it lives, as a person would: its sidebar, its tab.
-   * A card left open there is gone back from, card by card, as a person does
-   * (‹ is history back, DL-607), until the board itself shows; `keepCard`
-   * leaves it open.
+   * Until the open card's thread is loaded. Until then the card has not
+   * decided what it opens on, so every part shows unfolded, and the first
+   * read with the thread folds what it did not open on. A part read before
+   * the load and left alone flips a frame later; a load landing between a
+   * read and a press makes the press go the wrong way.
+   * Card card-detail-fold-flash-before-thread-loads-2026-11-09.
    */
+  async function untilThreadLoaded(): Promise<void> {
+    await wd.until("the card's thread loaded", async () =>
+      (await wd.run<boolean>(
+        `return document.querySelector('[data-testid="kanban-card-detail"]')?.getAttribute('data-thread-loaded') === 'true';`,
+      ))
+        ? true
+        : null,
+    );
+  }
+
   /**
    * Opens one part of the open card, `what` as its arrow names it. A card
    * opens on its last comment, or its Details with none, everything else
@@ -170,6 +192,7 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
    * opened only where it is folded.
    */
   async function unfoldOnCard(what: string): Promise<void> {
+    await untilThreadLoaded();
     const state = await wd.until(`the card's ${what} arrow`, () =>
       wd.run<string | null>(
         `const b = document.querySelector('[data-testid="kanban-card-detail"] button[aria-label="Show ' + arguments[0] + '"], [data-testid="kanban-card-detail"] button[aria-label="Hide ' + arguments[0] + '"]');
@@ -195,16 +218,23 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
     );
   }
 
+  /**
+   * Shows the board where it lives, as a person would: its sidebar, its tab.
+   * A card left open there is gone back from, card by card, as a person does
+   * (‹ is history back, DL-607), until the board itself shows; `keepCard`
+   * leaves it open.
+   */
   async function showBoard({ keepCard = false } = {}): Promise<void> {
     if (!(await wd.find("[data-board-page]"))) {
       const tab = await wd.hyllaTab("Board");
-      // Unfolding the Hylla sidebar may bring the board back by itself, a
-      // frame later; a press on the tab of the board already showing would
-      // fold the sidebar again.
-      const back = await wd
-        .until("the board, unfolded", () => wd.find("[data-board-page]"), 2_000)
-        .catch(() => null);
-      if (back === null) await wd.click(tab);
+      // An unfolded Hylla sidebar shows the view last chosen in it, and its
+      // rail says which by aria-pressed; a press on the tab already showing
+      // would fold the sidebar again. So the tab is pressed only where the
+      // board is not the view it shows.
+      const showing = await wd.run<string | null>(
+        `return document.querySelector("[data-realapp-hylla-tab]")?.getAttribute("aria-pressed") ?? null;`,
+      );
+      if (showing !== "true") await wd.click(tab);
       await wd.until("the board in the page", () =>
         wd.find("[data-board-page]"),
       );
@@ -686,24 +716,35 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
   it("shows a comment written while the card is open, marked new, and offers a way to it", async () => {
     await showBoard();
     const key = `realapp-live-${stamp}`;
-    const card = workWrite("hylla_card_create", {
-      card_id: key,
-      author: ORCH,
-      column: "backlog",
-      title: `Real app live comment ${stamp}`,
-      body: "Plain text.",
-    }) as { node_id: string };
     // Enough thread that the card scrolls.
     const long = Array.from(
       { length: 24 },
       (_, i) => `Line ${i + 1} of an earlier note.`,
     ).join("\n\n");
-    for (const n of [1, 2])
-      workWrite("hylla_card_comment", {
-        card_key: key,
-        author: ORCH,
-        body: `Earlier note ${n}.\n\n${long}`,
-      });
+    // One serve session: the card is first looked for once all three are in.
+    const [card] = workWrites([
+      [
+        "hylla_card_create",
+        {
+          card_id: key,
+          author: ORCH,
+          column: "backlog",
+          title: `Real app live comment ${stamp}`,
+          body: "Plain text.",
+        },
+      ],
+      ...[1, 2].map(
+        (n) =>
+          [
+            "hylla_card_comment",
+            {
+              card_key: key,
+              author: ORCH,
+              body: `Earlier note ${n}.\n\n${long}`,
+            },
+          ] as const,
+      ),
+    ]) as [{ node_id: string }];
     const opener = await wd.until(
       "the card on the board",
       () => wd.find(`[data-board-card-id="${card.node_id}"]`),
@@ -1081,6 +1122,7 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
           : null,
       30_000,
     );
+    await untilThreadLoaded();
     const reports = path.join(path.dirname(DATA as string), "fold-native");
     mkdirSync(reports, { recursive: true });
     let n = 0;
@@ -1958,15 +2000,26 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
     /** Opens a fresh card on the board and returns once it is shown. */
     const openCard = async (what: string, comments: string[]) => {
       const key = `realapp-${what}-${stamp}`;
-      const card = workWrite("hylla_card_create", {
-        card_id: key,
-        author: ORCH,
-        column: "backlog",
-        title: `Real app ${what}`,
-        body: "Made by the real-app board test.",
-      }) as { node_id: string };
-      for (const body of comments)
-        workWrite("hylla_card_comment", { card_key: key, author: ORCH, body });
+      // One serve session: the card is first looked for once all are in.
+      const [card] = workWrites([
+        [
+          "hylla_card_create",
+          {
+            card_id: key,
+            author: ORCH,
+            column: "backlog",
+            title: `Real app ${what}`,
+            body: "Made by the real-app board test.",
+          },
+        ],
+        ...comments.map(
+          (body) =>
+            [
+              "hylla_card_comment",
+              { card_key: key, author: ORCH, body },
+            ] as const,
+        ),
+      ]) as [{ node_id: string }];
       await wd.click(
         await wd.until(
           `the card on the board (${what})`,

@@ -7,24 +7,38 @@ import { spawn } from "node:child_process";
  * WHY not `spawnSync` with `input`: that closes serve's input the moment the
  * calls are written, and rmcp then waits only a bounded time for replies still
  * in flight before dropping them, so a loaded machine lost answers. Here the
- * input stays open until every expected id has answered, and only then closes.
+ * input stays open until every request has answered, and only then closes.
  *
- * Reads `{ bin, args, input, ids }` as JSON on stdin; passes serve's stdout
- * through unchanged and exits with serve's code.
+ * WHY one request at a time: rmcp runs the requests it has read concurrently,
+ * so a call naming what an earlier call creates could run first and be
+ * refused. Each request is sent only once the one before it has answered; a
+ * notification goes as soon as the request before it has answered.
+ *
+ * Reads `{ bin, args, lines }` as JSON on stdin, where each line is one
+ * JSON-RPC message and a request is a line with a numeric `id`; passes serve's
+ * stdout through unchanged and exits with serve's code.
  */
 
 interface Session {
   bin: string;
   args: string[];
-  input: string;
-  ids: number[];
+  lines: string[];
 }
 
 const chunks: Buffer[] = [];
 for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
 const session = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Session;
 
-const waiting = new Set(session.ids);
+/** Each line's request id, or `undefined` for a notification. */
+const lineIds = session.lines.map((line) => {
+  const id = (JSON.parse(line) as { id?: unknown }).id;
+  if (id === undefined) return undefined;
+  if (typeof id !== "number")
+    throw new Error(`serve-session: request id must be a number: ${line}`);
+  return id;
+});
+
+const waiting = new Set(lineIds.filter((id): id is number => id !== undefined));
 const serve = spawn(session.bin, session.args, {
   stdio: ["pipe", "pipe", "inherit"],
 });
@@ -52,6 +66,23 @@ serve.stdin.on("error", (error) => {
   process.stderr.write(`serve-session: writing to serve: ${error.message}\n`);
 });
 
+/** The next line to send. */
+let next = 0;
+/** The request sent and not yet answered, if any. */
+let pending: number | undefined;
+
+/** Sends lines up to and including the next request, then waits for it. */
+function sendNext(): void {
+  while (pending === undefined && next < session.lines.length) {
+    const id = lineIds[next];
+    serve.stdin.write(`${session.lines[next]}\n`);
+    next += 1;
+    if (id !== undefined) pending = id;
+  }
+  if (pending === undefined && waiting.size === 0 && !serve.stdin.writableEnded)
+    serve.stdin.end();
+}
+
 let partial = "";
 serve.stdout.setEncoding("utf8");
 serve.stdout.on("data", (chunk: string) => {
@@ -68,9 +99,11 @@ serve.stdout.on("data", (chunk: string) => {
       // The helper parses every line again and fails loud on this one.
       continue;
     }
-    if (typeof id === "number") waiting.delete(id);
+    if (typeof id !== "number") continue;
+    waiting.delete(id);
+    if (id === pending) pending = undefined;
   }
-  if (waiting.size === 0 && !serve.stdin.writableEnded) serve.stdin.end();
+  sendNext();
 });
 
 serve.on("close", (code, signal) => {
@@ -79,4 +112,4 @@ serve.on("close", (code, signal) => {
   process.exitCode = code ?? 1;
 });
 
-serve.stdin.write(session.input);
+sendNext();
