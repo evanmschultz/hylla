@@ -501,7 +501,7 @@ def main() -> int:
         if judge(command, NOBODY) != "deny":
             failures.append(f"should DENY with no Hylla running: {command!r}")
     said = signal_guard.refusal(f"kill {DAEMON}", ROWS) or ""
-    if "stable_install.py" not in said or "lanes.py" not in said:
+    if "developer's to start" not in said or "test harness" not in said:
         failures.append(f"the refusal should name what to do instead: {said!r}")
     said = signal_guard.refusal("kill $PID", ROWS) or ""
     if "`kill <pid>`" not in said or "ps -o pid,comm -p" not in said or f"pid {DAEMON}" not in said:
