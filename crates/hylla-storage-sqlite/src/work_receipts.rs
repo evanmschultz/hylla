@@ -169,10 +169,13 @@ mod tests {
             Snapshot::committed(1).expect("pin").value(),
         );
         node.core.kind = "work.comment".into();
+        node.core.content = Some(r#"{"uuid":"00000000-0000-4000-8000-000000000001","author":"builder","body":"comment"}"#.into());
         let route = WorkAddressedRoute {
             node_id: node.core.id.clone(),
             version_start: node.version.version_start,
-            validation_content: "{}".into(),
+            validation_content:
+                r#"{"uuid":"00000000-0000-4000-8000-000000000001","author":"builder","body":""}"#
+                    .into(),
             recipients: vec!["reader".into()],
         };
         storage
@@ -255,12 +258,12 @@ mod tests {
             let at = Snapshot::committed(1).expect("pin");
             let mut node = make_node(&artifact, "addressed-cas", at.value());
             node.core.kind = "work.comment".into();
-            node.core.content = Some("{}".into());
+            node.core.content = Some(r#"{"uuid":"00000000-0000-4000-8000-000000000001","author":"builder","body":"comment"}"#.into());
             let id = node.core.id.clone();
             let route = WorkAddressedRoute {
                 node_id: id.clone(),
                 version_start: at,
-                validation_content: "{}".into(),
+                validation_content: r#"{"uuid":"00000000-0000-4000-8000-000000000001","author":"builder","body":""}"#.into(),
                 recipients: vec!["reader".into()],
             };
             let changes = make_changeset(scope.clone(), vec![node]);

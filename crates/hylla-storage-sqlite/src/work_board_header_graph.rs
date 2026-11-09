@@ -351,7 +351,22 @@ pub(crate) fn roots(
     let mut visited = BTreeSet::new();
     let mut pending = seeds.clone();
     while !pending.is_empty() {
-        inputs.load_nodes(conn, scope, &pending, false)?;
+        let (kind, artifact, branch) = scope_columns(scope);
+        // Other kinds can carry legacy envelopes. Only routing kinds supply
+        // header facts; their payloads must still pass the full validation.
+        let mut stmt = conn.prepare_cached(
+            "SELECT node_id FROM nodes WHERE scope_kind=?1 AND artifact_id=?2 AND branch=?3
+             AND node_id IN (SELECT value FROM json_each(?4)) AND version_end IS NULL
+             AND kind IN ('work.card','work.comment','work.question','work.outcome',
+                          'work.answer','work.attachment','work.run','work.order')",
+        )?;
+        let routing = stmt
+            .query_map((kind, artifact, branch, ids_json(&pending)?), |row| {
+                row.get::<_, String>(0)
+            })?
+            .map(|row| id(row?))
+            .collect::<Result<BTreeSet<_>, SqliteError>>()?;
+        inputs.load_nodes(conn, scope, &routing, false)?;
         let mut routes: BTreeMap<(&str, bool), BTreeSet<NodeId>> = BTreeMap::new();
         let mut next = BTreeSet::new();
         for node in &pending {
@@ -1494,6 +1509,34 @@ mod tests {
             header.manual_order_seq,
             Some(Snapshot::committed(4).unwrap())
         );
+    }
+
+    #[tokio::test]
+    async fn non_header_legacy_seed_does_not_block_header_routing() {
+        let storage = store().await;
+        let card = node("card", "selected", 1);
+        let mut legacy = node("legacy", "opaque", 1);
+        legacy.core.kind = "code.Function".into();
+        legacy.core.content = Some("legacy plain text".into());
+        storage
+            .apply(batch(vec![card.clone(), legacy], vec![]))
+            .await
+            .expect("unrelated kinds do not require a Work envelope");
+        let comment = node("comment", "selected", 2);
+        storage
+            .apply(batch(
+                vec![comment.clone()],
+                vec![edge(&comment, &card, "on", 2)],
+            ))
+            .await
+            .expect("header route remains usable");
+        let mut malformed = node("comment", "malformed", 3);
+        malformed.core.content = Some("legacy plain text".into());
+        let malformed_id = malformed.core.id.clone();
+        assert!(matches!(
+            storage.apply(batch(vec![malformed], vec![])).await,
+            Err(SqliteError::WorkNodeCorrupt { id, .. }) if id == malformed_id
+        ));
     }
 
     #[tokio::test]

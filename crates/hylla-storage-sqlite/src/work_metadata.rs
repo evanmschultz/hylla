@@ -1219,7 +1219,7 @@ mod tests {
         storage.conn.with_conn(move |conn| {
             conn.execute_batch(
                 "INSERT INTO nodes(scope_kind,artifact_id,branch,node_id,kind,name,version_start,content)
-                 VALUES('artifact','hylla.work','main','hylla.work@main/card/target','work.card','target',0,'{}');",
+                 VALUES('artifact','hylla.work','main','hylla.work@main/card/target','work.card','target',0,'{\"uuid\":\"00000000-0000-4000-8000-000000000002\",\"author\":\"builder\",\"body\":\"target\",\"title\":\"target\",\"column\":\"Running\"}');",
             )?;
             for &(start, end) in &windows {
                 conn.execute(

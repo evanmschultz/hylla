@@ -765,7 +765,9 @@ mod tests {
                 scope: hylla_model::Scope::Artifact(scope.clone()),
                 kind: "work.Card".into(),
                 name: "card".into(),
-                content: Some("real card content".into()),
+                content: Some(
+                    r#"{"uuid":"00000000-0000-4000-8000-000000000001","author":"builder","body":"real card content"}"#.into(),
+                ),
                 ..Default::default()
             },
             version: hylla_model::SnapshotWindow::open(
