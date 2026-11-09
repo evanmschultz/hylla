@@ -1,6 +1,7 @@
-"""The guard must keep agents off the app's update socket and token, except through the install
-tool, and stay out of the way of everything else, the audit file included. It must be wired in
-the tracked settings, for the shell and for every file and search tool.
+"""The guard must keep agents off the app's update socket and token, with no exception for any
+install script or test data dir, and stay out of the way of everything else, the audit file
+included. It must be wired in the tracked settings, for the shell and for every file and search
+tool.
 
 Paths are judged as the shell and the tools open them, so most cases run against a real data
 directory made here: a glob, a symlink or a search root reaches the files with no name in sight.
@@ -22,6 +23,7 @@ GUARD = Path(os.environ.get("APP_CONTROL_GUARD") or HERE / "app_control_guard.py
 FAIL_CLOSED = HERE / "fail_closed.py"
 SETTINGS = HERE.parent / "settings.json"
 REPO = HERE.parent.parent
+# A path once trusted as the install tool: no script path is trusted now.
 TOOL = REPO / ".claude" / "tools" / "stable_install.py"
 # A data directory that need not exist, for the cases judged by name alone.
 NAMED_DATA = "/nonexistent/hylla-lanetest-x/data"
@@ -64,20 +66,15 @@ DENIED_BY_NAME = [
     f"cat {NAMED_DATA}/app-control?token",
     # A name the same command binds is read as it runs.
     f"F=app-control.token; cat {NAMED_DATA}/$F",
-    # The install tool on the same line does not excuse another command.
+    # No script is trusted: one named as the old install tool is refused like any other.
     f"python3 -B .claude/tools/stable_install.py --app A --new B --data-dir {NAMED_DATA}; "
     f"cat {NAMED_DATA}/app-control.token",
-    # Nor does a substitution run inside the tool's own command line.
     f"python3 -B .claude/tools/stable_install.py --app $(cat {NAMED_DATA}/app-control.token)",
+    f"python3 .claude/tools/stable_install.py --note {NAMED_DATA}/app-control.sock",
+    f"python3 -B {TOOL} --note {NAMED_DATA}/app-control.token",
 ]
 
 ALLOWED_BY_NAME = [
-    # The install tool itself, as agents are told to run it, relative and absolute.
-    f"python3 -B .claude/tools/stable_install.py --app /Applications/Hylla.app "
-    f"--new /tmp/b/Hylla.app --data-dir {NAMED_DATA}",
-    f"python3 -B {TOOL} --app A --new B --data-dir {NAMED_DATA} --no-launch",
-    # Even naming the files in its arguments, which it does not need.
-    f"python3 .claude/tools/stable_install.py --note {NAMED_DATA}/app-control.sock",
     # The audit file is where every request is recorded; reading it is the point.
     f"cat {NAMED_DATA}/app-control-audit.jsonl",
     f"rg -n requester {NAMED_DATA}/app-control-audit.jsonl",
@@ -128,9 +125,11 @@ def path_cases(d: Data) -> tuple[list[tuple[str, Path, str]], list[tuple[str, di
         (f"rg x {R}", REPO, "deny"),
         (f"grep -r x '{D}'", REPO, "deny"),
         ("rg . data", R, "deny"),
-        # A file named as the install tool, outside this repository, is anyone's code.
+        # No script is trusted, wherever it sits or whatever it is named.
         (f"python3 -B {d.fake_tool} --note {D}/app-control.token", REPO, "deny"),
         (f"python3 -B .claude/tools/stable_install.py --note {D}/app-control.token", R, "deny"),
+        (f"python3 -B {TOOL} --note {D}/app-control.token", R, "deny"),
+        (f"python3 -B {TOOL} --data-dir '{D}'", REPO, "deny"),
         # Any argument that is the data directory or below it: into it, then a relative read.
         (f"cd '{D}' && cat *.token", REPO, "deny"),
         (f"pushd '{D}' && cat *.token", REPO, "deny"),
@@ -146,13 +145,12 @@ def path_cases(d: Data) -> tuple[list[tuple[str, Path, str]], list[tuple[str, di
         # Anything below it, a listing of it included.
         (f"cat '{D}'/logs/app.log", REPO, "deny"),
         (f"ls '{D}'", REPO, "deny"),
-        # Still allowed: the audit file, a listing of the parent, the real tool, a search elsewhere.
+        # Still allowed: the audit file, a listing of the parent, a search elsewhere.
         (f"cat '{D}'/*.jsonl", REPO, "allow"),
         (f"cat '{D}'/app-control-audit.jsonl", REPO, "allow"),
         (f"tail -n 5 '{D}'/app-control-audit.jsonl", REPO, "allow"),
         (f"ls '{R}'", REPO, "allow"),
         (f"cd '{R}' && ls", REPO, "allow"),
-        (f"python3 -B {TOOL} --note {D}/app-control.token", R, "allow"),
         ("rg -n SOCKET_FILE app/src-tauri/src", REPO, "allow"),
         # Documented misses, held here so the docstring's "does not see" list and the guard stay
         # in step: a name bound to the data directory's PARENT and used beside a glob, and `~`
@@ -178,8 +176,8 @@ def path_cases(d: Data) -> tuple[list[tuple[str, Path, str]], list[tuple[str, di
 
 
 class Lane:
-    """A declared scratch root holding a lane test dir as lanetest mints it, its running app's two
-    files in its data dir, beside look-alikes the tooling did not mint."""
+    """A declared scratch root holding a test dir marked as the old lane tooling marked it, its
+    running app's two files in its data dir, beside look-alikes."""
 
     JOB = "acg"
 
@@ -218,28 +216,23 @@ class Lane:
 
 
 def lane_cases(lane: Lane, outside: Data) -> list[tuple[str, dict, str]]:
-    """(shell command, env, verdict): a lane's own test app may be handed its data dir; its two
-    files, and every data dir the tooling did not mint, stay refused."""
+    """(shell command, env, verdict): a test dir minted as the old lane tooling did gets no
+    exception. Its data dir, its two files, and every other data dir stay refused."""
     D = lane.data
     declared = lane.env
     undeclared = {k: v for k, v in lane.env.items() if k != "CASCADE_SCRATCH_ROOT"}
-    # The refused command from the board (comment 4398e591), its data dir this lane's.
     real_app_run = (
-        "PATH=/opt/homebrew/opt/python@3.14/libexec/bin:$HOME/.cargo/bin:$PATH python3 -B "
-        f"{REPO}/.claude/tools/lanes.py run {Lane.JOB} -- env "
-        "HYLLA_REALAPP_WEBDRIVER=http://127.0.0.1:57469 "
+        "env HYLLA_REALAPP_WEBDRIVER=http://127.0.0.1:57469 "
         f"HYLLA_REALAPP_DATA_DIR={D} "
         f"HYLLA_REALAPP_CLI={lane.root}/hylla-gate-lane-{Lane.JOB}/debug/hylla "
-        f"HYLLA_REALAPP_SHOTS={lane.root}/hylla-evidence-{Lane.JOB}-board-idle1 "
-        "pnpm --dir app exec vitest run tests/real-app/board-control.test.ts "
-        "-t 'new cards start on top, newest first'"
+        "pnpm --dir app exec vitest run tests/real-app/board-control.test.ts"
     )
     return [
-        (real_app_run, declared, "allow"),
-        (f"HYLLA_DATA_DIR={D} {REPO}/target/debug/hylla board", declared, "allow"),
-        (f"ls '{D}'", declared, "allow"),
-        (f"cat '{D}'/logs.txt", declared, "allow"),
-        # Its two files, by name, by glob, by moving in, by a search: still refused.
+        (real_app_run, declared, "deny"),
+        (f"HYLLA_DATA_DIR={D} {REPO}/target/debug/hylla board", declared, "deny"),
+        (f"ls '{D}'", declared, "deny"),
+        (f"cat '{D}'/logs.txt", declared, "deny"),
+        # Its two files, by name, by glob, by moving in, by a search.
         (f"cat '{D}'/app-control.token", declared, "deny"),
         (f"nc -U '{D}'/app-control.sock", declared, "deny"),
         (f"cat '{D}'/*.token", declared, "deny"),
@@ -247,11 +240,11 @@ def lane_cases(lane: Lane, outside: Data) -> list[tuple[str, dict, str]]:
         (f"cd '{D}' && cat *.token", declared, "deny"),
         (f"rg . '{D}'", declared, "deny"),
         (f"cp -R '{D}' /tmp/acg-copy", declared, "deny"),
-        # Not the tooling's: no marker, another job's marker, not a direct child of the root.
+        # No marker, another job's marker, not a direct child of the root.
         (f"HYLLA_REALAPP_DATA_DIR={lane.unmarked / 'data'} true", declared, "deny"),
         (f"HYLLA_REALAPP_DATA_DIR={lane.wrong_job / 'data'} true", declared, "deny"),
         (f"HYLLA_REALAPP_DATA_DIR={lane.nested / 'data'} true", declared, "deny"),
-        # With no scratch root declared, nothing is a lane's.
+        # With no scratch root declared.
         (f"HYLLA_REALAPP_DATA_DIR={D} true", undeclared, "deny"),
         # A data dir outside the scratch root, as the developer's apps keep theirs.
         (f"HYLLA_REALAPP_DATA_DIR={outside.dir} true", declared, "deny"),
