@@ -152,8 +152,8 @@ export function buildAndPin(
 /**
  * A dir holding every binary of {@link PINNED_BINARIES}, built from the base
  * commit, for a run whose change touched no Rust: the binaries are pinned from
- * it and cargo never runs (DL-591 item 3). `lanes.py gate-tier e2e` provides
- * it, and only when the checkout differs from the base in front-end paths alone.
+ * it and cargo never runs. The caller must verify that the checkout differs
+ * from that base in front-end paths alone before declaring this directory.
  */
 export const PREBUILT_DIR_VAR = "HYLLA_E2E_PREBUILT_DIR";
 

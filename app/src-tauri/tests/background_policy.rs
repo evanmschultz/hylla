@@ -119,9 +119,8 @@ fn seen(name: &str, parking: &str) -> Workspace {
     }
 }
 
-/// The window hook's query form, as `focus.py` declares it: the answer is
-/// read, the no-window-manager exit is absent, and anything else, a hook that
-/// predates the query above all, is an error, never absent.
+/// The window hook must name both workspaces. Only its no-window-manager exit
+/// means absent; any other failure must remain an error.
 #[test]
 fn the_query_reader_names_both_workspaces_and_never_reads_a_failure_as_absent() {
     assert_eq!(
