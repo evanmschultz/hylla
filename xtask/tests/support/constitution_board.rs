@@ -113,24 +113,28 @@ fn declaration(root: &Path, wire: &Value) -> PathBuf {
 
 const HARNESS_FIXTURE: &str = "hylla-rules-harness-1-fixture";
 
+/// The declared scratch root: CASCADE_SCRATCH_ROOT, absolute, holding a regular (non-symlink)
+/// `.hylla-scratch-root` marker that names its real path, the rule the cargo guard applies.
 fn declared_harness_scratch() -> PathBuf {
-    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let output = std::process::Command::new("python3")
-        .arg("-B")
-        .arg(checkout.join(".claude/tools/reap.py"))
-        .arg("root")
-        .current_dir(checkout)
-        .output()
-        .expect("resolve declared harness scratch with reap.py root");
+    let raw = std::env::var_os("CASCADE_SCRATCH_ROOT")
+        .filter(|v| !v.is_empty())
+        .expect("CASCADE_SCRATCH_ROOT must be declared for the harness fixture");
+    let root = PathBuf::from(raw)
+        .canonicalize()
+        .expect("CASCADE_SCRATCH_ROOT must resolve");
+    let marker = root.join(".hylla-scratch-root");
+    let meta = fs::symlink_metadata(&marker)
+        .unwrap_or_else(|error| panic!("no scratch marker {}: {error}", marker.display()));
     assert!(
-        output.status.success(),
-        "reap.py root refused: {}",
-        String::from_utf8_lossy(&output.stderr)
+        meta.file_type().is_file(),
+        "scratch marker {} must be a regular file",
+        marker.display()
     );
-    let root = PathBuf::from(
-        std::str::from_utf8(&output.stdout)
-            .expect("scratch root must be UTF-8")
-            .trim(),
+    let recorded = fs::read_to_string(&marker).expect("scratch marker must be readable");
+    assert_eq!(
+        Path::new(recorded.trim()),
+        root,
+        "scratch marker must name its own dir"
     );
     validate_harness_scratch(&root).unwrap_or_else(|error| panic!("{error}"));
     root
