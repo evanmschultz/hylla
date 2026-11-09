@@ -1,6 +1,11 @@
 import type { Page } from "@playwright/test";
 import { collectBrowserErrors } from "./console-collectors";
 import { expect, test } from "./strict-page";
+import {
+  type IpcPage,
+  installSettingsIpc,
+  SETTINGS_WINDOW,
+} from "./tauri-ipc-mock";
 import { noticesUndeclared } from "./tauri-shell-bridge";
 
 /**
@@ -20,101 +25,70 @@ import { noticesUndeclared } from "./tauri-shell-bridge";
 const BACKEND = process.env.HYLLA_FE_API_ADDR ?? "127.0.0.1:4952";
 
 async function installTauriMock(page: Page): Promise<void> {
-  await page.addInitScript(
-    ({ backend, notices }) => {
-      const w = window as unknown as {
-        __TAURI_INTERNALS__?: Record<string, unknown>;
-        __TAURI_EVENT_PLUGIN_INTERNALS__?: Record<string, unknown>;
-      };
-      w.__TAURI_INTERNALS__ = w.__TAURI_INTERNALS__ ?? {};
-      w.__TAURI_EVENT_PLUGIN_INTERNALS__ =
-        w.__TAURI_EVENT_PLUGIN_INTERNALS__ ?? {};
-      w.__TAURI_INTERNALS__.metadata = {
-        currentWindow: { label: "settings" },
-        currentWebview: { windowLabel: "settings", label: "settings" },
-      };
-      const base = `http://${backend}`;
-      const callbacks = new Map<number, (data: unknown) => unknown>();
-      w.__TAURI_INTERNALS__.invoke = async (
-        cmd: string,
-        payload?: Record<string, unknown>,
-      ) => {
-        switch (cmd) {
-          case "hylla_notices_get":
-            return notices;
-          case "hylla_trust_list": {
-            const res = await fetch(`${base}/trust_list`);
-            if (!res.ok) throw `${res.status} ${await res.text()}`;
-            const rows = (await res.json()) as {
-              path: string;
-              kind: string;
-              decision: string;
-              decided_at: number;
-            }[];
-            return {
-              items: rows.map((r) => ({
-                ...r,
-                decided_at: new Date(r.decided_at * 1000)
-                  .toISOString()
-                  .replace(/\.\d{3}Z$/, "Z"),
-              })),
-              truncated: false,
-            };
-          }
-          case "hylla_trust_revoke": {
-            const res = await fetch(`${base}/trust_revoke`, {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify({ path: payload?.path }),
-            });
-            if (!res.ok) throw `${res.status} ${await res.text()}`;
-            return res.json();
-          }
-          // The files below the folders: the route's own shape is the
-          // command's, so both pass straight through.
-          case "hylla_file_trust_list": {
-            const res = await fetch(`${base}/file_trust_list`);
-            if (!res.ok) throw `${res.status} ${await res.text()}`;
-            return res.json();
-          }
-          case "hylla_file_trust_revoke": {
-            const res = await fetch(`${base}/file_trust_revoke`, {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify({ path: payload?.path }),
-            });
-            if (!res.ok) throw `${res.status} ${await res.text()}`;
-            return res.json();
-          }
-          // General, where Settings opens, lists these on mount.
-          case "hylla_app_store_entries":
-          case "pty_list_shells":
-          case "wsl_list_distros":
-            return [];
-          default:
-            return null;
-        }
-      };
-      w.__TAURI_INTERNALS__.transformCallback = (
-        cb?: (data: unknown) => unknown,
-        once = false,
-      ) => {
-        const id = Math.floor(Math.random() * 2 ** 31);
-        callbacks.set(id, (data: unknown) => {
-          if (once) callbacks.delete(id);
-          return cb?.(data);
-        });
-        return id;
-      };
-      w.__TAURI_INTERNALS__.unregisterCallback = (id: number) =>
-        callbacks.delete(id);
-      w.__TAURI_INTERNALS__.runCallback = (id: number, data: unknown) =>
-        callbacks.get(id)?.(data);
-      w.__TAURI_INTERNALS__.callbacks = callbacks;
-      w.__TAURI_EVENT_PLUGIN_INTERNALS__.unregisterListener = () => {};
+  await installSettingsIpc(page, {
+    origin: `http://${BACKEND}`,
+    answers: {
+      ...SETTINGS_WINDOW,
+      hylla_notices_get: { value: noticesUndeclared() },
+      // General, where Settings opens, lists these on mount.
+      hylla_app_store_entries: { value: [] },
+      pty_list_shells: { value: [] },
+      wsl_list_distros: { value: [] },
+      // General's login-launch row asks the autostart plugin, and its code
+      // font row asks whether the terminal can draw that font. `null` suffices:
+      // no assertion here reads either row.
+      "plugin:autostart|is_enabled": { value: null },
+      installed_font_family: { value: null },
     },
-    { backend: BACKEND, notices: noticesUndeclared() },
-  );
+  });
+  await page.addInitScript((base: string) => {
+    (window as unknown as IpcPage).__e2eIpc.handle({
+      hylla_trust_list: async () => {
+        const res = await fetch(`${base}/trust_list`);
+        if (!res.ok) throw `${res.status} ${await res.text()}`;
+        const rows = (await res.json()) as {
+          path: string;
+          kind: string;
+          decision: string;
+          decided_at: number;
+        }[];
+        return {
+          items: rows.map((r) => ({
+            ...r,
+            decided_at: new Date(r.decided_at * 1000)
+              .toISOString()
+              .replace(/\.\d{3}Z$/, "Z"),
+          })),
+          truncated: false,
+        };
+      },
+      hylla_trust_revoke: async (payload) => {
+        const res = await fetch(`${base}/trust_revoke`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ path: payload?.path }),
+        });
+        if (!res.ok) throw `${res.status} ${await res.text()}`;
+        return res.json();
+      },
+      // The files below the folders: the route's own shape is the
+      // command's, so both pass straight through.
+      hylla_file_trust_list: async () => {
+        const res = await fetch(`${base}/file_trust_list`);
+        if (!res.ok) throw `${res.status} ${await res.text()}`;
+        return res.json();
+      },
+      hylla_file_trust_revoke: async (payload) => {
+        const res = await fetch(`${base}/file_trust_revoke`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ path: payload?.path }),
+        });
+        if (!res.ok) throw `${res.status} ${await res.text()}`;
+        return res.json();
+      },
+    });
+  }, `http://${BACKEND}`);
 }
 
 test.describe("Settings > Trusted folders (live devserver, 3 viewports)", () => {
