@@ -1,5 +1,6 @@
 import { expect, type FullConfig, request } from "@playwright/test";
 import { BACKEND_URL } from "./e2e/backend";
+import { shippedBoardSync } from "./e2e/board-sync-seed";
 import { workResults } from "./e2e/work-writes";
 import globalSetup from "./global-setup";
 
@@ -13,10 +14,7 @@ export default async function staleSetup(
     const [result] = workResults([
       [
         "hylla_settings_board_sync_set",
-        {
-          mark_poll_ms: 300_000,
-          archived_page_bytes: 262_144,
-        },
+        { ...shippedBoardSync(), mark_poll_ms: 300_000 },
       ],
     ]);
     const asked = JSON.parse(result?.content?.[0]?.text ?? "null") as {
