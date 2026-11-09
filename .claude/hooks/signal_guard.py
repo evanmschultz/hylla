@@ -6,10 +6,9 @@ program. Its known limits are below, under KNOWN OPEN.
 
 The daemon holds every terminal the developer has open. Ending it ends them all, and a daemon
 that looked like a stuck app was once ended that way. The app keeps the daemon running across a
-quit and an update by design, so no agent ever needs to signal either. To update an installed
-Hylla, `.claude/tools/stable_install.py` asks the app to quit and leaves the daemon alone; a
-lane's own test app is started and ended through `lanes.py` and the test harness, which signal
-from Python and Rust, never through a Bash command.
+quit and an update by design, so no agent ever needs to signal either. Updating an installed
+Hylla is the developer's to start; a test app is started and ended by the test harness that
+owns it, which signals from Rust, never through a Bash command.
 
 WHAT IS PROTECTED, by name and by live pid:
 - a process whose program is `Hylla`, `Hylla Dev`, `Hylla Test <job>`, `hylla-app` (and its
@@ -697,9 +696,8 @@ _LAYER = ("This guard is a safety layer for agents with known limits (inline int
 
 _REFUSED = ("Refused: this would signal a Hylla app or its terminal-session daemon ({what}). "
             "The daemon holds every open terminal, and ending it ends them all. Never signal "
-            "a Hylla process. To update an installed Hylla, run "
-            "`python3 -B .claude/tools/stable_install.py`; a lane's own test app is started and "
-            "stopped with `lanes.py`. " + _LAYER)
+            "a Hylla process. Updating an installed Hylla is the developer's to start; a "
+            "test app is started and stopped by the test harness that owns it. " + _LAYER)
 
 _HANDED = ("Refused: this hands text to another shell or launcher (`{launcher}`), the text holds "
            "`{word}`, and Hylla processes are running ({running}). Text handed to another shell "
@@ -718,9 +716,8 @@ _UNREAD = ("Refused: this signals a target this guard cannot read ({what}), and 
            "are running ({running}), so it cannot be shown not to be one of them. Signalling the "
            "terminal-session daemon ends every open terminal. To signal a process of your own, "
            "look it up first (`ps -o pid,comm -p <pid>`) and write its pid out as a number: "
-           "`kill <pid>`. To update an installed Hylla, run "
-           "`python3 -B .claude/tools/stable_install.py`; a lane's own test app is started and "
-           "stopped with `lanes.py`. " + _LAYER)
+           "`kill <pid>`. Updating an installed Hylla is the developer's to start; a test app "
+           "is started and stopped by the test harness that owns it. " + _LAYER)
 
 
 def _deny(reason: str) -> None:
