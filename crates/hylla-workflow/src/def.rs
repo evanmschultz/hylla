@@ -302,11 +302,13 @@ impl ForEach {
 /// The fields of a [`Node::Command`] step's result, which a selector may narrow
 /// to. One list, read by validation and matching the engine's
 /// `CommandOutcome`, so the two cannot disagree.
-pub const COMMAND_RESULT_FIELDS: [&str; 6] = [
+pub const COMMAND_RESULT_FIELDS: [&str; 8] = [
     "exit_code",
     "passed",
     "timed_out",
     "duration_ms",
+    "attempts",
+    "attempt_log",
     "stdout",
     "stderr",
 ];
@@ -362,7 +364,9 @@ pub enum Node {
         /// runs; the argv, working directory and env names live there.
         command: String,
         /// Named inputs resolved from upstream steps. They order the step and
-        /// key its cache entry; none is substituted into the argv.
+        /// key its cache entry; none is substituted into the argv. Typed inputs
+        /// that reach the process (DL-725 item 1) are card
+        /// command-step-typed-inputs-2026-11-05.
         #[serde(default)]
         inputs: Inputs,
         /// Deadline in milliseconds (≥ 1). `Option` only so validation refuses

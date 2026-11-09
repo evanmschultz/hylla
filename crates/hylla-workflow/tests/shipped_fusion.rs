@@ -1,6 +1,6 @@
 //! Both fusion paths ship as editable composite DEFINITIONS, never as compiled
 //! Rust: the naive `fusion` composite and the bage unit-level `bage-fusion`
-//! composite resolve from the shipped library, lower to the five primitives,
+//! composite resolve from the shipped library, lower to the six step kinds,
 //! name prompts the seeded registry holds, and run end to end through the
 //! public [`Engine`] against a real step cache and a real `settings.db` event
 //! log.
@@ -229,7 +229,7 @@ fn both_fusion_paths_ship_and_lower_to_the_five_primitives() {
         "a default arm skips the re-query"
     );
 
-    // Lowered inside a declaration, it is the five primitives and nothing else.
+    // Lowered inside a declaration, it is the six step kinds and nothing else.
     for (composite, param) in [("fusion", "verdicts"), (BAGE, "panel")] {
         let def = lib
             .resolve(&declaration(composite, param))

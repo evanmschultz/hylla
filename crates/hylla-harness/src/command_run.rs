@@ -17,7 +17,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_audit::{AuditDb, RunMeta};
-use hylla_workflow::{CancelToken, CommandOutcome, CommandRunError, CommandStream};
+use hylla_workflow::{CancelToken, CommandAttempt, CommandOutcome, CommandRunError, CommandStream};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -80,6 +80,11 @@ pub struct CommandRunMeta {
     pub command_id: String,
     /// The command policy this run was checked against, as JSON.
     pub applied_policy_json: String,
+    /// Which attempt of the step this run is, from 1.
+    pub attempt: u32,
+    /// How each earlier attempt of the step ended, oldest first. With this run's own, the row
+    /// names every attempt so far, so a pass after a retry is on record.
+    pub prior_attempts: Vec<CommandAttempt>,
 }
 
 /// A finished command run: its result and the `audit.db` row it was recorded as.
@@ -185,11 +190,17 @@ impl CommandStepRunner {
             )));
         }
 
+        let passed = outcome.status == OutcomeStatus::Success;
+        let timed_out = outcome.status == OutcomeStatus::TimedOut;
+        let mut attempt_log = meta.prior_attempts;
+        attempt_log.push(CommandAttempt { passed, timed_out });
         let result = CommandOutcome {
             exit_code: outcome.exit_code,
-            passed: outcome.status == OutcomeStatus::Success,
-            timed_out: outcome.status == OutcomeStatus::TimedOut,
+            passed,
+            timed_out,
             duration_ms: outcome.duration_ms,
+            attempts: meta.attempt,
+            attempt_log,
             stdout: CommandStream {
                 id: stdout_id,
                 bytes: stdout_bytes,
@@ -205,6 +216,9 @@ impl CommandStepRunner {
             "exit_code": result.exit_code,
             "timed_out": result.timed_out,
             "duration_ms": result.duration_ms,
+            // This row is attempt `attempts`; `attempt_log` names it and every attempt before it.
+            "attempts": result.attempts,
+            "attempt_log": result.attempt_log,
             "stdout": {"bytes": result.stdout.bytes, "xxh64": result.stdout.xxh64},
             "stderr": {"bytes": result.stderr.bytes, "xxh64": result.stderr.xxh64},
         });

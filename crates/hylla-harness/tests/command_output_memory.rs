@@ -67,6 +67,8 @@ fn meta(step: &str) -> CommandRunMeta {
         step_key: step.into(),
         command_id: "big-output".into(),
         applied_policy_json: r#"{"deny":[]}"#.into(),
+        attempt: 1,
+        prior_attempts: Vec::new(),
     }
 }
 

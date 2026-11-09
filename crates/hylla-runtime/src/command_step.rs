@@ -136,7 +136,7 @@ impl CommandRunner for StepCommands {
                 ))
             })?;
             // Inputs order the step and key its cache entry; none is substituted into argv.
-            // How inputs reach the process is card workflow-command-step-2026-11-05.
+            // How inputs reach the process is card command-step-typed-inputs-2026-11-05.
             let env = resolve_env(def).map_err(|e| CommandRunError::Refused(e.to_string()))?;
             let command = ResolvedCommand {
                 argv: def.argv.clone(),
@@ -150,6 +150,8 @@ impl CommandRunner for StepCommands {
                 step_key: req.step_key,
                 command_id: req.command,
                 applied_policy_json: this.policy_json.to_string(),
+                attempt: req.attempt,
+                prior_attempts: req.prior_attempts,
             };
             this.runner
                 .run(command, meta, cancel)

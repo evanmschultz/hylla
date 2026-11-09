@@ -28,17 +28,15 @@ const WF: &str = "wf-command-step-7d21";
 struct NoAgents;
 
 impl AgentSpawner for NoAgents {
-    fn spawn(
+    async fn spawn(
         &self,
         req: AgentSpawnRequest,
         _cancel: CancelToken,
-    ) -> impl std::future::Future<Output = Result<AgentOutcome, AgentSpawnError>> + Send {
-        async move {
-            Err(AgentSpawnError::Spawn(format!(
-                "step {:?} reached the agent spawner in a command-only definition",
-                req.step_key
-            )))
-        }
+    ) -> Result<AgentOutcome, AgentSpawnError> {
+        Err(AgentSpawnError::Spawn(format!(
+            "step {:?} reached the agent spawner in a command-only definition",
+            req.step_key
+        )))
     }
 }
 
@@ -491,6 +489,74 @@ async fn item_retry_governs_attempts_and_the_run_wide_policy_does_not() {
         error.contains('s') && error.contains("exit code 3"),
         "{error}"
     );
+}
+
+/// A pass after a retry is named, never silent: the step's result and the audit row of its last
+/// attempt carry how many attempts ran and how each one ended.
+#[tokio::test]
+async fn a_pass_on_retry_names_every_attempt_in_the_result_and_the_audit() {
+    let f = Fixture::new().await;
+    // Fails while the marker is absent, leaving it behind; passes once it is there.
+    let marker = f.path("flaky.marker");
+    f.save(
+        "flaky",
+        &[
+            "/bin/sh",
+            "-c",
+            "if [ -e \"$1\" ]; then exit 0; fi; : > \"$1\"; exit 4",
+            "sh",
+            &marker,
+        ],
+    )
+    .await;
+    let retry = ItemRetry {
+        max_retries: 2,
+        on_exhausted: ItemExhausted::FailStep,
+    };
+    let report = f
+        .drive(
+            "run-pass-on-retry",
+            definition(vec![command("s", "flaky", 10_000, Some(retry))], Vec::new()),
+        )
+        .await
+        .result
+        .expect("run");
+    assert_eq!(report.status, RunStatus::Completed, "{:?}", report.error);
+
+    let step = &report.output["s"];
+    assert_eq!(step["passed"], Value::Bool(true));
+    assert_eq!(step["exit_code"], Value::from(0));
+    assert_eq!(step["attempts"], Value::from(2), "{step}");
+    let log = serde_json::json!([
+        {"passed": false, "timed_out": false},
+        {"passed": true, "timed_out": false},
+    ]);
+    assert_eq!(step["attempt_log"], log, "{step}");
+
+    // One audit row per attempt; the last one names both.
+    let rows = f
+        .audit
+        .runs_by_workflow_run("run-pass-on-retry", None)
+        .await
+        .expect("audit read")
+        .items;
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let usages: Vec<Value> = rows
+        .iter()
+        .map(|r| serde_json::from_str(&r.usage_json).expect("usage json"))
+        .collect();
+    let first = usages
+        .iter()
+        .find(|u| u["attempts"] == 1)
+        .expect("the first attempt's row");
+    assert_eq!(first["attempt_log"], serde_json::json!([log[0].clone()]));
+    assert_eq!(first["exit_code"], Value::from(4));
+    let last = usages
+        .iter()
+        .find(|u| u["attempts"] == 2)
+        .expect("the last attempt's row");
+    assert_eq!(last["attempt_log"], log);
+    assert_eq!(last["exit_code"], Value::from(0));
 }
 
 /// No byte of `needle` in `path` or its journal.

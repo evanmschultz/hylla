@@ -482,8 +482,24 @@ pub struct CommandRunRequest {
     pub inputs: Value,
     /// The step's declared deadline in milliseconds.
     pub timeout_ms: u64,
+    /// Which attempt this is, from 1.
+    pub attempt: u32,
+    /// How each earlier attempt of this step ended, oldest first, so the
+    /// runner's record of this attempt names every attempt so far.
+    pub prior_attempts: Vec<CommandAttempt>,
     /// Workflow + artifact identity of the run.
     pub authority: SpawnAuthority,
+}
+
+/// How one attempt of a command step ended. A declared retry can turn a red
+/// into a green, so every attempt is kept on the result and never hidden.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommandAttempt {
+    /// Whether this attempt exited 0.
+    pub passed: bool,
+    /// Whether the deadline ended this attempt.
+    pub timed_out: bool,
 }
 
 /// One output stream of a command run, kept whole in a file.
@@ -500,6 +516,9 @@ pub struct CommandStream {
 
 /// A command step's result, and the step's output a selector reads. Its field
 /// names are exactly [`crate::def::COMMAND_RESULT_FIELDS`].
+///
+/// The scalar fields describe the LAST attempt; `attempts` and `attempt_log`
+/// name every attempt, so a pass after a retry is visible, never silent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CommandOutcome {
@@ -512,6 +531,10 @@ pub struct CommandOutcome {
     pub timed_out: bool,
     /// Wall-clock run time in milliseconds.
     pub duration_ms: u64,
+    /// How many times the command ran for this step, from 1.
+    pub attempts: u32,
+    /// How each attempt ended, oldest first; its length is `attempts`.
+    pub attempt_log: Vec<CommandAttempt>,
     /// Standard output.
     pub stdout: CommandStream,
     /// Standard error.
@@ -1942,6 +1965,7 @@ async fn run_command<S: AgentSpawner + 'static>(
 
     let mut start_cause = cause;
     let mut attempt: u32 = 0;
+    let mut attempt_log: Vec<CommandAttempt> = Vec::new();
     loop {
         if ctx.cancel.is_cancelled() {
             return Err(StepOrEngine::Cancelled);
@@ -1973,6 +1997,8 @@ async fn run_command<S: AgentSpawner + 'static>(
             command: command.clone(),
             inputs: resolved.clone(),
             timeout_ms,
+            attempt: attempt + 1,
+            prior_attempts: attempt_log.clone(),
             authority: SpawnAuthority {
                 workflow_id: ctx.workflow_id.clone(),
                 artifact_id: ctx.artifact_id.clone(),
@@ -1984,7 +2010,7 @@ async fn run_command<S: AgentSpawner + 'static>(
             return Err(StepOrEngine::Cancelled);
         }
 
-        let outcome = match res {
+        let mut outcome = match res {
             Ok(outcome) => outcome,
             Err(e) => {
                 ctx.emit(
@@ -2000,6 +2026,14 @@ async fn run_command<S: AgentSpawner + 'static>(
                 }));
             }
         };
+        // The engine owns the attempt count, so the result says how many times
+        // the command ran whatever the runner reported.
+        attempt_log.push(CommandAttempt {
+            passed: outcome.passed,
+            timed_out: outcome.timed_out,
+        });
+        outcome.attempts = attempt + 1;
+        outcome.attempt_log = attempt_log.clone();
         if !outcome.passed && attempt + 1 < attempts {
             attempt += 1;
             let retrying = ctx
@@ -2791,6 +2825,11 @@ mod tests {
             passed: false,
             timed_out: false,
             duration_ms: 0,
+            attempts: 1,
+            attempt_log: vec![CommandAttempt {
+                passed: false,
+                timed_out: false,
+            }],
             stdout: stream.clone(),
             stderr: stream,
         };
@@ -4655,7 +4694,16 @@ mod tests {
         let c2 = cancel.clone();
         let handle =
             tokio::spawn(async move { engine.run(spec("run-cancel-permit", d), c2).await });
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        // Cancel only once the permit holder has spawned, so its sibling is the
+        // one queued on the permit; a fixed sleep let a loaded machine cancel
+        // before either step spawned, which proved nothing.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while spawns.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the permit holder spawns within 10s");
         cancel.cancel();
         let r = handle.await.expect("join").expect("run");
         assert_eq!(r.status, RunStatus::Cancelled);

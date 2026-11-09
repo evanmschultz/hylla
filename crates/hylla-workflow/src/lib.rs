@@ -88,10 +88,10 @@ pub use defaults::{
     shipped_prompt_seeds, shipped_prompts, shipped_rendered_prompts,
 };
 pub use engine::{
-    AgentOutcome, AgentSpawnError, AgentSpawnRequest, AgentSpawner, CancelToken, CommandFuture,
-    CommandOutcome, CommandRunError, CommandRunRequest, CommandRunner, CommandStream, Driven,
-    Engine, EngineError, RetryPolicy, RunReport, RunSpec, RunStart, RunStatus, SpawnAuthority,
-    StepCache, StepResult, SuspendedGate,
+    AgentOutcome, AgentSpawnError, AgentSpawnRequest, AgentSpawner, CancelToken, CommandAttempt,
+    CommandFuture, CommandOutcome, CommandRunError, CommandRunRequest, CommandRunner,
+    CommandStream, Driven, Engine, EngineError, RetryPolicy, RunReport, RunSpec, RunStart,
+    RunStatus, SpawnAuthority, StepCache, StepResult, SuspendedGate,
 };
 pub use event::{
     Event, EventEmitter, EventError, EventId, EventIdGen, EventListing, EventName, EventScope,

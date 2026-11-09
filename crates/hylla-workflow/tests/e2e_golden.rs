@@ -209,7 +209,7 @@ fn golden_def() -> WorkflowDefinition {
         .expect("golden declaration resolves")
 }
 
-/// The golden as a RAW DECLARATION: the five-primitive prefix serialized from the
+/// The golden as a RAW DECLARATION: the step-kind prefix serialized from the
 /// typed builder, plus the two composite reference nodes an editor would write.
 fn golden_declaration() -> Value {
     let mut declaration = serde_json::to_value(golden_prefix()).expect("prefix→value");

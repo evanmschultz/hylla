@@ -3034,7 +3034,8 @@ pub(crate) async fn before_command_step(conn: &Connection) -> Result<(), Setting
     conn.with_conn(|conn| {
         let tx = begin_migration_tx(conn)?;
         tx.execute_batch(
-            "DROP TABLE command_reattach_operations;
+            "DROP TABLE command_definitions;
+             DROP TABLE command_reattach_operations;
              DROP TABLE command_outbox;
              DROP TABLE command_continuations;",
         )
