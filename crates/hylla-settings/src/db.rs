@@ -216,11 +216,7 @@ impl Query for rusqlite::Connection {
         let mut statement = self.prepare(sql)?;
         let columns = statement.column_count();
         #[cfg(test)]
-        let names: std::sync::Arc<[String]> = statement
-            .column_names()
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
+        let names: std::sync::Arc<[String]> = statement.column_names().map(str::to_owned).collect();
         let mut rows = statement.query(rusqlite::params_from_iter(params.into_values()))?;
         let mut fetched = VecDeque::new();
         while let Some(row) = rows.next()? {

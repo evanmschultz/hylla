@@ -21686,6 +21686,36 @@ failed tier; a merge lands with hosted CI red.
 Broken if: a rare edge case holds a merge; a slow, unsafe or core-breaking change merges; a ready
 piece waits for a big batch; an edge case is turned off with no card or no code comment.
 
+## DL-766 · A WRITE NEVER WAITS FOR ITS EMBEDDING; SEED REMAKES START EMPTY; ONE GRAPH-CHANGE COUNT PER INGEST OR GDD WRITE; FULL BROWSER RUN WEEKLY; NO MIGRATION CODE BEFORE RELEASE (dev-ruled 2026-11-05, cards q-all-lanes-notes-answers-2026-11-05 S1-S4, q-board-speed-ci-cadence-2026-11-05 Q2, q-lanes-versioning-decisions-2026-11-05: "background of fucking course ... a save isn't held by embeddings, but search is limited on that node to just keyword until it is in and caller knows a count of what nodes don't have embeddings yet"; "the same should be true for corpus ingest and gdd"; "weekly, yes!"; "we are fucking pre mvp ... we will remove ALL migration code")
+
+1. **A write returns at once; its embedding runs right after, as a job in one declared queue** —
+   board writes, corpus ingest and each GDD write, a large ingest and a small piecemeal edit alike.
+   Until its vector exists, an item is found by keyword search only, is never a vector match, and
+   shows a loud "embedding pending" status. Every search reply reports how many items in its scope
+   are not yet embedded. An edited item's previous vector closes in the same write, so vector search
+   never returns its old text. A failed job is loud and stops further work on that artifact; it is
+   never dropped or retried without end. Amends DL-161 and the EMBEDDINGS ALWAYS rule ("an ingest
+   never publishes vector-less"), DL-727 (a board write embeds before it answers) and DL-640 item 6
+   (a new version is current only once embedded): a new version is now current at once, marked
+   embedding pending, and a version with all its rows written but its vector pending is not
+   "half-made" under DL-640's Broken-if line.
+2. **A seed remake starts from an empty build folder.** Lanes still start warm from the seed; only
+   remaking the seed after a lock or toolchain move starts empty, so a seed never grows.
+3. **The graph-change count rises once per finished ingest and once per completed GDD write,
+   including a small one, never through a per-row database trigger.** A failed or rolled-back write
+   never raises it.
+4. **The full browser test run (e2e-full) runs weekly.** Amends DL-741 item 1 (every other night), item 3 and its Broken-if line: the drift lint holds `e2e-full.yml` to weekly.
+5. **Before release, no migration code.** The schema version and the names are set at release to
+   what best practice then says, every migration so far is removed, and every database is ingested
+   again; the old dogfood database is deleted. From release on, every schema change carries a
+   migration and a version.
+
+Broken if: a save waits on the embedding service; an unembedded item shows as a vector match or a
+search reply hides how many are unembedded; an edited item's old vector stays open; a failed
+embedding job is silently dropped or retried without end; a seed remake is cloned from the old seed; a per-row
+trigger counts graph changes; e2e-full runs more than weekly by schedule; migration code is added
+before release.
+
 ## DL-768 · UNTIL RELEASE, HOSTED CI RUNS ALMOST NOTHING; LOCAL CHECKS ON THIS MAC GATE THE MERGE (dev-ruled 2026-11-06 in chat, after Actions billed $89.67 in one day, card ci-practically-nothing-2026-11-06: "we need to dramatically reduce what ci runs until we release. cull it all, if tests pass here. good. fucking make gh ci pratically nothing!"; "still actions pretty much all turned off until release. make sure the prerelease card turns them back on!"; amends DL-675, DL-676 and DL-741 until release)
 
 1. **Hosted workflows are off until release:** ci, security, e2e-full, coverage, cache-warm,
