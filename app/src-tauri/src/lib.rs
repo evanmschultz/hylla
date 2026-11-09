@@ -2866,6 +2866,8 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         settings_cmds::hylla_kanban_card,
         settings_cmds::hylla_card_viewed,
         settings_cmds::hylla_kanban_board_since,
+        settings_cmds::hylla_kanban_board_headers,
+        settings_cmds::hylla_kanban_card_detail,
         settings_cmds::hylla_kanban_archived,
         settings_cmds::hylla_board_sync_settings,
         settings_cmds::hylla_board_search,
