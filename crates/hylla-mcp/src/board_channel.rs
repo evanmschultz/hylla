@@ -1917,53 +1917,183 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(2));
     }
 
+    /// The large board: `large-{i}` cards in `todo` for i below 2,400, each with the one
+    /// comment `large-thread-{i}`, both by `developer` and both carrying `body`. The first
+    /// 300 comments are addressed to `orchestrator` and hold its Delivered receipt; the
+    /// rest are addressed to `other-reader`. Returns the receipted comments.
+    ///
+    /// Card 0 and its comment are real writes in a template graph. Every other card and
+    /// comment is a copy of their rows, written in one bulk write into the empty board,
+    /// because 4,800 single writes of this size cost most of the test's run. Both
+    /// projections are then validated, as the single writes would have left them, and
+    /// the receipts land as one real write, which keeps them valid.
+    ///
+    /// The bulk copies leave the `todo` column node with one version, where per-card
+    /// `create_card` writes would version it per card. That is fine here: the measured poll
+    /// reads only addressed and receipt routes, never column history.
+    async fn seed_large_board(work: &WorkGraph, body: &str) -> Vec<NodeId> {
+        use futures::TryStreamExt;
+        use hylla_model::{ArtifactRef, ChangeSet, EdgeQuery, Scope, SnapshotWindow};
+
+        const CARDS: usize = 2_400;
+        const ADDRESSED: usize = 300;
+        let template_dir = tempfile::tempdir().expect("template fixture");
+        let templates = self::work(&template_dir).await;
+        let card = templates
+            .create_card(
+                NewCard {
+                    key: "large-0".to_owned(),
+                    author: author("developer"),
+                    title: "Large card 0".to_owned(),
+                    column: "todo".to_owned(),
+                    body: body.to_owned(),
+                    to: Vec::new(),
+                },
+                &DeclaredColumns::new(["todo"]).expect("columns"),
+            )
+            .await
+            .expect("template card");
+        let thread = templates
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Comment,
+                    key: "large-thread-0".to_owned(),
+                    author: author("developer"),
+                    body: body.to_owned(),
+                    to: names(&["orchestrator"]),
+                },
+                &[(WorkEdgeKind::On, card.id.clone())],
+            )
+            .await
+            .expect("template thread");
+
+        let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("artifact"));
+        let card_row = templates
+            .storage()
+            .get_node(&scope, &card.id)
+            .await
+            .expect("card row");
+        let thread_row = templates
+            .storage()
+            .get_node(&scope, &thread.id)
+            .await
+            .expect("thread row");
+        let on_edges: Vec<hylla_model::Edge> = templates
+            .storage()
+            .edges(EdgeQuery {
+                scope: Some(scope.clone()),
+                from: Some(thread.id.clone()),
+                ..EdgeQuery::default()
+            })
+            .try_collect()
+            .await
+            .expect("thread edge");
+        let [on_edge] = on_edges.as_slice() else {
+            panic!("the template thread holds one edge: {on_edges:?}");
+        };
+        let payload = |row: &hylla_model::Node| -> serde_json::Value {
+            serde_json::from_str(row.core.content.as_deref().expect("content")).expect("json")
+        };
+        let (card_payload, thread_payload) = (payload(&card_row), payload(&thread_row));
+        let window = SnapshotWindow::open(
+            Snapshot::committed(
+                templates.high_water().await.expect("mark").value() / Snapshot::SCALE + 1,
+            )
+            .expect("pin"),
+        );
+        let copy = |template: &hylla_model::Node,
+                    payload: &serde_json::Value,
+                    kind: WorkNodeKind,
+                    key: String,
+                    set: &dyn Fn(&mut serde_json::Value)| {
+            let mut row = template.clone();
+            row.core.id = work.id_for(kind, &key).expect("fixture id");
+            row.core.name = key.into();
+            row.version = window;
+            let mut payload = payload.clone();
+            payload["uuid"] = serde_json::json!(uuid::Uuid::new_v4());
+            set(&mut payload);
+            row.core.content = Some(payload.to_string());
+            row
+        };
+
+        let mut nodes = Vec::with_capacity(2 * CARDS);
+        let mut edges = Vec::with_capacity(CARDS);
+        for index in 1..CARDS {
+            let title = format!("Large card {index}");
+            let on = copy(
+                &card_row,
+                &card_payload,
+                WorkNodeKind::Card,
+                format!("large-{index}"),
+                &|payload| payload["title"] = serde_json::json!(title),
+            );
+            let to = if index < ADDRESSED {
+                "orchestrator"
+            } else {
+                "other-reader"
+            };
+            let item = copy(
+                &thread_row,
+                &thread_payload,
+                WorkNodeKind::Comment,
+                format!("large-thread-{index}"),
+                &|payload| payload["to"] = serde_json::json!([to]),
+            );
+            let mut edge = on_edge.clone();
+            edge.from = item.core.id.clone();
+            edge.to = on.core.id.clone();
+            edge.version = window;
+            edges.push(edge);
+            nodes.push(on);
+            nodes.push(item);
+        }
+        // Into the empty board first, so its rows go many to a statement; the
+        // template's own rows, the column's node among them, follow at their own
+        // snapshots.
+        work.storage()
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                nodes,
+                edges,
+                evict_file_paths: Vec::new(),
+            })
+            .await
+            .expect("bulk fixture");
+        crate::tools::card::big_board::copy_template_history(&templates, work, &scope).await;
+
+        // Each single write keeps both projections valid; a bulk write leaves them for
+        // the next reader to rebuild, which would land inside the measured poll.
+        assert!(work.refresh_receipt_projection().await.expect("receipts"));
+        assert!(
+            work.refresh_addressed_projection()
+                .await
+                .expect("addressed")
+        );
+        let pending = (0..ADDRESSED)
+            .map(|index| {
+                work.id_for(WorkNodeKind::Comment, &format!("large-thread-{index}"))
+                    .expect("thread id")
+            })
+            .collect::<Vec<_>>();
+        work.record_receipts(&pending, &author("orchestrator"), ReceiptStage::Delivered)
+            .await
+            .expect("delivered-only fixture receipts");
+        assert!(
+            work.receipt_projection_status()
+                .await
+                .expect("projection status"),
+            "both projections must be valid before the measured poll"
+        );
+        pending
+    }
+
     #[tokio::test]
     async fn recipient_first_poll_is_bounded_on_large_sqlite_board() {
         let dir = tempfile::tempdir().expect("owned fixture");
         let work = work(&dir).await;
-        let columns = DeclaredColumns::new(["todo"]).expect("columns");
         let body = "board fixture content ".repeat(4_800);
-        let mut pending = Vec::new();
-        for index in 0..2_400 {
-            let on = work
-                .create_card(
-                    NewCard {
-                        key: format!("large-{index}"),
-                        author: author("developer"),
-                        title: format!("Large card {index}"),
-                        column: "todo".to_owned(),
-                        body: body.clone(),
-                        to: Vec::new(),
-                    },
-                    &columns,
-                )
-                .await
-                .expect("fixture card");
-            let to = if index < 300 {
-                names(&["orchestrator"])
-            } else {
-                names(&["other-reader"])
-            };
-            let item = work
-                .create(
-                    NewWorkNode {
-                        kind: WorkNodeKind::Comment,
-                        key: format!("large-thread-{index}"),
-                        author: author("developer"),
-                        body: body.clone(),
-                        to,
-                    },
-                    &[(WorkEdgeKind::On, on.id.clone())],
-                )
-                .await
-                .expect("fixture thread");
-            if index < 300 {
-                work.record_receipt(&item.id, &author("orchestrator"), ReceiptStage::Delivered)
-                    .await
-                    .expect("delivered-only fixture receipt");
-                pending.push(item.id);
-            }
-        }
+        let pending = seed_large_board(&work, &body).await;
         let path = dir.path().join("work.db");
         let bytes = std::fs::metadata(&path).expect("fixture size").len()
             + std::fs::metadata(dir.path().join("work.db-wal"))

@@ -9944,7 +9944,7 @@ mod links_tests;
 /// The large board both cost suites below read, loaded once for the crate.
 #[cfg(test)]
 #[path = "../../../hylla-work/tests/support/big_board.rs"]
-mod big_board;
+pub(crate) mod big_board;
 
 #[cfg(test)]
 #[path = "card_source_authority_probe.rs"]

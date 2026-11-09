@@ -392,19 +392,189 @@ fn node(kind: WorkNodeKind, key: &str, body: &str) -> NewWorkNode {
 }
 
 /// What a seeded board holds, so a test can name its size.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct Seeded {
     pub(crate) free_cards: usize,
     pub(crate) run_cards: usize,
     pub(crate) thread_nodes: usize,
 }
 
-/// Seeds a board shaped like a working one through the same writes the app
+/// The bytes of the file the seeded board attaches.
+const SHOT: &[u8] = b"\x89PNG\r\n\x1a\nseed";
+
+/// The board [`write_board`] makes for one size, held as its complete row
+/// history so each later seed copies it instead of writing it again.
+struct BoardTemplate {
+    nodes: Vec<Node>,
+    edges: Vec<Edge>,
+    seeded: Seeded,
+    /// The attached file's path as the template's attachments store it,
+    /// JSON-quoted, to be renamed to each seeded board's own file.
+    shot: String,
+}
+
+/// Templates by free-card count. Plain rows, no open store: a test runtime
+/// that ends leaves nothing here that needs it.
+static TEMPLATES: std::sync::LazyLock<
+    tokio::sync::Mutex<std::collections::HashMap<usize, Arc<BoardTemplate>>>,
+> = std::sync::LazyLock::new(Default::default);
+
+/// Seeds the board [`write_board`] writes, with every row and every window
+/// it writes. The first seed of a size in a process writes it row by row
+/// straight into `work`, so a test that seeds once pays no more than the
+/// writes themselves plus one history read; that history becomes the
+/// template. Each later seed of the size copies the template as a handful
+/// of batch writes and checks the copy reads back row for row. Attachments
+/// name the seeded board's own file in `files`.
+pub(crate) async fn seed_board(work: &WorkGraph, free: usize, files: &std::path::Path) -> Seeded {
+    let mut templates = TEMPLATES.lock().await;
+    let Some(template) = templates.get(&free).map(Arc::clone) else {
+        // The template is the target's whole history, so the target must
+        // hold nothing else.
+        let (before_nodes, before_edges) = history(work).await;
+        assert!(
+            before_nodes.is_empty() && before_edges.is_empty(),
+            "a board is seeded only into an empty work graph"
+        );
+        let seeded = write_board(work, free, files).await;
+        let (nodes, edges) = history(work).await;
+        let shot = std::fs::canonicalize(files.join("shot.png")).unwrap();
+        templates.insert(
+            free,
+            Arc::new(BoardTemplate {
+                nodes,
+                edges,
+                seeded: seeded.clone(),
+                shot: serde_json::to_string(shot.to_str().unwrap()).unwrap(),
+            }),
+        );
+        return seeded;
+    };
+    drop(templates);
+    let shot = files.join("shot.png");
+    std::fs::write(&shot, SHOT).unwrap();
+    let own =
+        serde_json::to_string(std::fs::canonicalize(&shot).unwrap().to_str().unwrap()).unwrap();
+    let mut nodes = template.nodes.clone();
+    let mut renamed = 0;
+    for node in &mut nodes {
+        if let Some(content) = &mut node.core.content
+            && content.contains(&template.shot)
+        {
+            *content = content.replace(&template.shot, &own);
+            renamed += 1;
+        }
+    }
+    let attachments = nodes
+        .iter()
+        .filter(|node| node.core.kind == WorkNodeKind::Attachment.as_str())
+        .count();
+    assert_eq!(
+        renamed, attachments,
+        "every attachment names this board's file"
+    );
+    // One batch may hold one row per identity, so the n-th window of every
+    // identity goes in the n-th batch. The first lands on the empty board,
+    // many rows to a statement; each window keeps its own snapshots.
+    let empty = || ChangeSet {
+        scope: work_scope(),
+        nodes: Vec::new(),
+        edges: Vec::new(),
+        evict_file_paths: Vec::new(),
+    };
+    let mut batches = Vec::<ChangeSet>::new();
+    let mut ordinal = 0;
+    for (i, node) in nodes.iter().enumerate() {
+        ordinal = if i > 0 && nodes[i - 1].core.id == node.core.id {
+            ordinal + 1
+        } else {
+            0
+        };
+        if batches.len() == ordinal {
+            batches.push(empty());
+        }
+        batches[ordinal].nodes.push(node.clone());
+    }
+    let edges = &template.edges;
+    for (i, edge) in edges.iter().enumerate() {
+        ordinal = if i > 0 && edge_identity(&edges[i - 1]) == edge_identity(edge) {
+            ordinal + 1
+        } else {
+            0
+        };
+        if batches.len() == ordinal {
+            batches.push(empty());
+        }
+        batches[ordinal].edges.push(edge.clone());
+    }
+    for changes in batches {
+        work.storage().apply(changes).await.unwrap();
+    }
+    let (copied_nodes, copied_edges) = history(work).await;
+    assert!(
+        copied_nodes == nodes && copied_edges == template.edges,
+        "the seeded board differs from the board written row by row"
+    );
+    template.seeded.clone()
+}
+
+fn work_scope() -> Scope {
+    Scope::Artifact(ArtifactRef::new(super::WORK_ARTIFACT_ID, super::WORK_BRANCH).unwrap())
+}
+
+/// The key under which storage holds one lineage of an edge's windows.
+fn edge_identity(edge: &Edge) -> (&NodeId, &NodeId, &str, &str) {
+    (
+        &edge.from,
+        &edge.to,
+        edge.edge_family.as_str(),
+        edge.relation_kind.as_deref().unwrap_or(""),
+    )
+}
+
+/// Every node and edge window `work` holds, in every scope, ordered by
+/// identity and then by window start. Refuses a row outside the board's
+/// scope, which a copy of the board's scope alone would drop.
+async fn history(work: &WorkGraph) -> (Vec<Node>, Vec<Edge>) {
+    use futures::TryStreamExt;
+    let every = Some(hylla_model::SnapshotPredicate::AtOrAfter(Snapshot::new(0)));
+    let mut nodes: Vec<Node> = work
+        .storage()
+        .nodes(NodeQuery {
+            snapshot: every,
+            ..NodeQuery::default()
+        })
+        .try_collect()
+        .await
+        .unwrap();
+    let mut edges: Vec<Edge> = work
+        .storage()
+        .edges(EdgeQuery {
+            snapshot: every,
+            ..EdgeQuery::default()
+        })
+        .try_collect()
+        .await
+        .unwrap();
+    let scope = work_scope();
+    assert!(nodes.iter().all(|node| node.core.scope == scope));
+    assert!(edges.iter().all(|edge| edge.scope == scope));
+    nodes.sort_by(|a, b| {
+        (&a.core.id, a.version.version_start).cmp(&(&b.core.id, b.version.version_start))
+    });
+    edges.sort_by(|a, b| {
+        (edge_identity(a), a.version.version_start)
+            .cmp(&(edge_identity(b), b.version.version_start))
+    });
+    (nodes, edges)
+}
+
+/// Writes a board shaped like a working one through the same writes the app
 /// and the agents make: free cards across three columns, some moved, archived,
 /// on a branch; comments, questions (answered or open, some following up
 /// another), outcomes, files on cards and comments; and workflow runs with
 /// their step cards. `free` free cards; a run of five steps per fifty.
-pub(crate) async fn seed_board(work: &WorkGraph, free: usize, files: &std::path::Path) -> Seeded {
+async fn write_board(work: &WorkGraph, free: usize, files: &std::path::Path) -> Seeded {
     let cols = hylla_work::DeclaredColumns::new(["todo", "doing", "done"]).unwrap();
     let policy = hylla_work::AttachPolicy::new(
         hylla_settings::shipped_attachment_limits()
@@ -412,7 +582,7 @@ pub(crate) async fn seed_board(work: &WorkGraph, free: usize, files: &std::path:
             .max_bytes,
     );
     let shot = files.join("shot.png");
-    std::fs::write(&shot, b"\x89PNG\r\n\x1a\nseed").unwrap();
+    std::fs::write(&shot, SHOT).unwrap();
     let file = || hylla_work::AttachmentFile::probe(&shot, None, &policy).unwrap();
     let mut seeded = Seeded::default();
     for i in 0..free {
