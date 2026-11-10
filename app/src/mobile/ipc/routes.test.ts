@@ -174,6 +174,26 @@ describe("mobile invoke routing", () => {
     }
   });
 
+  // Sent over the link, an abandon would ride the very socket it exists to end,
+  // and wait behind the stuck send it exists to free.
+  it("link_abandon runs on the phone and never reaches the desktop invoker", async () => {
+    const local: string[] = [];
+    mockIPC((cmd) => {
+      local.push(cmd);
+      return null;
+    });
+    const desktop = linked();
+
+    expect(
+      isPhoneLocal("link_abandon"),
+      "link_abandon must be phone-local in routes.ts",
+    ).toBe(true);
+    await shim.invoke("link_abandon", { linkId: "0" });
+
+    expect(local).toEqual(["link_abandon"]);
+    expect(desktop.sent).toEqual([]);
+  });
+
   it("a barcode-scanner scan stays on the phone and never reaches the desktop invoker", async () => {
     const local: string[] = [];
     mockIPC((cmd) => {

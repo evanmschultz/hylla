@@ -412,7 +412,7 @@ mod tests {
         for (from, to, names) in [
             ("[profile.test]", "[profile.test]\ndebug = 1", "[profile"),
             (
-                "members = [\"crates/*\", \"xtask\"]",
+                "members = [\"crates/*\", \"xtask\", \".hylla/launcher\", \".hylla/build-clean\"]",
                 "members = [\"crates/*\"]",
                 "[workspace.members]",
             ),

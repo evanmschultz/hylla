@@ -105,6 +105,7 @@ fn shipped<R: tauri::Runtime>(
             link_commands::link_repin,
             link_commands::link_send,
             link_commands::link_close,
+            link_commands::link_abandon,
             link_commands::link_forget,
             link_commands::link_status,
             phone_lock::phone_unlock,
@@ -823,7 +824,7 @@ mod tests {
     /// handler list is a macro, so a name can only be checked against a second
     /// copy — which at least makes dropping one a two-site edit rather than the
     /// silent deletion of a screen's only route to the phone.
-    const COMMANDS: [&str; 22] = [
+    const COMMANDS: [&str; 23] = [
         "hylla_recovery_load",
         "hylla_recovery_write",
         "hylla_recovery_delete",
@@ -840,6 +841,7 @@ mod tests {
         "link_repin",
         "link_send",
         "link_close",
+        "link_abandon",
         "link_forget",
         "link_status",
         "phone_unlock",

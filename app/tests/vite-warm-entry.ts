@@ -103,10 +103,13 @@ export class ViteWarmupOwner {
     return this.acquisition;
   }
 
+  /** `ready` is extra entry readiness, awaited inside the operation bound
+   * while the page is still open, so it never borrows the context-close bound. */
   warm(
     origin: string,
     entry: Entry = "desktop",
     signal?: AbortSignal,
+    ready?: () => Promise<void>,
   ): Promise<void> {
     if (this.closing)
       return Promise.reject(new Error("warmup owner already closing"));
@@ -114,7 +117,7 @@ export class ViteWarmupOwner {
       return Promise.reject(
         new Error("warmup owner requires sequential entries"),
       );
-    const operation = this.warmEntry(origin, entry, signal);
+    const operation = this.warmEntry(origin, entry, signal, ready);
     this.active = operation;
     return operation.finally(() => {
       this.active = undefined;
@@ -198,6 +201,7 @@ export class ViteWarmupOwner {
     origin: string,
     entry: Entry,
     signal?: AbortSignal,
+    ready?: () => Promise<void>,
   ): Promise<void> {
     const start = performance.now();
     let stage = "browser";
@@ -281,6 +285,10 @@ export class ViteWarmupOwner {
                 exact: true,
               });
       await shell.waitFor({ state: "visible", timeout: remaining() });
+      if (ready) {
+        stage = "caller readiness";
+        await ready();
+      }
       remaining();
     })().catch((error: unknown) => {
       if (signal?.aborted && error === signal.reason) throw error;

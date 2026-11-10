@@ -1,10 +1,14 @@
-"""subagent_gate.py — PreToolUse, Bash: a subagent may not run a git or gh WRITE verb.
+"""subagent_gate.py — PreToolUse, Bash: dedicated file tools and read-only git/gh.
+
+Subagents use Read for explicit reader programs with file operands and pipes into head/tail,
+and Read/Edit/Write for output-file heredocs. This convenience check leaves uncertain shell
+syntax alone; it does not inspect Python, scripts or additional shell payloads.
 
 The orchestrator is the only actor that changes git history or the remote (HYLLA §6). A subagent's
 tool call carries `agent_id` (or `agent_type`) in the hook input; for one, a command that runs a
-listed write is denied and every other command passes. The main session is never judged.
+listed write is denied, as is the shell file I/O described above. The main session is never judged.
 
-What is denied, and nothing more:
+Git/gh refusals:
 - git: commit, merge, rebase, reset, push, pull, cherry-pick, revert, am, update-ref; tag create
   or delete; checkout -b/-B/--orphan; switch -c/-C/--create/--force-create/--orphan; branch
   -d/-D/-m/-M/-f and --delete/--move/--force; stash push/save/pop/drop/clear/store/branch and a
@@ -554,6 +558,74 @@ def verdict(command: str, depth: int = 0, loops: bool = True) -> str | None:
     return None
 
 
+FILE_READERS = frozenset({"cat", "head", "tail", "sed", "awk", "less", "more", "nl"})
+READER_VALUES = {
+    "head": {"-n", "-c", "--lines", "--bytes"},
+    "tail": {"-n", "-c", "--lines", "--bytes"},
+    "sed": {"-e", "-f", "--expression", "--file"},
+    "awk": {"-F", "-v", "-f"},
+    "nl": {"-b", "-d", "-f", "-h", "-i", "-l", "-n", "-s", "-v", "-w"},
+}
+
+
+def _reader_has_file(name: str, args: list[str]) -> bool:
+    # Script and option values are not evidence of a file operand.
+    needs_script = name in {"sed", "awk"}
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            return any(w != "-" for w in args[i + 1 + int(needs_script):])
+        if a in READER_VALUES.get(name, ()):
+            if i + 1 >= len(args):
+                return False
+            if a in {"-e", "-f", "--expression", "--file"}:
+                needs_script = False
+            i += 2
+            continue
+        if a.startswith("-") and a != "-":
+            if a not in {"-n", "-q", "-v", "-b", "-s", "-E", "-e", "-A", "-T"}:
+                return False
+        elif needs_script:
+            needs_script = False
+        elif a != "-":
+            return True
+        i += 1
+    return False
+
+
+def file_io_verdict(command: str) -> str | None:
+    """Catch explicit observed forms; uncertain syntax is not a convenience-check denial."""
+    piped = False
+    for segment, sep in _segments_with_separators(command):
+        raw = _raw_words(segment.strip())
+        if split_tokens(segment) is None:
+            return None
+        # Quoted operators are data; a here-string is not an output-file heredoc.
+        heredoc = any(m.group(1) == "<<" for m in re.finditer(
+            r"""'[^']*'|"(?:\\.|[^"\\])*"|\\.|(<{2,})""", segment))
+        if heredoc:
+            if any(re.match(r"^\d*(?:>>?|>\|)(?![>&])(?:[^&]|$)", w) for w in raw):
+                return "Shell output-file heredocs are refused. Use Read/Edit/Write."
+            # Do not reinterpret heredoc body lines as programs.
+            return None
+        if not (_has_unquoted_paren(segment) or _has_unquoted(segment, "$`<>")):
+            # Raw words retain quoted punctuation as data when locating command positions.
+            for j in command_word_indices(raw):
+                if j is None:
+                    break
+                words = [split_tokens(w) for w in raw[j:]]
+                if not all(w is not None and len(w) == 1 for w in words):
+                    continue
+                tokens = [w[0] for w in words]
+                name = os.path.basename(tokens[0])
+                if name in FILE_READERS and (
+                        _reader_has_file(name, tokens[1:]) or (piped and name in {"head", "tail"})):
+                    return f"Shell {name} file or stream reads are refused. Use Read."
+        piped = sep == "|" or (not segment.strip() and piped)
+    return None
+
+
 def deny(reason: str) -> int:
     print(json.dumps({"hookSpecificOutput": {
         "hookEventName": "PreToolUse",
@@ -576,6 +648,8 @@ def main() -> int:
         return 0
     try:
         command = str((event.get("tool_input") or {}).get("command") or "")
+        if file_reason := file_io_verdict(command):
+            return deny(file_reason + " Do not re-spell the command to bypass this refusal.")
         found = verdict(command)
     except Exception as e:  # noqa: BLE001 - a crash is not evidence the command is a read
         return deny(f"subagent_gate failed ({type(e).__name__}: {e}); refusing. Report BLOCKED "

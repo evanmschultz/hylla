@@ -35,7 +35,11 @@ const GraphPage = React.lazy(() =>
   import.meta.env.DEV &&
   new URLSearchParams(window.location.search).has("__forceGraphError")
     ? Promise.reject(new Error("forced graph chunk load failure"))
-    : import("./GraphPage"),
+    : import.meta.env.VITE_GRAPH_INSPECTION_COMPARISON === "true" &&
+        new URLSearchParams(window.location.search).get("inspection") ===
+          "compare"
+      ? import("./NodeInspectionComparison")
+      : import("./GraphPage"),
 );
 
 /**

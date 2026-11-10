@@ -93,6 +93,36 @@ function askQuit(
   };
 }
 
+it("says close ends programs running in this terminal", async () => {
+  render(
+    <CloseDialogs
+      tabs={[]}
+      pendingCloseTab={null}
+      onCancelClose={vi.fn()}
+      onConfirmClose={vi.fn()}
+      onSaveClose={vi.fn(async () => {})}
+      pendingTerminalCloseTab={7}
+      onCancelTerminalClose={vi.fn()}
+      onConfirmTerminalClose={vi.fn()}
+      pendingDeleteTabs={null}
+      onCancelDeleteClose={vi.fn()}
+      onConfirmDeleteClose={vi.fn()}
+      pendingAppClose={null}
+      appCloseError={null}
+      onCancelAppClose={vi.fn()}
+      onConfirmAppClose={vi.fn()}
+    />,
+  );
+  const dialog = screen.getByRole("alertdialog");
+  const description = document.getElementById(
+    dialog.getAttribute("aria-describedby") ?? "",
+  );
+  expect(description?.textContent?.replace(/\s+/g, " ").trim()).toBe(
+    "A program is running. Closing this tab ends programs running in this terminal.",
+  );
+  await judge(dialog);
+});
+
 const KEEP = [
   "Your terminals keep running in the background.",
   "They come back when you open Hylla again.",

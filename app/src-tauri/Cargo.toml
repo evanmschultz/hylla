@@ -132,6 +132,9 @@ hylla-remote-link = { path = "../../crates/hylla-remote-link", features = ["clie
 # WHY: the lock tests hold a database file from a second, raw connection, as a rival process
 # would. Same pin and features as the workspace's, so this graph compiles one SQLite.
 rusqlite = { version = "=0.41.1", features = ["bundled", "functions"] }
+# WHY: the link's lock tests need a settings.db left in the rollback journal, where a
+# rival's lock refuses the host's reads. Tests only; a release build never sees it.
+hylla-settings = { path = "../../crates/hylla-settings", features = ["test-support"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.186"

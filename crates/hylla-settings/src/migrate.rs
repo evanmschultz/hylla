@@ -2055,14 +2055,16 @@ fn record_dropped_env_names(conn: &rusqlite::Connection) -> Result<(), SettingsE
 /// `PRAGMA wal_checkpoint(TRUNCATE)`, hard-failing a BUSY return.
 ///
 /// [`migrate`]'s v10 arm calls this UNCONDITIONALLY, OUTSIDE the
-/// [`column_exists`] DROP guard, for FORWARD-SAFETY ONLY — **not** to close a
-/// crash window. The shipped mode is `journal_mode=delete`, where the pragma
-/// is a safe no-op: one row, `busy=0 log=-1 checkpointed=-1`. On that path the
-/// dropped secret is ALREADY gone BEFORE the
-/// checkpoint (`point=2 found=false`); `secure_delete=ON` is the
-/// load-bearing element, this call is not. It becomes load-bearing only if a
-/// future build enables WAL, where the WAL probe measured the secret still
-/// readable pre-checkpoint. Evidence:
+/// [`column_exists`] DROP guard, as a guard — **not** to close a crash window.
+/// The v10 step runs under the rollback journal: [`enable_wal`] is the only
+/// thing that puts `settings.db` in WAL, and the openers call it only once
+/// every step has committed, so a file still at v9 has never been in WAL.
+/// There the pragma is a safe no-op: one row,
+/// `busy=0 log=-1 checkpointed=-1`, and the dropped secret is ALREADY gone
+/// BEFORE the checkpoint (`point=2 found=false`); `secure_delete=ON` is the
+/// load-bearing element, this call is not. Under WAL the probe measured the
+/// secret still readable pre-checkpoint, which is why the step must never run
+/// there and why this call stays. Evidence:
 /// `docs/evidence/D2A_V10_DELETE_MODE.txt` M1/M2/M3.
 ///
 /// # Errors
@@ -2084,6 +2086,51 @@ fn checkpoint_truncate(conn: &rusqlite::Connection) -> Result<(), SettingsError>
             "PRAGMA wal_checkpoint(TRUNCATE) returned busy={busy}; WAL frames not retired"
         )));
     }
+    Ok(())
+}
+
+/// Puts the `settings.db` file in write-ahead-log mode and PROVES it took.
+///
+/// Under the rollback journal a commit takes the file's EXCLUSIVE lock and
+/// syncs it, and every reader waits in its busy handler until it ends: one
+/// settings write stalls every board read on every surface. Under WAL readers
+/// read the last committed state while a writer works, so no read waits on a
+/// write.
+///
+/// Called by the file openers only after [`migrate`] has committed every step,
+/// so the v10 `env` drop, the step that erases secret bytes, runs under the
+/// rollback journal, where `secure_delete` zeroes them in the main file at
+/// once. A step added later runs under WAL on a file already in it. The mode
+/// is stored in the file, so every later connection, in any process, reads it
+/// from there.
+///
+/// The pragma answers the mode in force: an engine or VFS that cannot run WAL
+/// answers the old mode, and that is refused rather than run on silently.
+/// Converting needs a moment alone with the file, so a rival's lock is met
+/// through the shared budget like any other statement.
+///
+/// # Errors
+/// Driver failures, [`SettingsError::LockRetryExhausted`], or
+/// [`SettingsError::WriteAheadLogUnavailable`] naming the mode in force.
+pub(crate) fn enable_wal(conn: &rusqlite::Connection) -> Result<(), SettingsError> {
+    let observed: String = retry::run_in_turn_with_lock_retry(
+        || conn.query_row("PRAGMA journal_mode=WAL", (), |row| row.get(0)),
+        |_| (),
+    )?;
+    if !observed.eq_ignore_ascii_case("wal") {
+        return Err(SettingsError::WriteAheadLogUnavailable { observed });
+    }
+    // A checkpoint that is this connection's first statement after the switch
+    // is refused with SQLITE_LOCKED, while one after any read runs. One read
+    // here leaves the handle ready for every statement, a checkpoint included.
+    retry::run_in_turn_with_lock_retry(
+        || {
+            conn.query_row("SELECT count(*) FROM sqlite_schema", (), |row| {
+                row.get::<_, i64>(0)
+            })
+        },
+        |_| (),
+    )?;
     Ok(())
 }
 
@@ -2146,9 +2193,11 @@ fn reject_stored_key_var_names(conn: &rusqlite::Connection) -> Result<(), Settin
 ///
 /// A step has TWO contended acquisitions, and BOTH are budgeted. This `BEGIN`
 /// is the first, and a rival WRITER is what refuses it. The second is the
-/// step's COMMIT, which under the shipped `journal_mode=delete` upgrades to
-/// EXCLUSIVE and is refused while any other connection holds SHARED — so a
-/// concurrent READER contends it — and it acquires through the same budget in
+/// step's COMMIT, which under the rollback journal upgrades to EXCLUSIVE and is
+/// refused while any other connection holds SHARED — so a concurrent READER
+/// contends it. A file not yet in WAL migrates under that journal, since
+/// [`enable_wal`] runs only after every step; in WAL no reader refuses a commit.
+/// The commit acquires through the same budget in
 /// [`commit_migration_tx`]. The statements BETWEEN the two run under the write
 /// lock this call already holds, so no rival writer can make them busy and a
 /// budgeted executor one of them carries buys nothing there. A lock is never
@@ -3091,9 +3140,9 @@ fn migrate_on(conn: &rusqlite::Connection, stamp: fn(i64) -> String) -> Result<(
         if v == 9 {
             // AFTER the commit and outside the v10 DROP guard: a checkpoint
             // retires WAL frames, which it cannot do from inside a transaction.
-            // A no-op in the shipped delete mode
-            // (`docs/evidence/D2A_V10_DELETE_MODE.txt` M2), forward-safety if a
-            // future build enables WAL. See `checkpoint_truncate`.
+            // A no-op under the rollback journal this step runs in
+            // (`docs/evidence/D2A_V10_DELETE_MODE.txt` M2). See
+            // `checkpoint_truncate`.
             checkpoint_truncate(conn)?;
         }
         v += 1;
@@ -4031,8 +4080,8 @@ mod tests {
         row.get(0).expect("busy")
     }
 
-    /// On a real FILE-backed db the checkpoint
-    /// returns `busy == 0` (`docs/evidence/D2A_V10_DELETE_MODE.txt` M2), and a
+    /// On a real FILE-backed db, in the WAL the open leaves it in, the
+    /// checkpoint returns `busy == 0` with no other connection open, and a
     /// second call is a clean no-op.
     #[tokio::test]
     async fn checkpoint_truncate_is_not_busy_and_replays_clean() {
@@ -4048,18 +4097,16 @@ mod tests {
 
     /// The whole v10 sequence — `secure_delete ON` ->
     /// guarded DROP -> unconditional checkpoint — completes with no error in
-    /// the EFFECTIVE production journal mode, which is asserted here rather
-    /// than assumed (`docs/evidence/D2A_V10_DELETE_MODE.txt` M1:
-    /// `journal_mode=delete` through real `SettingsDb::open`;
-    /// nothing in this crate sets it, so an engine default flip would silently
-    /// change what the checkpoint means).
+    /// the journal mode a real `SettingsDb::open` leaves the file in, which is
+    /// asserted here rather than assumed: WAL, where the checkpoint is what
+    /// retires the frames a drop writes.
     #[tokio::test]
     async fn v10_sequence_completes_in_the_shipped_journal_mode() {
         let dir = tempfile::tempdir().expect("tempdir");
         let db = v9_file_db(&dir).await;
         let conn = db.conn();
 
-        assert_eq!(journal_mode(conn).await, "delete", "M1: shipped mode");
+        assert_eq!(journal_mode(conn).await, "wal", "the mode every open sets");
 
         enable_secure_delete(conn).await.expect("secure_delete ON");
         if column_exists(conn, "harness_profiles", "env")
@@ -4352,6 +4399,134 @@ mod tests {
         (hit, ctl, rendered.join(" | "))
     }
 
+    /// Builds a REAL v9 FILE at `path`: frozen `DDL_V1..DDL_V9` (private, hence
+    /// in-crate), stamped 9, one legacy profile whose `env` holds `value` and
+    /// whose `api_base_url` is `control`. Built by a plain connection that
+    /// never sets WAL, so the file is on the rollback journal, as every v9 file
+    /// is. A FILE, not `v9_conn()`'s `:memory:`: zero bytes reach disk there.
+    async fn build_v9_file_with_env_value(path: &camino::Utf8Path, value: &str, control: &str) {
+        let conn = Connection::open(path.as_std_path())
+            .await
+            .expect("build v9 file");
+        for ddl in [
+            DDL_V1,
+            DDL_V2,
+            DDL_V3,
+            DDL_V4,
+            DDL_V5,
+            DDL_V6_REFS,
+            DDL_V6_DURABLE,
+            DDL_V7,
+            DDL_V8,
+            DDL_V9,
+        ] {
+            conn.execute_batch(ddl).await.expect("v1..v9 ddl");
+        }
+        conn.execute_batch("PRAGMA user_version = 9")
+            .await
+            .expect("stamp 9");
+        let env = serde_json::json!({ "OPENROUTER_API_KEY": value }).to_string();
+        conn.execute(
+            "INSERT INTO harness_profiles (prefix, cmd, headless_cmd, args, env, cwd, \
+             config_dir, mcp_seed, output_mode, timeout_ms, api_auth_mode, api_key_env_var, \
+             api_base_url, updated_at) VALUES ('legacy', 'c', 'c', '[]', ?1, '/legacy/cwd', \
+             '/cfg', NULL, 'jsonl', 4242, 'api_key', 'OPENROUTER_API_KEY', ?2, \
+             '2019-05-06T07:08:09Z')",
+            [Value::Text(env), Value::Text(control.to_owned())],
+        )
+        .await
+        .expect("seed legacy env value");
+        assert_eq!(
+            journal_mode(&conn).await,
+            "delete",
+            "a v9 file is on the rollback journal"
+        );
+    }
+
+    /// THE ORDER the file openers rest on: the v10 erasure runs, and commits,
+    /// under the rollback journal, where `secure_delete` zeroes the value in
+    /// the main file at once; only then does the file go to WAL.
+    ///
+    /// The openers run [`migrate`] and then [`enable_wal`], so this drives
+    /// those two halves on a real v9 file and looks BETWEEN them: the whole
+    /// migration, v10 included, leaves the mode `delete` and no `-wal` file,
+    /// with the value already gone from every artifact. A step run under WAL
+    /// would have needed the mode to be `wal` here, and [`migrate`] never sets
+    /// it. Then WAL converts a file holding no secret byte, and scans with the
+    /// sidecars live, and after the production door reopens and closes the
+    /// file, find none either.
+    ///
+    /// NON-VACUITY: the value is ≥100 KB with the sentinel mid-value, the
+    /// pre-migration scan finds it, and `api_base_url` is a positive control
+    /// every scan must find.
+    #[tokio::test]
+    async fn a_v9_file_erases_under_the_rollback_journal_before_wal_is_on() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock >= epoch")
+            .as_nanos();
+        let sentinel = format!("sk-ORDER-{nanos}");
+        let control = format!("https://d2a-order-ctl-{nanos}.example/v1");
+        let filler = "f".repeat(50_000);
+        let value = format!("{filler}{sentinel}{filler}");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        build_v9_file_with_env_value(&path, &value, &control).await;
+        let (pre_hit, pre_ctl, pre) = scan_artifacts(dir.path(), &sentinel, &control);
+        assert!(pre_hit, "fixture never reached disk — vacuous probe: {pre}");
+        assert!(pre_ctl, "control never reached disk: {pre}");
+
+        let conn = Connection::open(path.as_std_path())
+            .await
+            .expect("open the v9 file");
+        migrate(&conn).await.expect("migrate 9 -> current");
+        assert_eq!(user_version(&conn).await.expect("uv"), SCHEMA_VERSION);
+        assert_eq!(
+            journal_mode(&conn).await,
+            "delete",
+            "every step, v10 included, ran under the rollback journal"
+        );
+        assert!(
+            !dir.path().join("settings.db-wal").exists(),
+            "no WAL file exists before WAL is turned on"
+        );
+        let (hit, ctl, migrated) = scan_artifacts(dir.path(), &sentinel, &control);
+        assert!(
+            ctl,
+            "POSITIVE CONTROL gone — the grep is broken: {migrated}"
+        );
+        assert!(
+            !hit,
+            "env VALUE still on disk once v10 committed, before WAL: {migrated}"
+        );
+
+        conn.with_conn(enable_wal)
+            .await
+            .expect("the file takes WAL");
+        assert_eq!(journal_mode(&conn).await, "wal");
+        let (hit, ctl, live) = scan_artifacts(dir.path(), &sentinel, &control);
+        assert!(ctl, "POSITIVE CONTROL gone — the grep is broken: {live}");
+        assert!(!hit, "env VALUE on disk with WAL on: {live}");
+        drop(conn);
+
+        let db = crate::SettingsDb::open(&path)
+            .await
+            .expect("the production door reopens the file");
+        assert_eq!(journal_mode(db.conn()).await, "wal");
+        let (hit, ctl, reopened) = scan_artifacts(dir.path(), &sentinel, &control);
+        assert!(
+            ctl,
+            "POSITIVE CONTROL gone — the grep is broken: {reopened}"
+        );
+        assert!(!hit, "env VALUE on disk, sidecars live: {reopened}");
+        drop(db);
+        let (hit, ctl, closed) = scan_artifacts(dir.path(), &sentinel, &control);
+        assert!(ctl, "POSITIVE CONTROL gone — the grep is broken: {closed}");
+        assert!(!hit, "env VALUE on disk after the close: {closed}");
+    }
+
     /// THE ERASURE LOCK — the standing, in-suite form of the one-shot probe
     /// artifact `docs/evidence/D2A_V10_DELETE_MODE.txt`.
     ///
@@ -4387,42 +4562,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
-
-        // A v9 FILE, not `v9_conn()`'s `:memory:` — zero bytes reach disk there,
-        // which is exactly why no shipped test could grep the artifacts.
-        {
-            let conn = Connection::open(path.as_std_path())
-                .await
-                .expect("build v9 file");
-            for ddl in [
-                DDL_V1,
-                DDL_V2,
-                DDL_V3,
-                DDL_V4,
-                DDL_V5,
-                DDL_V6_REFS,
-                DDL_V6_DURABLE,
-                DDL_V7,
-                DDL_V8,
-                DDL_V9,
-            ] {
-                conn.execute_batch(ddl).await.expect("v1..v9 ddl");
-            }
-            conn.execute_batch("PRAGMA user_version = 9")
-                .await
-                .expect("stamp 9");
-            let env = serde_json::json!({ "OPENROUTER_API_KEY": value }).to_string();
-            conn.execute(
-                "INSERT INTO harness_profiles (prefix, cmd, headless_cmd, args, env, cwd, \
-                 config_dir, mcp_seed, output_mode, timeout_ms, api_auth_mode, api_key_env_var, \
-                 api_base_url, updated_at) VALUES ('legacy', 'c', 'c', '[]', ?1, '/legacy/cwd', \
-                 '/cfg', NULL, 'jsonl', 4242, 'api_key', 'OPENROUTER_API_KEY', ?2, \
-                 '2019-05-06T07:08:09Z')",
-                [Value::Text(env), Value::Text(control.clone())],
-            )
-            .await
-            .expect("seed legacy env value");
-        }
+        build_v9_file_with_env_value(&path, &value, &control).await;
 
         let (pre_hit, pre_ctl, pre) = scan_artifacts(dir.path(), &sentinel, &control);
         assert!(pre_hit, "fixture never reached disk — vacuous probe: {pre}");
@@ -4450,16 +4590,17 @@ mod tests {
         assert!(ctl, "POSITIVE CONTROL gone — the grep is broken: {post}");
         assert!(!hit, "env VALUE still on disk after v10: {post}");
 
-        // Co-located with the grep: a switch to WAL relocates bytes into
-        // sidecars, and a stale artifact list would turn "not found" into a
-        // vacuous pass. Re-audit DISK_ARTIFACTS before changing this. Opened
-        // AFTER the grep so the probe cannot create what it would measure.
+        // Co-located with the grep: the open leaves the file in WAL, which
+        // puts bytes in the `-wal` and `-shm` sidecars DISK_ARTIFACTS scans; a
+        // mode with other sidecars would turn "not found" into a vacuous pass.
+        // Re-audit DISK_ARTIFACTS before changing this. Opened AFTER the grep
+        // so the probe cannot create what it would measure.
         let probe_conn = Connection::open(path.as_std_path())
             .await
             .expect("probe open");
         assert_eq!(
             journal_mode(&probe_conn).await,
-            "delete",
+            "wal",
             "shipped journal mode changed; re-audit DISK_ARTIFACTS: {post}"
         );
     }
@@ -6091,8 +6232,9 @@ mod tests {
     /// variant reserved for server faults, which no caller above can tell from
     /// a corrupt database.
     ///
-    /// A READER is the contender, and only a reader can be: under the shipped
-    /// `journal_mode=delete` a step holds RESERVED from its `BEGIN`, and the
+    /// A READER is the contender, and only a reader can be: under the rollback
+    /// journal a file not yet in WAL migrates in, a step holds RESERVED from
+    /// its `BEGIN`, and the
     /// EXCLUSIVE upgrade the commit needs is refused while any other connection
     /// holds SHARED.
     ///

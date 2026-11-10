@@ -292,10 +292,158 @@ fn signal(sig: &str, pid: u32) -> bool {
         .unwrap_or(false)
 }
 
+// Teardown must not copy arbitrary child output into the test runner's log.
+const POLICY_LOG_BYTES: usize = 1024 * 1024;
+const POLICY_LINE_BYTES: usize = 1024;
+
+fn policy_readback(text: &str) -> Option<String> {
+    for error in [
+        "AppKit is read only on the main thread",
+        "AppKit has no NSApplication",
+        "NSApplication has no shared application",
+    ] {
+        if text == format!("Err({error:?})") {
+            return Some(format!("Err({error:?})"));
+        }
+    }
+    let rest = text.strip_prefix("Ok(ReadBack { policy: ")?;
+    let (policy, menu) = rest.split_once(", menu_items: ")?;
+    let policy: isize = policy.parse().ok()?;
+    let menu = menu.strip_suffix(" })")?;
+    let menu = if menu == "None" {
+        "None".to_owned()
+    } else {
+        let items: isize = menu
+            .strip_prefix("Some(")?
+            .strip_suffix(')')?
+            .parse()
+            .ok()?;
+        format!("Some({items})")
+    };
+    let canonical = format!("Ok(ReadBack {{ policy: {policy}, menu_items: {menu} }})");
+    (canonical == text).then_some(canonical)
+}
+
+fn policy_record(line: &str) -> Option<String> {
+    let rest = line.strip_prefix("focus: native-policy position=")?;
+    let (position, rest) = rest.split_once(' ')?;
+    let prefix = format!("focus: native-policy position={position}");
+    if position == "run-ready" {
+        let rest = rest.strip_prefix("identifier=")?;
+        let (identifier, rest) = rest.split_once(" main_thread=")?;
+        if identifier.is_empty()
+            || !identifier
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
+        {
+            return None;
+        }
+        let (main, read) = rest.split_once(" read=")?;
+        let main: bool = main.parse().ok()?;
+        let read = policy_readback(read)?;
+        return Some(format!(
+            "{prefix} identifier={identifier} main_thread={main} read={read}"
+        ));
+    }
+    if !matches!(position, "hold-before-run" | "release-in-setup") {
+        return None;
+    }
+    let rest = rest.strip_prefix("requested=")?;
+    let (requested, rest) = rest.split_once(' ')?;
+    if !matches!(requested, "Prohibited" | "Regular") {
+        return None;
+    }
+    if let Some(rest) = rest.strip_prefix("main_thread=") {
+        let (main, rest) = rest.split_once(" thread=ThreadId(")?;
+        let main: bool = main.parse().ok()?;
+        let (thread, before) = rest.split_once(") before=")?;
+        let thread: u64 = thread.parse().ok()?;
+        if thread == 0 {
+            return None;
+        }
+        let before = policy_readback(before)?;
+        Some(format!("{prefix} requested={requested} main_thread={main} thread=ThreadId({thread}) before={before}"))
+    } else {
+        let rest = rest.strip_prefix("accepted=")?;
+        let (accepted, rest) = rest.split_once(" main_thread=")?;
+        let accepted: bool = accepted.parse().ok()?;
+        let (main, rest) = rest.split_once(" is_running=")?;
+        let main: bool = main.parse().ok()?;
+        let (running, immediate) = rest.split_once(" immediate=")?;
+        let running: bool = running.parse().ok()?;
+        let immediate = policy_readback(immediate)?;
+        Some(format!("{prefix} requested={requested} accepted={accepted} main_thread={main} is_running={running} immediate={immediate}"))
+    }
+}
+
+/// Only validated native-policy records may leave the mixed child log.
+/// Bounds and read failures report no child content or paths.
+pub fn forward_native_policy(
+    mut input: impl std::io::Read,
+    output: &mut impl std::io::Write,
+) -> std::io::Result<()> {
+    let mut chunk = [0_u8; 4096];
+    let mut line = Vec::with_capacity(POLICY_LINE_BYTES);
+    let mut total = 0;
+    loop {
+        let available = chunk.len().min(POLICY_LOG_BYTES + 1 - total);
+        let n = match input.read(&mut chunk[..available]) {
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => {
+                return writeln!(
+                    output,
+                    "native-policy forwarding: read-error; diagnostics incomplete"
+                )
+            }
+        };
+        for &byte in &chunk[..n] {
+            total += 1;
+            if total > POLICY_LOG_BYTES || (byte != b'\n' && line.len() == POLICY_LINE_BYTES) {
+                return writeln!(
+                    output,
+                    "native-policy forwarding: overflow; diagnostics incomplete"
+                );
+            }
+            if byte == b'\n' {
+                if let Ok(text) = std::str::from_utf8(&line) {
+                    if let Some(record) = policy_record(text) {
+                        writeln!(output, "{record}")?;
+                    }
+                }
+                line.clear();
+            } else {
+                line.push(byte);
+            }
+        }
+        if n == 0 {
+            if let Ok(text) = std::str::from_utf8(&line) {
+                if let Some(record) = policy_record(text) {
+                    writeln!(output, "{record}")?;
+                }
+            }
+            return Ok(());
+        }
+    }
+}
+
 impl Drop for Reaped {
     fn drop(&mut self) {
         // Best effort throughout: a drop cannot fail.
         self.stop();
+        if let Some(log) = &self.log {
+            use std::io::Write as _;
+            let stderr = std::io::stderr();
+            let mut output = stderr.lock();
+            // A broken runner pipe must never cause a second panic in teardown.
+            let _ = match std::fs::File::open(log) {
+                Ok(input) => forward_native_policy(input, &mut output),
+                Err(_) => writeln!(
+                    output,
+                    "native-policy forwarding: read-error; diagnostics incomplete"
+                ),
+            };
+        }
         if let Some((wrapper, id)) = &self.wrapper {
             // The app's terminal-session daemon outlives the app by design.
             // This launch's daemons are found whatever their name: by the

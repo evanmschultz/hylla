@@ -2,8 +2,8 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use camino::Utf8PathBuf;
-use hylla_settings::{OpenLockBudget, SettingsDb, SettingsError};
-use rusqlite::{Connection, ErrorCode, TransactionBehavior};
+use hylla_settings::{OpenLockBudget, SettingsDb};
+use rusqlite::{Connection, TransactionBehavior};
 
 async fn open_without_driver_wait(path: &Utf8PathBuf) -> SettingsDb {
     let budget = OpenLockBudget::new(
@@ -58,75 +58,51 @@ async fn unlocked_change_token_is_stable_and_detects_an_external_commit() {
     );
 }
 
+/// A rival holding `settings.db`'s strongest lock mid-write never holds up a
+/// token sample: in the WAL every open sets, the sample answers at once, and
+/// the rival's commit invalidates the token like any other. The budget a
+/// refused sample spends is proven on a rollback-journal file in the crate's
+/// own `change_token_under_a_held_exclusive_lock_exhausts_the_shared_budget`.
 #[tokio::test]
-async fn change_token_under_a_held_exclusive_lock_exhausts_the_shared_eight_attempt_budget() {
+async fn change_token_answers_at_once_under_a_held_exclusive_write() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("UTF-8 path");
     let db = open_without_driver_wait(&path).await;
-    db.change_token().await.expect("unlocked token control");
+    let before = db.change_token().await.expect("unlocked token control");
 
     let mut holder = Connection::open(path.as_std_path()).expect("lock holder");
     holder.busy_timeout(Duration::ZERO).expect("no holder wait");
     let mode: String = holder
         .pragma_query_value(None, "journal_mode", |row| row.get(0))
         .expect("effective journal mode");
-    assert_eq!(
-        mode, "delete",
-        "this reader-lock probe needs rollback journaling"
-    );
+    assert_eq!(mode, "wal", "every open leaves settings.db in WAL");
+    holder
+        .execute_batch("CREATE TABLE change_token_control (value INTEGER NOT NULL)")
+        .expect("create the rival's table");
+    let between = db
+        .change_token()
+        .await
+        .expect("token after the rival's DDL");
+    assert_ne!(between, before, "the rival's first commit is seen");
 
-    let control = Connection::open(path.as_std_path()).expect("independent reader control");
-    control
-        .busy_timeout(Duration::ZERO)
-        .expect("no control wait");
-    control
-        .query_row("SELECT count(*) FROM sqlite_schema", [], |row| {
-            row.get::<_, i64>(0)
-        })
-        .expect("control reader succeeds before the lock");
-
-    // A reserved writer still admits reads, so it cannot establish this precondition.
     let transaction = holder
         .transaction_with_behavior(TransactionBehavior::Exclusive)
-        .expect("hold BEGIN EXCLUSIVE until the token sample completes");
-    let refusal = control
-        .query_row("SELECT count(*) FROM sqlite_schema", [], |row| {
-            row.get::<_, i64>(0)
-        })
-        .expect_err("the held exclusive lock must actually refuse another reader");
-    assert!(
-        matches!(
-            &refusal,
-            rusqlite::Error::SqliteFailure(code, _)
-                if matches!(code.code, ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
-        ),
-        "the control must fail from lock contention, got {refusal:?}"
-    );
+        .expect("hold BEGIN EXCLUSIVE across the token sample");
+    transaction
+        .execute("INSERT INTO change_token_control VALUES (1)", [])
+        .expect("the rival writes under its lock");
 
-    // PRAGMA data_version is the subject, not assumed to behave like the control SELECT.
+    // PRAGMA data_version is the subject: it must not be refused.
     let outcome = db.change_token().await;
-    transaction.rollback().expect("release exclusive lock");
-    db.change_token()
-        .await
-        .expect("token works after lock release");
-
-    match outcome {
-        Err(SettingsError::LockRetryExhausted {
-            attempts,
-            primary_code,
-        }) => {
-            assert_eq!(attempts, 8, "the shared statement retry boundary");
-            assert!(
-                matches!(primary_code, 5 | 6),
-                "SQLite lock family: {primary_code}"
-            );
-        }
-        Err(other) => {
-            panic!("change_token did not expose typed eight-attempt lock exhaustion; got {other:?}")
-        }
-        Ok(token) => panic!(
-            "CLAIM REFUTED for this setup: PRAGMA data_version succeeded under a proven held \
-             exclusive reader lock, so missing read retry is not demonstrated; token={token:?}"
-        ),
-    }
+    assert_eq!(
+        outcome.expect("a sample under a held write answers"),
+        between,
+        "an uncommitted write changes nothing"
+    );
+    transaction.commit().expect("the rival commits");
+    assert_ne!(
+        db.change_token().await.expect("token after the commit"),
+        between,
+        "the rival's commit invalidates the token"
+    );
 }

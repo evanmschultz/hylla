@@ -375,13 +375,47 @@ describe("the card's header opens and folds only at the person's press (DL-605, 
     expect(screen.getByTestId("kanban-card-body").contains(header)).toBe(false);
   });
 
-  it("a press on the title never takes focus from the box being written in", () => {
-    const { title } = opened();
+  it("a plain title click restores typing focus and toggles the fold; Enter and Space still work", () => {
+    const { head, title } = opened();
     const box = screen.getByLabelText(Q_BOX);
     act(() => box.focus());
-    expect(fireEvent.mouseDown(title)).toBe(false);
-    fireEvent.click(title);
-    expect(document.activeElement).toBe(box);
+    expect(head()).toBe("hidden");
+    for (const next of ["shown", "hidden"]) {
+      expect(fireEvent.mouseDown(title, { button: 0 })).toBe(true);
+      // jsdom does not move focus for a mouse press. Give it the browser's
+      // default focus change, so a click that fails to restore it is caught.
+      act(() => title.focus());
+      expect(document.activeElement).toBe(title);
+      fireEvent.mouseUp(title, { button: 0 });
+      fireEvent.click(title, { button: 0, detail: 1 });
+      expect(document.activeElement).toBe(box);
+      expect(head()).toBe(next);
+      expect(title.getAttribute("aria-expanded")).toBe(
+        String(next === "shown"),
+      );
+    }
+    // Not a <button> (WebKit never selects a button's words): the title
+    // makes its own click from Enter and Space, as a button does.
+    expect(title.tagName).not.toBe("BUTTON");
+    expect(title.getAttribute("role")).toBe("button");
+    expect(title.tabIndex).toBe(0);
+    act(() => title.focus());
+    for (const [key, next] of [
+      ["Enter", "shown"],
+      [" ", "hidden"],
+    ]) {
+      const clicks = vi.fn();
+      title.addEventListener("click", clicks);
+      fireEvent.keyDown(title, { key });
+      fireEvent.keyUp(title, { key });
+      title.removeEventListener("click", clicks);
+      expect(clicks).toHaveBeenCalledTimes(1);
+      expect(head()).toBe(next);
+      expect(title.getAttribute("aria-expanded")).toBe(
+        String(next === "shown"),
+      );
+      expect(document.activeElement).toBe(title);
+    }
   });
 
   it("shows where the card is only while open, and the status line either way", () => {
@@ -2259,7 +2293,7 @@ describe("an answer just sent", () => {
           name: "Replies",
         }),
       ),
-    ).toBe("developerFjord");
+    ).toBe("developerTime not keptFjord");
   });
 });
 
@@ -2353,6 +2387,48 @@ describe("opening a card on the phone build", () => {
     const panel = open();
     await waitFor(() => expect(document.activeElement).toBe(panel));
     expect(document.activeElement).not.toBe(screen.getByLabelText(Q_BOX));
+  });
+
+  it.each([
+    "mobile",
+    "test",
+  ])("a linked answer unfolds its question and takes focus in %s", async (mode) => {
+    vi.stubEnv("MODE", mode);
+    const props = {
+      card: boardCard(),
+      client: clientWith(vi.fn()),
+      onAnswered: vi.fn(),
+      onClose: vi.fn(),
+      onDeleted: vi.fn(),
+      onArchived: vi.fn(),
+      onMoved: vi.fn(),
+    };
+    const view = render(<KanbanCardDetail {...props} />);
+    const before = document.querySelector('[data-entry-id="a9"]');
+    expect(before?.closest("[hidden]")).not.toBeNull();
+    // A browser does not focus what a hidden fold holds, though jsdom does:
+    // the answer must already show when focus is sent to it.
+    const hiddenWhenFocused: boolean[] = [];
+    const realFocus = HTMLElement.prototype.focus;
+    const focus = vi
+      .spyOn(HTMLElement.prototype, "focus")
+      .mockImplementation(function (this: HTMLElement, options) {
+        if (this === before)
+          hiddenWhenFocused.push(this.closest("[hidden]") !== null);
+        realFocus.call(this, options);
+      });
+    view.rerender(<KanbanCardDetail {...props} focusQuestionId="a9" />);
+    const answer = document.querySelector('[data-entry-id="a9"]');
+    expect(answer).not.toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(answer));
+    focus.mockRestore();
+    expect(hiddenWhenFocused).toContain(false);
+    expect(hiddenWhenFocused).not.toContain(true);
+    expect(
+      within(answer as HTMLElement)
+        .getByText("yes")
+        .closest("[hidden]"),
+    ).toBeNull();
   });
 
   it("a tapped push lands on its question, not in the question's box", async () => {
@@ -2463,7 +2539,7 @@ describe("touching the card's text while an answer is typed, on a phone", () => 
     }
   });
 
-  it("a tap on the header, its arrow, the box, the box's own line or Send keeps the box", async () => {
+  it("a tap on the header, its arrow, the box, the box's own line or Send keeps the box; a title click restores focus and toggles the fold", async () => {
     const { box, panel } = await typing("mobile");
     const header = panel.querySelector(
       '[data-slot="card-header"]',
@@ -2478,11 +2554,22 @@ describe("touching the card's text while an answer is typed, on a phone", () => 
       tap(el);
       expect(document.activeElement, el.outerHTML.slice(0, 60)).toBe(box);
     }
-    // WebKit's press after the tap would focus the panel, which takes focus
-    // itself; on the header it is stopped.
-    expect(fireEvent.mouseDown(within(header).getByText("Release name"))).toBe(
-      false,
-    );
+    const title = screen.getByTestId("kanban-card-head-toggle");
+    expect(panel.getAttribute("data-card-head")).toBe("hidden");
+    for (const next of ["shown", "hidden"]) {
+      // The title allows native selection. A plain click returns to typing
+      // after the browser's default focus transfer, absent from jsdom.
+      expect(fireEvent.mouseDown(title, { button: 0 })).toBe(true);
+      act(() => title.focus());
+      expect(document.activeElement).toBe(title);
+      fireEvent.mouseUp(title, { button: 0 });
+      fireEvent.click(title, { button: 0, detail: 1 });
+      expect(document.activeElement).toBe(box);
+      expect(panel.getAttribute("data-card-head")).toBe(next);
+      expect(title.getAttribute("aria-expanded")).toBe(
+        String(next === "shown"),
+      );
+    }
   });
 
   it("a tap on a key of the bar above the keyboard keeps the box", async () => {

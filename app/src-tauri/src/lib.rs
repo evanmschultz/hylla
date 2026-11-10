@@ -2279,7 +2279,10 @@ fn show_windowless(text: String) -> ! {
     match built {
         Ok(mut app) => {
             focus::hold_at_launch(&mut app, &identifier);
-            app.run(|app, event| {
+            app.run(move |app, event| {
+                if let tauri::RunEvent::Ready = event {
+                    focus::observe_ready(&identifier);
+                }
                 if let tauri::RunEvent::Exit = event {
                     exit_refused(app);
                 }
@@ -2634,7 +2637,10 @@ pub fn run() {
             refuse_launch(&format!("Hylla could not start: {e}"), STARTUP_REFUSAL_FILE)
         });
     focus::hold_at_launch(&mut app, &identifier);
-    app.run(|app, event| {
+    app.run(move |app, event| {
+        if let tauri::RunEvent::Ready = event {
+            focus::observe_ready(&identifier);
+        }
         // Servers exit on stdin EOF, but destructors are not guaranteed
         // on process exit; kill explicitly.
         match event {
@@ -2875,6 +2881,7 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         settings_cmds::hylla_kanban_board_since,
         settings_cmds::hylla_kanban_archived,
         settings_cmds::hylla_board_sync_settings,
+        settings_cmds::hylla_board_columns,
         settings_cmds::hylla_board_search,
         settings_cmds::hylla_board_search_retry,
         settings_cmds::hylla_board_search_settings_get,
@@ -5317,6 +5324,21 @@ mod phone_link_host_tests {
         (host_on(db, dir).await, path)
     }
 
+    /// [`disk_host`] on a settings.db left in the rollback journal. WAL readers
+    /// do not block on a rival's lock; this path is reached by any lock error,
+    /// so the test forces one.
+    async fn rollback_journal_disk_host(
+        dir: &Path,
+        row: &PhoneLink,
+    ) -> (Arc<Host>, camino::Utf8PathBuf) {
+        let path = utf8(&dir.join("settings.db"));
+        let db = SettingsDb::open_rollback_journal_with_lock_budget(&path, shipped_lock_budget())
+            .await
+            .expect("settings.db");
+        db.phone_link_set(row).await.expect("a valid row");
+        (host_on(db, dir).await, path)
+    }
+
     fn watching(host: &Arc<Host>) -> tokio::task::JoinHandle<()> {
         let host = host.clone();
         tokio::spawn(async move { watch_expiry(&host, |_| {}).await })
@@ -5393,7 +5415,7 @@ mod phone_link_host_tests {
         let _fresh = crate::modules::remote::testing::fresh();
         let dir = tempfile::tempdir().expect("a temp dir");
         let port = free_port();
-        let (host, path) = disk_host(dir.path(), Some(&polled(true, port, 50))).await;
+        let (host, path) = rollback_journal_disk_host(dir.path(), &polled(true, port, 50)).await;
         let watcher = watching(&host);
         let mut phone = paired_phone(&host).await;
 
@@ -5410,7 +5432,7 @@ mod phone_link_host_tests {
         let _fresh = crate::modules::remote::testing::fresh();
         let dir = tempfile::tempdir().expect("a temp dir");
         let port = free_port();
-        let (host, path) = disk_host(dir.path(), Some(&polled(true, port, 50))).await;
+        let (host, path) = rollback_journal_disk_host(dir.path(), &polled(true, port, 50)).await;
         let watcher = watching(&host);
         let mut phone = paired_phone(&host).await;
 

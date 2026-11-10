@@ -252,9 +252,10 @@ describe("the bell's Clear all", () => {
       })),
     });
     openBell();
-    expect(
-      await screen.findAllByRole("button", { name: /^run \d+/ }),
-    ).toHaveLength(130);
+    // One named lookup, then a count by text: a role-and-name query over
+    // 130 buttons computes every accessible name on each retry.
+    await screen.findByRole("button", { name: /^run 129\b/ });
+    expect(screen.getAllByText(/^run \d+$/)).toHaveLength(130);
   });
 });
 

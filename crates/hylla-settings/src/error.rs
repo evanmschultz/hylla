@@ -98,7 +98,16 @@ pub(crate) trait SealDriverError<T> {
 /// A statement that took its own turn.
 impl<T> SealDriverError<T> for Result<T, crate::db::Error> {
     fn seal(self) -> Result<T, SettingsError> {
-        self.map_err(|source| SettingsError::Backend(BackendError::new(source)))
+        self.map_err(SettingsError::from_fault)
+    }
+}
+
+impl SettingsError {
+    pub(crate) fn from_fault(source: crate::db::Error) -> Self {
+        match source {
+            crate::db::Error::Admission(source) => Self::from(source),
+            source => Self::Backend(BackendError::new(source)),
+        }
     }
 }
 
@@ -121,7 +130,7 @@ impl<T> SealDriverError<T> for Result<T, rusqlite::Error> {
 #[cfg(test)]
 impl From<crate::db::Error> for SettingsError {
     fn from(source: crate::db::Error) -> Self {
-        Self::Backend(BackendError::new(source))
+        Self::from_fault(source)
     }
 }
 
@@ -136,6 +145,10 @@ impl From<rusqlite::Error> for SettingsError {
 /// Everything a `settings.db` repo call can fail with.
 #[derive(Debug, Error)]
 pub enum SettingsError {
+    /// The explicit data root refused the operation before SQLite ran.
+    #[error("root admission refused: {0}")]
+    Admission(#[from] hylla_sqlite::admission::AdmissionError),
+
     /// `prompt_get(group, node_type, action)` found no row. There is
     /// deliberately NO generic fallback template (HYLLA.md §1: "missing type =
     /// fail-loud"), so a miss is a hard, typed error carrying the exact lookup
@@ -560,6 +573,17 @@ pub enum SettingsError {
         observed: i64,
     },
 
+    /// `PRAGMA journal_mode=WAL` answered another mode. Without WAL a settings
+    /// commit holds every reader until it ends, so a board read on any surface
+    /// would stall behind a write; the open refuses rather than run that way.
+    #[error(
+        "PRAGMA journal_mode=WAL answered {observed:?}; settings.db cannot keep reads from waiting on writes"
+    )]
+    WriteAheadLogUnavailable {
+        /// The journal mode the connection reported instead.
+        observed: String,
+    },
+
     /// `routes_set` was handed an `agent_type` that is empty or is not identical
     /// to its [`str::trim`]ed form. The key IS the lookup identity, so a padded
     /// declaration mints a second row nobody can resolve by the name they wrote
@@ -891,12 +915,14 @@ impl SettingsError {
             | Self::UnreadableDeclaration { .. }
             | Self::SecureDeleteUnavailable { .. }
             | Self::ForeignKeysUnavailable { .. }
+            | Self::WriteAheadLogUnavailable { .. }
             | Self::ProfileInUse { .. }
             // A CONFLICT with another writer, not a value the caller got wrong.
             | Self::ConceptAnalogyPolicyChanged { .. }
             | Self::DeleteRaceExhausted { .. }
             | Self::LockRetryExhausted { .. }
             | Self::OpenLockContended { .. }
+            | Self::Admission(_)
             | Self::Backend(_)
             | Self::Json(_) => false,
         }

@@ -300,7 +300,6 @@ export default function App() {
     focusPane,
     focusNextPaneInTab,
     splitActivePane,
-    closeActivePane,
     closePaneByLeaf,
     resetWorkspace,
   } = useTabs(getLaunchDir() ? { cwd: getLaunchDir() } : undefined);
@@ -814,7 +813,7 @@ export default function App() {
     fullWidthCardHost.current
       ?.querySelector<HTMLElement>('[data-testid="kanban-card-back"]')
       ?.focus({ preventScroll: true });
-  }, [fullWidthCard, focusedBeforeTakeover]);
+  }, [focusedBeforeTakeover]);
   const isTerminalTab = activeTab?.kind === "terminal";
   // A terminal on screen has been seen: what it said is read, so its count
   // leaves the phone's bar and the bell (DL-556 item 3).
@@ -946,6 +945,8 @@ export default function App() {
   );
 
   const {
+    terminalCloseError,
+    handleClosePane,
     pendingCloseTab,
     pendingTerminalCloseTab,
     pendingDeleteTabs,
@@ -957,7 +958,7 @@ export default function App() {
     confirmDeleteClose,
     cancelDeleteClose,
     handlePathDeleted,
-  } = useTabCloseGuards({ tabs, disposeTab });
+  } = useTabCloseGuards({ tabs, disposeTab, disposePane: closePaneByLeaf });
 
   const {
     pendingAppClose,
@@ -1295,11 +1296,11 @@ export default function App() {
   const handleCloseTabOrPane = useCallback(() => {
     const t = tabsRef.current.find((x) => x.id === activeId);
     if (t?.kind === "terminal" && leafIds(t.paneTree).length > 1) {
-      closeActivePane(activeId);
+      void handleClosePane(t.activeLeafId);
       return;
     }
     void handleClose(activeId);
-  }, [activeId, closeActivePane, handleClose]);
+  }, [activeId, handleClosePane, handleClose]);
 
   const [zenMode, setZenMode] = useState(false);
 
@@ -2215,6 +2216,9 @@ export default function App() {
               </div>
             )}
             {keptViews}
+            {hasComposer && miniPresence.mounted ? (
+              <AiMiniWindow state={miniPresence.state} />
+            ) : null}
             <div role="status" aria-live="polite" className="sr-only">
               {announcement}
             </div>
@@ -2280,6 +2284,14 @@ export default function App() {
               loadBoard={loadNoticeBoard}
             />
           )}
+          {terminalCloseError !== null && (
+            <div
+              role="alert"
+              className="border-destructive text-destructive border p-3"
+            >
+              {terminalCloseError}
+            </div>
+          )}
           <Toaster position="bottom-right" />
           <SettingsSheet />
           {/* The desktop answers phones; the phone build runs this App too. */}
@@ -2306,9 +2318,6 @@ export default function App() {
             </>
           ) : null}
 
-          {hasComposer && miniPresence.mounted ? (
-            <AiMiniWindow state={miniPresence.state} />
-          ) : null}
           {askPresence.mounted ? (
             <SelectionAskAi
               state={askPresence.state}
