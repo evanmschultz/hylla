@@ -4146,6 +4146,161 @@ async fn pending_refuses_typed_when_external_policy_changes_during_thread_read()
     );
 }
 
+/// What another session writes to `settings.db` while a pending read is in flight.
+#[derive(Debug, Clone, Copy)]
+enum MidReadWrite {
+    /// A running session marks it is still there, as its board channel does.
+    Heartbeat,
+    /// Another serve binds its own name at start-up.
+    NewSession,
+    /// An alias now leads an older name to the reader, so whom it reads for moved.
+    AliasToReader,
+    /// The same alias, landing after the read took its names and before its
+    /// first token: the token cannot see it, so only the names re-check can.
+    AliasBeforeFirstToken,
+}
+
+/// Normal use: an agent's first pending read lands while its own serve, or another,
+/// writes its identity row. Only a write to a row the read uses may refuse it.
+#[tokio::test]
+async fn pending_survives_identity_writes_mid_read_and_refuses_a_name_change() {
+    const AGENT: &str = "agent-a";
+    for write in [
+        MidReadWrite::Heartbeat,
+        MidReadWrite::NewSession,
+        MidReadWrite::AliasToReader,
+        MidReadWrite::AliasBeforeFirstToken,
+    ] {
+        let rig = Rig::new().await;
+        rig.question_on("parent").await;
+        rig.settings()
+            .board_delivery_set(&hylla_settings::BoardDeliverySettings {
+                skip_states: vec![hylla_settings::BoardDeliveryState::Waiting],
+                skip_columns: vec![],
+            })
+            .await
+            .expect("policy");
+        rig.settings()
+            .board_identity_bind(AGENT, "u-agent")
+            .await
+            .expect("the reader's session is bound");
+        let work = rig.work();
+        let parent = work.id_for(WorkNodeKind::Card, "parent").expect("parent");
+        let other = work.id_for(WorkNodeKind::Card, "other").expect("other");
+        let probe = work
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Comment,
+                    key: "mid-read-unaddressed-probe".into(),
+                    author: Author::new(ORCH).expect("author"),
+                    body: "probe".into(),
+                    to: vec![],
+                },
+                &[(WorkEdgeKind::On, parent.clone())],
+            )
+            .await
+            .expect("probe");
+        work.create(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: "mid-read-waiting".into(),
+                author: Author::new(ORCH).expect("author"),
+                body: "held while the parent waits".into(),
+                to: vec![AGENT.into()],
+            },
+            &[(WorkEdgeKind::On, parent)],
+        )
+        .await
+        .expect("held");
+        let due = work
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Comment,
+                    key: "mid-read-due".into(),
+                    author: Author::new(ORCH).expect("author"),
+                    body: "due".into(),
+                    to: vec![AGENT.into()],
+                },
+                &[(WorkEdgeKind::On, other)],
+            )
+            .await
+            .expect("due");
+        let external = hylla_settings::SettingsDb::open(&rig.settings_path)
+            .await
+            .expect("external handle");
+        let mid_read: futures::future::BoxFuture<'static, ()> = Box::pin(async move {
+            let written = match write {
+                MidReadWrite::Heartbeat => external
+                    .board_identity_bind(AGENT, "u-ignored")
+                    .await
+                    .map(drop),
+                MidReadWrite::NewSession => external
+                    .board_identity_bind("agent-b", "u-b")
+                    .await
+                    .map(drop),
+                MidReadWrite::AliasToReader | MidReadWrite::AliasBeforeFirstToken => {
+                    external
+                        .board_aliases_set(&hylla_settings::BoardAliases {
+                            aliases: [("agent-old".to_owned(), AGENT.to_owned())].into(),
+                        })
+                        .await
+                }
+            };
+            written.expect("the mid-read write");
+        });
+        match write {
+            // The pin is taken after the names and before the first batch.
+            MidReadWrite::AliasBeforeFirstToken => arm(&rig.faulty.after_high_water, mid_read),
+            _ => {
+                *rig.faulty.before_selected_node.lock().expect("hook") = Some((probe.id, mid_read));
+            }
+        }
+        let reader =
+            rig.server
+                .clone()
+                .with_board_channel(crate::board_channel::BoardChannel::new(
+                    std::time::Duration::from_millis(1),
+                    Author::new(AGENT).expect("author"),
+                    None,
+                ));
+        let answer = reader
+            .run_board_pending(BoardPendingParams {
+                limit: None,
+                cursor: None,
+            })
+            .await;
+        assert!(
+            rig.faulty
+                .before_selected_node
+                .lock()
+                .expect("hook")
+                .is_none()
+                && rig.faulty.after_high_water.lock().expect("hook").is_none(),
+            "{write:?}: the write must land inside the read"
+        );
+        match write {
+            MidReadWrite::Heartbeat | MidReadWrite::NewSession => {
+                let page = answer.unwrap_or_else(|error| {
+                    panic!("{write:?} touches no row the read uses, yet refused: {error:?}")
+                });
+                let items: Vec<_> = page
+                    .items
+                    .iter()
+                    .map(|item| (item.card_id.as_str(), item.item_id.as_str()))
+                    .collect();
+                assert_eq!(items, vec![("other", due.id.as_str())], "{write:?}");
+            }
+            MidReadWrite::AliasToReader | MidReadWrite::AliasBeforeFirstToken => {
+                let error = answer.expect_err("a name the read uses changed");
+                assert!(
+                    matches!(error, CardToolError::DeliverySettingsChanged),
+                    "{error:?}"
+                );
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn pending_rechecks_cached_waiting_eligibility_when_policy_changes_between_batches() {
     const AGENT: &str = "agent-a";

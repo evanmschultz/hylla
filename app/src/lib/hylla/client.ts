@@ -930,6 +930,11 @@ export interface HyllaClient {
   /** How a board view keeps up, as the desktop's `board.sync` declares it. */
   boardSyncSettings(): Promise<BoardSyncDecl>;
   /**
+   * The declared columns in declared order, read from settings alone and
+   * never from the board; `order` is always empty.
+   */
+  boardColumns(): Promise<KanbanColumn[]>;
+  /**
    * The one board search the MCP runs too: words matched by keyword, or by
    * meaning while board embeddings are on, over every card's text and its
    * comments, questions and answers. `modes` says what this host offers now;
@@ -1845,6 +1850,18 @@ class HyllaTransportClient implements HyllaClient {
       await (t.kind === "tauri"
         ? tauriInvoke<unknown>("hylla_board_sync_settings")
         : httpRequest<unknown>(t.baseUrl, "/board_sync_settings")),
+    );
+  }
+
+  // Settings asks this when a section needs only the column names, so that
+  // opening it never costs a whole-board read.
+  async boardColumns(): Promise<KanbanColumn[]> {
+    const t = this.transport;
+    return expectList<KanbanColumn>(
+      "the board's declared columns",
+      await (t.kind === "tauri"
+        ? tauriInvoke<unknown>("hylla_board_columns")
+        : httpRequest<unknown>(t.baseUrl, "/board_columns")),
     );
   }
 

@@ -1585,6 +1585,23 @@ fn a_column_changes_only_with_the_persons_yes() {
     assert_eq!(backlog(&changed)["label"], json!("Later"));
     let read = ok(&env.data_dir, "hylla_board_columns", json!({}));
     assert_eq!(backlog(&read)["label"], json!("Later"));
+    let card = ok(&env.data_dir, "hylla_card_get", json!({"card_id": "tidy"}));
+    let note = card["comments"]
+        .as_array()
+        .expect("comments")
+        .iter()
+        .find(|entry| {
+            entry["body"]
+                .as_str()
+                .is_some_and(|body| body.contains("./ref/approval"))
+        })
+        .expect("approval note");
+    assert_eq!(note["links"].as_array().expect("links").len(), 1);
+    assert_eq!(note["links"][0]["key"], json!("approval"));
+    assert_eq!(note["links"][0]["target"]["kind"], json!("comment"));
+    assert_eq!(note["links"][0]["target"]["node_id"], json!(yes));
+    assert_eq!(note["links"][0]["target"]["card_id"], json!("tidy"));
+    assert!(!note["body"].as_str().expect("body").contains("hylla.work@"));
     let again = serve(
         &env.data_dir,
         &[],
