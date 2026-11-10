@@ -1378,8 +1378,8 @@ async fn search_hits(server: &HyllaServer, key: &str, word: &str) -> Vec<(String
         .await
         .cards
         .into_iter()
-        .filter(|card| card.card_id == key)
-        .flat_map(|card| card.reasons)
+        .filter(|card| card.card_id.as_deref() == Some(key))
+        .flat_map(|card| card.reasons.expect("search includes match reasons"))
         .map(|reason| (reason.node_id, reason.field))
         .collect()
 }
@@ -1389,7 +1389,11 @@ fn score_of(reply: &crate::tools::board_search::BoardSearchOutput, node: &NodeId
     reply
         .cards
         .iter()
-        .flat_map(|card| &card.reasons)
+        .flat_map(|card| {
+            card.reasons
+                .as_ref()
+                .expect("search includes match reasons")
+        })
         .find(|reason| reason.node_id == node.as_str())
         .unwrap_or_else(|| panic!("search did not reach {node}: {reply:?}"))
         .score

@@ -480,7 +480,7 @@ async fn run_search(
 /// failure.
 pub async fn run(env: &common::HostEnv, args: BoardArgs) -> anyhow::Result<BoardReport> {
     let s = stores(env).await?;
-    let result = run_on(&s, args).await;
+    let result = run_on(env, &s, args).await;
     let stopped = s
         .work
         .stop_board_write_embeddings()
@@ -494,7 +494,7 @@ pub async fn run(env: &common::HostEnv, args: BoardArgs) -> anyhow::Result<Board
     Ok(report)
 }
 
-async fn run_on(s: &Stores, args: BoardArgs) -> anyhow::Result<BoardReport> {
+async fn run_on(env: &common::HostEnv, s: &Stores, args: BoardArgs) -> anyhow::Result<BoardReport> {
     let board = Board::new(&s.work, &s.settings);
     match args.action {
         BoardAction::Search(search) => run_search(env, &s, search).await,

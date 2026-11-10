@@ -110,6 +110,8 @@ impl Fixture {
             .await
             .expect("open work graph")
             .with_author_ids(self.settings().await)
+            .await
+            .expect("associate author settings")
     }
 
     /// `settings.db` as every host opens it: the serves under test write it too.

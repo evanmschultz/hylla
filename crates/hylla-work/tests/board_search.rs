@@ -941,6 +941,8 @@ async fn stopped_board_worker_releases_ownership_and_reopens_durable_work() {
         .await
         .expect("work")
         .with_author_ids(settings.clone())
+        .await
+        .expect("associate author settings")
         .with_board_write_embeddings(settings.clone(), declared.clone())
         .expect("consumer");
     let first = card(&work, "before-stop", "backlog", "release", "first batch").await;
@@ -1136,6 +1138,8 @@ async fn durable_board_worker_persists_its_vector_without_search_repair() {
         .await
         .expect("work")
         .with_author_ids(settings.clone())
+        .await
+        .expect("associate author settings")
         .with_board_write_embeddings(settings.clone(), declared.clone())
         .expect("write runtime");
     let indexed = work
@@ -1571,6 +1575,8 @@ async fn a_failed_board_worker_keeps_keyword_access_and_retry_repairs_the_saved_
         .await
         .expect("work")
         .with_author_ids(settings.clone())
+        .await
+        .expect("associate author settings")
         .with_board_write_embeddings(settings.clone(), declared)
         .expect("write runtime");
     for (key, value) in [
@@ -1725,6 +1731,8 @@ async fn a_write_embedding_deadline_keeps_the_item_and_releases_its_permit() {
         .await
         .expect("work")
         .with_author_ids(settings.clone())
+        .await
+        .expect("associate author settings")
         .with_board_write_embeddings(settings.clone(), declared.clone())
         .expect("write runtime");
     for (key, value) in [

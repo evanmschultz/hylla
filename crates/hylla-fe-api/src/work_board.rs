@@ -586,6 +586,7 @@ pub async fn kanban_card_now(
 ) -> Result<KanbanCardRead, KanbanBoardError> {
     let Some(view) = BoardView::read_card(work, card_id, Some(settings)).await? else {
         return Ok(KanbanCardRead {
+            embedding_warnings: Vec::new(),
             card: None,
             free_card: None,
         });
@@ -2461,6 +2462,7 @@ pub async fn kanban_card(
     match BoardView::read_card(work, card_id, None).await? {
         Some(view) => card_in(&view, card_id).await,
         None => Ok(KanbanCardRead {
+            embedding_warnings: Vec::new(),
             card: None,
             free_card: None,
         }),

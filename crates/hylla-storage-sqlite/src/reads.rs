@@ -6420,6 +6420,7 @@ mod tests {
         let scope = Scope::Artifact(artifact());
         let at = Snapshot::committed(100).expect("pin");
         let start = format!("{}/card/", artifact());
+        let diagnostics = Arc::clone(&storage.read_diagnostics);
         let metadata = storage
             .work_projection_schema
             .load(std::sync::atomic::Ordering::Acquire);
@@ -6430,7 +6431,7 @@ mod tests {
                 let (sql, params) = query(&scope, at, metadata, driver);
                 let mut rows = Vec::new();
                 let mut steps = 0_i64;
-                for id in node_ids_starting(conn, &scope, &start)? {
+                for id in node_ids_starting(conn, &scope, &start, &diagnostics)? {
                     // A new statement each time: this counter is the statement's own,
                     // and reusing one would count the cards before it again.
                     let mut statement = conn.prepare(&sql)?;

@@ -1010,8 +1010,11 @@ async fn a_corrupt_session_row_ends_the_serve_naming_its_reset() {
 /// event is whole once a shape can cut one.
 #[test]
 fn the_instructions_describe_both_shapes() {
-    for pin in [None, Some("c1")] {
-        let said = channel(pin).instructions();
+    for (pin, offers_queue) in [None, Some("c1")]
+        .into_iter()
+        .flat_map(|pin| [false, true].map(|offers_queue| (pin, offers_queue)))
+    {
+        let said = channel(pin).instructions(offers_queue);
         assert!(!said.contains("carried in full"), "{said}");
         assert!(
             said.contains("whole unless its channel tag has cut_chars"),
