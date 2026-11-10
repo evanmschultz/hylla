@@ -381,17 +381,23 @@ impl SettingsDb {
             .await
     }
 
-    /// Opens (creating if absent) the `settings.db` at `path` and migrates it
-    /// up to [`SCHEMA_VERSION`]. Idempotent across re-opens: an already-current
-    /// file is left untouched; a file newer than this build fails loudly
-    /// ([`SettingsError::UnsupportedSchemaVersion`]).
+    /// Opens (creating if absent) the `settings.db` at `path`, migrates it up
+    /// to [`SCHEMA_VERSION`], then puts it in WAL. Idempotent across re-opens:
+    /// an already-current file keeps its schema; a file newer than this build
+    /// fails loudly ([`SettingsError::UnsupportedSchemaVersion`]).
+    ///
+    /// WAL comes after the migration so that the v10 step, which erases secret
+    /// bytes, runs under the rollback journal, where `secure_delete` zeroes
+    /// them in the main file at once (see `migrate::enable_wal`).
     ///
     /// # Errors
-    /// Driver failures opening the file, or any migration failure (including
-    /// an unsupported on-disk schema version).
+    /// Driver failures opening the file, any migration failure (including
+    /// an unsupported on-disk schema version), or
+    /// [`SettingsError::WriteAheadLogUnavailable`].
     pub async fn open(path: impl AsRef<Utf8Path>) -> Result<Self, SettingsError> {
         let conn = Connection::open(path.as_ref().as_std_path()).await.seal()?;
         migrate::migrate(&conn).await?;
+        conn.with_conn(migrate::enable_wal).await?;
         Ok(Self {
             conn: Box::new(conn),
             lock_budget: None,
@@ -426,6 +432,9 @@ impl SettingsDb {
             let conn = Connection::open(path).await.seal()?;
             conn.busy_timeout(pause).await.seal()?;
             migrate::migrate(&conn).await?;
+            // Inside the attempt: the switch needs the file alone, so a
+            // rival's lock here spends the declared budget like the rest.
+            conn.with_conn(migrate::enable_wal).await?;
             Ok(conn)
         })
         .await?;
@@ -468,6 +477,9 @@ impl SettingsDb {
                     .seal()?;
                 conn.busy_timeout(pause).await.seal()?;
                 migrate::migrate(&conn).await?;
+                // As in `open_with_lock_budget`: the switch needs the file
+                // alone, so a rival's lock spends the declared budget.
+                conn.with_conn(migrate::enable_wal).await?;
                 Ok(conn)
             }
         })
@@ -493,6 +505,48 @@ impl SettingsDb {
             ),
             lock_budget: self.lock_budget,
             enrichment_claim_retry_counters: self.enrichment_claim_retry_counters.clone(),
+        })
+    }
+
+    /// [`SettingsDb::open_with_lock_budget`] that leaves the file in the
+    /// rollback journal, for tests only.
+    ///
+    /// WAL readers do not block on a rival's lock, but the lock-error paths
+    /// stay reachable through any lock error, so a test forces one on a file
+    /// where a rival's EXCLUSIVE lock refuses readers.
+    ///
+    /// # Errors
+    /// As [`SettingsDb::open_with_lock_budget`], less the WAL switch.
+    ///
+    /// # Panics
+    /// When the file is not in the rollback journal, since a test built on it
+    /// would then prove nothing.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub async fn open_rollback_journal_with_lock_budget(
+        path: impl AsRef<Utf8Path>,
+        budget: OpenLockBudget,
+    ) -> Result<Self, SettingsError> {
+        let path = path.as_ref().as_std_path();
+        let conn = retry::open_with_lock_budget(&budget, |pause| async move {
+            let conn = Connection::open(path).await.seal()?;
+            conn.busy_timeout(pause).await.seal()?;
+            migrate::migrate(&conn).await?;
+            Ok(conn)
+        })
+        .await?;
+        conn.busy_timeout(budget.busy_timeout()).await.seal()?;
+        let mode: String = conn
+            .with_conn(|conn| {
+                conn.query_row("PRAGMA journal_mode", (), |row| row.get(0))
+                    .map_err(|e| SettingsError::CorruptRow(e.to_string()))
+            })
+            .await?;
+        assert_eq!(mode, "delete", "a rollback-journal test file is in {mode}");
+        Ok(Self {
+            conn: Box::new(conn),
+            lock_budget: Some(budget),
+            enrichment_claim_retry_counters: RetryCounters::default(),
         })
     }
 
@@ -568,20 +622,183 @@ impl SettingsDb {
 mod tests {
     use super::*;
 
+    async fn journal_mode(db: &SettingsDb) -> String {
+        db.conn()
+            .with_conn(|conn| {
+                conn.query_row("PRAGMA journal_mode", (), |row| row.get(0))
+                    .map_err(|e| SettingsError::CorruptRow(e.to_string()))
+            })
+            .await
+            .expect("journal mode")
+    }
+
+    /// Both file doors leave `settings.db` in WAL, and the mode is the file's:
+    /// a plain connection opened afterwards reads it too.
+    #[tokio::test]
+    async fn every_file_open_puts_settings_db_in_wal() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let plain = SettingsDb::open(&path).await.expect("open");
+        assert_eq!(journal_mode(&plain).await, "wal");
+        let other = camino::Utf8PathBuf::from_path_buf(dir.path().join("other.db")).expect("utf8");
+        let budgeted = SettingsDb::open_with_lock_budget(
+            &other,
+            OpenLockBudget::new(
+                std::num::NonZeroU32::new(3).expect("nonzero"),
+                std::time::Duration::from_millis(5),
+                std::time::Duration::from_millis(10),
+            ),
+        )
+        .await
+        .expect("open with a budget");
+        assert_eq!(journal_mode(&budgeted).await, "wal");
+        let raw = rusqlite::Connection::open(path.as_std_path()).expect("plain connection");
+        let mode: String = raw
+            .pragma_query_value(None, "journal_mode", |row| row.get(0))
+            .expect("journal mode");
+        assert_eq!(mode, "wal", "the mode is stored in the file");
+    }
+
+    /// The read-back is load-bearing: a database that cannot run WAL answers
+    /// its old mode, and that is refused. An in-memory database is one; a file
+    /// is the control.
+    #[tokio::test]
+    async fn a_database_that_cannot_run_wal_is_refused_by_name() {
+        let memory = crate::db::Connection::open_in_memory()
+            .await
+            .expect("memory");
+        let refused = memory.with_conn(migrate::enable_wal).await;
+        assert!(
+            matches!(
+                &refused,
+                Err(SettingsError::WriteAheadLogUnavailable { observed }) if observed == "memory"
+            ),
+            "{refused:?}"
+        );
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = crate::db::Connection::open(dir.path().join("settings.db"))
+            .await
+            .expect("file");
+        file.with_conn(migrate::enable_wal)
+            .await
+            .expect("a file takes WAL");
+    }
+
+    /// The property WAL is here for: a rival holding `settings.db`'s strongest
+    /// lock mid-write never holds up a read. The read answers at once with the
+    /// last committed value, and sees the rival's value once it commits.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_read_answers_at_once_while_a_rival_holds_an_exclusive_write() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let db = SettingsDb::open(&path).await.expect("open");
+        db.setting_set("k", &serde_json::json!(1))
+            .await
+            .expect("seed");
+        let rival = rusqlite::Connection::open(path.as_std_path()).expect("rival");
+        rival
+            .execute_batch("BEGIN EXCLUSIVE; UPDATE settings SET value = '2' WHERE key = 'k'")
+            .expect("the rival writes under its exclusive lock");
+
+        let started = std::time::Instant::now();
+        let read = tokio::time::timeout(std::time::Duration::from_secs(5), db.setting_get("k"))
+            .await
+            .expect("the read must not hang");
+        let took = started.elapsed();
+        assert_eq!(
+            read.expect("read").map(|e| e.value),
+            Some(serde_json::json!(1)),
+            "the last committed value"
+        );
+        assert!(
+            took < std::time::Duration::from_millis(500),
+            "the read waited {took:?} on the rival's write"
+        );
+
+        rival.execute_batch("COMMIT").expect("the rival commits");
+        assert_eq!(
+            db.setting_get("k").await.expect("read").map(|e| e.value),
+            Some(serde_json::json!(2)),
+            "the rival's commit is seen"
+        );
+    }
+
+    /// A token sample a rival's lock refuses for the whole budget is the typed
+    /// eight-attempt exhaustion, never a backend fault. Made real on a
+    /// rollback-journal file, where a rival's EXCLUSIVE refuses readers; the
+    /// control read on a third connection proves the refusal is the lock.
+    #[tokio::test]
+    async fn change_token_under_a_held_exclusive_lock_exhausts_the_shared_budget() {
+        use rusqlite::{ErrorCode, TransactionBehavior};
+
+        let (dir, db, _other) = crate::retry::contention::open_rollback_journal_pair().await;
+        db.conn()
+            .busy_timeout(std::time::Duration::ZERO)
+            .await
+            .expect("no driver lock wait");
+        db.change_token().await.expect("unlocked token control");
+        let path = dir.path().join("settings.db");
+        let mut holder = rusqlite::Connection::open(&path).expect("lock holder");
+        holder
+            .busy_timeout(std::time::Duration::ZERO)
+            .expect("no holder wait");
+        let control = rusqlite::Connection::open(&path).expect("reader control");
+        control
+            .busy_timeout(std::time::Duration::ZERO)
+            .expect("no control wait");
+        let count = |conn: &rusqlite::Connection| {
+            conn.query_row("SELECT count(*) FROM sqlite_schema", [], |row| {
+                row.get::<_, i64>(0)
+            })
+        };
+        count(&control).expect("control reader succeeds before the lock");
+
+        let transaction = holder
+            .transaction_with_behavior(TransactionBehavior::Exclusive)
+            .expect("hold BEGIN EXCLUSIVE until the token sample completes");
+        let refusal = count(&control).expect_err("the held lock must refuse another reader");
+        assert!(
+            matches!(
+                &refusal,
+                rusqlite::Error::SqliteFailure(code, _)
+                    if matches!(code.code, ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
+            ),
+            "the control must fail from lock contention, got {refusal:?}"
+        );
+
+        let outcome = db.change_token().await;
+        transaction.rollback().expect("release the lock");
+        db.change_token()
+            .await
+            .expect("token works after lock release");
+        assert!(
+            matches!(
+                outcome,
+                Err(SettingsError::LockRetryExhausted {
+                    attempts: 8,
+                    primary_code: 5 | 6,
+                })
+            ),
+            "{outcome:?}"
+        );
+    }
+
     #[tokio::test]
     async fn change_token_retries_after_an_actual_refusal_and_samples_the_released_commit() {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicU32, Ordering};
 
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path =
-            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
-        let db = SettingsDb::open(&path).await.expect("open settings");
+        // A rollback-journal file: in the WAL every open sets, a writer never
+        // refuses this read, so only this file makes the refusal real.
+        let (dir, db, _other) = crate::retry::contention::open_rollback_journal_pair().await;
         db.conn()
             .busy_timeout(std::time::Duration::ZERO)
             .await
             .expect("no driver lock wait");
-        let holder = rusqlite::Connection::open(path.as_std_path()).expect("independent holder");
+        let holder =
+            rusqlite::Connection::open(dir.path().join("settings.db")).expect("independent holder");
         holder
             .busy_timeout(std::time::Duration::ZERO)
             .expect("no holder lock wait");

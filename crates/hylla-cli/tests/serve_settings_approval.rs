@@ -792,6 +792,23 @@ impl Segments {
         self.last = now;
     }
 
+    /// Laps `name`, then answers its value, or fails naming the call, its
+    /// error and every segment so far. A call that gave up under a lock is
+    /// the same red as one that waited too long, and must name itself as
+    /// plainly.
+    fn settle<T, E: std::fmt::Debug>(
+        &mut self,
+        name: &'static str,
+        outcome: Result<T, E>,
+        work: &hylla_work::WorkGraph,
+    ) -> T {
+        self.lap(name);
+        match outcome {
+            Ok(value) => value,
+            Err(error) => panic!("{name} failed: {error:?}\n{}", self.report(work)),
+        }
+    }
+
     /// Every call's time, the ones over the bound marked, and the work.db
     /// handle's reader gate, queue and operation time over this read.
     fn report(&self, work: &hylla_work::WorkGraph) -> String {
@@ -1177,6 +1194,131 @@ async fn while_work_db_is_held_every_board_read_shows_the_decision_and_none_wait
     // Read as before, and caught up once: one answer, as the overlay showed.
     let (answers, _, _) = on_board(&fixture, &request).await;
     assert_eq!(answers.len(), 1, "{answers:?}");
+    serve.finish();
+}
+
+/// How long a rival holds `settings.db`'s strongest lock in the test below:
+/// longer than [`READ_BOUND`], so a read that waited for its commit is caught.
+const SETTINGS_HELD: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Another process opens a write on `settings.db` with `BEGIN EXCLUSIVE`, the
+/// strongest lock a connection can take, and holds it past the read bound.
+/// Every board read, on the desktop's and phone's handles and the agent's
+/// serve, still answers at once and before the rival commits: a settings
+/// writer never stalls the board. The rival then commits as usual.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_board_read_never_waits_on_a_settings_db_writer() {
+    let (sink, _pushes) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
+    let fixture = Fixture::new(&sink);
+    let settings = fixture.settings().await;
+    let mut serve = Serve::spawn(fixture.path());
+    let request = waiting(&serve.call(
+        "hylla_settings_attachment_limits_set",
+        json!({"max_bytes": 6_500_000}),
+    ));
+    let (_, waiting_column, _) = on_board(&fixture, &request).await;
+    let work = work_graph(fixture.path()).await;
+
+    let (held_tx, held_rx) = std::sync::mpsc::channel();
+    let committed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let rival = {
+        let path = fixture.path().join("settings.db");
+        let committed = std::sync::Arc::clone(&committed);
+        std::thread::spawn(move || {
+            let conn = rusqlite::Connection::open(&path).expect("open settings.db");
+            conn.busy_timeout(std::time::Duration::from_secs(1))
+                .expect("busy timeout");
+            conn.execute_batch(
+                "BEGIN EXCLUSIVE; \
+                 UPDATE settings SET value = value WHERE key = 'board.channel'",
+            )
+            .expect("take settings.db's exclusive lock and write under it");
+            held_tx.send(()).expect("tell the reader");
+            std::thread::sleep(SETTINGS_HELD);
+            conn.execute_batch("COMMIT").expect("the rival commits");
+            committed.store(true, std::sync::atomic::Ordering::SeqCst);
+        })
+    };
+    held_rx.recv().expect("the rival holds the lock");
+    let held_at = std::time::Instant::now();
+
+    // Each call's outcome is held until its lap is taken, so a call that gives
+    // up under the lock fails naming itself with the segments report.
+    let mut segments = Segments::new(&work);
+    let now = hylla_fe_api::work_board::kanban_card_now(&work, &settings, &request.card).await;
+    let card = segments
+        .settle("fe kanban_card_now", now, &work)
+        .free_card
+        .expect("a board card");
+    let (answers, column, _) = shown(&card, &request);
+    assert_eq!(
+        (answers.len(), column.as_str()),
+        (0, waiting_column.as_str())
+    );
+    let board = hylla_fe_api::work_board::kanban_board(&work, &settings, None).await;
+    let board = segments.settle("fe kanban_board", board, &work);
+    assert!(board.free_cards.iter().any(|c| c.id == request.card));
+    let since = hylla_fe_api::board_sync::kanban_board_since(
+        &work,
+        &settings,
+        None,
+        &hylla_fe_api::KanbanBoardSinceRequest {
+            since: 0,
+            store_id: None,
+            held: hylla_fe_api::KanbanBoardHeld::default(),
+        },
+    )
+    .await;
+    let since = segments.settle("fe kanban_board_since whole", since, &work);
+    assert!(since.free_cards.iter().any(|c| c.id == request.card));
+    let mark = hylla_fe_api::work_board::kanban_board_mark(&work, &settings).await;
+    segments.settle("fe kanban_board_mark", mark, &work);
+    let found = hylla_fe_api::board_search::board_search(
+        &work,
+        &settings,
+        None,
+        hylla_work::BoardSearchRequest::default(),
+    )
+    .await;
+    let found = segments.settle("fe board_search", found, &work);
+    assert!(found.cards.iter().any(|c| c.id.as_str() == request.card));
+    let agent_search = serve.call("hylla_board_search", json!({"states": ["waiting"]}));
+    segments.lap("serve hylla_board_search waiting");
+    assert!(
+        agent_search["result"]["structuredContent"]["cards"]
+            .as_array()
+            .is_some_and(|cards| cards
+                .iter()
+                .any(|c| c["card_id"] == request.body["card_id"])),
+        "the agent's search finds it waiting: {agent_search}\n{}",
+        segments.report(&work),
+    );
+    let agent = serve.call(
+        "hylla_card_get",
+        json!({"card_id": request.body["card_id"]}),
+    );
+    segments.lap("serve hylla_card_get");
+    assert_eq!(
+        agent["result"]["structuredContent"]["column"],
+        json!(waiting_column),
+        "{agent}\n{}",
+        segments.report(&work),
+    );
+    let took = held_at.elapsed();
+    let rival_done = committed.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        took < READ_BOUND && !rival_done,
+        "the board read took {took:?} under settings.db's held lock (rival committed first: \
+         {rival_done})\n{}",
+        segments.report(&work),
+    );
+    rival.join().expect("the rival");
+    assert!(committed.load(std::sync::atomic::Ordering::SeqCst));
+    eprintln!(
+        "the board read under the held lock took {took:?}:\n{}",
+        segments.report(&work)
+    );
     serve.finish();
 }
 

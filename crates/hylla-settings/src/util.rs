@@ -153,7 +153,7 @@ mod tests {
 
     use crate::retry::LOCK_RETRY_MAX_ATTEMPTS;
     use crate::retry::contention::{
-        hold_exclusive_lock_forever, open_contending_pair, release_write_lock,
+        hold_exclusive_lock_forever, open_rollback_journal_pair, release_write_lock,
     };
     use crate::{SettingsDb, SettingsError};
 
@@ -185,7 +185,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn list_reads_exhaust_the_shared_cap_under_a_held_exclusive_lock() {
         for limit in LIMITS {
-            let (_dir, holder, contender) = open_contending_pair().await;
+            let (_dir, holder, contender) = open_rollback_journal_pair().await;
             seed_profiles(&holder).await;
             hold_exclusive_lock_forever(&holder).await;
 
@@ -236,7 +236,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn list_reads_return_their_rows_once_a_real_lock_clears_inside_the_budget() {
         for limit in LIMITS {
-            let (_dir, holder, contender) = open_contending_pair().await;
+            let (_dir, holder, contender) = open_rollback_journal_pair().await;
             let seeded = seed_profiles(&holder).await;
             assert!(seeded > 1, "the truncation arm needs more than one row");
             hold_exclusive_lock_forever(&holder).await;

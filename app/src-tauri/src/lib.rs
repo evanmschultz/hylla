@@ -5333,6 +5333,21 @@ mod phone_link_host_tests {
         (host_on(db, dir).await, path)
     }
 
+    /// [`disk_host`] on a settings.db left in the rollback journal. WAL readers
+    /// do not block on a rival's lock; this path is reached by any lock error,
+    /// so the test forces one.
+    async fn rollback_journal_disk_host(
+        dir: &Path,
+        row: &PhoneLink,
+    ) -> (Arc<Host>, camino::Utf8PathBuf) {
+        let path = utf8(&dir.join("settings.db"));
+        let db = SettingsDb::open_rollback_journal_with_lock_budget(&path, shipped_lock_budget())
+            .await
+            .expect("settings.db");
+        db.phone_link_set(row).await.expect("a valid row");
+        (host_on(db, dir).await, path)
+    }
+
     fn watching(host: &Arc<Host>) -> tokio::task::JoinHandle<()> {
         let host = host.clone();
         tokio::spawn(async move { watch_expiry(&host, |_| {}).await })
@@ -5409,7 +5424,7 @@ mod phone_link_host_tests {
         let _fresh = crate::modules::remote::testing::fresh();
         let dir = tempfile::tempdir().expect("a temp dir");
         let port = free_port();
-        let (host, path) = disk_host(dir.path(), Some(&polled(true, port, 50))).await;
+        let (host, path) = rollback_journal_disk_host(dir.path(), &polled(true, port, 50)).await;
         let watcher = watching(&host);
         let mut phone = paired_phone(&host).await;
 
@@ -5426,7 +5441,7 @@ mod phone_link_host_tests {
         let _fresh = crate::modules::remote::testing::fresh();
         let dir = tempfile::tempdir().expect("a temp dir");
         let port = free_port();
-        let (host, path) = disk_host(dir.path(), Some(&polled(true, port, 50))).await;
+        let (host, path) = rollback_journal_disk_host(dir.path(), &polled(true, port, 50)).await;
         let watcher = watching(&host);
         let mut phone = paired_phone(&host).await;
 
