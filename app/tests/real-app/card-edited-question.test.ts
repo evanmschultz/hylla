@@ -166,6 +166,16 @@ for (const blank of [false, true]) {
         await wd.until("the edited card detail", () =>
           wd.find('[data-testid="kanban-card-detail"]'),
         );
+        // The card folds its parts once its thread loads, so a Details read
+        // before that may fold again. Card
+        // card-detail-fold-flash-before-thread-loads-2026-11-09.
+        await wd.until("the card's thread loaded", async () =>
+          (await wd.run<boolean>(
+            `return document.querySelector('[data-testid="kanban-card-detail"]')?.getAttribute('data-thread-loaded') === 'true';`,
+          ))
+            ? true
+            : null,
+        );
         if (!blank) {
           await wd.until("the card details open", async () => {
             const expanded = await wd.find('button[aria-label="Hide details"]');

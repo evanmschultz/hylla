@@ -1127,6 +1127,7 @@ mod tests {
         let added = [
             "hylla_board_delivery_settings_get",
             "hylla_board_delivery_settings_set",
+            "hylla_board_columns",
         ]
         .map(|c| before_this.remove(c));
         assert_eq!(
@@ -1137,7 +1138,7 @@ mod tests {
                 added,
                 sets.contains(&before_this),
             ),
-            (21, 21, true, [true; 2], true)
+            (21, 21, true, [true; 3], true)
         );
     }
 

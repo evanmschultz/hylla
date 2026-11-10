@@ -1,0 +1,106 @@
+/* The app's reset clears every element's padding and border, and the platform
+ * spaces a formula's table rows and columns by padding on each cell (MathML
+ * Core) and draws an array's `|` and `\hline` rules as borders. Without them
+ * the rows of a matrix touch and an augmented matrix loses its rules. Math
+ * takes back the platform's own padding and borders. */
+math * {
+  padding: revert;
+  border: revert;
+}
+
+/* KaTeX asks for no space between the columns of `aligned` and `gathered`,
+ * so `a &= b` reads as one line. The platform ignores that attribute. */
+mtable[columnspacing="0em"] > mtr > mtd {
+  padding-inline: 0;
+}
+
+/* The platform also ignores KaTeX's `columnalign` and centres every cell, so
+ * the `=` signs of `aligned` and the conditions of `cases` drift apart. These
+ * are the alignments KaTeX writes for them; matrices are centred already.
+ * A numbered `align` row also holds empty cells for its number, which take
+ * no part in the columns KaTeX names. */
+mtable[columnalign^="right left"]
+  > mtr
+  > mtd:nth-child(odd of :not(.mtr-glue, .mml-eqn-num)) {
+  text-align: right;
+}
+mtable[columnalign^="right left"]
+  > mtr
+  > mtd:nth-child(even of :not(.mtr-glue, .mml-eqn-num)),
+mtable[columnalign="left left"] > mtr > mtd {
+  text-align: left;
+}
+
+/* A formula that does not fit its box shows that it scrolls, on every
+ * platform: a drawn scrollbar, which overlay scrollbars would hide until the
+ * reader scrolls, and a fade on each side with more to see. The app hides
+ * native scrollbars everywhere else, so these rules take them back here. */
+[data-math-block] {
+  scrollbar-width: auto;
+  --math-bar: 0.5rem;
+  --math-fade: 2rem;
+  --math-bar-x: linear-gradient(transparent, transparent);
+  --math-bar-y: linear-gradient(transparent, transparent);
+  --math-fade-x: linear-gradient(black, black);
+  --math-fade-y: linear-gradient(black, black);
+}
+[data-math-block]::-webkit-scrollbar {
+  display: block;
+  width: var(--math-bar);
+  height: var(--math-bar);
+}
+[data-math-block]::-webkit-scrollbar-track {
+  background: var(--muted);
+}
+[data-math-block]::-webkit-scrollbar-thumb {
+  background: var(--muted-foreground);
+}
+[data-math-block]::-webkit-scrollbar-corner {
+  background: var(--muted);
+}
+
+/* The fade never covers a scrollbar, so each bar's strip stays whole. */
+[data-math-block][data-overflow~="x"] {
+  --math-bar-x: linear-gradient(black, black);
+}
+[data-math-block][data-overflow~="y"] {
+  --math-bar-y: linear-gradient(black, black);
+}
+[data-math-block][data-more~="x"] {
+  --math-fade-x: linear-gradient(
+    to right,
+    black calc(100% - var(--math-fade)),
+    transparent
+  );
+}
+[data-math-block][data-more~="y"] {
+  --math-fade-y: linear-gradient(
+    to bottom,
+    black calc(100% - var(--math-fade)),
+    transparent
+  );
+}
+[data-math-block]:is([data-more~="x"], [data-more~="y"]) {
+  mask-image:
+    var(--math-bar-y), var(--math-bar-x), var(--math-fade-x),
+    var(--math-fade-y);
+  mask-size:
+    var(--math-bar) 100%,
+    100% var(--math-bar),
+    100% 100%,
+    100% 100%;
+  mask-position:
+    right top,
+    left bottom,
+    left top,
+    left top;
+  mask-repeat: no-repeat;
+  mask-composite: add, add, intersect, add;
+}
+
+/* A mask hides everything outside the box, and the focus ring is drawn just
+ * outside it. While the keyboard is on a formula, its ring and its drawn
+ * scrollbar say that it scrolls, so the fade steps aside. */
+[data-math-block]:focus-visible {
+  mask-image: none;
+}

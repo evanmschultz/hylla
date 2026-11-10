@@ -61,8 +61,14 @@ export async function refreshRoutes(client: RpcClient): Promise<void> {
   await invoke("link_repin", { addrs });
 }
 
-/** A live link, and which of the desktop's networks it runs over. */
-export type DesktopClient = RpcClient & { readonly route: LinkRoute | null };
+/**
+ * A live link, which of the desktop's networks it runs over, and the way to end
+ * it when it has stopped answering and a sealed close would only wait on it too.
+ */
+export type DesktopClient = RpcClient & {
+  readonly route: LinkRoute | null;
+  abandon(): void;
+};
 
 /**
  * Opens the pinned desktop's `/rpc` over the native sealed link. The handshake
@@ -101,7 +107,10 @@ export function dialDesktop(options: DialOptions = {}): Promise<DesktopClient> {
         resolve(
           Object.assign(
             createRpcClient(socket, { maxFrame, acceptSplits: true }),
-            { route: socket.route ?? null },
+            {
+              route: socket.route ?? null,
+              abandon: () => socket.abandon?.(),
+            },
           ),
         );
       } catch (e) {

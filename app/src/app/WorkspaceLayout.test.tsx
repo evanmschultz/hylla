@@ -217,6 +217,21 @@ describe("WorkspaceLayout", () => {
     expect(panels[2]?.contains(screen.getByText("a.txt"))).toBe(true);
   });
 
+  it("swapping sides moves each sidebar without drawing its content anew", () => {
+    stubViewport(false);
+    const { container, rerender } = render(
+      <Harness onDockedToggle={() => {}} primarySide="left" />,
+    );
+    const files = screen.getByText("a.txt");
+    const hylla = screen.getByText("Hylla");
+    rerender(<Harness onDockedToggle={() => {}} primarySide="right" />);
+    const panels = container.querySelectorAll('[data-slot="resizable-panel"]');
+    expect(panels[0]?.contains(screen.getByText("Hylla"))).toBe(true);
+    expect(panels[2]?.contains(screen.getByText("a.txt"))).toBe(true);
+    expect(screen.getByText("a.txt")).toBe(files);
+    expect(screen.getByText("Hylla")).toBe(hylla);
+  });
+
   it("crossing the breakpoint keeps the workspace mounted", () => {
     phoneBuild();
     const resize = stubViewport(false);
