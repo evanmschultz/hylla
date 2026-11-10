@@ -182,21 +182,31 @@ export function shownLinks(wd: WebDriver): Promise<string[]> {
 }
 
 /** The links kept on this device for `host`'s drafts, as `[key, card id]`. */
-export function keptLinks(
+export async function keptLinks(
   wd: WebDriver,
   host: string,
 ): Promise<[string, string][]> {
-  return wd.run<[string, string][]>(
-    `const out = [];
-     for (let i = 0; i < localStorage.length; i++) {
-       const k = localStorage.key(i);
-       if (!k.startsWith("hylla:field-draft:board-links:") || !k.includes(arguments[0])) continue;
-       const v = localStorage.getItem(k);
-       if (!v) continue;
-       for (const l of JSON.parse(v)) out.push([l.key, l.target.id ?? ""]);
-     }
-     return out;`,
-    // The card's own key: the storage key holds the id percent-encoded.
-    host.split("/").pop(),
-  );
+  const read = await wd.invoke("hylla_recovery_load");
+  if (!("ok" in read)) {
+    throw new Error(`recovery_load: ${JSON.stringify(read)}`);
+  }
+  const loaded = read.ok as {
+    records: { key: string; body: { links?: string } }[];
+    unreadable: unknown[];
+  };
+  if (!Array.isArray(loaded.records) || !Array.isArray(loaded.unreadable)) {
+    throw new Error(`malformed recovery_load: ${JSON.stringify(loaded)}`);
+  }
+  if (loaded.unreadable.length > 0) {
+    throw new Error(
+      `unreadable recovery records: ${JSON.stringify(loaded.unreadable)}`,
+    );
+  }
+  const key = `comment/${encodeURIComponent(host)}`;
+  const records = loaded.records.filter((record) => record.key === key);
+  if (records.length > 1) throw new Error(`duplicate recovery record: ${key}`);
+  const raw = records[0]?.body.links;
+  if (!raw) return [];
+  const links = JSON.parse(raw) as { key: string; target: { id?: string } }[];
+  return links.map((link) => [link.key, link.target.id ?? ""]);
 }

@@ -3217,12 +3217,11 @@ GATE_FAILURES=''
             .split(" | ")
             .find(|term| term.starts_with("binary(real_app_board_specs)"))
             .expect("the board suite's term");
-        for skipped in ["real_app_quit_at_once_keeps_a_burst_of_stored_writes"] {
-            assert!(
-                board.contains(&format!(" & not test(={skipped})")),
-                "a declared skip the tier would still run: {skipped}; {board}"
-            );
-        }
+        let skipped = "real_app_quit_at_once_keeps_a_burst_of_stored_writes";
+        assert!(
+            board.contains(&format!(" & not test(={skipped})")),
+            "a declared skip the tier would still run: {skipped}; {board}"
+        );
         assert!(
             !board.contains("real_app_quit_at_once_keeps_a_draft_box_on_this_device"),
             "the recovery-store quit proof must run: {board}"
