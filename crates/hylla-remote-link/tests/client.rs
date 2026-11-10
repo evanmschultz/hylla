@@ -8,7 +8,9 @@ use hylla_remote_link::client::{ClientError, PinnedDesktop, SealedClient};
 use hylla_remote_link::handshake::{Mode, PSK_LEN, StaticKeypair};
 use hylla_remote_link::pacing::KeystrokePolicy;
 use hylla_remote_link::record::{Inbound, LinkBounds, RecordBuckets};
-use hylla_remote_link::test_responder::{InProcessDesktop, REJECT_CODE, REJECT_REASON};
+use hylla_remote_link::test_responder::{
+    Admitted, InProcessDesktop, PhoneRecord, REJECT_CODE, REJECT_REASON,
+};
 use tokio::net::TcpListener;
 
 const PATH: &str = "/term";
@@ -411,5 +413,115 @@ async fn when_no_address_answers_each_is_reported_with_its_own_error() {
             (first, std::io::ErrorKind::ConnectionRefused),
             (second, std::io::ErrorKind::ConnectionRefused),
         ]
+    );
+}
+
+/// The whole of a close gets this much, as the desktop declares it.
+const CLOSE_BUDGET: Duration = Duration::from_secs(3);
+/// Far past [`CLOSE_BUDGET`], so a close that reached its bound is told from one with no bound.
+const CLOSE_WITHIN: Duration = Duration::from_secs(15);
+/// Chaff leaves every tick, so a socket queue unchanged for this long has no room left.
+/// Timing-based: nothing reports the client's write as blocked.
+const CHAFF_SETTLED: Duration = Duration::from_secs(3);
+/// How long the chaff may take to fill the socket before the setup fails.
+const CHAFF_FILL_CAP: Duration = Duration::from_secs(60);
+
+/// One whole-bucket record each millisecond for an hour after one paced frame.
+fn chaffing_bounds() -> LinkBounds {
+    let bounds = declared_bounds();
+    LinkBounds {
+        handshake_timeout: CLOSE_BUDGET,
+        keystrokes: KeystrokePolicy::from_millis(1, 3_600_000, 3_600_000, 40_009, &bounds.buckets)
+            .expect("policy"),
+        ..bounds
+    }
+}
+
+/// An admitted client, one paced frame sent, its chaff tail running. Returns the desktop too,
+/// because its listener and handles stay alive only with it.
+async fn chaffing_client() -> (SealedClient, Admitted, InProcessDesktop) {
+    let mut desktop = InProcessDesktop::start(PATH, chaffing_bounds(), Some(PSK)).await;
+    let phone = StaticKeypair::generate().expect("phone key");
+    let client = SealedClient::pair(&desktop.link(*desktop.public(), PSK), &phone, "phone", PATH)
+        .await
+        .expect("pair");
+    let seen = desktop.next_admitted().await;
+    (client, seen, desktop)
+}
+
+/// A peer that stopped reading and a socket filled by chaff, so the next write cannot finish.
+/// `recv` writes that chaff, and it is the one call documented safe to cancel.
+async fn chaff_stalled_client() -> (SealedClient, Admitted, InProcessDesktop) {
+    let (mut client, seen, desktop) = chaffing_client().await;
+    seen.link.stop_reading().await;
+    client.send(b"one paced frame").await.expect("paced frame");
+    let started = std::time::Instant::now();
+    let mut queued = 0;
+    let mut grew_at = started;
+    loop {
+        if let Ok(record) = tokio::time::timeout(Duration::from_millis(100), client.recv()).await {
+            panic!("setup: the silent desktop produced {record:?}");
+        }
+        let unread = seen.link.unread_bytes().await;
+        if unread > queued {
+            queued = unread;
+            grew_at = std::time::Instant::now();
+        } else if queued > 0 && grew_at.elapsed() >= CHAFF_SETTLED {
+            return (client, seen, desktop);
+        }
+        assert!(
+            started.elapsed() < CHAFF_FILL_CAP,
+            "setup: chaff did not fill the socket in {CHAFF_FILL_CAP:?}: {queued} bytes queued"
+        );
+    }
+}
+
+/// Link forget and a superseding open leave a close to run on its own, so nothing else can end
+/// one a peer holds in its write. The desktop reads again only after the close returned, so this
+/// close cannot have been freed by its peer.
+#[tokio::test]
+async fn a_close_into_a_filled_socket_gives_up_at_the_declared_bound_and_ends_the_socket() {
+    let (client, mut seen, _desktop) = chaff_stalled_client().await;
+
+    let closed = tokio::time::timeout(CLOSE_WITHIN, client.close(1000, "done"))
+        .await
+        .unwrap_or_else(|_| panic!("close was still stuck after {CLOSE_WITHIN:?}"));
+
+    match closed {
+        Err(ClientError::HandshakeTimeout(bound)) => assert_eq!(bound, CLOSE_BUDGET),
+        other => panic!("expected HandshakeTimeout, got {other:?}"),
+    }
+    seen.link.read_again();
+    let mut frames = 0;
+    loop {
+        match seen.link.next_within(CLOSE_WITHIN).await {
+            PhoneRecord::Inbound(Inbound::Frame(_)) => frames += 1,
+            PhoneRecord::Inbound(close) => panic!("setup: the close never stalled: {close:?}"),
+            PhoneRecord::Ended => break,
+            PhoneRecord::Silent => panic!("the socket outlived its close by {CLOSE_WITHIN:?}"),
+        }
+    }
+    assert_eq!(frames, 1, "the one paced frame did not arrive alone");
+}
+
+/// The same bound and the same chaff with the desktop reading: the budget costs a healthy close
+/// nothing. `Ok` means the closing handshake finished, and the desktop finds the sealed CLOSE.
+#[tokio::test]
+async fn a_healthy_close_under_the_same_bound_seals_and_completes_its_handshake() {
+    let (mut client, mut seen, _desktop) = chaffing_client().await;
+    client.send(b"one paced frame").await.expect("paced frame");
+
+    client.close(1000, "done").await.expect("close");
+
+    assert_eq!(
+        seen.link.next().await,
+        Some(Inbound::Frame(b"one paced frame".to_vec()))
+    );
+    assert_eq!(
+        seen.link.next().await,
+        Some(Inbound::Close {
+            code: 1000,
+            reason: "done".to_owned(),
+        })
     );
 }

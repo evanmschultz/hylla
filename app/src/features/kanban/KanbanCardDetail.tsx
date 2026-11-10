@@ -244,6 +244,7 @@ import { othersCommentsOn } from "./seen";
 import { type SendContent, sameSendContent, useSendKeys } from "./sendKeys";
 import { leavesTooLittleRoom, useCardHeader } from "./useCardHeader";
 import { WritesOffNote } from "./WritesOff";
+import { WrittenTime } from "./WrittenTime";
 
 /** Either card the board shows. */
 export type DetailCard = KanbanCard | KanbanFreeCard;
@@ -496,6 +497,7 @@ function Entry({
                 of={what}
               />
             )}
+            <WrittenTime at={entry.sent_at} />
             <EntryDetails item={entry} what={detailsWhat(entry, kind)} />
           </>
         }
@@ -1606,6 +1608,14 @@ function QuestionItem({
   // An open question is what the card waits on, so it shows with its Reply;
   // an answered one folds to its line, unless a push named it (DL-613).
   const [folded, setFolded] = useState(!open && !linked);
+  // Unfolded in the same render that names it: the card moves focus to a
+  // linked answer as that render lands, and a browser focuses nothing a
+  // hidden fold holds.
+  const [wasLinked, setWasLinked] = useState(linked);
+  if (linked !== wasLinked) {
+    setWasLinked(linked);
+    if (linked) setFolded(false);
+  }
   const bodyId = useId();
   // Only where its Markdown shows differently is there anything to switch.
   const switchToRaw = rendersDifferently(
@@ -1715,6 +1725,7 @@ function QuestionItem({
         controls={
           <>
             {!folded && detail === null && headline !== null && switchToRaw}
+            <WrittenTime at={question.sent_at} />
             <EntryDetails
               item={question}
               what={detailsWhat({ ...question, kind: "question" })}
@@ -3630,6 +3641,7 @@ export function KanbanCardDetail({
     }
   }, [card?.id, recipientsVersion]);
   const titleId = useId();
+  const titleTypingField = useRef<HTMLElement | null>(null);
   const detailsId = useId();
   const writesOffId = useId();
   // Keyed by card: a message belongs to the card it was sent from.
@@ -4309,10 +4321,35 @@ export function KanbanCardDetail({
         data-card-head-toggle=""
         aria-expanded={!head.hidden}
         aria-controls={`${detailsId} ${detailsId}-routing`}
-        // A press never takes focus: text being typed keeps the keyboard.
-        onMouseDown={(e) => e.preventDefault()}
-        onClick={head.hidden ? head.show : head.hide}
-        className={`block min-h-11 w-full cursor-pointer rounded-md py-2 text-left outline-none focus-visible:outline-2 focus-visible:outline-ring ${
+        onMouseDown={(e) => {
+          if (e.button !== 0) return;
+          const active = e.currentTarget.ownerDocument.activeElement;
+          titleTypingField.current =
+            active instanceof HTMLElement && active.matches(FIELD)
+              ? active
+              : null;
+          // The header's focus guard must not cancel native text selection.
+          e.stopPropagation();
+        }}
+        onClick={(e) => {
+          const field = titleTypingField.current;
+          titleTypingField.current = null;
+          if (e.detail > 0) {
+            const selection = e.currentTarget.ownerDocument.getSelection();
+            if (
+              selection !== null &&
+              !selection.isCollapsed &&
+              selection.anchorNode !== null &&
+              e.currentTarget.contains(selection.anchorNode)
+            )
+              return;
+            // Only a plain press returns to typing; a selection stays selected.
+            if (field?.isConnected) field.focus({ preventScroll: true });
+          }
+          if (head.hidden) head.show();
+          else head.hide();
+        }}
+        className={`block min-h-11 w-full cursor-pointer select-text rounded-md py-2 text-left outline-none focus-visible:outline-2 focus-visible:outline-ring ${
           head.hidden ? "truncate" : "break-words"
         }`}
       >
@@ -4761,6 +4798,7 @@ export function KanbanCardDetail({
                 >
                   Made by {card.author}
                 </p>
+                <WrittenTime at={isBoardCard(card) ? card.sent_at : null} />
                 <EntryDetails
                   item={card}
                   what={detailsWhat({ ...card, kind: "card" })}
@@ -4825,7 +4863,10 @@ export function KanbanCardDetail({
                         question={q}
                         index={i}
                         questions={card.questions}
-                        linked={q.id === focusQuestionId}
+                        linked={
+                          q.id === focusQuestionId ||
+                          q.answers.some((a) => a.id === focusQuestionId)
+                        }
                         sent={sent[q.id] ?? null}
                         replying={q.id === replyTo?.id}
                         onReply={() => pick(q.id)}

@@ -384,9 +384,12 @@ unsafe fn put_on_private(items: &[Retained<AnyObject>]) -> serde_json::Value {
     pasteboard_state(private)
 }
 
-/// What the private pasteboard holds, whether both clipboard names lead to it,
-/// and the system clipboard's change count, which a test compares before and
-/// after to prove nothing was written there.
+/// What the private pasteboard holds and whether both clipboard names lead to
+/// it.
+///
+/// No system clipboard counter is reported. It moves when the person using this
+/// Mac copies something, so a test comparing it fails for a reason that has
+/// nothing to do with the app.
 ///
 /// # Safety
 /// Main thread only.
@@ -403,7 +406,6 @@ unsafe fn pasteboard_state(private: &PrivatePasteboard) -> serde_json::Value {
     } else {
         (*types).iter().map(|t| t.to_string()).collect()
     };
-    let system_change_count: isize = msg_send![&*private.system, changeCount];
     // How macOS would answer a programmatic read of the system clipboard
     // (`NSPasteboardAccessBehavior`, macOS 15.4+), read without reading the
     // clipboard: whether the "Paste from Other Apps" alert applies here at all.
@@ -415,7 +417,6 @@ unsafe fn pasteboard_state(private: &PrivatePasteboard) -> serde_json::Value {
         "private": general == board && named == board,
         "text": if text.is_null() { None } else { Some((*text).to_string()) },
         "types": types,
-        "system_change_count": system_change_count,
         "system_access_behavior": system_access_behavior,
     })
 }
@@ -1043,7 +1044,7 @@ unsafe fn send_quit_event(reason: Option<&str>) -> serde_json::Value {
         None => None,
         Some(Ok(code)) => Some(u32::from_be_bytes(code)),
         Some(Err(_)) => {
-            return serde_json::json!({ "error": format!("{reason:?} is not a four-character code") })
+            return serde_json::json!({ "error": format!("{reason:?} is not a four-character code") });
         }
     };
     let target: *mut AnyObject = msg_send![descriptor, descriptorWithProcessIdentifier: pid];

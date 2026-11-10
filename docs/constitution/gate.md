@@ -89,12 +89,30 @@ target dir — they write no artefacts, and the guard lets them through. Machine
 ### Rust: cargo-mutants 27.1.0
 
 - Installed as a tool at `~/.cargo/bin/cargo-mutants`, **never in `Cargo.toml`**.
+- **Every run goes through the memory watchdog `hylla-mutant-watch`** (macOS only; card
+  mac-restart-mutant-memory-2026-11-03). Build it first:
+  `CARGO_TARGET_DIR=$GATE_TARGET cargo build -p xtask --bin hylla-mutant-watch`.
+  - Launch with `CARGO=$GATE_TARGET/debug/hylla-mutant-watch`, so every cargo call passes through it.
+  - Call `cargo-mutants mutants ...` directly, never `cargo mutants`: cargo sets `CARGO` to itself
+    for a subcommand, and the watchdog would be skipped.
+  - Test phases are watched: the whole tree's `phys_footprint`, sampled every 200 ms, is killed
+    past the cap. Every other phase passes straight through.
+  - The cap has ONE declared place: `<scratch root>/.hylla-mutant-cap.json`, key
+    `mutants_memory_cap_bytes` (bytes). It is its own file, never a key in
+    `.hylla-run-guards.json`: that file refuses unknown keys. No file or no key: 4 GiB per run. A
+    file that cannot be read or parsed, or a zero cap, refuses the run.
+  - A cap kill never reads as caught or as a pass. The watchdog holds the phase open until
+    cargo-mutants' own test timeout ends it: the outcome is `Timeout`, and the scenario log carries
+    `HYLLA MUTANT MEMORY CAP`.
+  - **Always pass `--timeout`**, so the hold has a declared bound. With none, the watchdog kills
+    itself after two hours.
 - Run on the lane's changed Rust. Keep its mutation target separate from the baseline target:
 
 ```bash
 git diff main > <scratchpad>/lane.diff
 CARGO_TARGET_DIR=<scratch root>/hylla-gate-lane-<job>-mutants \
-  cargo mutants --in-diff <scratchpad>/lane.diff -p <crate> --jobs 1 \
+  CARGO=$GATE_TARGET/debug/hylla-mutant-watch \
+  cargo-mutants mutants --in-diff <scratchpad>/lane.diff -p <crate> --jobs 1 --timeout 1800 \
   --output <scratch root>/hylla-mutants-<job>
 ```
 
@@ -114,7 +132,8 @@ CARGO_TARGET_DIR=<scratch root>/hylla-gate-lane-<job>-mutants \
 ```bash
 git diff --relative=app/src-tauri --output=<scratchpad>/tauri.diff <merge base> -- app/src-tauri
 cd app/src-tauri && git status --short && CARGO_TARGET_DIR=<scratch root>/hylla-gate-lane-<job>-mutants \
-  cargo mutants --in-place --in-diff <scratchpad>/tauri.diff \
+  CARGO=$GATE_TARGET/debug/hylla-mutant-watch \
+  cargo-mutants mutants --in-place --in-diff <scratchpad>/tauri.diff --timeout 1800 \
   --output <scratch root>/hylla-mutants-<job>-tauri && git status --short
 ```
 
@@ -264,9 +283,15 @@ vitest and Playwright each run with their own default. A caller sets none either
       refused connection) and for a poll that only the clock ended (`app/tests/real-app/webdriver.ts`).
     A wrong value after a stall is real: no report can tell it from a bug, so such a test is fixed
     to wait on what it checks.
-- Whether the recipe narrows a lane's e2e to its mapped specs (DL-602 item 1) is state: read
-  `xtask/src/gate_map.rs` and the recipe below. Until it does, whoever runs the gate narrows by hand
-  and names it in the result.
+- The map narrows a spec-only change (DL-602 item 1). When every e2e cause is a top-level
+  `app/tests/e2e/*.spec.ts`, `ci-job changed` runs those specs and the settled-summary ledger spec.
+  The ledger spec lists every spec file, so it always joins.
+  - The specs run at desktop width, on both the WebKit and the Chromium desktop projects.
+  - `board-poll` runs in the quiet config. `board-send` also runs in the stale config.
+  - Any shared path runs the whole tier: a helper, a file in a folder under `app/tests/e2e/`, a
+    config, a setup file, front-end source, the devserver, or a path the map cannot place.
+  - The plan prints the specs as `GATE_E2E_SPECS`. The recipe's `GATE_HEAVY=e2e` and plain
+    `ci-job e2e` stay whole.
 - Every mapped e2e gate runs the warm-entry controls and expiry configs, locally and in hosted
   CI. They run whole, with no browser-project, spec-path or shard filter. The expiry check waits
   for the real **30-second** setup deadline; this cost is required, not an optional slow check.
@@ -610,7 +635,7 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # DL-591 item 3 asks that a front-end-only change run real-app and e2e on the base's prebuilt
 # binaries and compile no Rust. Nothing builds those shared binaries now, so both tiers always
 # build this checkout's backend: slower for such a change, and it tests this head's own backend.
-GATE_REALAPP_FILTER='test(real_app_files) | binary(real_app_terminals) | binary(real_app_type_look) | binary(real_app_terminal_drop) | binary(real_app_terminal_paste) | binary(real_app_card_drop) | binary(real_app_card_drop_entropy) | binary(real_app_board_control) | binary(real_app_board_specs) & not test(=seed_receipt_simulator_scene) & not test(=real_app_board_column_readiness_passes_against_the_real_desktop) & not test(=real_app_links_pass_against_the_real_desktop) & not test(=real_app_links_show_more_passes_against_the_real_desktop) | binary(real_app_settings_request) | binary(real_app_update_keeps_shells) | binary(real_app_every_quit_asks) | binary(real_app_exit_failure_visual) | binary(real_app_private_webkit_call) | binary(real_app_parked_frames)'
+GATE_REALAPP_FILTER='test(real_app_files) | binary(=real_app_card_text) | binary(real_app_terminals) | binary(real_app_type_look) | binary(real_app_terminal_drop) | binary(real_app_terminal_paste) | binary(real_app_card_drop) | binary(real_app_card_drop_entropy) | binary(real_app_board_control) | binary(real_app_board_specs) & not test(=seed_receipt_simulator_scene) & not test(=real_app_board_column_readiness_passes_against_the_real_desktop) & not test(=real_app_links_pass_against_the_real_desktop) & not test(=real_app_links_show_more_passes_against_the_real_desktop) | binary(real_app_settings_request) | binary(real_app_update_keeps_shells) | binary(real_app_every_quit_asks) | binary(real_app_exit_failure_visual) | binary(real_app_private_webkit_call) | binary(real_app_parked_frames)'
 if runs real-app; then
   export HYLLA_REALAPP_SHOT_DIR="${HYLLA_REALAPP_SHOT_DIR:-$GATE_ROOT/hylla-evidence-exit-failure/$GATE_NAME}"
   step real-app-evidence mkdir -p "$HYLLA_REALAPP_SHOT_DIR"
@@ -817,6 +842,16 @@ What the code cannot say for itself:
   names match it, so a rename changes what runs with no error. `ci-job lint` holds the name to a
   WebKit project of
   `app/playwright.config.ts`.
+  - Under `ci-job changed` with narrowed specs, the main line runs on two desktop-width
+    projects: `webkit-1280x800` and `desktop-1280x800` (Chromium). It adds one file filter per
+    listed spec, the settled-summary ledger spec included. Each project runs only the listed
+    files its own `testMatch` admits. If neither project admits any, Playwright fails with "No
+    tests found".
+  - `board-poll` never runs in the main config. It runs in `-c playwright.quiet.config.ts` on
+    `desktop-1280x800`. `board-send` also runs in `-c playwright.stale.config.ts` on
+    `desktop-1280x800`.
+  - A listed spec not on disk is named and dropped. The warm-entry configs run whole. The job
+    prints its narrowing first.
 - `e2e-full` is split into `E2E_FULL_SHARDS` hosted jobs, because the whole matrix on one 2-core
   runner does not fit in the 90-minute job limit. Each shard runs its part of every config
   (`--shard=<i>/<n>`, from `XTASK_CI_E2E_SHARD`); together they run every test. `e2e` is one

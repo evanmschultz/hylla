@@ -34,25 +34,13 @@ import {
   type Sent,
   sentTo,
 } from "./recipients";
+import { WrittenTime as When } from "./WrittenTime";
 
 const ICON: Readonly<Record<Delivery, IconSvgElement>> = {
   pending: Clock01Icon,
   delivered: Tick01Icon,
   received: TickDouble01Icon,
 };
-
-/** A recorded time in the reader's own zone and words. */
-function When({ at }: { at: string }): ReactElement {
-  const date = new Date(at);
-  // A time that does not parse is shown as recorded rather than guessed at.
-  const shown = Number.isNaN(date.getTime())
-    ? at
-    : date.toLocaleString(undefined, {
-        dateStyle: "medium",
-        timeStyle: "medium",
-      });
-  return <time dateTime={at}>{shown}</time>;
-}
 
 export function DeliveryLine({ item }: { item: Sent }): ReactElement | null {
   const summaryId = useId();

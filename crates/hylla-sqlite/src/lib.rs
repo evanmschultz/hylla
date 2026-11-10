@@ -54,6 +54,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use admission::{AdmissionError, OperationPermit, RootAdmission};
 use rusqlite::Connection;
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
@@ -65,6 +66,10 @@ pub enum Fault {
     /// or the rollback of a transaction an operation left open.
     #[error(transparent)]
     Driver(#[from] rusqlite::Error),
+
+    /// The explicit data root refused this operation before SQLite ran.
+    #[error(transparent)]
+    Admission(#[from] AdmissionError),
 
     /// An operation returned success while its transaction was still open.
     /// The transaction was rolled back, so nothing it wrote is stored: a
@@ -116,6 +121,23 @@ pub struct Conn {
     gate: Arc<Mutex<Connection>>,
     timing: Arc<OperationTiming>,
     canonical_file: Option<Arc<std::path::PathBuf>>,
+    admission: Option<AdmissionBinding>,
+}
+
+#[derive(Clone)]
+struct AdmissionBinding {
+    root: RootAdmission,
+    wait: Duration,
+    retry: Duration,
+}
+
+impl AdmissionBinding {
+    async fn permit(&self, supplied: Option<&OperationPermit>) -> Result<OperationPermit, Fault> {
+        Ok(match supplied {
+            Some(permit) => self.root.nested(permit)?,
+            None => self.root.operation(self.wait, self.retry).await?,
+        })
+    }
 }
 
 /// Admission failures stay separate from existing single-connection faults.
@@ -203,7 +225,10 @@ impl Conn {
         }
     }
 
-    /// Opens the connection `open` builds, on the blocking pool.
+    /// Opens an unbound compatibility connection on the blocking pool.
+    ///
+    /// This does not participate in root admission. Use [`Self::open_admitted`]
+    /// when a root copy must drain this connection's operations.
     ///
     /// `open` is where a store registers what belongs to the connection rather
     /// than the file, such as a scalar function.
@@ -217,7 +242,44 @@ impl Conn {
     where
         F: FnOnce() -> rusqlite::Result<Connection> + Send + 'static,
     {
+        Self::open_inner(None, None, open).await
+    }
+
+    /// Opens under the declared root and binds later turns to its admission budget.
+    ///
+    /// The root is explicit because a corpus path may be outside the data root.
+    /// A supplied logical-operation token bypasses the turnstile only for that root.
+    /// An idle handle retains no operation permit.
+    ///
+    /// # Errors
+    /// [`Fault::Admission`] if admission fails or the supplied token belongs to
+    /// another root; otherwise the same failures as [`Self::open`].
+    pub async fn open_admitted<F>(
+        root: RootAdmission,
+        wait: Duration,
+        retry: Duration,
+        permit: Option<&OperationPermit>,
+        open: F,
+    ) -> Result<Self, Fault>
+    where
+        F: FnOnce() -> rusqlite::Result<Connection> + Send + 'static,
+    {
+        let binding = AdmissionBinding { root, wait, retry };
+        let permit = binding.permit(permit).await?;
+        Self::open_inner(Some(binding), Some(permit), open).await
+    }
+
+    async fn open_inner<F>(
+        admission: Option<AdmissionBinding>,
+        permit: Option<OperationPermit>,
+        open: F,
+    ) -> Result<Self, Fault>
+    where
+        F: FnOnce() -> rusqlite::Result<Connection> + Send + 'static,
+    {
         let conn = join(tokio::task::spawn_blocking(move || {
+            // Cancellation must not release admission while the opener still runs.
+            let _permit = permit;
             let conn = open()?;
             // The driver gives every new connection a lock wait of its own
             // choosing. A store waits only as long as its host DECLARED, so an
@@ -237,6 +299,7 @@ impl Conn {
             gate: Arc::new(Mutex::new(conn.0)),
             timing: Arc::new(OperationTiming::default()),
             canonical_file: conn.1,
+            admission,
         })
     }
 
@@ -408,6 +471,50 @@ impl Conn {
         T: Send + 'static,
         E: From<Fault> + Send + 'static,
     {
+        let permit = match &self.admission {
+            Some(binding) => Some(binding.permit(None).await.map_err(E::from)?),
+            None => None,
+        };
+        self.with_conn_inner(permit, operation).await
+    }
+
+    /// Runs nested work with an accepted token, without re-entering admission.
+    ///
+    /// # Errors
+    /// [`Fault::Admission`] with [`AdmissionError::WrongRoot`] if this handle
+    /// is unbound or the token belongs to another root; otherwise the same
+    /// failures as [`Self::with_conn`].
+    ///
+    /// # Panics
+    /// Resumes a panic raised inside `operation`.
+    pub async fn with_conn_admitted<T, E, F>(
+        &self,
+        permit: &OperationPermit,
+        operation: F,
+    ) -> Result<T, E>
+    where
+        F: FnOnce(&mut Connection) -> Result<T, E> + Send + 'static,
+        T: Send + 'static,
+        E: From<Fault> + Send + 'static,
+    {
+        let binding = self
+            .admission
+            .as_ref()
+            .ok_or_else(|| E::from(Fault::Admission(AdmissionError::WrongRoot)))?;
+        let permit = binding.permit(Some(permit)).await.map_err(E::from)?;
+        self.with_conn_inner(Some(permit), operation).await
+    }
+
+    async fn with_conn_inner<T, E, F>(
+        &self,
+        permit: Option<OperationPermit>,
+        operation: F,
+    ) -> Result<T, E>
+    where
+        F: FnOnce(&mut Connection) -> Result<T, E> + Send + 'static,
+        T: Send + 'static,
+        E: From<Fault> + Send + 'static,
+    {
         let started = std::time::Instant::now();
         let mut conn = Arc::clone(&self.gate).lock_owned().await;
         self.timing
@@ -416,6 +523,8 @@ impl Conn {
         let queued = std::time::Instant::now();
         let timing = Arc::clone(&self.timing);
         join(tokio::task::spawn_blocking(move || {
+            // The blocking owner must cover rollback even if its waiter is dropped.
+            let _permit = permit;
             timing
                 .queue_ns
                 .fetch_add(elapsed_ns(queued), Ordering::Relaxed);
@@ -479,6 +588,7 @@ impl Conn {
             gate: Arc::new(Mutex::new(conn)),
             timing: Arc::new(OperationTiming::default()),
             canonical_file,
+            admission: None,
         }
     }
 }
@@ -981,6 +1091,7 @@ mod tests {
             gate: Arc::new(Mutex::new(conn)),
             timing: Arc::new(OperationTiming::default()),
             canonical_file: None,
+            admission: None,
         };
 
         store.with_conn(|conn| insert(conn, "next")).await.unwrap();

@@ -524,6 +524,18 @@ pub async fn hylla_board_sync_settings(
         .map_err(|e| e.to_string())
 }
 
+/// The Tauri leg of the devserver's `GET /board_columns`: the declared columns
+/// in declared order, read from settings.db alone, so a surface that needs only
+/// the columns never reads the whole board.
+#[tauri::command]
+pub async fn hylla_board_columns(
+    state: State<'_, HyllaState>,
+) -> Result<Vec<hylla_fe_api::KanbanColumn>, String> {
+    hylla_fe_api::board_delivery::board_columns(state.settings())
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// The Tauri leg of the devserver's `POST /board_search`: the one board search
 /// the MCP and the devserver run too, under the declared `board.search`
 /// setting. The phone reaches it through the same command. A refusal carries

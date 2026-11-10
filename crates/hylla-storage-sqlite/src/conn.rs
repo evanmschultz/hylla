@@ -77,6 +77,10 @@ impl From<Fault> for SqliteError {
     fn from(fault: Fault) -> Self {
         match fault {
             Fault::Driver(source) => Self::from(source),
+            Fault::Admission(source) => Self::Backend(BackendError {
+                code: None,
+                source: Box::new(source),
+            }),
             Fault::TransactionLeftOpen => Self::TransactionLeftOpen,
             Fault::OperationNeverRan => Self::OperationNeverRan,
             fault @ (Fault::DatabaseIdentityUnavailable | Fault::DatabaseIdentityIo { .. }) => {

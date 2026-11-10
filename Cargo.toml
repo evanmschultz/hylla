@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "xtask"]
+# WHY .hylla/launcher and .hylla/build-clean: contributor project tooling, like xtask, never part
+# of the shipped app; they share this lock so their pins are the workspace's.
+members = ["crates/*", "xtask", ".hylla/launcher", ".hylla/build-clean"]
 # the Tauri shells version independently (tauri-build build scripts, per-platform targets)
 exclude = ["app/src-tauri", "mobile/src-tauri"]
 

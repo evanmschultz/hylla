@@ -2540,7 +2540,14 @@ fn write_batch_with_aliases(
             }
         }
     }
-    for edge in &cs.edges {
+    // The same holds for a scope holding no edge row.
+    let probed_edges: &[Edge] = if probes.edges {
+        &cs.edges
+    } else {
+        insert_fresh_edges(tx, scope_kind, artifact_id, branch, &cs.edges)?;
+        &[]
+    };
+    for edge in probed_edges {
         outcome.windows_closed += apply_edge(
             tx,
             scope_kind,
@@ -2625,7 +2632,7 @@ impl ProbePlan {
 /// per-identity reads (`crate::vector`). The cache is sized to hold every one
 /// at once, so a large batch never re-prepares a statement the cache evicted
 /// between rows.
-pub(crate) const APPLY_STATEMENTS: usize = 30;
+pub(crate) const APPLY_STATEMENTS: usize = 31;
 
 /// Closes the version windows an eviction retires (AF7(a)/(b)/(e), WG1): the
 /// still-open NODE windows under each evicted `file_path` AND the incident EDGE
@@ -5261,34 +5268,113 @@ fn apply_edge(
         0
     };
 
-    let version_end = edge.version.version_end.map(Snapshot::value);
-    // Durable external-fact weight (DL-33 OQ2). The field exists NOW so the
-    // column + wire shape are fixed, but production code leaves it `None`
-    // (stored SQL NULL) until EG1 — round-tripped faithfully regardless.
-    let veracity = edge.veracity.map(f64::from);
-    let (span_ordinal, span_start, span_end) = span_columns(edge)?;
-
     tx.prepare_cached(EDGE_UPSERT_SQL)?
-        .execute(rusqlite::params![
+        .execute(rusqlite::params_from_iter(edge_row(
             scope_kind,
             artifact_id,
             branch,
-            from_id,
-            to_id,
-            edge_family,
-            relation_kind,
-            edge.algo_provenance.as_str(),
-            f64::from(edge.confidence),
-            confidence_tier_str(edge.confidence_tier),
-            veracity,
-            new_start,
-            version_end,
-            span_ordinal,
-            span_start,
-            span_end,
-        ])?;
+            edge,
+        )?))?;
 
     Ok(closed)
+}
+
+/// Rows per statement when a scope that holds no edge row is written. The
+/// statement binds every column of every row, so this times the column count
+/// stays inside SQLite's bound-parameter limit, as [`FRESH_NODE_ROWS`] does.
+const FRESH_EDGE_ROWS: usize = 500;
+
+/// The columns of one edge row, as [`EDGE_UPSERT_SQL`] binds them.
+const EDGE_COLUMNS: usize = 16;
+
+/// The edge row write for `rows` rows in one statement: the same columns and
+/// the same conflict rule as [`EDGE_UPSERT_SQL`], whose text it is built from.
+fn edge_upsert_rows_sql(rows: usize) -> String {
+    let (head, rest) = EDGE_UPSERT_SQL
+        .split_once("VALUES (")
+        .expect("the edge write names its values");
+    let (_, conflict) = rest
+        .split_once(')')
+        .expect("the edge write closes its values");
+    let row = format!("({})", vec!["?"; EDGE_COLUMNS].join(", "));
+    format!("{head}VALUES {}{conflict}", vec![row; rows].join(", "))
+}
+
+/// Writes every edge of a scope that holds no edge row, [`FRESH_EDGE_ROWS`]
+/// to a statement.
+///
+/// One statement per edge makes a large fresh batch pay statement overhead
+/// once per edge. SQLite runs a multi-row `INSERT` row by row, in `VALUES`
+/// order: rowids, the `ON CONFLICT` rule (a later row meeting an earlier one
+/// of the same statement takes the `DO UPDATE`) and every row trigger behave
+/// as in the row-by-row write. With no edge row in the scope, the row-by-row
+/// write closes no window either, so the batch's close count is unchanged.
+fn insert_fresh_edges(
+    tx: &Connection,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+    edges: &[Edge],
+) -> Result<(), SqliteError> {
+    for chunk in edges.chunks(FRESH_EDGE_ROWS) {
+        let mut values = Vec::with_capacity(chunk.len() * EDGE_COLUMNS);
+        for edge in chunk {
+            values.extend(edge_row(scope_kind, artifact_id, branch, edge)?);
+        }
+        let params = rusqlite::params_from_iter(values);
+        if chunk.len() == FRESH_EDGE_ROWS {
+            tx.prepare_cached(&FULL_FRESH_EDGE_SQL)?.execute(params)?;
+        } else {
+            // The last chunk's length differs batch to batch, so it is never
+            // kept in the cache, where it would evict a statement in use.
+            tx.prepare(&edge_upsert_rows_sql(chunk.len()))?
+                .execute(params)?;
+        }
+    }
+    Ok(())
+}
+
+/// [`edge_upsert_rows_sql`] for a full chunk, built once.
+static FULL_FRESH_EDGE_SQL: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| edge_upsert_rows_sql(FRESH_EDGE_ROWS));
+
+/// One edge's row, in [`EDGE_UPSERT_SQL`]'s column order. Both the row-by-row
+/// and the many-row write bind this, so the two cannot store different values.
+fn edge_row(
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+    edge: &Edge,
+) -> Result<[rusqlite::types::Value; EDGE_COLUMNS], SqliteError> {
+    use rusqlite::types::Value;
+    let text = |s: &str| Value::Text(s.to_owned());
+    let opt_int = |i: Option<i64>| i.map_or(Value::Null, Value::Integer);
+
+    // Empty-string sentinel for `relation_kind = None`; see [`apply_edge`].
+    let relation_kind = edge.relation_kind.as_deref().unwrap_or("");
+    // Durable external-fact weight (DL-33 OQ2). `None` stores SQL NULL, so an
+    // edge with no weight never reads back as one weighted zero.
+    let veracity = edge.veracity.map(f64::from);
+    let (span_ordinal, span_start, span_end) = span_columns(edge)?;
+
+    Ok([
+        text(scope_kind),
+        text(artifact_id),
+        text(branch),
+        text(edge.from.as_str()),
+        text(edge.to.as_str()),
+        text(edge.edge_family.as_str()),
+        text(relation_kind),
+        text(edge.algo_provenance.as_str()),
+        Value::Real(f64::from(edge.confidence)),
+        text(confidence_tier_str(edge.confidence_tier)),
+        veracity.map_or(Value::Null, Value::Real),
+        Value::Integer(edge.version.version_start.value()),
+        opt_int(edge.version.version_end.map(Snapshot::value)),
+        opt_int(span_ordinal),
+        opt_int(span_start),
+        opt_int(span_end),
+    ])
 }
 
 /// Looks up the single open row (if any) for a node identity and, when the
@@ -5998,7 +6084,7 @@ mod tests {
     }
 
     /// Every row of a batch runs on a statement the connection caches: a fresh
-    /// scope's nodes on the full-chunk statement, and on a scope holding rows
+    /// scope's nodes and edges on their full-chunk statements, and on a scope holding rows
     /// each node's open-window read and write, and every edge write. Each node
     /// written also enters the keyword-index, snapshot-time and run-selection
     /// insert triggers, which SQLite counts even when a WHEN predicate is false.
@@ -6024,6 +6110,16 @@ mod tests {
             0,
             "a fresh scope takes no row-by-row write"
         );
+        assert_eq!(
+            cached_runs(&storage, &FULL_FRESH_EDGE_SQL).await,
+            2 + 2 * chunk,
+            "two full edge chunks, each row firing its snapshot-time trigger"
+        );
+        assert_eq!(
+            cached_runs(&storage, EDGE_UPSERT_SQL).await,
+            0,
+            "a fresh scope takes no row-by-row edge write"
+        );
 
         let again = storage
             .apply(chain_on(&main, 2, ROWS, "second"))
@@ -6034,10 +6130,10 @@ mod tests {
             2 * ROWS as u64,
             "every v1 window closed"
         );
-        // Run-selection adds one insert program per node and edge; its false
-        // WHEN still counts, but does not indicate another prepare or write.
+        // Run-selection trigger entries count even when their WHEN is false;
+        // they do not indicate another prepare or revision write.
         assert_eq!(cached_runs(&storage, NODE_UPSERT_SQL).await, 4 * rows);
-        assert_eq!(cached_runs(&storage, EDGE_UPSERT_SQL).await, 6 * rows);
+        assert_eq!(cached_runs(&storage, EDGE_UPSERT_SQL).await, 4 * rows);
         assert_eq!(
             cached_runs(&storage, OPEN_NODE_WINDOW_SQL).await,
             rows,
@@ -6337,6 +6433,181 @@ mod tests {
             )
             .await
             .expect("the index matches the rows it covers");
+    }
+
+    /// Every stored edge row, every column but its uuid, in the order the rows
+    /// were written, then each scope's receipt-projection generation, which a
+    /// row trigger bumps once per `receipt_of` edge, then every snapshot row
+    /// but its time and uuid, which the snapshot-time trigger writes.
+    async fn stored_edge_rows(storage: &SqliteStorage) -> Vec<Vec<rusqlite::types::Value>> {
+        let mut names = storage
+            .conn
+            .query(
+                "SELECT group_concat(name, ', ') FROM pragma_table_info('edges') \
+                 WHERE name <> 'uuid'",
+                (),
+            )
+            .await
+            .expect("column names");
+        let columns: String = names
+            .next()
+            .await
+            .expect("names row")
+            .expect("one row")
+            .get(0)
+            .expect("names");
+        let mut stored = Vec::new();
+        for read in [
+            format!("SELECT rowid, {columns} FROM edges ORDER BY rowid"),
+            "SELECT scope_kind, artifact_id, branch, generation \
+             FROM work_receipt_projection_state ORDER BY scope_kind, artifact_id, branch"
+                .to_owned(),
+            "SELECT scope_kind, artifact_id, branch, snapshot, backfilled \
+             FROM snapshots ORDER BY scope_kind, artifact_id, branch, snapshot"
+                .to_owned(),
+        ] {
+            let mut rows = storage.conn.query(&read, ()).await.expect("edge rows");
+            let width = rows.column_count();
+            while let Some(row) = rows.next().await.expect("edge row") {
+                stored.push(
+                    (0..width)
+                        .map(|i| row.get::<rusqlite::types::Value>(i).expect("column"))
+                        .collect(),
+                );
+            }
+        }
+        stored
+    }
+
+    /// A fresh scope's edges, written many to a statement, are stored exactly
+    /// as the row-by-row write stores them: same rows, same columns, same
+    /// rowids, and the same trigger effects. Large enough for two full chunks
+    /// and a tail, and varied in every column the row carries.
+    #[tokio::test]
+    async fn the_chunked_fresh_edge_write_stores_exactly_what_the_row_write_stores() {
+        use hylla_model::ContainsSpan;
+        const ROWS: usize = 2 * FRESH_EDGE_ROWS + 9;
+        let mut cs = chain_on(&artifact(), 1, ROWS, "alpha");
+        for (i, edge) in cs.edges.iter_mut().enumerate() {
+            match i % 4 {
+                0 => {
+                    edge.edge_family = EdgeFamily::Contains;
+                    edge.relation_kind = None;
+                    edge.span = Some(ContainsSpan {
+                        ordinal: u32::try_from(i).expect("small"),
+                        start: (i * 10) as u64,
+                        end: (i * 10 + 7) as u64,
+                    });
+                }
+                1 => {
+                    edge.edge_family = EdgeFamily::DefinesValueOf;
+                    edge.relation_kind = None;
+                }
+                2 => edge.relation_kind = Some("receipt_of".into()),
+                _ => edge.relation_kind = Some("calls".into()),
+            }
+            if i % 3 == 0 {
+                edge.veracity = Some(0.25);
+                edge.confidence = 0.5;
+                edge.confidence_tier = ConfidenceTier::Inferred;
+                edge.algo_provenance = "lsp@0.2.0".into();
+            }
+            if i % 5 == 0 {
+                edge.version = SnapshotWindow::open(Snapshot::new(1))
+                    .close(Snapshot::new(3))
+                    .expect("close edge window");
+            }
+        }
+
+        // The receipt schema installs the edge row triggers whose effect is
+        // compared below.
+        let chunked = store().await;
+        chunked
+            .ensure_work_receipt_schema()
+            .await
+            .expect("receipt triggers");
+        chunked.apply(cs.clone()).await.expect("chunked write");
+        assert_eq!(
+            cached_runs(&chunked, EDGE_UPSERT_SQL).await,
+            0,
+            "the chunked store wrote no edge row by row"
+        );
+        // The test-only raw seed always probes, so it writes row by row.
+        let row_by_row = store().await;
+        row_by_row
+            .ensure_work_receipt_schema()
+            .await
+            .expect("receipt triggers");
+        row_by_row.seed_raw(cs).await.expect("row-by-row write");
+
+        let stored = stored_edge_rows(&chunked).await;
+        // Every edge row, then at least the batch scope's receipt generation.
+        assert!(stored.len() > ROWS, "{}", stored.len());
+        assert_eq!(stored, stored_edge_rows(&row_by_row).await);
+
+        // Both stores bind one row builder, so the comparison above cannot see
+        // two of its columns swapped. Known edges, read back as literals, can.
+        use rusqlite::types::Value::{Integer, Null, Real, Text};
+        let text = |s: &str| Text(s.to_owned());
+        let id = |i: usize| text(&format!("github.com/me/foo@main/n{i}"));
+        let scope = || [text("artifact"), text("github.com/me/foo"), text("main")];
+        let row = |rowid: i64, cells: [rusqlite::types::Value; 13]| {
+            let mut row = vec![Integer(rowid)];
+            row.extend(scope());
+            row.extend(cells);
+            row
+        };
+        // A span, a weight and a closed window, with every span value distinct.
+        let spanned = [
+            id(60),
+            id(61),
+            text("contains"),
+            text(""),
+            text("lsp@0.2.0"),
+            Real(0.5),
+            text("INFERRED"),
+            Real(0.25),
+            Integer(1),
+            Integer(3),
+            Integer(60),
+            Integer(600),
+            Integer(607),
+        ];
+        assert_eq!(stored[60], row(61, spanned));
+        // A relation kind, a weight and a closed window.
+        let related = [
+            id(15),
+            id(16),
+            text("depends_on"),
+            text("calls"),
+            text("lsp@0.2.0"),
+            Real(0.5),
+            text("INFERRED"),
+            Real(0.25),
+            Integer(1),
+            Integer(3),
+            Null,
+            Null,
+            Null,
+        ];
+        assert_eq!(stored[15], row(16, related));
+        // No relation kind, no weight, an open window.
+        let bare = [
+            id(1),
+            id(2),
+            text("defines_value_of"),
+            text(""),
+            text("tree-sitter@0.1.0"),
+            Real(f64::from(0.9_f32)),
+            text("EXTRACTED"),
+            Null,
+            Integer(1),
+            Null,
+            Null,
+            Null,
+            Null,
+        ];
+        assert_eq!(stored[1], row(2, bare));
     }
 
     /// The per-row probes are skipped only for a scope holding no row. A

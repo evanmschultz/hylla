@@ -234,6 +234,39 @@ impl SettingsDb {
         )
     }
 
+    /// Reads the layer within an accepted logical operation, including SQL retries.
+    /// The token must belong to this handle's explicit root. The ordinary handle
+    /// retains no token after this call.
+    ///
+    /// # Errors
+    /// Wrong-root admission, or the failures of [`Self::declared_layer`].
+    pub async fn declared_layer_admitted(
+        &self,
+        permit: &hylla_sqlite::admission::OperationPermit,
+    ) -> Result<hylla_config::Layer, SettingsError> {
+        self.scoped_admission(permit)?.declared_layer().await
+    }
+
+    /// Reads the tolerant layer within an accepted logical operation.
+    ///
+    /// # Errors
+    /// Wrong-root admission, or the failures of
+    /// [`Self::declared_layer_leaving_out_unreadable`].
+    pub async fn declared_layer_leaving_out_unreadable_admitted(
+        &self,
+        permit: &hylla_sqlite::admission::OperationPermit,
+    ) -> Result<
+        (
+            hylla_config::Layer,
+            Vec<hylla_config::UnreadableDeclaration>,
+        ),
+        SettingsError,
+    > {
+        self.scoped_admission(permit)?
+            .declared_layer_leaving_out_unreadable()
+            .await
+    }
+
     /// [`Self::declared_layer`] with every `models.*` and `providers.*` row
     /// that does not read left out and handed back by name, for a host that
     /// starts whatever its embedding declarations' state.
