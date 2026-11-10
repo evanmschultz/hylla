@@ -3621,6 +3621,7 @@ export function KanbanCardDetail({
     }
   }, [card?.id, recipientsVersion]);
   const titleId = useId();
+  const titleTypingField = useRef<HTMLElement | null>(null);
   const detailsId = useId();
   const writesOffId = useId();
   // Keyed by card: a message belongs to the card it was sent from.
@@ -4278,10 +4279,35 @@ export function KanbanCardDetail({
         data-card-head-toggle=""
         aria-expanded={!head.hidden}
         aria-controls={`${detailsId} ${detailsId}-routing`}
-        // A press never takes focus: text being typed keeps the keyboard.
-        onMouseDown={(e) => e.preventDefault()}
-        onClick={head.hidden ? head.show : head.hide}
-        className={`block min-h-11 w-full cursor-pointer rounded-md py-2 text-left outline-none focus-visible:outline-2 focus-visible:outline-ring ${
+        onMouseDown={(e) => {
+          if (e.button !== 0) return;
+          const active = e.currentTarget.ownerDocument.activeElement;
+          titleTypingField.current =
+            active instanceof HTMLElement && active.matches(FIELD)
+              ? active
+              : null;
+          // The header's focus guard must not cancel native text selection.
+          e.stopPropagation();
+        }}
+        onClick={(e) => {
+          const field = titleTypingField.current;
+          titleTypingField.current = null;
+          if (e.detail > 0) {
+            const selection = e.currentTarget.ownerDocument.getSelection();
+            if (
+              selection !== null &&
+              !selection.isCollapsed &&
+              selection.anchorNode !== null &&
+              e.currentTarget.contains(selection.anchorNode)
+            )
+              return;
+            // Only a plain press returns to typing; a selection stays selected.
+            if (field?.isConnected) field.focus({ preventScroll: true });
+          }
+          if (head.hidden) head.show();
+          else head.hide();
+        }}
+        className={`block min-h-11 w-full cursor-pointer select-text rounded-md py-2 text-left outline-none focus-visible:outline-2 focus-visible:outline-ring ${
           head.hidden ? "truncate" : "break-words"
         }`}
       >

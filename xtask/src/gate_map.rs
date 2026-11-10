@@ -3079,6 +3079,80 @@ mod tests {
         }
     }
 
+    /// The real-app tier's executed command carries the card-text binary in its filter.
+    #[test]
+    fn the_real_app_gate_executes_the_card_text_binary() {
+        let recipe = recipe();
+        let assignment = recipe
+            .lines()
+            .find(|line| line.starts_with("GATE_REALAPP_FILTER="))
+            .expect("the real-app filter is assigned");
+        let block = recipe
+            .split_once("if runs real-app; then\n")
+            .expect("the real-app tier is gated")
+            .1
+            .split_once("\nfi\n")
+            .expect("the real-app tier ends")
+            .0;
+        // Capture the command's arguments, not a matching word in a comment or unused filter.
+        // No app, build or user data is reached by these shell functions: a step runs only when
+        // it is an `env` command, and `env` only prints its arguments.
+        let script = format!(
+            r#"
+set -eu
+runs() {{ return 0; }}
+step() {{ shift; if [ "$1" = env ]; then "$@"; fi; }}
+env() {{ printf '%s\n' COMMAND "$@" END; }}
+GATE_TARGET=unused
+GATE_TAURI=unused
+GATE_XTASK=unused
+GATE_ROOT=unused
+GATE_NAME=unused
+GATE_FLAKES=/nonexistent-gate-flakes
+GATE_FAILURES=''
+{assignment}
+{block}
+"#
+        );
+        let output = Command::new("bash")
+            .args(["-c", &script, "real-app-gate-guard"])
+            .output()
+            .expect("bash runs the real-app recipe branch");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8(output.stdout).expect("command arguments are UTF-8");
+        let commands: Vec<Vec<&str>> = stdout
+            .split("COMMAND\n")
+            .skip(1)
+            .map(|command| command.split("\nEND\n").next().unwrap().lines().collect())
+            .collect();
+        // The tier also runs a policy proof through `cargo nextest run`; the load-flake step is
+        // the one command that carries the real-app filter.
+        let runner: &[&str] = &["gate-flakes", "real-app"];
+        let runners: Vec<_> = commands
+            .iter()
+            .filter(|args| args.windows(runner.len()).any(|part| part == runner))
+            .collect();
+        assert_eq!(runners.len(), 1, "{stdout}");
+        let filters: Vec<&str> = runners[0]
+            .windows(2)
+            .filter(|args| args[0] == "--filter")
+            .map(|args| args[1])
+            .collect();
+        assert_eq!(filters.len(), 1, "{stdout}");
+        assert!(
+            filters[0].split(" | ").any(|term| matches!(
+                term.trim(),
+                "binary(real_app_card_text)" | "binary(=real_app_card_text)"
+            )),
+            "the executed real-app command excludes real_app_card_text: {}",
+            filters[0]
+        );
+    }
+
     /// The real-app tier proves the app host's board gate beside the real-app files.
     #[test]
     fn the_policy_host_proof_runs_with_the_real_app_tier() {
@@ -3191,10 +3265,6 @@ mod tests {
             "it wants a real corpus, which the gate does not provide",
         ),
         ("real_app_board", "not yet chosen for the tier"),
-        (
-            "real_app_card_text",
-            "not yet chosen for the tier; red on main when last run by hand",
-        ),
     ];
 
     /// The recipe's real-app filter names every `app/src-tauri/tests/real_app_*.rs` suite, or
@@ -3214,6 +3284,8 @@ mod tests {
                 term.strip_prefix("binary(")
                     .or_else(|| term.strip_prefix("test("))
                     .and_then(|t| t.strip_suffix(')'))
+                    // `=` asks nextest for an exact name; the suite is the same.
+                    .map(|t| t.trim_start_matches('='))
                     .unwrap_or_else(|| panic!("an unknown filter term {term:?} in {filter}"))
             })
             .collect();
