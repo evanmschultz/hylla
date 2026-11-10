@@ -4560,12 +4560,15 @@ impl HyllaServer {
         let sight = self.sight(TOOL).await?;
         let mut view = card_view(
             &head,
-            names.as_ref(),
             &key,
             &card.id,
             first,
             position,
-            &shows_in(&head, &ahead, &sight),
+            CardViewOptions {
+                names: names.as_ref(),
+                sight: &sight,
+                shows: &shows_in(&head, &ahead, &sight),
+            },
         )
         .await
         .map_err(work_err)?;
