@@ -31,7 +31,11 @@ Paths are judged as TEXT: nothing here lists, reads or stats the disk. `~`, `$HO
 variables are expanded from this process's environment, `..` is folded, `/var` is read as
 `/private/var` and `/System/Volumes/Data` is stripped.
 
-UNDECIDABLE IS REFUSED ONLY WHEN IT COULD LAND IN THE REFUSED SET. A word built from a value this
+UNQUOTED PARAMETER USES ARE REFUSED: this guard cannot prove their argv field count, even with a
+safe literal prefix or a plain assignment. Single-quoted and escaped dollars stay literal.
+Double-quoted scalar parameter uses keep the existing path checks; positional and array-list
+`@` uses are refused because quoting can still leave several fields. Other undecidable path text is
+refused only when it could land in the refused set. A word built from a value this
 cannot evaluate (`$(...)`, an unset variable, a glob, a brace list) is read as its known prefix plus
 anything. A walk whose root could be a refused folder is refused: `du -sh /Volumes/Scratch/*`
 passes, `du -sh "$(pwd)"` does not. A word whose unknown part could be a home folder and whose
@@ -76,14 +80,16 @@ import sys
 from shell_words import (CMD_POS_PUNCT, ENV_ASSIGN, KEYWORDS_BEFORE_WORDS,
                          KEYWORDS_NAME_THEN_COMMAND, COMPOUND_OPENERS, SHELL_KEYWORDS, SUBST,
                          WRAPPER_GRAMMARS, _backtick_body, _mask_substitutions, _prerender,
-                         _redirection_span, _segment_tokens, _skip_wrapper, _substitution_body,
+                         _has_unquoted, _raw_words, _redirection_span, _segment_tokens,
+                         _skip_wrapper, _substitution_body,
                          bound_expansion, split_segments)
 
 HOME_LEAVES = ("downloads", "documents", "desktop", "music", "movies", "pictures")
 LIBRARY_LEAVES = ("mail", "messages", "safari", "calendars", "photos")
 # Under a home folder: refused as a WHOLE walk root, never as the parent of a named sub-path.
+# An unquoted Application Support splits into two roots; its truncated spelling is unsafe too.
 WHOLE_HOME_SUBS = ("", "library", "library/containers", "library/group containers",
-                   "library/application support")
+                   "library/application support", "library/application")
 WHOLE_SYSTEM = ("/library", "/private/var")
 # Folders that contain every home folder, so walking one walks all of them.
 HOME_ANCESTORS = frozenset({"/", "/users", "/system", "/system/volumes", "/system/volumes/data",
@@ -593,17 +599,98 @@ def _command_words(tokens: list[str]):
         i, at_cmd = k + 1, False
 
 
-def _args(tokens: list[str], k: int) -> list[str]:
-    """The words handed to the command at `k`, without redirections, up to a closing paren."""
+def _arg_indices(tokens: list[str], k: int) -> list[int]:
+    """Argument positions exclude redirections, which do not reach argv."""
     out, j = [], k + 1
     while j < len(tokens) and tokens[j] not in CMD_POS_PUNCT:
         span = _redirection_span(tokens, j)
         if span is not None:
             j = span
             continue
-        out.append(tokens[j])
+        out.append(j)
         j += 1
     return out
+
+
+def _args(tokens: list[str], k: int) -> list[str]:
+    """The words handed to the command at `k`, without redirections, up to a closing paren."""
+    return [tokens[j] for j in _arg_indices(tokens, k)]
+
+
+def _single_words(segment: str, tokens: list[str]) -> set[int]:
+    """Pattern exemptions need source quoting: one token can expand into several argv words."""
+    words = _raw_words(segment)
+    rendered = [_segment_tokens(word) for word in words]
+    if any(word is None or len(word) != 1 for word in rendered):
+        return set()
+    if [word[0] for word in rendered] != tokens:
+        return set()
+    return {i for i, word in enumerate(words)
+            if SUBST not in word and not _has_unquoted(word, "*?[]{}^#~$")
+            and not any(_parameter_uses(word))}
+
+
+_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
+# Characters that end a simple command, so the next word is in command position again.
+_COMMAND_BREAKS = ";&|(\n"
+
+
+def _parameter_uses(text: str):
+    """Source quoting distinguishes literal dollars from expansions that can change argv.
+
+    The value of an assignment written before the command name is neither split nor globbed, so
+    an expansion there counts as quoted. A word only looks like an assignment after the command
+    name (`env A=$x`, `make A=$x`, `export A=$x`): those programs receive split words.
+    """
+    i, quote, inherited = 0, "", False
+    parameters = []
+    command_position, in_word, assigning = True, False, False
+    while i < len(text):
+        c = text[i]
+        if not (quote or inherited or parameters):
+            if c in " \t" or c in _COMMAND_BREAKS:
+                if in_word:
+                    command_position = command_position and assigning
+                    in_word = assigning = False
+                if c in _COMMAND_BREAKS:
+                    command_position = True
+            elif not in_word:
+                in_word = True
+                assigning = command_position and bool(_ASSIGNMENT.match(text, i))
+        if quote == "'":
+            quote = "" if c == "'" else quote
+            i += 1
+            continue
+        if c == "\\":
+            i += (2 if not (quote or inherited)
+                  or text[i + 1:i + 2] in ("$", "`", '"', "\\", "\n") else 1)
+            continue
+        if c == '"':
+            quote = "" if quote else '"'
+        elif c == "'" and not (quote or inherited):
+            quote = "'"
+        elif c == "}" and parameters and not quote:
+            quote, inherited = parameters.pop()
+        elif c == "$":
+            quoted = bool(quote or inherited or assigning)
+            plain = re.match(r"\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)", text[i:])
+            if plain:
+                yield True, not quoted, False
+                i += plain.end()
+                continue
+            if text[i + 1:i + 2] == "{":
+                # Indirection can select a list; quotes cannot prove its field count.
+                multi_field = re.match(
+                    r"\$\{(?:!|#?(?:@|[A-Za-z_][A-Za-z0-9_]*\[@\]))", text[i:])
+                yield False, not quoted, bool(multi_field)
+                # A parameter word has its own quotes; they cannot close its caller's quotes.
+                parameters.append((quote, inherited))
+                quote, inherited = "", quoted
+                i += 2
+                continue
+            elif text[i + 1:i + 2] and (text[i + 1].isdigit() or text[i + 1] in "@*#?$!-"):
+                yield True, not quoted, text[i + 1] == "@"
+        i += 1
 
 
 def _operands(args: list[str], value_opts) -> list[str]:
@@ -637,10 +724,92 @@ def _option_values(args: list[str], names) -> list[str]:
     return out
 
 
+def _search_args(name: str, args: list[str], single: set[int]) -> tuple[set[int], list[str]]:
+    """Only unambiguous search grammar can exempt a pattern from path checks."""
+    # Unknown argv cardinality or option grammar cannot rule out a default cwd walk.
+    uncertain = (set(), args + ["."])
+    if single != set(range(len(args))):
+        return uncertain
+    values = VALUE_OPTS[name]
+    short_flags = ("0123456789EFGHILNPRSTUVabc hilnoqsvwxz".replace(" ", "")
+                   if name in GREPS else "0123456789FILNPqSUa bchilnosuvwxz".replace(" ", ""))
+    long_flags = {
+        "--recursive", "--dereference-recursive", "--line-number", "--no-line-number",
+        "--ignore-case", "--case-sensitive", "--smart-case", "--fixed-strings",
+        "--word-regexp", "--line-regexp", "--invert-match", "--count", "--count-matches",
+        "--files-with-matches", "--files-without-match", "--quiet", "--silent",
+        "--no-messages", "--text", "--binary", "--null", "--null-data", "--only-matching",
+        "--with-filename", "--no-filename", "--heading", "--no-heading", "--hidden",
+        "--follow", "--no-ignore", "--no-ignore-vcs", "--no-ignore-parent", "--crlf",
+        "--multiline", "--multiline-dotall", "--pcre2", "--json", "--stats", "--debug",
+        "--trace", "--help", "--version", "--line-buffered", "--block-buffered",
+        "--extended-regexp", "--basic-regexp", "--perl-regexp", "--initial-tab",
+        "--no-config",
+    }
+    patterns, operands, files = set(), [], []
+    explicit, listing, ended, i = False, False, False, 0
+    while i < len(args):
+        a = args[i]
+        if ended or not a.startswith("-") or a == "-":
+            operands.append(i)
+        elif a == "--":
+            ended = True
+        elif a == "--files" and name == "rg":
+            listing = True
+        elif a.startswith("--"):
+            flag, eq, value = a.partition("=")
+            if name in GREPS and flag in ("--color", "--colour"):
+                i += 1
+                continue
+            if flag in values:
+                at = i
+                if not eq:
+                    i += 1
+                    if i >= len(args):
+                        return uncertain
+                    value, at = args[i], i
+                if flag == "--regexp":
+                    patterns.add(at)
+                    explicit = True
+                elif flag == "--file":
+                    files.append(value)
+                    explicit = True
+                elif flag == "--ignore-file":
+                    files.append(value)
+            elif flag not in long_flags or eq:
+                return uncertain
+        else:
+            j = 1
+            while j < len(a):
+                flag = "-" + a[j]
+                if flag in values:
+                    value, at = a[j + 1:], i
+                    if not value:
+                        i += 1
+                        if i >= len(args):
+                            return uncertain
+                        value, at = args[i], i
+                    if flag == "-e":
+                        patterns.add(at)
+                        explicit = True
+                    elif flag == "-f":
+                        files.append(value)
+                        explicit = True
+                    break
+                if a[j] not in short_flags:
+                    return uncertain
+                j += 1
+        i += 1
+    if not explicit and not listing and operands:
+        patterns.add(operands.pop(0))
+    # Listing mode has no positional pattern, even if regexp options were supplied.
+    return patterns, files + ([args[j] for j in operands] or ["."])
+
+
 INDEX = object()
 
 
-def _walk_roots(name: str, args: list[str]):
+def _walk_roots(name: str, args: list[str], single: set[int]):
     """The roots a walker reads, `["."]` when it defaults to the working directory, INDEX for a
     search of the whole Spotlight index, or None when it walks nothing."""
     if name == "mdfind":
@@ -669,7 +838,10 @@ def _walk_roots(name: str, args: list[str]):
     if name in FDS:
         roots = ops[1:] + _option_values(args, {"--search-path", "--base-directory"})
         return roots or ["."]
-    if name in PATTERN_WALKERS or name in GREPS:
+    if name == "rg" or name in GREPS:
+        _, paths = _search_args(name, args, single)
+        return paths or ["."]
+    if name in PATTERN_WALKERS:
         given = _option_values(args, {"-e", "-f", "--regexp", "--file"})
         paths = ops if (given or "--files" in args) else ops[1:]
         return paths or ["."]
@@ -985,15 +1157,26 @@ def _escalator_handed(name: str, args: list[str]) -> bool:
     return True
 
 
-def _segment(tokens: list[str], ctx: Context, depth: int):
-    for t in tokens:
+def _segment(tokens: list[str], ctx: Context, depth: int, single: set[int]):
+    words = list(_command_words(tokens))
+    patterns = set()
+    for k, _ in words:
+        name = _program(tokens[k])
+        if name != "rg" and name not in GREPS:
+            continue
+        indices = _arg_indices(tokens, k)
+        exempt, _ = _search_args(name, [tokens[j] for j in indices],
+                                 {i for i, j in enumerate(indices) if j in single})
+        patterns.update(indices[i] for i in exempt)
+    for i, t in enumerate(tokens):
+        if i in patterns:
+            continue
         hit = _judge_token(t, ctx.cwds, walk=False)
         if hit:
             text = _PRIVACY_PATTERN if _globbed(t) else _PRIVACY
             raise Refused(text.format(word=t, target=hit))
     for line in _env_split_strings(tokens):
         _analyze(line, ctx, depth + 1)
-    words = list(_command_words(tokens))
     for k, fed in words:
         word = tokens[k]
         name = _program(word)
@@ -1047,7 +1230,9 @@ def _segment(tokens: list[str], ctx: Context, depth: int):
                 for value in _option_values(tokens[e + 1:k], {"-C", "--chdir"}):
                     _add_cd(value, ctx)
         if name in WALKERS:
-            roots = _walk_roots(name, args)
+            indices = _arg_indices(tokens, k)
+            roots = _walk_roots(name, args,
+                                {i for i, j in enumerate(indices) if j in single})
             if roots is INDEX:
                 raise Refused(_INDEX)
             if roots is None:
@@ -1087,6 +1272,11 @@ def _analyze(command: str, ctx: Context, depth: int):
         raise Refused(_SUDO.format(word="osascript ... with administrator privileges"))
     text = _prerender(_cut_heredocs(command, ctx.heredocs))
     masked, bodies = _mask_substitutions(text)
+    for plain, unquoted, multi_field in _parameter_uses(masked):
+        if multi_field:
+            raise Refused(_MULTI_FIELDS)
+        if unquoted:
+            raise Refused(_UNPROVEN_FIELDS if plain else _UNSUPPORTED_PARAMETER)
     for body in bodies:
         _analyze(body, ctx, depth + 1)
     for raw_segment in split_segments(masked):
@@ -1099,7 +1289,7 @@ def _analyze(command: str, ctx: Context, depth: int):
         if depth == 0:
             ctx.line_tokens.extend(tokens)
         if tokens:
-            _segment(tokens, ctx, depth)
+            _segment(tokens, ctx, depth, _single_words(raw_segment.strip(), tokens))
 
 
 def refusal(command: str, cwd) -> str | None:
@@ -1107,6 +1297,13 @@ def refusal(command: str, cwd) -> str | None:
     named = _text_privacy(command)
     if named:
         return _PRIVACY.format(word=named, target="a home folder's private data")
+    # Scratch stand-ins must not erase source expansions whose field count is unknown.
+    masked, _ = _mask_substitutions(_prerender(_cut_heredocs(command, {})))
+    for plain, unquoted, multi_field in _parameter_uses(masked):
+        if multi_field:
+            return _MULTI_FIELDS
+        if unquoted:
+            return _UNPROVEN_FIELDS if plain else _UNSUPPORTED_PARAMETER
     command = _pin_scratch_roots(command)
     texts = [command]
     expanded = bound_expansion(command)
@@ -1145,6 +1342,15 @@ _PRIVACY_PATTERN = (
 _WALK = ("Refused: `{cmd}` would walk `{word}`, which is or holds {target}. A walk there reaches "
          "macOS privacy folders and raises a privacy prompt. Name the exact sub-folder you need, "
          "for example `du -sh ~/Library/Caches/Homebrew`.")
+_MULTI_FIELDS = (
+    "Refused: positional or array-list parameter expansion has unproven field cardinality even when "
+    "quoted. A safe prefix does not constrain later fields. Write each operand literally.")
+_UNPROVEN_FIELDS = (
+    "Refused: unquoted parameter expansion has unproven field cardinality and can change the "
+    "command's operands. Quote the expansion; a safe prefix does not constrain later fields.")
+_UNSUPPORTED_PARAMETER = (
+    "Refused: unsupported unquoted parameter expansion grammar can change the command's operands. "
+    "Write the value literally or quote the whole word; this guard does not evaluate that grammar.")
 _UNDECIDABLE = ("Refused: `{cmd}` walks `{word}`, and this guard cannot tell where that points, so "
                 "it could be the home folder. Write the path out literally.")
 _INDEX = ("Refused: `mdfind` without `-onlyin <folder>` searches the whole Spotlight index, privacy "
@@ -1157,7 +1363,7 @@ _OPAQUE = ("Refused: the program `{word}` is named at run time, so this guard ca
 # program named at run time; its word spelling can.
 _OPAQUE_BRACKET = ("Refused: this guard reads `[` as a program named at run time, so it cannot "
                    "rule out sudo. Write `test ...` instead of `[ ... ]`, for example "
-                   "`while test $n -lt 6; do ...; done`.")
+                   '`while test "$n" -lt 6; do ...; done`.')
 
 
 def main() -> int:
