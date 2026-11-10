@@ -1,10 +1,23 @@
 import { nextActiveInSpace, type Tab } from "@/modules/tabs";
 import { leafHasForegroundProcess, leafIds } from "@/modules/terminal";
-import { useCallback, useState } from "react";
+import {
+  captureExplicitClose,
+  type ExplicitCloseIdentity,
+  endSessionExplicitly,
+  isExplicitCloseCurrent,
+} from "@/modules/terminal/lib/useTerminalSession";
+import { useCallback, useRef, useState } from "react";
+
+type TerminalTab = Extract<Tab, { kind: "terminal" }>;
+type TerminalClose = {
+  tab: TerminalTab;
+  shells: ExplicitCloseIdentity[];
+} & ({ leaves: number[]; pane?: never } | { pane: number });
 
 type Params = {
   tabs: Tab[];
   disposeTab: (id: number) => void;
+  disposePane?: (leafId: number) => void;
 };
 
 /**
@@ -12,7 +25,62 @@ type Params = {
  * process route through a confirmation dialog instead of closing immediately.
  * Owns the three pending-close states the dialogs render from.
  */
-export function useTabCloseGuards({ tabs, disposeTab }: Params) {
+export function useTabCloseGuards({ tabs, disposeTab, disposePane }: Params) {
+  const [terminalCloseError, setTerminalCloseError] = useState<string | null>(
+    null,
+  );
+  const pendingTerminal = useRef<TerminalClose | null>(null);
+  const ending = useRef(false);
+  const currentTabs = useRef(tabs);
+  currentTabs.current = tabs;
+  const isCurrent = useCallback((target: TerminalClose) => {
+    const tab = currentTabs.current.find((t) => t.id === target.tab.id);
+    if (tab?.kind !== "terminal") return false;
+    if (
+      tab.remote?.sessionId !== target.tab.remote?.sessionId ||
+      tab.remote?.connection !== target.tab.remote?.connection
+    )
+      return false;
+    if (
+      !target.shells.every((shell) => isExplicitCloseCurrent(shell, tab.remote))
+    )
+      return false;
+    const leaves = leafIds(tab.paneTree);
+    if (target.pane !== undefined) {
+      return leaves.length > 1 && leaves.includes(target.pane);
+    }
+    return (
+      nextActiveInSpace(currentTabs.current, tab.id) !== null &&
+      leaves.length === target.leaves.length &&
+      target.leaves.every((leaf) => leaves.includes(leaf))
+    );
+  }, []);
+
+  const endTerminal = useCallback(
+    async (target: TerminalClose) => {
+      if (ending.current || !isCurrent(target)) return;
+      ending.current = true;
+      setTerminalCloseError(null);
+      try {
+        for (const shell of target.shells) {
+          if (!isCurrent(target)) return;
+          await endSessionExplicitly(shell.leafId, target.tab.remote, shell);
+        }
+        if (!isCurrent(target)) return;
+        if (target.pane !== undefined) {
+          if (!disposePane) throw new Error("pane close is not available");
+          disposePane(target.pane);
+        } else disposeTab(target.tab.id);
+      } catch (e) {
+        setTerminalCloseError(
+          `Could not close terminal: ${e instanceof Error ? e.message : String(e)}`,
+        );
+      } finally {
+        ending.current = false;
+      }
+    },
+    [disposeTab, disposePane, isCurrent],
+  );
   const [pendingCloseTab, setPendingCloseTab] = useState<number | null>(null);
   const [pendingTerminalCloseTab, setPendingTerminalCloseTab] = useState<
     number | null
@@ -33,15 +101,50 @@ export function useTabCloseGuards({ tabs, disposeTab }: Params) {
       }
       if (t?.kind === "terminal") {
         const leaves = leafIds(t.paneTree);
-        const checks = await Promise.all(leaves.map(leafHasForegroundProcess));
+        const shells = leaves.map((leaf) =>
+          captureExplicitClose(leaf, t.remote),
+        );
+        const target = { tab: t, leaves, shells };
+        if (!isCurrent(target)) return;
+        const checks = await Promise.all(
+          shells.map((shell) =>
+            leafHasForegroundProcess(shell.leafId, t.remote, shell),
+          ),
+        );
+        if (!isCurrent(target)) return;
         if (checks.some(Boolean)) {
+          pendingTerminal.current = target;
           setPendingTerminalCloseTab(id);
           return;
         }
+        await endTerminal(target);
+        return;
       }
       disposeTab(id);
     },
-    [tabs, disposeTab],
+    [tabs, disposeTab, endTerminal, isCurrent],
+  );
+
+  const handleClosePane = useCallback(
+    async (leafId: number) => {
+      const tab = tabs.find(
+        (t) => t.kind === "terminal" && leafIds(t.paneTree).includes(leafId),
+      );
+      if (tab?.kind !== "terminal") return;
+      if (leafIds(tab.paneTree).length === 1) return handleClose(tab.id);
+      const shell = captureExplicitClose(leafId, tab.remote);
+      const target = { tab, shells: [shell], pane: leafId };
+      if (!isCurrent(target)) return;
+      const busy = await leafHasForegroundProcess(leafId, tab.remote, shell);
+      if (!isCurrent(target)) return;
+      if (busy) {
+        pendingTerminal.current = target;
+        setPendingTerminalCloseTab(tab.id);
+      } else {
+        await endTerminal(target);
+      }
+    },
+    [tabs, handleClose, endTerminal, isCurrent],
   );
 
   const confirmClose = useCallback(() => {
@@ -55,12 +158,15 @@ export function useTabCloseGuards({ tabs, disposeTab }: Params) {
     setPendingCloseTab(null);
   }, []);
 
-  const confirmTerminalClose = useCallback(() => {
-    if (pendingTerminalCloseTab !== null) disposeTab(pendingTerminalCloseTab);
+  const confirmTerminalClose = useCallback(async () => {
+    const target = pendingTerminal.current;
+    pendingTerminal.current = null;
     setPendingTerminalCloseTab(null);
-  }, [pendingTerminalCloseTab, disposeTab]);
+    if (target !== null) await endTerminal(target);
+  }, [endTerminal]);
 
   const cancelTerminalClose = useCallback(() => {
+    pendingTerminal.current = null;
     setPendingTerminalCloseTab(null);
   }, []);
 
@@ -93,6 +199,8 @@ export function useTabCloseGuards({ tabs, disposeTab }: Params) {
   );
 
   return {
+    terminalCloseError,
+    handleClosePane,
     pendingCloseTab,
     pendingTerminalCloseTab,
     pendingDeleteTabs,
