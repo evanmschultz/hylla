@@ -24,6 +24,7 @@
         "hylla_card_get": { "presence": "keep" },
         "hylla_card_history": { "presence": "keep" },
         "hylla_card_move": { "presence": "keep" },
+        "hylla_card_outline": { "presence": "keep" },
         "hylla_question_answer": { "presence": "keep" },
         "hylla_question_ask": { "presence": "keep" }
       }
@@ -53,7 +54,8 @@
         "hylla_card_create": { "presence": "keep" },
         "hylla_card_get": { "presence": "keep" },
         "hylla_card_history": { "presence": "keep" },
-        "hylla_card_move": { "presence": "keep" }
+        "hylla_card_move": { "presence": "keep" },
+        "hylla_card_outline": { "presence": "keep" }
       }
     }
   },
@@ -254,6 +256,18 @@
           "presence": "drop",
           "description": "passthrough"
         },
+        "hylla_card_outline": {
+          "presence": "keep",
+          "description": {
+            "override": "A board card's Markdown text as units, each with its kind, lines, bytes and region_hash, and the card's version: read this, not the whole text, before a patch."
+          }
+        },
+        "hylla_card_patch": {
+          "presence": "keep",
+          "description": {
+            "override": "Changes a board card's text by unit in one write under the version read (required; a card changed since is refused as drift). Ops name units from hylla_card_outline by region_hash, with lines when two units hold the same text: replace, insert_after, insert_before, remove. The card's links stay exactly as stored. Any refusal writes nothing."
+          }
+        },
         "hylla_card_history": {
           "presence": "keep",
           "description": {
@@ -429,6 +443,8 @@
         "hylla_card_get": { "presence": "keep" },
         "hylla_card_history": { "presence": "keep" },
         "hylla_card_move": { "presence": "keep" },
+        "hylla_card_outline": { "presence": "keep" },
+        "hylla_card_patch": { "presence": "keep" },
         "hylla_question_answer": { "presence": "keep" },
         "hylla_question_ask": { "presence": "keep" }
       }
