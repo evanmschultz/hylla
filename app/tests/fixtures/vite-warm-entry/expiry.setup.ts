@@ -23,6 +23,10 @@ export default async function expirySetup(): Promise<void> {
     configFile: path.join(app, "vite.config.ts"),
     root: app,
     mode: "development",
+    // Vite's dependency cache is keyed on plugin names, so this probe's
+    // plugin would re-bundle every dependency here, and again in the next
+    // product server, if they shared a cache.
+    cacheDir: "node_modules/.vite-probe-expiry",
     server: { host: "127.0.0.1", port, strictPort: true, open: false },
     plugins: [
       {

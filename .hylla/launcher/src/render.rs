@@ -32,6 +32,29 @@ pub fn agents_md(doc: &Document, role: &str) -> String {
     out
 }
 
+/// The closing section of AGENTS.md naming the worktrees the agent works in. The agent starts in
+/// its home, which holds only its rules, so this is where it learns where the code is.
+pub fn worktrees_md(worktrees: &[impl AsRef<str>]) -> String {
+    let mut out = String::from("\n# Your worktree\n\n");
+    match worktrees {
+        [] => out.push_str("None is set. Ask the developer which worktree to work in.\n"),
+        [one] => out.push_str(&format!(
+            "You work in `{}`. Run every command there, and read and edit files there.\n",
+            one.as_ref()
+        )),
+        many => {
+            out.push_str(
+                "You work in these worktrees; the first is your main one. Run every command in \
+                 the one you work on.\n\n",
+            );
+            for wt in many {
+                out.push_str(&format!("- `{}`\n", wt.as_ref()));
+            }
+        }
+    }
+    out
+}
+
 /// A skill's SKILL.md: the same front matter the tracked file carries, then its rules.
 pub fn skill_md_light(s: &Skill) -> String {
     let mut out = format!("---\nname: {}\ndescription: {}\n", s.name, s.trigger);

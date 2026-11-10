@@ -1,13 +1,8 @@
-//! `cargo xtask ci-job <name>`: every hosted CI job's checks as a local entry point.
+//! `cargo xtask ci-job <name>`: local check groups.
 //!
-//! The workflow YAML keeps only runner setup and calls these entry points, so a contributor runs
-//! byte-for-byte what GitHub runs before spending runner minutes on it. `workflow_drift` fails the
-//! lint job if a workflow job stops calling its entry point or runs checks of its own. The one
-//! job that cannot call its entry point says so in its registration ([`Hosted::InlineScript`]).
-//!
-//! Which jobs a change runs is the gate map's answer (`gate_map::HOSTED`, DL-676 item 1): the
-//! workflow's `changes` job asks `cargo xtask gate-plan --github-output`, and `ci-job changed` asks
-//! the same map locally, so no second list exists.
+//! `ci-job changed` uses the gate map to select complete check groups for the working tree.
+//! A merge receipt requires every selected group to pass on the exact tree and resolved base.
+//! Local runs do not establish hosted-platform coverage.
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -19,23 +14,9 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 
 use crate::{
-    COVERAGE_FLOOR, act, action_pins, advisory_ignores, case_guard, dep_hygiene, dependency_guard,
-    env_guard, exact_pins, fmt_gate, foundation, gate_map, licences, prepush, test_doubles_guard,
-    tree_leaks, workflow_drift,
+    COVERAGE_FLOOR, advisory_ignores, case_guard, dep_hygiene, env_guard, exact_pins, fmt_gate,
+    foundation, gate_map, licences, prepush, test_doubles_guard, tree_leaks,
 };
-
-pub const CI_WORKFLOW: &str = ".github/workflows/ci.yml";
-pub const COVERAGE_WORKFLOW: &str = ".github/workflows/coverage.yml";
-pub const SECURITY_WORKFLOW: &str = ".github/workflows/security.yml";
-pub const DEPENDENCY_GUARD_WORKFLOW: &str = ".github/workflows/dependency-guard.yml";
-/// The one workflow that publishes rather than checks: it owes no `ci-job` entry point, and it is
-/// the only one whose token may hold a write scope.
-pub const RELEASE_WORKFLOW: &str = ".github/workflows/release.yml";
-/// Opens an issue when a scheduled run fails. It checks out and runs no repository code, so it
-/// owes no entry point, and its token writes issues and nothing else.
-pub const SCHEDULED_FAILURE_WORKFLOW: &str = ".github/workflows/scheduled-failure.yml";
-/// The weekly read of upstream repository advisories that no advisory database holds.
-pub const UPSTREAM_ADVISORIES_WORKFLOW: &str = ".github/workflows/upstream-advisories.yml";
 
 /// Every lockfile we ship, scanned by `deps-security`. A lockfile missing here is never scanned,
 /// so `every_shipped_lockfile_is_scanned` fails when a tracked one is absent.
@@ -54,22 +35,6 @@ pub const DENY_MANIFESTS: &[&str] = &[
 ];
 /// The vitest projects `frontend-unit` runs.
 pub const VITEST_PROJECTS: &[&str] = &["app", "mobile"];
-/// The build-only job a merge into main runs to warm the shared cache (DL-676 item 7).
-pub const CACHE_WARM_WORKFLOW: &str = ".github/workflows/cache-warm.yml";
-/// The workflow job that asks the gate map which jobs a pull request runs. A meta job, not a
-/// check.
-pub const SELECTOR_JOB: &str = "changes";
-/// The workflow job that rolls every job's result into one required check, so a job the map
-/// skipped never blocks a merge and a failed or cancelled one always does (DL-676 item 6).
-pub const ROLLUP_JOB: &str = "ci-result";
-/// The roll-up's one script: every result of `needs` must be success or skipped. A failed
-/// `changes` job is among them, so a selector that failed fails the roll-up.
-pub const ROLLUP_SCRIPT: &str = "echo \"results: $RESULTS\"\n\
-     for r in $RESULTS; do\n  \
-     case \"$r\" in success|skipped) ;; *) echo \"a job ended $r\"; exit 1 ;; esac\n\
-     done";
-/// The env line feeding [`ROLLUP_SCRIPT`].
-pub const ROLLUP_RESULTS: &str = "RESULTS: ${{ join(needs.*.result, ' ') }}";
 /// The packages the hosted `test` job runs, as `gate-plan --github-output` writes them: names
 /// separated by spaces, or `--workspace`. Unset or empty runs the whole workspace, so a missing
 /// selection never narrows a run.
@@ -99,36 +64,13 @@ pub struct Tool {
     pub hint: &'static str,
 }
 
-/// How the hosted job reaches the checks its entry point runs.
-#[derive(Clone, Copy)]
-pub enum Hosted {
-    /// Runner setup, then one `cargo xtask ci-job <name>` step.
-    EntryPoint,
-    /// One inline script and nothing else. For a job that judges a pull request and so must never
-    /// run code from it: calling the entry point takes a checkout and a build of that branch. The
-    /// function returns what is wrong with the script, which is how `workflow_drift` holds it to
-    /// the rule the entry point runs.
-    InlineScript(fn(&str) -> Vec<String>),
-}
-
 pub struct Job {
     pub name: &'static str,
-    pub workflow: &'static str,
     pub host: Host,
-    pub hosted: Hosted,
-    /// Part of `all` and `changed`. Nightly coverage is run by name only: an instrumented build is
-    /// a third artifact tree nobody should pay for on every push. The dependency guard is too: it
-    /// judges a pull request, a local run stands as the maintainer and cannot go red, and act has
-    /// no pull request to ask the API about.
+    /// Part of `all` and `changed`. Coverage is by name only because instrumentation needs a
+    /// separate artifact tree.
     pub per_push: bool,
     pub tools: &'static [Tool],
-}
-
-impl Job {
-    /// The `GITHUB_OUTPUT` key: expressions cannot dereference a hyphenated output with `.`.
-    pub fn output_key(&self) -> String {
-        self.name.replace('-', "_")
-    }
 }
 
 const NEXTEST: Tool = Tool {
@@ -149,7 +91,7 @@ const CLIPPY: Tool = Tool {
 const CARGO_DENY: Tool = Tool {
     what: "cargo-deny",
     probe: Probe::Runs("cargo", &["deny", "--version"]),
-    hint: "install cargo-deny 0.20.2 (the version the workflows pin): \
+    hint: "install cargo-deny 0.20.2: \
            cargo install --locked cargo-deny@0.20.2",
 };
 
@@ -158,18 +100,15 @@ const CARGO_DENY: Tool = Tool {
 const CARGO_SHEAR: Tool = Tool {
     what: "cargo-shear",
     probe: Probe::Reports("cargo", &["shear", "--version"], "Version: 1.14.0"),
-    hint: "install cargo-shear 1.14.0 (the version .github/workflows/ci.yml pins): \
+    hint: "install cargo-shear 1.14.0: \
            cargo install --locked cargo-shear --version =1.14.0",
 };
 
-/// The dev tooling's Python, pinned exactly (DL-533 item 1): the version every `python-version:`
-/// in ci.yml installs. Reports, not OnPath: a suite green under another interpreter proves
-/// nothing about CI's.
+/// The retained guard suites need one interpreter version for reproducible local checks.
 pub const PYTHON: Tool = Tool {
     what: "python3 3.14.10",
     probe: Probe::Reports("python3", &["--version"], "Python 3.14.10"),
-    hint: "install CPython 3.14.10, the version .github/workflows/ci.yml pins (DL-533), and put \
-           it first on PATH as python3",
+    hint: "install CPython 3.14.10 and put it first on PATH as python3",
 };
 
 /// The crates the Tauri suites build, each with the `CARGO_TARGET_DIR` suffix that keeps it off
@@ -223,9 +162,7 @@ const E2E_TOOLS: &[Tool] = &[
 pub const JOBS: &[Job] = &[
     Job {
         name: "lint",
-        workflow: CI_WORKFLOW,
         host: Host::Any,
-        hosted: Hosted::EntryPoint,
         per_push: true,
         tools: &[
             // Reports, not Runs: the shim exits 0 with empty stdout when the binary behind it
@@ -244,9 +181,7 @@ pub const JOBS: &[Job] = &[
     },
     Job {
         name: "frontend-static",
-        workflow: CI_WORKFLOW,
         host: Host::Any,
-        hosted: Hosted::EntryPoint,
         per_push: true,
         tools: &[
             Tool {
@@ -273,9 +208,7 @@ pub const JOBS: &[Job] = &[
     },
     Job {
         name: FRONTEND_UNIT,
-        workflow: CI_WORKFLOW,
         host: Host::Any,
-        hosted: Hosted::EntryPoint,
         per_push: true,
         tools: &[
             Tool {
@@ -293,27 +226,19 @@ pub const JOBS: &[Job] = &[
                 probe: Probe::File("mobile/node_modules/.bin/vitest"),
                 hint: "cd mobile && pnpm install --frozen-lockfile",
             },
-            Tool {
-                what: "python3",
-                probe: Probe::OnPath(&["python3"]),
-                hint: "install Python 3; the hook guard suites run on it",
-            },
         ],
     },
     // `per_push: true` blocks a push while an advisory is open, which is the tier working. An open
     // advisory is answered by the dependency bump, never by demoting the tier that found it.
     Job {
         name: "deps-security",
-        workflow: SECURITY_WORKFLOW,
         host: Host::Any,
-        hosted: Hosted::EntryPoint,
         per_push: true,
         tools: &[
             Tool {
                 what: "osv-scanner",
                 probe: Probe::Runs("osv-scanner", &["--version"]),
-                hint: "install osv-scanner 2.6.0 (the version .github/workflows/security.yml \
-                       pins): brew install osv-scanner, or \
+                hint: "install osv-scanner 2.6.0: brew install osv-scanner, or \
                        https://github.com/google/osv-scanner/releases",
             },
             CARGO_DENY,
@@ -321,9 +246,7 @@ pub const JOBS: &[Job] = &[
     },
     Job {
         name: TEST,
-        workflow: CI_WORKFLOW,
         host: Host::Any,
-        hosted: Hosted::EntryPoint,
         per_push: true,
         tools: &[
             NEXTEST,
@@ -342,8 +265,7 @@ pub const JOBS: &[Job] = &[
             Tool {
                 what: "TypeScript 7 (`tsc --version` reporting Version 7.x)",
                 probe: Probe::Reports("tsc", &["--version"], "Version 7."),
-                hint: "npm install -g typescript@7 (the version .github/actions/language-servers \
-                       installs), and put it ahead of any older tsc on PATH",
+                hint: "npm install -g typescript@7, and put it ahead of any older tsc on PATH",
             },
             Tool {
                 what: "a Python language server",
@@ -354,9 +276,7 @@ pub const JOBS: &[Job] = &[
     },
     Job {
         name: "tauri-suites",
-        workflow: CI_WORKFLOW,
         host: Host::MacOs,
-        hosted: Hosted::EntryPoint,
         per_push: true,
         // Node and app's vitest: `app/src-tauri/src/modules/remote/link_contract.rs` runs the
         // phone's TypeScript link client against the real desktop it serves, and
@@ -382,9 +302,7 @@ pub const JOBS: &[Job] = &[
     // runs one WebKit project (DL-716 item 3); the whole matrix is `e2e-full`, below.
     Job {
         name: E2E,
-        workflow: CI_WORKFLOW,
         host: Host::Any,
-        hosted: Hosted::EntryPoint,
         per_push: true,
         tools: E2E_TOOLS,
     },
@@ -393,17 +311,13 @@ pub const JOBS: &[Job] = &[
     // batch (DL-683).
     Job {
         name: E2E_FULL,
-        workflow: E2E_FULL_WORKFLOW,
         host: Host::Any,
-        hosted: Hosted::EntryPoint,
         per_push: false,
         tools: E2E_TOOLS,
     },
     Job {
         name: "coverage",
-        workflow: COVERAGE_WORKFLOW,
         host: Host::Any,
-        hosted: Hosted::EntryPoint,
         per_push: false,
         tools: &[
             NEXTEST,
@@ -417,41 +331,12 @@ pub const JOBS: &[Job] = &[
     // By name only: a merge into main runs it, and a local run would only build.
     Job {
         name: CACHE_WARM,
-        workflow: CACHE_WARM_WORKFLOW,
         host: Host::Any,
-        hosted: Hosted::EntryPoint,
         per_push: false,
         tools: &[NEXTEST],
     },
-    Job {
-        name: dependency_guard::JOB,
-        workflow: DEPENDENCY_GUARD_WORKFLOW,
-        host: Host::Any,
-        hosted: Hosted::InlineScript(dependency_guard::script_problems),
-        per_push: false,
-        tools: &[],
-    },
-    // By name only: it reads GitHub's API, and an advisory published upstream is answered by the
-    // dependency bump on its own schedule, not by blocking an unrelated push.
-    Job {
-        name: UPSTREAM_ADVISORIES,
-        workflow: UPSTREAM_ADVISORIES_WORKFLOW,
-        host: Host::Any,
-        hosted: Hosted::EntryPoint,
-        per_push: false,
-        tools: &[
-            PYTHON,
-            Tool {
-                what: "gh",
-                probe: Probe::Runs("gh", &["--version"]),
-                hint: "install the GitHub CLI and sign in (gh auth login), or set GH_TOKEN",
-            },
-        ],
-    },
 ];
 
-/// The job that reads upstream repository advisories.
-pub const UPSTREAM_ADVISORIES: &str = "upstream-advisories";
 /// The build-only job on main.
 pub const CACHE_WARM: &str = "cache-warm";
 /// The hosted browser tier on a pull request: one WebKit project (DL-716 item 3).
@@ -459,7 +344,6 @@ pub const E2E: &str = "e2e";
 /// The whole browser matrix: every other night (DL-741), on dispatch, and before a release
 /// publishes (DL-716 item 3).
 pub const E2E_FULL: &str = "e2e-full";
-pub const E2E_FULL_WORKFLOW: &str = ".github/workflows/e2e-full.yml";
 /// The one Playwright project a pull request runs. An exact name, never a wildcard: Playwright
 /// refuses an exact name no project carries ("Project(s) … not found"), while a wildcard runs
 /// whatever names match it, so a project renamed into or out of the pattern changes what a pull
@@ -490,17 +374,11 @@ const E2E_SETUP_CONFIGS: [&str; 2] = [
 /// a test that fails every time.
 const E2E_FAIL_ON_FLAKY: &str = "--fail-on-flaky-tests";
 
-/// How many hosted jobs a pull request's e2e run is split across. One: `webkit-1280x800` measured
-/// about 20 minutes of test time against about 10.5 minutes of fixed setup per shard, so a second
-/// shard would add a setup's runner-minutes and not shorten the pull request, whose test job
-/// already takes longer. `workflow_drift` holds ci.yml's shard list and each shard's
-/// [`E2E_SHARD_ENV`] to this number.
-pub const E2E_SHARDS: u32 = 1;
+#[cfg(test)]
+const E2E_SHARDS: u32 = 1;
 
-/// How many hosted jobs the whole matrix ([`E2E_FULL`]) is split across. One 2-core runner cannot
-/// finish it inside a job's time limit; each shard is its own runner, and together they still run
-/// every test of every config. `workflow_drift` holds e2e-full.yml's shard list to this number.
-pub const E2E_FULL_SHARDS: u32 = 6;
+#[cfg(test)]
+const E2E_FULL_SHARDS: u32 = 6;
 
 /// What an e2e run covers: a pull request's one project, or the whole matrix.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -546,13 +424,8 @@ fn e2e_shard_refused(_: &Path) -> Result<()> {
 /// The test job's entry point.
 pub const TEST: &str = "test";
 
-/// How many hosted jobs the test tier's run is split across. Unsplit, the workspace's nextest run
-/// on a 4-core hosted runner passed `.config/nextest.toml`'s 20-minute global timeout: 7122 of
-/// 8552 tests ran in 1200 s, so the whole run needs about 1440 s. Three shards put each near
-/// 480 s, well inside the timeout; a shard that nears it takes another shard, never a larger
-/// timeout. `workflow_drift` holds ci.yml's shard list and each shard's [`TEST_SHARD_ENV`] to
-/// this number.
-pub const TEST_SHARDS: u32 = 3;
+#[cfg(test)]
+const TEST_SHARDS: u32 = 3;
 
 /// The one shard a hosted test job runs, as `<index>/<total>`; nextest gets it as
 /// `--partition hash:<index>/<total>`. Unset or empty runs every test unsharded, as a local
@@ -581,12 +454,8 @@ fn test_job_steps(root: &Path, packages: Option<&str>, shard: Option<&str>) -> V
 /// The frontend unit job's entry point.
 pub const FRONTEND_UNIT: &str = "frontend-unit";
 
-/// How many hosted jobs the frontend unit tier is split across. Unsplit, app's vitest alone ran
-/// past the job's 35-minute limit on a 4-core hosted runner, so mobile's suite never started. Each
-/// shard runs a third of app's spec files (vitest splits by file); the first also runs mobile's
-/// suite. `workflow_drift` holds ci.yml's shard list and
-/// each shard's [`FRONTEND_UNIT_SHARD_ENV`] to this number.
-pub const FRONTEND_UNIT_SHARDS: u32 = 3;
+#[cfg(test)]
+const FRONTEND_UNIT_SHARDS: u32 = 3;
 
 /// The one shard a hosted frontend unit job runs, as `<index>/<total>` (vitest's `--shard` form).
 /// Unset or empty runs every suite unsharded, as a local `ci-job frontend-unit` and the gate want.
@@ -787,7 +656,7 @@ fn e2e_bins_problems(src: &str) -> Vec<String> {
 
 /// The hosted e2e jobs and the warm build against what the app declares: the full job against
 /// `pnpm test:e2e`'s script, the pull request's project against the Playwright config, and the
-/// warm build against the config's builds. In `ci-job lint` (workflow drift), because a change to
+/// warm build against the config's builds. In `ci-job lint`, because a change to
 /// any of these files is front end, which runs no xtask test locally or on the pull request
 /// (DL-440).
 pub fn e2e_parity_problems(root: &Path) -> Vec<String> {
@@ -1001,15 +870,13 @@ fn with_env(mut step: Step, key: &'static str, value: &'static str) -> Step {
     step
 }
 
-/// The upstream-advisories job has no checker: its Python tool was removed and no native one is
-/// built yet. It fails loudly so no run reads as "no advisory", and the check is owed by hand.
-fn upstream_advisories_unchecked(_root: &Path) -> Result<()> {
-    anyhow::bail!(
-        "upstream-advisories: no checker runs. The Python checker was removed and no native one \
-         is built yet, so `.github/upstream-advisories.toml`'s repositories are NOT checked. \
-         Check them by hand until the native check lands (card \
-         remove-all-python-tools-2026-11-08)."
-    )
+fn e2e_parity(root: &Path) -> Result<()> {
+    let mut problems = e2e_parity_problems(root);
+    problems.extend(crate::gate_flakes::vitest_pin_problems(root));
+    if !problems.is_empty() {
+        bail!("e2e parity:\n{}", problems.join("\n"));
+    }
+    Ok(())
 }
 
 fn task(label: &str, f: fn(&Path) -> Result<()>) -> Step {
@@ -1109,14 +976,12 @@ fn lint_build_steps(root: &Path) -> Vec<Step> {
             "RUSTDOCFLAGS",
             RUSTDOC_FLAGS,
         ),
-        // The hook that keeps cargo builds on the scratch volume; a refusal nothing runs is
-        // a refusal that has quietly stopped firing.
+        // A retained refusal needs a reached suite to prove it still fires.
         cmd(
             root,
             "python3",
             &["-B", ".claude/hooks/cargo_target_guard_test.py"],
         ),
-        // The hook that keeps API keys out of commands and process listings.
         cmd(
             root,
             "python3",
@@ -1132,9 +997,7 @@ fn lint_build_steps(root: &Path) -> Vec<Step> {
     .collect()
 }
 
-/// The remaining guards' suites: each refusal is one no other gate re-checks. The first proves a
-/// crashing PreToolUse guard denies, since Claude Code runs a call whose hook exits 1. The
-/// `.githooks/` suites drive the commit hook through real `git commit`s.
+/// Each retained guard needs its refusal checked; the git suites exercise the commit hook.
 const HOOK_GUARD_SUITES: [&str; 13] = [
     ".claude/hooks/fail_closed_test.py",
     ".claude/hooks/app_control_guard_test.py",
@@ -1145,8 +1008,7 @@ const HOOK_GUARD_SUITES: [&str; 13] = [
     ".claude/hooks/pipe_head_tail_guard_test.py",
     ".claude/hooks/tcc_guard_test.py",
     ".claude/hooks/signal_guard_test.py",
-    // The shared shell reader itself: one parser eight hooks import, so a
-    // defect here is a defect in eight hooks at once.
+    // A parser defect affects every guard that imports it.
     ".claude/hooks/shell_words_test.py",
     ".githooks/commit_fmt_guard_test.py",
     ".githooks/image_location_guard_test.py",
@@ -1177,8 +1039,7 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
     match job.name {
         "lint" => {
             let mut out = vec![
-                task("workflow drift", workflow_drift::check),
-                task("action pins", action_pins::check),
+                task("e2e parity", e2e_parity),
                 // With the advisory ignores: `deps-security` is the tier an ignore silences, and an
                 // ignore no date governs is the one nobody re-reads.
                 task("advisory ignores", advisory_ignores::check),
@@ -1403,12 +1264,6 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
                 task("tree leaks", tree_leaks::check),
             ]
         }
-        dependency_guard::JOB => vec![task("dependency guard", dependency_guard::check)],
-        // The declared repositories live in `.github/upstream-advisories.toml`, not here.
-        UPSTREAM_ADVISORIES => vec![task(
-            "upstream advisories (no checker)",
-            upstream_advisories_unchecked,
-        )],
         other => unreachable!("job {other} is registered without steps"),
     }
 }
@@ -1672,14 +1527,13 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
             &|s| !is_workspace_build(s),
         ),
         Some("pre-push") => prepush::run(root),
-        Some("act") => act_only(root, &args[1..]),
         Some("release-check") => release_check(root),
         Some("list") => {
             for j in JOBS {
                 println!(
-                    "{:<16} {}{}",
+                    "{:<16} {:?}{}",
                     j.name,
-                    j.workflow,
+                    j.host,
                     if j.per_push { "" } else { "  (by name only)" }
                 );
             }
@@ -1696,7 +1550,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
 fn usage() -> String {
     let names: Vec<_> = JOBS.iter().map(|j| j.name).collect();
     format!(
-        "usage: cargo xtask ci-job <{}|all|changed [--base <rev>] [--with-act]|act [<job>...]\
+        "usage: cargo xtask ci-job <{}|all|changed [--base <rev>]\
          |lint-no-clippy|pre-push|release-check|list>",
         names.join("|")
     )
@@ -1710,7 +1564,7 @@ fn host_skip(job: &Job) -> Option<String> {
     match job.host {
         Host::MacOs if std::env::consts::OS != "macos" => Some(format!(
             "needs macOS (Tauri's Apple WebKit targets); this host is {}. \
-             Hosted CI still runs it",
+             This local run does not cover it",
             std::env::consts::OS
         )),
         _ => None,
@@ -2076,14 +1930,9 @@ pub(crate) fn local_base(root: &Path) -> Result<Option<(String, String)>> {
     Ok(None)
 }
 
-/// `ci-job changed [--base <rev>] [--with-act]`: per-push jobs whose filters match the change
-/// set against `<rev>` (default: the upstream or `origin/main` merge-base). The working tree is
-/// compared, not only commits, because the checks run on the working tree. `--with-act` also
-/// runs the Linux jobs in act when [`act::reasons`] finds a Linux-only change; the pre-push hook
-/// passes it.
+/// Select full local check groups against the resolved base, including working-tree changes.
 fn changed(root: &Path, args: &[String]) -> Result<()> {
     let mut explicit_base = None;
-    let mut with_act = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -2095,7 +1944,6 @@ fn changed(root: &Path, args: &[String]) -> Result<()> {
                         .clone(),
                 )
             }
-            "--with-act" => with_act = true,
             other => bail!("ci-job changed: unexpected argument '{other}'"),
         }
     }
@@ -2118,20 +1966,6 @@ fn changed(root: &Path, args: &[String]) -> Result<()> {
         files.len(),
         &base[..base.len().min(12)]
     );
-    let why_act = if with_act {
-        act::reasons(&files, |f| std::fs::read_to_string(root.join(f)).ok())
-    } else {
-        Vec::new()
-    };
-    let runner = if why_act.is_empty() {
-        None
-    } else {
-        println!("ci-job changed: the Linux jobs also run in act, because:");
-        for r in &why_act {
-            println!("  {r}");
-        }
-        Some(act::preflight()?)
-    };
     let (run, skip) = partition(&plan);
     let packages = gate_map::test_packages(&pkgs, &plan);
     if run.iter().any(|j| j.name == TEST) && packages.is_empty() {
@@ -2140,9 +1974,6 @@ fn changed(root: &Path, args: &[String]) -> Result<()> {
     let selection = mapped(&packages, &plan);
     let results = run_jobs_results(root, &run, &skip, &|_| true, Some(&selection))?;
     require_selected_passes(&run.iter().map(|j| j.name).collect::<Vec<_>>(), &results)?;
-    if let Some(r) = runner {
-        act::run_jobs(root, r, &act::linux_jobs())?;
-    }
     let merge_base = git(root, &["merge-base", "HEAD", &base])?.context("no merge base")?;
     let mut scope = gate_map::stamp_scope(&pkgs, &plan, &merge_base);
     scope["backend_base"] = before["base"].clone();
@@ -2189,50 +2020,9 @@ fn require_selected_passes(jobs: &[&str], results: &[(String, Verdict)]) -> Resu
     Ok(())
 }
 
-/// Both halves always run, so one invocation reports every red; either failing fails the whole.
-fn both(local: Result<()>, linux: Result<()>) -> Result<()> {
-    match (local, linux) {
-        (Ok(()), Ok(())) => Ok(()),
-        (Err(e), Ok(())) | (Ok(()), Err(e)) => Err(e),
-        (Err(l), Err(a)) => bail!("{l:#}; {a:#}"),
-    }
-}
-
-/// `ci-job act [<job>...]`: the named Linux jobs in act alone, default all of them. The Linux
-/// half of `changed --with-act` without its local half, so one job's container behaviour can be
-/// exercised on its own.
-fn act_only(root: &Path, names: &[String]) -> Result<()> {
-    let linux = act::linux_jobs();
-    let jobs: Vec<&'static Job> = if names.is_empty() {
-        linux
-    } else {
-        names
-            .iter()
-            .map(|n| {
-                linux
-                    .iter()
-                    .copied()
-                    .find(|j| j.name == *n)
-                    .with_context(|| {
-                        let have: Vec<_> = linux.iter().map(|j| j.name).collect();
-                        format!(
-                            "ci-job act: '{n}' is not a Linux job; have {}",
-                            have.join(", ")
-                        )
-                    })
-            })
-            .collect::<Result<_>>()?
-    };
-    act::run_jobs(root, act::preflight()?, &jobs)
-}
-
-/// `ci-job release-check`: every per-push job locally AND every Linux job in act. A host
-/// without act or Docker fails before anything runs: a release check that skipped Linux is not one.
+/// Every per-push check on the local host; no hosted-platform proof is implied.
 fn release_check(root: &Path) -> Result<()> {
-    let runner = act::preflight().context("release-check runs every Linux job in act")?;
-    let local = run_jobs(root, &per_push_jobs(), &[]);
-    let linux = act::run_jobs(root, runner, &act::linux_jobs());
-    let result = both(local, linux);
+    let result = run_jobs(root, &per_push_jobs(), &[]);
     println!(
         "RELEASE_CHECK_RESULT: {}",
         if result.is_ok() { "PASS" } else { "FAIL" }
@@ -2627,10 +2417,9 @@ pub(crate) mod tests {
     }
 
     /// `run`'s selection modes; a job named after one would be unreachable.
-    const MODES: [&str; 7] = [
+    const MODES: [&str; 6] = [
         "all",
         "changed",
-        "act",
         LINT_NO_CLIPPY,
         "pre-push",
         "release-check",
@@ -2856,8 +2645,13 @@ pub(crate) mod tests {
     #[test]
     fn the_e2e_job_and_the_warm_build_agree_with_the_app() {
         assert_eq!(e2e_parity_problems(&root()), Vec::<String>::new());
-        let lint = std::fs::read_to_string(root().join("xtask/src/workflow_drift.rs")).unwrap();
-        assert!(lint.contains("ci_job::e2e_parity_problems(root)"));
+        let lint = steps(job("lint").unwrap(), &root());
+        assert!(
+            lint.iter()
+                .any(|step| matches!(step.action, Action::Task(check)
+            if std::ptr::fn_addr_eq(check, e2e_parity as fn(&Path) -> Result<()>)))
+        );
+        e2e_parity(&root()).unwrap();
     }
 
     /// The warm job's e2e builds are the ones the Playwright config runs: a binary added to
@@ -3391,7 +3185,6 @@ pub(crate) mod tests {
     #[test]
     fn e2e_full_is_registered_off_the_push_path() {
         let j = job(E2E_FULL).expect("e2e-full is registered");
-        assert_eq!(j.workflow, E2E_FULL_WORKFLOW);
         assert!(!j.per_push, "the full matrix never runs per push");
         assert!(j.host == Host::Any);
         let tools = |j: &Job| j.tools.iter().map(|t| t.what).collect::<Vec<_>>();
@@ -3568,8 +3361,31 @@ pub(crate) mod tests {
         }
     }
 
-    /// A hook suite dropped from `lint` is a set of refusals no gate runs; a tools suite in it is
-    /// one hosted CI runs against a Mac it is not (DL-533 item 5).
+    #[test]
+    fn lint_keeps_native_build_checks_with_retained_guard_suites() {
+        let steps = lint_build_steps(&root());
+        assert_eq!(steps.len(), 5 + HOOK_GUARD_SUITES.len());
+        assert_eq!(steps[0].label, "cargo fmt --all -- --check");
+        let Action::Task(check) = &steps[0].action else {
+            panic!("formatting must use the native rustfmt proof");
+        };
+        assert!(std::ptr::fn_addr_eq(
+            *check,
+            fmt_gate::check as fn(&Path) -> Result<()>
+        ));
+        assert_eq!(
+            steps[1].label,
+            format!("cargo {}", WORKSPACE_CLIPPY.join(" "))
+        );
+        assert_eq!(
+            steps[2].label,
+            format!(
+                "RUSTDOCFLAGS=\"{RUSTDOC_FLAGS}\" cargo {}",
+                WORKSPACE_DOC.join(" ")
+            )
+        );
+    }
+
     #[test]
     fn lint_runs_every_guard_suite() {
         let l = labels("lint");
@@ -3585,6 +3401,7 @@ pub(crate) mod tests {
             ".claude/hooks/pipe_head_tail_guard_test.py",
             ".claude/hooks/tcc_guard_test.py",
             ".claude/hooks/signal_guard_test.py",
+            ".claude/hooks/shell_words_test.py",
             ".githooks/commit_fmt_guard_test.py",
             ".githooks/image_location_guard_test.py",
             ".githooks/image_location_guard_e2e_test.py",
@@ -3594,13 +3411,11 @@ pub(crate) mod tests {
         }
     }
 
-    /// A hook suite added beside the others is one no gate runs until someone lists it, so each
-    /// directory is the list: every one runs in `lint`.
+    /// An unlisted guard suite leaves its refusal untested.
     #[test]
     fn lint_runs_every_hook_suite_on_disk() {
         let l = labels("lint");
-        // Positive control per directory: an empty or unreadable one must not pass as "all
-        // listed".
+        // Empty or unreadable directories must not pass as fully covered.
         for (rel, at_least) in [(".claude/hooks", 7), (".githooks", 3)] {
             let dir = root().join(rel);
             let mut seen = 0;
@@ -3925,45 +3740,44 @@ pub(crate) mod tests {
         assert!(tools.contains(&"cargo-shear"), "{tools:?}");
     }
 
-    /// The local probe and the hosted install name one version, so a local run judges what CI
-    /// judges.
     #[test]
-    fn the_cargo_shear_pin_matches_the_hosted_install() {
+    fn the_cargo_shear_install_hint_matches_the_required_version() {
         let Probe::Reports(_, _, want) = CARGO_SHEAR.probe else {
             panic!("cargo-shear's probe must read the version");
         };
         let version = want.strip_prefix("Version: ").unwrap();
-        let yaml = std::fs::read_to_string(root().join(CI_WORKFLOW)).unwrap();
         let install = format!("cargo install --locked cargo-shear --version ={version}");
-        assert!(
-            yaml.contains(&install),
-            "{CI_WORKFLOW} does not run `{install}`"
-        );
         assert!(CARGO_SHEAR.hint.contains(&install), "{}", CARGO_SHEAR.hint);
     }
 
-    /// The local probe and every hosted install name one Python, so a hook suite green here is
-    /// green under CI's interpreter.
     #[test]
-    fn the_python_pin_matches_every_hosted_install() {
-        let Probe::Reports("python3", _, want) = PYTHON.probe else {
+    fn only_retained_guard_suites_require_the_pinned_python_interpreter() {
+        let Probe::Reports("python3", args, want) = PYTHON.probe else {
             panic!("the Python probe must read python3's version");
         };
+        assert_eq!(args, ["--version"]);
         let version = want.strip_prefix("Python ").unwrap();
         assert!(PYTHON.hint.contains(version), "{}", PYTHON.hint);
-        let yaml = std::fs::read_to_string(root().join(CI_WORKFLOW)).unwrap();
-        let installs: Vec<&str> = yaml
-            .lines()
-            .filter_map(|l| l.trim().strip_prefix("python-version:"))
-            .map(|v| v.trim().trim_matches(['"', '\'']))
+        let python_jobs: Vec<_> = JOBS
+            .iter()
+            .filter(|job| {
+                job.tools.iter().any(|tool| match tool.probe {
+                    Probe::OnPath(names) => names.contains(&"python3"),
+                    Probe::Runs(program, _) | Probe::Reports(program, _, _) => program == "python3",
+                    Probe::File(_) => false,
+                })
+            })
+            .map(|job| job.name)
             .collect();
-        assert!(!installs.is_empty(), "{CI_WORKFLOW} installs no Python");
-        assert!(
-            installs.iter().all(|v| *v == version),
-            "{CI_WORKFLOW} installs {installs:?}; the probe pins {version}"
-        );
-        let lint: Vec<&str> = job("lint").unwrap().tools.iter().map(|t| t.what).collect();
-        assert!(lint.contains(&PYTHON.what), "{lint:?}");
+        assert_eq!(python_jobs, ["lint"]);
+        assert!(job("lint").unwrap().tools.iter().any(|tool| {
+            tool.what == PYTHON.what
+                && matches!(tool.probe, Probe::Reports("python3", _, prefix) if prefix == want)
+        }));
+        assert!(job(TEST).unwrap().tools.iter().any(|tool| {
+            matches!(tool.probe, Probe::OnPath(names)
+                if names == ["basedpyright-langserver", "pyright-langserver"])
+        }));
     }
 
     /// osv-scanner judges vulnerabilities; cargo-deny judges yanked crates, licences and sources.
@@ -4251,24 +4065,11 @@ pub(crate) mod tests {
         assert!(job("coverage").is_some());
     }
 
-    /// It judges a pull request, and locally there is none: whoever runs it stands as the
-    /// maintainer and it cannot go red. In act it would ask the API about a pull request that
-    /// does not exist.
     #[test]
-    fn the_dependency_guard_runs_by_name_only_and_never_in_act() {
-        let j = job("dependency-guard").expect("the dependency guard has an entry point");
-        assert_eq!(j.workflow, DEPENDENCY_GUARD_WORKFLOW);
-        assert!(!per_push_jobs().iter().any(|k| k.name == j.name));
-        assert!(!act::linux_jobs().iter().any(|k| k.name == j.name));
-        let s = steps(j, &root());
-        assert_eq!(s.len(), 1);
-        let Action::Task(f) = s[0].action else {
-            panic!("the dependency guard step is not a task");
-        };
-        assert!(std::ptr::fn_addr_eq(
-            f,
-            dependency_guard::check as fn(&Path) -> Result<()>
-        ));
+    fn deleted_automation_jobs_are_not_registered() {
+        for name in ["dependency-guard", "upstream-advisories"] {
+            assert!(job(name).is_none(), "obsolete job {name}");
+        }
     }
 
     #[test]

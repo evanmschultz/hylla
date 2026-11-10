@@ -34,12 +34,6 @@ const SHOT_DIR_ENV: &str = "HYLLA_REALAPP_SHOT_DIR";
 
 const TEST: &str = "real_app_copies_a_cards_text";
 
-/// A native mouse drag over the card title selects its exact text. WebKit does
-/// not yet start a selection inside the title's `<button>`, so the drag ends as
-/// a click. Declared skip (DL-765): turn back on and fix once the feature is
-/// built; card card-title-drag-select-in-button-2026-11-10.
-const TITLE_DRAG_SELECTS: bool = false;
-
 fn cascade() -> Cascade {
     let mut cascade = Cascade::new();
     cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("storage definition"));
@@ -368,11 +362,10 @@ async fn real_app_copies_a_cards_text() {
     assert_eq!(control_results["plain"]["exact"], serde_json::json!(true),
         "native plain-text positive control failed; button comparison is not interpretable: {control_results}");
 
-    if TITLE_DRAG_SELECTS {
-        app.run_async(&page(
-            &card,
-            &format!(
-                "const at = {title_at};
+    app.run_async(&page(
+        &card,
+        &format!(
+            "const at = {title_at};
              getSelection().removeAllRanges();
              const toggle = panel().querySelector('[data-card-head-toggle]');
              const name = (el) => el instanceof Element
@@ -416,37 +409,37 @@ async fn real_app_copies_a_cards_text() {
                  return trace;
                }} }};
              done({{ ok: true }});"
-            ),
-        ))
-        .await;
-        let start_x = title_at["start"]["x"].as_f64().expect("start x");
-        let start_y = title_at["start"]["y"].as_f64().expect("start y");
-        let end_x = title_at["end"]["x"].as_f64().expect("end x");
-        let end_y = title_at["end"]["y"].as_f64().expect("end y");
-        // Match board-control's working native drag: eight moves, not one jump.
-        // This changes only the test gesture; WebKit still creates the selection.
-        let mut gesture = vec![("down", title_at["start"].clone())];
-        for step in 1..=8 {
-            let fraction = f64::from(step) / 8.0;
-            gesture.push((
-                "drag",
-                serde_json::json!({ "x": start_x + (end_x - start_x) * fraction,
+        ),
+    ))
+    .await;
+    let start_x = title_at["start"]["x"].as_f64().expect("start x");
+    let start_y = title_at["start"]["y"].as_f64().expect("start y");
+    let end_x = title_at["end"]["x"].as_f64().expect("end x");
+    let end_y = title_at["end"]["y"].as_f64().expect("end y");
+    // Match board-control's working native drag: eight moves, not one jump.
+    // This changes only the test gesture; WebKit still creates the selection.
+    let mut gesture = vec![("down", title_at["start"].clone())];
+    for step in 1..=8 {
+        let fraction = f64::from(step) / 8.0;
+        gesture.push((
+            "drag",
+            serde_json::json!({ "x": start_x + (end_x - start_x) * fraction,
                 "y": start_y + (end_y - start_y) * fraction }),
-            ));
-        }
-        gesture.push(("up", title_at["end"].clone()));
-        let mut native_title = Vec::new();
-        for (phase, at) in gesture {
-            let sent = app
-                .native_input(
-                    &report,
-                    serde_json::json!({ "kind": "left_mouse", "phase": phase,
+        ));
+    }
+    gesture.push(("up", title_at["end"].clone()));
+    let mut native_title = Vec::new();
+    for (phase, at) in gesture {
+        let sent = app
+            .native_input(
+                &report,
+                serde_json::json!({ "kind": "left_mouse", "phase": phase,
                     "x": at["x"], "y": at["y"], "device_pixel_ratio": title_at["dpr"] }),
-                )
-                .await;
-            native_title.push(serde_json::json!({ "phase": phase, "at": at, "report": sent }));
-        }
-        let title_drag = app
+            )
+            .await;
+        native_title.push(serde_json::json!({ "phase": phase, "at": at, "report": sent }));
+    }
+    let title_drag = app
         .run_async(&page(
             &card,
             "const toggle = panel().querySelector('[data-card-head-toggle]');
@@ -456,49 +449,31 @@ async fn real_app_copies_a_cards_text() {
                user_select: userSelect(toggle), diagnostics });",
         ))
         .await;
-        let inactive = native_title
-            .iter()
-            .all(|step| step["report"]["app_active"] == serde_json::json!(false));
-        if title_drag["selected"] != serde_json::json!(title)
-            || title_drag["expanded"] != title_at["expanded"]
-            || !inactive
-        {
-            eprintln!("native title drag failure: {title_drag}; input path {native_title:?}; coordinates {title_at}");
-        }
-        assert!(
-            inactive,
-            "native title gesture activated the app: {native_title:?}"
-        );
-        // Check selection first: the red must name the missing native selection,
-        // not mistake the title's current CSS for a setup requirement.
-        system.assert_untouched(&app, &report).await;
-        assert_eq!(
+    let inactive = native_title
+        .iter()
+        .all(|step| step["report"]["app_active"] == serde_json::json!(false));
+    if title_drag["selected"] != serde_json::json!(title)
+        || title_drag["expanded"] != title_at["expanded"]
+        || !inactive
+    {
+        eprintln!("native title drag failure: {title_drag}; input path {native_title:?}; coordinates {title_at}");
+    }
+    assert!(
+        inactive,
+        "native title gesture activated the app: {native_title:?}"
+    );
+    // Check selection first: the red must name the missing native selection,
+    // not mistake the title's current CSS for a setup requirement.
+    system.assert_untouched(&app, &report).await;
+    assert_eq!(
         title_drag["selected"],
         serde_json::json!(title),
         "native title drag did not select the exact title: {title_drag}; coordinates {title_at}"
     );
-        assert_eq!(
-            title_drag["expanded"], title_at["expanded"],
-            "selecting the title toggled its header: {title_drag}"
-        );
-    } else {
-        // Declared skip (DL-765): turn back on and fix once the feature is
-        // built; card card-title-drag-select-in-button-2026-11-10. Without the
-        // drag, select the title in the page so native Copy is still proven,
-        // and hold the header open, as the activations below start from it.
-        let title_selected = app
-            .run_async(&page(
-                &card,
-                "const toggle = panel().querySelector('[data-card-head-toggle]');
-                 done({ selected: select(toggle), expanded: toggle.getAttribute('aria-expanded') });",
-            ))
-            .await;
-        assert_eq!(
-            title_selected,
-            serde_json::json!({ "selected": title, "expanded": "true" }),
-            "the title was not selected with its header open"
-        );
-    }
+    assert_eq!(
+        title_drag["expanded"], title_at["expanded"],
+        "selecting the title toggled its header: {title_drag}"
+    );
     assert_eq!(
         title_at["expanded"],
         serde_json::json!("true"),

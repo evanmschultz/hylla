@@ -14,6 +14,11 @@ authors.workspace = true
 ignored-paths = ["tests/fixtures/unit_rules/rust/store.rs"]
 reasons = { "tests/fixtures/unit_rules/rust/store.rs" = "source read as data by tests/unit_rules_bage.rs, never compiled" }
 
+[features]
+# WHY: another crate's tests need a settings.db left in the rollback journal, where a
+# rival's lock refuses readers; only test builds turn it on, never a release.
+test-support = []
+
 [dependencies]
 hylla-config = { path = "../hylla-config" }
 hylla-model = { path = "../hylla-model" }

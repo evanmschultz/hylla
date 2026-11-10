@@ -18,7 +18,7 @@
 - Local nextest discovery/loader stall = old target-directory state (HK8/DL-100). Signature:
   `target/debug/deps` at `nlink=65535`, `size_bytes=28390560`; `hylla-* --list` children stuck
   at macOS `_dyld_start` after compilation. Fix: run against the ONE STABLE gate target dir
-  `<scratch root>/hylla-gate` (`reap.py where`) — **REUSED, never `mktemp -d` (DL-167)**: a fresh `CARGO_TARGET_DIR` per
+  `<scratch root>/hylla-gate` — **REUSED, never `mktemp -d` (DL-167)**: a fresh `CARGO_TARGET_DIR` per
   run orphans dirs until the volume fills and `git` breaks mid-commit. Cargo never GCs a
   target dir (rust-lang/cargo#13136, open), so only a human reclaims them; reuse is safe because
   `.cargo-lock` blocks concurrent Cargo rather than corrupting state. Mint a throwaway dir ONLY to
@@ -57,10 +57,8 @@
   acceptance evidence (agent transcripts, probe stdout) until it is attached to its card. **An over-broad reaper costs evidence, silently, which is worse than costing disk.**
   Reclaim deliberately: `cargo llvm-cov clean --workspace`,
   `cargo clean --doc`, `cargo clean --profile <unused>`, and delete finished ONE-OFF gate dirs.
-  **Finished scratch under the declared scratch root is reclaimed by `reap.py sweep` (DL-350 item 1):**
-  only lane dirs no live worktree owns, review scratch of units not in the live registry, and prefixed
-  scratch idle past the declared hours with no process holding it; anything undecidable is kept, and the
-  standing gate dirs are never deleted. `cargo xtask reclaim` deletes no directory.
+  Clean only owned or finished scratch after checking live worktrees and active holders.
+  Keep undecidable state and live-linked evidence. Never delete the standing gate directories.
 - **`target/` GROWS WITHOUT BOUND — Cargo has NO target GC.** `<workspace>/target` reached **266 GB**
   (238 GB `debug`, 23 GB `llvm-cov-target`) on 2026-08-08. Per-artifact debuginfo is already
   minimized (`[profile.dev] debug = "line-tables-only"`, deps `debug = false`) — **the growth is

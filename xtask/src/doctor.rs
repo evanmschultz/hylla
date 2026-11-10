@@ -1,16 +1,13 @@
 //! `cargo xtask doctor`: is this machine able to run the local CI?
 //!
 //! REQUIRED items are what `cargo xtask ci-job changed` needs on every push; any one missing exits
-//! non-zero. OPTIONAL items serve a narrower path — nightly coverage, or the act run
-//! `ci-job pre-push` adds only for Linux-only changes — and are reported without failing, because
-//! that path STOPS by itself and names the gap when it is reached.
+//! non-zero. OPTIONAL items serve coverage or the size report and are reported without failing.
+//! Each check group names its own missing prerequisites when reached.
 
 use std::path::Path;
 use std::process::{Command, Stdio};
 
 use anyhow::{Result, bail};
-
-use crate::act::{self, answers};
 
 pub struct Check {
     pub what: &'static str,
@@ -206,18 +203,6 @@ fn on_path(names: &[&str], hint: &str) -> Result<String, String> {
         .ok_or_else(|| hint.to_owned())
 }
 
-fn act_check() -> Result<String, String> {
-    let standalone = answers("act", &["--version"]);
-    let gh = !standalone && answers("gh", &["act", "--version"]);
-    act::select_runner(standalone, gh)
-        .map(|r| r.label().to_owned())
-        .ok_or(
-            "brew install act (or the act installation page), or \
-             gh extension install nektos/gh-act"
-                .into(),
-        )
-}
-
 pub fn checks(root: &Path) -> Vec<Check> {
     let req = |what, outcome| Check {
         what,
@@ -262,7 +247,7 @@ pub fn checks(root: &Path) -> Vec<Check> {
         req("node (app/package.json engines)", node_check(root)),
         req("pnpm (app/package.json packageManager)", pnpm_check(root)),
         req("TypeScript 7 (`tsc --version`)", tsc_check(root)),
-        req("python3, the pinned dev-tooling Python", python_check(root)),
+        req("python3, the pinned guard-suite Python", python_check(root)),
         req(
             "rust-analyzer",
             version_of(root, "rust-analyzer", &["--version"])
@@ -278,18 +263,6 @@ pub fn checks(root: &Path) -> Vec<Check> {
                 &["basedpyright-langserver", "pyright-langserver"],
                 "uv tool install basedpyright (or: npm install -g pyright)",
             ),
-        ),
-        opt(
-            "Docker daemon (act runs, Linux-only changes)",
-            if answers("docker", &["info"]) {
-                Ok("`docker info` answers".into())
-            } else {
-                Err("start Docker (Docker Desktop, colima, or the docker service)".into())
-            },
-        ),
-        opt(
-            "act, standalone or `gh act` (Linux-only changes)",
-            act_check(),
         ),
     ]
 }

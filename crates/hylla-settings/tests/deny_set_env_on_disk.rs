@@ -154,15 +154,21 @@ async fn refused_deny_set_env_values_reach_no_byte_while_an_accepted_entry_does(
             .is_none(),
         "a refused deny set wrote a row"
     );
-    drop(db); // close before the scan: pending journal state must settle.
-
-    for (named, _, needle) in &cases {
-        let (found, rendered) = on_disk(dir.path(), needle);
-        assert!(
-            !found,
-            "{named}: refused env value reached disk: {rendered}"
-        );
-    }
+    // Scanned open and closed: in WAL the `-wal` and `-shm` sidecars hold the
+    // newest pages only until the last connection closes, checkpoints them
+    // into the main file and removes them.
+    let refused_absent = |when: &str| {
+        for (named, _, needle) in &cases {
+            let (found, rendered) = on_disk(dir.path(), needle);
+            assert!(
+                !found,
+                "{when}: {named}: refused env value reached disk: {rendered}"
+            );
+        }
+    };
+    refused_absent("open, WAL sidecars live");
+    drop(db);
+    refused_absent("closed, checkpointed");
 
     // Positive control through the SAME door: `deny` is stored verbatim, so an
     // overflow-length entry of the test's choosing must be findable.
@@ -188,9 +194,11 @@ async fn refused_deny_set_env_values_reach_no_byte_while_an_accepted_entry_does(
         assert!(!found, "{named}: surfaced after a later write: {rendered}");
     }
 
+    // WAL puts bytes in the `-wal` and `-shm` sidecars ARTIFACTS scans; another
+    // mode's sidecars would turn "not found" into a vacuous pass.
     assert_eq!(
         journal_mode(&path),
-        "delete",
+        "wal",
         "shipped journal mode changed; re-audit ARTIFACTS"
     );
 }

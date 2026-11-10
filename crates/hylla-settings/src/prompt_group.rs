@@ -368,10 +368,10 @@ impl SettingsDb {
                     [key()],
                 )
                 .seal()?;
-                // COMMIT upgrades to EXCLUSIVE under `journal_mode=delete` and a
-                // concurrent reader refuses it, so it acquires through the
-                // shared budget rather than surfacing contention as a server
-                // fault.
+                // COMMIT can still be refused (a file on the rollback journal
+                // under a reader, a rival in exclusive locking mode), so it
+                // acquires through the shared budget rather than surfacing
+                // contention as a server fault.
                 commit_with_lock_retry(tx)?;
                 Ok(true)
             })
