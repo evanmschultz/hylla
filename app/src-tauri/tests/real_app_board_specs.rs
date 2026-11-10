@@ -161,6 +161,7 @@ async fn only_a_request_that_timed_out_is_a_bound_expiry() {
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_board_specs_pass_against_the_real_desktop() {
     let test = "real_app_board_specs_pass_against_the_real_desktop";
+    let _workspace = real_app::WorkspaceGuard::begin(test);
     // Before anything is seeded, so a missing binary is NOT RUN, not a seed.
     real_app::wdio_bin(test);
     for (spec, writer) in SPECS {
@@ -207,6 +208,7 @@ async fn real_app_details_fold_control() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_board_delivery_settings() {
+    let _workspace = real_app::WorkspaceGuard::begin("real_app_board_delivery_settings");
     real_app::run_specs_as(
         "real_app_board_delivery_settings",
         &["tests/real-app/board-delivery.test.ts"],
@@ -218,6 +220,7 @@ async fn real_app_board_delivery_settings() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_long_refused_retry_reason() {
+    let _workspace = real_app::WorkspaceGuard::begin("real_app_long_refused_retry_reason");
     real_app::run_case_as(
         "real_app_long_refused_retry_reason",
         "tests/real-app/board-send.test.ts",
@@ -229,6 +232,8 @@ async fn real_app_long_refused_retry_reason() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_comment_held_thread_recovers_on_release() {
+    let _workspace =
+        real_app::WorkspaceGuard::begin("real_app_comment_held_thread_recovers_on_release");
     real_app::run_case_as(
         "real_app_comment_held_thread_recovers_on_release",
         "tests/real-app/board-send.test.ts",
@@ -241,6 +246,7 @@ async fn real_app_comment_held_thread_recovers_on_release() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_failed_held_thread_recovers() {
+    let _workspace = real_app::WorkspaceGuard::begin("real_app_failed_held_thread_recovers");
     real_app::run_case_as(
         "real_app_failed_held_thread_recovers",
         "tests/real-app/board-send.test.ts",
@@ -253,6 +259,9 @@ async fn real_app_failed_held_thread_recovers() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_failed_held_thread_recovers_across_fixture_notices() {
+    let _workspace = real_app::WorkspaceGuard::begin(
+        "real_app_failed_held_thread_recovers_across_fixture_notices",
+    );
     real_app::run_case_as(
         "real_app_failed_held_thread_recovers_across_fixture_notices",
         "tests/real-app/board-send.test.ts",
@@ -265,6 +274,9 @@ async fn real_app_failed_held_thread_recovers_across_fixture_notices() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_failed_held_thread_rejects_forbidden_committed_comment() {
+    let _workspace = real_app::WorkspaceGuard::begin(
+        "real_app_failed_held_thread_rejects_forbidden_committed_comment",
+    );
     real_app::run_case_as(
         "real_app_failed_held_thread_rejects_forbidden_committed_comment",
         "tests/real-app/board-send.test.ts",
@@ -277,6 +289,8 @@ async fn real_app_failed_held_thread_rejects_forbidden_committed_comment() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_failed_held_thread_recovers_with_channel() {
+    let _workspace =
+        real_app::WorkspaceGuard::begin("real_app_failed_held_thread_recovers_with_channel");
     real_app::run_case_as(
         "real_app_failed_held_thread_recovers_with_channel",
         "tests/real-app/board-send.test.ts",
@@ -289,6 +303,7 @@ async fn real_app_failed_held_thread_recovers_with_channel() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_long_definite_refusal_stays_capped() {
+    let _workspace = real_app::WorkspaceGuard::begin("real_app_long_definite_refusal_stays_capped");
     real_app::run_case_as(
         "real_app_long_definite_refusal_stays_capped",
         "tests/real-app/board-send.test.ts",
@@ -301,6 +316,7 @@ async fn real_app_long_definite_refusal_stays_capped() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_draft_clash_stays_whole() {
+    let _workspace = real_app::WorkspaceGuard::begin("real_app_draft_clash_stays_whole");
     real_app::run_case_as(
         "real_app_draft_clash_stays_whole",
         "tests/real-app/board-send.test.ts",
@@ -313,6 +329,9 @@ async fn real_app_draft_clash_stays_whole() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_board_column_readiness_passes_against_the_real_desktop() {
+    let _workspace = real_app::WorkspaceGuard::begin(
+        "real_app_board_column_readiness_passes_against_the_real_desktop",
+    );
     real_app::run_case_as(
         "real_app_board_column_readiness_passes_against_the_real_desktop",
         "tests/real-app/board-control.test.ts",
@@ -337,6 +356,8 @@ async fn real_app_nested_cards_pass_against_the_real_desktop() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_links_pass_against_the_real_desktop() {
+    let _workspace =
+        real_app::WorkspaceGuard::begin("real_app_links_pass_against_the_real_desktop");
     real_app::run_specs_as(
         "real_app_links_pass_against_the_real_desktop",
         &["tests/real-app/links.test.ts"],
@@ -361,6 +382,8 @@ async fn real_app_column_approval_link_passes_against_the_real_desktop() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_links_show_more_passes_against_the_real_desktop() {
+    let _workspace =
+        real_app::WorkspaceGuard::begin("real_app_links_show_more_passes_against_the_real_desktop");
     real_app::run_case_as(
         "real_app_links_show_more_passes_against_the_real_desktop",
         "tests/real-app/links.test.ts",
@@ -543,6 +566,7 @@ async fn real_app_missing_card_link_stays_readable_and_live_link_opens() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_links_draft_survives_a_relaunch() {
+    let _workspace = real_app::WorkspaceGuard::begin("real_app_links_draft_survives_a_relaunch");
     relaunch_between(
         "real_app_links_draft_survives_a_relaunch",
         "tests/real-app/links-relaunch-before.test.ts",
@@ -561,6 +585,8 @@ async fn real_app_links_draft_survives_a_relaunch() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_quit_at_once_keeps_what_the_page_stored() {
+    let _workspace =
+        real_app::WorkspaceGuard::begin("real_app_quit_at_once_keeps_what_the_page_stored");
     quit_flush(
         "real_app_quit_at_once_keeps_what_the_page_stored",
         "storage",
@@ -574,6 +600,8 @@ async fn real_app_quit_at_once_keeps_what_the_page_stored() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_quit_after_a_wait_keeps_what_the_page_stored() {
+    let _workspace =
+        real_app::WorkspaceGuard::begin("real_app_quit_after_a_wait_keeps_what_the_page_stored");
     quit_flush(
         "real_app_quit_after_a_wait_keeps_what_the_page_stored",
         "storage",
@@ -588,6 +616,7 @@ async fn real_app_quit_after_a_wait_keeps_what_the_page_stored() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_quit_at_once_keeps_the_board_draft() {
+    let _workspace = real_app::WorkspaceGuard::begin("real_app_quit_at_once_keeps_the_board_draft");
     quit_flush("real_app_quit_at_once_keeps_the_board_draft", "board", "0").await;
 }
 
@@ -596,6 +625,8 @@ async fn real_app_quit_at_once_keeps_the_board_draft() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_quit_after_a_wait_keeps_the_board_draft() {
+    let _workspace =
+        real_app::WorkspaceGuard::begin("real_app_quit_after_a_wait_keeps_the_board_draft");
     quit_flush(
         "real_app_quit_after_a_wait_keeps_the_board_draft",
         "board",
