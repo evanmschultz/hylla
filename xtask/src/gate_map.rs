@@ -3203,6 +3203,7 @@ GATE_FAILURES=''
             .expect("one declared real-app filter");
         for diagnostic in [
             "real_app_board_column_readiness_passes_against_the_real_desktop",
+            "real_app_mentions_pass_against_the_real_desktop",
             "real_app_links_pass_against_the_real_desktop",
             "real_app_links_show_more_passes_against_the_real_desktop",
         ] {

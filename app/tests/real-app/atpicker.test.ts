@@ -1,4 +1,4 @@
-import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -11,6 +11,7 @@ import {
   workWrite,
   workWrites,
 } from "../e2e/work-writes";
+import { Channel } from "./channel";
 import { type PagePoint, WebDriver } from "./webdriver";
 
 /**
@@ -42,7 +43,6 @@ const ORCH = "realapp-orchestrator";
 const PEER = "realapp-peer";
 /** A session that asks on a card and is never told: only a name here. */
 const WRITER = "realapp-writer";
-const CHANNEL_METHOD = "notifications/claude/channel";
 const POLL_MS = 200;
 const WCAG = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
 const DETAIL = '[data-testid="kanban-card-detail"]';
@@ -97,82 +97,6 @@ const KVK_DELETE = 51;
 const KVK_ESCAPE = 53;
 const KVK_UP = 126;
 
-interface ChannelEvent {
-  content: string;
-  meta: Record<string, string>;
-}
-
-/** A session on the board: the product's serve, watching it as `name`. */
-class Channel {
-  readonly events: ChannelEvent[] = [];
-  private readonly replies = new Map<number, Record<string, unknown>>();
-  private nextId = 1;
-  private constructor(private readonly child: ChildProcess) {
-    let buffered = "";
-    child.stdout?.setEncoding("utf8");
-    child.stdout?.on("data", (chunk: string) => {
-      buffered += chunk;
-      for (
-        let nl = buffered.indexOf("\n");
-        nl >= 0;
-        nl = buffered.indexOf("\n")
-      ) {
-        const line = buffered.slice(0, nl);
-        buffered = buffered.slice(nl + 1);
-        if (!line.startsWith("{")) continue;
-        const msg = JSON.parse(line) as {
-          id?: number;
-          method?: string;
-          params?: ChannelEvent;
-        };
-        if (msg.method === CHANNEL_METHOD && msg.params)
-          this.events.push(msg.params);
-        else if (typeof msg.id === "number") this.replies.set(msg.id, msg);
-      }
-    });
-  }
-
-  static async start(name: string): Promise<Channel> {
-    const child = spawn(CLI as string, ["serve", "--board-channel", name], {
-      env: cliEnv(),
-      cwd: serveFolder(),
-      stdio: ["pipe", "pipe", "inherit"],
-    });
-    const channel = new Channel(child);
-    const id = channel.nextId++;
-    channel.send({
-      jsonrpc: "2.0",
-      id,
-      method: "initialize",
-      params: {
-        protocolVersion: "2025-11-25",
-        capabilities: {},
-        clientInfo: { name: "realapp-atpicker", version: "0.1.0" },
-      },
-    });
-    const deadline = Date.now() + 60_000;
-    while (!channel.replies.has(id)) {
-      if (Date.now() > deadline) throw new Error("initialize: no reply in 60s");
-      await new Promise((r) => setTimeout(r, 50));
-    }
-    channel.send({ jsonrpc: "2.0", method: "notifications/initialized" });
-    return channel;
-  }
-
-  private send(msg: unknown): void {
-    this.child.stdin?.write(`${JSON.stringify(msg)}\n`);
-  }
-
-  about(cardKey: string): ChannelEvent[] {
-    return this.events.filter((e) => e.meta.card_id === cardKey);
-  }
-
-  stop(): void {
-    this.child.stdin?.end();
-    this.child.kill();
-  }
-}
-
 function settingsSet(key: string, value: unknown): void {
   const set = spawnSync(
     CLI as string,
@@ -194,6 +118,38 @@ describe.skipIf(!declared)(
       if (!SHOTS) return;
       mkdirSync(SHOTS, { recursive: true });
       writeFileSync(path.join(SHOTS, `${name}.png`), await wd.screenshot());
+    }
+
+    /**
+     * Ends the entrance of `selector`, its ancestors and the open dialog
+     * backdrop, then waits until the chain is opaque. A window parked behind
+     * others stops animating, so a fade left to end on its own never does,
+     * and a shot taken mid-fade shows a see-through surface the person never
+     * rests on. Finishing jumps to the state a person sees. A spinner, which
+     * never ends, is left running and does not block.
+     */
+    async function settled(selector: string, what: string): Promise<void> {
+      await wd.until(
+        `${what} settled and opaque`,
+        () =>
+          wd.run<true | null>(
+            `const el = document.querySelector(arguments[0]);
+             if (!el) return null;
+             const end = (as) => {
+               for (const a of as)
+                 if (a.effect?.getComputedTiming().iterations !== Infinity) a.finish();
+             };
+             end(el.getAnimations({ subtree: true }));
+             for (let n = el.parentElement; n; n = n.parentElement) end(n.getAnimations());
+             const overlay = document.querySelector('[data-slot="dialog-overlay"][data-state="open"]');
+             if (overlay) end(overlay.getAnimations({ subtree: true }));
+             for (let n = el; n; n = n.parentElement)
+               if (getComputedStyle(n).opacity !== "1") return null;
+             return true;`,
+            selector,
+          ),
+        10_000,
+      );
     }
 
     /** axe's WCAG 2.2 AA rules on `selector`; `null` tags runs axe's own set. */
@@ -451,6 +407,8 @@ describe.skipIf(!declared)(
 
     /** The card as the desktop reads it now, over the app's own IPC. */
     async function cardRead(id: string): Promise<{
+      title: string;
+      body: string;
       to?: string[];
       comments: {
         body: string;
@@ -474,7 +432,10 @@ describe.skipIf(!declared)(
         card_id: mintKey(what),
         author: ORCH,
         column: "backlog",
-        title: `At picker ${what} ${stamp}`,
+        // `what` leads: the card's header cuts the title to a few letters,
+        // and two fresh cards that differ only past the cut draw the same
+        // pixels, so their shots could not be told apart.
+        title: `${what[0]?.toUpperCase()}${what.slice(1)} at picker ${stamp}`,
         body: "Minted by atpicker.test.ts.",
         to,
       },
@@ -500,7 +461,7 @@ describe.skipIf(!declared)(
       process.env.HYLLA_E2E_HYLLA_BIN = CLI;
       settingsSet("board.recipients", { default: [ORCH] });
       settingsSet("board.channel", { poll_interval_ms: POLL_MS });
-      peer = await Channel.start(PEER);
+      peer = await Channel.start(PEER, CLI as string, cliEnv(), serveFolder());
       wd = await WebDriver.open(WEBDRIVER as string);
       await wd.until("the IPC bridge in the page", async () =>
         (await wd.run<boolean>(
@@ -512,9 +473,156 @@ describe.skipIf(!declared)(
     }, 120_000);
 
     afterAll(async () => {
-      peer?.stop();
-      await wd?.close();
+      try {
+        await peer?.stop();
+      } finally {
+        await wd?.close();
+      }
     });
+
+    it("a new card's picked person joins To and receives the created card", async () => {
+      await showBoard();
+      await wd.click(
+        await wd.until("New card", () =>
+          wd.find('[data-testid="kanban-new-card-open"]'),
+        ),
+      );
+      const form = '[data-testid="kanban-new-card-form"]';
+      const title = `Mention recipient ${stamp}`;
+      await wd.type(
+        await wd.until("the title", () => wd.find(`${form} input`)),
+        title,
+      );
+      await wd.click(
+        await wd.until("Details", () => wd.find(`${form} textarea`)),
+      );
+      await typeKeys("ask @realapp-p");
+      const option = `${form} [data-mention-name="${PEER}"]`;
+      await wd.until("the recipient option", () => wd.find(option));
+      await wd.nativeClick(
+        NATIVE_REPORT,
+        await wd.until("the recipient to pick", () => wd.find(option)),
+      );
+      const to = await wd.run<string[]>(
+        `return JSON.parse(document.querySelector(arguments[0] + " [data-recipients]").getAttribute("data-recipients"));`,
+        form,
+      );
+      expect(to).toEqual([ORCH, PEER]);
+      await shot("at-new-card-picked-to");
+      const scrollBox = await wd.run<{
+        x: number;
+        y: number;
+        distance: number;
+      }>(
+        `const body = document.querySelector('[data-new-card-body]');
+         const r = body.getBoundingClientRect();
+         return {x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2),
+           distance: body.scrollHeight};`,
+      );
+      await wd.wheel(scrollBox.x, scrollBox.y, scrollBox.distance);
+      await wd.until("Create card fully reachable by scrolling", async () =>
+        (await wd.run<boolean>(
+          `const body = document.querySelector('[data-new-card-body]');
+           const button = body.querySelector('button[type="submit"]');
+           const b = body.getBoundingClientRect(), r = button.getBoundingClientRect();
+           return r.height > 0 && r.top >= b.top && r.bottom <= b.bottom
+             && r.left >= b.left && r.right <= b.right;`,
+        ))
+          ? true
+          : null,
+      );
+      await shot("at-new-card-scrolled-action");
+      await wd.click(
+        await wd.until("Details for keyboard navigation", () =>
+          wd.find(`${form} textarea`),
+        ),
+      );
+      const tabStops = await wd.run<number>(
+        `return document.querySelectorAll('button, input, textarea, select, a[href], [tabindex]').length;`,
+      );
+      const focusTrace: unknown[] = [];
+      let createFocused = false;
+      for (let step = 0; step < tabStops && !createFocused; step++) {
+        await key("\t", 48);
+        createFocused = await wd.run<boolean>(
+          `return document.activeElement === document.querySelector(arguments[0] + ' button[type="submit"]');`,
+          form,
+        );
+        focusTrace.push(
+          await wd.run(
+            `const el = document.activeElement;
+           return {tag: el?.tagName, label: el?.getAttribute('aria-label'),
+             text: el?.textContent, tabIndex: el?.tabIndex,
+             documentFocused: document.hasFocus()};`,
+          ),
+        );
+      }
+      console.log("new card keyboard focus trace", focusTrace);
+      await shot("at-new-card-after-tabs");
+      expect(createFocused).toBe(true);
+      const focusedAction = await wd.run<{
+        focusVisible: boolean;
+        contained: boolean;
+      }>(
+        `const button = document.activeElement;
+         const body = button.closest('[data-new-card-body]');
+         const r = button.getBoundingClientRect(), b = body.getBoundingClientRect();
+         return {focusVisible: button.matches(':focus-visible'),
+           contained: r.top >= b.top && r.bottom <= b.bottom
+             && r.left >= b.left && r.right <= b.right};`,
+      );
+      console.log("new card focused action", focusedAction);
+      expect(focusedAction.contained).toBe(true);
+      console.log(
+        "NOT OBSERVED: Create card's drawn focus ring in the parked native page; focused-page composer coverage is required",
+        { focusVisible: focusedAction.focusVisible },
+      );
+      // Create card pressed by its own key, as a keyboard person presses it,
+      // and the shot taken once the form has gone: the state Return leads
+      // to, never the focused button again, which `at-new-card-after-tabs`
+      // already shows. No ring draws there: WebKit matches no `:focus` in
+      // the parked, inactive window (`links.test.ts` says the same).
+      await key("\r", KVK_RETURN);
+      await wd.until("the new card form gone after Return", async () =>
+        (await wd.find(form)) === null ? true : null,
+      );
+      await shot("at-new-card-keyboard-action");
+      const delivered = await wd.until(
+        "the recipient receives the new card",
+        async () => {
+          peer.assertRunning();
+          return (
+            peer.events.find((event) => event.content.includes(title)) ?? null
+          );
+        },
+      );
+      expect(delivered.meta.card_id).toBeTruthy();
+      const read = await cardRead(
+        `hylla.work@main/card/${delivered.meta.card_id}`,
+      );
+      expect(read).not.toBeNull();
+      expect(read.title).toBe(title);
+      expect(read.to).toEqual([ORCH, PEER]);
+      expect(read.body).toBe(`ask [@${PEER}](./ref/r1) `);
+      // The delivery line lives on the card, under "Made by": the card is
+      // opened and the line naming the peer, past pending, scrolled into
+      // view, so the shot shows what the person reads about delivery.
+      const madeId = `hylla.work@main/card/${delivered.meta.card_id}`;
+      await openCard(madeId);
+      const peerLine = `${DETAIL} [data-card-made-by] ~ [data-testid="delivery"] [data-delivery-state]:not([data-delivery-state="pending"])`;
+      await wd.until("the card's delivery line naming the peer", () =>
+        wd.run<true | null>(
+          `const l = [...document.querySelectorAll(arguments[0])]
+             .find((x) => JSON.parse(x.getAttribute("data-delivery-names") ?? "[]").includes(arguments[1]));
+           if (!l) return null;
+           l.scrollIntoView({ block: "center" });
+           return true;`,
+          peerLine,
+          PEER,
+        ),
+      );
+      await shot("at-new-card-delivered");
+    }, 240_000);
 
     it("typing @ offers who may be picked with focus kept in the box; a pick is a mention and a recipient, and the session is told once", async () => {
       const card = mint("pick", ["developer"]);
@@ -574,12 +682,29 @@ describe.skipIf(!declared)(
       expect(sent.marked).toEqual([
         { name: PEER, key: "r1", text: `@${PEER}` },
       ]);
+      // The sent comment with its delivery line to the peer in view, taken
+      // before the 800x600 head shot: the window already runs at 800x600, so
+      // a shot after it repeated the head shot byte for byte.
+      await wd.until("the comment's delivery line naming the peer", () =>
+        wd.run<true | null>(
+          `const e = [...document.querySelectorAll(arguments[0] + ' [data-entry-id]')]
+             .find((x) => (x.textContent ?? "").includes(arguments[1]));
+           const l = [...(e?.querySelectorAll('[data-delivery-state]:not([data-delivery-state="pending"])') ?? [])]
+             .find((x) => JSON.parse(x.getAttribute("data-delivery-names") ?? "[]").includes(arguments[2]));
+           if (!l) return null;
+           l.scrollIntoView({ block: "end" });
+           return true;`,
+          DETAIL,
+          "please look.",
+          PEER,
+        ),
+      );
+      await shot("at-4-sent-mention");
       // A mention draws the Rendered and Raw switch on the line: the fold
       // arrow leads the controls, so it never sits alone on a line of its own.
       const head = await headAt800("please look.");
       expect(head?.alone, JSON.stringify(head)).toBe(false);
       expect(head?.leads, JSON.stringify(head)).toBe(true);
-      await shot("at-4-sent-mention");
       expect(await axe(DETAIL)).toEqual([]);
 
       const read = await cardRead(card.id);
@@ -703,19 +828,99 @@ describe.skipIf(!declared)(
            return (o && o.textContent.includes("This card")) || null;`,
         ),
       );
+      // The tabs fade their colour across, and a parked window never ends
+      // that fade, so the shot showed Card still lit after Comment was
+      // chosen. Ending it, then reading the colour, proves what the shot
+      // shows: cards listed inside Comment mode, under the Comment tab.
+      await settled('[data-link-picker] [role="tablist"]', "the tab row");
+      const lit = await wd.run<{ comment: string; card: string } | null>(
+        `const bg = (m) => {
+           const t = document.querySelector('[data-link-picker] [data-link-mode-tab="' + m + '"]');
+           return t ? getComputedStyle(t).backgroundColor : null;
+         };
+         const comment = bg("comment"), card = bg("card");
+         return comment !== null && card !== null ? { comment, card } : null;`,
+      );
+      expect(lit, "the tabs drawn").not.toBeNull();
+      // The tab not chosen rests clear; only the chosen one is filled.
+      expect(lit?.card, `Card unlit: ${JSON.stringify(lit)}`).toBe(
+        "rgba(0, 0, 0, 0)",
+      );
+      expect(lit?.comment, `Comment lit: ${JSON.stringify(lit)}`).not.toBe(
+        "rgba(0, 0, 0, 0)",
+      );
       await shot("modes-2-comment-cards");
       const query = '[data-link-picker] [role="combobox"]';
       /** Return on the row named `words`, once the query has chosen it. */
       const returnOn = async (words: string) => {
-        await wd.until(`${words}, chosen`, () =>
-          wd.run<boolean | null>(
-            `const q = document.querySelector(arguments[0]);
-             const o = q && document.getElementById(q.getAttribute("aria-activedescendant") ?? "");
-             return (o && o.textContent.includes(arguments[1])) || null;`,
-            query,
-            words,
-          ),
-        );
+        try {
+          await wd.until(`${words}, chosen`, () =>
+            wd.run<boolean | null>(
+              `const q = document.querySelector(arguments[0]);
+               const o = q && document.getElementById(q.getAttribute("aria-activedescendant") ?? "");
+               return (o && o.textContent.includes(arguments[1])) || null;`,
+              query,
+              words,
+            ),
+          );
+        } catch (error) {
+          // What the combobox names against the row cmdk marks chosen: a
+          // stale id with a chosen row present is a naming fault, no chosen
+          // row is a list fault, and a busy list is a page still landing.
+          let state: string;
+          try {
+            state = JSON.stringify(
+              await wd.run(
+                `const q = document.querySelector(arguments[0]);
+                 const active = q?.getAttribute("aria-activedescendant") ?? null;
+                 const named = active === null ? null : document.getElementById(active);
+                 const list = document.getElementById(q?.getAttribute("aria-controls") ?? "");
+                 const cmdkList = document.querySelector('[data-link-picker] [cmdk-list]');
+                 return {
+                   query: q?.value ?? null,
+                   activeDescendant: active,
+                   activeFound: named !== null,
+                   activeInList: named !== null && list?.contains(named) === true,
+                   activeText: named?.textContent ?? null,
+                   selected: [...document.querySelectorAll('[data-link-picker] [cmdk-item][aria-selected="true"]')]
+                     .map((r) => ({ id: r.id, text: r.textContent })),
+                   rows: [...document.querySelectorAll('[data-link-picker] [cmdk-item]')]
+                     .map((r) => ({ id: r.id, text: r.textContent })),
+                   listId: list?.id ?? null,
+                   listBusy: list?.getAttribute("aria-busy") ?? null,
+                   cmdkListBusy: cmdkList?.getAttribute("aria-busy") ?? null,
+                 };`,
+                query,
+              ),
+            );
+          } catch (diagnosticError) {
+            throw new AggregateError(
+              [error, diagnosticError],
+              `${words}, chosen: failed and the picker state could not be read`,
+            );
+          }
+          if (SHOTS) {
+            // A failed write must not hide the timeout it was saving.
+            try {
+              mkdirSync(SHOTS, { recursive: true });
+              writeFileSync(
+                path.join(
+                  SHOTS,
+                  `modes-chosen-${words.replace(/[^a-z0-9]+/gi, "-")}.json`,
+                ),
+                state,
+              );
+            } catch (writeError) {
+              throw new AggregateError(
+                [error, writeError],
+                `${words}, chosen: failed, picker state ${state}, not saved`,
+              );
+            }
+          }
+          throw new Error(`${String(error)}; picker state: ${state}`, {
+            cause: error,
+          });
+        }
         await key("\r", KVK_RETURN);
       };
       await wd.type(
@@ -841,6 +1046,15 @@ describe.skipIf(!declared)(
           ),
         );
       await tick(PEER);
+      // The dialog fades and zooms in; the shot waits for it to rest open.
+      await settled(
+        '[data-slot="dialog-content"][data-state="open"]:has(fieldset)',
+        "the Who gets this card dialog",
+      );
+      await settled(
+        '[data-slot="dialog-overlay"][data-state="open"]',
+        "the dialog's backdrop",
+      );
       await shot("to-1-editing");
       expect(await axe(DETAIL)).toEqual([]);
       await save();
@@ -879,6 +1093,18 @@ describe.skipIf(!declared)(
       // had the removal done nothing, this comment would reach the peer.
       const after = (await cardRead(card.id)).to;
       expect(after).toEqual(["developer"]);
+      // Shot while the card says who it now goes to: the later comment's
+      // banner takes that line's place, and a shot after it proves nothing
+      // about the removal.
+      await wd.until("the removal's status line", async () =>
+        (await wd.run<string | null>(
+          `return document.querySelector(arguments[0] + ' [data-testid="kanban-answer-status"]')?.textContent ?? null;`,
+          DETAIL,
+        )) === "Now goes to developer."
+          ? true
+          : null,
+      );
+      await shot("to-3-removed");
       workWrite("hylla_card_comment", {
         card_key: card.key,
         author: ORCH,
@@ -890,7 +1116,6 @@ describe.skipIf(!declared)(
       // would come on a later check of the channel, so it is given several.
       await new Promise((r) => setTimeout(r, 4 * POLL_MS));
       expect(peer.about(card.key)).toHaveLength(1);
-      await shot("to-3-removed");
 
       // DL-694: a default taken off this card is not pre-ticked on its next
       // item; another card still starts with it.
@@ -1011,6 +1236,42 @@ describe.skipIf(!declared)(
         ).toEqual([ORCH, PEER]);
         await wd.click(await wd.until("the box", () => wd.find(BOX)));
         await typeKeys("in my order.");
+        // Where the keys went, before Send: an empty box with focus off it
+        // and the To list still open says the click on the box only shut
+        // the list, so the text was never typed; never a send that failed.
+        const typedInto = await wd.run<{
+          box: string | null;
+          boxFocused: boolean;
+          menuOpen: boolean;
+          active: {
+            tag: string | null;
+            testid: string | null;
+            role: string | null;
+            label: string | null;
+            text: string | null;
+          };
+        }>(
+          `const box = document.querySelector(arguments[0]);
+           const a = document.activeElement;
+           return {
+             box: box?.value ?? null,
+             boxFocused: a === box,
+             menuOpen: document.querySelector('[role="menu"]') !== null,
+             active: {
+               tag: a?.tagName ?? null,
+               testid: a?.getAttribute("data-testid") ?? null,
+               role: a?.getAttribute("role") ?? null,
+               label: a?.getAttribute("aria-label") ?? null,
+               text: (a?.textContent ?? "").slice(0, 80) || null,
+             },
+           };`,
+          BOX,
+        );
+        console.log(`comment box before Send: ${JSON.stringify(typedInto)}`);
+        expect(
+          typedInto.box,
+          `"in my order." must be in the comment box before Send: ${JSON.stringify(typedInto)}`,
+        ).toBe("in my order.");
         await send();
         const afterSend = await wd.run<{
           draft: string | null;
@@ -1138,6 +1399,9 @@ describe.skipIf(!declared)(
       await wd.until("the Deletes in the box", async () =>
         (await boxValue()) === "ask hel" ? true : null,
       );
+      // An empty box after Undo looks like a box never typed in; this shot
+      // shows the typing that Undo then takes back.
+      await shot("undo-0-typed");
       // The Edit menu's Undo, as choosing it sends it: up the responder
       // chain, where the window, not the webview, answers `undo:`.
       const chosen = await wd.nativeInput(NATIVE_REPORT, {
@@ -1628,6 +1892,21 @@ describe.skipIf(!declared)(
         await tickInList(ORCH);
         await tickInList(ORCH);
         expect(await replyRowNow()).toEqual([WRITER, PEER, ORCH]);
+        // The reply typed now, before the card is reopened, so the kept
+        // draft is in every shot and the reopened one shows it came back.
+        const replyBox = `${ANSWER_FORM} textarea`;
+        const replyValue = () =>
+          wd.run<string | null>(
+            `return document.querySelector(arguments[0])?.value ?? null;`,
+            replyBox,
+          );
+        await wd.click(
+          await wd.until("the reply box", () => wd.find(replyBox)),
+        );
+        await typeKeys("yes ship");
+        await wd.until("the reply typed", async () =>
+          (await replyValue()) === "yes ship" ? true : null,
+        );
         await shot("reply-kept-1-picked");
         // "Change who gets this card" takes orchestrator off the card.
         await pressNamed(DETAIL, "Change who gets this card");
@@ -1670,14 +1949,21 @@ describe.skipIf(!declared)(
             return r !== null && r.length > 0 ? r : null;
           }),
         ).toEqual([WRITER, PEER]);
+        expect(
+          await wd.until("the kept reply back in the box", async () => {
+            const v = await replyValue();
+            return v !== null && v !== "" ? v : null;
+          }),
+        ).toBe("yes ship");
+        // Reopening refreshes the thread, and while it does the reply waits
+        // with Send off; the shot is of the reply a person can send.
+        await wd.until("the card's thread up to date", async () =>
+          (await wd.find('[data-testid="kanban-thread-stale"]')) === null
+            ? true
+            : null,
+        );
         await shot("reply-kept-3-reopened");
         expect(await axe(ANSWER_FORM)).toEqual([]);
-        await wd.click(
-          await wd.until("the reply box", () =>
-            wd.find(`${ANSWER_FORM} textarea`),
-          ),
-        );
-        await typeKeys("yes ship");
         await wd.click(
           await wd.until("Send reply", () =>
             wd.find(

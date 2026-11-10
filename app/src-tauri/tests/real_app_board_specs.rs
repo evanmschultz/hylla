@@ -345,6 +345,17 @@ async fn real_app_board_column_readiness_passes_against_the_real_desktop() {
     .await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_mentions_pass_against_the_real_desktop() {
+    real_app::run_specs_as(
+        "real_app_mentions_pass_against_the_real_desktop",
+        &["tests/real-app/atpicker.test.ts"],
+        Writer::Orchestrator,
+    )
+    .await;
+}
+
 /// `draft-refused.test.ts`: what a comment box says when the board will not
 /// keep its draft (a card deleted from outside, a run's card) and, as the
 /// control, when it does. Its own app, on a board seeded with a run's card.

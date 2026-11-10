@@ -406,6 +406,69 @@ describe("a fold on a card opens from its whole bar (DL-564)", () => {
   });
 });
 
+// A real-app spec holds the fold's element between finding and pressing it, so
+// which reads replace that element decides whether its press can go stale.
+describe("the pinned box's fold as a card's thread arrives", () => {
+  const asked = {
+    id: Q,
+    author: "orchestrator",
+    title: "Which layout?",
+    body: "",
+    caused_by: null,
+    answers: [],
+  };
+  const fold = (form: string) =>
+    within(screen.getByTestId(form)).getByTestId("composer-fold");
+
+  it("a question's arrival replaces the comment box's fold with the reply box's", () => {
+    const c = client();
+    const { rerender } = render(
+      <KanbanCardDetail card={boardCard()} client={c} {...props} />,
+    );
+    const before = fold("kanban-comment-form");
+    rerender(
+      <KanbanCardDetail
+        card={boardCard({ questions: [asked], updated_seq: 2 })}
+        client={c}
+        {...props}
+      />,
+    );
+    expect(before.isConnected).toBe(false);
+    expect(screen.queryByTestId("kanban-comment-form")).toBeNull();
+    expect(fold("kanban-answer-form").isConnected).toBe(true);
+  });
+
+  it("the reply box's fold stays one element through a light read, the whole read and a new version", () => {
+    const c = client();
+    const { rerender } = render(
+      <KanbanCardDetail
+        card={boardCard({ questions: [asked], thread_held: false })}
+        client={c}
+        {...props}
+      />,
+    );
+    const press = fold("kanban-answer-form");
+    for (const next of [
+      {
+        questions: [{ ...asked, body: "The long reasons." }],
+        thread_held: true,
+      },
+      {
+        questions: [{ ...asked, body: "The long reasons." }],
+        thread_held: true,
+        thread_stale: true,
+        version: "v2",
+        to: ["developer"],
+      },
+    ]) {
+      rerender(
+        <KanbanCardDetail card={boardCard(next)} client={c} {...props} />,
+      );
+      expect(fold("kanban-answer-form")).toBe(press);
+    }
+  });
+});
+
 describe("the card's one bar draws no fold arrow (DL-607 item 1)", () => {
   it("allows a title selection without folding, then permits an ordinary click", () => {
     render(
