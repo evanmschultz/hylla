@@ -4066,7 +4066,8 @@ impl HyllaServer {
     /// proves nothing about the executable existing, spawning, or serving, so a
     /// declared-but-uninstalled server passes here and the edit lands.
     /// `crates/hylla-cli/tests/lsp_gate_lifts_e2e.rs` locks exactly that: it
-    /// declares `jdtls`, which need not be on the machine, and the write lands.
+    /// declares a Go server whose executable does not exist, and the write
+    /// lands.
     /// A GDD write leg consumes NO server — bage's structural parse does the
     /// edit — so a spawn probe here would refuse writes that work, and would pay
     /// a subprocess on every leg. Ingest takes the STRONGER bar because its
@@ -11153,7 +11154,7 @@ mod tests {
             "/w/ci.yml",
             "/w/compose.yaml",
             "/w/pkg.json",
-            "/w/pom.xml",
+            "/w/config.xml",
             "/w/Makefile",
             // code language WITH a registered server
             "/w/main.go",
