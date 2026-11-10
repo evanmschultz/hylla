@@ -2515,6 +2515,7 @@ dependencies = [
  "hylla-sessions",
  "hylla-settings",
  "hylla-skill",
+ "hylla-sqlite",
  "hylla-storage",
  "hylla-storage-sqlite",
  "hylla-test-support",
