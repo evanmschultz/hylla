@@ -15,8 +15,8 @@ pub mod clipboard;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use background::free_port;
 pub use background::Reaped;
+use background::free_port;
 
 /// This package's dir as the test runner names it (`background::manifest_dir`).
 pub fn manifest_dir() -> std::path::PathBuf {
@@ -598,6 +598,11 @@ pub async fn run_specs_on(test: &str, specs: &[&str], data: &Path, env: &[(&str,
     run_specs_in(test, specs, data, env, Writer::None, Ending::Runs, None).await;
 }
 
+/// [`run_specs_as`] on `data`, a data dir the caller has already seeded.
+pub async fn run_specs_on_as(test: &str, specs: &[&str], data: &Path, writer: Writer) {
+    run_specs_in(test, specs, data, &[], writer, Ending::Runs, None).await;
+}
+
 /// [`run_specs`] for specs that end the app themselves, as an install's
 /// update does: the app must be gone when they finish. They are given its data
 /// directory as `HYLLA_REALAPP_DATA_DIR`.
@@ -1001,9 +1006,9 @@ impl Ran {
         );
         for spec in &specs {
             assert!(
-                summary["testResults"].as_array().is_some_and(|files| files
-                    .iter()
-                    .any(|f| f["name"]
+                summary["testResults"]
+                    .as_array()
+                    .is_some_and(|files| files.iter().any(|f| f["name"]
                         .as_str()
                         .is_some_and(|n| n.ends_with(spec.as_str())))),
                 "{spec} did not run"

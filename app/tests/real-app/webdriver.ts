@@ -15,6 +15,15 @@ const ELEMENT = "element-6066-11e4-a52e-4f735466cecf";
 const REQUEST_MS = 30_000;
 
 /**
+ * The rest between two checks of a page that is not yet as asked. A check is
+ * itself several trips to the app's main thread, so a shorter rest only adds
+ * load; a longer one is time every waiting step loses after the page is
+ * ready. This matches the driver's own rest between reads of a script's
+ * answer.
+ */
+const POLL_MS = 50;
+
+/**
  * The command palette's box, only while the palette is open. A palette that
  * just ran a command stays in the page while it fades out, and a window
  * covered by others stops animating, so that fade can last until the window
@@ -257,7 +266,7 @@ export class WebDriver {
       if (Date.now() > deadline) {
         throw new FixtureBoundExpired(`${what}: not within 30000 ms`);
       }
-      await new Promise((resolve) => setTimeout(resolve, 250));
+      await new Promise((resolve) => setTimeout(resolve, POLL_MS));
     }
   }
 
@@ -502,7 +511,7 @@ export class WebDriver {
           `${what}: not within ${ms} ms (last error: ${String(last)})`,
         );
       }
-      await new Promise((r) => setTimeout(r, 250));
+      await new Promise((r) => setTimeout(r, POLL_MS));
     }
   }
 }

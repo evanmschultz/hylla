@@ -22,7 +22,6 @@
 
 mod real_app;
 
-#[cfg(target_os = "macos")]
 use std::path::Path;
 
 use real_app::Writer;
@@ -157,14 +156,48 @@ async fn only_a_request_that_timed_out_is_a_bound_expiry() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_board_specs_pass_against_the_real_desktop() {
+    let test = "real_app_board_specs_pass_against_the_real_desktop";
+    // Before anything is seeded, so a missing binary is NOT RUN, not a seed.
+    real_app::wdio_bin(test);
     for (spec, writer) in SPECS {
-        real_app::run_specs_as(
-            "real_app_board_specs_pass_against_the_real_desktop",
-            &[spec],
-            writer,
-        )
-        .await;
+        let data = tempfile::tempdir().expect("data dir");
+        declare_quick_board_sync(data.path()).await;
+        real_app::run_specs_on_as(test, &[spec], data.path(), writer).await;
     }
+}
+
+/// How often these specs' board asks whether it moved, in milliseconds.
+const QUICK_MARK_POLL_MS: u64 = 100;
+
+/// Declares, before the app opens `data`, a board that asks whether it moved
+/// every [`QUICK_MARK_POLL_MS`]: a write beside the person shows only on the
+/// next ask, so the shipped cadence would make every such step wait for it.
+/// Set through the settings crate's own typed setter, on the shipped row with
+/// only that field changed; the app reads it once, at its first board read.
+async fn declare_quick_board_sync(data: &Path) {
+    let path = camino::Utf8PathBuf::from_path_buf(data.join("settings.db"))
+        .unwrap_or_else(|p| panic!("settings.db path is not UTF-8: {}", p.display()));
+    let settings = hylla_settings::SettingsDb::open(&path)
+        .await
+        .expect("settings.db");
+    let mut sync = hylla_settings::shipped_board_sync().expect("shipped board.sync");
+    sync.mark_poll_ms = std::num::NonZeroU64::new(QUICK_MARK_POLL_MS).expect("above 0");
+    settings
+        .board_sync_set(&sync)
+        .await
+        .expect("declare board.sync");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_details_fold_control() {
+    real_app::run_case_as(
+        "real_app_details_fold_control",
+        "tests/real-app/board.test.ts",
+        "the board on the real desktop app opens and closes a card's Details from its word and from the room between",
+        Writer::Orchestrator,
+    )
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

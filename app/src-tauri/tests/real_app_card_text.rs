@@ -26,8 +26,8 @@ use std::time::{Duration, Instant};
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
 use hylla_work::{Author, DeclaredColumns, NewCard, WorkGraph, WorkLimits};
-use real_app::clipboard::SystemClipboard;
-use real_app::{wdio_bin, RealApp};
+use real_app::clipboard::SystemClipboardUntouched;
+use real_app::{RealApp, wdio_bin};
 
 /// Directory the screenshots land in.
 const SHOT_DIR_ENV: &str = "HYLLA_REALAPP_SHOT_DIR";
@@ -118,7 +118,7 @@ async fn real_app_copies_a_cards_text() {
 
     let app = RealApp::launch(&bin, data.path()).await;
     let report = data.path().join("native-input.json");
-    let system = SystemClipboard::note(&app, &report).await;
+    let system = SystemClipboardUntouched::note(&app, &report).await;
 
     // The board is a pane of the one window; its rail button shows it. A fresh
     // data dir may start its sidebar folded to an edge, which unfolds on a click.
