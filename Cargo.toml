@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "xtask"]
+# WHY .hylla/launcher and .hylla/build-clean: contributor project tooling, like xtask, never part
+# of the shipped app; they share this lock so their pins are the workspace's.
+members = ["crates/*", "xtask", ".hylla/launcher", ".hylla/build-clean"]
 # the Tauri shells version independently (tauri-build build scripts, per-platform targets)
 exclude = ["app/src-tauri", "mobile/src-tauri"]
 
@@ -47,9 +49,9 @@ smol_str = { version = "=0.3.6", features = ["serde"] }
 # SQLite into the binary so every platform, the phone included, runs one known version; `functions`
 # registers the vector-distance function. The versions match the pair already proven on iOS in
 # mobile/src-tauri.
-rusqlite = { version = "=0.40.2", features = ["bundled", "functions"] }
+rusqlite = { version = "=0.41.1", features = ["bundled", "functions"] }
 # parsing + region-anchored edit (library-first Rust crate) — contract: HYLLA_NODE_CONTRACT.md at this tag
-bage = { git = "https://github.com/hylla-io/bage", tag = "v0.19.0" }
+bage = { git = "https://github.com/hylla-io/bage", tag = "v0.21.0" }
 # graph algorithms (enrichment dep-leveling / SCC collapse, analytics)
 petgraph = "=0.8.3"
 # ids
@@ -74,7 +76,7 @@ gix = { version = "=0.85.0", default-features = false }
 # asset (~+3.6MiB) for an encoding no consumer requests.
 tiktoken-rs = { version = "=0.12.0", default-features = false }
 # mcp
-rmcp = { version = "=2.1.0", features = ["server", "transport-io"] }
+rmcp = { version = "=3.9.0", features = ["server", "transport-io"] }
 # http (embeddings / OpenAI-compat)
 # 0.13 renamed the TLS features: `rustls-tls` (0.12) → `rustls`
 reqwest = { version = "=0.13.4", default-features = false, features = ["json", "rustls", "http2"] }

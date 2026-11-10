@@ -22,8 +22,8 @@ use std::time::Duration;
 use hylla_model::{NodeId, Snapshot};
 use hylla_work::settings_request::DecisionsAhead;
 use hylla_work::{
-    Author, BoardChange, ReceiptStage, WorkEdgeKind, WorkError, WorkGraph, WorkHead, WorkNode,
-    WorkNodeKind,
+    Author, BoardChange, Reader, ReceiptStage, Sight, WorkEdgeKind, WorkError, WorkGraph, WorkHead,
+    WorkNode, WorkNodeKind,
 };
 use rmcp::model::{CustomNotification, ServerNotification};
 use rmcp::service::{Peer, RoleServer, ServiceError};
@@ -380,13 +380,32 @@ pub(crate) async fn due_events(
     private: &BTreeSet<String>,
     decided: &DecisionsAhead,
 ) -> Result<Vec<ChannelEvent>, WorkError> {
-    let (pending, pairs) = due_items(head, channel, names, sent, private, decided)?;
-    head.prepare_question_words(&pairs).await?;
+    let pending = due_items(head, channel, names, sent, private, decided)?;
+    // Question text has the same reader authority as the channel that carries it.
+    let sight = Sight::new(Reader::Agent, private.clone());
+    let mut pairs = Vec::new();
+    for due in &pending {
+        match due.item.kind {
+            WorkNodeKind::Answer => {
+                if let Some(question) = edge_to(head, &due.item.id, WorkEdgeKind::Answers)? {
+                    pairs.push((question, due.card.id.clone()));
+                }
+            }
+            WorkNodeKind::Question => {
+                let question = followed(head, &due.item.id)?
+                    .map_or_else(|| due.item.id.clone(), |prior| prior.id);
+                pairs.push((question, due.card.id.clone()));
+            }
+            _ => {}
+        }
+    }
+    head.prepare_question_words(&sight, &pairs).await?;
     let mut events = Vec::new();
     for due in pending {
         events.push(
             event(
                 head,
+                &sight,
                 &due.item,
                 &due.said,
                 &due.card,
@@ -403,9 +422,6 @@ pub(crate) async fn due_events(
     Ok(events)
 }
 
-/// Each question a due line shows, with the card it is shown on.
-type QuestionCards = Vec<(NodeId, NodeId)>;
-
 /// One item [`due_events`] sends, with what its line is made from.
 struct DueItem {
     item: WorkNode,
@@ -418,9 +434,8 @@ struct DueItem {
     adder: Option<String>,
 }
 
-/// Which items are due, by the rule [`due_events`] sends by, and each question and card
-/// pair whose words their lines need. It reads no storage, so a read that needs only
-/// which items are due asks this and renders no line.
+/// Which items are due, by the rule [`due_events`] sends by. It reads no storage, so a
+/// read that needs only which items are due asks this and renders no line.
 fn due_items(
     head: &WorkHead,
     channel: &BoardChannel,
@@ -428,10 +443,9 @@ fn due_items(
     sent: &HashSet<NodeId>,
     private: &BTreeSet<String>,
     decided: &DecisionsAhead,
-) -> Result<(Vec<DueItem>, QuestionCards), WorkError> {
+) -> Result<Vec<DueItem>, WorkError> {
     let me = |name: &str| names.iter().any(|n| n == name);
     let mut pending = Vec::new();
-    let mut pairs = Vec::new();
     let hidden_in = |card: &NodeId, holds: Option<&str>| {
         decided
             .column_of(card, holds)
@@ -445,7 +459,8 @@ fn due_items(
         if item.kind == WorkNodeKind::Card && sent_whole_to(head, &card_id, &me)? {
             continue;
         }
-        let hidden = hidden_in(&card_id, card.column.as_deref());
+        let current_column = head.column_of(&card_id)?;
+        let hidden = hidden_in(&card_id, current_column.as_deref());
         let went_in = matches!(
             item.change,
             Some(BoardChange::Moved {
@@ -471,8 +486,8 @@ fn due_items(
         // A re-parent line names each parent now, and one in the person's
         // own columns only as a private card (DL-684 items 2-3).
         let sees = |id: &NodeId| {
-            head.node(id)
-                .map_or(true, |c| !hidden_in(id, c.column.as_deref()))
+            head.column_of(id)
+                .map_or(true, |column| !hidden_in(id, column.as_deref()))
         };
         let said = item.words(|id| head.line_name(id, sees(id)))?;
         // A card the reader was added to later is their one notice, so it
@@ -481,19 +496,6 @@ fn due_items(
             WorkNodeKind::Card => added_by(head, &card_id, &me)?,
             _ => None,
         };
-        match item.kind {
-            WorkNodeKind::Answer => {
-                if let Some(question) = edge_to(head, &item.id, WorkEdgeKind::Answers)? {
-                    pairs.push((question, card.id.clone()));
-                }
-            }
-            WorkNodeKind::Question => {
-                let question =
-                    followed(head, &item.id)?.map_or_else(|| item.id.clone(), |prior| prior.id);
-                pairs.push((question, card.id.clone()));
-            }
-            _ => {}
-        }
         pending.push(DueItem {
             item: item.clone(),
             said,
@@ -505,7 +507,7 @@ fn due_items(
             adder,
         });
     }
-    Ok((pending, pairs))
+    Ok(pending)
 }
 
 /// Shared eligibility for live delivery and pending reads. Suppression writes no receipt.
@@ -677,7 +679,7 @@ pub(crate) fn unreceived_items(
 ) -> Result<hylla_work::Observed<Vec<hylla_work::UnreceivedItem>>, WorkError> {
     let channel = BoardChannel::new(Duration::ZERO, who.clone(), None);
     let mut items = Vec::new();
-    let (mut due, _) = due_items(
+    let mut due = due_items(
         head,
         &channel,
         names,
@@ -816,6 +818,7 @@ fn added_by(
 #[allow(clippy::too_many_arguments)]
 async fn event(
     head: &WorkHead,
+    sight: &Sight,
     item: &WorkNode,
     said: &str,
     card: &WorkNode,
@@ -866,19 +869,29 @@ async fn event(
             let question_id = edge_to(head, &item.id, WorkEdgeKind::Answers)?
                 .ok_or_else(|| corrupt(item, "an answer answers no question"))?;
             let mut question = head.node(&question_id)?;
-            (question.title, question.body) = head.card_question_words(&question, &card.id).await?;
+            (question.title, question.body) =
+                head.card_question_words(sight, &question, &card.id).await?;
+            let automatic = head
+                .edges_from(&question_id)?
+                .iter()
+                .any(|edge| edge.kind == WorkEdgeKind::CausedBy && edge.to == card.id);
+            let words = if automatic {
+                whole(&question)
+            } else {
+                headline(&question)
+            };
             meta.insert("question_id", question_id.to_string());
             meta.insert("answer_id", item.id.to_string());
             (
                 "answer",
-                format!("{who} answered: {}", headline(&question)),
+                format!("{who} answered: {words}"),
                 item.body.clone(),
             )
         }
         WorkNodeKind::Question => match followed(head, &item.id)? {
             Some(mut original) => {
                 (original.title, original.body) =
-                    head.card_question_words(&original, &card.id).await?;
+                    head.card_question_words(sight, &original, &card.id).await?;
                 meta.insert("question_id", original.id.to_string());
                 meta.insert("follow_up_id", item.id.to_string());
                 (
@@ -890,7 +903,7 @@ async fn event(
             None => {
                 let mut question = item.clone();
                 (question.title, question.body) =
-                    head.card_question_words(&question, &card.id).await?;
+                    head.card_question_words(sight, &question, &card.id).await?;
                 meta.insert("question_id", item.id.to_string());
                 (
                     "question",
@@ -964,6 +977,13 @@ pub(crate) struct Watcher {
     /// tool-list check cannot consume an eligibility change.
     columns_completed: Option<hylla_settings::SettingsChangeToken>,
     eligibility_completed: Option<hylla_settings::SettingsChangeToken>,
+    /// The rows a scan's answer depends on, as the last scan found them; `None`
+    /// when a write landed during that scan, so the next tick scans again.
+    eligibility_rows: Option<hylla_settings::BoardDeliveryToken>,
+    /// The newest settings sample at which those rows were still as the last
+    /// scan found them. Every session's heartbeat moves the whole-file sample,
+    /// so a moved sample is checked against the rows before the board is read.
+    eligibility_checked: Option<hylla_settings::SettingsChangeToken>,
     work_completed: Option<i64>,
     /// How often to look for work this session is owed, as last read from the queue;
     /// `None` while no queue declares it.
@@ -1040,6 +1060,8 @@ impl Watcher {
             columns: None,
             columns_completed: None,
             eligibility_completed: None,
+            eligibility_rows: None,
+            eligibility_checked: None,
             work_completed: None,
             owed_every: None,
             owed_declared: None,
@@ -1179,13 +1201,28 @@ impl Watcher {
     {
         // Sample before reading. A commit during any read then invalidates the
         // next tick, rather than being mistaken for state already processed.
-        let settings_token = match &self.settings {
-            Some(settings) => Some(settings.change_token().await?),
-            None => None,
+        // The whole-file sample is the cheap test. Only when it moved does the
+        // tick read the rows a scan depends on, so a session's heartbeat, which
+        // moves it on every serve, costs a few small rows and no board read.
+        let (settings_token, rows) = match &self.settings {
+            Some(settings) => {
+                let token = settings.change_token().await?;
+                let rows = if Some(token) == self.eligibility_checked {
+                    None
+                } else {
+                    Some(settings.board_delivery_token().await?)
+                };
+                (Some(token), rows)
+            }
+            None => (None, None),
         };
         let work_token = self.work.data_version().await?;
         after_sample().await;
-        let settings_same = settings_token == self.eligibility_completed;
+        let settings_same = settings_token == self.eligibility_checked
+            || matches!((&rows, &self.eligibility_rows), (Some(now), Some(then)) if now == then);
+        if settings_same {
+            self.eligibility_checked = settings_token;
+        }
         if self.last.is_some()
             && settings_same
             && work_token.is_some()
@@ -1273,6 +1310,14 @@ impl Watcher {
             &mut Default::default(),
         )
         .await?;
+        // The rows are compared by content, so a write that changed them and
+        // changed them back during the scan would compare equal while the scan
+        // saw the middle state. A moved sample keeps no rows: the next tick
+        // scans again.
+        let settled = match &self.settings {
+            Some(settings) => Some(settings.change_token().await?) == settings_token,
+            None => true,
+        };
         #[cfg(test)]
         {
             self.stages_us[2] = started.elapsed().as_micros();
@@ -1292,6 +1337,14 @@ impl Watcher {
         self.view = Some(head);
         self.work_completed = work_token;
         self.eligibility_completed = settings_token;
+        self.eligibility_checked = settings_token;
+        // No rows sampled means the sample matched the last check, so the
+        // rows kept from then still hold.
+        if !settled {
+            self.eligibility_rows = None;
+        } else if rows.is_some() {
+            self.eligibility_rows = rows;
+        }
         Ok(events)
     }
 
@@ -2224,6 +2277,127 @@ mod tests {
         }
     }
 
+    /// A session's heartbeat, its own or another's, rewrites a settings row on
+    /// every serve on the machine; it changes nothing a scan reads, so the board
+    /// is not read again. A declared delivery change is read again, the control.
+    #[tokio::test]
+    async fn polling_gate_a_heartbeat_alone_reads_no_board() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let settings = polling_settings(&dir).await;
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+        let rival = hylla_settings::SettingsDb::open(&path)
+            .await
+            .expect("another session's settings");
+        card(&work, "beat", "developer", &["orchestrator"]).await;
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), Some(settings.clone()));
+        watcher.mark_connected().await.expect("first mark");
+        rival
+            .board_identity_bind("other-session", "u-other")
+            .await
+            .expect("another session binds");
+        assert_eq!(take(&mut watcher).await.len(), 1, "the card is sent");
+        assert!(take(&mut watcher).await.is_empty(), "receipt feedback");
+        let settled = watcher.read_calls;
+        assert!(take(&mut watcher).await.is_empty());
+        assert_eq!(watcher.read_calls, settled, "idle before the heartbeats");
+
+        for beat in 0..2 {
+            let before = settings.change_token().await.expect("before");
+            watcher.marked = None;
+            watcher.mark_connected().await.expect("own heartbeat");
+            rival
+                .board_identity_bind("other-session", "u-other")
+                .await
+                .expect("another session's heartbeat");
+            assert_ne!(
+                settings.change_token().await.expect("after"),
+                before,
+                "beat {beat}: the heartbeats wrote settings"
+            );
+            assert!(watcher.poll().await.expect("poll").is_empty());
+            assert_eq!(
+                watcher.read_calls, settled,
+                "beat {beat}: a heartbeat reads no board"
+            );
+            assert_eq!(
+                watcher.eligibility_checked,
+                Some(settings.change_token().await.expect("now")),
+                "beat {beat}: the next tick compares the sample alone"
+            );
+        }
+
+        rival
+            .board_delivery_set(&hylla_settings::BoardDeliverySettings {
+                skip_states: Vec::new(),
+                skip_columns: Vec::new(),
+            })
+            .await
+            .expect("a delivery change");
+        assert!(watcher.poll().await.expect("control").is_empty());
+        assert!(
+            watcher.read_calls.head > settled.head,
+            "a delivery change is read again"
+        );
+    }
+
+    /// A write that lands between the sample and the scan, and is undone before
+    /// the next tick, leaves the rows as they were; the scan may have seen the
+    /// middle state, so the next tick scans again.
+    #[tokio::test]
+    async fn polling_gate_rows_written_and_restored_during_a_scan_are_read_again() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let settings = polling_settings(&dir).await;
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+        let rival = hylla_settings::SettingsDb::open(&path)
+            .await
+            .expect("external settings");
+        card(&work, "middle", "developer", &["orchestrator"]).await;
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), Some(settings.clone()));
+        assert_eq!(take(&mut watcher).await.len(), 1, "the card is sent");
+        assert!(take(&mut watcher).await.is_empty(), "receipt feedback");
+        let rows = settings.board_delivery_token().await.expect("rows");
+        // A work write, so the interleaved tick scans rather than stopping at
+        // its sample.
+        card(&work, "moves-work", "developer", &[]).await;
+        let scans = watcher.read_calls.head;
+        assert!(
+            watcher
+                .poll_after_sample(|| async {
+                    rival
+                        .board_column_set_private("todo", true)
+                        .await
+                        .expect("hide");
+                    rival
+                        .board_column_set_private("todo", false)
+                        .await
+                        .expect("reveal");
+                })
+                .await
+                .expect("interleaved poll")
+                .is_empty()
+        );
+        assert!(
+            watcher.read_calls.head > scans,
+            "the interleaved tick scanned"
+        );
+        assert_eq!(
+            settings.board_delivery_token().await.expect("restored"),
+            rows,
+            "the rows came back"
+        );
+        let before = watcher.read_calls;
+        assert!(watcher.poll().await.expect("next tick").is_empty());
+        assert!(
+            watcher.read_calls.head > before.head,
+            "a write during the last scan is scanned again"
+        );
+        let stable = watcher.read_calls;
+        assert!(watcher.poll().await.expect("stable").is_empty());
+        assert_eq!(watcher.read_calls, stable);
+    }
+
     #[tokio::test]
     async fn polling_gate_own_work_write_and_receipt_feedback_do_not_duplicate() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -2896,6 +3070,8 @@ mod tests {
         }
     }
 
+    // Agents read current words until the sight check on answer-time words
+    // lands, so this also waits on card srcauth-merge-question-words-leak-2026-11-05.
     #[tokio::test]
     #[ignore = "turn back on and fix once the feature is built; card cardtwice-channel-missing-answer-pin-2026-11-04"]
     async fn recipient_replay_keeps_automatic_question_words_before_an_unaddressed_answer() {
@@ -2978,8 +3154,9 @@ mod tests {
         );
     }
 
+    /// Public answer-time words remain authoritative after later public edits.
     #[tokio::test]
-    async fn automatic_question_events_use_current_and_answer_time_words() {
+    async fn automatic_question_events_preserve_public_answer_time_words() {
         let dir = tempfile::tempdir().unwrap();
         let work = work(&dir).await;
         let on = card(&work, "automatic-words", "orchestrator", &[]).await;
@@ -3000,8 +3177,10 @@ mod tests {
             .await
             .unwrap();
         let head = work.head().await.unwrap();
+        let sight = Sight::new(Reader::Agent, Default::default());
         let shown = event(
             &head,
+            &sight,
             &question,
             "",
             &edited,
@@ -3036,6 +3215,7 @@ mod tests {
         let head = work.head().await.unwrap();
         let shown = event(
             &head,
+            &sight,
             &answer,
             "",
             &later,
@@ -3047,7 +3227,10 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(shown.content, "reviewer answered: Current choice\nyes");
+        assert_eq!(
+            shown.content,
+            "reviewer answered: Current choice\nCurrent words\nyes"
+        );
     }
 
     /// An answer goes to its asker by default, so it reaches the asker as an
@@ -3350,7 +3533,7 @@ mod tests {
         assert_eq!(events[0].meta["action"], "moved");
         assert_eq!(
             events[0].content,
-            "developer changed c1 \"Title c1\":\nMoved from Drafts to Ready.\n\nTitle c1\nthe draft text"
+            "developer changed c1 \"Title c1\":\nMoved to Ready.\n\nTitle c1\nthe draft text"
         );
     }
 
@@ -4919,6 +5102,77 @@ mod tests {
         );
     }
 
+    /// The prepared fixture outlives one test run, since its chunks are built
+    /// by separate runs, so whoever runs the probe declares where it lives.
+    fn board_timing_fixture() -> std::path::PathBuf {
+        std::env::var_os("HYLLA_MEASURE_FIXTURE_DIR")
+            .expect("HYLLA_MEASURE_FIXTURE_DIR names the fixture directory")
+            .into()
+    }
+
+    #[tokio::test]
+    #[ignore = "explicit bounded fixture preparation"]
+    async fn prepare_board_read_measurement_chunk() {
+        let start: usize = std::env::var("HYLLA_MEASURE_CHUNK_START")
+            .expect("chunk start")
+            .parse()
+            .expect("chunk start number");
+        let end = (start + 300).min(2700);
+        assert!(
+            start < 2700 && start.is_multiple_of(300),
+            "declared 300-card chunk"
+        );
+        let root = board_timing_fixture();
+        let root = root.as_path();
+        std::fs::create_dir_all(root).expect("owned fixture directory");
+        let progress = root.join("completed-cards");
+        let completed: usize = match std::fs::read_to_string(&progress) {
+            Ok(value) => value.parse().expect("fixture progress number"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(error) => panic!("fixture progress: {error}"),
+        };
+        assert_eq!(
+            completed, start,
+            "chunks must finish in order; partial writes fail loudly"
+        );
+        let path = Utf8PathBuf::from_path_buf(root.join("work.db")).expect("utf8");
+        let writer = WorkGraph::open_at(&path, &cascade())
+            .await
+            .expect("fixture work");
+        let settings_path = Utf8PathBuf::from_path_buf(root.join("settings.db")).expect("utf8");
+        let settings = hylla_settings::SettingsDb::open(&settings_path)
+            .await
+            .expect("fixture settings");
+        hylla_work::board_columns(&settings)
+            .await
+            .expect("seed columns");
+        settings
+            .vocab_column_declare("todo", 99)
+            .await
+            .expect("fixture column");
+        let control = hylla_work::Board::new(&writer, &settings);
+        let started = std::time::Instant::now();
+        for n in start..end {
+            let on = card(&writer, &format!("card-{n}"), "developer", &[]).await;
+            for entry in 0..10 + n % 31 {
+                comment(&writer, &on, &format!("old-{n}-{entry}"), "developer", &[]).await;
+            }
+            if n % 2 == 0 {
+                control
+                    .archive(&on, &author("developer"), true)
+                    .await
+                    .expect("archive");
+            }
+        }
+        eprintln!(
+            "BOARD_FIXTURE_CHUNK start={start} end={end} elapsed_us={}",
+            started.elapsed().as_micros()
+        );
+        drop(settings);
+        drop(writer);
+        std::fs::write(progress, end.to_string()).expect("completed fixture chunk");
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     #[ignore = "explicit throwaway board measurement"]
     async fn measure_board_read_amplification() {
@@ -4935,23 +5189,65 @@ mod tests {
         for size in sizes {
             assert!(size > 0, "fixture needs a target card");
             let dir = tempfile::tempdir().expect("tempdir");
+            let prepared = std::env::var_os("HYLLA_MEASURE_PREPARED").is_some();
+            if prepared {
+                assert_eq!(size, 2700);
+                let root = board_timing_fixture();
+                let root = root.as_path();
+                assert_eq!(
+                    std::fs::read_to_string(root.join("completed-cards"))
+                        .expect("prepared progress"),
+                    "2700"
+                );
+                for name in ["work.db", "settings.db"] {
+                    let wal = root.join(format!("{name}-wal"));
+                    match std::fs::metadata(&wal) {
+                        Ok(metadata) => {
+                            assert_eq!(metadata.len(), 0, "fixture has uncheckpointed WAL")
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(error) => panic!("fixture WAL metadata: {error}"),
+                    }
+                    std::fs::copy(root.join(name), dir.path().join(name))
+                        .expect("isolated fixture copy");
+                }
+            }
             let writer = work(&dir).await;
             let settings = polling_settings(&dir).await;
             let control = hylla_work::Board::new(&writer, &settings);
             let mut target = None;
-            for n in 0..size {
-                let mut on = card(&writer, &format!("card-{n}"), "developer", &[]).await;
-                let entries = if mixed { 10 + n % 31 } else { history };
-                for entry in 0..entries {
-                    comment(&writer, &on, &format!("old-{n}-{entry}"), "developer", &[]).await;
+            if !prepared {
+                let setup_started = std::time::Instant::now();
+                for n in 0..size {
+                    let mut on = card(&writer, &format!("card-{n}"), "developer", &[]).await;
+                    let entries = if mixed { 10 + n % 31 } else { history };
+                    for entry in 0..entries {
+                        comment(&writer, &on, &format!("old-{n}-{entry}"), "developer", &[]).await;
+                    }
+                    if mixed && n % 2 == 0 {
+                        on = control
+                            .archive(&on, &author("developer"), true)
+                            .await
+                            .expect("archive");
+                    }
+                    target = Some(on);
+                    if (n + 1) % 300 == 0 || n + 1 == size {
+                        eprintln!(
+                            "BOARD_PAIRED_SETUP cards={} elapsed_us={}",
+                            n + 1,
+                            setup_started.elapsed().as_micros()
+                        );
+                    }
                 }
-                if mixed && n % 2 == 0 {
-                    on = control
-                        .archive(&on, &author("developer"), true)
-                        .await
-                        .expect("archive");
-                }
-                target = Some(on);
+            } else {
+                let head = writer.head().await.expect("prepared head");
+                let key = format!("card-{}", size - 1);
+                let id = head
+                    .ids_of(WorkNodeKind::Card)
+                    .into_iter()
+                    .find(|id| head.key(id).expect("card key") == key)
+                    .expect("target id");
+                target = Some(head.node(&id).expect("prepared target"));
             }
             let target = target.expect("target");
             for readers in [1, 8, 20] {
@@ -4966,6 +5262,47 @@ mod tests {
                     crate::HyllaServer::new(crate::ScopeBinding::unrestricted(), Arc::new(corpus))
                         .with_notify(hylla_config::NotifyConfig::Disabled)
                         .with_work(Arc::into_inner(work(&dir).await).expect("sole work handle"));
+                let mut card_samples = Vec::new();
+                for sample in 0..7 {
+                    let mut answers = Vec::new();
+                    for broad in if sample % 2 == 0 {
+                        [true, false]
+                    } else {
+                        [false, true]
+                    } {
+                        let work = server.work.as_ref().expect("work reader");
+                        let before = work.reader_payload_row_count().expect("observer");
+                        let started = std::time::Instant::now();
+                        let answer = if broad {
+                            server
+                                .card_get_broad_measurement(&format!("card-{}", size - 1))
+                                .await
+                                .expect("broad card")
+                        } else {
+                            server
+                                .run_card_get(crate::tools::card::CardGetParams {
+                                    card_id: format!("card-{}", size - 1),
+                                    include_threads: None,
+                                })
+                                .await
+                                .expect("narrow card")
+                        };
+                        let elapsed = started.elapsed().as_micros();
+                        let mapped = work.reader_payload_row_count().expect("observer") - before;
+                        answers.push(serde_json::to_value(answer).expect("card DTO"));
+                        if sample > 0 {
+                            card_samples.push(serde_json::json!({"sample": sample, "broad": broad,
+                                "elapsed_us": elapsed, "payload_rows": mapped}));
+                        }
+                    }
+                    assert_eq!(answers[0], answers[1], "same fixture card response");
+                }
+                eprintln!(
+                    "BOARD_PAIRED_CARD {}",
+                    serde_json::json!({
+                    "cards": size, "readers": readers, "samples": card_samples,
+                    "warmup_pairs": 1, "transport": "actual handler, no stdio"})
+                );
                 let start = std::time::Instant::now();
                 let card_read = server
                     .run_card_get(crate::tools::card::CardGetParams {
@@ -4976,6 +5313,68 @@ mod tests {
                     .expect("single card");
                 let card_us = start.elapsed().as_micros();
                 std::hint::black_box(card_read);
+                let reader = work(&dir).await;
+                let mut retained = reader.head().await.expect("channel warmup");
+                let mut channel_samples = Vec::new();
+                for sample in 0..7 {
+                    comment(
+                        &writer,
+                        &target,
+                        &format!("paired-channel-{readers}-{sample}"),
+                        "developer",
+                        &["orchestrator"],
+                    )
+                    .await;
+                    let pin = writer.high_water().await.expect("channel pin");
+                    let mut expected = None;
+                    for broad in if sample % 2 == 0 {
+                        [true, false]
+                    } else {
+                        [false, true]
+                    } {
+                        let before = reader.reader_payload_row_count().expect("observer");
+                        let started = std::time::Instant::now();
+                        let mut head = if broad {
+                            reader.head_at(pin).await.expect("broad channel head")
+                        } else {
+                            let mut next = retained.clone();
+                            next.refresh(&reader, pin).await.expect("channel refresh");
+                            next
+                        };
+                        let events = due_events(
+                            &mut head,
+                            &channel(None),
+                            &["orchestrator".into()],
+                            &HashSet::new(),
+                            &BTreeSet::new(),
+                            &DecisionsAhead::default(),
+                        )
+                        .await
+                        .expect("channel events");
+                        let elapsed = started.elapsed().as_micros();
+                        let mapped = reader.reader_payload_row_count().expect("observer") - before;
+                        if let Some(expected) = &expected {
+                            assert_eq!(&events, expected, "same fixture channel response");
+                        } else {
+                            expected = Some(events);
+                        }
+                        if sample > 0 {
+                            channel_samples
+                                .push(serde_json::json!({"sample": sample, "broad": broad,
+                                "elapsed_us": elapsed, "payload_rows": mapped}));
+                        }
+                    }
+                    retained
+                        .refresh(&reader, pin)
+                        .await
+                        .expect("advance warm state");
+                }
+                eprintln!(
+                    "BOARD_PAIRED_CHANNEL {}",
+                    serde_json::json!({
+                    "cards": size, "readers": readers, "samples": channel_samples,
+                    "warmup_pairs": 1, "transport": "head read plus real due_events, no stdio"})
+                );
                 let start = std::time::Instant::now();
                 let head = writer.head().await.expect("head");
                 let head_us = start.elapsed().as_micros();
@@ -5182,5 +5581,335 @@ mod tests {
             other.to_string(),
             format!("board channel could not send an event: Unexpected response type{hint}")
         );
+    }
+
+    /// An agent must not read, in an answered automatic question's words, card
+    /// text the person replaced while the card was in the person's own column
+    /// (DL-574 item 3): the words the person sent are the current ones, and
+    /// the reply must be the one an id that never existed gets.
+    #[tokio::test]
+    async fn an_answered_questions_words_name_no_text_written_while_the_card_was_private() {
+        for private_answer in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let work = work(&dir).await;
+            let settings = polling_settings(&dir).await;
+            let on = card(&work, "qwords-leak", "orchestrator", &["reviewer"]).await;
+            let limits = WorkLimits::resolve(&cascade()).unwrap();
+            let question = work
+                .ask_about_card(&on, author("orchestrator"), &limits, None)
+                .await
+                .unwrap();
+            // The person moves the card into their own column and edits its text
+            // there, answers the question, replaces the text again, then moves the
+            // card back out. The pre-answer text was written while the card was
+            // theirs alone, so an agent must not read it.
+            let private_card = {
+                let board = hylla_work::Board::new(&work, &settings);
+                board
+                    .place(&on, &author("orchestrator"), "drafts", None)
+                    .await
+                    .unwrap()
+            };
+            assert_eq!(private_card.column.as_deref(), Some("drafts"));
+            assert_ne!(private_card.uuid, on.uuid);
+            let private_card = if private_answer {
+                private_card
+            } else {
+                hylla_work::Board::new(&work, &settings)
+                    .place(&private_card, &author("orchestrator"), "todo", None)
+                    .await
+                    .expect("public again before the text write")
+            };
+            let edited_in_private = {
+                let board = hylla_work::Board::new(&work, &settings);
+                board
+                    .edit(
+                        &private_card,
+                        &author("orchestrator"),
+                        Some("Drafts-only title".into()),
+                        Some("Drafts-only words".into()),
+                        &limits,
+                    )
+                    .await
+                    .unwrap()
+            };
+            let answer = work
+                .answer_addressed(
+                    &question,
+                    author("orchestrator"),
+                    "yes",
+                    vec!["reviewer".to_owned()],
+                )
+                .await
+                .unwrap();
+            let replaced = {
+                let board = hylla_work::Board::new(&work, &settings);
+                board
+                    .edit(
+                        &edited_in_private,
+                        &author("orchestrator"),
+                        Some("Sent title".into()),
+                        Some("Sent words".into()),
+                        &limits,
+                    )
+                    .await
+                    .unwrap()
+            };
+            let board = hylla_work::Board::new(&work, &settings);
+            let sent = board
+                .place(&replaced, &author("orchestrator"), "todo", None)
+                .await
+                .unwrap();
+            assert_eq!(sent.column.as_deref(), Some("todo"));
+            assert_eq!(sent.body, "Sent words");
+
+            let mut head = work.head().await.unwrap();
+            let mut cards = std::collections::BTreeSet::new();
+            cards.insert(on.id.clone());
+            let decided = DecisionsAhead::read_on_cards(&work, &head, &settings, &cards)
+                .await
+                .unwrap();
+            let private_columns = hylla_work::board_columns(&settings)
+                .await
+                .expect("columns")
+                .private();
+            let events = due_events(
+                &mut head,
+                &channel(None),
+                &["reviewer".to_owned()],
+                &Default::default(),
+                &private_columns,
+                &decided,
+            )
+            .await
+            .expect("events");
+            let answer_events: Vec<&ChannelEvent> = events
+                .iter()
+                .filter(|event| {
+                    event.content.starts_with("orchestrator answered")
+                        && event.meta.contains_key("answer_id")
+                })
+                .collect();
+            assert!(
+                !answer_events.is_empty(),
+                "the answer must reach its addressed reader: {events:?}"
+            );
+            for event in answer_events {
+                assert_eq!(event.meta["answer_id"], answer.id.to_string());
+                let expected = if private_answer {
+                    "Sent words"
+                } else {
+                    "Drafts-only words"
+                };
+                assert!(
+                    event.content.contains(expected),
+                    "private answer: {private_answer}: {}",
+                    event.content
+                );
+                let expected_title = if private_answer {
+                    "Sent title"
+                } else {
+                    "Drafts-only title"
+                };
+                assert!(event.content.contains(expected_title), "{}", event.content);
+            }
+            if private_answer {
+                let whole = format!("{events:?}");
+                assert!(!whole.contains("Drafts-only"), "{whole}");
+            }
+        }
+    }
+
+    /// An agent must not read, in an answered automatic question's words, card
+    /// text the person wrote while the card was in the person's own column
+    /// (DL-574 item 3), even though the version the answer found was written by
+    /// a later write that changed no text — a pin here. The write that produced
+    /// that version carries no text mark, so the mark that decides is the one
+    /// the text's own private write left.
+    #[tokio::test]
+    async fn an_answered_questions_words_name_no_text_from_a_private_edit_a_later_text_free_write_carries()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let work = work(&dir).await;
+        let settings = polling_settings(&dir).await;
+        let on = card(&work, "qwords-pin", "orchestrator", &[]).await;
+        // A neighbour in the column, so the card has a place to change.
+        card(&work, "qwords-pin-neighbour", "orchestrator", &[]).await;
+        let limits = WorkLimits::resolve(&cascade()).unwrap();
+        let question = work
+            .ask_about_card(&on, author("orchestrator"), &limits, None)
+            .await
+            .unwrap();
+        let private_card = {
+            let board = hylla_work::Board::new(&work, &settings);
+            board
+                .place(&on, &author("orchestrator"), "drafts", None)
+                .await
+                .unwrap()
+        };
+        assert_eq!(private_card.column.as_deref(), Some("drafts"));
+        assert_ne!(private_card.uuid, on.uuid);
+        // The person edits the text only, then writes something that touches no
+        // text. The version the answer finds is the pin's, so a check keyed on
+        // the producing write sees no mark and would leak the text.
+        let edited_in_private = {
+            let board = hylla_work::Board::new(&work, &settings);
+            board
+                .edit(
+                    &private_card,
+                    &author("orchestrator"),
+                    None,
+                    Some("Drafts-only words".into()),
+                    &limits,
+                )
+                .await
+                .unwrap()
+        };
+        let pinned = {
+            let board = hylla_work::Board::new(&work, &settings);
+            board
+                .pin(&edited_in_private, &author("orchestrator"), true)
+                .await
+                .unwrap()
+        };
+        // Metadata writes must not replace the authority of the text write.
+        let pinned = {
+            let board = hylla_work::Board::new(&work, &settings);
+            let neighbour = work
+                .node(
+                    &work
+                        .id_for(WorkNodeKind::Card, "qwords-pin-neighbour")
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            board
+                .place(&neighbour, &author("orchestrator"), "drafts", None)
+                .await
+                .expect("neighbour in Drafts");
+            let mut shown = board
+                .set_recipients(&pinned, &author("orchestrator"), vec!["planner".to_owned()])
+                .await
+                .expect("readdressed while private");
+            let mut reordered = false;
+            for position in [1, 0] {
+                let moved = board
+                    .place_outcome(&shown, &author("orchestrator"), "drafts", Some(position))
+                    .await
+                    .expect("reordered while private");
+                shown = moved.card;
+                reordered |= moved.changed;
+                if reordered {
+                    break;
+                }
+            }
+            assert!(reordered, "the card must change place in its column");
+            shown
+        };
+        // A private answer-time column would hide the text before its write key is checked.
+        let public = hylla_work::Board::new(&work, &settings)
+            .place(&pinned, &author("orchestrator"), "todo", None)
+            .await
+            .expect("send private-era text before answering");
+        assert_ne!(public.uuid, edited_in_private.uuid);
+        assert_eq!(public.body, "Drafts-only words");
+        let answer = work
+            .answer_addressed(
+                &question,
+                author("orchestrator"),
+                "yes",
+                vec!["reviewer".to_owned()],
+            )
+            .await
+            .unwrap();
+        let answer_version = work.node_version(&answer.id).await.expect("stored answer");
+        let before = Snapshot::new(answer_version.window.version_start.value() - 1);
+        let history = work.history(&on.id).await.expect("stored card versions");
+        let edited_version = history
+            .iter()
+            .find(|version| version.node.uuid == edited_in_private.uuid)
+            .expect("stored text edit");
+        let answer_time = history
+            .iter()
+            .find(|version| {
+                version.window.version_start <= before
+                    && version.window.version_end.is_none_or(|end| before < end)
+            })
+            .expect("card version at answer minus one");
+        assert!(
+            answer_time.window.version_start > edited_version.window.version_start,
+            "the answer must read a later producer than the text edit"
+        );
+        assert_eq!(answer_time.node.title, edited_version.node.title);
+        assert_eq!(answer_time.node.body, edited_version.node.body);
+        let historical = work.card_at(&on.id, before).await.unwrap().unwrap();
+        assert_eq!(historical.node.uuid, answer_time.node.uuid);
+        assert_eq!(historical.column.as_deref(), Some("todo"));
+        let pinned = hylla_work::Board::new(&work, &settings)
+            .place(&public, &author("orchestrator"), "drafts", None)
+            .await
+            .expect("private again before replacement");
+        let replaced = {
+            let board = hylla_work::Board::new(&work, &settings);
+            board
+                .edit(
+                    &pinned,
+                    &author("orchestrator"),
+                    Some("Sent title".into()),
+                    Some("Sent words".into()),
+                    &limits,
+                )
+                .await
+                .unwrap()
+        };
+        let board = hylla_work::Board::new(&work, &settings);
+        let sent = board
+            .place(&replaced, &author("orchestrator"), "todo", None)
+            .await
+            .unwrap();
+        assert_eq!(sent.column.as_deref(), Some("todo"));
+        assert_eq!(sent.body, "Sent words");
+
+        let mut head = work.head().await.unwrap();
+        let mut cards = std::collections::BTreeSet::new();
+        cards.insert(on.id.clone());
+        let decided = DecisionsAhead::read_on_cards(&work, &head, &settings, &cards)
+            .await
+            .unwrap();
+        let private_columns = hylla_work::board_columns(&settings)
+            .await
+            .expect("columns")
+            .private();
+        let events = due_events(
+            &mut head,
+            &channel(None),
+            &["reviewer".to_owned()],
+            &Default::default(),
+            &private_columns,
+            &decided,
+        )
+        .await
+        .expect("events");
+        let answer_events: Vec<&ChannelEvent> = events
+            .iter()
+            .filter(|event| {
+                event.content.starts_with("orchestrator answered")
+                    && event.meta.contains_key("answer_id")
+            })
+            .collect();
+        assert!(
+            !answer_events.is_empty(),
+            "the answer must reach its addressed reader: {events:?}"
+        );
+        for event in answer_events {
+            assert_eq!(event.meta["answer_id"], answer.id.to_string());
+            assert!(event.content.contains("Sent words"), "{}", event.content);
+            assert!(event.content.contains("Sent title"), "{}", event.content);
+            assert!(
+                !event.content.contains("Drafts-only"),
+                "pre-answer text written while the card was private reached an agent: {}",
+                event.content
+            );
+        }
     }
 }

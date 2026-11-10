@@ -72,6 +72,10 @@ impl From<Fault> for SqliteError {
     fn from(fault: Fault) -> Self {
         match fault {
             Fault::Driver(source) => Self::from(source),
+            Fault::Admission(source) => Self::Backend(BackendError {
+                code: None,
+                source: Box::new(source),
+            }),
             Fault::TransactionLeftOpen => Self::TransactionLeftOpen,
             Fault::OperationNeverRan => Self::OperationNeverRan,
         }
@@ -304,6 +308,10 @@ impl Conn {
 
     pub(crate) fn read_timing(&self) -> hylla_sqlite::OperationTimingSnapshot {
         self.read_seam().operation_timing()
+    }
+
+    pub(crate) fn write_timing(&self) -> hylla_sqlite::OperationTimingSnapshot {
+        self.seam.operation_timing()
     }
 
     /// Cumulative observations at this handle's read and write retry boundaries.
@@ -676,7 +684,7 @@ mod tests {
             .with_conn(|conn| text(conn, "SELECT sqlite_version()"))
             .await
             .unwrap();
-        assert_eq!(version, "3.53.2");
+        assert_eq!(version, "3.54.1");
 
         let err = store
             .with_conn(|conn| text(conn, "SELECT libsql_version()"))

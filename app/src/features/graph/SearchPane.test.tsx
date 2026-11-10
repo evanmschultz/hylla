@@ -125,7 +125,7 @@ describe("SearchPane hit location", () => {
     desktop({
       hits: [
         hit('local/m@main/ambient.d.ts/anonymous/"pkg%2Fsub"/helper', "helper"),
-        hit("local/m@main/frac.cpp/num/Frac/operator%2F", "operator/"),
+        hit("local/m@main/src/frac.ts/num/Frac/a%2Fb", "a/b"),
       ],
     });
 
@@ -145,11 +145,11 @@ describe("SearchPane hit location", () => {
     );
     expect(parts).toEqual([
       ["ambient.d.ts/anonymous/", '"pkg/sub"'],
-      ["frac.cpp/num/", "Frac"],
+      ["src/frac.ts/num/", "Frac"],
     ]);
     const rows = screen.getAllByTestId("search-hit");
     expect(rows[1].getAttribute("aria-label")).toBe(
-      "operator/, code.function_definition, in frac.cpp/num/Frac",
+      "a/b, code.function_definition, in src/frac.ts/num/Frac",
     );
   });
 });

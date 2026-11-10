@@ -104,27 +104,29 @@ describe("hitLocation", () => {
 });
 
 /**
- * Names holding `/` measured from a real C++/TypeScript ingest. Ingest escapes
- * `/` as `%2F` and `%` as `%25` inside a name segment, so each of these ids
- * is the one ingest now mints.
+ * Names holding `/` or `%`. Ingest escapes `/` as `%2F` and `%` as `%25`
+ * inside a name segment, so each id below is the one ingest would mint for its
+ * name. bage gives such names for a TypeScript key it keeps as written
+ * (`['a/b']`) and an ambient module (`"pkg/sub"`); the bare forms check that
+ * the split never depends on brackets or quotes around the `/`.
  */
 const A = "local/bbv-mix@main/";
 const SLASH_NAMES: ReadonlyArray<{ id: string; name: string; where: string }> =
   [
     {
-      id: `${A}frac.cpp/num/Frac/operator%2F`,
-      name: "operator/",
-      where: "frac.cpp/num/Frac",
+      id: `${A}src/frac.ts/num/Frac/a%2Fb`,
+      name: "a/b",
+      where: "src/frac.ts/num/Frac",
     },
     {
-      id: `${A}frac.cpp/num/Frac/operator%2F=`,
-      name: "operator/=",
-      where: "frac.cpp/num/Frac",
+      id: `${A}src/frac.ts/num/Frac/a%2Fb=`,
+      name: "a/b=",
+      where: "src/frac.ts/num/Frac",
     },
     {
-      id: `${A}frac.cpp/num/Box<4 %2F 2>`,
+      id: `${A}src/frac.ts/num/Box<4 %2F 2>`,
       name: "Box<4 / 2>",
-      where: "frac.cpp/num",
+      where: "src/frac.ts/num",
     },
     {
       id: `${A}shapes.ts/Box/anonymous/['a%2Fb']`,
@@ -137,15 +139,15 @@ const SLASH_NAMES: ReadonlyArray<{ id: string; name: string; where: string }> =
       where: "ambient.d.ts/anonymous",
     },
     {
-      id: `${A}frac.cpp/Frac/operator%25`,
-      name: "operator%",
-      where: "frac.cpp/Frac",
+      id: `${A}src/frac.ts/Frac/a%25b`,
+      name: "a%b",
+      where: "src/frac.ts/Frac",
     },
   ];
 
 describe("a name holding '/'", () => {
   it("decodes each segment back to the name it was written from", () => {
-    expect(decodeIdSegment("operator%2F")).toBe("operator/");
+    expect(decodeIdSegment("a%2Fb")).toBe("a/b");
     expect(decodeIdSegment("a%252Fb")).toBe("a%2Fb");
     expect(decodeIdSegment("100%-done.md")).toBe("100%-done.md");
     expect(idSegments(`${A}ambient.d.ts/anonymous/"pkg%2Fsub"/helper`)).toEqual(
@@ -172,9 +174,10 @@ describe("a name holding '/'", () => {
   });
 
   it("puts the artifact in the head when it is shown", () => {
-    expect(
-      hitWhere(`${A}frac.cpp/num/Frac/operator%2F`, "operator/", false),
-    ).toEqual({ head: "local/bbv-mix@main/frac.cpp/num/", tail: "Frac" });
+    expect(hitWhere(`${A}src/frac.ts/num/Frac/a%2Fb`, "a/b", false)).toEqual({
+      head: "local/bbv-mix@main/src/frac.ts/num/",
+      tail: "Frac",
+    });
     expect(hitWhere("hylla@main", "hylla", false)).toEqual({
       head: "",
       tail: "hylla@main",

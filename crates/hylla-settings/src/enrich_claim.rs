@@ -336,10 +336,11 @@ mod tests {
         use crate::RetrySnapshot;
         use crate::retry::LOCK_RETRY_MAX_ATTEMPTS;
 
-        let dir = tempfile::tempdir().unwrap();
-        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).unwrap();
-        let db = SettingsDb::open(&path).await.unwrap();
-        let independent = SettingsDb::open(&path).await.unwrap();
+        // A rollback-journal file: the read leg below needs a rival's
+        // EXCLUSIVE to refuse readers, and in the WAL every open sets no
+        // writer refuses a reader.
+        let (dir, db, independent) = crate::retry::contention::open_rollback_journal_pair().await;
+        let path = dir.path().join("settings.db");
         let clone = db.clone();
         let me = caller("counter-control");
         let members = ids(&["n"]);
@@ -357,7 +358,7 @@ mod tests {
         db.enrichment_claim_holder(ART, BR, "n", 0).await.unwrap();
         assert_eq!(db.lock_retry_snapshot(), RetrySnapshot::default());
 
-        let rival = rusqlite::Connection::open(path.as_std_path()).unwrap();
+        let rival = rusqlite::Connection::open(&path).unwrap();
         rival.execute_batch("BEGIN IMMEDIATE").unwrap();
         let err = clone
             .enrichment_claim_unit(ART, BR, &me, &members, 0, lease(100))
@@ -499,6 +500,32 @@ mod tests {
             .expect("read")
             .expect("held");
         assert_eq!(held.caller, "b");
+    }
+
+    #[tokio::test]
+    async fn at_expiry_the_holder_is_none() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let expires_at_ms = db
+            .enrichment_claim_unit(ART, BR, &caller("a"), &ids(&["n1"]), 1_000, lease(100))
+            .await
+            .expect("claim")
+            .expect("a free node is claimed");
+        assert_eq!(expires_at_ms, 1_100);
+        assert_eq!(
+            db.enrichment_claim_holder(ART, BR, "n1", expires_at_ms - 1)
+                .await
+                .expect("read just before expiry")
+                .map(|claim| claim.caller),
+            Some("a".to_owned()),
+            "the claim is still live just before expiry"
+        );
+        assert_eq!(
+            db.enrichment_claim_holder(ART, BR, "n1", expires_at_ms)
+                .await
+                .expect("read at expiry"),
+            None,
+            "a claim is no longer held at its expiry instant"
+        );
     }
 
     #[tokio::test]

@@ -316,6 +316,7 @@ pub fn router(state: RouterState) -> Router {
         .route("/kanban_board_since", post(kanban_board_since_route))
         .route("/kanban_archived", post(kanban_archived_route))
         .route("/board_sync_settings", get(board_sync_settings_route))
+        .route("/board_columns", get(board_columns_route))
         .route("/board_search", post(board_search_route))
         .route("/board_search_retry", post(board_search_retry_route))
         .route(
@@ -683,6 +684,16 @@ async fn board_sync_settings_route(
 ) -> Result<Json<crate::dto::BoardSyncDecl>, SettingsHttpError> {
     Ok(Json(
         crate::board_sync::board_sync_decl(&state.settings).await?,
+    ))
+}
+
+/// `GET /board_columns`: the declared columns in declared order, read from
+/// settings.db alone, for a surface that needs no card.
+async fn board_columns_route(
+    State(state): State<RouterState>,
+) -> Result<Json<Vec<crate::dto::KanbanColumn>>, SettingsHttpError> {
+    Ok(Json(
+        crate::board_delivery::board_columns(&state.settings).await?,
     ))
 }
 
@@ -1989,9 +2000,8 @@ impl From<WorkflowStartError> for SettingsHttpError {
                 | DeclaredRunError::Work(_)
                 | DeclaredRunError::Runtime(_)
                 | DeclaredRunError::Unaudited { .. }
-                | DeclaredRunError::FailedUnaudited { .. } => {
-                    SettingsHttpError::Internal(e.to_string())
-                }
+                | DeclaredRunError::FailedUnaudited { .. }
+                | DeclaredRunError::Unprojected(_) => SettingsHttpError::Internal(e.to_string()),
             },
         }
     }
@@ -2016,6 +2026,14 @@ impl IntoResponse for SettingsHttpError {
             SettingsHttpError::Forbidden(m) => (StatusCode::FORBIDDEN, m),
             SettingsHttpError::Settings(e) => {
                 let status = match &e {
+                    SettingsError::Admission(source) => match source {
+                        hylla_settings::AdmissionError::Busy => StatusCode::SERVICE_UNAVAILABLE,
+                        hylla_settings::AdmissionError::WrongRoot
+                        | hylla_settings::AdmissionError::Io(_)
+                        | hylla_settings::AdmissionError::Join(_) => {
+                            StatusCode::INTERNAL_SERVER_ERROR
+                        }
+                    },
                     SettingsError::RelativeTrustPath { .. }
                     // Same class as the sibling above: a caller-supplied path
                     // that cannot anchor anything. The variant carries only the
@@ -2164,6 +2182,9 @@ impl IntoResponse for SettingsHttpError {
                     // Storage could not enforce referential integrity — same
                     // class: a backend condition no request can cause or fix.
                     | SettingsError::ForeignKeysUnavailable { .. }
+                    // Storage could not keep reads apart from writes — same
+                    // class again.
+                    | SettingsError::WriteAheadLogUnavailable { .. }
                     // A migration refused a pre-existing on-disk row. No live
                     // request supplied it, so a 4xx would blame the wrong actor
                     // and the operator — not the client — must repair the row.
@@ -4681,6 +4702,58 @@ mod tests {
         assert!(names.contains(&"triage"), "{names:?}");
     }
 
+    /// `GET /board_columns` serves the board's own declared columns, in the
+    /// board's order, with no card order.
+    #[tokio::test]
+    async fn board_columns_route_serves_the_boards_declared_columns() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        settings
+            .vocab_column_declare("triage", 1)
+            .await
+            .expect("col");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            SqliteStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let app = router(
+            RouterState::new(api, settings, empty_work().await)
+                .await
+                .expect("state"),
+        );
+        let read = |path: &'static str| {
+            let app = app.clone();
+            async move {
+                let request = axum::http::Request::get(path)
+                    .body(Body::empty())
+                    .expect("request");
+                let response = oneshot(app, request).await.expect("infallible");
+                assert_eq!(response.status(), StatusCode::OK, "{path}");
+                axum::body::to_bytes(response.into_body(), 64 * 1024)
+                    .await
+                    .expect("body")
+            }
+        };
+        let board: KanbanBoard =
+            serde_json::from_slice(&read("/kanban_board").await).expect("board json");
+        let columns: Vec<crate::dto::KanbanColumn> =
+            serde_json::from_slice(&read("/board_columns").await).expect("columns json");
+        let names: Vec<&str> = columns.iter().map(|c| c.name.as_str()).collect();
+        assert!(names.contains(&"triage"), "{names:?}");
+        assert!(columns.iter().all(|c| c.order.is_empty()), "{columns:?}");
+        let unordered: Vec<_> = board
+            .columns
+            .into_iter()
+            .map(|c| crate::dto::KanbanColumn {
+                order: Vec::new(),
+                ..c
+            })
+            .collect();
+        assert_eq!(columns, unordered);
+    }
+
     /// `GET /kanban_board_mark` moves when a card is written and holds still
     /// otherwise; `GET /kanban_card` serves that card alone, an empty read for
     /// one not on the board, and a 400 for an id that is not a card's.
@@ -6868,6 +6941,63 @@ mod tests {
             ))),
             StatusCode::INTERNAL_SERVER_ERROR
         );
+    }
+
+    #[tokio::test]
+    async fn admission_errors_preserve_their_source_and_retry_only_busy() {
+        use hylla_settings::AdmissionError;
+
+        let task = tokio::spawn(std::future::pending::<()>());
+        task.abort();
+        let join = task.await.expect_err("aborted admission task");
+        let cases = [
+            (
+                AdmissionError::Busy,
+                StatusCode::SERVICE_UNAVAILABLE,
+                Some("1"),
+            ),
+            (
+                AdmissionError::WrongRoot,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                None,
+            ),
+            (
+                AdmissionError::Io(std::io::Error::other("admission I/O sentinel")),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                None,
+            ),
+            (
+                AdmissionError::Join(join),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                None,
+            ),
+        ];
+        for (source, status, retry_after) in cases {
+            let source_message = source.to_string();
+            let error = SettingsError::from(source);
+            assert_eq!(
+                std::error::Error::source(&error)
+                    .expect("admission source is retained")
+                    .to_string(),
+                source_message
+            );
+            let message = error.to_string();
+            let response = SettingsHttpError::Settings(error).into_response();
+            assert_eq!(response.status(), status, "{message}");
+            assert_eq!(
+                response
+                    .headers()
+                    .get(header::RETRY_AFTER)
+                    .map(|value| value.to_str().expect("Retry-After is ASCII")),
+                retry_after,
+                "{message}"
+            );
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("error body");
+            let body: serde_json::Value = serde_json::from_slice(&body).expect("error JSON");
+            assert_eq!(body, serde_json::json!({ "error": message }));
+        }
     }
 
     /// An exhausted delete-race budget answers 503 with `Retry-After`

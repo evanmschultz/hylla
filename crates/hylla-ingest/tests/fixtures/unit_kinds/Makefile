@@ -1,8 +1,8 @@
 # Declaration constructs a makefile can carry.
 CC := cc
 CFLAGS ?= -O2 -Wall
-SOURCES = sample.c
-OBJECTS := $(SOURCES:.c=.o)
+SOURCES = sample.go
+OBJECTS := $(SOURCES:.go=.o)
 export PREFIX = /usr/local
 
 .PHONY: all clean install
@@ -12,7 +12,7 @@ all: sample
 sample: $(OBJECTS)
 	$(CC) $(CFLAGS) -o $@ $(OBJECTS)
 
-%.o: %.c
+%.o: %.go
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 install: sample
@@ -30,12 +30,12 @@ define announce
 endef
 
 STAMP := $(shell date +%s)
-FOUND := $(wildcard *.c)
+FOUND := $(wildcard *.go)
 UPPER = $(call announce,sample)
 
 include config.mk
 -include optional.mk
 
-vpath %.c src
+vpath %.go src
 
-.SUFFIXES: .c .o
+.SUFFIXES: .go .o

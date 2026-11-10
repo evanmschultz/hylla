@@ -26,6 +26,17 @@ fn concept_judge_policy_descriptions_equal_their_registry_summaries() {
     assert_descriptions_mirror_the_registry("concept-judge");
 }
 
+/// The orchestrator's other overrides are worded for it, but this one states
+/// what a read leaves out, so it follows the registry word for word.
+#[test]
+fn orchestrator_card_history_description_equals_its_registry_summary() {
+    let doc = shipped_document("orchestrator");
+    assert_eq!(
+        doc["tools"]["hylla_card_history"]["description"]["override"].as_str(),
+        registry::find("hylla_card_history").map(|spec| spec.summary),
+    );
+}
+
 /// An override replaces all a session reads of a tool's text, so a route it leaves out
 /// is one that session never learns of. Ranges over every shipped ceiling, so a new one
 /// overriding these tools is held to the same words.

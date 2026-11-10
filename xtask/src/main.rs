@@ -4,9 +4,8 @@
 //! (unused and duplicate dependencies among them), fmt-check, clippy
 //! with denied warnings, tests, the
 //! coverage floor, doctests, and the size report, which never fails. It
-//! intentionally shells out to the real cargo subcommands. Root hosted CI runs its own lint + nextest workflow
-//! and does NOT invoke this aggregate command, so hosted CI-green does not establish local
-//! coverage/size results.
+//! intentionally shells out to the real cargo subcommands. Local checks do not establish
+//! hosted-platform coverage.
 //! Missing optional tooling (`cargo-nextest`, `cargo-llvm-cov`) degrades to a *reported SKIP*,
 //! never a silent false PASS — per the project rule that a skipped tier must be visible.
 //!
@@ -14,7 +13,7 @@
 //!
 //! ```text
 //!   ci         env-guard → test-doubles-guard → exact-pins → unused-deps → duplicate-deps
-//!              → doc-counts → doc-foundation → tool-suites → fmt --check → clippy -D warnings
+//!              → doc-counts → doc-foundation → fmt --check → clippy -D warnings
 //!              → test+coverage (floor 70%) → doctests → tree-leaks → size (report only)
 //!   fmt        cargo fmt --all
 //!   fmt-manifest <Cargo.toml>
@@ -41,9 +40,6 @@
 //!   doc-counts the §10 crate table (docs/constitution/crates.md) must match the workspace (DL-203)
 //!   doc-foundation
 //!              HYLLA/SPEC/plan state DL-348's ingest model and its credit, minus superseded text
-//!   tool-suites
-//!              every .claude/tools/*_test.py under the pinned python3; local only, hosted CI
-//!              runs the hook suites in `ci-job lint` instead (tool_suites.rs, DL-533 item 5)
 //!   licences  [--check] write the About page's open-source licence lists (Rust + npm) from
 //!              cargo metadata and pnpm; `--check` fails when the committed file is stale
 //!   owned-pins deny a git dep we own being pinned behind its newest upstream release tag.
@@ -53,11 +49,10 @@
 //!   reclaim    report target/ + gate-dir disk use; `--execute` runs Cargo-native reclaims (DL-167)
 //!   bench      --declaration <file> --run-dir <dir>: declared retrieval benchmark into a
 //!              fresh run directory (hashes, hardware, commit, raw TREC run, metrics)
-//!   ci-job     <job|all|changed|pre-push|release-check|list>: exactly the checks a hosted CI
-//!              job runs (ci_job.rs); `changed` runs the jobs the gate map selects for the change
-//!              set; `pre-push` runs them on a clean checkout of the pushed commit, adding the
-//!              Linux jobs in act for Linux-only changes; `release-check` runs every job, Linux
-//!              ones in act
+//!   ci-job     <job|all|changed|pre-push|release-check|list>: local check groups (ci_job.rs);
+//!              `changed` runs the groups the gate map selects for the change set; `pre-push`
+//!              checks a clean checkout of the pushed commit; `release-check` runs all per-push
+//!              groups on this host
 //!   doctor     OK/MISSING per tool the local CI needs; non-zero on a required miss (doctor.rs)
 //!   gate-plan  [--base <rev>] [--path <p>...] [--shell [--heavy <tiers|all>] | --github-output
 //!              [--event <e>]]: the one change map (DL-440, DL-676) — which gate tiers and hosted
@@ -65,7 +60,7 @@
 //!              `--path` asks about named paths instead; `--shell` prints the assignments the
 //!              §2.1 recipe evaluates; `--github-output` prints the `changes` job's outputs;
 //!              `--backend --path <p>...` prints `shared` or `lane`, the prebuilt-binaries answer
-//!              `lanes.py gate-backend` asks for (gate_map.rs); `--shell` skips a tier a passing
+//!              (gate_map.rs); `--shell` skips a tier a passing
 //!              gate ran on the same clean tree (`--no-stamps` runs it), and `--record` is how
 //!              the recipe records such a pass (gate_stamp.rs, DL-676 item 4)
 //!   gate-flakes <vitest-app|vitest-mobile|e2e> --run <dir> --keep-in <dir> [-- <vitest args>]
@@ -82,15 +77,8 @@
 //!   constitution <check|seal|install|hook> [--root <dir>]: the contributor constitutions and
 //!              skills from constitutions/hylla.json; `install` writes only on a typed `yes`, and
 //!              `hook` is the SessionStart hook that loads the role XTASK_ROLE names (constitution.rs)
-//!   perf-terminals --job <job> --out <result.json> [--spec <spec.json>] [--counts <n,n,...>]
-//!              launch the job's lane app in the background, open the declared terminal counts
-//!              with a declared workload plus idle controls, record CPU, RSS, wakeups, frames,
-//!              IPC and render counters (each unreadable one with its reason), release the app
-//!              and write one JSON result. Run it through `lanes.py run <job> --` (perf_terminals)
 //! ```
 
-mod act;
-mod action_pins;
 mod advisory_ignores;
 mod bench;
 mod cargo_delta;
@@ -99,7 +87,6 @@ mod ci_job;
 mod constitution;
 mod coverage;
 mod dep_hygiene;
-mod dependency_guard;
 mod doc_counts;
 mod doc_foundation;
 mod doctor;
@@ -115,15 +102,13 @@ mod gate_stamp;
 mod licences;
 mod no_fonts;
 mod owned_pins;
-mod perf_terminals;
 mod prepush;
 mod reclaim;
+mod scratch;
 mod size;
 mod test_doubles_guard;
-mod tool_suites;
 mod tree_leaks;
 mod ts_imports;
-mod workflow_drift;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -173,10 +158,6 @@ fn main() -> Result<()> {
         Some("duplicate-deps") => dep_hygiene::duplicates(&workspace_root()?),
         Some("doc-counts") => doc_counts::check(&workspace_root()?),
         Some("doc-foundation") => doc_foundation::check(&workspace_root()?),
-        Some("tool-suites") => tool_suites::cli(
-            &workspace_root()?,
-            &std::env::args().skip(2).collect::<Vec<_>>(),
-        ),
         Some("owned-pins") => owned_pins::check(&workspace_root()?),
         Some("licences") => {
             let args: Vec<String> = std::env::args().skip(2).collect();
@@ -219,10 +200,6 @@ fn main() -> Result<()> {
             &workspace_root()?,
             &std::env::args().skip(2).collect::<Vec<_>>(),
         ),
-        Some("perf-terminals") => perf_terminals::run(
-            &workspace_root()?,
-            &std::env::args().skip(2).collect::<Vec<_>>(),
-        ),
         Some("gate-run") => gate_run::run(
             &workspace_root()?,
             &std::env::args().skip(2).collect::<Vec<_>>(),
@@ -232,7 +209,7 @@ fn main() -> Result<()> {
                 "unknown xtask '{}'.\nusage: cargo xtask \
                  <ci|fmt|fmt-manifest <Cargo.toml>|lint|test|coverage|doctests|size|feature-checks|env-guard|test-doubles-guard|tree-leaks\
                  |exact-pins|unused-deps|duplicate-deps|doc-counts|doc-foundation\
-                 |tool-suites [--run <dir> --keep-in <dir>]|owned-pins\
+                 |owned-pins\
                  |licences [--check]|foundation [nextest args]|reclaim [--execute]\
                  |bench --declaration <file> --run-dir <dir>|ci-job <job|all|changed|pre-push|release-check|list>\
                  |doctor|gate-plan [--base <rev>] [--path <p>...] [--shell [--heavy <tiers|all>] \
@@ -243,8 +220,7 @@ fn main() -> Result<()> {
                  |gate-run <record --run <dir> --gate <name> --tree <id> --passed <tiers> --failed <tiers> \
                  [--after <digest>] [--heavy <tiers|all>] [--base <rev>] | fix-plan --after <digest> \
                  [--heavy <tiers|all>] [--base <rev>] | accept --run <digest> [--base <rev>] \
-                 [--heavy <tiers|all>] [--head <commit>] | prune [--dry-run]>|constitution <check|seal|install|hook> [--root <dir>]\
-                 |perf-terminals --job <job> --out <result.json> [--spec <spec.json>] [--counts <n,n>]>",
+                 [--heavy <tiers|all>] [--head <commit>] | prune [--dry-run]>|constitution <check|seal|install|hook> [--root <dir>]>",
                 other.unwrap_or("<none>")
             );
             std::process::exit(2);
@@ -268,7 +244,6 @@ fn ci_steps() -> Vec<CiStep> {
         ("doc-counts", doc_counts::check),
         ("doc-foundation", doc_foundation::check),
         ("constitution check", constitution::check),
-        ("tool-suites", tool_suites::check),
         ("fmt --check", fmt_gate::check),
         ("clippy -D warnings", |_| {
             run(
@@ -523,20 +498,6 @@ mod ci_tests {
         assert!(
             tree_leaks::behaves_as_the_leak_check(steps[leaks].1),
             "the tree-leaks step does not run the leak check"
-        );
-    }
-
-    /// DL-533 item 5: the `.claude/tools` suites run in the local gate, and it is the real step.
-    #[test]
-    fn ci_runs_the_tool_suites() {
-        let steps = ci_steps();
-        let (_, check) = steps
-            .iter()
-            .find(|(l, _)| *l == "tool-suites")
-            .expect("cargo xtask ci has no tool-suites step");
-        assert!(
-            std::ptr::fn_addr_eq(*check, tool_suites::check as fn(&Path) -> Result<()>),
-            "the tool-suites step does not run tool_suites::check"
         );
     }
 

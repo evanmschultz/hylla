@@ -157,6 +157,38 @@ fn subprocess_helper_reports_output_when_child_exits_before_input() {
     }
 }
 
+#[test]
+fn run_retains_child_diagnostics_when_stdin_write_fails() {
+    // Exceed pipe capacity so rejection cannot race a successful buffered write.
+    let input = "x".repeat(1024 * 1024);
+    let panic = std::panic::catch_unwind(|| {
+        let mut cmd = Command::new("sh");
+        cmd.args([
+            "-c",
+            "exec 0<&-; printf 'rejection stdout\\n'; printf 'immediate rejection diagnostic\\n' >&2; exit 23",
+        ]);
+        run(cmd, &input, &[])
+    })
+    .expect_err("a failed stdin write must still fail the helper");
+    let message = panic
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| panic.downcast_ref::<&str>().copied())
+        .expect("panic text");
+    for expected in [
+        "write stdin:",
+        "child status:",
+        "23",
+        "rejection stdout",
+        "immediate rejection diagnostic",
+    ] {
+        assert!(
+            message.contains(expected),
+            "missing {expected:?}: {message}"
+        );
+    }
+}
+
 fn text(out: &Output) -> String {
     format!(
         "{}{}",

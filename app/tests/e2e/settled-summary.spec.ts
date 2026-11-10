@@ -191,6 +191,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "board-control-client.spec.ts": "not-readiness",
   "board-drafts.spec.ts": "not-readiness",
   "board-drafts.ts": "not-readiness",
+  "board-edit-stale-base.spec.ts": "not-readiness",
   // Its `ready` is `document.fonts.ready`, never the graph renderer.
   "board-finder-narrow.spec.ts": "not-readiness",
   "board-fold-keys.spec.ts": "not-readiness",
@@ -240,8 +241,6 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "explorer-bridge-error.spec.ts": "not-readiness",
   "fake-keyboard.ts": "not-readiness",
   "fixtures/embedding-declaration.json": "not-readiness",
-  "fixtures/make-ask-first.py": "not-readiness",
-  "fixtures/make-twelve-pages.py": "not-readiness",
   "fixtures/reload-control.html": "not-readiness",
   // Builds a PDF naming the standard 14 fonts; it reads no renderer state.
   "fixtures/standard14Pdf.ts": "not-readiness",
@@ -368,6 +367,8 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "status-bar-path.spec.ts": "not-readiness",
   "steady.ts": "not-readiness",
   "strict-page.ts": "not-readiness",
+  "tauri-ipc-mock.spec.ts": "not-readiness",
+  "tauri-ipc-mock.ts": "not-readiness",
   "tauri-shell-bridge.spec.ts": "not-readiness",
   "tauri-shell-bridge.ts": "not-readiness",
   "tauri-stub.ts": "not-readiness",
