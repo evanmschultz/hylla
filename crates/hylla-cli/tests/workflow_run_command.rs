@@ -592,6 +592,88 @@ async fn workflow_run_refuses_a_row_whose_envelope_disagrees_with_its_body() {
     );
 }
 
+/// THE ORACLE FOR THE ANNOUNCED RUN ID: `hylla workflow run` writes the admitted run id to
+/// stderr BEFORE the run executes, so a caller can poll the run while it is still going.
+///
+/// The agent is the discriminator: it waits for the announcement in the command's own stderr
+/// and exits non-zero when the announcement never comes. A command that printed the id only at
+/// its end, or not at all, therefore fails the run itself. Stdout stays the one JSON report.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_run_id_reaches_stderr_before_the_run_executes() {
+    const RUN_ID: &str = "wf-announce-run-6d2e";
+    let dir = tempfile::tempdir().unwrap();
+    let state = pinned_root(dir.path());
+    let stderr_path = dir.path().join("stderr.log");
+    let announced = format!("hylla workflow run: started run {RUN_ID}");
+    // Builtins and absolute paths only: the harness runs with an emptied environment.
+    let harness = script(
+        dir.path(),
+        "waiting-harness.sh",
+        &format!(
+            "i=0\nwhile [ \"$i\" -lt 300 ]; do\n\
+             if /usr/bin/grep -qF {announced:?} {:?}; then printf 'done\\n'; exit 0; fi\n\
+             /bin/sleep 0.1\ni=$((i+1))\ndone\nexit 1\n",
+            stderr_path.to_str().expect("utf8 stderr path")
+        ),
+    );
+
+    let settings = settings_in(dir.path()).await;
+    declared(WF_ID, "Announced")
+        .persist(&settings)
+        .await
+        .expect("declare the workflow");
+    declare_prompt(&settings).await;
+    declare_embedding(&settings, "http://127.0.0.1:1/v1").await;
+    declare_route_over(
+        &settings,
+        &harness,
+        ("enrichment", "claude-default"),
+        (hylla_bin(), vec!["serve".to_owned()]),
+    )
+    .await;
+    drop(settings);
+
+    let audit = audit_in(dir.path()).await;
+    let minted = mint_and_record_root(&audit, RUN_ID, WF_ID, ARTIFACT, BRANCH, SNAPSHOT, 7)
+        .await
+        .expect("mint the grant this run is admitted under");
+    drop(audit);
+
+    let stderr = std::fs::File::create(&stderr_path).expect("create the stderr file");
+    let out = binary()
+        .env("HYLLA_DATA_DIR", &state)
+        .args(["--json", "workflow", "run", WF_ID])
+        .args(["--artifact-id", ARTIFACT, "--branch", BRANCH])
+        .args(["--snapshot", &SNAPSHOT.to_string()])
+        .args(["--capability", &minted.token, "--hook-seed", "7"])
+        .stderr(stderr)
+        .output()
+        .expect("run hylla workflow run");
+    let written = std::fs::read_to_string(&stderr_path).expect("read the stderr file");
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+        panic!(
+            "stdout is not the one JSON report ({e}): status={} stdout={} stderr={written}",
+            out.status,
+            String::from_utf8_lossy(&out.stdout)
+        )
+    });
+    assert_eq!(
+        report["status"],
+        json!("completed"),
+        "the agent never saw the announcement: {report} stderr={written}"
+    );
+    assert!(out.status.success(), "{report} stderr={written}");
+    assert_eq!(report["run_id"], RUN_ID);
+    assert!(
+        written.lines().any(|line| line == announced),
+        "the announcement is its own stderr line: {written}"
+    );
+    assert!(
+        report["output"].is_object(),
+        "a completed run reports its output: {report}"
+    );
+}
+
 /// A sandbox holding one ingested Rust function for the shipped `enrich` drive to summarise:
 /// the corpus, an embeddings server the ingest and every server the run starts reach, and the
 /// directory the agent records into.

@@ -582,7 +582,10 @@ async fn write_sense_alone(
             CasExpectation {
                 node_id: plan.sense_id.as_node_id().clone(),
                 expected_version_start,
-                intent: CasIntent::InitializeContent { expected },
+                intent: CasIntent::InitializeContent {
+                    expected,
+                    requires_open: std::collections::BTreeSet::new(),
+                },
             },
         )
         .await;

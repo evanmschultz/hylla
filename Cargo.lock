@@ -3129,6 +3129,7 @@ dependencies = [
  "hylla-model",
  "hylla-search",
  "hylla-settings",
+ "hylla-sqlite",
  "hylla-storage",
  "hylla-storage-sqlite",
  "hylla-test-support",
