@@ -151,12 +151,13 @@ describe("ConceptPane", () => {
   });
 
   it("reads a member's real name, even one holding '/'", () => {
+    // The first two names hold a `/` outside any brackets or quotes.
     // Ingest escapes '/' inside a name as %2F, so each id below is one ingest
     // mints. The first two are in the view (named from the node), the rest are
     // not (named from the decoded segment).
     const inView = [
-      { path: "frac.cpp/num/Frac/operator%2F", name: "operator/" },
-      { path: "frac.cpp/num/Box<4 %2F 2>", name: "Box<4 / 2>" },
+      { path: "src/frac.ts/num/Frac/a%2Fb", name: "a/b" },
+      { path: "src/frac.ts/num/Box<4 %2F 2>", name: "Box<4 / 2>" },
     ];
     const offView = [
       { path: "shapes.ts/Box/anonymous/['a%2Fb']", name: "['a/b']" },
@@ -191,8 +192,8 @@ describe("ConceptPane", () => {
       return { leaf, where };
     });
     expect(rows).toEqual([
-      { leaf: "operator/", where: "frac.cpp/num/Frac" },
-      { leaf: "Box<4 / 2>", where: "frac.cpp/num" },
+      { leaf: "a/b", where: "src/frac.ts/num/Frac" },
+      { leaf: "Box<4 / 2>", where: "src/frac.ts/num" },
       { leaf: "['a/b']", where: "shapes.ts/Box/anonymous · not in this view" },
       { leaf: '"pkg/sub"', where: "ambient.d.ts/anonymous · not in this view" },
     ]);
