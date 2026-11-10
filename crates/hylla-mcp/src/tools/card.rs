@@ -1113,6 +1113,10 @@ pub(crate) fn is_board_state_write(tool: &str) -> bool {
     BOARD_STATE_WRITES.contains(&tool)
 }
 
+/// The linking line and its helper live in `hylla-agent-skill`, the leaf below this crate and
+/// `hylla-runtime`, so the served list, the generated docs and the agent skill share one copy.
+pub use hylla_agent_skill::{LINK_EVERY_REF, opened_with_link_rule};
+
 impl CardToolError {
     fn code(&self) -> &'static str {
         match self {

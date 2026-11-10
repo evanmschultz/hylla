@@ -57,10 +57,12 @@ pub fn generate_docs() -> String {
             } else {
                 String::new()
             };
+            let summary = crate::tools::card::opened_with_link_rule(tool.wire_name, tool.summary)
+                .unwrap_or_else(|| tool.summary.to_owned());
             let _ = writeln!(
                 out,
-                "| `{}` | {} | {} | {}{asks} |",
-                tool.wire_name, status, tool.mutating, tool.summary
+                "| `{}` | {} | {} | {summary}{asks} |",
+                tool.wire_name, status, tool.mutating
             );
         }
         out.push('\n');
