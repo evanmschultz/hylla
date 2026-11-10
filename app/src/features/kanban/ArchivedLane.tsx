@@ -10,8 +10,8 @@
 
 import { Alert, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import type { HyllaClient, KanbanFreeCard } from "@/lib/hylla";
 import { failedOnLink } from "@/lib/boardReader";
+import type { HyllaClient, KanbanFreeCard } from "@/lib/hylla";
 import { cn } from "@/lib/utils";
 import { Undo02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -27,11 +27,12 @@ import {
   type ArchivedRead,
   NOTHING_READ,
   type Unread,
-  withPage,
   without,
+  withPage,
 } from "./archivedPages";
 import { ColumnCount } from "./KanbanBoardView";
 import { refusalReason } from "./KanbanCardDetail";
+import { WrittenTime } from "./WrittenTime";
 
 function message(err: unknown): string {
   return refusalReason(err instanceof Error ? err.message : String(err));
@@ -199,6 +200,7 @@ export function ArchivedLane({
                 <span className="max-w-full truncate text-small">
                   by {card.author}
                 </span>
+                <WrittenTime at={card.sent_at} />
                 <Button
                   type="button"
                   variant="outline"
