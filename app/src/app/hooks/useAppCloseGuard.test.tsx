@@ -4,7 +4,6 @@ import type { UnsavedDraft } from "@/features/kanban/boardDraft";
 import { DeviceDrafts, type StoreRecord } from "@/lib/deviceDrafts";
 import { installDeviceDrafts, writeParts } from "@/lib/fieldDraft";
 import { createHyllaClient } from "@/lib/hylla";
-import { mockIPC } from "@tauri-apps/api/mocks";
 import type { Tab } from "@/modules/tabs";
 import {
   clearLayoutRowIpc,
@@ -18,6 +17,7 @@ import {
   seedChosen,
   seedSidebar,
 } from "@/modules/workbench/store";
+import { mockIPC } from "@tauri-apps/api/mocks";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { toast } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";

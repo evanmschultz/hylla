@@ -100,11 +100,11 @@ export function QuitNotSaved({ notSaved }: { notSaved: NotSaved }) {
     // it never widens the question past its buttons. A long list scrolls
     // inside its own box, so Cancel and Quit anyway stay on screen; the box
     // takes focus, so a keyboard can scroll it too.
-    // biome-ignore lint/a11y/noNoninteractiveTabindex: a scrolling region must be reachable by keyboard.
     <div
       role="alert"
       data-tone="error"
       data-testid="quit-not-saved"
+      // biome-ignore lint/a11y/noNoninteractiveTabindex: a scrolling region must be reachable by keyboard.
       tabIndex={0}
       className="flex max-h-[40vh] min-w-0 flex-col gap-2 overflow-y-auto rounded-md text-body outline-none [overflow-wrap:anywhere] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
     >

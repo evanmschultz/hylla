@@ -3364,7 +3364,11 @@ async fn recovery_write(
 ) -> Result<Json<hylla_recovery::WriteAnswer>, SettingsHttpError> {
     let scope = recovery_store(&state, q)?;
     Ok(Json(
-        on_disk(move || hylla_recovery::answer_write(&scope.open()?, &body.record)).await?,
+        on_disk(move || {
+            let store = scope.open()?;
+            hylla_recovery::answer_write(&store, &body.record)
+        })
+        .await?,
     ))
 }
 
@@ -3377,8 +3381,11 @@ async fn recovery_delete(
 ) -> Result<Json<hylla_recovery::DeleteAnswer>, SettingsHttpError> {
     let scope = recovery_store(&state, q)?;
     Ok(Json(
-        on_disk(move || hylla_recovery::answer_delete(&scope.open()?, &body.key, body.sent))
-            .await?,
+        on_disk(move || {
+            let store = scope.open()?;
+            hylla_recovery::answer_delete(&store, &body.key, body.sent)
+        })
+        .await?,
     ))
 }
 

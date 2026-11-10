@@ -305,10 +305,10 @@ export function UpdatingNotice({
           // anywhere, so it never runs under the buttons. A long list scrolls
           // in its own box, so Continue and Not now stay on screen; the box
           // takes focus, so a keyboard can scroll it too.
-          // biome-ignore lint/a11y/noNoninteractiveTabindex: a scrolling region must take keyboard focus to scroll
           <div
             role="alert"
             data-testid="update-drafts-not-saved"
+            // biome-ignore lint/a11y/noNoninteractiveTabindex: a scrolling region must take keyboard focus to scroll
             tabIndex={0}
             className="mt-3 flex min-h-0 min-w-0 flex-col gap-2 overflow-y-auto rounded-md text-body outline-none [overflow-wrap:anywhere] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
           >

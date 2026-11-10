@@ -147,10 +147,10 @@ fn on_event<R: tauri::Runtime>(app: &tauri::AppHandle<R>, event: tauri::RunEvent
 mod tests {
     use std::collections::HashMap;
 
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
     use tauri::{
+        test::{mock_builder, mock_context, noop_assets, MockRuntime},
         Manager,
-        test::{MockRuntime, mock_builder, mock_context, noop_assets},
     };
 
     use super::*;
@@ -251,11 +251,11 @@ mod tests {
 
         use serde_json::Value;
         use tauri::{
-            Manager,
             ipc::{CommandArg, CommandItem, CommandScope, GlobalScope, Invoke},
             plugin::TauriPlugin,
             scope::fs::Pattern,
             test::MockRuntime,
+            Manager,
         };
 
         /// Each URL that got past the scope, in order.

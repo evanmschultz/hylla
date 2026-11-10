@@ -529,11 +529,9 @@ mod tests {
         assert_eq!(seeded, base);
         let mut partial = HashMap::new();
         partial.insert(KEY_ENABLED.to_owned(), json!(false));
-        assert!(
-            seed(|k| partial.get(k).cloned())
-                .expect("the shipped default seeds")
-                .is_empty()
-        );
+        assert!(seed(|k| partial.get(k).cloned())
+            .expect("the shipped default seeds")
+            .is_empty());
         assert!(lock_from(&partial).is_locked());
     }
 
@@ -754,7 +752,7 @@ mod tests {
     }
 
     use crate::link_commands::PIN_ACCOUNT;
-    use crate::link_identity::{ACCOUNT, AccessPolicy, MemoryStore, SLOTS, StoreOp};
+    use crate::link_identity::{AccessPolicy, MemoryStore, StoreOp, ACCOUNT, SLOTS};
     use tauri::async_runtime::block_on;
 
     /// A paired phone: a pin, and a device key saved under `policy` by this build.

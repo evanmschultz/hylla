@@ -2,7 +2,7 @@
 //! iOS Keychain. The webview sees the public key as hex and nothing else; nothing is written to
 //! the app container.
 
-use hylla_remote_link::handshake::{KEY_LEN, StaticKeypair};
+use hylla_remote_link::handshake::{StaticKeypair, KEY_LEN};
 
 pub const SERVICE: &str = "io.hylla.mobile.link";
 /// Where a new device key is saved, and where every older build kept it.
@@ -197,7 +197,7 @@ pub trait SecretStore: Send + Sync {
     /// A new entry takes `policy`. An existing entry keeps its own, because the Keychain matches
     /// on access control and updates data only.
     fn write(&self, account: &str, bytes: &[u8], policy: AccessPolicy)
-    -> Result<(), IdentityError>;
+        -> Result<(), IdentityError>;
     /// Deleting an absent entry succeeds.
     fn delete(&self, account: &str) -> Result<(), IdentityError>;
 }
@@ -237,8 +237,8 @@ mod keychain;
 /// the access [`Keychain`] passes on for each policy.
 #[cfg(not(target_os = "ios"))]
 mod keychain {
-    use super::IdentityError;
     use super::access::KeychainAccess;
+    use super::IdentityError;
 
     #[cfg(test)]
     thread_local! {
@@ -743,21 +743,17 @@ mod tests {
             let store = MemoryStore::default();
             let kp = load_or_create(&store, policy).expect("first load creates");
             assert_eq!(store.policy(ACCOUNT), Some(policy), "{policy:?}");
-            assert!(
-                store
-                    .ops()
-                    .contains(&StoreOp::Write(ACCOUNT.into(), policy))
-            );
+            assert!(store
+                .ops()
+                .contains(&StoreOp::Write(ACCOUNT.into(), policy)));
             assert_eq!(store.get(ACCOUNT).as_deref(), Some(&kp.private()[..]));
             // A second load reads the same key back and writes nothing.
             let writes = store.ops().len();
             let again = load_or_create(&store, policy).expect("second load reads");
             assert_eq!(again.public(), kp.public());
-            assert!(
-                !store.ops()[writes..]
-                    .iter()
-                    .any(|op| matches!(op, StoreOp::Write(..) | StoreOp::Delete(_)))
-            );
+            assert!(!store.ops()[writes..]
+                .iter()
+                .any(|op| matches!(op, StoreOp::Write(..) | StoreOp::Delete(_))));
         }
     }
 
@@ -1302,11 +1298,9 @@ mod tests {
         // Already protected: nothing moves again.
         let settled = store.ops().len();
         load_or_create(&store, AccessPolicy::UserPresence).unwrap();
-        assert!(
-            !store.ops()[settled..]
-                .iter()
-                .any(|op| matches!(op, StoreOp::Write(..) | StoreOp::Delete(_)))
-        );
+        assert!(!store.ops()[settled..]
+            .iter()
+            .any(|op| matches!(op, StoreOp::Write(..) | StoreOp::Delete(_))));
 
         // Guard: a protected write the device refuses leaves the same bytes where they were and
         // reports the refusal, never leaving the Keychain without the key.
@@ -1340,12 +1334,10 @@ mod tests {
             load_or_create(&corrupt, AccessPolicy::UserPresence),
             Err(IdentityError::Corrupt { len: 5 })
         ));
-        assert!(
-            !corrupt
-                .ops()
-                .iter()
-                .any(|op| matches!(op, StoreOp::Delete(_)))
-        );
+        assert!(!corrupt
+            .ops()
+            .iter()
+            .any(|op| matches!(op, StoreOp::Delete(_))));
     }
 
     fn moved(store: &MemoryStore, from: usize) -> bool {

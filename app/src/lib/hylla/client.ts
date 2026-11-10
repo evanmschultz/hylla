@@ -9,6 +9,13 @@
  * + the `hylla_*` Tauri commands in `app/src-tauri/src/hylla.rs`.
  */
 
+import type {
+  DeleteAnswer,
+  Generation,
+  RecoveryLoaded,
+  StoreRecord,
+  WriteAnswer,
+} from "../deviceDrafts";
 import {
   DEFAULT_FE_API_URL,
   HyllaClientError,
@@ -21,13 +28,6 @@ import {
   tauriInvoke,
   tauriInvokeRaw,
 } from "./transport";
-import type {
-  DeleteAnswer,
-  Generation,
-  RecoveryLoaded,
-  StoreRecord,
-  WriteAnswer,
-} from "../deviceDrafts";
 import type {
   ArtifactRef,
   ArtifactSummary,
