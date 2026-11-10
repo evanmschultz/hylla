@@ -120,7 +120,8 @@ pub use board_control::{
     shown_column,
 };
 pub use board_delivery::{
-    BOARD_DELIVERY_KEY, BoardDeliverySettings, BoardDeliveryState, shipped_board_delivery,
+    BOARD_DELIVERY_KEY, BoardDeliverySettings, BoardDeliveryState, BoardDeliveryToken,
+    shipped_board_delivery,
 };
 pub use board_names::{
     BOARD_ALIASES_KEY, BOARD_AUTHOR_KEY_PREFIX, BOARD_IDENTITY_KEY_PREFIX, BoardAliases,

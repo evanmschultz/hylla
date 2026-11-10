@@ -4595,12 +4595,15 @@ impl HyllaServer {
         let sight = self.sight(TOOL).await?;
         let mut view = card_view(
             &head,
-            names.as_ref(),
             &key,
             &card.id,
             first,
             position,
-            &shows_in(&head, &ahead, &sight),
+            CardViewOptions {
+                names: names.as_ref(),
+                sight: &sight,
+                shows: &shows_in(&head, &ahead, &sight),
+            },
         )
         .await
         .map_err(work_err)?;
@@ -8137,21 +8140,19 @@ impl HyllaServer {
             .board_channel
             .as_ref()
             .ok_or(CardToolError::BoardChannelOff { tool: TOOL })?;
-        let names = match &self.settings {
-            Some(settings) => settings
-                .board_names()
-                .await
-                .map_err(|source| CardToolError::settings(TOOL, READING_NAMES, source))?
-                .all_names_of(channel.author().as_str()),
-            None => vec![channel.author().as_str().to_owned()],
+        let reader_names = move || async move {
+            match &self.settings {
+                Some(settings) => settings
+                    .board_names()
+                    .await
+                    .map(|names| names.all_names_of(channel.author().as_str()))
+                    .map_err(|source| CardToolError::settings(TOOL, READING_NAMES, source)),
+                None => Ok(vec![channel.author().as_str().to_owned()]),
+            }
         };
-        let private = match &self.settings {
-            Some(settings) => hylla_work::board_columns(settings)
-                .await
-                .map_err(|source| CardToolError::settings(TOOL, READING_COLUMNS, source))?
-                .private(),
-            None => Default::default(),
-        };
+        // The candidates are chosen by these names; each batch reads them
+        // again inside its token window and refuses if they moved.
+        let names = reader_names().await?;
         let work = self.work_for(TOOL)?;
         let started = std::time::Instant::now();
         let at = work
@@ -8193,11 +8194,25 @@ impl HyllaServer {
                 .recipient_items_head_at(batch, at)
                 .await
                 .map_err(|source| CardToolError::work(TOOL, source))?;
+            // Only the rows a delivery decision reads count, so a session's
+            // heartbeat or another session binding its name never refuses.
             let settings_before = match &self.settings {
-                Some(settings) => Some(settings.change_token().await.map_err(|source| {
-                    CardToolError::settings(TOOL, "reading delivery settings revision", source)
-                })?),
+                Some(settings) => {
+                    Some(settings.board_delivery_token().await.map_err(|source| {
+                        CardToolError::settings(TOOL, "reading delivery settings revision", source)
+                    })?)
+                }
                 None => None,
+            };
+            if reader_names().await? != names {
+                return Err(CardToolError::DeliverySettingsChanged);
+            }
+            let private = match &self.settings {
+                Some(settings) => hylla_work::board_columns(settings)
+                    .await
+                    .map_err(|source| CardToolError::settings(TOOL, READING_COLUMNS, source))?
+                    .private(),
+                None => Default::default(),
             };
             let decided = match &self.settings {
                 Some(settings) => {
@@ -8241,9 +8256,11 @@ impl HyllaServer {
             .await
             .map_err(|source| CardToolError::work(TOOL, source))?;
             let settings_after = match &self.settings {
-                Some(settings) => Some(settings.change_token().await.map_err(|source| {
-                    CardToolError::settings(TOOL, "reading delivery settings revision", source)
-                })?),
+                Some(settings) => {
+                    Some(settings.board_delivery_token().await.map_err(|source| {
+                        CardToolError::settings(TOOL, "reading delivery settings revision", source)
+                    })?)
+                }
                 None => None,
             };
             if settings_after == settings_before {
