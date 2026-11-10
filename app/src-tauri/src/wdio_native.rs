@@ -25,7 +25,7 @@ use std::sync::OnceLock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
 use objc2::{
-    DefinedClass, Encode, Encoding, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
+    define_class, msg_send, sel, DefinedClass, Encode, Encoding, MainThreadMarker, MainThreadOnly,
 };
 use objc2_foundation::{NSArray, NSObject, NSString};
 use serde::Deserialize;
@@ -1453,7 +1453,7 @@ fn deliver(app: &AppHandle, input: &Input) -> serde_json::Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{COMMAND, SHIFT, chord_is};
+    use super::{chord_is, COMMAND, SHIFT};
 
     #[test]
     fn a_shift_chord_matches_either_way_appkit_stores_it_and_nothing_else() {

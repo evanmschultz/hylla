@@ -27,7 +27,7 @@ use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
 use hylla_work::{Author, DeclaredColumns, NewCard, WorkGraph, WorkLimits};
 use real_app::clipboard::SystemClipboardUntouched;
-use real_app::{RealApp, wdio_bin};
+use real_app::{wdio_bin, RealApp};
 
 /// Directory the screenshots land in.
 const SHOT_DIR_ENV: &str = "HYLLA_REALAPP_SHOT_DIR";
