@@ -1334,6 +1334,23 @@ pub struct KanbanSettingsRequest {
     pub tools: Vec<String>,
     /// Every setting the request changes, from and to.
     pub changes: Vec<KanbanSettingChange>,
+    /// How long a timed shape asked for holds, on an open request. Each screen
+    /// says the end in its own reader's time, so it comes in parts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub how_long: Option<KanbanHowLong>,
+}
+
+/// How long a timed shape holds, in parts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanHowLong {
+    /// The session that asked.
+    pub session: String,
+    /// The length in plain words: "10 minutes".
+    pub length: String,
+    /// The end, RFC 3339 in UTC.
+    pub until: String,
+    /// The shape that returns at the end, in words.
+    pub returns_to: String,
 }
 
 /// One setting a request changes.
@@ -1382,6 +1399,10 @@ pub struct KanbanSettingWords {
     /// What it will read; `None` where it is removed.
     #[serde(default)]
     pub to: Option<String>,
+    /// The whole change as one sentence, shown in place of from and to, for a
+    /// setting whose parts mean nothing read alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sentence: Option<String>,
 }
 
 /// The person's decision on a settings request.

@@ -1411,6 +1411,21 @@ export interface KanbanSettingsRequest {
   tools: string[];
   /** Every setting the request changes. */
   changes: KanbanSettingChange[];
+  /** How long a timed shape asked for holds, on an open request. In parts, so
+   * each screen says the end in its own reader's time. */
+  how_long?: KanbanHowLong | null;
+}
+
+/** How long a timed shape holds — mirror of `hylla_fe_api::KanbanHowLong`. */
+export interface KanbanHowLong {
+  /** The session that asked. */
+  session: string;
+  /** The length in plain words: "10 minutes". */
+  length: string;
+  /** The end, RFC 3339 in UTC. */
+  until: string;
+  /** The shape that returns at the end, in words. */
+  returns_to: string;
 }
 
 /** One setting a request changes — mirror of
@@ -1447,6 +1462,9 @@ export interface KanbanSettingWords {
   from?: string | null;
   /** What it will read; `null` where it is removed. */
   to?: string | null;
+  /** The whole change as one sentence, shown in place of from and to, for a
+   * setting whose parts mean nothing read alone. */
+  sentence?: string | null;
 }
 
 /** The person's decision on a settings request — mirror of
@@ -1506,13 +1524,15 @@ export interface KanbanDraft extends DraftTarget {
  * nothing was written; `current` is what is there now. `gone`: the card was
  * deleted, so no draft for it is kept; nothing was written. `archived`: the
  * card is archived, so nothing is written until it is unarchived; `message`
- * is what the person reads.
+ * is what the person reads. `too_long`: the text is `chars` characters, over
+ * the `max` a draft may hold; nothing was written.
  */
 export type DraftSaveOutcome =
   | { outcome: "saved"; draft: KanbanDraft }
   | { outcome: "stale"; current?: KanbanDraft }
   | { outcome: "gone" }
-  | { outcome: "archived"; message: string };
+  | { outcome: "archived"; message: string }
+  | { outcome: "too_long"; chars: number; max: number };
 
 /** What a draft removal did — mirror of `hylla_fe_api::drafts::DraftClearOutcome`. */
 export type DraftClearOutcome =

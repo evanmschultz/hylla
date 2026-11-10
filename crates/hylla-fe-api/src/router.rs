@@ -2019,13 +2019,17 @@ impl From<CardAnswerError> for SettingsHttpError {
             | CardAnswerError::NotASettingsRequest
             | CardAnswerError::DecisionWithFiles
             | CardAnswerError::DecisionWithLinks
+            | CardAnswerError::DenyReasonTooLong { .. }
+            | CardAnswerError::DenyReasonReserved
             | CardAnswerError::LinksOnRunCard => SettingsHttpError::Bad(e.to_string()),
             // A link the answer makes was refused; the answer was not written.
             CardAnswerError::Link(inner) => {
                 SettingsHttpError::Bad(crate::card_write::card_write_refusal(&inner).error)
             }
             // The settings moved since the request was asked: the state refuses it.
-            CardAnswerError::SettingsChanged { .. } => SettingsHttpError::Conflict(e.to_string()),
+            CardAnswerError::SettingsChanged { .. } | CardAnswerError::TimedAskEnded => {
+                SettingsHttpError::Conflict(e.to_string())
+            }
             // The declaration the request writes cannot be used here: the
             // same refusal the Settings window gives, before anything lands.
             CardAnswerError::NotReady { .. } => SettingsHttpError::Bad(e.to_string()),
@@ -2148,6 +2152,8 @@ impl IntoResponse for SettingsHttpError {
                     | SettingsError::InvalidBoardNames { .. }
                     // A recipient-picker window of no days.
                     | SettingsError::InvalidBoardSessions { .. }
+                    // A preview with no length, or a time it cannot hold for.
+                    | SettingsError::InvalidBoardChannelShape { .. }
                     // A queue declaration it could not act on.
                     | SettingsError::InvalidBoardQueue { .. }
                     // A thresholds row with a missing field, a blank model or
@@ -2256,6 +2262,7 @@ impl IntoResponse for SettingsHttpError {
                     // A settings request whose settings changed since it was
                     // asked, or that was already decided: the state refuses it.
                     | SettingsError::ChangeStale { .. }
+                    | SettingsError::TimedAskEnded
                     | SettingsError::RequestDecided { .. } => StatusCode::CONFLICT,
                     // A request naming what settings.db lacks: no write the
                     // person can make applies it.

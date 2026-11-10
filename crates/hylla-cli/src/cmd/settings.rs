@@ -17,14 +17,16 @@ use hylla_config::{
     ResolvedField,
 };
 use hylla_settings::{
-    ATTACHMENT_LIMITS_KEY, AssetOrigin, AttachmentLimits, BOARD_ALIASES_KEY, BOARD_QUEUE_KEY,
-    BOARD_RECIPIENTS_KEY, BOARD_SESSIONS_KEY, BoardAliases, BoardQueue, BoardRecipients,
+    ATTACHMENT_LIMITS_KEY, AssetOrigin, AttachmentLimits, BOARD_ALIASES_KEY,
+    BOARD_CHANNEL_SHAPE_KEY, BOARD_CHANNEL_SHAPE_KEY_PREFIX, BOARD_QUEUE_KEY, BOARD_RECIPIENTS_KEY,
+    BOARD_SESSIONS_KEY, BoardAliases, BoardChannelShape, BoardQueue, BoardRecipients,
     BoardSessions, CorruptAsset, DENY_SET_PREFIX, LAGOM_POLICY_PREFIX, LSP_SESSION_BOUNDS_KEY,
     LSP_SESSION_POOL_KEY, LagomAsset, LspSessionBounds, LspSessionPoolPolicy, MODEL_SETTING_PREFIX,
     PHONE_LINK_KEY, PROVIDER_SETTING_PREFIX, PhoneLink, SettingsDb, ShippedDifference,
     VIEW_AND_TYPE, model_setting_key, provider_setting_key, shipped_attachment_limits,
-    shipped_board_aliases, shipped_board_queue, shipped_board_recipients, shipped_board_sessions,
-    shipped_lsp_session_bounds, shipped_lsp_session_pool,
+    shipped_board_aliases, shipped_board_channel_shape, shipped_board_queue,
+    shipped_board_recipients, shipped_board_sessions, shipped_lsp_session_bounds,
+    shipped_lsp_session_pool,
 };
 use serde::Serialize;
 use serde_json::Value as Json;
@@ -452,7 +454,8 @@ fn classify(key: &str) -> anyhow::Result<RowKey<'_>> {
          {BOARD_RECIPIENTS_KEY}, {BOARD_ALIASES_KEY}, {BOARD_SESSIONS_KEY}, {BOARD_QUEUE_KEY}, \
          {LSP_SESSION_BOUNDS_KEY}, {LSP_SESSION_POOL_KEY}, {PHONE_LINK_KEY}, \
          {CONCEPT_ANALOGY_POLICY_KEY}, models.<algo>, providers.<id>, \
-         lagom.policy.<name> or deny_set.<name>",
+         lagom.policy.<name> or deny_set.<name>; {BOARD_CHANNEL_SHAPE_KEY} and \
+         {BOARD_CHANNEL_SHAPE_KEY_PREFIX}<name> take get and reset only",
         components.join(", ")
     )
 }
@@ -726,6 +729,11 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
             if key == BOARD_SESSIONS_KEY {
                 return Ok(SettingsReport::Get(get_board_sessions(env).await?));
             }
+            if is_board_channel_shape_key(&key) {
+                return Ok(SettingsReport::Get(
+                    get_board_channel_shape(env, &key).await?,
+                ));
+            }
             if key == PHONE_LINK_KEY {
                 return Ok(SettingsReport::Get(get_phone_link(env).await?));
             }
@@ -746,6 +754,7 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
             rows.push(get_board_recipients(env).await?);
             rows.push(get_board_aliases(env).await?);
             rows.push(get_board_sessions(env).await?);
+            rows.extend(list_board_channel_shapes(env).await?);
             rows.push(get_board_queue(env).await?);
             rows.push(get_concept_analogy_policy(env).await?);
             for row in [SessionRow::Bounds, SessionRow::Pool] {
@@ -849,6 +858,13 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
                     .await
                     .with_context(|| format!("refused to reset `{key}`; nothing was written"))?;
                 return Ok(SettingsReport::ResetToShipped { id: key });
+            }
+            if is_board_channel_shape_key(&key) {
+                if let Some(field) = field {
+                    bail!("`{key}` is reset whole; reset takes no field, not `{field}`");
+                }
+                let db = common::open_settings_db(env).await?;
+                return reset_board_channel_shape(&db, key).await;
             }
             if let Some(expected) = expected {
                 if let Some(field) = field {
@@ -1383,6 +1399,99 @@ async fn get_board_sessions(env: &common::HostEnv) -> anyhow::Result<RowEntry> {
             value: value.map(serde_json::to_value).transpose()?,
             source,
         }],
+    })
+}
+
+/// Whether `key` is the default channel shape row or a session's own.
+fn is_board_channel_shape_key(key: &str) -> bool {
+    key == BOARD_CHANNEL_SHAPE_KEY || key.starts_with(BOARD_CHANNEL_SHAPE_KEY_PREFIX)
+}
+
+/// A channel shape row as `get` and `list` show it, each part naming where it
+/// comes from.
+fn board_channel_shape_entry(
+    key: &str,
+    row: Option<BoardChannelShape>,
+    source: Option<&str>,
+) -> anyhow::Result<RowEntry> {
+    let source = || source.map(str::to_owned);
+    let (base, timed) = match row {
+        Some(row) => (
+            row.base.map(serde_json::to_value).transpose()?,
+            row.timed.map(serde_json::to_value).transpose()?,
+        ),
+        None => (None, None),
+    };
+    Ok(RowEntry {
+        key: key.to_owned(),
+        fields: vec![
+            FieldEntry {
+                key: format!("{key}.base"),
+                source: base.as_ref().and_then(|_| source()),
+                value: base,
+            },
+            FieldEntry {
+                key: format!("{key}.timed"),
+                source: timed.as_ref().and_then(|_| source()),
+                value: timed,
+            },
+        ],
+    })
+}
+
+/// The channel shape row `key` as stored. A root with no `settings.db` yet reads
+/// the shipped default, which its first open seeds. An absent default reads as
+/// unset, and the first item due ends the board channel until it is reset; an
+/// absent session row reads as unset, and that session follows the default.
+async fn get_board_channel_shape(env: &common::HostEnv, key: &str) -> anyhow::Result<RowEntry> {
+    let db = common::settings_for_read(env).await?;
+    let stored = db.board_channel_shape_row(key).await?;
+    match stored {
+        Some(row) => {
+            board_channel_shape_entry(key, Some(row), Some(format!("settings:{key}").as_str()))
+        }
+        None if key == BOARD_CHANNEL_SHAPE_KEY && !common::settings_db_exists(env)? => {
+            board_channel_shape_entry(key, Some(shipped_board_channel_shape()?), Some("shipped"))
+        }
+        None => board_channel_shape_entry(key, None, None),
+    }
+}
+
+/// The default channel shape row, then every session's own.
+async fn list_board_channel_shapes(env: &common::HostEnv) -> anyhow::Result<Vec<RowEntry>> {
+    let mut rows = vec![get_board_channel_shape(env, BOARD_CHANNEL_SHAPE_KEY).await?];
+    let db = common::settings_for_read(env).await?;
+    for (key, row) in db.board_channel_shape_name_rows().await? {
+        rows.push(board_channel_shape_entry(
+            &key,
+            Some(row),
+            Some(format!("settings:{key}").as_str()),
+        )?);
+    }
+    Ok(rows)
+}
+
+/// Returns the default to what Hylla ships, never to no row: with none declared,
+/// the first item due ends every board channel. A session's row is removed under
+/// each of its names, so no older name's row takes over and it follows the
+/// default.
+async fn reset_board_channel_shape(db: &SettingsDb, key: String) -> anyhow::Result<SettingsReport> {
+    let refused = || format!("refused to reset `{key}`; nothing was written");
+    let Some(name) = key.strip_prefix(BOARD_CHANNEL_SHAPE_KEY_PREFIX) else {
+        db.board_channel_shape_reset_default()
+            .await
+            .with_context(refused)?;
+        return Ok(SettingsReport::ResetToShipped { id: key });
+    };
+    let names = db.board_names().await.with_context(refused)?;
+    let removed = db
+        .board_channel_shape_clear(&names.all_names_of(name))
+        .await
+        .with_context(refused)?;
+    Ok(SettingsReport::Reset {
+        key,
+        field: None,
+        removed: removed > 0,
     })
 }
 

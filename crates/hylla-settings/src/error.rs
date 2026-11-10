@@ -221,6 +221,12 @@ pub enum SettingsError {
         setting: String,
     },
 
+    /// A yes came after the end of the timed shape it would write. Nothing of
+    /// the request was applied. Its decision is recorded with these words, so the
+    /// session that asked is told.
+    #[error("{}", crate::TIMED_ASK_ENDED)]
+    TimedAskEnded,
+
     /// A settings request takes one decision, and it has one.
     #[error("this settings request was already {decision}; nothing more was done")]
     RequestDecided {
@@ -387,6 +393,14 @@ pub enum SettingsError {
     InvalidBoardSessions {
         /// What is wrong.
         reason: &'static str,
+    },
+
+    /// A board channel shape with a length it cannot use, or a time it cannot
+    /// hold for.
+    #[error("board channel shape refused: {reason}")]
+    InvalidBoardChannelShape {
+        /// What is wrong.
+        reason: String,
     },
 
     /// A `board.queue` declaration the queue could not act on.
@@ -877,6 +891,7 @@ impl SettingsError {
             | Self::InvalidBoardRecipients { .. }
             | Self::InvalidBoardNames { .. }
             | Self::InvalidBoardSessions { .. }
+            | Self::InvalidBoardChannelShape { .. }
             | Self::InvalidBoardQueue { .. }
             | Self::InvalidConceptAnalogyPolicy { .. }
             | Self::EnvValuesNotPersistable { .. }
@@ -898,6 +913,7 @@ impl SettingsError {
             | Self::CorruptRow(_)
             // The person's decision, not a value the caller declared.
             | Self::ChangeStale { .. }
+            | Self::TimedAskEnded
             | Self::RequestDecided { .. }
             | Self::ChangeSetRefused(_)
             // A STORED row, refused on read: no write of the caller's caused it.

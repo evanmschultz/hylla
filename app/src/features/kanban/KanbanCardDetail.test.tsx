@@ -3001,6 +3001,68 @@ describe("retained thread freshness", () => {
     expect(keptTexts()).toBe(0);
   });
 
+  it("says nothing waits on the thread after a decision that left the box empty", async () => {
+    const answer = vi.fn().mockResolvedValue(DECIDED);
+    const desk = desktop({ hylla_card_answer: answer });
+    const props = {
+      client: desk.client,
+      person: PERSON,
+      recipientsDefault: DEFAULT_TO,
+      onAnswered: vi.fn(),
+      onClose: vi.fn(),
+      onDeleted: vi.fn(),
+      onArchived: vi.fn(),
+      onMoved: vi.fn(),
+    };
+    const fresh = { ...settingsCard(), thread_held: true };
+    const view = render(<KanbanCardDetail card={fresh} {...props} />);
+    openPinnedBox();
+    const form = screen.getByTestId("kanban-answer-form");
+    await act(async () => {
+      fireEvent.click(within(form).getByRole("button", { name: "Approve" }));
+    });
+    expect(answer).toHaveBeenCalledTimes(1);
+    // The board's next read finds the thread moved on since it was held.
+    view.rerender(
+      <KanbanCardDetail
+        card={{ ...fresh, updated_seq: 2, thread_stale: true }}
+        {...props}
+      />,
+    );
+    expect(screen.queryByTestId("kanban-thread-stale")).toBeNull();
+  });
+
+  it("says a stale thread holds back the comment box only while it holds words", () => {
+    const props = {
+      client: desktop({}).client,
+      person: PERSON,
+      recipientsDefault: DEFAULT_TO,
+      onAnswered: vi.fn(),
+      onClose: vi.fn(),
+      onDeleted: vi.fn(),
+      onArchived: vi.fn(),
+      onMoved: vi.fn(),
+    };
+    const fresh = { ...card(), thread_held: true };
+    const view = render(<KanbanCardDetail card={fresh} {...props} />);
+    openPinnedBox();
+    fireEvent.click(screen.getByRole("button", { name: "Comment instead" }));
+    view.rerender(
+      <KanbanCardDetail
+        card={{ ...fresh, updated_seq: 5, thread_stale: true }}
+        {...props}
+      />,
+    );
+    expect(screen.queryByTestId("kanban-thread-stale")).toBeNull();
+    const box = screen.getByRole("textbox", { name: "Comment" });
+    fireEvent.change(box, { target: { value: "Words to send" } });
+    expect(screen.getByTestId("kanban-thread-stale").textContent).toContain(
+      "Sending waits for the latest thread",
+    );
+    fireEvent.change(box, { target: { value: "  " } });
+    expect(screen.queryByTestId("kanban-thread-stale")).toBeNull();
+  });
+
   it("keeps the question and draft visible but blocks a stale retained thread's send until its read lands", async () => {
     const answer = vi.fn().mockResolvedValue(outcome);
     const props = {

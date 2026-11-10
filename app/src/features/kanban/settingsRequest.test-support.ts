@@ -69,6 +69,107 @@ export function staleRequest(): KanbanSettingsRequest {
   };
 }
 
+/**
+ * A timed channel shape, as the desktop reads it for an open request: one
+ * setting, one sentence, and how long in parts. `until` is the end.
+ */
+export function shapeRequest(until: string): KanbanSettingsRequest {
+  return {
+    reason: null,
+    tools: ["hylla_settings_board_channel_shape_set"],
+    changes: [
+      {
+        setting: "settings · board.channel_shape.orch",
+        field: "value",
+        from: null,
+        to: null,
+        words: {
+          name: "How board items reach orch",
+          place: null,
+          from: "whole items",
+          to: "first line only, up to 200 characters",
+          sentence:
+            "Now: whole items. Would be: first line only, up to 200 characters.",
+        },
+      },
+    ],
+    how_long: {
+      session: ASKER,
+      length: "10 minutes",
+      until,
+      returns_to: "whole items",
+    },
+  };
+}
+
+/**
+ * A second timed ask, read after a first one landed, as the desktop reads it
+ * (`the_second_ask_reads_the_live_first_shape_and_says_it_moved`): Now is the
+ * first shape, still running, and the row moved since this was asked.
+ */
+export function secondAskRequest(until: string): KanbanSettingsRequest {
+  const request = shapeRequest(until);
+  const [change] = request.changes;
+  return {
+    ...request,
+    changes: [
+      {
+        ...change,
+        words: {
+          ...change.words,
+          from: "first line only, up to 50 characters",
+          sentence:
+            "Now: first line only, up to 50 characters. Would be: first line only, up to 200 characters.",
+        },
+        asked_from: { from: null, words: null },
+      },
+    ],
+  };
+}
+
+/** What a late yes reads, as the desktop writes it on the answer and the card. */
+export const LATE_YES =
+  "This asked for a time that has ended, so nothing changed. The asker can ask again.";
+
+/**
+ * The card as the desktop reads it once a late yes is recorded
+ * (`a_late_yes_on_a_moved_row_gets_the_time_refusal`): refused, with the
+ * refusal as the decision's comment and as the answer's whole words, and the
+ * request read as its record.
+ */
+export function lateYesCard(): KanbanFreeCard {
+  const asked = "first line only, up to 200 characters";
+  const [change] = shapeRequest("2000-01-01T00:00:00Z").changes;
+  const card = settingsCard({
+    reason: null,
+    tools: ["hylla_settings_board_channel_shape_set"],
+    changes: [
+      {
+        ...change,
+        words: {
+          name: change.words.name,
+          place: null,
+          from: null,
+          to: asked,
+          sentence: `Asked for: ${asked}.`,
+        },
+      },
+    ],
+  });
+  card.column = "done";
+  card.body = LATE_YES;
+  card.questions[0].answers = [
+    {
+      id: DECIDED.answer_id,
+      author: "developer",
+      body: LATE_YES,
+      to: [ASKER],
+      settings_decision: { approved: false, comment: LATE_YES, changed: 0 },
+    },
+  ];
+  return card;
+}
+
 /** The card an agent's settings request is asked on. */
 export function settingsCard(
   request: KanbanSettingsRequest = SETTINGS_REQUEST,

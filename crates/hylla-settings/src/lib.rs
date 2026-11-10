@@ -34,6 +34,7 @@ mod artifact_type;
 mod attachment_folders;
 mod attachment_limits;
 mod board_catchup;
+mod board_channel_shape;
 mod board_claim;
 mod board_control;
 mod board_delivery;
@@ -106,6 +107,12 @@ pub use attachment_folders::{
 };
 pub use attachment_limits::{ATTACHMENT_LIMITS_KEY, AttachmentLimits, shipped_attachment_limits};
 pub use board_catchup::{BOARD_CATCHUP_KEY, BoardCatchupSettings, shipped_board_catchup};
+pub use board_channel_shape::{
+    BOARD_CHANNEL_SHAPE_KEY, BOARD_CHANNEL_SHAPE_KEY_PREFIX, BoardChannelShape, ChannelShape,
+    ChannelShapeAsk, ChannelShapeAskWords, ChannelShapeKind, ChannelShapeNow, ChannelShapeSource,
+    ChannelShapeWrite, TIMED_ASK_ENDED, TimedAskWords, TimedShape, changes_counted,
+    channel_shape_asks, shipped_board_channel_shape, timed_ask_refused,
+};
 pub use board_claim::{
     BoardNameClaim, BoardNameClaimError, BoardNameHold, BoardNameHolder, claim_board_name,
     hold_free_board_name,

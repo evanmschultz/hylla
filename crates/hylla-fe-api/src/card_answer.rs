@@ -130,9 +130,35 @@ pub enum CardAnswerError {
         /// The setting, by the name the Settings window gives it.
         setting: String,
     },
+    /// A yes came after the end of the time the request asked for. Nothing was
+    /// applied, and the session that asked gets the same words as its answer.
+    #[error("{}", hylla_settings::TIMED_ASK_ENDED)]
+    TimedAskEnded,
     /// `settings.db` refused or failed the decision; nothing was applied.
     #[error("the decision could not be recorded, so nothing was applied: {0}")]
     Decision(String),
+    /// A Deny's reason is longer than the declared body limit
+    /// (`work.limits.body_max_chars`), the one an agent's request reason
+    /// meets. Refused before anything is recorded: the answer always goes
+    /// whole, so no other bound holds it.
+    #[error(
+        "Your reason is {chars} characters long, and the most it can hold is {max}. Nothing was \
+         decided. Make it shorter, then press Deny again."
+    )]
+    DenyReasonTooLong {
+        /// The reason's length, in characters, once trimmed.
+        chars: usize,
+        /// The declared limit.
+        max: usize,
+    },
+    /// A Deny's reason is, once trimmed, the very words a refused late yes
+    /// records. Refused before anything is recorded: such a denial would read
+    /// as a late yes to the asker and on the card.
+    #[error(
+        "Hylla uses these exact words when an approval comes too late. Please write your reason \
+         in other words."
+    )]
+    DenyReasonReserved,
     /// What an approved setting needs could not be made ready, so nothing
     /// was applied and the request stays open.
     #[error(
@@ -678,7 +704,10 @@ impl CardAnswerRunner {
     ///
     /// # Errors
     /// [`CardAnswerError::NotASettingsRequest`],
-    /// [`CardAnswerError::SettingsChanged`], [`CardAnswerError::Decision`],
+    /// [`CardAnswerError::SettingsChanged`],
+    /// [`CardAnswerError::TimedAskEnded`], [`CardAnswerError::Decision`],
+    /// [`CardAnswerError::DenyReasonTooLong`] or
+    /// [`CardAnswerError::DenyReasonReserved`] before anything is recorded,
     /// or as [`answer`](Self::answer).
     pub async fn decide(
         &self,
@@ -709,6 +738,13 @@ impl CardAnswerRunner {
         if question.settings_approval.is_none() {
             return Err(CardAnswerError::NotASettingsRequest);
         }
+        let comment = Some(text.trim().to_owned()).filter(|t| !t.is_empty());
+        if let (CardDecision::Deny, Some(reason)) = (decision, &comment) {
+            if reason == hylla_settings::TIMED_ASK_ENDED {
+                return Err(CardAnswerError::DenyReasonReserved);
+            }
+            self.reason_within_limit(reason)?;
+        }
         let to = match to {
             Some(to) => to,
             None => {
@@ -733,7 +769,6 @@ impl CardAnswerRunner {
         if decision == CardDecision::Approve {
             self.ready_for_approval(&question).await?;
         }
-        let comment = Some(text.trim().to_owned()).filter(|t| !t.is_empty());
         let decision = match decision {
             CardDecision::Approve => SettingsDecision::Approve,
             CardDecision::Deny => SettingsDecision::Deny { comment },
@@ -760,6 +795,7 @@ impl CardAnswerRunner {
                 SettingsError::ChangeStale { setting } => {
                     CardAnswerError::SettingsChanged { setting }
                 }
+                SettingsError::TimedAskEnded => CardAnswerError::TimedAskEnded,
                 SettingsError::RequestDecided { .. } => CardAnswerError::AlreadyAnswered {
                     question_id: question_id.to_owned(),
                 },
@@ -792,6 +828,24 @@ impl CardAnswerRunner {
                 .take()
                 .map(|reason| format!("an earlier decision's push failed: {reason}")),
         })
+    }
+
+    /// Refuses a Deny `reason` longer than the declared body limit, read from
+    /// the host's cascade as the serve reads it for an agent's request reason,
+    /// so both sides of one request meet one declared limit.
+    ///
+    /// # Errors
+    /// [`CardAnswerError::DenyReasonTooLong`]; [`CardAnswerError::Work`]
+    /// when the `work.limits` declaration is missing or invalid.
+    fn reason_within_limit(&self, reason: &str) -> Result<(), CardAnswerError> {
+        let limits = hylla_work::WorkLimits::resolve(&self.cascade)?;
+        match limits.check_body("reason", reason) {
+            Ok(()) => Ok(()),
+            Err(WorkError::TooLong { chars, max, .. }) => {
+                Err(CardAnswerError::DenyReasonTooLong { chars, max })
+            }
+            Err(other) => Err(other.into()),
+        }
     }
 
     /// Hands over what the person's landed answer released, saying why not

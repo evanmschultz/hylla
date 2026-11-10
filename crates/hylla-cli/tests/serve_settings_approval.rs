@@ -479,6 +479,100 @@ async fn a_denial_applies_nothing_and_its_words_reach_the_agent() {
     serve.finish();
 }
 
+/// A Deny's reason meets the declared body limit an agent's request reason
+/// meets, read from the same declaration. One over is refused in words a person
+/// can act on, before anything is recorded: no decision, no answer, the card as
+/// it was, nothing for the agent. At the limit it is accepted and goes whole.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deny_reason_over_the_declared_limit_is_refused_and_writes_nothing() {
+    let (sink, _pushes) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
+    let fixture = Fixture::new(&sink);
+    let settings = fixture.settings().await;
+    let max = hylla_work::WorkLimits::resolve(
+        &settings_approval::rows_cascade(fixture.path(), &settings).await,
+    )
+    .expect("the work.limits declaration")
+    .body_max_chars();
+    let before = limit(&settings).await;
+    let mut serve = Serve::spawn(fixture.path());
+
+    let request = waiting(&serve.call(
+        "hylla_settings_attachment_limits_set",
+        json!({"max_bytes": 1}),
+    ));
+    let open = opened(&fixture, &request.card).await;
+    // Padding is trimmed first, as the stored reason is.
+    let over = format!("  {}\n", "z".repeat(max + 1));
+    let refused = decide(fixture.path(), &request, CardDecision::Deny, &over).await;
+    let Err(refused) = refused else {
+        panic!("a reason over the limit is refused: {refused:?}");
+    };
+    assert!(
+        matches!(
+            refused,
+            CardAnswerError::DenyReasonTooLong { chars, max: said }
+                if chars == max + 1 && said == max
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "Your reason is {} characters long, and the most it can hold is {max}. Nothing was \
+             decided. Make it shorter, then press Deny again.",
+            max + 1
+        )
+    );
+    assert_eq!(
+        settings
+            .settings_request_decision(&request.question)
+            .await
+            .expect("read the decision"),
+        None,
+        "nothing recorded"
+    );
+    assert_eq!(
+        opened(&fixture, &request.card).await,
+        open,
+        "the card is as it was"
+    );
+    assert_eq!(limit(&settings).await, before, "nothing applied");
+
+    let at = "z".repeat(max);
+    decide(fixture.path(), &request, CardDecision::Deny, &at)
+        .await
+        .expect("a reason at the limit is accepted");
+    // The first event is the accepted answer, so the refusal sent none.
+    let event = serve.next_event();
+    assert_eq!(event["meta"]["kind"], json!("answer"), "{event}");
+    let content = event["content"].as_str().expect("content");
+    assert!(
+        content.contains("Denied. Nothing was changed: Largest attachment.")
+            && content.ends_with(&format!("\n\n{at}")),
+        "the reason goes whole"
+    );
+    assert_eq!(limit(&settings).await, before, "a denial applies nothing");
+
+    // The asker's side, the control: the same limit, refused the same way.
+    let asked_over = serve.call(
+        "hylla_settings_request",
+        json!({
+            "reason": "r".repeat(max + 1),
+            "calls": [{"tool": "hylla_settings_attachment_limits_set",
+                       "arguments": {"max_bytes": 1}}],
+        }),
+    );
+    assert!(
+        asked_over.to_string().contains(&format!(
+            "reason is {} characters; the declared limit is {max}",
+            max + 1
+        )),
+        "the asker meets the same limit"
+    );
+    serve.finish();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn one_request_changes_several_settings_all_or_nothing() {
     let (sink, _pushes) =
@@ -1609,7 +1703,7 @@ async fn a_meaning_search_index_that_cannot_be_made_is_said_with_its_reason_and_
     let runner = settings_approval::runner(fixture.path()).await;
     runner.caught_up().await;
     let work = work_graph(fixture.path()).await;
-    let cascade = settings_approval::app_cascade(fixture.path(), &settings).await;
+    let cascade = settings_approval::rows_cascade(fixture.path(), &settings).await;
     let work_db = fixture.path().join("work.db");
 
     read_only(&work_db, true);
@@ -1704,7 +1798,7 @@ async fn turning_meaning_search_on_when_the_host_fails_keeps_the_settings_own_re
     settings_rows::declare_embedding_at(fixture.path(), &format!("{embed}/v1"));
     let settings = fixture.settings().await;
     let work = work_graph(fixture.path()).await;
-    let cascade = settings_approval::app_cascade(fixture.path(), &settings).await;
+    let cascade = settings_approval::rows_cascade(fixture.path(), &settings).await;
     let work_db = fixture.path().join("work.db");
 
     read_only(&work_db, true);

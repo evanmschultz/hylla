@@ -654,6 +654,8 @@ async fn seed_shipped(settings: &SettingsDb) -> Result<(), BoxError> {
     settings.seed_default_board_sync().await?;
     // Insert-if-absent: how long a session stays in the recipient picker.
     settings.seed_default_board_sessions().await?;
+    // Insert-if-absent: the board channel refuses to guess how to send an item.
+    settings.seed_default_board_channel_shape().await?;
     // Insert-if-absent: without it a person's move hands no agent its work.
     settings.seed_default_board_queue().await?;
     Ok(())
@@ -1053,6 +1055,24 @@ mod tests {
                 "{id} not warned: {text}"
             );
         }
+    }
+
+    /// The board channel refuses to guess how to send an item, so a host that
+    /// skips this seed ends the channel at the first item due.
+    #[tokio::test]
+    async fn the_startup_seed_declares_the_board_channel_shape() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        seed_shipped(&settings).await.expect("first start");
+        assert_eq!(
+            settings
+                .board_channel_shape_row(hylla_settings::BOARD_CHANNEL_SHAPE_KEY)
+                .await
+                .expect("read"),
+            Some(hylla_settings::BoardChannelShape {
+                base: Some(hylla_settings::ChannelShape::Full),
+                timed: None,
+            })
+        );
     }
 
     /// THIS HOST'S WIRING, not the seams' behaviour. Each seam is proven in

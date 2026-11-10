@@ -41,6 +41,15 @@ use common::{ServeIo, response_ceiling, send_line};
 /// why. Nothing else may.
 const CHANGES_SETTINGS_WITHOUT_ASKING: &[(&str, &str)] = &[];
 
+/// Gated tools this oracle's serve cannot make act, each with why and where it
+/// is judged instead. [`Serve::spawn`] runs with no board channel, and giving it
+/// one would add a liveness row no call made.
+const ACTS_ONLY_WITH_A_CHANNEL: &[(&str, &str)] = &[(
+    "hylla_settings_board_channel_shape_set",
+    "it writes the row of the session its channel speaks for, so with no channel it refuses; \
+     serve_board_channel_shape.rs proves on a channel serve that it asks and writes nothing first",
+)];
+
 /// Gated tools that ask only from one bound serve, so the sweep's plain serve
 /// sees them refused rather than asked, each with why and the test in this file
 /// that watches it ask.
@@ -1817,9 +1826,9 @@ fn every_advertised_tool_that_changes_a_setting_waits_and_asking_touches_nothing
         .collect();
     let unwitnessed: Vec<&&str> = gated
         .iter()
-        .filter(|t| {
-            !acted.contains_key(**t) && !ASKS_ONLY_FROM_A_BOUND_SERVE.iter().any(|(n, ..)| n == *t)
-        })
+        .filter(|t| !acted.contains_key(**t))
+        .filter(|t| !ACTS_ONLY_WITH_A_CHANNEL.iter().any(|(name, _)| name == *t))
+        .filter(|t| !ASKS_ONLY_FROM_A_BOUND_SERVE.iter().any(|(n, ..)| n == *t))
         .collect();
     assert!(
         unwitnessed.is_empty(),

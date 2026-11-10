@@ -860,6 +860,8 @@ async fn seed_and_capture_donor(
     settings.seed_default_board_recipients().await?;
     // Insert-if-absent: how long a session stays in the recipient picker.
     settings.seed_default_board_sessions().await?;
+    // Insert-if-absent: the board channel refuses to guess how to send an item.
+    settings.seed_default_board_channel_shape().await?;
     // Insert-if-absent: without it a person's move hands no agent its work.
     settings.seed_default_board_queue().await?;
     settings.seed_default_notices().await?;
@@ -2321,6 +2323,122 @@ mod tests {
                 })
             ),
             "the on-disk index was built at the settings-declared width, got {source}"
+        );
+    }
+
+    /// The Deny's limit is the `work.limits` row the launch reads, never the
+    /// shipped number: the desktop's own startup cascade, and the answer runner
+    /// the launch builds from it, refuse a reason one over the row before
+    /// anything is recorded, and take one exactly at it, whole.
+    ///
+    /// The shipped limit is the control: it is far above the row, so a limit
+    /// that ignores the row takes both reasons and this test fails.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_desktops_runner_holds_a_deny_to_a_declared_work_limits_row() {
+        const DECLARED: usize = 50;
+        assert_hermetic_env_unset();
+        // An environment body limit outranks the row, so it would answer for it.
+        let body_env = format!(
+            "{}{}",
+            hylla_config::layers::ENV_PREFIX,
+            hylla_config::work_limits::WORK_BODY_MAX_CHARS_KEY
+                .to_ascii_uppercase()
+                .replace('.', "__")
+        );
+        assert!(
+            std::env::var_os(&body_env).is_none(),
+            "{body_env} must be unset for this test to be hermetic"
+        );
+        let shipped = hylla_work::WorkLimits::resolve(&test_cascade_for_limits())
+            .expect("the shipped limits")
+            .body_max_chars();
+        assert!(
+            shipped > DECLARED + 1,
+            "the shipped limit {shipped} would refuse one over the row by itself"
+        );
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
+        let dirs = resolve_data_dirs(&build_cascade(), Some(base.as_path())).expect("resolve");
+        std::fs::create_dir_all(dirs.root.path.as_std_path()).expect("create the data root");
+        let db = SettingsDb::open(&dirs.settings_db.path)
+            .await
+            .expect("open real settings.db");
+        db.setting_set(
+            hylla_config::WORK_LIMITS_ROW,
+            &serde_json::json!({ "body_max_chars": DECLARED }),
+        )
+        .await
+        .expect("write the work.limits row");
+        drop(db);
+
+        let state = build_state_with(Some(base)).await.expect("launch");
+        let (card_id, question_id) = seed_settings_request(
+            state.work(),
+            state.settings(),
+            "probe.deny_limit",
+            serde_json::json!(1),
+        )
+        .await;
+        let deny = |text: String| CardAnswerRequest {
+            card_id: card_id.clone(),
+            question_id: question_id.clone(),
+            text,
+            to: Some(vec!["orchestrator".to_owned()]),
+            attachments: Vec::new(),
+            decision: Some(hylla_fe_api::CardDecision::Deny),
+            links: Vec::new(),
+        };
+        let settings = state.settings().clone();
+        let decision = || {
+            let (settings, question_id) = (settings.clone(), question_id.clone());
+            async move {
+                settings
+                    .settings_request_decision(&question_id)
+                    .await
+                    .expect("read the decision")
+            }
+        };
+
+        let refused = state
+            .card_answer()
+            .answer_request(deny("z".repeat(DECLARED + 1)))
+            .await;
+        assert!(
+            matches!(
+                refused,
+                Err(hylla_fe_api::card_answer::CardAnswerError::DenyReasonTooLong { chars, max })
+                    if chars == DECLARED + 1 && max == DECLARED
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(decision().await, None, "nothing recorded");
+
+        let at = "z".repeat(DECLARED);
+        let outcome = state
+            .card_answer()
+            .answer_request(deny(at.clone()))
+            .await
+            .expect("a reason at the declared limit is accepted");
+        assert!(decision().await.is_some(), "the Deny is recorded");
+        state.card_answer().caught_up().await;
+        let answer = state
+            .work()
+            .node(&hylla_fe_api::parse_node_id(&outcome.answer_id).expect("answer id"))
+            .await
+            .expect("the denial is on the board");
+        assert!(
+            answer.body.ends_with(&format!("\n\n{at}")),
+            "the reason goes whole: {}",
+            answer.body
+        );
+        assert!(
+            settings
+                .setting_get("probe.deny_limit")
+                .await
+                .expect("read")
+                .is_none(),
+            "a denial applies nothing"
         );
     }
 

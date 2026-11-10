@@ -39,6 +39,7 @@ BOARD_TOOLS = {
     "hylla_settings_board_search_get": READ,
     "hylla_settings_board_sync_get": READ,
     "hylla_settings_board_sessions_get": READ,
+    "hylla_settings_board_channel_shape_get": READ,
     "hylla_settings_board_queue_get": READ,
     "hylla_board_search": KEYWORD_READ,
     "hylla_card_create": WRITE,
@@ -69,6 +70,7 @@ BOARD_TOOLS = {
     "hylla_settings_board_search_set": WRITE,
     "hylla_settings_board_sync_set": WRITE,
     "hylla_settings_board_sessions_set": WRITE,
+    "hylla_settings_board_channel_shape_set": WRITE,
     "hylla_settings_board_queue_set": WRITE,
 }
 

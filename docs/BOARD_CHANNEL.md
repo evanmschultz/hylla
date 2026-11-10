@@ -75,7 +75,7 @@ stays unreceived and is offered to the next session (see below).
 ```
 <channel source="<name>" kind="comment" card_id="…" item_id="…" to="orchestrator">
 <who> commented on <card key> "<card title>":
-<the whole comment>
+<the whole comment, or its first line and a CUT line>
 </channel>
 ```
 
@@ -91,7 +91,7 @@ One `kind` per item:
 | `question` | `<who> asked on <key> "<title>":` (also `question_id`) |
 
 - `<who>` is the writer's board name. The desktop and the phone write as `developer`.
-- The item arrives in full, every line of it.
+- The item is whole unless its tag has `cut_chars`. Whole is the shipped shape.
 - Files on it are named as `N files: hylla_card_get`.
 - The rest of the card: `hylla_card_get` with the event's `card_id`.
   The orchestrator may also give the start of a key, or use
@@ -101,6 +101,49 @@ One `kind` per item:
 - A bare key also works as `entry_id`, unless entries of two kinds hold it:
   `entry-key-ambiguous` names them. A question's key names the question, not
   its answer.
+
+## A cut item
+
+Each session's shape is a `settings.db` row: `board.channel_shape.<name>`, else
+the default `board.channel_shape`. The shipped default sends every item whole.
+Under a preview shape an item arrives as:
+
+```
+<the first line, as above>
+<the item's first line that says something, cut at preview_chars>
+CUT: <n> more characters unseen. Read before you act: <the one call that reads the rest>
+<any file and link counts, naming the same call>
+```
+
+- Read the rest before you act on a cut item.
+- The tag of a cut item has `cut_chars="<n>"`. The serve sets it, so trust the mark, not the text: a body can hold a line reading like a CUT line.
+- The mark is the serve's, but how a real client handles an odd attribute value is not proven.
+- On a cut item the last CUT line is the serve's own.
+- The line skips white space, controls and characters Unicode says to ignore. With nothing left, it says `(no visible text)`.
+- Limit: zero-width combining marks and symbols that draw blank, such as U+0301 or U+2800, count as visible. A line of only those can look empty.
+- The call reads that one item, never the whole board.
+- On a serve pinned to a card with no gate in front, `hylla_card_get with include_threads false` is refused as written, because `card_id` stays required there. The same read with the card id works.
+- An item goes whole when a cut would not save bytes, so a short item has no CUT line.
+- These always go whole: a card leaving the person's own column, the line saying a card went in, and an answer to a settings request.
+- A Deny's reason meets the same declared limit as the asker's reason (`work.limits.body_max_chars`). A longer one is refused before anything is recorded.
+- A Deny whose reason, once trimmed, is exactly the late-yes refusal's words is refused before anything is recorded, so a denial never reads as a late yes. Those words plus more are a plain denial.
+- `hylla_settings_board_channel_shape_set` changes this session's own row, for good or for `for_seconds`; `hylla_settings_board_channel_shape_get` says what holds now.
+- Today that set asks the person first, like every settings tool. The period starts at the ask, not at the approval.
+- An approval after the period ends changes nothing. It is refused, a timed shape still running keeps running, and the session's answer says: "This asked for a time that has ended, so nothing changed. The asker can ask again."
+- The request card says how long in plain words. The app says the end in the reader's own time. The question text, which a push and the agent read, says it in UTC.
+- `hylla settings get` and `hylla settings reset` take both rows. A reset of the default returns the shipped row; a reset of a session's row removes it under each of its names.
+
+### When a preview saves bytes
+
+- Preview is off by default. It is for a session that skips most items.
+- A reader who reads a cut item back pays more than if it came whole.
+- On a clone of a real board, at 200 characters, preview saved bytes only if under about a third of cut items were read back:
+  - comments: about 0.19;
+  - cards: about 0.32.
+- Those shares are in bytes on the wire. Read replies carry the item twice.
+- They are derived from one board. Tokens were not measured.
+- A test board with a made-up mix, read on the wire, gave about 0.26 for comments at 200 characters.
+- Read the entry, not the whole card. On that board the card read returned the whole thread and cost far more than the cut saved.
 
 ## Say you read it: `hylla_card_ack`
 

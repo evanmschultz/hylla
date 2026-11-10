@@ -746,10 +746,8 @@ describe("Respond and Respond all (DL-554 item 3, DL-555 item 3)", () => {
     const all = head.getByRole("button", { name: "Respond all: lead" });
     expect(one.getAttribute("aria-disabled")).toBe("true");
     expect(all.getAttribute("aria-disabled")).toBe("true");
-    if (state.thread_stale)
-      expect(
-        screen.getByTestId("kanban-thread-stale").getAttribute("role"),
-      ).toBe("status");
+    // The box is empty: nothing waits to be sent, so no line says so.
+    expect(screen.queryByTestId("kanban-thread-stale")).toBeNull();
     const focused = document.activeElement;
     fireEvent.click(one);
     expect(chips()).toEqual(["planner"]);

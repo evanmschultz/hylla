@@ -254,6 +254,9 @@ const DENIAL_NAMES: usize = 5;
 /// agent that asked has the whole of it in the answer.
 #[must_use]
 pub fn decision_words(decided: &DecidedRequest, shown: &[ShownChange]) -> String {
+    if hylla_settings::timed_ask_refused(decided, shown) {
+        return hylla_settings::TIMED_ASK_ENDED.to_owned();
+    }
     if decided.approved {
         return format!("Approved. {} applied.", changes_count(shown));
     }
@@ -337,7 +340,9 @@ pub async fn decided_column(settings: &SettingsDb) -> Result<String, WorkError> 
 /// answer could not reach the board, which [`finish_decided`] writes later;
 /// [`WorkError::SettingsDecision`] carrying
 /// [`SettingsError::ChangeStale`] when a setting changed since the request,
-/// with nothing applied and no answer written.
+/// with nothing applied and no answer written; or carrying
+/// [`SettingsError::TimedAskEnded`] when a yes came after the end of the timed
+/// shape it asks for, with nothing applied and the refusal answered.
 pub async fn decide(
     work: &WorkGraph,
     settings: &SettingsDb,
@@ -346,13 +351,24 @@ pub async fn decide(
     decision: SettingsDecision,
     to: Vec<String>,
 ) -> Result<Decided, WorkError> {
+    let recording = record(work, settings, question, developer, decision, Some(to)).await;
     let Recorded {
         asked,
         decision: recorded,
         own,
         same,
         ..
-    } = record(work, settings, question, developer, decision, Some(to)).await?;
+    } = match recording {
+        // The refusal is recorded as the decision, and the session that asked
+        // hears it only once its answer is on the board.
+        Err(WorkError::SettingsDecision(refused))
+            if matches!(*refused, SettingsError::TimedAskEnded) =>
+        {
+            finish_decided(work, settings, developer).await?;
+            return Err(WorkError::SettingsDecision(refused));
+        }
+        other => other?,
+    };
     let to = answer_to(work, settings, &recorded, &asked).await?;
     let Some(SettingsApproval::Request { shown, .. }) = &asked.settings_approval else {
         return Err(WorkError::NotASettingsRequest {
@@ -577,6 +593,8 @@ async fn write_answer(
                 "{} Moved to {}.",
                 if recorded.approved {
                     "Approved."
+                } else if hylla_settings::timed_ask_refused(recorded, shown) {
+                    "The time had ended."
                 } else {
                     "Denied."
                 },
@@ -940,14 +958,27 @@ pub async fn finish_decided(
 
 /// How many changes, as the person was shown them.
 fn changes_count(shown: &[ShownChange]) -> String {
-    let n = shown.len();
+    let n = hylla_settings::changes_counted(shown);
     format!("{n} {}", if n == 1 { "change" } else { "changes" })
+}
+
+/// How long `calls` asked a timed change to hold. The stored row holds only the
+/// end, and the length a person reads must not be worked out by subtraction.
+#[must_use]
+pub fn asked_seconds(calls: &[SettingsCall]) -> Option<u64> {
+    calls
+        .iter()
+        .rev()
+        .find_map(|call| call.arguments.get("for_seconds")?.as_u64())
 }
 
 /// What a decided request's card says from then on, in place of the ask,
 /// counting the changes as the request showed them.
 #[must_use]
 pub fn outcome_words(decided: &DecidedRequest, shown: &[ShownChange]) -> String {
+    if hylla_settings::timed_ask_refused(decided, shown) {
+        return hylla_settings::TIMED_ASK_ENDED.to_owned();
+    }
     if decided.approved {
         format!("Approved: {} applied.", changes_count(shown))
     } else {

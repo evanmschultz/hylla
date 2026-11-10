@@ -416,15 +416,16 @@ pub(crate) fn settings_request(
             reason,
             calls,
             shown,
-            ..
-        }) => Some(crate::dto::KanbanSettingsRequest {
-            reason: reason.clone(),
-            tools: calls.iter().map(|c| c.tool.clone()).collect(),
-            changes: shown
-                .iter()
-                .map(|s| {
+            changes,
+        }) => {
+            // A shape row that cannot be read shows field by field, so the
+            // person still sees all of it.
+            let asks = hylla_settings::channel_shape_asks(changes).unwrap_or_default();
+            let mut lines: Vec<crate::dto::KanbanSettingChange> = Vec::new();
+            for s in shown {
+                let Some(ask) = asks.iter().find(|ask| ask.setting() == s.setting) else {
                     let words = s.words();
-                    crate::dto::KanbanSettingChange {
+                    lines.push(crate::dto::KanbanSettingChange {
                         setting: s.setting.clone(),
                         field: s.field.clone(),
                         from: s.from.clone(),
@@ -434,15 +435,44 @@ pub(crate) fn settings_request(
                             place: words.place,
                             from: words.from,
                             to: words.to,
+                            sentence: None,
                         },
                         asked_from: None,
-                    }
-                })
-                .collect(),
-        }),
+                    });
+                    continue;
+                };
+                if lines.iter().any(|line| line.setting == s.setting) {
+                    continue;
+                }
+                let asked = ask.asked_words();
+                lines.push(crate::dto::KanbanSettingChange {
+                    setting: s.setting.clone(),
+                    field: SHAPE_WHOLE_ROW.to_owned(),
+                    from: None,
+                    to: None,
+                    words: crate::dto::KanbanSettingWords {
+                        name: hylla_settings::setting_words(&s.setting).0,
+                        place: None,
+                        from: None,
+                        sentence: Some(format!("Asked for: {asked}.")),
+                        to: Some(asked),
+                    },
+                    asked_from: None,
+                });
+            }
+            Some(crate::dto::KanbanSettingsRequest {
+                reason: reason.clone(),
+                tools: calls.iter().map(|c| c.tool.clone()).collect(),
+                changes: lines,
+                how_long: None,
+            })
+        }
         _ => None,
     }
 }
+
+/// The field a whole shape row is shown under: one setting to the person.
+const SHAPE_WHOLE_ROW: &str = "value";
 
 /// Each OPEN settings request among `questions` as it reads now: every
 /// change's `from` is what the setting holds at this moment, and one that
@@ -472,12 +502,56 @@ pub(crate) async fn settings_requests_now(
             reason: e.to_string(),
         })?;
         let node = work.node(&id).await?;
-        let Some(hylla_work::SettingsApproval::Request { changes, .. }) = &node.settings_approval
+        let Some(hylla_work::SettingsApproval::Request {
+            changes,
+            shown,
+            calls,
+            ..
+        }) = &node.settings_approval
         else {
             continue;
         };
         let now = settings.shown_now(changes).await?;
+        let asks = hylla_settings::channel_shape_asks(changes).unwrap_or_default();
         for change in &mut request.changes {
+            if let Some(ask) = asks.iter().find(|ask| ask.setting() == change.setting) {
+                let words = settings
+                    .channel_shape_ask_words_now(
+                        ask,
+                        hylla_work::settings_request::asked_seconds(calls),
+                    )
+                    .await?;
+                let moved = shown
+                    .iter()
+                    .filter(|asked| asked.setting == change.setting)
+                    .any(|asked| {
+                        now.iter().any(|line| {
+                            line.setting == asked.setting
+                                && line.field == asked.field
+                                && line.from != asked.from
+                        })
+                    });
+                if moved {
+                    change.asked_from = Some(crate::dto::KanbanAskedFrom {
+                        from: None,
+                        words: None,
+                    });
+                }
+                change.words.sentence = Some(words.sentence());
+                change.words.from = Some(words.now);
+                change.words.to = Some(words.would_be);
+                // Another row of the same request may name no time, and the time
+                // asked for still stands.
+                if let Some(timed) = words.timed {
+                    request.how_long = Some(crate::dto::KanbanHowLong {
+                        session: timed.session,
+                        length: timed.length,
+                        until: timed.until,
+                        returns_to: timed.returns_to,
+                    });
+                }
+                continue;
+            }
             let Some(line) = now
                 .iter()
                 .find(|n| n.setting == change.setting && n.field == change.field)
