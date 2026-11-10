@@ -147,6 +147,8 @@ pub struct HyllaState {
     /// different shipped default. Held so the launch can log them once its logger exists: the
     /// seed runs before any log backend is installed, and a line logged then is lost.
     kept_edits: Vec<String>,
+    /// Retained until setup installs the host logger.
+    skipped_kinds: Vec<(String, String)>,
     /// Deferred until the desktop logger is installed.
     skipped_column_colours: Vec<(String, String)>,
     /// The work graph at the resolved `work.db`; the kanban board reads it.
@@ -223,6 +225,10 @@ impl HyllaState {
     /// The rows the startup seed kept as the user's edit, as `<set>/<key>`.
     pub(crate) fn kept_edits(&self) -> &[String] {
         &self.kept_edits
+    }
+
+    pub(crate) fn skipped_kinds(&self) -> &[(String, String)] {
+        &self.skipped_kinds
     }
 
     pub(crate) fn skipped_column_colours(&self) -> &[(String, String)] {
@@ -671,7 +677,7 @@ async fn build_state_from(
 
     // Open + migrate `settings.db` at the same persistent root; held for life.
     let settings = open_settings(cascade, &dirs.settings_db.path).await?;
-    let (harness_ts_donor, kept_edits, skipped_column_colours) =
+    let (harness_ts_donor, kept_edits, skipped_kinds, skipped_column_colours) =
         seed_and_capture_donor(&settings).await?;
     // This build's own root decides which phone app a question push opens:
     // Hylla's root seeds the stable scheme, Hylla Dev's `-dev` root the dev one.
@@ -728,6 +734,7 @@ async fn build_state_from(
         settings,
         harness_ts_donor,
         kept_edits,
+        skipped_kinds,
         skipped_column_colours,
         work,
         cascade: owned,
@@ -795,7 +802,15 @@ async fn open_corpus(
 /// silent skip.
 async fn seed_and_capture_donor(
     settings: &SettingsDb,
-) -> Result<(HarnessProfile, Vec<String>, Vec<(String, String)>), Box<dyn std::error::Error>> {
+) -> Result<
+    (
+        HarnessProfile,
+        Vec<String>,
+        Vec<(String, String)>,
+        Vec<(String, String)>,
+    ),
+    Box<dyn std::error::Error>,
+> {
     // Conffile rule: an unedited shipped row moves to a newer shipped
     // declaration, an edited one is kept and named, so the operator learns a
     // fix exists that their edit is holding back.
@@ -838,6 +853,7 @@ async fn seed_and_capture_donor(
     settings.seed_default_attachment_folder().await?;
     // Insert-if-absent: older board names that still reach their session.
     settings.seed_default_board_aliases().await?;
+    let kinds = settings.seed_board_card_kinds_report().await?;
     // Insert-if-absent: what the person writes starts addressed to these.
     settings.seed_default_board_recipients().await?;
     // Insert-if-absent: how long a session stays in the recipient picker.
@@ -861,7 +877,7 @@ async fn seed_and_capture_donor(
         .into_iter()
         .next()
         .ok_or("seed_default_harness_profiles produced no rows")?;
-    Ok((donor, kept_edits, colours.skipped))
+    Ok((donor, kept_edits, kinds.skipped, colours.skipped))
 }
 
 /// Blocks the setup thread to build the real, on-disk [`HyllaState`] at the
@@ -1125,7 +1141,7 @@ pub(crate) async fn test_state(root: &std::path::Path) -> (HyllaState, Arc<Sqlit
         .expect("ensure_schema");
     let storage = Arc::new(storage);
     let settings = SettingsDb::open_in_memory().await.expect("settings");
-    let (harness_ts_donor, kept_edits, skipped_column_colours) =
+    let (harness_ts_donor, kept_edits, skipped_kinds, skipped_column_colours) =
         seed_and_capture_donor(&settings).await.expect("donor");
     let api: Arc<dyn FeApi> = Arc::new(
         LiveFeApi::new(storage.clone())
@@ -1173,6 +1189,7 @@ pub(crate) async fn test_state(root: &std::path::Path) -> (HyllaState, Arc<Sqlit
             settings,
             harness_ts_donor,
             kept_edits,
+            skipped_kinds,
             skipped_column_colours,
             work,
             cascade,
@@ -1465,7 +1482,7 @@ mod tests {
             .board_colour_remove("orange")
             .await
             .expect("remove unused colour");
-        let (_, _, skipped) = seed_and_capture_donor(&settings).await.expect("seed");
+        let (_, _, _, skipped) = seed_and_capture_donor(&settings).await.expect("seed");
         assert_eq!(skipped.len(), 1);
         assert_eq!(skipped[0].0, "running");
         let logged = crate::remote::log_capture::take_containing("board column colour");
@@ -1553,6 +1570,34 @@ mod tests {
         assert_eq!(kept.definition["name"], "my edited process");
     }
 
+    #[tokio::test]
+    async fn skipped_kind_warnings_wait_for_the_setup_logger() {
+        crate::remote::log_capture::install();
+        let _ = crate::remote::log_capture::take_containing("board card kind");
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .board_colour_remove("teal")
+            .await
+            .expect("remove colour");
+        let (_, _, skipped, _) = seed_and_capture_donor(&settings).await.expect("seed");
+        assert_eq!(skipped.len(), 1);
+        assert_eq!(skipped[0].0, "skill");
+        let logged = crate::remote::log_capture::take_containing("board card kind");
+        assert!(
+            !logged.iter().any(|line| line.contains("board card kind")),
+            "startup must retain warnings until setup: {logged:?}"
+        );
+        crate::log_skipped_kinds(&skipped);
+        let logged = crate::remote::log_capture::take_containing("board card kind");
+        assert!(
+            logged.iter().any(|line| line.starts_with("WARN")
+                && line.contains("skill")
+                && line.contains("teal")
+                && line.contains("declare the kind by hand or offer the colour again")),
+            "{logged:?}"
+        );
+    }
+
     /// A launch over a kept language-server edit and a kept composite edit names both, so
     /// the launch can log them once its logger is up; a fresh install names none.
     #[tokio::test]
@@ -1561,6 +1606,16 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
 
+        let dirs = resolve_data_dirs(&build_cascade(), Some(base.as_path())).expect("resolve");
+        std::fs::create_dir_all(&dirs.root.path).expect("data root");
+        let settings = SettingsDb::open(&dirs.settings_db.path)
+            .await
+            .expect("settings");
+        settings
+            .board_colour_remove("teal")
+            .await
+            .expect("remove unused colour");
+        drop(settings);
         let fresh = build_state_with(Some(base.clone())).await.expect("open 1");
         assert_eq!(fresh.kept_edits(), [] as [String; 0]);
         fresh
@@ -1586,6 +1641,9 @@ mod tests {
             reopened.kept_edits(),
             ["workflow_composites/judge", "lsp_servers/rust"]
         );
+        assert_eq!(reopened.skipped_kinds().len(), 1);
+        assert_eq!(reopened.skipped_kinds()[0].0, "skill");
+        assert!(reopened.skipped_kinds()[0].1.contains("teal"));
     }
 
     /// An EXPLICIT cascade for the injected `build_state_from` tests: no

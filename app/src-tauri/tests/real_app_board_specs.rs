@@ -42,6 +42,7 @@ const SPECS: [(&str, Writer); 11] = [
     ("tests/real-app/links.test.ts", Writer::Orchestrator),
     ("tests/real-app/atpicker.test.ts", Writer::Orchestrator),
     ("tests/real-app/board-control.test.ts", Writer::Orchestrator),
+    ("tests/real-app/board-kinds.test.ts", Writer::Orchestrator),
     ("tests/real-app/board-nesting.test.ts", Writer::Orchestrator),
     ("tests/real-app/narrow-board.test.ts", Writer::None),
     (
@@ -367,6 +368,17 @@ async fn real_app_board_column_readiness_passes_against_the_real_desktop() {
         "real_app_board_column_readiness_passes_against_the_real_desktop",
         "tests/real-app/board-control.test.ts",
         "board control on the real desktop app new cards start on top, newest first",
+        Writer::Orchestrator,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_declared_kinds_are_readable() {
+    real_app::run_specs_as(
+        "real_app_declared_kinds_are_readable",
+        &["tests/real-app/board-kinds.test.ts"],
         Writer::Orchestrator,
     )
     .await;

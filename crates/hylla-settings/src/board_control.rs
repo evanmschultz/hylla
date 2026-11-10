@@ -176,7 +176,7 @@ impl BoardTags {
 
 /// Refuses a name a reader could not tell from another, or that hides in a
 /// rendering: blank, padded, or holding a control character.
-fn checked_name(what: &'static str, name: &str) -> Result<(), SettingsError> {
+pub(crate) fn checked_name(what: &'static str, name: &str) -> Result<(), SettingsError> {
     let reason = if name.trim().is_empty() {
         Some("it is blank")
     } else if name.trim() != name {
@@ -197,7 +197,11 @@ fn checked_name(what: &'static str, name: &str) -> Result<(), SettingsError> {
 }
 
 /// Refuses words that would show as nothing or break the line they sit on.
-fn checked_label(what: &'static str, name: &str, label: Option<&str>) -> Result<(), SettingsError> {
+pub(crate) fn checked_label(
+    what: &'static str,
+    name: &str,
+    label: Option<&str>,
+) -> Result<(), SettingsError> {
     let Some(label) = label else {
         return Ok(());
     };
@@ -271,7 +275,10 @@ pub fn shown_column(column: &BoardColumnDecl) -> String {
 }
 
 /// Refuses a colour the board does not offer, naming those it does.
-fn offered_colour(conn: &rusqlite::Connection, colour: Option<&str>) -> Result<(), SettingsError> {
+pub(crate) fn offered_colour(
+    conn: &rusqlite::Connection,
+    colour: Option<&str>,
+) -> Result<(), SettingsError> {
     let Some(colour) = colour else {
         return Ok(());
     };
@@ -657,6 +664,32 @@ impl SettingsDb {
         )
         .await?
         .items)
+    }
+
+    /// Refuses a filter naming a kind the board does not declare.
+    ///
+    /// # Errors
+    /// An unknown declaration or a database read failure.
+    pub async fn check_board_kind_filter(&self, kinds: &[String]) -> Result<(), SettingsError> {
+        let declared = self.board_tags(BoardTags::CardKinds).await?;
+        for name in kinds {
+            if !declared.iter().any(|kind| kind.name == *name) {
+                return Err(SettingsError::UnknownBoardDeclaration {
+                    what: "card kind",
+                    name: name.clone(),
+                    declared: declared
+                        .iter()
+                        .map(|kind| match &kind.label {
+                            Some(label) if label != &kind.name => {
+                                format!("{label} ({})", kind.name)
+                            }
+                            _ => kind.name.clone(),
+                        })
+                        .collect(),
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Declares a card kind or entry label, or changes the words and colour of

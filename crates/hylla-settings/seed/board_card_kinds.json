@@ -1,0 +1,4 @@
+[
+  { "name": "constitution", "label": "Constitution", "colour": "purple" },
+  { "name": "skill", "label": "Skill", "colour": "teal" }
+]

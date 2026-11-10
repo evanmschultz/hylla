@@ -119,6 +119,8 @@ pub struct BoardSearchParams {
     /// Keep cards in any of these states: `active`, `archived`, `waiting` (a
     /// question nobody has answered). Omitted: every state, archived included.
     pub states: Option<Vec<CardStateWire>>,
+    /// Keep cards with any of these declared kinds. Empty keeps none; omitted keeps all.
+    pub kinds: Option<Vec<String>>,
     /// The most cards one page returns; more are reported as `truncated` with
     /// a `next_cursor`. Omitted: every match.
     pub limit: Option<u32>,
@@ -178,6 +180,8 @@ pub struct BoardSearchReportDto {
     pub not_in_columns: usize,
     /// Left out by `states`.
     pub not_in_states: usize,
+    /// Left out by `kinds`.
+    pub not_in_kinds: usize,
     /// Kept by the filters and matched by no part of the query.
     pub not_matched: usize,
     /// Pieces of text this search embedded before ranking.
@@ -331,6 +335,7 @@ impl BoardSearchToolError {
             Self::ReadCannotComplete => "read-cannot-complete",
             Self::Search(R::EmbeddingsOff { .. }) => "board-embeddings-off",
             Self::Search(R::ModelsNotWired) => "board-models-not-wired",
+            Self::Search(R::SettingsNotWired) => "settings-not-configured",
             Self::Search(R::GettingReady { .. }) => "board-search-getting-ready",
             Self::ServeIndexFailed { .. } | Self::Search(R::IndexFailed { .. }) => {
                 "board-search-index-failed"
@@ -362,6 +367,14 @@ impl BoardSearchToolError {
                 ) =>
             {
                 "board-search-unreadable"
+            }
+            Self::Search(R::Settings(e))
+                if matches!(
+                    **e,
+                    hylla_settings::SettingsError::UnknownBoardDeclaration { .. }
+                ) =>
+            {
+                "declaration-undeclared"
             }
             Self::Search(R::Settings(_)) | Self::Settings(_) => "settings-failed",
         }
@@ -506,6 +519,7 @@ fn output(page: BoardSearchAnswer) -> BoardSearchOutput {
             on_board: page.filtered.on_board,
             not_in_columns: page.filtered.not_in_columns,
             not_in_states: page.filtered.not_in_states,
+            not_in_kinds: page.filtered.not_in_kinds,
             not_matched: page.filtered.not_matched,
             embedded_now: page.filtered.embedded_now,
             not_embedded: page
@@ -538,7 +552,7 @@ impl HyllaServer {
     /// One search over the board (orch-only).
     #[tool(
         name = "hylla_board_search",
-        description = "Orch-only: searches the board in one call. Filters keep cards in any of the given columns and any of the given states (active, archived, waiting); omit both for every card. A query matches by keyword (any word in a card's title, text, comments, questions, answers, outcomes or file names, ranked by relevance; the last word, with nothing after it, also matches words it begins), vector (nearest meaning, only cards at or above the model's declared similarity threshold) or mixed (both, fused by the declared keyword and vector weights). Each card says why it matched. Every match is returned unless limit pages them; filtered counts what was left out, except a keyword hit only on a row's stored metadata (such as its author, recipients or ids), which is neither returned nor counted."
+        description = "Orch-only: searches the board in one call. Filters keep cards in any of the given columns, declared kinds and states (active, archived, waiting); omit these filters for every card. A query matches by keyword (any word in a card's title, text, comments, questions, answers, outcomes or file names, ranked by relevance; the last word, with nothing after it, also matches words it begins), vector (nearest meaning, only cards at or above the model's declared similarity threshold) or mixed (both, fused by the declared keyword and vector weights). Each card says why it matched. Every match is returned unless limit pages them; filtered counts what was left out, except a keyword hit only on a row's stored metadata (such as its author, recipients or ids), which is neither returned nor counted."
     )]
     async fn hylla_board_search_tool(
         &self,
@@ -627,6 +641,7 @@ impl HyllaServer {
             mode: params.mode.map(BoardSearchMode::mode),
             every_word: params.every_word.unwrap_or(false),
             columns: params.columns,
+            kinds: params.kinds,
             states: params
                 .states
                 .map(|s| s.into_iter().map(CardStateWire::into_state).collect()),
@@ -1297,6 +1312,20 @@ mod tests {
             .expect("served");
         let schema = serde_json::to_value(&*tool.input_schema).expect("schema");
         assert_eq!(schema_modes(&schema["properties"]["mode"]), ["keyword"]);
+        // Control: a serve with no settings to check a filter against is the host's
+        // fault, never the caller's.
+        let unwired = rmcp::ErrorData::from(BoardSearchToolError::Search(
+            BoardSearchRefusal::SettingsNotWired,
+        ));
+        assert_eq!(
+            unwired.code,
+            rmcp::model::ErrorCode::INTERNAL_ERROR,
+            "{unwired:?}"
+        );
+        assert_eq!(
+            unwired.data.expect("data")["hylla_error"],
+            "settings-not-configured"
+        );
     }
 
     /// Turning embeddings on checks the named model first; one that does not

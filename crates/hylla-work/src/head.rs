@@ -1269,6 +1269,45 @@ impl WorkGraph {
         }))
     }
 
+    /// The kind of each card `ids` names at a pin, from the card rows alone in one
+    /// read: a kind filter learns what it needs without reading any thread.
+    ///
+    /// # Errors
+    /// A named card with no row at the pin, a row that is not a card, a malformed
+    /// card row, or storage failure.
+    pub async fn card_kinds_at(
+        &self,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> Result<HashMap<NodeId, Option<String>>, WorkError> {
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let rows: Vec<Node> = self
+            .storage
+            .nodes_by_ids_at(&self.scope, ids, at)
+            .try_collect()
+            .await?;
+        let mut kinds = HashMap::with_capacity(rows.len());
+        for row in &rows {
+            let node = decode(row)?;
+            if node.kind != WorkNodeKind::Card {
+                return Err(WorkError::Corrupt {
+                    id: node.id,
+                    reason: "a card's kind was asked of a row that is not a card".to_owned(),
+                });
+            }
+            kinds.insert(node.id, node.card_kind);
+        }
+        if let Some(id) = ids.iter().find(|id| !kinds.contains_key(*id)) {
+            return Err(WorkError::Corrupt {
+                id: id.clone(),
+                reason: "a card has no row at the pin its kind was read at".to_owned(),
+            });
+        }
+        Ok(kinds)
+    }
+
     /// The card a thread entry hangs on at a pin, from edges alone: by its `on`
     /// edge, or for an answer through its question's. `None` for an id with no
     /// such edge.

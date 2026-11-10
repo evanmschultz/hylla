@@ -1554,6 +1554,8 @@ pub struct BoardGetParams {
     /// Only cards in one of these columns. A run's card is in the column its
     /// body holds. An empty list matches no card. Omitted: every column.
     pub columns: Option<Vec<String>>,
+    /// Only cards with any of these declared kinds. Empty keeps none; omitted keeps all.
+    pub kinds: Option<Vec<String>>,
     /// Only these cards: each a whole key, or the start of exactly one key.
     /// One that matches no card, or the start of several, refuses the read.
     /// `filtered.on_board` and `filtered.archived` are then absent, because no other
@@ -4164,6 +4166,8 @@ pub struct BoardFilterReport {
     pub archived: Option<usize>,
     /// Left out by `columns`.
     pub not_in_columns: usize,
+    /// Left out by `kinds`.
+    pub not_in_kinds: usize,
     /// Left out by `changed_since`.
     pub unchanged: usize,
     /// Matched every filter and were cut by `limit`.
@@ -5553,6 +5557,15 @@ impl HyllaServer {
                 pinned: pin.card_id().to_owned(),
             });
         }
+        if let Some(kinds) = &params.kinds {
+            self.settings_db()
+                .map_err(|_| CardToolError::SettingsNotConfigured { tool: TOOL })?
+                .check_board_kind_filter(kinds)
+                .await
+                .map_err(|source| {
+                    CardToolError::settings(TOOL, "checking the board kind filter", source)
+                })?;
+        }
         let work_err = |source| CardToolError::work(TOOL, source);
         if let Some(card_ids) = &params.card_ids {
             return self.board_get_named(work, card_ids, &params).await;
@@ -5602,6 +5615,13 @@ impl HyllaServer {
                     .is_some_and(|column| columns.iter().any(|c| c == column))
             {
                 filtered.not_in_columns += 1;
+            } else if params.kinds.as_ref().is_some_and(|kinds| {
+                !card
+                    .card_kind
+                    .as_ref()
+                    .is_some_and(|kind| kinds.contains(kind))
+            }) {
+                filtered.not_in_kinds += 1;
             } else {
                 shown.push((key, card));
             }
@@ -5739,15 +5759,32 @@ impl HyllaServer {
             threads_omitted: params.include_threads == Some(false),
             ..BoardFilterReport::default()
         };
-        let mut shown = Vec::new();
+        let mut shown = Vec::with_capacity(read.len());
         for fact in &read {
             if let Some(columns) = &params.columns
                 && !column_of(fact).is_some_and(|column| columns.contains(&column))
             {
                 filtered.not_in_columns += 1;
-            } else {
-                shown.push(fact);
+                continue;
             }
+            shown.push(fact);
+        }
+        // The kind lives on the card row, not in its facts. One read of those rows
+        // filters before the cap, so a card left out never spends it, and no thread
+        // is read until a card is sure to be returned.
+        if let Some(kinds) = &params.kinds {
+            let ids: Vec<NodeId> = shown.iter().map(|fact| fact.id.clone()).collect();
+            let kind_of = work.card_kinds_at(&ids, at).await.map_err(work_err)?;
+            shown.retain(|fact| {
+                let kept = kind_of
+                    .get(&fact.id)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|kind| kinds.contains(kind));
+                if !kept {
+                    filtered.not_in_kinds += 1;
+                }
+                kept
+            });
         }
         let names = self.names_for_links(TOOL).await?;
         let limit = params.limit.map(|l| l as usize);
@@ -10187,7 +10224,7 @@ impl HyllaServer {
     /// Lists the cards on the board with their comments and questions.
     #[tool(
         name = "hylla_board_get",
-        description = "Orch-only: lists kanban cards with their comments, questions and outcomes. Archived cards are left out unless include_archived is true. Optional filters keep only cards in given columns, given cards (card_ids), or changed after an updated_seq (changed_since); include_threads false leaves threads out and keeps their counts. The filtered field counts what each filter left out; under card_ids it holds no on_board or archived count, because no other card is read, and naming an archived card without include_archived refuses the read."
+        description = "Orch-only: lists kanban cards with their comments, questions and outcomes. Archived cards are left out unless include_archived is true. Optional filters keep only cards in given columns, with given declared kinds, given cards (card_ids), or changed after an updated_seq (changed_since); include_threads false leaves threads out and keeps their counts. The filtered field counts what each filter left out; under card_ids it holds no on_board or archived count, because no other card is read, and naming an archived card without include_archived refuses the read."
     )]
     async fn hylla_board_get_tool(
         &self,
@@ -15463,6 +15500,130 @@ mod tests {
 
     fn keys(board: &BoardOutput) -> Vec<&str> {
         board.cards.iter().map(|c| c.card_id.as_str()).collect()
+    }
+
+    #[tokio::test]
+    async fn kind_filter_reports_exclusions_and_combines_with_columns() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let orch = board_server(&dir).await;
+        for (key, column, kind) in [
+            ("wanted", "backlog", Some("note")),
+            ("other-kind", "backlog", Some("question")),
+            ("untagged", "backlog", None),
+            ("other-column", "ready", Some("note")),
+        ] {
+            orch.run_card_create(CardCreateParams {
+                card_id: Some(key.into()),
+                author: "orchestrator".into(),
+                column: column.into(),
+                title: key.into(),
+                body: "b".into(),
+                ..CardCreateParams::default()
+            })
+            .await
+            .expect("create");
+            if let Some(kind) = kind {
+                orch.run_card_style(CardStyleParams {
+                    card_key: key.into(),
+                    author: "orchestrator".into(),
+                    kind: Some(kind.into()),
+                    colour: None,
+                })
+                .await
+                .expect("style");
+            }
+        }
+        let found = orch
+            .run_board_get(BoardGetParams {
+                columns: Some(vec!["backlog".into()]),
+                kinds: Some(vec!["note".into()]),
+                ..BoardGetParams::default()
+            })
+            .await
+            .expect("filtered");
+        assert_eq!(keys(&found), ["wanted"]);
+        assert_eq!(found.filtered.not_in_kinds, 2);
+        let empty = orch
+            .run_board_get(BoardGetParams {
+                kinds: Some(vec![]),
+                ..BoardGetParams::default()
+            })
+            .await
+            .expect("empty");
+        assert!(empty.cards.is_empty());
+        assert_eq!(Some(empty.filtered.not_in_kinds), empty.filtered.on_board);
+        let named = orch
+            .run_board_get(BoardGetParams {
+                card_ids: Some(vec![
+                    "wanted".into(),
+                    "other-kind".into(),
+                    "untagged".into(),
+                    "other-column".into(),
+                ]),
+                columns: Some(vec!["backlog".into()]),
+                kinds: Some(vec!["note".into()]),
+                ..BoardGetParams::default()
+            })
+            .await
+            .expect("named and filtered");
+        assert_eq!(keys(&named), ["wanted"]);
+        assert_eq!(named.filtered.not_in_kinds, 2);
+        assert_eq!(named.filtered.not_in_columns, 1);
+        assert_eq!(named.filtered.on_board, None);
+    }
+
+    /// Naming cards does not drop the kind filter: a named card of another kind,
+    /// or of no kind, is left out and counted.
+    #[tokio::test]
+    async fn kind_filter_applies_to_named_cards() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let orch = board_server(&dir).await;
+        for (key, kind) in [
+            ("wanted", Some("note")),
+            ("other-kind", Some("question")),
+            ("untagged", None),
+        ] {
+            orch.run_card_create(CardCreateParams {
+                card_id: Some(key.into()),
+                author: "orchestrator".into(),
+                column: "backlog".into(),
+                title: key.into(),
+                body: "b".into(),
+                ..CardCreateParams::default()
+            })
+            .await
+            .expect("create");
+            if let Some(kind) = kind {
+                orch.run_card_style(CardStyleParams {
+                    card_key: key.into(),
+                    author: "orchestrator".into(),
+                    kind: Some(kind.into()),
+                    colour: None,
+                })
+                .await
+                .expect("style");
+            }
+        }
+        let named = orch
+            .run_board_get(BoardGetParams {
+                card_ids: Some(vec![
+                    "wanted".into(),
+                    "other-kind".into(),
+                    "untagged".into(),
+                ]),
+                kinds: Some(vec!["note".into()]),
+                limit: Some(1),
+                ..BoardGetParams::default()
+            })
+            .await
+            .expect("named");
+        assert_eq!(keys(&named), ["wanted"]);
+        assert_eq!(named.filtered.not_in_kinds, 2);
+        assert_eq!(
+            named.filtered.cut_by_limit, 0,
+            "a card left out never spends the cap"
+        );
+        assert!(!named.truncated);
     }
 
     /// The board read narrows by column, by card and by change, and says how
