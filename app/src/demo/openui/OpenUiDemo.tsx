@@ -254,7 +254,7 @@ function dock(
     panelRef,
     defaultSize: `${px}px`,
     minPx: 220,
-    maxSize: "480px",
+    maxSize: "30rem",
     collapsedSize: collapsed,
     onResize: () => {},
     onSizedByPerson: () => {},

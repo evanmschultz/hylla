@@ -148,6 +148,7 @@ const ANSWERS: Record<string, (args: Args) => unknown> = {
   hylla_board_sync_settings: () => ({
     mark_poll_ms: 1000,
     archived_page_bytes: 262144,
+    comment_timeout_ms: 60_000,
   }),
   hylla_workflow_events: () => ({ items: [], truncated: false }),
   hylla_draft_get: () => null,
