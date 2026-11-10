@@ -46,14 +46,6 @@ const NATIVE_REPORT = path.join(
 const WEBDRIVER = process.env.HYLLA_REALAPP_WEBDRIVER;
 const SHOTS = process.env.HYLLA_REALAPP_SHOTS;
 
-/**
- * Where the comment box keeps who a card's comment goes to on the device
- * (`keptRecipients.ts`, `fieldDraft.ts`): what the box reads as it opens.
- */
-function keptToKey(cardId: string): string {
-  return `hylla:field-draft:board-comment-to:${encodeURIComponent(cardId)}`;
-}
-
 /** A one-pixel PNG, as a person's screenshot would be, only smaller. */
 const PNG_HEX =
   "89504e470d0a1a0a0000000d4948445200000001000000010806000000" +
@@ -65,7 +57,33 @@ describe.skipIf(WEBDRIVER === undefined)(
   () => {
     let wd: WebDriver;
     let project = "";
-    let recipientKeyToRemove: string | null = null;
+    let recipientCardToClear: string | null = null;
+
+    /** A saved board draft is adopted when the composer opens, including its recipients. */
+    async function seedRecipients(cardId: string, to: string[]): Promise<void> {
+      const read = await wd.invoke("hylla_draft_get", {
+        request: { card_id: cardId },
+      });
+      if (!("ok" in read))
+        throw new Error(`draft_get: ${JSON.stringify(read)}`);
+      const before = read.ok as { version: string } | null;
+      const saved = await wd.invoke("hylla_draft_save", {
+        request: {
+          card_id: cardId,
+          text: "",
+          to,
+          links: [],
+          base: before?.version ?? null,
+        },
+      });
+      if (
+        !("ok" in saved) ||
+        (saved.ok as { outcome: string }).outcome !== "saved"
+      ) {
+        throw new Error(`draft_save: ${JSON.stringify(saved)}`);
+      }
+      recipientCardToClear = cardId;
+    }
     let madeCardCreated = false;
     const stamp = Date.now().toString(36);
     // Named for this run: the app keeps a file an earlier run saved under the
@@ -603,12 +621,18 @@ describe.skipIf(WEBDRIVER === undefined)(
     // alongside the original failure. Box, size and theme cleanup cannot skip Back.
     afterEach(async () => {
       await returnToBoard();
-      if (recipientKeyToRemove !== null) {
-        await wd.run(
-          "window.localStorage.removeItem(arguments[0]); return true;",
-          recipientKeyToRemove,
+      if (recipientCardToClear !== null) {
+        await seedRecipients(recipientCardToClear, []);
+        await openMadeCard();
+        await wd.until("the fixture draft cleared", async () =>
+          (await wd.run<string | null>(
+            `return document.querySelector('[data-testid="kanban-comment-form"] textarea')?.value ?? null;`,
+          )) === ""
+            ? true
+            : null,
         );
-        recipientKeyToRemove = null;
+        await returnToBoard();
+        recipientCardToClear = null;
       }
     }, 60_000);
 
@@ -1035,14 +1059,16 @@ describe.skipIf(WEBDRIVER === undefined)(
           const id = await wd.run<string>(
             `return document.querySelector("[data-realapp-fit]").getAttribute("data-board-card-id");`,
           );
-          recipientKeyToRemove = keptToKey(id);
-          await wd.run(
-            "localStorage.setItem(arguments[0], arguments[1]); return true;",
-            recipientKeyToRemove,
-            JSON.stringify(names),
-          );
+          await seedRecipients(id, names);
         });
         await unfoldComment(form);
+        await wd.until("the saved recipients adopted", async () => {
+          const label = await wd.run<string>(
+            `return document.querySelector(arguments[0] + ' [data-testid="composer-to-line"]')?.getAttribute("aria-label") ?? "";`,
+            form,
+          );
+          return names.every((name) => label.includes(name)) ? true : null;
+        });
         const ping = `Ping ${names.join(" ")} please.`;
         await wd.type(
           await wd.until("the comment box", () => wd.find(`${form} textarea`)),
@@ -1487,12 +1513,7 @@ describe.skipIf(WEBDRIVER === undefined)(
           LONG_NAMES[1],
           "reviewer",
         ];
-        recipientKeyToRemove = keptToKey(cardId);
-        await wd.run(
-          "window.localStorage.setItem(arguments[0], arguments[1]); return true;",
-          recipientKeyToRemove,
-          JSON.stringify(keep),
-        );
+        await seedRecipients(cardId, keep);
         await openMadeCard();
         await leaveBox(form);
         await wd.click(
