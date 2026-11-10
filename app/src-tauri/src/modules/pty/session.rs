@@ -211,7 +211,33 @@ impl Session {
     /// user closing it: an ended one is forgotten in the daemon too.
     pub(super) fn kill(&self) -> Result<(), String> {
         match &self.control {
-            Control::Local { killer, .. } => lock(killer).kill().map_err(|e| e.to_string()),
+            Control::Local { killer, .. } => {
+                #[cfg(unix)]
+                let closing = if !self.exited.load(Ordering::Acquire)
+                    && libc::pid_t::try_from(self.shell_pid).is_ok_and(|pid| {
+                        // SAFETY: getsid reads a pid and takes no pointers.
+                        pid > 1 && unsafe { libc::getsid(pid) } == pid
+                    }) {
+                    let bounds =
+                        hylla_settings::shipped_terminal_sessions().map_err(|e| e.to_string())?;
+                    // Capture before the shell is hung up: surviving members
+                    // pin its session id even after the shell has exited.
+                    Some((
+                        hylla_sessions::ClosingSession::capture(self.shell_pid),
+                        Duration::from_millis(bounds.close_grace_ms.get()),
+                    ))
+                } else {
+                    None
+                };
+                let hung_up = lock(killer).kill().map_err(|e| e.to_string());
+                #[cfg(unix)]
+                if let Some((closing, grace)) = closing {
+                    closing
+                        .end_after(&format!("local-{}", self.shell_pid), grace)
+                        .map_err(|e| e.to_string())?;
+                }
+                hung_up
+            }
             // By name, not over this session's own connection, which the
             // daemon may already have ended (a takeover, a stalled input)
             // without a write to it failing. A connection still attached
@@ -1205,7 +1231,7 @@ fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: F
                     match reader.next_event() {
                         Ok(hylla_sessions::Event::Output(bytes)) => take(&bytes),
                         Ok(hylla_sessions::Event::Exit(exit)) => {
-                            break Ended::Exit(exit_code(exit))
+                            break Ended::Exit(exit_code(exit));
                         }
                         // The connection is back; only the typing is gone.
                         Ok(hylla_sessions::Event::InputDropped {
@@ -1467,6 +1493,10 @@ mod ring_tests {
         assert_eq!(value, MIN_RELOAD_RING_BYTES);
     }
 }
+
+#[cfg(all(test, target_os = "macos"))]
+#[path = "local_close_tests.rs"]
+mod local_close_tests;
 
 #[cfg(all(test, unix))]
 mod tests {

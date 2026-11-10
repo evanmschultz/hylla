@@ -76,9 +76,11 @@ export function serveFolder(): string {
 }
 
 /**
- * Runs `calls` in order in one serve session and returns each structured
- * result. A refused call throws with the server's own message, and a `cwd` in
- * this checkout is refused before serve starts (`refuseInCheckout`).
+ * Runs `calls` in one serve session, strictly in order: each call starts only
+ * once the one before it has answered, because a later call may name what an
+ * earlier one created. Returns each structured result. A refused call throws
+ * with the server's own message, and a `cwd` in this checkout is refused
+ * before serve starts (`refuseInCheckout`).
  */
 export function workWrites(
   calls: readonly WorkCall[],
@@ -92,7 +94,8 @@ export function workWrites(
 
 /**
  * {@link workWrites}, returning each call's whole result: a settings call
- * answers in its text alone, saying it waits for the person.
+ * answers in its text alone, saying it waits for the person. Calls run one
+ * after another in one session, as {@link workWrites}' do.
  */
 export function workResults(
   calls: readonly WorkCall[],
@@ -123,13 +126,13 @@ export function workResults(
     pin === undefined
       ? ["serve"]
       : ["serve", "--card-id", pin.cardKey, "--agent-id", pin.agentId];
-  // Through `serve-session.ts`, which closes serve's input only once every
-  // call has answered: closed early, serve drops answers still in flight.
+  // Through `serve-session.ts`, which sends each call only once the one
+  // before it has answered, and closes serve's input only once every call has
+  // answered: closed early, serve drops answers still in flight.
   const session = {
     bin: pinnedBinary(HYLLA_CLI),
     args,
-    input: `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`,
-    ids: [1, ...calls.map((_, i) => i + 2)],
+    lines: lines.map((l) => JSON.stringify(l)),
   };
   const run = spawnSync(process.execPath, [SERVE_SESSION], {
     input: JSON.stringify(session),
@@ -207,14 +210,11 @@ export function connectSession(name: string): void {
   const session = {
     bin: pinnedBinary(HYLLA_CLI),
     args: ["serve", "--board-channel", name],
-    input: [
+    lines: [
       initialize,
       { jsonrpc: "2.0", method: "notifications/initialized" },
       read,
-    ]
-      .map((l) => `${JSON.stringify(l)}\n`)
-      .join(""),
-    ids: [1, 2],
+    ].map((l) => JSON.stringify(l)),
   };
   const run = spawnSync(process.execPath, [SERVE_SESSION], {
     input: JSON.stringify(session),

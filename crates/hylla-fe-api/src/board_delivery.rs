@@ -2,6 +2,20 @@
 
 use hylla_settings::{BoardDeliverySettings, SettingsDb, SettingsError};
 
+use crate::dto::KanbanColumn;
+use crate::work_board::KanbanBoardError;
+
+/// The declared columns in declared order, read from settings.db alone. A
+/// surface that needs only the column names, such as the delivery policy's
+/// column choices, reads this so it never costs a whole-board read; `order`
+/// is always empty here.
+///
+/// # Errors
+/// A settings read failure.
+pub async fn board_columns(settings: &SettingsDb) -> Result<Vec<KanbanColumn>, KanbanBoardError> {
+    crate::work_board::declared_columns(settings).await
+}
+
 pub async fn board_delivery_settings(
     db: &SettingsDb,
 ) -> Result<Option<BoardDeliverySettings>, SettingsError> {

@@ -62,7 +62,12 @@ it("page-server.test.ts leaves no hylla-page-* folder behind", () => {
   try {
     const run = spawnSync(
       path.join("node_modules", ".bin", "vitest"),
-      ["run", "tests/page-server.test.ts"],
+      [
+        "run",
+        "--config",
+        "tests/page-server.vitest.config.ts",
+        "tests/page-server.test.ts",
+      ],
       {
         cwd: path.resolve(import.meta.dirname, ".."),
         env: { ...process.env, TMPDIR: tmp },

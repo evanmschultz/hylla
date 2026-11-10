@@ -3,7 +3,7 @@ import { desktop } from "@/features/kanban/desktop.test-support";
 import type {
   BoardDeliverySettings,
   HyllaClient,
-  KanbanBoard,
+  KanbanColumn,
 } from "@/lib/hylla";
 import {
   act,
@@ -28,7 +28,7 @@ afterEach(() => {
 
 type DeliveryClient = Pick<
   HyllaClient,
-  "boardDeliverySettingsGet" | "boardDeliverySettingsSet" | "kanbanBoard"
+  "boardDeliverySettingsGet" | "boardDeliverySettingsSet" | "boardColumns"
 >;
 
 function deferred<T>() {
@@ -41,8 +41,9 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-function board(columns: KanbanBoard["columns"]): KanbanBoard {
-  return { columns, runs: [], cards: [], free_cards: [] };
+/** The desktop's declared columns, as `boardColumns` answers: no card order. */
+function declared(columns: KanbanColumn[]): KanbanColumn[] {
+  return columns.map((column) => ({ ...column, order: [] }));
 }
 
 function expectControlsDisabled(disabled: boolean) {
@@ -58,11 +59,37 @@ function checked(name: string) {
   return (screen.getByRole("checkbox", { name }) as HTMLInputElement).checked;
 }
 
+it("reads the columns alone and never the whole board", async () => {
+  const d = desktop({
+    hylla_board_delivery_settings_get: () => ({
+      skip_states: [],
+      skip_columns: ["done"],
+    }),
+    // Answered so that a whole-board read would succeed and be counted,
+    // never refused into an alert that hides it.
+    hylla_kanban_board: () => ({
+      columns: [{ name: "done", label: "Finished", position: 0 }],
+      runs: [],
+      cards: [],
+      free_cards: [],
+    }),
+    hylla_board_columns: () =>
+      declared([{ name: "done", label: "Finished", position: 0 }]),
+  });
+  await act(async () => {
+    render(<BoardDeliverySetting client={d.client} />);
+  });
+  expect(checked("Finished")).toBe(true);
+  expect(d.calls("hylla_board_columns")).toHaveLength(1);
+  expect(d.calls("hylla_kanban_board")).toHaveLength(0);
+  expect(d.calls("hylla_kanban_board_since")).toHaveLength(0);
+});
+
 it("lets a person declare an absent policy without an implicit fallback", async () => {
   let stored: unknown = null;
   const d = desktop({
     hylla_board_delivery_settings_get: () => null,
-    hylla_kanban_board: () => ({ columns: [], cards: [] }),
+    hylla_board_columns: () => [],
     hylla_board_delivery_settings_set: ({ settings }) => {
       stored = settings;
       return settings;
@@ -87,7 +114,7 @@ it("reads persisted exclusions after unmount and reopening", async () => {
   let stored = { skip_states: ["archived"], skip_columns: [] as string[] };
   const d = desktop({
     hylla_board_delivery_settings_get: () => stored,
-    hylla_kanban_board: () => ({ columns: [], cards: [] }),
+    hylla_board_columns: () => [],
     hylla_board_delivery_settings_set: ({ settings }) => {
       stored = settings as typeof stored;
       return stored;
@@ -119,7 +146,7 @@ it("does not claim a rejected reply means the write did not happen", async () =>
   let stored = { skip_states: ["archived"], skip_columns: [] as string[] };
   const d = desktop({
     hylla_board_delivery_settings_get: () => stored,
-    hylla_kanban_board: () => ({ columns: [], cards: [] }),
+    hylla_board_columns: () => [],
     hylla_board_delivery_settings_set: ({ settings }) => {
       stored = settings as typeof stored;
       throw "Reply lost after write";
@@ -142,10 +169,8 @@ it("saves declared column ids and reports a refusal without claiming saved", asy
   let refuse = false;
   const d = desktop({
     hylla_board_delivery_settings_get: () => stored,
-    hylla_kanban_board: () => ({
-      columns: [{ name: "done", label: "Finished" }],
-      cards: [],
-    }),
+    hylla_board_columns: () =>
+      declared([{ name: "done", label: "Finished", position: 0 }]),
     hylla_board_delivery_settings_set: ({ settings }) => {
       if (refuse) throw "Storage is read-only";
       stored = settings as typeof stored;
@@ -179,10 +204,10 @@ it("saves declared column ids and reports a refusal without claiming saved", asy
 
 it("keeps deferred reads unchecked and disabled until a policy is explicitly declared", async () => {
   const settings = deferred<BoardDeliverySettings | null>();
-  const columns = deferred<KanbanBoard>();
+  const columns = deferred<KanbanColumn[]>();
   const client: DeliveryClient = {
     boardDeliverySettingsGet: vi.fn(() => settings.promise),
-    kanbanBoard: vi.fn(() => columns.promise),
+    boardColumns: vi.fn(() => columns.promise),
     boardDeliverySettingsSet: vi.fn(
       async (value: BoardDeliverySettings) => value,
     ),
@@ -218,7 +243,7 @@ it("keeps deferred reads unchecked and disabled until a policy is explicitly dec
   ).toBeNull();
   await act(async () => {
     columns.resolve(
-      board([
+      declared([
         { name: "done", label: "Finished", position: 0 },
         { name: "ready", position: 1 },
       ]),
@@ -264,8 +289,8 @@ it("locks controls while saving and clears a rejected reply when retrying", asyn
     .mockReturnValueOnce(retry.promise);
   const client: DeliveryClient = {
     boardDeliverySettingsGet: vi.fn(async () => policy),
-    kanbanBoard: vi.fn(async () =>
-      board([{ name: "done", label: "Finished", position: 0 }]),
+    boardColumns: vi.fn(async () =>
+      declared([{ name: "done", label: "Finished", position: 0 }]),
     ),
     boardDeliverySettingsSet: save,
   };
@@ -339,8 +364,8 @@ it("removes only the selected state and column and persists their peers", async 
   );
   const client: DeliveryClient = {
     boardDeliverySettingsGet: vi.fn(async () => stored),
-    kanbanBoard: vi.fn(async () =>
-      board([
+    boardColumns: vi.fn(async () =>
+      declared([
         { name: "done", label: "Finished", position: 0 },
         { name: "ready", label: "Ready to start", position: 1 },
       ]),
@@ -382,33 +407,33 @@ it.each([
   "rejection",
 ] as const)("ignores stale client A %s after client B has loaded", async (outcome) => {
   const settingsA = deferred<BoardDeliverySettings | null>();
-  const boardA = deferred<KanbanBoard>();
+  const boardA = deferred<KanbanColumn[]>();
   const settingsB = deferred<BoardDeliverySettings | null>();
-  const boardB = deferred<KanbanBoard>();
+  const boardB = deferred<KanbanColumn[]>();
   const clientA: DeliveryClient = {
     boardDeliverySettingsGet: vi.fn(() => settingsA.promise),
-    kanbanBoard: vi.fn(() => boardA.promise),
+    boardColumns: vi.fn(() => boardA.promise),
     boardDeliverySettingsSet: vi.fn(
       async (value: BoardDeliverySettings) => value,
     ),
   };
   const clientB: DeliveryClient = {
     boardDeliverySettingsGet: vi.fn(() => settingsB.promise),
-    kanbanBoard: vi.fn(() => boardB.promise),
+    boardColumns: vi.fn(() => boardB.promise),
     boardDeliverySettingsSet: vi.fn(
       async (value: BoardDeliverySettings) => value,
     ),
   };
   const view = render(<BoardDeliverySetting client={clientA} />);
   expect(clientA.boardDeliverySettingsGet).toHaveBeenCalledTimes(1);
-  expect(clientA.kanbanBoard).toHaveBeenCalledTimes(1);
+  expect(clientA.boardColumns).toHaveBeenCalledTimes(1);
   view.rerender(<BoardDeliverySetting client={clientB} />);
   expect(clientB.boardDeliverySettingsGet).toHaveBeenCalledTimes(1);
-  expect(clientB.kanbanBoard).toHaveBeenCalledTimes(1);
+  expect(clientB.boardColumns).toHaveBeenCalledTimes(1);
   await act(async () => {
     settingsB.resolve({ skip_states: ["waiting"], skip_columns: ["new"] });
     boardB.resolve(
-      board([{ name: "new", label: "Current column", position: 0 }]),
+      declared([{ name: "new", label: "Current column", position: 0 }]),
     );
   });
   expect(checked("Waiting for an answer")).toBe(true);
@@ -422,7 +447,7 @@ it.each([
       settingsA.reject(new Error("Stale client read failed"));
     }
     boardA.resolve(
-      board([{ name: "old", label: "Stale column", position: 0 }]),
+      declared([{ name: "old", label: "Stale column", position: 0 }]),
     );
   });
   expect(checked("Waiting for an answer")).toBe(true);
@@ -438,10 +463,10 @@ it.each([
   "board",
 ] as const)("ends loading and shows an alert when the initial %s read rejects", async (source) => {
   const settings = deferred<BoardDeliverySettings | null>();
-  const columns = deferred<KanbanBoard>();
+  const columns = deferred<KanbanColumn[]>();
   const client: DeliveryClient = {
     boardDeliverySettingsGet: vi.fn(() => settings.promise),
-    kanbanBoard: vi.fn(() => columns.promise),
+    boardColumns: vi.fn(() => columns.promise),
     boardDeliverySettingsSet: vi.fn(
       async (value: BoardDeliverySettings) => value,
     ),
@@ -453,7 +478,7 @@ it.each([
   await act(async () => {
     if (source === "settings") {
       settings.reject(new Error("Settings unavailable"));
-      columns.resolve(board([{ name: "done", position: 0 }]));
+      columns.resolve(declared([{ name: "done", position: 0 }]));
     } else {
       settings.resolve(null);
       columns.reject("Board unavailable");
