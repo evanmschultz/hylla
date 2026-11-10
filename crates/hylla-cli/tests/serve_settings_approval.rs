@@ -710,6 +710,70 @@ const HELD: std::time::Duration = std::time::Duration::from_secs(60);
 /// lock is caught.
 const READ_BOUND: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// Each call of one timed board read, on its own, so a read over the bound
+/// names the call that waited rather than the sum.
+struct Segments {
+    last: std::time::Instant,
+    laps: Vec<(&'static str, std::time::Duration)>,
+    reader_before: Option<(u64, u64, u64)>,
+    retries_before: Option<hylla_work::RetrySnapshot>,
+}
+
+impl Segments {
+    fn new(work: &hylla_work::WorkGraph) -> Self {
+        Self {
+            last: std::time::Instant::now(),
+            laps: Vec::new(),
+            reader_before: work.reader_timing(),
+            retries_before: work.lock_retry_snapshot(),
+        }
+    }
+
+    fn lap(&mut self, name: &'static str) {
+        let now = std::time::Instant::now();
+        self.laps.push((name, now - self.last));
+        self.last = now;
+    }
+
+    /// Every call's time, the ones over the bound marked, and the work.db
+    /// handle's reader gate, queue and operation time over this read.
+    fn report(&self, work: &hylla_work::WorkGraph) -> String {
+        let mut out = String::new();
+        for (name, took) in &self.laps {
+            let over = if *took >= READ_BOUND {
+                "  <-- over"
+            } else {
+                ""
+            };
+            out.push_str(&format!("  {name}: {took:?}{over}\n"));
+        }
+        let slowest = self.laps.iter().max_by_key(|(_, took)| *took);
+        out.push_str(&format!("  slowest: {slowest:?}\n"));
+        let reader = match (self.reader_before, work.reader_timing()) {
+            (Some((g0, q0, o0)), Some((g1, q1, o1))) => format!(
+                "gate {:?}, queue {:?}, operation {:?}",
+                std::time::Duration::from_nanos(g1.saturating_sub(g0)),
+                std::time::Duration::from_nanos(q1.saturating_sub(q0)),
+                std::time::Duration::from_nanos(o1.saturating_sub(o0)),
+            ),
+            other => format!("unobserved: {other:?}"),
+        };
+        out.push_str(&format!("  work.db reader over this read: {reader}\n"));
+        out.push_str(&format!(
+            "  work.db lock retries before {:?}, after {:?}",
+            self.retries_before,
+            work.lock_retry_snapshot()
+        ));
+        out
+    }
+}
+
+/// The last lines of the serve's stderr, enough to see what it was doing.
+fn stderr_tail(stderr: &str) -> String {
+    let lines: Vec<&str> = stderr.lines().collect();
+    lines[lines.len().saturating_sub(40)..].join("\n")
+}
+
 /// The person approves while another process holds `work.db`'s write lock for
 /// a minute, under the shipped lock policy. `settings.db` applies the change
 /// at once; the card's row cannot take the answer until the lock goes.
@@ -844,9 +908,12 @@ async fn while_work_db_is_held_every_board_read_shows_the_decision_and_none_wait
     // agent's, shows the card decided, and none waits on the lock.
     let mut reads = 0;
     let mut slowest_own = std::time::Duration::ZERO;
+    let mut slowest_read: Option<(std::time::Duration, String)> = None;
     while held_at.elapsed() < HELD {
         let timed = std::time::Instant::now();
+        let mut segments = Segments::new(&work);
         let (answers, column, body) = on_board_with(&work, &settings, &request).await;
+        segments.lap("fe kanban_card_now");
         assert_eq!(
             (answers, column.as_str(), body.as_str()),
             (
@@ -860,6 +927,7 @@ async fn while_work_db_is_held_every_board_read_shows_the_decision_and_none_wait
         let board = hylla_fe_api::work_board::kanban_board(&work, &settings, None)
             .await
             .expect("the board");
+        segments.lap("fe kanban_board");
         let card = board
             .free_cards
             .iter()
@@ -898,6 +966,7 @@ async fn while_work_db_is_held_every_board_read_shows_the_decision_and_none_wait
         )
         .await
         .expect("changes");
+        segments.lap("fe kanban_board_since whole");
         let light = since
             .free_cards
             .iter()
@@ -917,6 +986,7 @@ async fn while_work_db_is_held_every_board_read_shows_the_decision_and_none_wait
             hylla_fe_api::board_sync::kanban_board_since(&work, &settings, None, &held_copy)
                 .await
                 .expect("changes since the copy");
+        segments.lap("fe kanban_board_since held copy");
         assert_eq!(changes.since, copy.at, "answered from the copy, not whole");
         let moved = changes
             .free_cards
@@ -936,6 +1006,7 @@ async fn while_work_db_is_held_every_board_read_shows_the_decision_and_none_wait
             .await
             .expect("mark")
             .mark;
+        segments.lap("fe kanban_board_mark");
         assert_ne!(mark, mark_before, "a reader polling the mark reads again");
         // The app's search, on the board as every read shows it.
         let found = hylla_fe_api::board_search::board_search(
@@ -949,6 +1020,7 @@ async fn while_work_db_is_held_every_board_read_shows_the_decision_and_none_wait
         )
         .await
         .expect("search");
+        segments.lap("fe board_search");
         let hit = found
             .cards
             .iter()
@@ -961,6 +1033,7 @@ async fn while_work_db_is_held_every_board_read_shows_the_decision_and_none_wait
         slowest_own = slowest_own.max(timed.elapsed());
         // The agent's search too: decided, so waiting on no one.
         let agent_search = serve.call("hylla_board_search", json!({"states": ["waiting"]}));
+        segments.lap("serve hylla_board_search waiting");
         let agent_cards = agent_search["result"]["structuredContent"]["cards"]
             .as_array()
             .unwrap_or_else(|| panic!("cards: {agent_search}"));
@@ -971,6 +1044,7 @@ async fn while_work_db_is_held_every_board_read_shows_the_decision_and_none_wait
             "the agent's search finds it still waiting: {agent_search}"
         );
         let agent_done = serve.call("hylla_board_search", json!({"columns": [done.clone()]}));
+        segments.lap("serve hylla_board_search decided column");
         assert!(
             agent_done["result"]["structuredContent"]["cards"]
                 .as_array()
@@ -983,6 +1057,7 @@ async fn while_work_db_is_held_every_board_read_shows_the_decision_and_none_wait
             "hylla_card_get",
             json!({"card_id": request.body["card_id"]}),
         );
+        segments.lap("serve hylla_card_get");
         let agent = &agent["result"]["structuredContent"];
         assert_eq!(agent["column"], json!(done), "{agent}");
         assert_eq!(
@@ -997,9 +1072,14 @@ async fn while_work_db_is_held_every_board_read_shows_the_decision_and_none_wait
         );
         assert_eq!(agent["counts"]["open_questions"], json!(0), "{agent}");
         let took = timed.elapsed();
+        if slowest_read.as_ref().is_none_or(|(was, _)| took > *was) {
+            slowest_read = Some((took, segments.report(&work)));
+        }
         assert!(
             took < READ_BOUND,
-            "read {reads} waited {took:?} on the lock"
+            "read {reads} waited {took:?} on the lock\n{}\n--- serve stderr tail ---\n{}",
+            segments.report(&work),
+            stderr_tail(&serve.io.stderr_so_far()),
         );
         reads += 1;
         // The board's own poll, as `board.sync` declares it for a reader.
@@ -1022,6 +1102,9 @@ async fn while_work_db_is_held_every_board_read_shows_the_decision_and_none_wait
         "{reads} reads over the hold; the slowest read on the handle whose writes waited: \
          {slowest_own:?}; {refused} writes there waited out the policy and were refused"
     );
+    if let Some((took, report)) = &slowest_read {
+        eprintln!("the slowest whole read took {took:?}:\n{report}");
+    }
     runner.caught_up().await;
     let (answers, column, body) = stored(&fixture, &request).await;
     assert_eq!(
