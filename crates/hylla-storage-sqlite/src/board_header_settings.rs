@@ -446,6 +446,12 @@ impl SqliteStorage {
 
     /// Lock order is settings gate, work gate, settings IMMEDIATE, work transaction.
     /// The operation owns and commits its work transaction before this returns.
+    ///
+    /// The work transaction never waits for work.db's lock inside the pair:
+    /// every settings read and write queues behind the settings fence, so a
+    /// rival's work.db lock must cost settings nothing. A refused attempt
+    /// releases both connections, waits for work.db alone under the declared
+    /// busy timeout, and replays the turn under the declared retry policy.
     pub(crate) async fn with_header_settings<T, F>(&self, operation: F) -> Result<T, SqliteError>
     where
         T: Send + 'static,
@@ -456,17 +462,26 @@ impl SqliteStorage {
         };
         let operation = std::sync::Arc::new(operation);
         let seam = self.conn.publication_seam().clone();
+        let mut first = true;
         // The operation is safe to run again whole, as `with_conn` requires, so a
         // work.db lock refusal replays the paired turn under the declared policy,
         // exactly as the same operation without a settings fence would.
         let outcome = self
             .conn
             .with_declared_retry(|| {
+                let retry = !std::mem::replace(&mut first, false);
                 let participant = participant.clone();
                 let operation = std::sync::Arc::clone(&operation);
                 let connection = participant.connection.clone();
                 let seam = seam.clone();
+                let store = self.conn.clone();
                 async move {
+                    if retry {
+                        // Wait out a rival's work.db lock holding no turn and
+                        // no lock, so settings stays free. A lock still held
+                        // is a lock refusal the policy retries.
+                        store.wait_for_write_lock().await?;
+                    }
                     connection
                         .with_pair(&seam, move |settings, work| {
                             crate::contention::begin_immediate(
@@ -476,7 +491,27 @@ impl SqliteStorage {
                                 None,
                             )?;
                             let (token, aliases) = participant.capture(settings)?;
-                            let result = operation(work, Some(aliases.clone()))?;
+                            // The seam's own wait, the declared one, comes back
+                            // for every other caller of this connection.
+                            let seam_wait: i64 =
+                                work.pragma_query_value(None, "busy_timeout", |row| row.get(0))?;
+                            work.busy_timeout(std::time::Duration::ZERO)?;
+                            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                                || operation(work, Some(aliases.clone())),
+                            ));
+                            let seam_wait =
+                                std::time::Duration::from_millis(seam_wait.unsigned_abs());
+                            // A failed restore must not turn a committed write
+                            // into an apparent refusal; it stays visible.
+                            if let Err(error) = work.busy_timeout(seam_wait) {
+                                eprintln!(
+                                    "work.db busy timeout restore failed after a paired turn: {error}"
+                                );
+                            }
+                            let result = match result {
+                                Ok(result) => result?,
+                                Err(panic) => std::panic::resume_unwind(panic),
+                            };
                             // Pair cleanup releases settings after the work transaction committed.
                             match settings.execute_batch("ROLLBACK") {
                                 Ok(()) => participant.publish(token, aliases),

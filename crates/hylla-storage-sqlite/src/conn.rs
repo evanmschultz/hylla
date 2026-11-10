@@ -105,6 +105,9 @@ pub(crate) struct Conn {
     reader: Option<hylla_sqlite::Conn>,
     /// The file this store opened, or [`IN_MEMORY`], for contention errors.
     database: Arc<str>,
+    /// The file a writable file store opened, for a lock wait apart from the
+    /// seam. `None` in memory and read-only, where no rival can hold it.
+    file: Option<Arc<Path>>,
     /// The DECLARED policy, shared by every clone because the busy timeout it
     /// sets lives on the shared connections. Unset = no wait and no retry.
     contention: Arc<OnceLock<WriteContention>>,
@@ -134,6 +137,7 @@ impl Conn {
         let path = path.as_ref().to_path_buf();
         let database = path.display().to_string().into();
         let write_path = path.clone();
+        let file: Arc<Path> = Arc::from(path.as_path());
         let seam = open_seam(move || Connection::open(write_path)).await?;
         let reader = open_seam(move || {
             let conn = Connection::open(path)?;
@@ -142,7 +146,9 @@ impl Conn {
             Ok(conn)
         })
         .await?;
-        Ok(Self::over(database, seam, Some(reader)))
+        let mut conn = Self::over(database, seam, Some(reader));
+        conn.file = Some(file);
+        Ok(conn)
     }
 
     pub(crate) async fn open_read_only(path: impl AsRef<Path>) -> Result<Self, SqliteError> {
@@ -164,6 +170,7 @@ impl Conn {
             seam,
             reader,
             database,
+            file: None,
             contention: Arc::new(OnceLock::new()),
             reads_apart: Arc::new(OnceLock::new()),
             retry_counters: RetryCounters::default(),
@@ -194,6 +201,31 @@ impl Conn {
             attempt,
         )
         .await
+    }
+
+    /// Waits, as declared, until no rival holds this file's write lock, on a
+    /// connection of its own: a wait on the seam would hold its turn, and a
+    /// paired turn queued on that turn holds the other database's turn too.
+    /// The lock may be taken again before the caller's next attempt; this only
+    /// keeps the declared wait out of every queue.
+    ///
+    /// # Errors
+    /// [`SqliteError::Backend`] carrying the lock refusal when the declared
+    /// wait ends first, which [`with_declared_retry`](Self::with_declared_retry)
+    /// retries like any lock refusal.
+    pub(crate) async fn wait_for_write_lock(&self) -> Result<(), SqliteError> {
+        let (Some(file), Some(policy)) = (self.file.clone(), self.contention.get().copied()) else {
+            return Ok(());
+        };
+        let waiter = hylla_sqlite::Conn::open(move || Connection::open(&*file)).await?;
+        waiter
+            .with_conn(move |conn| {
+                conn.busy_timeout(policy.busy_timeout())?;
+                conn.execute_batch("BEGIN IMMEDIATE")?;
+                conn.execute_batch("ROLLBACK")?;
+                Ok::<_, SqliteError>(())
+            })
+            .await
     }
 
     /// Paired publication must retain settings exclusion in one blocking turn.

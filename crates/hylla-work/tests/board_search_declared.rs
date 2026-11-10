@@ -607,9 +607,12 @@ async fn valid_model_changed_after_startup_is_used_by_meaning_search() {
         let error = search_board_as_declared(&work, Some(&db), Some(&host), asking(mode))
             .await
             .expect_err("current width conflicts with existing index");
-        assert!(matches!(error, BoardSearchRefusal::Work(error)
-            if matches!(*error, WorkError::VectorWidthMismatch { index, model }
-                if index.get() == 16 && model.get() == 8)));
+        assert!(
+            matches!(&error, BoardSearchRefusal::Work(error)
+                if matches!(error.as_ref(), WorkError::VectorWidthMismatch { index, model }
+                    if index.get() == 16 && model.get() == 8)),
+            "{error:?}"
+        );
     }
     assert!(calls.lock().expect("HTTP calls").is_empty());
 }

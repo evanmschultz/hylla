@@ -2728,6 +2728,24 @@ async fn a_board_read_answers_at_once_while_a_write_on_the_same_handle_waits_on_
     write.await.expect("the queued write");
 }
 
+/// Another process holds `work.db` longer than the declared backoffs add up
+/// to, yet within the declared wait: a board write waits the lock out and
+/// lands, since each retry first waits for the lock as declared.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_board_write_waits_out_a_lock_held_longer_than_its_backoffs() {
+    const HELD: std::time::Duration = std::time::Duration::from_millis(1500);
+    let w = world().await;
+    let lock = hylla_test_support::lock::HeldWriteLock::take(&w.work_db);
+    let write = queue_a_write(&w, "outlasts-backoffs").await;
+    tokio::time::sleep(HELD).await;
+    assert!(
+        !write.is_finished(),
+        "the write gave up before the lock was let go"
+    );
+    lock.release();
+    write.await.expect("the write lands once the lock goes");
+}
+
 /// The person's Approve is recorded in settings.db promptly while another
 /// process holds `work.db` and a write on the same handle waits on it: the
 /// board reads a decision makes first do not wait behind that write.

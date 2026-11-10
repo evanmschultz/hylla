@@ -566,6 +566,27 @@ mod final_anchor_controls {
         create(graph, WorkNodeKind::Comment, key).await
     }
 
+    /// A card sits in a column or belongs to a run; a board card needs no run.
+    async fn board_card(graph: &WorkGraph, key: &str) -> String {
+        graph
+            .create_card(
+                hylla_work::NewCard {
+                    key: key.to_owned(),
+                    author: Author::new("observer-fixture").expect("author"),
+                    title: key.to_owned(),
+                    column: "todo".to_owned(),
+                    body: key.to_owned(),
+                    to: Vec::new(),
+                },
+                &hylla_work::DeclaredColumns::new(["todo"]).expect("declared columns"),
+            )
+            .await
+            .expect("committed fixture card")
+            .id
+            .as_str()
+            .to_owned()
+    }
+
     async fn band(graph: &WorkGraph) -> i64 {
         graph
             .head()
@@ -934,7 +955,7 @@ mod final_anchor_controls {
         let evidence = json!({ "failure": first, "recovery": first, "comments": [own] });
         check_recovery(&graph, &evidence).await;
         // A write after the recorded mark is outside the window and must not be charged to it.
-        create(&graph, WorkNodeKind::Card, "card-after-recovery").await;
+        board_card(&graph, "card-after-recovery").await;
         let later = band(&graph).await;
         assert!(first < later, "the later write must commit a new band");
         check_recovery(&graph, &evidence).await;
@@ -945,7 +966,7 @@ mod final_anchor_controls {
         let (_dir, graph) = graph().await;
         let own = comment(&graph, "fixture-comment").await;
         let first = band(&graph).await;
-        let card = create(&graph, WorkNodeKind::Card, "card-inside-window").await;
+        let card = board_card(&graph, "card-inside-window").await;
         let last = band(&graph).await;
         assert!(
             first < last,
