@@ -82,6 +82,15 @@ export function desktop(
     all.hylla_kanban_board_since = async (args) =>
       wholeChanges((await whole(args)) as KanbanBoard);
   }
+  // The declared columns are the board's own, with no card order, as the
+  // desktop reads them from settings alone.
+  if (all.hylla_board_columns === undefined && whole !== undefined) {
+    all.hylla_board_columns = async (args) =>
+      ((await whole(args)) as KanbanBoard).columns.map((column) => ({
+        ...column,
+        order: [],
+      }));
+  }
   // A card opened reads whole from the board the test answers.
   if (all.hylla_kanban_card === undefined && whole !== undefined) {
     all.hylla_kanban_card = async (args) => {

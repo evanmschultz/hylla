@@ -1949,10 +1949,22 @@ async fn an_agents_column_change_needs_the_persons_yes_to_exactly_it() {
         head.sources_into(&on.id, WorkEdgeKind::On)
             .iter()
             .map(|id| head.node(id).expect("entry"))
-            .filter(|n| n.body.contains(yes.id.as_str()))
+            .filter(|n| n.kind == WorkNodeKind::Comment && n.author == agent())
             .collect::<Vec<_>>()
     };
     assert_eq!(recorded.len(), 1, "the use is a line in the card's thread");
+    assert_eq!(recorded[0].links.len(), 1, "the note links to the approval");
+    assert_eq!(recorded[0].links[0].key, "approval");
+    assert_eq!(
+        recorded[0].links[0].target,
+        hylla_work::LinkTarget::Comment {
+            id: yes.id.clone(),
+            card: Some(on.id.clone()),
+        }
+    );
+    assert!(recorded[0].body.contains("[their answer](./ref/approval)"));
+    assert!(!recorded[0].body.contains("hylla.work@"));
+    assert_eq!(recorded[0].notify, Some(false));
     assert!(
         recorded[0].to.is_empty(),
         "a column change is sent to no one"
