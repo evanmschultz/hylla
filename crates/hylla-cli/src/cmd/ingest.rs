@@ -1399,27 +1399,66 @@ mod tests {
         (config_dir, env)
     }
 
+    fn assert_file_db_config_leaves_nothing_behind(test: &str) {
+        let left = hylla_test_support::tmp_leak::left_in_tmp(
+            &format!("cmd::ingest::tests::{test}"),
+            false,
+        );
+        assert_eq!(
+            left,
+            Vec::<String>::new(),
+            "{test}: a data root outlived it"
+        );
+    }
+
+    // Each child needs its own test budget and post-exit cleanup check.
     #[test]
-    fn a_file_db_config_leaves_nothing_behind() {
-        for test in [
+    fn file_db_config_leaves_nothing_behind_after_allow_dirty() {
+        assert_file_db_config_leaves_nothing_behind(
             "allow_dirty_records_no_mapping_row_even_with_release_version",
+        );
+    }
+
+    #[test]
+    fn file_db_config_leaves_nothing_behind_after_repeat_ingests() {
+        assert_file_db_config_leaves_nothing_behind(
             "default_snapshot_is_monotonic_ingest_count_across_repeat_ingests",
+        );
+    }
+
+    #[test]
+    fn file_db_config_leaves_nothing_behind_after_doi_bind_failure() {
+        assert_file_db_config_leaves_nothing_behind(
             "doi_bind_failure_is_reported_not_fatal_report_prints_but_exits_nonzero",
+        );
+    }
+
+    #[test]
+    fn file_db_config_leaves_nothing_behind_after_malformed_release_version() {
+        assert_file_db_config_leaves_nothing_behind(
             "malformed_release_version_rejected_before_any_write_leaves_no_artifact",
+        );
+    }
+
+    #[test]
+    fn file_db_config_leaves_nothing_behind_after_non_numeric_release_version() {
+        assert_file_db_config_leaves_nothing_behind(
             "non_numeric_release_version_rejected_before_any_write_leaves_no_artifact",
+        );
+    }
+
+    #[test]
+    fn file_db_config_leaves_nothing_behind_after_release_label() {
+        assert_file_db_config_leaves_nothing_behind(
             "release_label_only_records_a_version_null_labelled_row",
+        );
+    }
+
+    #[test]
+    fn file_db_config_leaves_nothing_behind_after_release_version() {
+        assert_file_db_config_leaves_nothing_behind(
             "release_version_bitpacks_into_a_write_once_mapping_row",
-        ] {
-            let left = hylla_test_support::tmp_leak::left_in_tmp(
-                &format!("cmd::ingest::tests::{test}"),
-                false,
-            );
-            assert_eq!(
-                left,
-                Vec::<String>::new(),
-                "{test}: a data root outlived it"
-            );
-        }
+        );
     }
 
     fn tiny_repo() -> (tempfile::TempDir, camino::Utf8PathBuf) {
