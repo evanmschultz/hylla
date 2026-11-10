@@ -70,16 +70,19 @@ impl World {
         std::fs::create_dir(&data).expect("data");
         let mut cascade = Cascade::new();
         cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("shipped definition"));
+        let settings =
+            SettingsDb::open(Utf8PathBuf::from_path_buf(data.join("settings.db")).expect("utf8"))
+                .await
+                .expect("settings.db");
         let work = WorkGraph::open_at(
             &Utf8PathBuf::from_path_buf(data.join("work.db")).expect("utf8"),
             &cascade,
         )
         .await
-        .expect("work.db");
-        let settings =
-            SettingsDb::open(Utf8PathBuf::from_path_buf(data.join("settings.db")).expect("utf8"))
-                .await
-                .expect("settings.db");
+        .expect("work.db")
+        .with_board_settings(&settings)
+        .await
+        .expect("board settings");
         settings
             .attachment_limits_set(&AttachmentLimits {
                 max_bytes: NonZeroU64::new(MAX).expect("non-zero"),

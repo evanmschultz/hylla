@@ -17,7 +17,21 @@ async fn open(dir: &tempfile::TempDir) -> WorkGraph {
     let mut cascade = Cascade::new();
     cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("storage definition"));
     cascade.push(Layer::defaults(WORK_LIMITS_DEFAULTS_TOML).expect("limits definition"));
-    WorkGraph::open_at(&path, &cascade).await.expect("work db")
+    // As every process opens it, so a second handle's write waits its turn.
+    let declared = hylla_config::resolve_storage_write_contention(&cascade).expect("contention");
+    let budget = hylla_settings::OpenLockBudget::from_declared(&declared).expect("budget");
+    let settings = hylla_settings::SettingsDb::open_with_lock_budget(
+        path.with_file_name("settings.db"),
+        budget,
+    )
+    .await
+    .expect("settings.db");
+    WorkGraph::open_at(&path, &cascade)
+        .await
+        .expect("work db")
+        .with_board_settings(&settings)
+        .await
+        .expect("board settings")
 }
 
 async fn card(work: &WorkGraph, key: &str) -> NodeId {

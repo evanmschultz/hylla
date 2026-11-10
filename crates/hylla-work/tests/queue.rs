@@ -26,9 +26,19 @@ fn cascade() -> Cascade {
 
 async fn open(dir: &tempfile::TempDir) -> WorkGraph {
     let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8 path");
+    // As every process opens it: a second handle's write then waits its turn
+    // on settings.db instead of failing on the first one's fence.
+    let declared = hylla_config::resolve_storage_write_contention(&cascade()).expect("contention");
+    let budget = hylla_settings::OpenLockBudget::from_declared(&declared).expect("budget");
+    let settings = SettingsDb::open_with_lock_budget(path.with_file_name("settings.db"), budget)
+        .await
+        .expect("settings.db");
     WorkGraph::open_at(&path, &cascade())
         .await
         .expect("open work graph")
+        .with_board_settings(&settings)
+        .await
+        .expect("board settings")
 }
 
 fn limits() -> WorkLimits {
@@ -4431,12 +4441,20 @@ async fn a_queue_its_aliases_make_deaf_says_so_on_every_push_however_it_landed()
             .expect("settings.db");
         if seed_first {
             settings.seed_default_board_queue().await.expect("seeded");
-            settings
-                .setting_set(
-                    hylla_settings::BOARD_ALIASES_KEY,
-                    &serde_json::json!({"aliases": {"queue": "orch"}}),
+            // Every settings writer refuses this row, so only a plain
+            // connection can put it there, as an older build or a hand edit would.
+            let plain = rusqlite::Connection::open(root.join("settings.db").as_std_path())
+                .expect("plain connection");
+            plain
+                .execute(
+                    "INSERT INTO settings(key,value,updated_at) VALUES(?1,?2,?3)
+                     ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (
+                        hylla_settings::BOARD_ALIASES_KEY,
+                        serde_json::json!({"aliases": {"queue": "orch"}}).to_string(),
+                        "2026-01-01T00:00:00Z",
+                    ),
                 )
-                .await
                 .expect("the row, as no alias write would take it");
         } else {
             settings

@@ -6,10 +6,13 @@ use std::sync::Arc;
 
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML};
-use hylla_work::{Author, NewWorkNode, WorkError, WorkGraph, WorkNode, WorkNodeKind};
+use hylla_work::{Author, NewWorkNode, WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind};
 use tokio::sync::Barrier;
 
 const RACERS: usize = 16;
+
+/// The run whose step cards the racers create.
+const RUN: &str = "run";
 
 async fn open(path: &Utf8PathBuf) -> Arc<WorkGraph> {
     let mut cascade = Cascade::new();
@@ -29,7 +32,8 @@ async fn race(handles: &[Arc<WorkGraph>], key: &str) -> Vec<(String, Result<Work
     for i in 0..RACERS {
         let work = Arc::clone(&handles[i % handles.len()]);
         let barrier = Arc::clone(&barrier);
-        let key = key.to_owned();
+        let key = format!("{RUN}:{key}");
+        let run = handles[0].id_for(WorkNodeKind::Run, RUN).expect("run id");
         tasks.push(tokio::spawn(async move {
             let body = format!("racer {i} body");
             barrier.wait().await;
@@ -42,7 +46,8 @@ async fn race(handles: &[Arc<WorkGraph>], key: &str) -> Vec<(String, Result<Work
                         body: body.clone(),
                         to: Vec::new(),
                     },
-                    &[],
+                    // A card sits in a column or belongs to a run.
+                    &[(WorkEdgeKind::StepOf, run)],
                 )
                 .await;
             (body, result)
@@ -57,7 +62,9 @@ async fn race(handles: &[Arc<WorkGraph>], key: &str) -> Vec<(String, Result<Work
 
 async fn assert_one_winner(handles: &[Arc<WorkGraph>], key: &str, reader: &WorkGraph) {
     let results = race(handles, key).await;
-    let expected_id = reader.id_for(WorkNodeKind::Card, key).expect("id");
+    let expected_id = reader
+        .id_for(WorkNodeKind::Card, &format!("{RUN}:{key}"))
+        .expect("id");
 
     let mut winners = Vec::new();
     for (body, result) in results {
@@ -86,6 +93,19 @@ async fn racing_creates_of_one_id_yield_one_winner_and_typed_already_exists() {
     let path = Utf8PathBuf::from_path_buf(tmp.path().join("work.db")).expect("utf8 path");
 
     let shared = open(&path).await;
+    shared
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Run,
+                key: RUN.to_owned(),
+                author: Author::new("runner").expect("author"),
+                body: "wf".to_owned(),
+                to: Vec::new(),
+            },
+            &[],
+        )
+        .await
+        .expect("run");
     assert_one_winner(std::slice::from_ref(&shared), "shared-handle", &shared).await;
 
     let separate = [open(&path).await, open(&path).await];

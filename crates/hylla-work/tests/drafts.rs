@@ -28,16 +28,30 @@ struct Devices {
     limits: WorkLimits,
 }
 
+/// One device's handles on the shared `work.db` and `settings.db`, opened as
+/// every process opens them, so its board write waits its turn on the
+/// settings fence instead of failing on the other device's.
+async fn device(root: &camino::Utf8Path) -> WorkGraph {
+    let declared = hylla_config::resolve_storage_write_contention(&cascade()).expect("contention");
+    let budget = hylla_settings::OpenLockBudget::from_declared(&declared).expect("budget");
+    let settings =
+        hylla_settings::SettingsDb::open_with_lock_budget(root.join("settings.db"), budget)
+            .await
+            .expect("settings.db");
+    WorkGraph::open_at(&root.join("work.db"), &cascade())
+        .await
+        .expect("work.db")
+        .with_board_settings(&settings)
+        .await
+        .expect("board settings")
+}
+
 /// One `work.db`, opened twice: what each device's saves reach.
 async fn devices() -> Devices {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
-    let mac = WorkGraph::open_at(&root.join("work.db"), &cascade())
-        .await
-        .expect("work.db");
-    let phone = WorkGraph::open_at(&root.join("work.db"), &cascade())
-        .await
-        .expect("work.db again");
+    let mac = device(&root).await;
+    let phone = device(&root).await;
     Devices {
         _dir: dir,
         mac,

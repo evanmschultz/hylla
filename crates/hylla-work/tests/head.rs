@@ -2,6 +2,9 @@
 //! whole graph as it stood at one write: what it holds does not change when a
 //! later write lands. Real SQLite, through the public surface only.
 
+#[path = "support/raw_rows.rs"]
+mod raw_rows;
+
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
 use hylla_storage::StorageError;
@@ -18,9 +21,21 @@ fn cascade() -> Cascade {
 
 async fn open(dir: &tempfile::TempDir) -> WorkGraph {
     let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8 path");
+    // As every process opens it, so a second handle's write waits its turn.
+    let declared = hylla_config::resolve_storage_write_contention(&cascade()).expect("contention");
+    let budget = hylla_settings::OpenLockBudget::from_declared(&declared).expect("budget");
+    let settings = hylla_settings::SettingsDb::open_with_lock_budget(
+        path.with_file_name("settings.db"),
+        budget,
+    )
+    .await
+    .expect("settings.db");
     WorkGraph::open_at(&path, &cascade())
         .await
         .expect("open work graph")
+        .with_board_settings(&settings)
+        .await
+        .expect("board settings")
 }
 
 /// Every card's facts, for a test comparing them with the whole head. No tool reads
@@ -600,8 +615,6 @@ async fn automatic_question_words_follow_only_the_open_question_at_the_snapshot(
 
 #[tokio::test]
 async fn malformed_answer_does_not_poison_an_unrelated_card_read() {
-    use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
-
     let dir = tempfile::tempdir().unwrap();
     let work = open(&dir).await;
     let good = work
@@ -618,20 +631,7 @@ async fn malformed_answer_does_not_poison_an_unrelated_card_read() {
         .await
         .unwrap();
     let answer = work.answer(&question, who("orch"), "yes").await.unwrap();
-    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").unwrap());
-    let mut row = work.storage().get_node(&scope, &answer.id).await.unwrap();
-    let at = Snapshot::new(work.high_water().await.unwrap().value() + Snapshot::SCALE);
-    row.core.content = Some("not valid work payload".into());
-    row.version = SnapshotWindow::open(at);
-    work.storage()
-        .apply(ChangeSet {
-            scope,
-            nodes: vec![row],
-            edges: Vec::new(),
-            evict_file_paths: Vec::new(),
-        })
-        .await
-        .unwrap();
+    let at = overwrite_row(&dir, &work, &answer.id, "not valid work payload".into()).await;
 
     let head = work
         .head_at(at)
@@ -1106,7 +1106,7 @@ async fn recipient_ids_keep_alias_pins_self_exclusion_and_receipt_stages() {
 #[tokio::test]
 async fn malformed_json_reaches_work_decoding_with_ready_and_incomplete_projections() {
     use futures::TryStreamExt;
-    use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
+    use hylla_model::{ArtifactRef, Scope};
     use hylla_work::ReceiptStage;
 
     for ready in [false, true] {
@@ -1148,22 +1148,7 @@ async fn malformed_json_reaches_work_decoding_with_ready_and_incomplete_projecti
             } else {
                 item.id.clone()
             };
-            let mut row = work.storage().get_node(&scope, &id).await.expect("row");
-            let pin = Snapshot::committed(
-                work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1,
-            )
-            .expect("pin");
-            row.version = SnapshotWindow::open(pin);
-            row.core.content = Some("not a payload".into());
-            work.storage()
-                .apply(ChangeSet {
-                    scope: scope.clone(),
-                    nodes: vec![row],
-                    edges: vec![],
-                    evict_file_paths: vec![],
-                })
-                .await
-                .expect("malformed content");
+            let pin = overwrite_row(&dir, &work, &id, "not a payload".into()).await;
             if ready {
                 let state = work
                     .storage()
@@ -1247,7 +1232,7 @@ async fn malformed_json_reaches_work_decoding_with_ready_and_incomplete_projecti
 
 #[tokio::test]
 async fn malformed_removal_history_names_the_corrupt_row() {
-    use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
+    use hylla_model::{ArtifactRef, Scope};
 
     for ready in [false, true] {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1276,26 +1261,7 @@ async fn malformed_removal_history_names_the_corrupt_row() {
                 .is_empty()
         );
         let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
-        let mut row = work
-            .storage()
-            .get_node(&scope, &item.id)
-            .await
-            .expect("row");
-        let pin = Snapshot::committed(
-            work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1,
-        )
-        .expect("pin");
-        row.core.content = Some("not a payload".into());
-        row.version = SnapshotWindow::open(pin);
-        work.storage()
-            .apply(ChangeSet {
-                scope: scope.clone(),
-                nodes: vec![row],
-                edges: vec![],
-                evict_file_paths: vec![],
-            })
-            .await
-            .expect("malformed history");
+        let pin = overwrite_row(&dir, &work, &item.id, "not a payload".into()).await;
         if ready {
             let state = work
                 .storage()
@@ -1320,7 +1286,7 @@ async fn malformed_removal_history_names_the_corrupt_row() {
 #[tokio::test]
 async fn malformed_pending_request_remains_visible_for_work_decoding() {
     use futures::TryStreamExt;
-    use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
+    use hylla_model::{ArtifactRef, Scope};
 
     for ready in [false, true] {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1339,26 +1305,7 @@ async fn malformed_pending_request_remains_visible_for_work_decoding() {
             .await
             .expect("question");
         let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
-        let mut row = work
-            .storage()
-            .get_node(&scope, &item.id)
-            .await
-            .expect("row");
-        let pin = Snapshot::committed(
-            work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1,
-        )
-        .expect("pin");
-        row.core.content = Some("not a payload".into());
-        row.version = SnapshotWindow::open(pin);
-        work.storage()
-            .apply(ChangeSet {
-                scope: scope.clone(),
-                nodes: vec![row],
-                edges: vec![],
-                evict_file_paths: vec![],
-            })
-            .await
-            .expect("malformed question");
+        let pin = overwrite_row(&dir, &work, &item.id, "not a payload".into()).await;
         if ready {
             let state = work
                 .storage()
@@ -1398,7 +1345,7 @@ async fn addressed_projection_invalidates_raw_edits_and_caches_corruption() {
     let item = work.create_card(input, &columns()).await.expect("card");
     assert!(work.refresh_addressed_projection().await.expect("ready"));
     let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
-    let mut row = work
+    let row = work
         .storage()
         .get_node(&scope, &item.id)
         .await
@@ -1407,20 +1354,7 @@ async fn addressed_projection_invalidates_raw_edits_and_caches_corruption() {
         serde_json::from_str(row.core.content.as_deref().expect("content")).expect("json");
     let valid_content = row.core.content.clone();
     payload["to"] = serde_json::json!("invalid");
-    row.core.content = Some(payload.to_string());
-    row.version = SnapshotWindow::open(
-        Snapshot::committed(work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1)
-            .expect("pin"),
-    );
-    work.storage()
-        .apply(ChangeSet {
-            scope: scope.clone(),
-            nodes: vec![row],
-            edges: vec![],
-            evict_file_paths: vec![],
-        })
-        .await
-        .expect("raw edit");
+    overwrite_row(&dir, &work, &item.id, payload.to_string()).await;
     assert!(
         !work
             .storage()
@@ -1724,9 +1658,11 @@ async fn receipt_backfill_over(cards: usize) -> u64 {
             row.version = SnapshotWindow::open(at);
             let mut payload: serde_json::Value =
                 serde_json::from_str(row.core.content.as_deref().expect("payload")).expect("json");
+            // Every version's uuid is its own: past the template's, and below
+            // the serials the comments and their receipts take.
             payload["uuid"] = serde_json::json!(format!(
                 "00000000-0000-4000-8000-{:012x}",
-                index * 2 + usize::from(kind == "receipt") + 1
+                0x100 + index * 2 + usize::from(kind == "receipt") + 1
             ));
             if kind == "card" {
                 payload["body"] = serde_json::json!("x".repeat(2048));
@@ -2529,10 +2465,18 @@ async fn legacy_receipt_fixture(
 
     let dir = tempfile::tempdir().expect("legacy fixture directory");
     let path = dir.path().join("work.db");
+    // Addressed items are written only under the settings fence.
+    let settings = hylla_settings::SettingsDb::open(
+        camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8"),
+    )
+    .await
+    .expect("settings.db");
     let store = std::sync::Arc::new(
         hylla_storage_sqlite::SqliteStorage::open_local(&path)
             .await
-            .expect("legacy adapter"),
+            .expect("legacy adapter")
+            .with_board_header_settings(settings.board_header_participant())
+            .expect("board settings"),
     );
     store.ensure_schema().await.expect("base schema only");
     // A premigration file carries the old routing schema without a current-format stamp.
@@ -3384,31 +3328,17 @@ fn work_scope() -> hylla_model::Scope {
 /// Stores `content` as the row's next version, as a writer other than `WorkGraph`
 /// would leave it, and returns the pin that version opened at.
 async fn overwrite_row(
+    dir: &tempfile::TempDir,
     work: &WorkGraph,
     id: &hylla_model::NodeId,
     content: String,
 ) -> hylla_model::Snapshot {
-    use hylla_model::{ChangeSet, Snapshot, SnapshotWindow};
+    use hylla_model::Snapshot;
 
-    let mut row = work
-        .storage()
-        .get_node(&work_scope(), id)
-        .await
-        .expect("row");
     let pin =
         Snapshot::committed(work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1)
             .expect("pin");
-    row.version = SnapshotWindow::open(pin);
-    row.core.content = Some(content);
-    work.storage()
-        .apply(ChangeSet {
-            scope: work_scope(),
-            nodes: vec![row],
-            edges: vec![],
-            evict_file_paths: vec![],
-        })
-        .await
-        .expect("stored corruption");
+    raw_rows::store_next_version(&dir.path().join("work.db"), id, pin, &content);
     pin
 }
 
@@ -3512,7 +3442,7 @@ async fn corrupt_item_already_received_by_the_reader_fails_loud() {
             .is_empty(),
             "the item must be Received before its row breaks"
         );
-        let pin = overwrite_row(&work, &item.id, "not a payload".into()).await;
+        let pin = overwrite_row(&dir, &work, &item.id, "not a payload".into()).await;
         if ready {
             force_addressed_ready(&work, &[]).await;
             force_receipt_ready(&work, &[]).await;
@@ -3551,7 +3481,7 @@ async fn item_the_decoder_rejects_already_received_by_the_reader_fails_loud() {
             }
         })
         .await;
-        let pin = overwrite_row(&work, &item.id, content).await;
+        let pin = overwrite_row(&dir, &work, &item.id, content).await;
         let route = addressed_route(&work, &item.id).await;
         force_addressed_ready(&work, &[route]).await;
         force_receipt_ready(&work, &[]).await;
@@ -3711,7 +3641,7 @@ async fn corrupt_item_that_does_not_notify_fails_loud() {
         } else {
             stored
         };
-        let pin = overwrite_row(&work, &item.id, content).await;
+        let pin = overwrite_row(&dir, &work, &item.id, content).await;
         if ready {
             force_addressed_ready(&work, &[]).await;
             force_receipt_ready(&work, &[]).await;
@@ -3752,7 +3682,7 @@ async fn corrupt_comment_on_a_card_in_a_named_column_fails_loud() {
             )
             .await
             .expect("comment");
-        let pin = overwrite_row(&work, &item.id, "not a payload".into()).await;
+        let pin = overwrite_row(&dir, &work, &item.id, "not a payload".into()).await;
         if ready {
             force_addressed_ready(&work, &[]).await;
             force_receipt_ready(&work, &[]).await;
@@ -3803,7 +3733,7 @@ async fn corrupt_parent_card_of_a_pending_comment_fails_loud() {
             })
             .await
         };
-        let pin = overwrite_row(&work, &on.id, content).await;
+        let pin = overwrite_row(&dir, &work, &on.id, content).await;
         if ready {
             let route = addressed_route(&work, &item.id).await;
             force_addressed_ready(&work, &[route]).await;
@@ -3855,7 +3785,7 @@ async fn settled_rows_the_decoder_rejects_fail_loud_under_a_ready_projection() {
         payload["sent_at"] = serde_json::json!("not a time");
     })
     .await;
-    let pin = overwrite_row(&work, &item.id, content).await;
+    let pin = overwrite_row(&dir, &work, &item.id, content).await;
     let route = addressed_route(&work, &item.id).await;
     force_addressed_ready(&work, &[route]).await;
     force_receipt_ready(&work, &[]).await;
@@ -3874,6 +3804,21 @@ async fn closed_since_selects_only_the_requested_scope_kind_and_close_interval()
     let dir = tempfile::tempdir().expect("tempdir");
     let work = open(&dir).await;
     let artifact = ArtifactRef::new("hylla.work", "main").expect("scope");
+    // An open card is on the board, so its row holds a real card's payload,
+    // taken from a card written through the board on a graph of its own.
+    let donor_dir = tempfile::tempdir().expect("donor tempdir");
+    let donor = open(&donor_dir).await;
+    let donor_card = donor
+        .create_card(card("donor"), &columns())
+        .await
+        .expect("donor card");
+    let card_payload = donor
+        .storage()
+        .get_node(&Scope::Artifact(artifact.clone()), &donor_card.id)
+        .await
+        .expect("donor row")
+        .core
+        .content;
     let at = |band| Snapshot::new(band * Snapshot::SCALE);
     let mut rows = Vec::new();
     for (key, kind, close) in [
@@ -3885,6 +3830,9 @@ async fn closed_since_selects_only_the_requested_scope_kind_and_close_interval()
     ] {
         let mut row = make_node(&artifact, key, at(1).value());
         row.core.kind = kind.as_str().into();
+        if kind == WorkNodeKind::Card && close.is_none() {
+            row.core.content.clone_from(&card_payload);
+        }
         row.version = match close {
             Some(close) => SnapshotWindow::open(at(1))
                 .close(at(close))
@@ -4920,7 +4868,7 @@ async fn the_order_around_a_run_card_is_the_column_its_body_names() {
         .create(
             NewWorkNode {
                 kind: WorkNodeKind::Card,
-                key: "a-step".into(),
+                key: "a-run:a-step".into(),
                 author: who("orch"),
                 body: "todo".into(),
                 to: Vec::new(),

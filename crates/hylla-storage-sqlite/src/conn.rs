@@ -174,6 +174,28 @@ impl Conn {
         &self.seam
     }
 
+    /// Runs `attempt` again on fresh state while this file's lock refuses it,
+    /// within the declared [`WriteContention`], as [`with_conn`](Self::with_conn)
+    /// does for an operation on this connection alone. For a turn that pairs
+    /// this connection with another one, so its lock refusals stay typed.
+    ///
+    /// # Errors
+    /// Whatever `attempt` returns; [`SqliteError::WriteContention`] or
+    /// [`SqliteError::WriteContentionUndeclared`] as `with_conn`.
+    pub(crate) async fn with_declared_retry<T, F, Fut>(&self, attempt: F) -> Result<T, SqliteError>
+    where
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = Result<T, SqliteError>>,
+    {
+        with_lock_retry(
+            self.contention.get(),
+            &self.database,
+            Some(&self.retry_counters),
+            attempt,
+        )
+        .await
+    }
+
     /// Paired publication must retain settings exclusion in one blocking turn.
     /// Only acquisition may retry: replaying the body could hide a committed publication.
     pub(crate) fn begin_publication(&self, conn: &Connection) -> Result<(), SqliteError> {

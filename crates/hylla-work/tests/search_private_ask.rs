@@ -86,12 +86,15 @@ struct Board {
 async fn board() -> Board {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
-    let work = WorkGraph::open_at(&root.join("work.db"), &cascade())
-        .await
-        .expect("work.db");
     let settings = SettingsDb::open(root.join("settings.db"))
         .await
         .expect("settings.db");
+    let work = WorkGraph::open_at(&root.join("work.db"), &cascade())
+        .await
+        .expect("work.db")
+        .with_board_settings(&settings)
+        .await
+        .expect("board settings");
     settings
         .seed_default_board_search()
         .await

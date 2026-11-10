@@ -168,13 +168,16 @@ async fn board_of_real_size() -> Fixture {
     cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("storage definition"));
     cascade.push(Layer::defaults(WORK_LIMITS_DEFAULTS_TOML).expect("limits definition"));
     let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8 path");
-    let work = WorkGraph::open_at(&path, &cascade)
-        .await
-        .expect("open work graph");
-    let limits = WorkLimits::resolve(&cascade).expect("limits");
     let settings = SettingsDb::open(path.with_file_name("settings.db"))
         .await
         .expect("settings.db");
+    let work = WorkGraph::open_at(&path, &cascade)
+        .await
+        .expect("open work graph")
+        .with_board_settings(&settings)
+        .await
+        .expect("board settings");
+    let limits = WorkLimits::resolve(&cascade).expect("limits");
     let declared = board_columns(&settings)
         .await
         .expect("columns")

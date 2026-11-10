@@ -2,6 +2,7 @@
 
 import { type Answer, desktop } from "@/features/kanban/desktop.test-support";
 import type {
+  BoardWriteEmbedding,
   KanbanBoardHeader,
   KanbanBoardHeaders,
   KanbanBoardHeadersRequest,
@@ -791,12 +792,52 @@ describe("BoardReader", () => {
     reopened();
   });
 
+  it("embedding completion refreshes a held pending warning but not an unaffected clean card", async () => {
+    const b = backend();
+    b.world.cards.set(ID("m"), light("m", "Second", 1));
+    const reader = new BoardReader(b.client);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    b.nextAnswer("hylla_kanban_card_detail", () =>
+      fresh(
+        {
+          card: null,
+          free_card: { ...light("k", "First", 1), thread_held: true },
+          embedding_warnings: [
+            { node_id: ID("k"), version: null, failure: { kind: "pending" } },
+          ],
+        },
+        b.token(),
+      ),
+    );
+    const releasePending = reader.hold(ID("k"));
+    const releaseClean = reader.hold(ID("m"));
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(b.cardReads()).toBe(2);
+      b.world.embeddingRevision = "completed";
+      await vi.advanceTimersByTimeAsync(POLL);
+      expect(b.details().slice(2)).toEqual([
+        { id: ID("k"), if_none_match: null },
+      ]);
+      expect(
+        w.last().board?.free_cards.find((card) => card.id === ID("k"))
+          ?.embedding_warnings,
+      ).toEqual([]);
+      expect(w.last().threadReads.has(ID("m"))).toBe(true);
+    } finally {
+      releasePending();
+      releaseClean();
+      w.stop();
+    }
+  });
+
   it("rereads an open warning when only meaning-search status changes", async () => {
     const b = backend();
     const reader = new BoardReader(b.client);
     const w = watching(reader, POLL);
     await vi.advanceTimersByTimeAsync(0);
-    const warning = {
+    const warning: BoardWriteEmbedding = {
       node_id: ID("k"),
       version: 1,
       failure: { kind: "failed", reason: "Provider unavailable" },
@@ -832,7 +873,7 @@ describe("BoardReader", () => {
     b.world.cards.set(ID("m"), light("m", "Second", 1));
     b.world.embeddingRevision = "failure-b";
     const calls: string[] = [];
-    const warning = (key: string) => ({
+    const warning = (key: string): BoardWriteEmbedding => ({
       node_id: ID(key),
       version: 1,
       failure: { kind: "declaration", reason: "Missing model declaration" },

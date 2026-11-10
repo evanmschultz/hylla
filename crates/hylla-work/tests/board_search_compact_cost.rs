@@ -96,11 +96,28 @@ async fn thread(work: &WorkGraph, files: &tempfile::TempDir, on: &WorkNode, key:
 
 /// A board of [`MATCHED`] cards holding [`WORD`] and `others` cards that do
 /// not, every card with the same thread.
+/// `work.db` fenced by the `settings.db` beside it, as every process opens it.
+async fn open_work(path: &camino::Utf8Path) -> WorkGraph {
+    // As every process opens it, so a second handle's write waits its turn.
+    let declared = hylla_config::resolve_storage_write_contention(&cascade()).expect("contention");
+    let budget = hylla_settings::OpenLockBudget::from_declared(&declared).expect("budget");
+    let settings = hylla_settings::SettingsDb::open_with_lock_budget(
+        path.with_file_name("settings.db"),
+        budget,
+    )
+    .await
+    .expect("settings.db");
+    WorkGraph::open_at(path, &cascade())
+        .await
+        .expect("open work graph")
+        .with_board_settings(&settings)
+        .await
+        .expect("board settings")
+}
+
 async fn board(dir: &tempfile::TempDir, files: &tempfile::TempDir, others: usize) -> WorkGraph {
     let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8 path");
-    let work = WorkGraph::open_at(&path, &cascade())
-        .await
-        .expect("open work graph");
+    let work = open_work(&path).await;
     for i in 0..MATCHED {
         let key = format!("m{i}");
         let on = card(&work, &key, &format!("the {WORD} plan")).await;
@@ -230,9 +247,7 @@ async fn a_search_reads_a_thread_without_its_receipts_and_each_edge_once() {
     let dir = tempfile::tempdir().expect("tempdir");
     let files = tempfile::tempdir().expect("files");
     let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8 path");
-    let work = WorkGraph::open_at(&path, &cascade())
-        .await
-        .expect("open work graph");
+    let work = open_work(&path).await;
     let on = card(&work, "r", &format!("the {WORD} plan")).await;
     let said = work
         .create(

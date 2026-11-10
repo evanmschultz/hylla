@@ -30,14 +30,17 @@ async fn world() -> World {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8 path");
     let cascade = cascade();
-    let work = WorkGraph::open_at(&path, &cascade)
-        .await
-        .expect("open work graph");
     let settings = SettingsDb::open(
         Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path"),
     )
     .await
     .expect("open settings");
+    let work = WorkGraph::open_at(&path, &cascade)
+        .await
+        .expect("open work graph")
+        .with_board_settings(&settings)
+        .await
+        .expect("board settings");
     let limits = WorkLimits::resolve(&cascade).expect("limits");
     World {
         _dir: dir,

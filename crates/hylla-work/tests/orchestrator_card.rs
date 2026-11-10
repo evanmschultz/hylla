@@ -14,9 +14,21 @@ async fn open(dir: &tempfile::TempDir) -> WorkGraph {
     let mut cascade = Cascade::new();
     cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("shipped definition"));
     let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8 path");
+    // As every process opens it, so a second handle's write waits its turn.
+    let declared = hylla_config::resolve_storage_write_contention(&cascade).expect("contention");
+    let budget = hylla_settings::OpenLockBudget::from_declared(&declared).expect("budget");
+    let settings = hylla_settings::SettingsDb::open_with_lock_budget(
+        path.with_file_name("settings.db"),
+        budget,
+    )
+    .await
+    .expect("settings.db");
     WorkGraph::open_at(&path, &cascade)
         .await
         .expect("open work graph")
+        .with_board_settings(&settings)
+        .await
+        .expect("board settings")
 }
 
 fn columns() -> DeclaredColumns {
@@ -276,16 +288,29 @@ async fn answers_racing_across_question_versions_leave_one_answer() {
 async fn a_card_whose_column_lives_in_its_body_is_not_moved() {
     let dir = tempfile::tempdir().expect("tempdir");
     let work = open(&dir).await;
+    let run = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Run,
+                key: "run".to_owned(),
+                author: orch(),
+                body: "wf".to_owned(),
+                to: Vec::new(),
+            },
+            &[],
+        )
+        .await
+        .expect("run");
     let projected = work
         .create(
             NewWorkNode {
                 kind: WorkNodeKind::Card,
-                key: "run-step".to_owned(),
+                key: "run:step".to_owned(),
                 author: orch(),
                 body: "todo".to_owned(),
                 to: Vec::new(),
             },
-            &[],
+            &[(hylla_work::WorkEdgeKind::StepOf, run.id)],
         )
         .await
         .expect("projection-style card");

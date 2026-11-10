@@ -6,7 +6,9 @@ use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, resolve_data_dir
 use hylla_model::SearchQuery;
 use hylla_storage::Storage;
 use hylla_storage_sqlite::SqliteStorage;
-use hylla_work::{Author, NewWorkNode, WorkEdgeKind, WorkGraph, WorkNodeKind};
+use hylla_work::{
+    Author, DeclaredColumns, NewCard, NewWorkNode, WorkEdgeKind, WorkGraph, WorkNodeKind,
+};
 
 /// A term present only in the comment body, so a hit can only be that node.
 const NEEDLE: &str = "quokkafjord";
@@ -40,15 +42,16 @@ async fn comment_on_card_survives_reopen_and_never_reaches_a_corpus_search() {
             .await
             .expect("open work graph");
         let card = work
-            .create(
-                NewWorkNode {
-                    kind: WorkNodeKind::Card,
+            .create_card(
+                NewCard {
                     key: "w1-store".to_owned(),
                     author: Author::new("orchestrator").expect("author"),
+                    title: "w1-store".to_owned(),
+                    column: "todo".to_owned(),
                     body: "Build the work-graph store".to_owned(),
                     to: Vec::new(),
                 },
-                &[],
+                &DeclaredColumns::new(["todo"]).expect("declared columns"),
             )
             .await
             .expect("create card");

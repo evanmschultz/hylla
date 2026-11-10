@@ -1634,8 +1634,16 @@ mod look_tests {
             let queue = shipped_board_queue().expect("the seed");
             let mut quiet = queue.clone();
             quiet.triggers.clear();
+            let settings = hylla_settings::SettingsDb::open(path.with_file_name("settings.db"))
+                .await
+                .expect("settings.db");
             Self {
-                work: WorkGraph::open_at(&path, &cascade).await.expect("open"),
+                work: WorkGraph::open_at(&path, &cascade)
+                    .await
+                    .expect("open")
+                    .with_board_settings(&settings)
+                    .await
+                    .expect("board settings"),
                 _dir: dir,
                 queue,
                 quiet,

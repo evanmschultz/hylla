@@ -2,6 +2,9 @@
 //! Approve or Deny, and only that applies it. Real SQLite for both files,
 //! through the public surface only.
 
+#[path = "support/raw_rows.rs"]
+mod raw_rows;
+
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
 use hylla_settings::{
@@ -45,18 +48,31 @@ fn short_wait() -> Cascade {
     cascade
 }
 
+/// `settings.db` as every process opens it, under `cascade`'s declared write
+/// contention, so a second host's board write waits its turn on the settings
+/// fence instead of failing on it.
+async fn settings_at(path: &std::path::Path, cascade: &Cascade) -> SettingsDb {
+    let declared = hylla_config::resolve_storage_write_contention(cascade).expect("contention");
+    let budget = hylla_settings::OpenLockBudget::from_declared(&declared).expect("budget");
+    SettingsDb::open_with_lock_budget(
+        Utf8PathBuf::from_path_buf(path.to_path_buf()).expect("utf8 path"),
+        budget,
+    )
+    .await
+    .expect("open settings")
+}
+
 async fn world_under(cascade: &Cascade) -> World {
     let dir = tempfile::tempdir().expect("tempdir");
     let work_db = dir.path().join("work.db");
     let path = Utf8PathBuf::from_path_buf(work_db.clone()).expect("utf8 path");
+    let settings = settings_at(&dir.path().join("settings.db"), cascade).await;
     let work = WorkGraph::open_at(&path, cascade)
         .await
-        .expect("open work graph");
-    let settings = SettingsDb::open(
-        Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path"),
-    )
-    .await
-    .expect("open settings");
+        .expect("open work graph")
+        .with_board_settings(&settings)
+        .await
+        .expect("board settings");
     let limits = WorkLimits::resolve(cascade).expect("limits");
     World {
         _dir: dir,
@@ -1999,17 +2015,16 @@ async fn a_deny_that_finishes_a_recorded_approve_leaves_the_approve_its_ok() {
     // The Deny comes from another host (the phone's desktop, a devserver):
     // its own handles on the same two files, so it waits on the lock beside
     // the Approve rather than behind it.
+    let other_settings = settings_at(&w.work_db.with_file_name("settings.db"), &cascade()).await;
     let other_work = WorkGraph::open_at(
         &Utf8PathBuf::from_path_buf(w.work_db.clone()).expect("utf8"),
         &cascade(),
     )
     .await
-    .expect("a second handle on work.db");
-    let other_settings = SettingsDb::open(
-        Utf8PathBuf::from_path_buf(w.work_db.with_file_name("settings.db")).expect("utf8"),
-    )
+    .expect("a second handle on work.db")
+    .with_board_settings(&other_settings)
     .await
-    .expect("a second handle on settings.db");
+    .expect("board settings");
     // The person on each host, told apart by the writer id each answer
     // stores: the answer goes to whom the recorded Approve named whichever
     // host writes it, so the id is what says which one did.
@@ -2310,16 +2325,16 @@ async fn a_recorded_pick_survives_a_restart_and_no_pick_reaches_the_asker_and_th
 
     // The deciding process is gone; new handles on the same files finish.
     let dir = w.work_db.parent().expect("dir").to_path_buf();
+    let settings_after = settings_at(&dir.join("settings.db"), &cascade()).await;
     let after = WorkGraph::open_at(
         &Utf8PathBuf::from_path_buf(w.work_db.clone()).expect("utf8"),
         &cascade(),
     )
     .await
-    .expect("reopen work.db");
-    let settings_after =
-        SettingsDb::open(Utf8PathBuf::from_path_buf(dir.join("settings.db")).expect("utf8"))
-            .await
-            .expect("reopen settings.db");
+    .expect("reopen work.db")
+    .with_board_settings(&settings_after)
+    .await
+    .expect("board settings");
     drop(w.work);
     let finished =
         hylla_work::settings_request::finish_decided(&after, &settings_after, &developer)
@@ -2348,7 +2363,7 @@ async fn a_recorded_pick_survives_a_restart_and_no_pick_reaches_the_asker_and_th
 #[tokio::test]
 async fn decision_ahead_reports_corrupt_recipient_removal_history() {
     use futures::TryStreamExt;
-    use hylla_model::{ArtifactRef, ChangeSet, NodeQuery, Scope, Snapshot, SnapshotWindow};
+    use hylla_model::{ArtifactRef, NodeQuery, Scope, Snapshot};
     use hylla_work::settings_request::DecisionsAhead;
 
     let w = world().await;
@@ -2410,23 +2425,12 @@ async fn decision_ahead_reports_corrupt_recipient_removal_history() {
         })
         .collect();
     assert_eq!(removed.len(), 1, "one actual recipient-removal record");
-    let mut row = removed.pop().expect("removal row");
+    let row = removed.pop().expect("removal row");
     let corrupt_id = row.core.id.clone();
     let pin =
         Snapshot::committed(w.work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1)
             .expect("next pin");
-    row.core.content = Some("not a payload".into());
-    row.version = SnapshotWindow::open(pin);
-    w.work
-        .storage()
-        .apply(ChangeSet {
-            scope,
-            nodes: vec![row],
-            edges: vec![],
-            evict_file_paths: vec![],
-        })
-        .await
-        .expect("malformed removal history");
+    raw_rows::store_next_version(&w.work_db, &corrupt_id, pin, "not a payload");
     let head = w.work.head_at(pin).await.expect("pinned raw head");
     let result = DecisionsAhead::read(&w.work, &head, &w.settings).await;
     assert!(

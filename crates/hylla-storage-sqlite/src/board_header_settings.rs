@@ -454,31 +454,46 @@ impl SqliteStorage {
         let Some(participant) = self.board_header_settings.get().cloned() else {
             return self.conn.with_conn(move |conn| operation(conn, None)).await;
         };
-        let connection = participant.connection.clone();
-        let outcome = connection
-            .with_pair(self.conn.publication_seam(), move |settings, work| {
-                crate::contention::begin_immediate(
-                    settings,
-                    participant.policy,
-                    "settings.db",
-                    None,
-                )?;
-                let (token, aliases) = participant.capture(settings)?;
-                let result = operation(work, Some(aliases.clone()))?;
-                // Pair cleanup releases settings after the work transaction committed.
-                match settings.execute_batch("ROLLBACK") {
-                    Ok(()) => participant.publish(token, aliases),
-                    Err(error) => eprintln!(
-                        "board header settings fence release failed after work completed: {error}"
-                    ),
+        let operation = std::sync::Arc::new(operation);
+        let seam = self.conn.publication_seam().clone();
+        // The operation is safe to run again whole, as `with_conn` requires, so a
+        // work.db lock refusal replays the paired turn under the declared policy,
+        // exactly as the same operation without a settings fence would.
+        let outcome = self
+            .conn
+            .with_declared_retry(|| {
+                let participant = participant.clone();
+                let operation = std::sync::Arc::clone(&operation);
+                let connection = participant.connection.clone();
+                let seam = seam.clone();
+                async move {
+                    connection
+                        .with_pair(&seam, move |settings, work| {
+                            crate::contention::begin_immediate(
+                                settings,
+                                participant.policy,
+                                "settings.db",
+                                None,
+                            )?;
+                            let (token, aliases) = participant.capture(settings)?;
+                            let result = operation(work, Some(aliases.clone()))?;
+                            // Pair cleanup releases settings after the work transaction committed.
+                            match settings.execute_batch("ROLLBACK") {
+                                Ok(()) => participant.publish(token, aliases),
+                                Err(error) => eprintln!(
+                                    "board header settings fence release failed after work completed: {error}"
+                                ),
+                            }
+                            Ok::<_, SqliteError>(result)
+                        })
+                        .await
+                        .map_err(|error| match error {
+                            hylla_sqlite::PairError::Operation(error) => error,
+                            other => SqliteError::BoardHeaderPair(other.to_string()),
+                        })
                 }
-                Ok::<_, SqliteError>(result)
             })
-            .await
-            .map_err(|error| match error {
-                hylla_sqlite::PairError::Operation(error) => error,
-                other => SqliteError::BoardHeaderPair(other.to_string()),
-            })?;
+            .await?;
         // Never turn a committed write into an apparent refusal. Cleanup faults
         // must remain visible without inviting the caller to replay the write.
         for failure in outcome.cleanup.into_iter().filter_map(Result::err) {

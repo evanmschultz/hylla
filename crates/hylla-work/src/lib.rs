@@ -3259,8 +3259,24 @@ impl WorkGraph {
     /// [`WorkError::AuthorSettingsAssociationUnsupported`] for supplied storage
     /// without a concrete association capability; storage association or repair failure.
     pub async fn with_author_ids(
-        mut self,
+        self,
         settings: hylla_settings::SettingsDb,
+    ) -> Result<Self, WorkError> {
+        let mut graph = self.with_board_settings(&settings).await?;
+        graph.author_ids = Some(settings);
+        Ok(graph)
+    }
+
+    /// The same graph, fencing addressed header publication against
+    /// `settings`, while writers keep the ids their nodes already carry. An
+    /// addressed item's unreceived count reads the board's aliases from
+    /// `settings.db`, so a graph without this association refuses to write one.
+    ///
+    /// # Errors
+    /// As [`with_author_ids`](Self::with_author_ids).
+    pub async fn with_board_settings(
+        self,
+        settings: &hylla_settings::SettingsDb,
     ) -> Result<Self, WorkError> {
         let file = self
             .file
@@ -3275,7 +3291,6 @@ impl WorkGraph {
             .ensure_board_header_metadata()
             .await
             .map_err(StorageError::from)?;
-        self.author_ids = Some(settings);
         Ok(self)
     }
 
@@ -7938,10 +7953,16 @@ mod tests {
         ))
         .await
         .expect("graph");
+        // Addressed cards are written only under the settings fence.
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
         let store = Arc::new(
             hylla_storage_sqlite::SqliteStorage::open_in_memory()
                 .await
-                .expect("legacy store"),
+                .expect("legacy store")
+                .with_board_header_settings(settings.board_header_participant())
+                .expect("board settings"),
         );
         store.ensure_schema().await.expect("base schema only");
         let mut nodes = Vec::new();
@@ -8146,7 +8167,7 @@ mod tests {
                 .segment(key)
                 .build();
             }
-            if key != "local-item" {
+            if key == "foreign-item" {
                 row.core.content = Some("{".to_owned());
             }
             graph
@@ -8160,6 +8181,19 @@ mod tests {
                 .await
                 .expect("raw fixture");
         }
+        // The board's own run projection refuses a run it cannot read, so only
+        // a plain connection can store one, as a damaged file would hold it.
+        let plain = rusqlite::Connection::open(dir.path().join("work.db")).expect("plain");
+        let damaged = plain
+            .execute(
+                "UPDATE nodes SET content = '{' WHERE node_id = ?1 AND version_end IS NULL",
+                [graph
+                    .id_for(WorkNodeKind::Run, "local-other")
+                    .expect("id")
+                    .as_str()],
+            )
+            .expect("damaged run");
+        assert_eq!(damaged, 1);
         assert!(
             graph
                 .refresh_addressed_projection()
@@ -8738,14 +8772,19 @@ mod tests {
             body: "b".to_owned(),
             to: Vec::new(),
         };
-        let card = work
-            .create(node(WorkNodeKind::Card, "c"), &[])
-            .await
-            .expect("card");
         let run = work
             .create(node(WorkNodeKind::Run, "r"), &[])
             .await
             .expect("run");
+        // A card sits in a column or belongs to a run.
+        let card = work
+            .create(
+                node(WorkNodeKind::Card, "r:c"),
+                &[(WorkEdgeKind::StepOf, run.id.clone())],
+            )
+            .await
+            .expect("card");
+        let edges_before = work.edges_from(&card.id).await.expect("edges");
         let refused = work
             .advance(&card, &[(WorkEdgeKind::OnBranch, run.id.clone())], |n| {
                 n.body = "moved".to_owned();
@@ -8763,7 +8802,10 @@ mod tests {
             "{refused:?}"
         );
         assert_eq!(work.history(&card.id).await.expect("history").len(), 1);
-        assert!(work.edges_from(&card.id).await.expect("edges").is_empty());
+        assert_eq!(
+            work.edges_from(&card.id).await.expect("edges"),
+            edges_before
+        );
     }
 
     fn path_ref(p: &str) -> Result<CorpusRef, WorkError> {
@@ -8891,9 +8933,17 @@ mod tests {
         let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
             .await
             .expect("open");
-        let work = WorkGraph::from_storage(Arc::new(storage))
+        // The card's own question is addressed, so it is written under the
+        // settings fence.
+        let settings = hylla_settings::SettingsDb::open_in_memory()
             .await
-            .expect("schema");
+            .expect("settings");
+        let work = WorkGraph::from_sqlite(Arc::new(storage))
+            .await
+            .expect("schema")
+            .with_board_settings(&settings)
+            .await
+            .expect("board settings");
         let author = || Author::new("orch").expect("author");
         let columns = DeclaredColumns::new(["todo", "ask"]).expect("columns");
         let card = work

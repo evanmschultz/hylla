@@ -34,15 +34,26 @@ struct Stores {
     settings: SettingsDb,
 }
 
+/// `settings.db` as every process opens it, so a second handle's board write
+/// waits its turn on the settings fence instead of failing on it.
+async fn settings_at(root: &camino::Utf8Path) -> SettingsDb {
+    let declared = hylla_config::resolve_storage_write_contention(&cascade()).expect("contention");
+    let budget = hylla_settings::OpenLockBudget::from_declared(&declared).expect("budget");
+    SettingsDb::open_with_lock_budget(root.join("settings.db"), budget)
+        .await
+        .expect("settings.db")
+}
+
 async fn stores() -> Stores {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
+    let settings = settings_at(&root).await;
     let work = WorkGraph::open_at(&root.join("work.db"), &cascade())
         .await
-        .expect("work.db");
-    let settings = SettingsDb::open(root.join("settings.db"))
+        .expect("work.db")
+        .with_board_settings(&settings)
         .await
-        .expect("settings.db");
+        .expect("board settings");
     settings
         .board_recipients_set(&BoardRecipients {
             default: vec!["orchestrator".to_owned()],
@@ -464,17 +475,31 @@ async fn a_parent_must_be_a_board_card() {
             .map_err(work_err),
         Err(WorkError::UnknownParent { .. })
     ));
+    let run = s
+        .work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Run,
+                key: "run".to_owned(),
+                author: agent(),
+                body: "wf".to_owned(),
+                to: Vec::new(),
+            },
+            &[],
+        )
+        .await
+        .expect("run");
     let run_card = s
         .work
         .create(
             NewWorkNode {
                 kind: WorkNodeKind::Card,
-                key: "rc".to_owned(),
+                key: "run:rc".to_owned(),
                 author: agent(),
                 body: "todo".to_owned(),
                 to: Vec::new(),
             },
-            &[],
+            &[(hylla_work::WorkEdgeKind::StepOf, run.id.clone())],
         )
         .await
         .expect("run card");
@@ -580,7 +605,14 @@ async fn racing_re_parents_never_make_a_loop() {
     const ROUNDS: usize = 8;
     let s = stores().await;
     let path = Utf8PathBuf::from_path_buf(s.dir.path().join("work.db")).expect("utf8");
-    let second = WorkGraph::open_at(&path, &cascade()).await.expect("second");
+    let other_settings =
+        settings_at(&Utf8PathBuf::from_path_buf(s.dir.path().into()).expect("utf8")).await;
+    let second = WorkGraph::open_at(&path, &cascade())
+        .await
+        .expect("second")
+        .with_board_settings(&other_settings)
+        .await
+        .expect("board settings");
     let settings = s.settings.clone();
     let mut direct_landed = 0;
     let mut chain_landed = 0;

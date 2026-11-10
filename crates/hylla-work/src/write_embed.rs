@@ -811,6 +811,99 @@ mod tests {
     use hylla_config::Layer;
 
     #[tokio::test]
+    async fn successful_results_clear_pending_once_and_repair_moves_warning_revision() {
+        let mut cascade = Cascade::new();
+        hylla_config::push_shipped_defaults(&mut cascade).unwrap();
+        cascade.push(Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML).unwrap());
+        cascade.push(Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML).unwrap());
+        let settings = SettingsDb::open_in_memory().await.unwrap();
+        let runtime = WriteEmbeddings::new(settings.clone(), cascade.clone()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("work.db")).unwrap();
+        let graph = WorkGraph::open_at(&path, &cascade).await.unwrap();
+        let card = graph
+            .create_card(
+                crate::NewCard {
+                    key: "status-cost".into(),
+                    author: crate::Author::new("worker").unwrap(),
+                    title: "Status cost".into(),
+                    column: "backlog".into(),
+                    body: "Saved".into(),
+                    to: vec![],
+                },
+                &crate::DeclaredColumns::new(["backlog"]).unwrap(),
+            )
+            .await
+            .unwrap();
+        let success = BoardWriteEmbedding {
+            node_id: card.id.clone(),
+            version: Some(1),
+            failure: None,
+        };
+        runtime.settle(&card, None, Some(&success)).await.unwrap();
+        assert_eq!(runtime.outcome(&card).await.unwrap(), Some(success.clone()));
+        let completed_revision = settings
+            .setting_get("board.write_embedding_revision")
+            .await
+            .unwrap()
+            .expect("completion clears a displayed pending warning")
+            .value;
+        runtime
+            .settle(&card, Some(&success), Some(&success))
+            .await
+            .unwrap();
+        assert_eq!(
+            settings
+                .setting_get("board.write_embedding_revision")
+                .await
+                .unwrap()
+                .unwrap()
+                .value,
+            completed_revision
+        );
+        let failure = BoardWriteEmbedding {
+            failure: Some(BoardWriteEmbedFailure::Failed {
+                reason: "provider refused".into(),
+            }),
+            ..success.clone()
+        };
+        runtime
+            .settle(&card, Some(&success), Some(&failure))
+            .await
+            .unwrap();
+        let failed_revision = settings
+            .setting_get("board.write_embedding_revision")
+            .await
+            .unwrap()
+            .expect("failure invalidates warnings")
+            .value;
+        runtime
+            .settle(&card, Some(&failure), Some(&success))
+            .await
+            .unwrap();
+        let repaired_revision = settings
+            .setting_get("board.write_embedding_revision")
+            .await
+            .unwrap()
+            .expect("repair invalidates warnings")
+            .value;
+        assert_ne!(failed_revision, repaired_revision);
+        runtime
+            .settle(&card, Some(&success), Some(&success))
+            .await
+            .unwrap();
+        assert_eq!(
+            settings
+                .setting_get("board.write_embedding_revision")
+                .await
+                .unwrap()
+                .unwrap()
+                .value,
+            repaired_revision
+        );
+    }
+
+    #[tokio::test]
     async fn consumer_discovery_crosses_original_lease_then_publishes_each_page_once() {
         let dir = tempfile::tempdir().expect("fixture");
         let provider = hylla_test_support::fixture_server::spawn_bag_of_words_embeddings_server(

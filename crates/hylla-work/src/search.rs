@@ -676,7 +676,7 @@ struct Handed {
 
 /// What [`WorkGraph::stage_compact`] ends with.
 enum Compact {
-    Page(BoardSearchPage),
+    Page(Box<BoardSearchPage>),
     Whole(Handed),
 }
 
@@ -1466,7 +1466,7 @@ impl WorkGraph {
                 .stage_compact(req, text, settings, at, offset, &binding, deadline)
                 .await?
             {
-                Compact::Page(page) => return Ok(for_reader(req, page)),
+                Compact::Page(page) => return Ok(for_reader(req, *page)),
                 Compact::Whole(read) => handed = Some(read),
             }
         }
@@ -2162,9 +2162,9 @@ impl WorkGraph {
                 .filter(|c| c.kept)
                 .map(|c| hit(c, None, Vec::new()))
                 .collect();
-            return Ok(Compact::Page(page_of(
+            return Ok(Compact::Page(Box::new(page_of(
                 at, cards, matched, end, binding, report,
-            )));
+            ))));
         };
 
         let sought = asked.whole.clone();
@@ -2249,7 +2249,7 @@ impl WorkGraph {
         let matched = hits.len();
         if req.count_only {
             let counts = count_rows(hits.iter().map(|hit| (hit.column.as_ref(), &hit.states)));
-            return Ok(Compact::Page(BoardSearchPage {
+            return Ok(Compact::Page(Box::new(BoardSearchPage {
                 at,
                 cards: Vec::new(),
                 matched,
@@ -2258,7 +2258,7 @@ impl WorkGraph {
                 report,
                 listing: None,
                 counts: Some(counts),
-            }));
+            })));
         }
         let end = page_end(req.limit, offset, matched);
         let cards: Vec<CardHit> = hits
@@ -2266,9 +2266,9 @@ impl WorkGraph {
             .skip(offset)
             .take(end.saturating_sub(offset))
             .collect();
-        Ok(Compact::Page(page_of(
+        Ok(Compact::Page(Box::new(page_of(
             at, cards, matched, end, binding, report,
-        )))
+        ))))
     }
 
     /// `cards` read from their own threads at `at`, and the rows and edges

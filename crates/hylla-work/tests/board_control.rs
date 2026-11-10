@@ -30,15 +30,39 @@ struct Stores {
     settings: SettingsDb,
 }
 
+/// `settings.db` as every process opens it, so a second handle's board write
+/// waits its turn on the settings fence instead of failing on it.
+async fn settings_at(root: &camino::Utf8Path) -> SettingsDb {
+    let declared = hylla_config::resolve_storage_write_contention(&cascade()).expect("contention");
+    let budget = hylla_settings::OpenLockBudget::from_declared(&declared).expect("budget");
+    SettingsDb::open_with_lock_budget(root.join("settings.db"), budget)
+        .await
+        .expect("settings.db")
+}
+
+/// Another process's handle on the same `work.db`, fenced by its own
+/// `settings.db` connection.
+async fn second_handle(dir: &tempfile::TempDir) -> WorkGraph {
+    let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
+    let settings = settings_at(&root).await;
+    WorkGraph::open_at(&root.join("work.db"), &cascade())
+        .await
+        .expect("second")
+        .with_board_settings(&settings)
+        .await
+        .expect("board settings")
+}
+
 async fn stores() -> Stores {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
+    let settings = settings_at(&root).await;
     let work = WorkGraph::open_at(&root.join("work.db"), &cascade())
         .await
-        .expect("work.db");
-    let settings = SettingsDb::open(root.join("settings.db"))
+        .expect("work.db")
+        .with_board_settings(&settings)
         .await
-        .expect("settings.db");
+        .expect("board settings");
     settings
         .board_recipients_set(&BoardRecipients {
             default: vec!["orchestrator".to_owned()],
@@ -625,8 +649,7 @@ async fn noop_orchestrator_prior_builder_mover() {
 
 async fn stale_placement_noop(case: &str) {
     let s = stores().await;
-    let path = Utf8PathBuf::from_path_buf(s._dir.path().join("work.db")).expect("utf8");
-    let second = WorkGraph::open_at(&path, &cascade()).await.expect("second");
+    let second = second_handle(&s._dir).await;
     let board = Board::new(&s.work, &s.settings);
     let other = Board::new(&second, &s.settings);
     let made = card(&s, "stale-noop", "backlog").await;
@@ -1175,8 +1198,7 @@ async fn racing_writers_through_two_handles_land_exactly_once() {
     const RACERS: usize = 12;
 
     let s = stores().await;
-    let path = Utf8PathBuf::from_path_buf(s._dir.path().join("work.db")).expect("utf8");
-    let second = WorkGraph::open_at(&path, &cascade()).await.expect("second");
+    let second = second_handle(&s._dir).await;
     let handles = Arc::new([s.work, second]);
     let settings = s.settings.clone();
     let columns = board_columns(&settings)
@@ -1453,8 +1475,7 @@ async fn a_column_removal_racing_moves_never_strands_a_card() {
     const MOVERS: usize = 4;
 
     let s = stores().await;
-    let path = Utf8PathBuf::from_path_buf(s._dir.path().join("work.db")).expect("utf8");
-    let second = WorkGraph::open_at(&path, &cascade()).await.expect("second");
+    let second = second_handle(&s._dir).await;
     let handles = Arc::new([s.work, second]);
     let settings = s.settings.clone();
     let mut refused = 0;
@@ -1572,8 +1593,7 @@ async fn a_column_removal_racing_new_cards_never_strands_one() {
     const MAKERS: usize = 4;
 
     let s = stores().await;
-    let path = Utf8PathBuf::from_path_buf(s._dir.path().join("work.db")).expect("utf8");
-    let second = WorkGraph::open_at(&path, &cascade()).await.expect("second");
+    let second = second_handle(&s._dir).await;
     let handles = Arc::new([s.work, second]);
     let settings = s.settings.clone();
     let mut refused = 0;

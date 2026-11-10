@@ -18,9 +18,21 @@ fn cascade() -> Cascade {
 
 async fn open(dir: &tempfile::TempDir) -> WorkGraph {
     let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8 path");
+    // As every process opens it, so a second handle's write waits its turn.
+    let declared = hylla_config::resolve_storage_write_contention(&cascade()).expect("contention");
+    let budget = hylla_settings::OpenLockBudget::from_declared(&declared).expect("budget");
+    let settings = hylla_settings::SettingsDb::open_with_lock_budget(
+        path.with_file_name("settings.db"),
+        budget,
+    )
+    .await
+    .expect("settings.db");
     WorkGraph::open_at(&path, &cascade())
         .await
         .expect("open work graph")
+        .with_board_settings(&settings)
+        .await
+        .expect("board settings")
 }
 
 fn columns() -> DeclaredColumns {
@@ -106,16 +118,29 @@ async fn archive_refuses_a_stale_version_and_a_run_card() {
         Err(WorkError::Drift { .. })
     ));
 
+    let run = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Run,
+                key: "run".to_owned(),
+                author: orch(),
+                body: "wf".to_owned(),
+                to: Vec::new(),
+            },
+            &[],
+        )
+        .await
+        .expect("run");
     let run_card = work
         .create(
             NewWorkNode {
                 kind: WorkNodeKind::Card,
-                key: "run-card".to_owned(),
+                key: "run:card".to_owned(),
                 author: orch(),
                 body: "todo".to_owned(),
                 to: Vec::new(),
             },
-            &[],
+            &[(WorkEdgeKind::StepOf, run.id)],
         )
         .await
         .expect("run card");
@@ -216,12 +241,12 @@ async fn a_parent_must_be_an_existing_board_card() {
         .create(
             NewWorkNode {
                 kind: WorkNodeKind::Card,
-                key: "rc".to_owned(),
+                key: "r:rc".to_owned(),
                 author: orch(),
                 body: "todo".to_owned(),
                 to: Vec::new(),
             },
-            &[],
+            &[(WorkEdgeKind::StepOf, run.id.clone())],
         )
         .await
         .expect("run card");

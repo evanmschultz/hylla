@@ -6127,7 +6127,8 @@ mod tests {
     /// scope's nodes and edges on their full-chunk statements, and on a scope holding rows
     /// each node's open-window read and write, and every edge write. Each node
     /// written also enters the keyword-index, snapshot-time and run-selection
-    /// insert triggers, which SQLite counts even when a WHEN predicate is false.
+    /// insert triggers, and each edge the snapshot-time and run-selection ones,
+    /// which SQLite counts even when a WHEN predicate is false.
     #[tokio::test]
     async fn every_row_of_a_batch_runs_on_one_cached_statement() {
         const ROWS: usize = 2 * FRESH_NODE_ROWS + 3;
@@ -6152,8 +6153,8 @@ mod tests {
         );
         assert_eq!(
             cached_runs(&storage, &FULL_FRESH_EDGE_SQL).await,
-            2 + 2 * chunk,
-            "two full edge chunks, each row firing its snapshot-time trigger"
+            2 + 4 * chunk,
+            "two full edge chunks, each row entering its snapshot-time and run-selection insert trigger programs"
         );
         assert_eq!(
             cached_runs(&storage, EDGE_UPSERT_SQL).await,
@@ -6170,10 +6171,12 @@ mod tests {
             2 * ROWS as u64,
             "every v1 window closed"
         );
-        // Run-selection trigger entries count even when their WHEN is false;
-        // they do not indicate another prepare or revision write.
+        // Each row runs once and enters each of its table's insert trigger
+        // programs: a node three, an edge two. Run-selection entries count even
+        // when their WHEN is false; they do not indicate another prepare or
+        // revision write.
         assert_eq!(cached_runs(&storage, NODE_UPSERT_SQL).await, 4 * rows);
-        assert_eq!(cached_runs(&storage, EDGE_UPSERT_SQL).await, 4 * rows);
+        assert_eq!(cached_runs(&storage, EDGE_UPSERT_SQL).await, 3 * rows);
         assert_eq!(
             cached_runs(&storage, OPEN_NODE_WINDOW_SQL).await,
             rows,

@@ -25,9 +25,21 @@ fn limits() -> WorkLimits {
 
 async fn open(dir: &tempfile::TempDir) -> WorkGraph {
     let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8 path");
+    // As every process opens it, so a second handle's write waits its turn.
+    let declared = hylla_config::resolve_storage_write_contention(&cascade()).expect("contention");
+    let budget = hylla_settings::OpenLockBudget::from_declared(&declared).expect("budget");
+    let settings = hylla_settings::SettingsDb::open_with_lock_budget(
+        path.with_file_name("settings.db"),
+        budget,
+    )
+    .await
+    .expect("settings.db");
     WorkGraph::open_at(&path, &cascade())
         .await
         .expect("open work graph")
+        .with_board_settings(&settings)
+        .await
+        .expect("board settings")
 }
 
 fn who(name: &str) -> Author {

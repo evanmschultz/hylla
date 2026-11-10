@@ -38,8 +38,8 @@ async fn fixture() -> Fixture {
     let graph = WorkGraph::open_at(&path, &declaration)
         .await
         .expect("real work adapter");
-    let a = add(&graph, WorkNodeKind::Card, "oracle-card-a", &[]).await;
-    let b = add(&graph, WorkNodeKind::Card, "oracle-card-b", &[]).await;
+    let a = board_card(&graph, "oracle-card-a").await;
+    let b = board_card(&graph, "oracle-card-b").await;
     let comment = add(
         &graph,
         WorkNodeKind::Comment,
@@ -54,6 +54,24 @@ async fn fixture() -> Fixture {
         b,
         comment,
     }
+}
+
+/// A card sits in a column or belongs to a run; a board card needs no run.
+async fn board_card(graph: &WorkGraph, key: &str) -> WorkNode {
+    graph
+        .create_card(
+            hylla_work::NewCard {
+                key: key.into(),
+                author: Author::new("oracle-fixture").expect("fixture author"),
+                title: key.into(),
+                column: "todo".into(),
+                body: key.into(),
+                to: Vec::new(),
+            },
+            &hylla_work::DeclaredColumns::new(["todo"]).expect("declared columns"),
+        )
+        .await
+        .expect("fixture card")
 }
 
 async fn add(
@@ -174,9 +192,15 @@ async fn expect_band(
             "ORACLE_SETUP: missing edge at={at}: {expected:?}"
         );
     }
+    // Both board cards land with the one node of the column they sit in.
+    assert_eq!(
+        head.ids_of(WorkNodeKind::Column).len(),
+        1,
+        "ORACLE_SETUP: column membership at={at}"
+    );
     assert_eq!(
         head.rows_read(),
-        3 + notices.len() + edges.len(),
+        3 + 1 + notices.len() + edges.len(),
         "ORACLE_SETUP: undeclared rows at={at}"
     );
 }

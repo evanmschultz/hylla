@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML};
-use hylla_work::{Author, NewWorkNode, WorkError, WorkGraph, WorkNode, WorkNodeKind};
+use hylla_work::{Author, NewWorkNode, WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind};
 use tokio::sync::Barrier;
 
 /// Rounds of racing moves; each round starts from the previous winner, so a
@@ -22,6 +22,36 @@ async fn open(path: &Utf8PathBuf) -> Arc<WorkGraph> {
             .await
             .expect("open work graph"),
     )
+}
+
+/// A run's step card, which holds its column in its body: the card `revise`
+/// moves. A card sits in a column or belongs to a run, so its run comes first.
+async fn run_card(work: &WorkGraph, step: &str, author: Author, column: &str) -> WorkNode {
+    let run = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Run,
+                key: format!("run-{step}"),
+                author: author.clone(),
+                body: "wf".to_owned(),
+                to: Vec::new(),
+            },
+            &[],
+        )
+        .await
+        .expect("create run");
+    work.create(
+        NewWorkNode {
+            kind: WorkNodeKind::Card,
+            key: format!("run-{step}:{step}"),
+            author,
+            body: column.to_owned(),
+            to: Vec::new(),
+        },
+        &[(WorkEdgeKind::StepOf, run.id)],
+    )
+    .await
+    .expect("create card")
 }
 
 /// Movers per round, alternating between the two handles; more than two so the
@@ -68,19 +98,13 @@ async fn two_handles_moving_one_card_yield_one_winner_and_typed_drift() {
     let path = Utf8PathBuf::from_path_buf(tmp.path().join("work.db")).expect("utf8 path");
     let handles = [open(&path).await, open(&path).await];
 
-    let mut current = handles[0]
-        .create(
-            NewWorkNode {
-                kind: WorkNodeKind::Card,
-                key: "contested".to_owned(),
-                author: Author::new("creator").expect("author"),
-                body: "backlog".to_owned(),
-                to: Vec::new(),
-            },
-            &[],
-        )
-        .await
-        .expect("create card");
+    let mut current = run_card(
+        &handles[0],
+        "contested",
+        Author::new("creator").expect("author"),
+        "backlog",
+    )
+    .await;
     let mut expected_columns = vec!["backlog".to_owned()];
 
     for round in 0..ROUNDS {
@@ -139,19 +163,7 @@ async fn move_from_a_stale_version_is_typed_drift_and_writes_nothing() {
     let path = Utf8PathBuf::from_path_buf(tmp.path().join("work.db")).expect("utf8 path");
     let work = open(&path).await;
     let author = Author::new("mover").expect("author");
-    let v0 = work
-        .create(
-            NewWorkNode {
-                kind: WorkNodeKind::Card,
-                key: "stale".to_owned(),
-                author: author.clone(),
-                body: "ready".to_owned(),
-                to: Vec::new(),
-            },
-            &[],
-        )
-        .await
-        .expect("create");
+    let v0 = run_card(&work, "stale", author.clone(), "ready").await;
     work.revise(&v0, author.clone(), "running")
         .await
         .expect("first move");

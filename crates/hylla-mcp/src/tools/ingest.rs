@@ -894,6 +894,33 @@ impl Storage for StorageAdapter {
             .await
     }
 
+    async fn work_board_header_feed(
+        &self,
+        scope: &Scope,
+        after_revision: Option<i64>,
+    ) -> Result<hylla_storage::WorkBoardHeaderFeed, StorageError> {
+        self.0.work_board_header_feed(scope, after_revision).await
+    }
+
+    async fn work_board_header_feed_with_runs(
+        &self,
+        scope: &Scope,
+        after_revision: Option<i64>,
+        runs_revision: Option<i64>,
+    ) -> Result<hylla_storage::WorkBoardHeaderFeed, StorageError> {
+        self.0
+            .work_board_header_feed_with_runs(scope, after_revision, runs_revision)
+            .await
+    }
+
+    async fn work_board_header_capture(
+        &self,
+        scope: &Scope,
+        card: &NodeId,
+    ) -> Result<hylla_storage::WorkBoardHeaderCapture, StorageError> {
+        self.0.work_board_header_capture(scope, card).await
+    }
+
     async fn work_board_receipt_members_at(
         &self,
         scope: &Scope,

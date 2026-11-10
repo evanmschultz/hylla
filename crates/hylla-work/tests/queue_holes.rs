@@ -8,6 +8,26 @@ use hylla_settings::{BoardAliases, BoardNames, shipped_board_queue};
 use hylla_work::queue_holes::{HoleEvidence, HoleSource, HoleState, QueueHolesError};
 use hylla_work::{Author, DeclaredColumns, NewCard, QueueRules, Reader, Sight, WorkGraph};
 
+/// A handle on `work.db` fenced by its own `settings.db` connection beside it,
+/// opened as every process opens it, so a second handle's board write waits
+/// its turn on the settings fence instead of failing on it.
+async fn open_work(path: &camino::Utf8Path, cascade: &Cascade) -> WorkGraph {
+    let declared = hylla_config::resolve_storage_write_contention(cascade).expect("contention");
+    let budget = hylla_settings::OpenLockBudget::from_declared(&declared).expect("budget");
+    let settings = hylla_settings::SettingsDb::open_with_lock_budget(
+        path.with_file_name("settings.db"),
+        budget,
+    )
+    .await
+    .expect("settings.db");
+    WorkGraph::open_at(path, cascade)
+        .await
+        .expect("real adapter")
+        .with_board_settings(&settings)
+        .await
+        .expect("board settings")
+}
+
 #[tokio::test]
 async fn structural_unassigned_uses_current_privacy_and_refuses_absent_queue() {
     let dir = tempfile::tempdir().expect("owned data");
@@ -15,9 +35,7 @@ async fn structural_unassigned_uses_current_privacy_and_refuses_absent_queue() {
     cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("storage"));
     cascade.push(Layer::defaults(WORK_LIMITS_DEFAULTS_TOML).expect("limits"));
     let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("path");
-    let work = WorkGraph::open_at(&path, &cascade)
-        .await
-        .expect("real adapter");
+    let work = open_work(&path, &cascade).await;
     let developer = Author::new("human").expect("developer");
     let queue = shipped_board_queue().expect("queue");
     let eligible = queue.eligible_columns[0].clone();
@@ -117,7 +135,7 @@ impl Fixture {
         cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).unwrap());
         cascade.push(Layer::defaults(WORK_LIMITS_DEFAULTS_TOML).unwrap());
         let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).unwrap();
-        let work = WorkGraph::open_at(&path, &cascade).await.unwrap();
+        let work = open_work(&path, &cascade).await;
         let mut queue = shipped_board_queue().unwrap();
         queue.triggers.clear();
         Self {
@@ -874,7 +892,7 @@ async fn evidence_receives_captured_head_even_when_another_handle_writes() {
                             let mut cascade = Cascade::new();
                             cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).unwrap());
                             cascade.push(Layer::defaults(WORK_LIMITS_DEFAULTS_TOML).unwrap());
-                            let writer = WorkGraph::open_at(&path, &cascade).await.unwrap();
+                            let writer = open_work(&path, &cascade).await;
                             writer
                                 .revise(&thread_card, Author::new("another").unwrap(), "later body")
                                 .await
@@ -951,7 +969,7 @@ async fn a_write_landing_as_the_clock_runs_is_after_the_head_and_refuses_nothing
                             let mut cascade = Cascade::new();
                             cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).unwrap());
                             cascade.push(Layer::defaults(WORK_LIMITS_DEFAULTS_TOML).unwrap());
-                            let writer = WorkGraph::open_at(&path, &cascade).await.unwrap();
+                            let writer = open_work(&path, &cascade).await;
                             writer
                                 .create(
                                     comment_as("worker", "landed as the clock ran", &[]),

@@ -33,9 +33,22 @@ fn work_path(dir: &Path) -> Utf8PathBuf {
 }
 
 async fn open(dir: &Path) -> WorkGraph {
-    WorkGraph::open_at(&work_path(dir), &cascade())
+    let path = work_path(dir);
+    // As every process opens it, so a second handle's write waits its turn.
+    let declared = hylla_config::resolve_storage_write_contention(&cascade()).expect("contention");
+    let budget = hylla_settings::OpenLockBudget::from_declared(&declared).expect("budget");
+    let settings = hylla_settings::SettingsDb::open_with_lock_budget(
+        path.with_file_name("settings.db"),
+        budget,
+    )
+    .await
+    .expect("settings.db");
+    WorkGraph::open_at(&path, &cascade())
         .await
         .expect("open work graph")
+        .with_board_settings(&settings)
+        .await
+        .expect("board settings")
 }
 
 fn columns() -> DeclaredColumns {

@@ -21,7 +21,21 @@ async fn open(data: &Path) -> WorkGraph {
     let mut cascade = Cascade::new();
     cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("shipped definition"));
     let path = Utf8PathBuf::from_path_buf(data.join("work.db")).expect("utf8 path");
-    WorkGraph::open_at(&path, &cascade).await.expect("open")
+    // As every process opens it, so a second handle's write waits its turn.
+    let declared = hylla_config::resolve_storage_write_contention(&cascade).expect("contention");
+    let budget = hylla_settings::OpenLockBudget::from_declared(&declared).expect("budget");
+    let settings = hylla_settings::SettingsDb::open_with_lock_budget(
+        path.with_file_name("settings.db"),
+        budget,
+    )
+    .await
+    .expect("settings.db");
+    WorkGraph::open_at(&path, &cascade)
+        .await
+        .expect("open")
+        .with_board_settings(&settings)
+        .await
+        .expect("board settings")
 }
 
 fn person() -> Author {

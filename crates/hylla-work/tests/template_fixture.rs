@@ -25,6 +25,16 @@ fn serialized(nodes: &[Node], edges: &[Edge]) -> History {
     (nodes, edges)
 }
 
+/// `work` fenced by a settings store of its own, as every process opens it.
+async fn fenced(work: WorkGraph) -> WorkGraph {
+    let settings = hylla_settings::SettingsDb::open_in_memory()
+        .await
+        .expect("settings");
+    work.with_board_settings(&settings)
+        .await
+        .expect("board settings")
+}
+
 async fn history(work: &WorkGraph, scope: &Scope) -> (Vec<Node>, Vec<Edge>) {
     let snapshot = Some(SnapshotPredicate::AtOrAfter(Snapshot::new(0)));
     let nodes = work
@@ -182,12 +192,18 @@ async fn full_size_fixture_write_order_preserves_history_and_recipient_projectio
     let path = |name: &str| Utf8PathBuf::from_path_buf(dir.path().join(name)).expect("utf8 path");
     let baseline_path = path("baseline.db");
     let candidate_path = path("candidate.db");
-    let baseline = WorkGraph::open_at(&baseline_path, &cascade)
-        .await
-        .expect("baseline");
-    let candidate = WorkGraph::open_at(&candidate_path, &cascade)
-        .await
-        .expect("candidate");
+    let baseline = fenced(
+        WorkGraph::open_at(&baseline_path, &cascade)
+            .await
+            .expect("baseline"),
+    )
+    .await;
+    let candidate = fenced(
+        WorkGraph::open_at(&candidate_path, &cascade)
+            .await
+            .expect("candidate"),
+    )
+    .await;
     big_board::copy_template_history(&fixture.templates, &baseline, scope).await;
     baseline
         .storage()
@@ -351,12 +367,18 @@ async fn small_fixture_write_order_preserves_history_and_recipient_projection() 
     let path = |name: &str| Utf8PathBuf::from_path_buf(dir.path().join(name)).expect("utf8 path");
     let baseline_path = path("baseline.db");
     let candidate_path = path("candidate.db");
-    let baseline = WorkGraph::open_at(&baseline_path, &cascade)
-        .await
-        .expect("baseline");
-    let candidate = WorkGraph::open_at(&candidate_path, &cascade)
-        .await
-        .expect("candidate");
+    let baseline = fenced(
+        WorkGraph::open_at(&baseline_path, &cascade)
+            .await
+            .expect("baseline"),
+    )
+    .await;
+    let candidate = fenced(
+        WorkGraph::open_at(&candidate_path, &cascade)
+            .await
+            .expect("candidate"),
+    )
+    .await;
     big_board::copy_template_history(&fixture.templates, &baseline, scope).await;
     baseline
         .storage()
