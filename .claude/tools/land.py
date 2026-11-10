@@ -1148,8 +1148,8 @@ def scope_key(scope: object) -> dict | None:
     return {k: v for k, v in scope.items() if k != "environment"}
 
 
-def light_plan_refusal(sha: str, on_head: list[dict], base_ref: str) -> str | None:
-    """Match both local checkpoints to the current plan, not just familiar tier names."""
+def read_light_plan(base_ref: str) -> tuple[dict, list[str], list[str]] | str:
+    """Keep the selected scope, jobs and tiers together for one landing attempt."""
     root = scratch_root()
     if root is None:
         return "no scratch root is declared, so `gate-plan` has no build dir to run in"
@@ -1183,6 +1183,24 @@ def light_plan_refusal(sha: str, on_head: list[dict], base_ref: str) -> str | No
         jobs = json.loads(job_lines[0][0]) if len(job_lines) == 1 and len(job_lines[0]) == 1 else None
         if not isinstance(jobs, list) or not all(isinstance(j, str) for j in jobs):
             return "gate-plan gave no selected job list"
+    except (ValueError, IndexError):
+        return "gate-plan gave no selected job list"
+    runs = [m.group(1).replace("_", "-") for line in lines
+            if (m := PLAN_RUN.fullmatch(line.strip())) and m.group(2) == "1"]
+    return planned, jobs, runs
+
+
+def light_plan_refusal(sha: str, on_head: list[dict], base_ref: str,
+                       parsed_plan: tuple[dict, list[str], list[str]] | None = None) -> str | None:
+    """Match both local checkpoints to the plan while checking its base afresh."""
+    plan = read_light_plan(base_ref) if parsed_plan is None else parsed_plan
+    if isinstance(plan, str):
+        return plan
+    planned, jobs, runs = plan
+    current_base = commit_of("origin/main")
+    if current_base is None or planned.get("backend_base") != current_base:
+        return "the gate plan base no longer equals origin/main"
+    try:
         common = step("read receipt store", ["git", "rev-parse", "--path-format=absolute",
                                              "--git-common-dir"], REPO).stdout.strip()
         receipt = json.loads((Path(common) / GATE_STAMP_DIR / f"{sha}.changed.json").read_text())
@@ -1192,7 +1210,7 @@ def light_plan_refusal(sha: str, on_head: list[dict], base_ref: str) -> str | No
     if not isinstance(receipt, dict):
         return "ci-job changed receipt is not a JSON object"
     for field, expected in (("schema", 1), ("command", "ci-job changed"), ("head", sha),
-                            ("tree", tree), ("base", commit_of("origin/main")), ("jobs", jobs)):
+                            ("tree", tree), ("base", current_base), ("jobs", jobs)):
         if receipt.get(field) != expected:
             return f"ci-job changed receipt has wrong {field}"
     for field in ("quiet_before", "quiet_after"):
@@ -1207,8 +1225,6 @@ def light_plan_refusal(sha: str, on_head: list[dict], base_ref: str) -> str | No
     if not matching:
         return "no recipe PASS covers the current base and selected scope"
     recorded = {t for p in matching for t in p["tiers"] if isinstance(t, str)}
-    runs = [m.group(1).replace("_", "-") for line in lines
-            if (m := PLAN_RUN.fullmatch(line.strip())) and m.group(2) == "1"]
     missing = [t for t in runs if t not in recorded]
     if missing:
         return (f"the gate's PASS on {sha[:12]} lacks {', '.join(missing)}, which the plan "
@@ -1268,7 +1284,8 @@ def step(name: str, cmd: list[str], cwd: Path, env: dict | None = None,
 
 
 def gate_pass_refusal(sha: str, base_ref: str | None = None,
-                      e2e_waiver: str | None = None) -> str | None:
+                      e2e_waiver: str | None = None,
+                      parsed_plan: tuple[dict, list[str], list[str]] | None = None) -> str | None:
     """A matching tree alone cannot prove that both checkpoints covered this commit's scope."""
     tree = run(["git", "rev-parse", f"{sha}^{{tree}}"], REPO)
     common = run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], REPO)
@@ -1285,7 +1302,8 @@ def gate_pass_refusal(sha: str, base_ref: str | None = None,
     except (OSError, ValueError) as e:
         return f"the gate record {path} cannot be read ({e}); {how}"
     passes = doc.get("passes") if isinstance(doc, dict) else None
-    if not isinstance(doc, dict) or doc.get("schema") != 2 or \
+    if not isinstance(doc, dict) or type(doc.get("schema")) is not int or \
+            doc["schema"] not in (2, 3) or \
             doc.get("tree") != tree.stdout.strip() or not isinstance(passes, list):
         return f"the gate record {path} is not a record of tree {tree.stdout.strip()}; {how}"
     heads = [p.get("head") for p in passes if isinstance(p, dict)]
@@ -1295,7 +1313,7 @@ def gate_pass_refusal(sha: str, base_ref: str | None = None,
     if base_ref is None:
         return "both local receipts need the origin/main base"
     on_head = [p for p in passes if isinstance(p, dict) and p.get("head") == sha]
-    return light_plan_refusal(sha, on_head, base_ref)
+    return light_plan_refusal(sha, on_head, base_ref, parsed_plan)
 
 
 def gate_flakes(sha: str) -> list[str]:
@@ -1539,7 +1557,13 @@ def _pr_land(remote: str, base: str, timeout: float, interval: int,
               "open", file=sys.stderr)
         return 1
     chain = None
-    if why := gate_pass_refusal(sha, f"{remote}/{base}", e2e_waiver):
+    parsed_plan = read_light_plan(f"{remote}/{base}")
+    if isinstance(parsed_plan, str):
+        print(f"REFUSE: {parsed_plan}", file=sys.stderr)
+        return 1
+    checked_tree = step("read checked tree", ["git", "rev-parse", f"{sha}^{{tree}}"],
+                        REPO).stdout.strip()
+    if why := gate_pass_refusal(sha, f"{remote}/{base}", e2e_waiver, parsed_plan):
         print(f"REFUSE: {why}; run the gate recipe and ci-job changed --base origin/main "
               "on this clean HEAD; a chain or waiver cannot replace either receipt",
               file=sys.stderr)
@@ -1562,7 +1586,11 @@ def _pr_land(remote: str, base: str, timeout: float, interval: int,
     require_clean_landing(REPO)
     if commit_of("HEAD") != sha:
         raise Refusal("merge proof changed before push: HEAD moved")
-    if why := gate_pass_refusal(sha, "origin/main"):
+    fresh_tree = step("recheck checked tree", ["git", "rev-parse", "HEAD^{tree}"],
+                      REPO).stdout.strip()
+    if fresh_tree != checked_tree:
+        raise Refusal("merge proof changed before push: tree moved")
+    if why := gate_pass_refusal(sha, "origin/main", parsed_plan=parsed_plan):
         raise Refusal(f"merge proof changed before push: {why}")
     step(f"push the batch branch {batch}",
          ["git", "push", "--no-verify", "--quiet", remote, f"{sha}:refs/heads/{batch}"], REPO,

@@ -93,7 +93,7 @@ pub fn load(root: &Path, tree: &str) -> Result<Option<Stamp>> {
         bail!("{} names tree {}, not {tree}", path.display(), doc["tree"]);
     }
     // Old tier-only records cannot prove the tested scope.
-    if doc["schema"] != 2 {
+    if doc["schema"] != 2 && doc["schema"] != 3 {
         return Ok(None);
     }
     let mut passes = Vec::new();
@@ -129,7 +129,15 @@ pub fn load(root: &Path, tree: &str) -> Result<Option<Stamp>> {
             head: field("head")?,
             gate: field("gate")?,
             tiers,
-            scope: p.get("scope").context("gate-stamp: missing scope")?.clone(),
+            scope: {
+                let mut scope = p.get("scope").context("gate-stamp: missing scope")?.clone();
+                if doc["schema"] == 2 {
+                    if let Some(object) = scope.as_object_mut() {
+                        object.remove("recipe_producer");
+                    }
+                }
+                scope
+            },
             flakes,
         });
     }
@@ -190,6 +198,11 @@ pub fn record_scoped(
              tree id names"
         ),
     }
+    if let Some(producer) = scope.get("recipe_producer") {
+        if *producer != recipe_producer(root)? {
+            bail!("gate-stamp: recipe identity or actual toolchain moved during the run");
+        }
+    }
     let head = ci_job::git(root, &["rev-parse", "HEAD"])?.context("`git rev-parse HEAD` failed")?;
     let tiers: BTreeSet<String> = tiers
         .iter()
@@ -211,7 +224,7 @@ pub fn record_scoped(
         flakes: flakes.to_vec(),
     });
     let doc = serde_json::json!({
-        "schema": 2,
+        "schema": 3,
         "tree": stamp.tree,
         "passes": stamp.passes.iter().map(|p| serde_json::json!({
             "head": p.head,
@@ -243,6 +256,47 @@ pub fn record_scoped(
     Ok(Some(stamp.path))
 }
 
+/// Actual executables matter: tracked pins alone do not identify what ran.
+pub(crate) fn recipe_producer(root: &Path) -> Result<serde_json::Value> {
+    let identity = completion_identity(root)?;
+    let mut tools = serde_json::Map::new();
+    for (program, args) in [
+        ("rustc", vec!["-Vv"]),
+        ("cargo", vec!["-V"]),
+        ("node", vec!["--version"]),
+        ("pnpm", vec!["--version"]),
+        ("python3", vec!["--version"]),
+    ] {
+        let output = std::process::Command::new(program)
+            .args(args)
+            .current_dir(root)
+            .output()
+            .with_context(|| format!("gate-stamp: probing actual {program}"))?;
+        let version = String::from_utf8(output.stdout)?;
+        if !output.status.success() || version.trim().is_empty() {
+            bail!("gate-stamp: actual {program} did not report its version");
+        }
+        tools.insert(program.to_owned(), serde_json::json!(version.trim()));
+    }
+    Ok(serde_json::json!({"identity": identity, "toolchain": tools}))
+}
+
+/// Changed-job reuse requires producer-qualified evidence, not a tier-only cache hit.
+pub(crate) fn qualified_pass<'a>(
+    stamp: &'a Stamp,
+    tier: &str,
+    scope: &serde_json::Value,
+    producer: &serde_json::Value,
+) -> Option<&'a Pass> {
+    stamp.passes.iter().rev().find(|pass| {
+        pass.tiers.contains(tier)
+            && pass.scope == *scope
+            && pass.scope.get("recipe_producer") == Some(producer)
+            && producer["identity"]["tree"].as_str() == Some(stamp.tree.as_str())
+            && producer["identity"]["head"].as_str() == Some(pass.head.as_str())
+    })
+}
+
 /// Cooperative completion evidence is separate from reusable tier-cache stamps.
 pub fn completion_identity(root: &Path) -> Result<serde_json::Value> {
     let tree = clean_tree(root)?.map_err(anyhow::Error::msg)?;
@@ -252,14 +306,30 @@ pub fn completion_identity(root: &Path) -> Result<serde_json::Value> {
     Ok(serde_json::json!({"head": head, "tree": tree, "base": base}))
 }
 
+#[cfg(test)]
 pub fn record_changed(
     root: &Path,
     before: &serde_json::Value,
     scope: &serde_json::Value,
     jobs: &[&str],
 ) -> Result<PathBuf> {
+    record_changed_reusing(root, before, scope, jobs, &[])
+}
+
+pub(crate) fn record_changed_reusing(
+    root: &Path,
+    before: &serde_json::Value,
+    scope: &serde_json::Value,
+    jobs: &[&str],
+    reused: &[serde_json::Value],
+) -> Result<PathBuf> {
     if completion_identity(root)? != *before {
         bail!("changed-job receipt: HEAD, tree or origin/main moved during the run");
+    }
+    if let Some(producer) = scope.get("recipe_producer") {
+        if producer["identity"] != *before || *producer != recipe_producer(root)? {
+            bail!("changed-job receipt: recipe identity or actual toolchain moved during the run");
+        }
     }
     let head = before["head"].as_str().context("receipt has no HEAD")?;
     let parent = dir(root)?;
@@ -270,6 +340,7 @@ pub fn record_changed(
         "schema": 1, "command": "ci-job changed", "head": head,
         "tree": before["tree"], "base": before["base"], "scope": scope,
         "jobs": jobs, "quiet_before": true, "quiet_after": true,
+        "reused": reused,
     });
     std::fs::write(&tmp, serde_json::to_string_pretty(&doc)? + "\n")?;
     std::fs::rename(&tmp, &path)?;
@@ -464,6 +535,51 @@ mod tests {
         doc["passes"][0]["flakes"] = serde_json::json!([1]);
         std::fs::write(&s.path, doc.to_string()).unwrap();
         assert!(load(root, &tree).is_err());
+    }
+
+    #[test]
+    fn qualified_producer_refuses_changed_toolchain_or_head() {
+        let d = repo();
+        let root = d.path();
+        git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        let producer = recipe_producer(root).unwrap();
+        let tree = producer["identity"]["tree"].as_str().unwrap();
+        let scope = serde_json::json!({"recipe_producer": producer});
+        record_scoped(
+            root,
+            tree,
+            "recipe",
+            &tiers(&["frontend-static"]),
+            &scope,
+            &[],
+        )
+        .unwrap()
+        .unwrap();
+        let mut wrong_tools = scope.clone();
+        wrong_tools["recipe_producer"]["toolchain"]["node"] = serde_json::json!("wrong");
+        assert!(
+            record_scoped(
+                root,
+                tree,
+                "recipe",
+                &tiers(&["frontend-static"]),
+                &wrong_tools,
+                &[]
+            )
+            .is_err()
+        );
+        git(root, &["commit", "-q", "--allow-empty", "-m", "new head"]);
+        assert!(
+            record_scoped(
+                root,
+                tree,
+                "recipe",
+                &tiers(&["frontend-static"]),
+                &scope,
+                &[]
+            )
+            .is_err()
+        );
     }
 
     #[test]
