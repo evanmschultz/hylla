@@ -24,6 +24,37 @@ pub const GEN_OPEN: &str = "<!-- HYLLA:GENERATED:tools -->";
 /// Close marker of the protected GENERATED tool block (see [`GEN_OPEN`]).
 pub const GEN_CLOSE: &str = "<!-- HYLLA:/GENERATED:tools -->";
 
+/// The developer's linking rule, worded by him. It opens each board write that names cards,
+/// comments and files, so an agent reads it before anything else the tool says; a link is what
+/// builds the board's graph. It lives in this leaf so every surface that prints these tools —
+/// the served list, the generated docs and this skill, rendered by `hylla-mcp` and by
+/// `hylla-runtime` — takes it from one place.
+pub const LINK_EVERY_REF: &str = "Link every card, comment and file you name: `[label](./ref/<key>)`. To point at one comment, link that comment, not its card.";
+
+/// The board writes whose description opens with [`LINK_EVERY_REF`].
+pub const OPENS_WITH_LINK_RULE: [&str; 6] = [
+    "hylla_card_create",
+    "hylla_card_comment",
+    "hylla_question_ask",
+    "hylla_card_edit",
+    "hylla_card_outcome",
+    "hylla_board_batch",
+];
+
+/// `said` opened with [`LINK_EVERY_REF`] when `tool` is one of the six board writes above, else
+/// `None`. A `said` that already opens with the line is returned unchanged: `hylla-runtime`
+/// renders this skill from a served `tools/list`, whose descriptions already carry it, and the
+/// line must appear once.
+pub fn opened_with_link_rule(tool: &str, said: &str) -> Option<String> {
+    OPENS_WITH_LINK_RULE.contains(&tool).then(|| {
+        if said.starts_with(LINK_EVERY_REF) {
+            said.to_owned()
+        } else {
+            format!("{LINK_EVERY_REF} {said}")
+        }
+    })
+}
+
 /// One tool as the skill names it: the wire name an agent calls, and the one-line summary the
 /// generated block prints. Borrowed so neither caller has to allocate a parallel inventory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,7 +176,15 @@ pub fn render_agent_protocol_skill(tools: &[SkillTool<'_>], harness: SkillHarnes
     out.push('\n');
     for tool in tools {
         // PROTECTED GENERATED LINE — byte-parity with the caller's inventory; do not hand-edit.
-        let _ = writeln!(out, "- `{}` — {}", tool.wire_name, tool.summary);
+        // The six board writes open with the linking line here, so both callers get it.
+        match opened_with_link_rule(tool.wire_name, tool.summary) {
+            Some(opened) => {
+                let _ = writeln!(out, "- `{}` — {opened}", tool.wire_name);
+            }
+            None => {
+                let _ = writeln!(out, "- `{}` — {}", tool.wire_name, tool.summary);
+            }
+        }
     }
     out.push_str(GEN_CLOSE);
     out.push('\n');
@@ -184,6 +223,44 @@ mod tests {
                 "- `hylla_node_full` — a summary"
             ]
         );
+    }
+
+    /// The developer's linking line opens each board write's line in the generated block, word
+    /// for word, exactly once, also when the caller's summary already carries it (a served
+    /// `tools/list`). The line is written out here, not taken from the const, so a change to the
+    /// const reds this test. The control: a tool outside the six keeps its summary as given.
+    #[test]
+    fn every_board_text_write_opens_with_the_link_line_in_the_skill() {
+        const LINE: &str = "Link every card, comment and file you name: `[label](./ref/<key>)`. To point at one comment, link that comment, not its card.";
+        let names = [
+            "hylla_card_create",
+            "hylla_card_comment",
+            "hylla_question_ask",
+            "hylla_card_edit",
+            "hylla_card_outcome",
+            "hylla_board_batch",
+        ];
+        let served = format!("{LINE} a summary");
+        for summary in ["a summary", served.as_str()] {
+            let mut tools: Vec<SkillTool<'_>> = names
+                .iter()
+                .map(|&wire_name| SkillTool { wire_name, summary })
+                .collect();
+            tools.push(tool("hylla_search"));
+            let skill = render_agent_protocol_skill(&tools, SkillHarness::Claude);
+            let mut checked = 0;
+            for name in names {
+                let expected = format!("- `{name}` — {LINE} a summary\n");
+                assert!(skill.contains(&expected), "{name}: {skill}");
+                checked += 1;
+            }
+            assert_eq!(checked, 6);
+            assert_eq!(skill.matches(LINE).count(), 6, "{skill}");
+            assert!(
+                skill.contains("- `hylla_search` — a summary\n"),
+                "a tool outside the six changed: {skill}"
+            );
+        }
     }
 
     /// FAIL-CLOSED: a section drops whole rather than name a tool the spawn lacks. The control is

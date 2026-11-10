@@ -13,7 +13,7 @@ mod real_app;
 
 use std::time::{Duration, Instant};
 
-use real_app::{RealApp, BIN_ENV};
+use real_app::{BIN_ENV, RealApp};
 
 /// A data root holding a `hylla.db` to serve. Used verbatim by hylla-config, so
 /// it never reaches the developer's installed app state.
@@ -43,6 +43,7 @@ if (!internals || typeof internals.invoke !== 'function') {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn real_app_ipc_reports_the_real_corpus() {
+    let _workspace = real_app::WorkspaceGuard::begin("real_app_ipc_reports_the_real_corpus");
     let (Ok(bin), Ok(data_dir)) = (std::env::var(BIN_ENV), std::env::var(DATA_ENV)) else {
         println!("SKIP real_app_ipc_reports_the_real_corpus: set {BIN_ENV} and {DATA_ENV}");
         return;
@@ -116,6 +117,7 @@ const CHAT_ONLY: &[&str] = &[
 /// refusal happens before any command body runs.
 #[tokio::test(flavor = "multi_thread")]
 async fn real_app_refuses_the_in_app_chat_commands() {
+    let _workspace = real_app::WorkspaceGuard::begin("real_app_refuses_the_in_app_chat_commands");
     let (Ok(bin), Ok(data_dir)) = (std::env::var(BIN_ENV), std::env::var(DATA_ENV)) else {
         println!("SKIP real_app_refuses_the_in_app_chat_commands: set {BIN_ENV} and {DATA_ENV}");
         return;

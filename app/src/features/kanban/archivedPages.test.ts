@@ -3,8 +3,8 @@ import { describe, expect, it } from "vitest";
 import {
   type ArchivedRead,
   NOTHING_READ,
-  withPage,
   without,
+  withPage,
 } from "./archivedPages";
 
 function card(n: number): KanbanFreeCard {

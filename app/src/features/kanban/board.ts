@@ -138,10 +138,7 @@ export function layoutBoard(
 export interface Nesting {
   /** Cards drawn inside a parent's tile, so not as tiles of their own. */
   nested: ReadonlySet<string>;
-  /**
-   * Each card's sub-cards drawn inside its tile, in board order. Empty in
-   * the separate view.
-   */
+  /** Each card's sub-cards drawn inside its tile, in board order. */
   inside: ReadonlyMap<string, readonly KanbanFreeCard[]>;
   /** Each card's sub-cards anywhere on the board, for its count by column. */
   children: ReadonlyMap<string, readonly KanbanFreeCard[]>;
@@ -155,8 +152,8 @@ export interface Nesting {
  * hidden); `columns` the columns it draws. A sub-card goes inside its
  * parent's tile while the parent is itself drawn, as a tile or inside one;
  * one whose parent is archived, hidden or filtered out stands in its own
- * column, with a chip naming its parent. With `separate` (DL-665 item 2)
- * every card stands on its own. A stored loop, which no write makes, still
+ * column, with a chip naming its parent. With `separate`, every card also
+ * stands on its own without losing its parent's row. A stored loop still
  * draws every card once. `board` is the whole board, which names parents and
  * counts sub-cards; `order` the cards the view shows, in its order.
  */
@@ -183,7 +180,6 @@ export function nestBoard(
   }
   const nested = new Set<string>();
   const inside = new Map<string, KanbanFreeCard[]>();
-  if (separate) return { nested, inside, children, parents };
   // Where each card lands: inside its parent, as a tile, or nowhere. A card
   // met again while its own place is still being found is in a loop, and
   // lands nowhere for the one asking, so the loop opens at that card.
@@ -209,7 +205,7 @@ export function nestBoard(
   };
   for (const card of order) {
     if (place(card.id) !== "inside" || card.parent === undefined) continue;
-    nested.add(card.id);
+    if (!separate) nested.add(card.id);
     const list = inside.get(card.parent) ?? [];
     list.push(card);
     inside.set(card.parent, list);
@@ -321,9 +317,12 @@ const ENTRY_WHAT: Readonly<Record<KanbanLinkedEntry, LinkedWhat>> = {
  * is called a comment, the word for any of them.
  */
 export function linkTargetWhat(
-  target: { kind: "card" } | { kind: "comment"; entry?: KanbanLinkedEntry },
+  target:
+    | { kind: "card" }
+    | { kind: "missing" }
+    | { kind: "comment"; entry?: KanbanLinkedEntry },
 ): LinkedWhat {
-  if (target.kind === "card") return "card";
+  if (target.kind === "card" || target.kind === "missing") return "card";
   return target.entry === undefined ? "comment" : ENTRY_WHAT[target.entry];
 }
 

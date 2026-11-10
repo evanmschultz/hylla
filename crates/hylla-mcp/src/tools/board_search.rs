@@ -171,8 +171,10 @@ pub struct BoardSearchCardDto {
 /// whether a hidden word is on the board.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct BoardSearchReportDto {
-    /// Cards on the board an agent may read, archived ones included; the
-    /// person's own columns are not counted.
+    /// Cards on the board an agent may read, archived ones included. A card
+    /// whose column, after the person's recorded decisions, is not one the
+    /// board declares open to agents is not counted: the person's private
+    /// columns and any column settings.db does not declare.
     pub on_board: usize,
     /// Left out by `columns`.
     pub not_in_columns: usize,
@@ -187,6 +189,10 @@ pub struct BoardSearchReportDto {
     /// Node ids of text the embedding model's input cap refuses; vector
     /// search cannot reach them.
     pub not_embedded: Vec<String>,
+    /// Node ids of card text a background worker still owes a first vector;
+    /// a pure vector query cannot reach them until it runs.
+    #[serde(default)]
+    pub pending_embedding: Vec<String>,
     /// Vector hits on nodes written after this read, left out.
     pub newer_than_view: usize,
     /// Node ids of text that changed while this search embedded it: ranked
@@ -282,6 +288,10 @@ pub(crate) enum BoardSearchToolError {
     /// No work graph is wired.
     #[error("`{TOOL}` unavailable: no work.db configured on this server")]
     WorkNotConfigured,
+    /// No settings.db is wired, so no column is declared and the search cannot
+    /// say which cards are the person's.
+    #[error("`{TOOL}` unavailable: no settings.db configured, so no column is declared")]
+    SettingsNotConfigured,
     /// The serve is pinned to a card; the board is the orchestrator's.
     #[error("`{TOOL}` is orchestrator-only; this serve is pinned to card `{pinned}`")]
     OrchOnly { pinned: String },
@@ -319,6 +329,7 @@ impl BoardSearchToolError {
         use BoardSearchRefusal as R;
         match self {
             Self::WorkNotConfigured => "work-not-configured",
+            Self::SettingsNotConfigured => "settings-not-configured",
             Self::OrchOnly { .. } => "settings-admin-forbidden",
             Self::LostRace => "work-graph-failed",
             Self::ReadCannotComplete => "read-cannot-complete",
@@ -383,6 +394,7 @@ impl BoardSearchToolError {
     fn is_internal(&self) -> bool {
         match self {
             Self::WorkNotConfigured
+            | Self::SettingsNotConfigured
             | Self::Settings(_)
             | Self::ServeIndexFailed { .. }
             | Self::LostRace
@@ -516,6 +528,12 @@ fn output(page: BoardSearchAnswer) -> BoardSearchOutput {
                 .iter()
                 .map(ToString::to_string)
                 .collect(),
+            pending_embedding: page
+                .filtered
+                .pending_embedding
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
             newer_than_view: page.filtered.newer_than_view,
             changed_while_embedding: page
                 .filtered
@@ -591,9 +609,14 @@ impl HyllaServer {
     }
 
     /// The modes this serve offers now, as the shared board search decides
-    /// them. A setting that cannot be read offers what needs none.
+    /// them. A setting that cannot be read offers what needs none. A serve
+    /// with no settings.db offers none: every search it runs refuses, and a
+    /// mode it lists would tell a caller a search can work.
     async fn offered_board_search_modes(&self) -> Vec<BoardSearchMode> {
-        let setting = hylla_work::board_search_setting(self.settings_db().ok())
+        let Ok(db) = self.settings_db() else {
+            return Vec::new();
+        };
+        let setting = hylla_work::board_search_setting(Some(db))
             .await
             .ok()
             .flatten();
@@ -603,8 +626,8 @@ impl HyllaServer {
             .collect()
     }
 
-    /// Runs the shared board search. No settings.db on this serve offers
-    /// keyword search alone.
+    /// Runs the shared board search. A serve with no settings.db refuses: it
+    /// cannot say which columns are the person's.
     pub(crate) async fn run_board_search(
         &self,
         params: BoardSearchParams,
@@ -625,21 +648,22 @@ impl HyllaServer {
             limit: params.limit,
             cursor: params.cursor,
         };
-        // The person's own columns are not an agent's to search: their cards
-        // are neither returned nor counted (DL-574 item 3).
-        let withheld = match self.settings_db().ok() {
-            Some(db) => hylla_work::board_columns(db)
-                .await
-                .map_err(BoardSearchRefusal::from)?
-                .private(),
-            None => std::collections::BTreeSet::new(),
-        };
+        // Only the columns declared open are an agent's to search: the
+        // person's own, and any column settings.db does not declare, have
+        // their cards neither returned nor counted (DL-574 item 3).
+        let db = self
+            .settings_db()
+            .map_err(|_| BoardSearchToolError::SettingsNotConfigured)?;
+        let open = hylla_work::board_columns(db)
+            .await
+            .map_err(BoardSearchRefusal::from)?
+            .public();
         let page = hylla_work::search_board_withholding(
             work,
-            self.settings_db().ok(),
+            Some(db),
             self.board_cascade(),
             request,
-            withheld,
+            Some(open),
         )
         .await
         .map_err(|e| self.naming_unreadable(e))
@@ -748,6 +772,13 @@ fn narrow_modes(tool: &mut rmcp::model::Tool, modes: &[BoardSearchMode]) {
                     .and_then(serde_json::Value::as_str)
                     .is_some_and(keep)
             });
+            // JSON Schema refuses an empty `oneOf`, and a client may then drop
+            // the whole tool list. An empty `enum` is valid and offers nothing.
+            let none_left = arms.is_empty();
+            if none_left && let Some(object) = schema.as_object_mut() {
+                object.remove("oneOf");
+                object.insert("enum".to_owned(), serde_json::json!([]));
+            }
             return true;
         }
         let mut found = false;
@@ -768,7 +799,15 @@ fn narrow_modes(tool: &mut rmcp::model::Tool, modes: &[BoardSearchMode]) {
         "board search mode schema must declare choices"
     );
     tool.input_schema = std::sync::Arc::new(schema);
-    if modes.len() < ALL_MODES.len() {
+    if modes.is_empty() {
+        let said = tool.description.as_deref().unwrap_or_default();
+        tool.description = Some(
+            format!(
+                "{said} This serve has no settings.db, so no search mode is offered and every search refuses (settings-not-configured)."
+            )
+            .into(),
+        );
+    } else if modes.len() < ALL_MODES.len() {
         let said = tool.description.as_deref().unwrap_or_default();
         tool.description = Some(
             format!(
@@ -943,59 +982,114 @@ mod tests {
         assert_eq!(out.modes, vec![BoardSearchMode::Keyword]);
     }
 
+    /// The served `hylla_board_search` tool after narrowing on `server`, as
+    /// its mode names and its description.
+    async fn advertised(server: &HyllaServer) -> (Vec<String>, String) {
+        let mut tools = server.visible_router_tools();
+        server.advertise_board_search_modes(&mut tools).await;
+        let tool = tools
+            .iter()
+            .find(|t| t.name.as_ref() == TOOL)
+            .expect("served");
+        let schema = serde_json::to_value(&*tool.input_schema).expect("schema");
+        (
+            schema_modes(&schema["properties"]["mode"]),
+            tool.description.as_deref().unwrap_or_default().to_owned(),
+        )
+    }
+
     /// With embeddings off, vector and mixed are refused naming the setting,
     /// and the served schema offers keyword alone.
     #[tokio::test]
     async fn embeddings_off_refuses_vector_and_mixed_and_advertises_keyword_only() {
-        for settings in [Some(seeded().await), None] {
-            let dir = tempfile::tempdir().expect("tempdir");
-            let server = server(&dir, settings).await;
-            for (mode, query) in [
-                (BoardSearchMode::Vector, Some("heron")),
-                (BoardSearchMode::Mixed, Some("heron")),
-                (BoardSearchMode::Vector, None),
-                (BoardSearchMode::Mixed, None),
-            ] {
-                let err = server
-                    .run_board_search(BoardSearchParams {
-                        query: query.map(str::to_owned),
-                        mode: Some(mode),
-                        ..BoardSearchParams::default()
-                    })
-                    .await
-                    .expect_err("refused");
-                assert!(
-                    matches!(
-                        err,
-                        BoardSearchToolError::Search(BoardSearchRefusal::EmbeddingsOff { .. })
-                    ),
-                    "{err:?}"
-                );
-                let wire = rmcp::ErrorData::from(err);
-                let data = wire.data.expect("data");
-                assert_eq!(data["hylla_error"], "board-embeddings-off");
-                assert_eq!(data["setting"], BOARD_SEARCH_KEY);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let server = server(&dir, Some(seeded().await)).await;
+        for (mode, query) in [
+            (BoardSearchMode::Vector, Some("heron")),
+            (BoardSearchMode::Mixed, Some("heron")),
+            (BoardSearchMode::Vector, None),
+            (BoardSearchMode::Mixed, None),
+            (BoardSearchMode::Keyword, Some("heron")),
+        ] {
+            let found = server
+                .run_board_search(BoardSearchParams {
+                    query: query.map(str::to_owned),
+                    mode: Some(mode),
+                    ..BoardSearchParams::default()
+                })
+                .await;
+            if mode == BoardSearchMode::Keyword {
+                found.expect("keyword search needs no embeddings");
+                continue;
             }
-            let mut tools = server.visible_router_tools();
-            server.advertise_board_search_modes(&mut tools).await;
-            let tool = tools
-                .iter()
-                .find(|t| t.name.as_ref() == TOOL)
-                .expect("served");
-            let schema = serde_json::to_value(&*tool.input_schema).expect("schema");
-            assert_eq!(
-                schema_modes(&schema["properties"]["mode"]),
-                vec!["keyword"],
-                "{schema}"
-            );
+            let err = found.expect_err("refused");
             assert!(
-                tool.description
-                    .as_deref()
-                    .is_some_and(|d| d.contains("only keyword search")),
-                "{:?}",
-                tool.description
+                matches!(
+                    err,
+                    BoardSearchToolError::Search(BoardSearchRefusal::EmbeddingsOff { .. })
+                ),
+                "{err:?}"
             );
+            let wire = rmcp::ErrorData::from(err);
+            let data = wire.data.expect("data");
+            assert_eq!(data["hylla_error"], "board-embeddings-off");
+            assert_eq!(data["setting"], BOARD_SEARCH_KEY);
         }
+        let (modes, description) = advertised(&server).await;
+        assert_eq!(modes, vec!["keyword"]);
+        assert!(
+            description.contains("only keyword search"),
+            "{description:?}"
+        );
+    }
+
+    /// A serve with no settings.db refuses every search, keyword too, since
+    /// it cannot say which columns are the person's. So it offers no mode:
+    /// one it listed would tell a caller a search can work. The schema it
+    /// serves stays valid JSON Schema, so a client keeps the tool list.
+    #[tokio::test]
+    async fn no_settings_db_refuses_every_search_and_advertises_no_mode() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let server = server(&dir, None).await;
+        for mode in [
+            None,
+            Some(BoardSearchMode::Keyword),
+            Some(BoardSearchMode::Vector),
+            Some(BoardSearchMode::Mixed),
+        ] {
+            let err = server
+                .run_board_search(BoardSearchParams {
+                    query: Some("heron".to_owned()),
+                    mode,
+                    ..BoardSearchParams::default()
+                })
+                .await
+                .expect_err("a serve with no settings.db must refuse");
+            assert!(
+                matches!(err, BoardSearchToolError::SettingsNotConfigured),
+                "{mode:?}: {err:?}"
+            );
+            let data = rmcp::ErrorData::from(err).data.expect("data");
+            assert_eq!(data["hylla_error"], "settings-not-configured");
+        }
+        let (modes, description) = advertised(&server).await;
+        assert!(modes.is_empty(), "no mode may be offered: {modes:?}");
+        assert!(
+            description.contains("settings-not-configured")
+                && !description.contains("only keyword search"),
+            "{description:?}"
+        );
+        let mut tools = server.visible_router_tools();
+        server.advertise_board_search_modes(&mut tools).await;
+        let tool = tools
+            .iter()
+            .find(|t| t.name.as_ref() == TOOL)
+            .expect("served");
+        let schema = serde_json::to_value(&*tool.input_schema).expect("schema");
+        assert!(
+            !schema.to_string().contains("\"oneOf\":[]"),
+            "an empty oneOf is not valid JSON Schema: {schema}"
+        );
     }
 
     /// The unnarrowed schema lists all three modes, so the narrowing above is
@@ -1013,6 +1107,30 @@ mod tests {
             vec!["keyword", "vector", "mixed"],
             "{schema}"
         );
+    }
+
+    #[tokio::test]
+    async fn enabled_setting_with_a_missing_model_advertises_keyword_only() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = seeded().await;
+        db.setting_set(
+            BOARD_SEARCH_KEY,
+            &serde_json::json!({
+                "embeddings": true, "embedding_model": "missing",
+                "similarity_threshold": 0.3, "keyword_weight": 1.0, "vector_weight": 1.0
+            }),
+        )
+        .await
+        .expect("setting");
+        let server = server(&dir, Some(db)).await;
+        let mut tools = server.visible_router_tools();
+        server.advertise_board_search_modes(&mut tools).await;
+        let tool = tools
+            .iter()
+            .find(|tool| tool.name.as_ref() == TOOL)
+            .expect("served");
+        let schema = serde_json::to_value(&*tool.input_schema).expect("schema");
+        assert_eq!(schema_modes(&schema["properties"]["mode"]), ["keyword"]);
     }
 
     #[tokio::test]

@@ -247,6 +247,11 @@ describe.skipIf(WEBDRIVER === undefined || KEY === undefined)(
             wd.find('[data-testid="kanban-search-open"]'),
           ),
         );
+        await wd.click(
+          await wd.until("sort and filter", () =>
+            wd.find('[data-testid="kanban-filters-toggle"]'),
+          ),
+        );
         const mode = await wd.until("the Search by control", () =>
           wd.find('[data-testid="kanban-search-mode"]'),
         );
@@ -262,6 +267,18 @@ describe.skipIf(WEBDRIVER === undefined || KEY === undefined)(
               ? wd.find("[data-realapp-mode]")
               : null,
           ),
+        );
+        await wd.click(
+          await wd.until("close options", () =>
+            wd.find(
+              '[data-testid="kanban-options-dialog"] [data-slot="dialog-close"]',
+            ),
+          ),
+        );
+        await wd.until("options closed", async () =>
+          (await wd.find('[data-testid="kanban-options-dialog"]')) === null
+            ? true
+            : null,
         );
         const box = (await wd.find('[data-testid="kanban-search"]')) as string;
         await wd.click(box);

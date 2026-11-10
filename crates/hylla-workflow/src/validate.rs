@@ -5,14 +5,15 @@
 //! records (never a string-matched blob) so a FE/MCP editor can pin each error
 //! to its location. Enforced classes: id-uniqueness, edge-endpoint resolution,
 //! acyclicity *outside loop bodies*, selector resolution, mandatory
-//! `max_iterations` on loops, nesting depth ≤ [`MAX_NESTING`], and no blank
-//! half in an agent step's prompt key.
+//! `max_iterations` on loops, nesting depth ≤ [`MAX_NESTING`], no blank
+//! half in an agent step's prompt key, a bounded command step, and a selector on
+//! a command step naming only a result field.
 
 use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
 
-use crate::def::{Edge, Gate, GateExpiry, Graph, Node, WorkflowDefinition};
+use crate::def::{COMMAND_RESULT_FIELDS, Edge, Gate, GateExpiry, Graph, Node, WorkflowDefinition};
 use crate::engine::effective_edges;
 use crate::selector::resolves;
 
@@ -91,6 +92,20 @@ pub enum ValidationCode {
     /// declaration could only panic or silently wrap to zero attempts. No lower
     /// ceiling is compiled in; how many retries is the definition's to say.
     ForEachRetryOverflow,
+    /// A `command` step names a blank saved command.
+    CommandBlank,
+    /// A `command` step declares no `timeout_ms`: a hung program would hold
+    /// its run open with no bound.
+    CommandTimeoutMissing,
+    /// A `command` step declares `timeout_ms = 0`: it would time out before
+    /// it started.
+    CommandTimeoutZero,
+    /// A `command` step's `retry` declares more retries than an attempt count
+    /// can hold.
+    CommandRetryOverflow,
+    /// A selector on a `command` step narrows to a field its result does not
+    /// carry, so it would read `null` at run time instead of the value meant.
+    SelectorFieldNotCommandResult,
     /// A gate declares no (or a blank) `recipient` — nobody could answer it.
     GateRecipientMissing,
     /// A gate declares no `timeout_ms` — an unanswered gate would hold its run
@@ -417,10 +432,74 @@ fn walk<'a>(
                             sel.step, rep
                         ),
                     });
+                } else if let Some(Node::Command { .. }) = find_in_scope(&sel.step, scope)
+                    && let Some(field) = sel.field.as_deref()
+                    && !COMMAND_RESULT_FIELDS.contains(&field)
+                {
+                    errs.push(ValidationError {
+                        code: ValidationCode::SelectorFieldNotCommandResult,
+                        path: format!("{npath}/inputs/{name}"),
+                        message: format!(
+                            "selector reads field {field:?} of command step {:?}, whose result \
+                             carries only {}",
+                            sel.step,
+                            COMMAND_RESULT_FIELDS.join(", ")
+                        ),
+                    });
                 }
             }
         }
         match n {
+            Node::Command {
+                command,
+                timeout_ms,
+                retry,
+                ..
+            } => {
+                let mut refuse = |code, field: &str, message: String| {
+                    errs.push(ValidationError {
+                        code,
+                        path: format!("{npath}/{field}"),
+                        message,
+                    })
+                };
+                if command.trim().is_empty() {
+                    refuse(
+                        ValidationCode::CommandBlank,
+                        "command",
+                        format!("command step {:?} names a blank saved command", n.id()),
+                    );
+                }
+                match timeout_ms {
+                    None => refuse(
+                        ValidationCode::CommandTimeoutMissing,
+                        "timeout_ms",
+                        format!("command step {:?} declares no timeout_ms", n.id()),
+                    ),
+                    Some(0) => refuse(
+                        ValidationCode::CommandTimeoutZero,
+                        "timeout_ms",
+                        format!(
+                            "command step {:?} declares timeout_ms = 0; it must be ≥1",
+                            n.id()
+                        ),
+                    ),
+                    Some(_) => {}
+                }
+                if let Some(retry) = retry.filter(|r| r.max_attempts().is_none()) {
+                    refuse(
+                        ValidationCode::CommandRetryOverflow,
+                        "retry/max_retries",
+                        format!(
+                            "command step {:?} declares max_retries {}; one attempt plus that \
+                             many retries does not fit the attempt count (at most {})",
+                            n.id(),
+                            retry.max_retries,
+                            u32::MAX - 1
+                        ),
+                    );
+                }
+            }
             Node::Agent {
                 prompt,
                 gate,
@@ -686,6 +765,15 @@ fn check_gate(gated: &str, gate: &Gate, g: &Graph, npath: &str, errs: &mut Vec<V
             ),
         );
     }
+}
+
+/// The node `step` names in lexical scope, innermost first — the same binding
+/// selector resolution uses.
+fn find_in_scope<'a>(step: &str, scope: &[&'a Graph]) -> Option<&'a Node> {
+    scope
+        .iter()
+        .rev()
+        .find_map(|g| g.nodes.iter().find(|n| n.id() == step))
 }
 
 /// Edge-backed-selector check. `step` (already known to resolve lexically) is
@@ -1057,6 +1145,123 @@ mod tests {
         assert_eq!(codes(&errs), vec![ValidationCode::ForEachRetryOverflow]);
         assert_eq!(errs[0].path, "graph/nodes/a/for_each/retry/max_retries");
         assert!(errs[0].message.contains("\"a\""), "{}", errs[0].message);
+    }
+
+    fn command(id: &str, timeout_ms: Option<u64>, retry: Option<crate::ItemRetry>) -> Node {
+        Node::Command {
+            id: id.into(),
+            command: "saved-check".into(),
+            inputs: Inputs::new(),
+            timeout_ms,
+            retry,
+        }
+    }
+
+    /// A conditional reading `field` off command step `cmd`, ordered after it.
+    fn reads_command(field: &str) -> WorkflowDefinition {
+        def(Graph {
+            nodes: vec![
+                command("cmd", Some(1000), None),
+                Node::Conditional {
+                    id: "branch".into(),
+                    inputs: BTreeMap::from([(
+                        "p".into(),
+                        Selector {
+                            step: "cmd".into(),
+                            field: Some(field.into()),
+                        },
+                    )]),
+                    arms: vec![Arm {
+                        predicate: None,
+                        hook_kind: None,
+                        body: Graph {
+                            nodes: vec![],
+                            edges: vec![],
+                        },
+                    }],
+                },
+            ],
+            edges: vec![Edge {
+                from: "cmd".into(),
+                to: "branch".into(),
+            }],
+        })
+    }
+
+    /// A selector on a command step naming a field the result does not carry is
+    /// refused when the definition is checked, naming the step and the field;
+    /// every result field is the control that passes.
+    #[test]
+    fn a_selector_typo_on_a_command_step_is_refused_by_name() {
+        for field in crate::COMMAND_RESULT_FIELDS {
+            assert_eq!(validate(&reads_command(field)), Ok(()), "{field}");
+        }
+        let errs = validate(&reads_command("pased")).unwrap_err();
+        assert_eq!(
+            codes(&errs),
+            vec![ValidationCode::SelectorFieldNotCommandResult]
+        );
+        assert_eq!(errs[0].path, "graph/nodes/branch/inputs/p");
+        assert!(errs[0].message.contains("\"cmd\""), "{}", errs[0].message);
+        assert!(errs[0].message.contains("\"pased\""), "{}", errs[0].message);
+    }
+
+    /// A command step's timeout is mandatory and positive, its retry count must
+    /// fit the attempt counter, and its saved-command id is not blank.
+    #[test]
+    fn command_step_fields_are_refused_by_name() {
+        assert_eq!(
+            validate(&def(Graph {
+                nodes: vec![command("c", Some(1), None)],
+                edges: vec![],
+            })),
+            Ok(())
+        );
+        let cases = [
+            (
+                command("c", None, None),
+                ValidationCode::CommandTimeoutMissing,
+                "timeout_ms",
+            ),
+            (
+                command("c", Some(0), None),
+                ValidationCode::CommandTimeoutZero,
+                "timeout_ms",
+            ),
+            (
+                command(
+                    "c",
+                    Some(1),
+                    Some(crate::ItemRetry {
+                        max_retries: u32::MAX,
+                        on_exhausted: crate::ItemExhausted::Release,
+                    }),
+                ),
+                ValidationCode::CommandRetryOverflow,
+                "retry/max_retries",
+            ),
+            (
+                Node::Command {
+                    id: "c".into(),
+                    command: "  ".into(),
+                    inputs: Inputs::new(),
+                    timeout_ms: Some(1),
+                    retry: None,
+                },
+                ValidationCode::CommandBlank,
+                "command",
+            ),
+        ];
+        for (node, code, field) in cases {
+            let errs = validate(&def(Graph {
+                nodes: vec![node],
+                edges: vec![],
+            }))
+            .unwrap_err();
+            assert_eq!(codes(&errs), vec![code], "{field}");
+            assert_eq!(errs[0].path, format!("graph/nodes/c/{field}"));
+            assert!(errs[0].message.contains("\"c\""), "{}", errs[0].message);
+        }
     }
 
     fn def(graph: Graph) -> WorkflowDefinition {

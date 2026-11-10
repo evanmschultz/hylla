@@ -168,6 +168,21 @@ impl GitRepo {
         }
     }
 
+    /// Commits exactly `files` of text onto `main` and checks them out with an
+    /// index, so the tree is clean: an ingest needs no dirty override, and a
+    /// session pool may keep its servers warm across commits.
+    ///
+    /// # Panics
+    /// When any write fails.
+    pub fn commit_checked_out(&self, files: &[(&str, &str)]) {
+        let files: Vec<(&str, &[u8])> = files
+            .iter()
+            .map(|(path, body)| (*path, body.as_bytes()))
+            .collect();
+        self.commit("main", None, &files);
+        self.checkout("main", &files);
+    }
+
     /// Writes the index so it holds exactly `files`, without a commit.
     ///
     /// # Panics

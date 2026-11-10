@@ -188,7 +188,8 @@ impl Rig {
             .expect("corrupt row");
     }
 
-    /// A serve pinned to one card, over the same store.
+    /// A serve pinned to one card, over the same stores: a board read refuses
+    /// without settings.db.
     async fn pinned_to(&self, card: &str) -> HyllaServer {
         let work =
             WorkGraph::from_storage(Arc::clone(&self.faulty) as Arc<dyn hylla_storage::Storage>)
@@ -197,8 +198,12 @@ impl Rig {
         let corpus = hylla_storage_sqlite::SqliteStorage::open_in_memory()
             .await
             .expect("corpus");
+        let settings = hylla_settings::SettingsDb::open(&self.settings_path)
+            .await
+            .expect("settings connection");
         HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(corpus))
             .with_notify(hylla_config::NotifyConfig::Disabled)
+            .with_settings(settings)
             .with_work(work)
             .with_card_pin(
                 CardPin::from_optional_parts(Some(card.into()), Some("agent-a".into()))

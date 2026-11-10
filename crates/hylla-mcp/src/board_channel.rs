@@ -97,17 +97,6 @@ impl BoardChannel {
         self.card.as_deref()
     }
 
-    /// How to read the rest of a card's thread: a pinned serve reads only its
-    /// own card, and a policy may keep the orchestrator's board read without
-    /// its card read.
-    fn read_hint(&self) -> &'static str {
-        if self.card.is_some() {
-            "hylla_card_get"
-        } else {
-            "hylla_card_get with the event's card_id, or hylla_board_get with card_ids"
-        }
-    }
-
     /// What to do with a line naming next work: nothing a serve cannot call.
     fn queue_hint(&self, offers_queue: bool) -> &'static str {
         if self.card.is_none() && offers_queue {
@@ -117,17 +106,33 @@ impl BoardChannel {
         }
     }
 
-    /// What Claude is told about the events when the server connects.
-    /// `offers_queue` says whether this serve's scope allows the queue's read.
-    pub(crate) fn instructions(&self, offers_queue: bool) -> String {
-        format!(
+    /// Instructions name only capabilities this caller can use.
+    pub(crate) fn instructions(&self, tools: &[rmcp::model::Tool]) -> String {
+        let has = |name: &str| tools.iter().any(|tool| tool.name.as_ref() == name);
+        let mut text = String::from(
             "Board events arrive as <channel kind=\"card|comment|board_change|answer|follow_up|question\" card_id=… item_id=…>.\n\
-             Each one is a board item addressed to you, carried in full.\n\
-             Read the rest of the card's thread with {}.\n\
-             After reading one, call hylla_card_ack with card_key set to its card_id, and its item_id.{}",
-            self.read_hint(),
-            self.queue_hint(offers_queue)
-        )
+             Each event carries the addressed item's text, not the whole card thread or linked files. No re-read is needed to consume that text. Fetch card, related-entry or link context only when needed.",
+        );
+        if has("hylla_board_entry_get") {
+            text.push_str(" Read one related entry with hylla_board_entry_get and its node id.");
+        }
+        if has("hylla_card_get") {
+            text.push_str(" Read card context with hylla_card_get and the event's card_id.");
+        } else if has("hylla_board_get") && self.card.is_none() {
+            text.push_str(" Read card context with hylla_board_get and card_ids.");
+        }
+        if has("hylla_card_ack_batch") {
+            text.push_str("\nAt the end of the turn, acknowledge all items actually read in one hylla_card_ack_batch call: items [{card_key: event.card_id, item_id: event.item_id}, …].");
+            if has("hylla_card_ack") {
+                text.push_str(" Use hylla_card_ack for a single item if needed.");
+            }
+        } else if has("hylla_card_ack") {
+            text.push_str("\nAt the end of the turn, acknowledge each item actually read with hylla_card_ack: card_key is the event's card_id, item_id is its item_id.");
+        } else {
+            text.push_str("\nReceipt tools are unavailable in this serve. Report this configuration gap; unacknowledged items can be delivered again.");
+        }
+        text.push_str(self.queue_hint(has("hylla_board_next")));
+        text
     }
 }
 
@@ -223,9 +228,42 @@ pub enum BoardChannelError {
         plain_cause(.0)
     )]
     Send(ServiceError),
+    /// A failed send must not hide a failure to record the successful prefix. Both causes are
+    /// boxed so this rare pair keeps every `Result` carrying the error small.
+    #[error(
+        "board channel could not send an event: {}; it also could not record delivered events in \
+         work.db: {}; the serve ends so the session can reconnect (/mcp)",
+        plain_cause(.send),
+        one_line(.receipt)
+    )]
+    SendAndReceipt {
+        send: Box<ServiceError>,
+        receipt: Box<WorkError>,
+    },
     /// The channel is on but this serve holds no work graph to watch.
     #[error("board channel is on, but this serve has no work.db to watch")]
     NoWorkGraph,
+    /// The channel is on but this serve has no `settings.db`, so it cannot say
+    /// which columns are the person's alone. It refuses rather than send lines
+    /// from every card.
+    #[error(
+        "board channel refused (settings-not-configured): this serve has no settings.db, so it \
+         cannot tell which columns are private; start the serve with its settings.db"
+    )]
+    SettingsNotConfigured,
+}
+
+impl BoardChannelError {
+    /// The stable code a caller branches on, matching the tools' code for the
+    /// same cause. Only a refusal has one; the other variants end the serve
+    /// with their cause.
+    #[must_use]
+    pub fn code(&self) -> Option<&'static str> {
+        match self {
+            Self::SettingsNotConfigured => Some("settings-not-configured"),
+            Self::Work(_) | Self::Settings(_) | Self::Send(_) | Self::NoWorkGraph => None,
+        }
+    }
 }
 
 impl From<WorkError> for BoardChannelError {
@@ -367,22 +405,23 @@ fn followed(head: &WorkHead, question: &NodeId) -> Result<Option<WorkNode>, Work
 
 /// What one scan found waiting for the channel's author, who goes by every
 /// name in `names`: its current name and each alias of it (DL-438 item 5).
-/// Nothing on a card in a column that is the person's alone (`private`) goes
-/// out (DL-574 item 3), whoever it names, save the one line saying the card
+/// Nothing on a card in a column `sight` does not show an agent goes out
+/// (DL-574 item 3), whoever it names, save the one line saying the card
 /// went in; that line shows the card by its key alone, since its title may
-/// have changed inside. A card is in the column `decided` leaves it in: the
-/// person's decision takes effect when it is recorded, before the board holds it.
+/// have changed inside. A `sight` read from the declared columns hides a card
+/// in a column the board does not declare too, as one in the person's own. A
+/// card is in the column `decided` leaves it in: the person's decision takes
+/// effect when it is recorded, before the board holds it.
 pub(crate) async fn due_events(
     head: &mut WorkHead,
     channel: &BoardChannel,
     names: &[String],
     sent: &HashSet<NodeId>,
-    private: &BTreeSet<String>,
+    sight: &Sight,
     decided: &DecisionsAhead,
 ) -> Result<Vec<ChannelEvent>, WorkError> {
-    let pending = due_items(head, channel, names, sent, private, decided)?;
+    let pending = due_items(head, channel, names, sent, sight, decided)?;
     // Question text has the same reader authority as the channel that carries it.
-    let sight = Sight::new(Reader::Agent, private.clone());
     let mut pairs = Vec::new();
     for due in &pending {
         match due.item.kind {
@@ -399,13 +438,13 @@ pub(crate) async fn due_events(
             _ => {}
         }
     }
-    head.prepare_question_words(&sight, &pairs).await?;
+    head.prepare_question_words(sight, &pairs).await?;
     let mut events = Vec::new();
     for due in pending {
         events.push(
             event(
                 head,
-                &sight,
+                sight,
                 &due.item,
                 &due.said,
                 &due.card,
@@ -441,15 +480,15 @@ fn due_items(
     channel: &BoardChannel,
     names: &[String],
     sent: &HashSet<NodeId>,
-    private: &BTreeSet<String>,
+    sight: &Sight,
     decided: &DecisionsAhead,
 ) -> Result<Vec<DueItem>, WorkError> {
     let me = |name: &str| names.iter().any(|n| n == name);
     let mut pending = Vec::new();
     let hidden_in = |card: &NodeId, holds: Option<&str>| {
-        decided
-            .column_of(card, holds)
-            .is_some_and(|column| private.contains(column))
+        !sight.sees_place(hylla_work::Place::Card {
+            column: decided.column_of(card, holds),
+        })
     };
     for (item, card_id, card_key) in addressed_items(head, channel, names, sent)? {
         let card = head.node(&card_id)?;
@@ -679,12 +718,15 @@ pub(crate) fn unreceived_items(
 ) -> Result<hylla_work::Observed<Vec<hylla_work::UnreceivedItem>>, WorkError> {
     let channel = BoardChannel::new(Duration::ZERO, who.clone(), None);
     let mut items = Vec::new();
+    // This open sight only gathers candidates. Nothing leaves here unchecked:
+    // each item passes the caller's `sight` below, which the queue tools read
+    // from settings.db and refuse to build without one.
     let mut due = due_items(
         head,
         &channel,
         names,
         &HashSet::new(),
-        &BTreeSet::new(),
+        &Sight::new(Reader::Agent, BTreeSet::new()),
         &DecisionsAhead::default(),
     )?;
     // The order a channel sends in: new before sent again, then oldest first.
@@ -957,7 +999,7 @@ pub(crate) struct Watcher {
     work: Arc<WorkGraph>,
     /// Where the columns are declared, read at each look so a column made
     /// the person's alone holds back what is on its cards from the next one.
-    /// A serve with no `settings.db` declares no columns, so none is private.
+    /// With none, a poll refuses: nothing then says which columns are private.
     settings: Option<hylla_settings::SettingsDb>,
     /// The write the last scan read up to; `None` before the first, so the
     /// first poll reads the board whatever was written while no one watched.
@@ -1199,23 +1241,24 @@ impl Watcher {
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = ()>,
     {
+        // A serve with no settings.db cannot say which columns are the
+        // person's alone, so it reads nothing and sends nothing. The error
+        // ends the serve, so the refusal is loud and no line goes out.
+        let Some(settings) = self.settings.clone() else {
+            return Err(BoardChannelError::SettingsNotConfigured);
+        };
         // Sample before reading. A commit during any read then invalidates the
         // next tick, rather than being mistaken for state already processed.
         // The whole-file sample is the cheap test. Only when it moved does the
         // tick read the rows a scan depends on, so a session's heartbeat, which
         // moves it on every serve, costs a few small rows and no board read.
-        let (settings_token, rows) = match &self.settings {
-            Some(settings) => {
-                let token = settings.change_token().await?;
-                let rows = if Some(token) == self.eligibility_checked {
-                    None
-                } else {
-                    Some(settings.board_delivery_token().await?)
-                };
-                (Some(token), rows)
-            }
-            None => (None, None),
+        let token = settings.change_token().await?;
+        let rows = if Some(token) == self.eligibility_checked {
+            None
+        } else {
+            Some(settings.board_delivery_token().await?)
         };
+        let settings_token = Some(token);
         let work_token = self.work.data_version().await?;
         after_sample().await;
         let settings_same = settings_token == self.eligibility_checked
@@ -1248,21 +1291,16 @@ impl Watcher {
         let head_started = std::time::Instant::now();
         let initial = self.view.is_none();
         #[cfg(test)]
-        if self.settings.is_some() {
+        {
             self.read_calls.columns += 1;
         }
-        let (private, names) = match &self.settings {
-            Some(db) => (
-                hylla_work::board_columns(db).await?.private(),
-                db.board_names()
-                    .await?
-                    .all_names_of(self.channel.author.as_str()),
-            ),
-            None => (
-                BTreeSet::new(),
-                vec![self.channel.author.as_str().to_owned()],
-            ),
-        };
+        // Read from the declared columns, so a card in a column the board does
+        // not declare is held back as one in the person's own.
+        let sight = Sight::of(Reader::Agent, &hylla_work::board_columns(&settings).await?);
+        let names = settings
+            .board_names()
+            .await?
+            .all_names_of(self.channel.author.as_str());
         let (mut head, projection, hydration) = self
             .work
             .recipient_head_cached_at(&names, written, self.view.as_ref())
@@ -1281,23 +1319,17 @@ impl Watcher {
         let head_us = head_started.elapsed().as_micros();
         #[cfg(test)]
         let started = std::time::Instant::now();
-        let decided = match &self.settings {
-            Some(db) => {
-                let scan = (&self.channel, names.as_slice(), &self.sent);
-                decisions_a_scan_needs(&self.work, &head, scan, db).await?
-            }
-            None => DecisionsAhead::default(),
+        let decided = {
+            let scan = (&self.channel, names.as_slice(), &self.sent);
+            decisions_a_scan_needs(&self.work, &head, scan, &settings).await?
         };
-        let policy = match &self.settings {
-            Some(db) => Some(db.require_board_delivery().await?),
-            None => None,
-        };
+        let policy = Some(settings.require_board_delivery().await?);
         let events = due_events(
             &mut head,
             &self.channel,
             &names,
             &self.sent,
-            &private,
+            &sight,
             &decided,
         )
         .await?;
@@ -1314,10 +1346,7 @@ impl Watcher {
         // changed them back during the scan would compare equal while the scan
         // saw the middle state. A moved sample keeps no rows: the next tick
         // scans again.
-        let settled = match &self.settings {
-            Some(settings) => Some(settings.change_token().await?) == settings_token,
-            None => true,
-        };
+        let settled = Some(settings.change_token().await?) == settings_token;
         #[cfg(test)]
         {
             self.stages_us[2] = started.elapsed().as_micros();
@@ -1355,16 +1384,33 @@ impl Watcher {
         &mut self,
         event: &ChannelEvent,
     ) -> Result<(), BoardChannelError> {
-        self.delivered_batch(std::slice::from_ref(event)).await
+        Ok(self.delivered_batch(std::slice::from_ref(event)).await?)
     }
 
-    async fn delivered_batch(&mut self, events: &[ChannelEvent]) -> Result<(), BoardChannelError> {
+    async fn delivered_batch(&mut self, events: &[ChannelEvent]) -> Result<(), WorkError> {
         let items: Vec<_> = events.iter().map(|event| event.item.clone()).collect();
         self.work
             .record_receipts(&items, &self.channel.author, ReceiptStage::Delivered)
             .await?;
         self.sent.extend(items);
         Ok(())
+    }
+
+    async fn finish_delivery(
+        &mut self,
+        handed: &[ChannelEvent],
+        send_error: Option<ServiceError>,
+    ) -> Result<(), BoardChannelError> {
+        let receipt = self.delivered_batch(handed).await;
+        match (send_error, receipt) {
+            (Some(send), Err(receipt)) => Err(BoardChannelError::SendAndReceipt {
+                send: Box::new(send),
+                receipt: Box::new(receipt),
+            }),
+            (None, Err(error)) => Err(BoardChannelError::Work(error)),
+            (None | Some(ServiceError::TransportClosed), Ok(())) => Ok(()),
+            (Some(error), Ok(())) => Err(BoardChannelError::Send(error)),
+        }
     }
 
     fn replace_pending(
@@ -1406,21 +1452,28 @@ impl Watcher {
             let fresh = self.poll().await?;
             self.replace_pending(&mut pending, before, fresh);
             let mut handed = Vec::new();
+            let mut send_error = None;
             let started = std::time::Instant::now();
             while !pending.is_empty() {
                 let event = pending.remove(0);
                 let replay = event.replay;
                 match peer.send_notification(event.notification()).await {
                     Ok(()) => handed.push(event),
-                    Err(ServiceError::TransportClosed) => return Ok(()),
-                    Err(other) => return Err(BoardChannelError::Send(other)),
+                    Err(error) => {
+                        send_error = Some(error);
+                        break;
+                    }
                 }
                 // Replay yields at each item so a new message gets the next poll.
                 if replay || started.elapsed() >= self.channel.poll_interval {
                     break;
                 }
             }
-            self.delivered_batch(&handed).await?;
+            let stopped = send_error.is_some();
+            self.finish_delivery(&handed, send_error).await?;
+            if stopped {
+                return Ok(());
+            }
         }
     }
 }
@@ -1594,6 +1647,71 @@ mod tests {
         )
     }
 
+    #[test]
+    fn instructions_use_only_exposed_read_and_receipt_tools() {
+        let all = crate::HyllaServer::combined_tool_router().list_all();
+        let selected = |names: &[&str]| {
+            all.iter()
+                .filter(|tool| names.contains(&tool.name.as_ref()))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let full = channel(None).instructions(&selected(&[
+            "hylla_card_get",
+            "hylla_board_entry_get",
+            "hylla_card_ack_batch",
+            "hylla_card_ack",
+        ]));
+        assert!(
+            full.contains("No re-read is needed to consume that text"),
+            "{full}"
+        );
+        assert!(
+            full.contains("Read one related entry with hylla_board_entry_get"),
+            "{full}"
+        );
+        assert!(full.contains("At the end of the turn"), "{full}");
+        assert!(full.contains("one hylla_card_ack_batch call"), "{full}");
+        assert!(
+            full.contains("card_key: event.card_id, item_id: event.item_id"),
+            "{full}"
+        );
+        assert!(
+            !full.contains("Read the rest of the card's thread"),
+            "{full}"
+        );
+        let single = channel(Some("guard-card")).instructions(&selected(&["hylla_card_ack"]));
+        assert!(single.contains("with hylla_card_ack:"), "{single}");
+        for absent in [
+            "hylla_card_ack_batch",
+            "hylla_card_get",
+            "hylla_board_get",
+            "hylla_board_entry_get",
+        ] {
+            assert!(!single.contains(absent), "{absent}: {single}");
+        }
+        let board_only = selected(&["hylla_board_get"]);
+        assert!(
+            channel(None)
+                .instructions(&board_only)
+                .contains("with hylla_board_get and card_ids")
+        );
+        assert!(
+            !channel(Some("guard-card"))
+                .instructions(&board_only)
+                .contains("hylla_board_get")
+        );
+        let batch_only = channel(None).instructions(&selected(&["hylla_card_ack_batch"]));
+        assert!(
+            batch_only.contains("one hylla_card_ack_batch call"),
+            "{batch_only}"
+        );
+        assert!(!batch_only.contains("single item"), "{batch_only}");
+        let none = channel(None).instructions(&[]);
+        assert!(!none.contains("hylla_"), "{none}");
+        assert!(none.contains("Receipt tools are unavailable"), "{none}");
+    }
+
     /// Polls and records each event as handed over, as the serve does after
     /// a send.
     async fn take(watcher: &mut Watcher) -> Vec<ChannelEvent> {
@@ -1602,6 +1720,58 @@ mod tests {
             watcher.delivered(e).await.expect("delivered");
         }
         events
+    }
+
+    /// The orchestrator's unpinned watcher over `work`, beside `dir`'s
+    /// settings.db: a channel with none refuses, so every watcher reads one.
+    async fn watching(dir: &tempfile::TempDir, work: &Arc<WorkGraph>) -> Watcher {
+        Watcher::start(
+            channel(None),
+            Arc::clone(work),
+            Some(polling_settings(dir).await),
+        )
+    }
+
+    /// A refusal is the whole poll: nothing is read and no line goes out, so
+    /// a board with items addressed to the session still yields an error.
+    /// The control, the same board beside a settings.db, delivers them.
+    #[tokio::test]
+    async fn a_poll_with_no_settings_db_refuses_and_sends_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let on = card(&work, "addressed", "developer", &["orchestrator"]).await;
+        let said = comment(&work, &on, "said", "developer", &["orchestrator"]).await;
+
+        let mut bare = Watcher::start(channel(None), Arc::clone(&work), None);
+        for _ in 0..2 {
+            let refused = bare.poll().await.expect_err("no settings.db must refuse");
+            assert!(
+                matches!(refused, BoardChannelError::SettingsNotConfigured),
+                "{refused:?}"
+            );
+            assert_eq!(refused.code(), Some("settings-not-configured"));
+            assert!(
+                refused.to_string().contains("settings-not-configured"),
+                "the serve's last line names the code: {refused}"
+            );
+        }
+        assert!(bare.sent.is_empty() && bare.last.is_none() && bare.view.is_none());
+        assert!(
+            work.receipts_of(&[on.id.clone(), said.id.clone()])
+                .await
+                .expect("receipts")
+                .values()
+                .all(Vec::is_empty),
+            "a refused poll records no delivery"
+        );
+
+        let mut control = watching(&dir, &work).await;
+        let items: BTreeSet<NodeId> = take(&mut control)
+            .await
+            .into_iter()
+            .map(|event| event.item)
+            .collect();
+        assert_eq!(items, BTreeSet::from([on.id, said.id]));
     }
 
     async fn polling_settings(dir: &tempfile::TempDir) -> hylla_settings::SettingsDb {
@@ -1885,6 +2055,185 @@ mod tests {
         );
     }
 
+    /// The client accepts one complete notification, then refuses the next write.
+    struct LateFailureTransport {
+        writes: tokio::sync::mpsc::UnboundedSender<serde_json::Value>,
+        attempted: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl rmcp::transport::Transport<RoleServer> for LateFailureTransport {
+        type Error = std::io::Error;
+
+        fn send(
+            &mut self,
+            item: rmcp::service::TxJsonRpcMessage<RoleServer>,
+        ) -> impl std::future::Future<Output = Result<(), Self::Error>> + Send + 'static {
+            let attempt = self
+                .attempted
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let writes = self.writes.clone();
+            async move {
+                if attempt == 0 {
+                    writes
+                        .send(serde_json::to_value(item).expect("wire notification"))
+                        .expect("client holds its receiver");
+                    Ok(())
+                } else {
+                    Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+                }
+            }
+        }
+
+        async fn receive(&mut self) -> Option<rmcp::service::RxJsonRpcMessage<RoleServer>> {
+            std::future::pending().await
+        }
+
+        async fn close(&mut self) -> Result<(), Self::Error> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn late_send_failure_keeps_only_the_successful_prefix_delivered() {
+        let dir = tempfile::tempdir().expect("owned fixture");
+        let work = work(&dir).await;
+        let on = card(&work, "late-parent", "developer", &[]).await;
+        let mut items = Vec::new();
+        for key in ["late-a", "late-b", "late-c"] {
+            items.push(comment(&work, &on, key, "developer", &["orchestrator"]).await);
+        }
+        let watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+        let corpus = hylla_storage_sqlite::SqliteStorage::open_in_memory()
+            .await
+            .expect("corpus");
+        let server = crate::HyllaServer::new(crate::ScopeBinding::unrestricted(), Arc::new(corpus));
+        let (writes, mut reads) = tokio::sync::mpsc::unbounded_channel();
+        let attempted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let running = rmcp::service::serve_directly(
+            server,
+            LateFailureTransport {
+                writes,
+                attempted: Arc::clone(&attempted),
+            },
+            None,
+        );
+        let commits = work.cas_commit_count().expect("adapter");
+        let result =
+            tokio::time::timeout(Duration::from_secs(5), watcher.run(running.peer().clone()))
+                .await
+                .expect("watcher terminates");
+        assert!(
+            matches!(
+                result,
+                Err(BoardChannelError::Send(ServiceError::TransportSend(_)))
+            ),
+            "{result:?}"
+        );
+        let forwarded = reads.recv().await.expect("A reached the client");
+        assert_eq!(forwarded["method"], CHANNEL_METHOD);
+        assert_eq!(forwarded["params"]["meta"]["item_id"], items[0].id.as_str());
+        assert_eq!(
+            attempted.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "C must not be attempted"
+        );
+        assert!(reads.try_recv().is_err(), "only A was forwarded");
+        running.cancel().await.expect("end owned service");
+        assert_eq!(
+            work.cas_commit_count().expect("adapter") - commits,
+            1,
+            "successful prefix is one CAS batch"
+        );
+        let mut next = Watcher::start(channel(None), Arc::clone(&work), None);
+        let events = next.poll().await.expect("reconnect");
+        assert_eq!(events.len(), 3, "Delivered is not Received");
+        for (index, item) in items.iter().enumerate() {
+            let event = events
+                .iter()
+                .find(|event| event.item == item.id)
+                .expect("still due");
+            assert_eq!(event.replay, index == 0, "only A has a Delivered receipt");
+        }
+        work.record_receipt(
+            &items[0].id,
+            &author("orchestrator"),
+            ReceiptStage::Received,
+        )
+        .await
+        .expect("ack A");
+        let mut acknowledged = Watcher::start(channel(None), work, None);
+        let events = acknowledged.poll().await.expect("after ack");
+        assert_eq!(events.len(), 2);
+        assert!(
+            events
+                .iter()
+                .all(|event| event.item != items[0].id && !event.replay)
+        );
+    }
+
+    #[tokio::test]
+    async fn closed_send_flushes_the_successful_prefix_before_returning() {
+        let dir = tempfile::tempdir().expect("owned fixture");
+        let work = work(&dir).await;
+        let item = card(&work, "closed-prefix", "developer", &["orchestrator"]).await;
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+        let handed = watcher.poll().await.expect("poll");
+        let commits = work.cas_commit_count().expect("adapter");
+        watcher
+            .finish_delivery(&handed, Some(ServiceError::TransportClosed))
+            .await
+            .expect("normal close after flush");
+        assert_eq!(work.cas_commit_count().expect("adapter") - commits, 1);
+        assert!(watcher.sent.contains(&item.id));
+        let mut next = Watcher::start(channel(None), work, None);
+        let replay = next.poll().await.expect("reconnect");
+        assert_eq!(replay.len(), 1);
+        assert!(replay[0].replay);
+    }
+
+    #[tokio::test]
+    async fn a_send_and_receipt_failure_preserve_both_typed_causes() {
+        let dir = tempfile::tempdir().expect("owned fixture");
+        let work = work(&dir).await;
+        card(&work, "dual-prefix", "developer", &["orchestrator"]).await;
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+        let mut handed = watcher.poll().await.expect("poll");
+        // A missing target exercises the real receipt writer's refusal without a storage substitute.
+        handed[0].item = handed[0].item.piece(99);
+        let BoardChannelError::Send(broken_pipe) = failed_send(Box::new(std::io::Error::from(
+            std::io::ErrorKind::BrokenPipe,
+        ))) else {
+            panic!("send fixture");
+        };
+        for send in [ServiceError::TransportClosed, broken_pipe] {
+            let result = watcher.finish_delivery(&handed, Some(send)).await;
+            assert!(
+                matches!(
+                    &result,
+                    Err(BoardChannelError::SendAndReceipt { send, receipt })
+                        if matches!(
+                            **send,
+                            ServiceError::TransportClosed | ServiceError::TransportSend(_)
+                        ) && matches!(
+                            **receipt,
+                            WorkError::Storage(hylla_storage::StorageError::NodeNotFound { .. })
+                        )
+                ),
+                "{result:?}"
+            );
+            assert!(
+                watcher.sent.is_empty(),
+                "failed receipts must not suppress replay"
+            );
+        }
+        assert!(matches!(
+            watcher.finish_delivery(&handed, None).await,
+            Err(BoardChannelError::Work(WorkError::Storage(
+                hylla_storage::StorageError::NodeNotFound { .. }
+            )))
+        ));
+    }
+
     #[tokio::test]
     async fn delivered_batch_has_one_committed_snapshot() {
         let dir = tempfile::tempdir().expect("owned fixture");
@@ -1900,7 +2249,7 @@ mod tests {
             )
             .await;
         }
-        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+        let mut watcher = watching(&dir, &work).await;
         let events = watcher.poll().await.expect("poll");
         assert_eq!(events.len(), 3);
         let before = work.high_water().await.expect("before");
@@ -1945,7 +2294,7 @@ mod tests {
                 .expect("delivered");
         }
         let live = comment(&work, &on, "new-live", "developer", &["orchestrator"]).await;
-        let mut watcher = Watcher::start(channel(None), work, None);
+        let mut watcher = watching(&dir, &work).await;
         let started = std::time::Instant::now();
         let events = watcher.poll().await.expect("poll");
         assert_eq!(events.len(), 301);
@@ -1957,59 +2306,189 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(2));
     }
 
+    /// The large board: `large-{i}` cards in `todo` for i below 2,400, each with the one
+    /// comment `large-thread-{i}`, both by `developer` and both carrying `body`. The first
+    /// 300 comments are addressed to `orchestrator` and hold its Delivered receipt; the
+    /// rest are addressed to `other-reader`. Returns the receipted comments.
+    ///
+    /// Card 0 and its comment are real writes in a template graph. Every other card and
+    /// comment is a copy of their rows, written in one bulk write into the empty board,
+    /// because 4,800 single writes of this size cost most of the test's run. Both
+    /// projections are then validated, as the single writes would have left them, and
+    /// the receipts land as one real write, which keeps them valid.
+    ///
+    /// The bulk copies leave the `todo` column node with one version, where per-card
+    /// `create_card` writes would version it per card. That is fine here: the measured poll
+    /// reads only addressed and receipt routes, never column history.
+    async fn seed_large_board(work: &WorkGraph, body: &str) -> Vec<NodeId> {
+        use futures::TryStreamExt;
+        use hylla_model::{ArtifactRef, ChangeSet, EdgeQuery, Scope, SnapshotWindow};
+
+        const CARDS: usize = 2_400;
+        const ADDRESSED: usize = 300;
+        let template_dir = tempfile::tempdir().expect("template fixture");
+        let templates = self::work(&template_dir).await;
+        let card = templates
+            .create_card(
+                NewCard {
+                    key: "large-0".to_owned(),
+                    author: author("developer"),
+                    title: "Large card 0".to_owned(),
+                    column: "todo".to_owned(),
+                    body: body.to_owned(),
+                    to: Vec::new(),
+                },
+                &DeclaredColumns::new(["todo"]).expect("columns"),
+            )
+            .await
+            .expect("template card");
+        let thread = templates
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Comment,
+                    key: "large-thread-0".to_owned(),
+                    author: author("developer"),
+                    body: body.to_owned(),
+                    to: names(&["orchestrator"]),
+                },
+                &[(WorkEdgeKind::On, card.id.clone())],
+            )
+            .await
+            .expect("template thread");
+
+        let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("artifact"));
+        let card_row = templates
+            .storage()
+            .get_node(&scope, &card.id)
+            .await
+            .expect("card row");
+        let thread_row = templates
+            .storage()
+            .get_node(&scope, &thread.id)
+            .await
+            .expect("thread row");
+        let on_edges: Vec<hylla_model::Edge> = templates
+            .storage()
+            .edges(EdgeQuery {
+                scope: Some(scope.clone()),
+                from: Some(thread.id.clone()),
+                ..EdgeQuery::default()
+            })
+            .try_collect()
+            .await
+            .expect("thread edge");
+        let [on_edge] = on_edges.as_slice() else {
+            panic!("the template thread holds one edge: {on_edges:?}");
+        };
+        let payload = |row: &hylla_model::Node| -> serde_json::Value {
+            serde_json::from_str(row.core.content.as_deref().expect("content")).expect("json")
+        };
+        let (card_payload, thread_payload) = (payload(&card_row), payload(&thread_row));
+        let window = SnapshotWindow::open(
+            Snapshot::committed(
+                templates.high_water().await.expect("mark").value() / Snapshot::SCALE + 1,
+            )
+            .expect("pin"),
+        );
+        let copy = |template: &hylla_model::Node,
+                    payload: &serde_json::Value,
+                    kind: WorkNodeKind,
+                    key: String,
+                    set: &dyn Fn(&mut serde_json::Value)| {
+            let mut row = template.clone();
+            row.core.id = work.id_for(kind, &key).expect("fixture id");
+            row.core.name = key.into();
+            row.version = window;
+            let mut payload = payload.clone();
+            payload["uuid"] = serde_json::json!(uuid::Uuid::new_v4());
+            set(&mut payload);
+            row.core.content = Some(payload.to_string());
+            row
+        };
+
+        let mut nodes = Vec::with_capacity(2 * CARDS);
+        let mut edges = Vec::with_capacity(CARDS);
+        for index in 1..CARDS {
+            let title = format!("Large card {index}");
+            let on = copy(
+                &card_row,
+                &card_payload,
+                WorkNodeKind::Card,
+                format!("large-{index}"),
+                &|payload| payload["title"] = serde_json::json!(title),
+            );
+            let to = if index < ADDRESSED {
+                "orchestrator"
+            } else {
+                "other-reader"
+            };
+            let item = copy(
+                &thread_row,
+                &thread_payload,
+                WorkNodeKind::Comment,
+                format!("large-thread-{index}"),
+                &|payload| payload["to"] = serde_json::json!([to]),
+            );
+            let mut edge = on_edge.clone();
+            edge.from = item.core.id.clone();
+            edge.to = on.core.id.clone();
+            edge.version = window;
+            edges.push(edge);
+            nodes.push(on);
+            nodes.push(item);
+        }
+        // Into the empty board first, so its rows go many to a statement; the
+        // template's own rows, the column's node among them, follow at their own
+        // snapshots.
+        work.storage()
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                nodes,
+                edges,
+                evict_file_paths: Vec::new(),
+            })
+            .await
+            .expect("bulk fixture");
+        crate::tools::card::big_board::copy_template_history(&templates, work, &scope).await;
+
+        // Each single write keeps both projections valid; a bulk write leaves them for
+        // the next reader to rebuild, which would land inside the measured poll.
+        assert!(work.refresh_receipt_projection().await.expect("receipts"));
+        assert!(
+            work.refresh_addressed_projection()
+                .await
+                .expect("addressed")
+        );
+        let pending = (0..ADDRESSED)
+            .map(|index| {
+                work.id_for(WorkNodeKind::Comment, &format!("large-thread-{index}"))
+                    .expect("thread id")
+            })
+            .collect::<Vec<_>>();
+        work.record_receipts(&pending, &author("orchestrator"), ReceiptStage::Delivered)
+            .await
+            .expect("delivered-only fixture receipts");
+        assert!(
+            work.receipt_projection_status()
+                .await
+                .expect("projection status"),
+            "both projections must be valid before the measured poll"
+        );
+        pending
+    }
+
     #[tokio::test]
     async fn recipient_first_poll_is_bounded_on_large_sqlite_board() {
         let dir = tempfile::tempdir().expect("owned fixture");
         let work = work(&dir).await;
-        let columns = DeclaredColumns::new(["todo"]).expect("columns");
         let body = "board fixture content ".repeat(4_800);
-        let mut pending = Vec::new();
-        for index in 0..2_400 {
-            let on = work
-                .create_card(
-                    NewCard {
-                        key: format!("large-{index}"),
-                        author: author("developer"),
-                        title: format!("Large card {index}"),
-                        column: "todo".to_owned(),
-                        body: body.clone(),
-                        to: Vec::new(),
-                    },
-                    &columns,
-                )
-                .await
-                .expect("fixture card");
-            let to = if index < 300 {
-                names(&["orchestrator"])
-            } else {
-                names(&["other-reader"])
-            };
-            let item = work
-                .create(
-                    NewWorkNode {
-                        kind: WorkNodeKind::Comment,
-                        key: format!("large-thread-{index}"),
-                        author: author("developer"),
-                        body: body.clone(),
-                        to,
-                    },
-                    &[(WorkEdgeKind::On, on.id.clone())],
-                )
-                .await
-                .expect("fixture thread");
-            if index < 300 {
-                work.record_receipt(&item.id, &author("orchestrator"), ReceiptStage::Delivered)
-                    .await
-                    .expect("delivered-only fixture receipt");
-                pending.push(item.id);
-            }
-        }
+        let pending = seed_large_board(&work, &body).await;
         let path = dir.path().join("work.db");
         let bytes = std::fs::metadata(&path).expect("fixture size").len()
             + std::fs::metadata(dir.path().join("work.db-wal"))
                 .map_or(0, |metadata| metadata.len());
         assert!(bytes >= 400_000_000, "fixture must exceed 400 MB: {bytes}");
-        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+        let mut watcher = watching(&dir, &work).await;
         let payload_before = work
             .reader_payload_row_count()
             .expect("owned payload observer");
@@ -2156,7 +2635,7 @@ mod tests {
     async fn polling_gate_other_work_connection_is_seen() {
         let dir = tempfile::tempdir().expect("tempdir");
         let work = work(&dir).await;
-        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+        let mut watcher = watching(&dir, &work).await;
         assert!(watcher.poll().await.expect("first empty poll").is_empty());
         let before = watcher.read_calls;
         let rival = self::work(&dir).await;
@@ -2174,7 +2653,7 @@ mod tests {
             let dir = tempfile::tempdir().expect("tempdir");
             let work = work(&dir).await;
             let rival = self::work(&dir).await;
-            let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+            let mut watcher = watching(&dir, &work).await;
             if idle {
                 assert!(watcher.poll().await.expect("prime idle gate").is_empty());
             }
@@ -2402,7 +2881,7 @@ mod tests {
     async fn polling_gate_own_work_write_and_receipt_feedback_do_not_duplicate() {
         let dir = tempfile::tempdir().expect("tempdir");
         let work = work(&dir).await;
-        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+        let mut watcher = watching(&dir, &work).await;
         assert!(take(&mut watcher).await.is_empty());
         let on = card(&work, "own-write", "developer", &["orchestrator"]).await;
         let events = take(&mut watcher).await;
@@ -2433,7 +2912,7 @@ mod tests {
                     .expect("graph"),
             );
             assert_eq!(work.data_version().await.expect("no reader token"), None);
-            let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+            let mut watcher = watching(&dir, &work).await;
             assert!(watcher.poll().await.expect("first poll").is_empty());
             let before = watcher.read_calls;
             assert!(watcher.poll().await.expect("idle fallback").is_empty());
@@ -2699,7 +3178,7 @@ mod tests {
             let dir = tempfile::tempdir().expect("tempdir");
             let work = work(&dir).await;
             let on = card(&work, "self-malformed", "orchestrator", &["orchestrator"]).await;
-            let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+            let mut watcher = watching(&dir, &work).await;
             assert!(
                 watcher
                     .poll()
@@ -2844,7 +3323,7 @@ mod tests {
             .expect("malformed work payload through real storage");
         let mut head = work.head().await.expect("head reads undecoded rows");
         assert!(matches!(
-            due_events(&mut head, &watcher.channel, &names(&["orchestrator"]), &watcher.sent, &BTreeSet::new(), &DecisionsAhead::default()).await,
+            due_events(&mut head, &watcher.channel, &names(&["orchestrator"]), &watcher.sent, &Sight::new(Reader::Agent, BTreeSet::new()), &DecisionsAhead::default()).await,
             Err(WorkError::Corrupt { id, .. }) if id == on.id
         ));
         for _ in 0..2 {
@@ -2909,7 +3388,11 @@ mod tests {
         )
         .await;
 
-        let mut watcher = Watcher::start(channel(Some("c1")), Arc::clone(&work), None);
+        let mut watcher = Watcher::start(
+            channel(Some("c1")),
+            Arc::clone(&work),
+            Some(polling_settings(&dir).await),
+        );
         let events = take(&mut watcher).await;
         let items: Vec<&str> = events.iter().map(|e| e.meta["item_id"].as_str()).collect();
         assert_eq!(
@@ -2967,6 +3450,11 @@ mod tests {
             .seed_default_board_aliases()
             .await
             .expect("aliases");
+        // An undeclared column reads as private, so the cards' column is declared.
+        settings
+            .vocab_column_declare("todo", 99)
+            .await
+            .expect("test column");
         let on = card(&work, "c1", "developer", &["orch"]).await;
         let old = comment(&work, &on, "old", "developer", &["orchestrator"]).await;
         let older = comment(&work, &on, "older", "developer", &["hylla-main"]).await;
@@ -3045,7 +3533,7 @@ mod tests {
                     &channel(None),
                     &names(&["orchestrator"]),
                     &HashSet::new(),
-                    &BTreeSet::new(),
+                    &Sight::new(Reader::Agent, BTreeSet::new()),
                     &DecisionsAhead::default(),
                 )
                 .await
@@ -3106,7 +3594,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let mut first = Watcher::start(channel(None), Arc::clone(&work), None);
+        let mut first = watching(&dir, &work).await;
         let open = take(&mut first).await;
         let shown = open.iter().find(|event| event.item == question.id).unwrap();
         assert!(
@@ -3129,7 +3617,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let mut replay = Watcher::start(channel(None), Arc::clone(&work), None);
+        let mut replay = watching(&dir, &work).await;
         let events = take(&mut replay).await;
         assert!(!events.iter().any(|event| event.item == answer.id));
         assert!(
@@ -3242,7 +3730,7 @@ mod tests {
         let on = card(&work, "c1", "orchestrator", &[]).await;
         let mine = ask(&work, &on, "q-mine", "orchestrator", "mine?\nmore").await;
         let theirs = ask(&work, &on, "q-theirs", "someone", "theirs?").await;
-        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+        let mut watcher = watching(&dir, &work).await;
         assert!(take(&mut watcher).await.is_empty(), "nothing addressed yet");
 
         let answer = work
@@ -3301,13 +3789,13 @@ mod tests {
         let read = comment(&work, &on, "read", "developer", &["orchestrator"]).await;
         let unread = comment(&work, &on, "unread", "developer", &["orchestrator"]).await;
 
-        let mut first = Watcher::start(channel(None), Arc::clone(&work), None);
+        let mut first = watching(&dir, &work).await;
         assert_eq!(take(&mut first).await.len(), 2);
         work.record_receipt(&read.id, &author("orchestrator"), ReceiptStage::Received)
             .await
             .expect("ack");
 
-        let mut second = Watcher::start(channel(None), Arc::clone(&work), None);
+        let mut second = watching(&dir, &work).await;
         let events = take(&mut second).await;
         assert_eq!(events.len(), 1, "{events:?}");
         assert_eq!(events[0].meta["item_id"], unread.id.to_string());
@@ -3350,7 +3838,7 @@ mod tests {
                 .expect("attach");
         }
 
-        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+        let mut watcher = watching(&dir, &work).await;
         let events = take(&mut watcher).await;
         assert_eq!(events.len(), 1, "{events:?}");
         assert_eq!(
@@ -3389,7 +3877,11 @@ mod tests {
         .await
         .expect("a comment with a link");
 
-        let mut watcher = Watcher::start(channel(Some("c1")), Arc::clone(&work), None);
+        let mut watcher = Watcher::start(
+            channel(Some("c1")),
+            Arc::clone(&work),
+            Some(polling_settings(&dir).await),
+        );
         let events = take(&mut watcher).await;
         assert_eq!(events.len(), 1, "{events:?}");
         assert_eq!(
@@ -3407,7 +3899,7 @@ mod tests {
         let work = work(&dir).await;
         let on = card(&work, "c1", "orchestrator", &[]).await;
         let said = comment(&work, &on, "c", "developer", &["orchestrator"]).await;
-        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+        let mut watcher = watching(&dir, &work).await;
         assert!(
             work.receipts_of(std::slice::from_ref(&said.id))
                 .await
@@ -3439,7 +3931,7 @@ mod tests {
         let mut watcher = Watcher::start(
             channel(None).speaking_as(author("reviewer")),
             Arc::clone(&work),
-            None,
+            Some(polling_settings(&dir).await),
         );
         let events = take(&mut watcher).await;
         assert!(events.iter().any(|event| event.item == said.id));
@@ -3574,10 +4066,46 @@ mod tests {
             .place(&draft, &developer, "ready", None)
             .await
             .expect("sent");
-        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), Some(settings));
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), Some(settings.clone()));
         let events = take(&mut watcher).await;
-        let kinds: Vec<&str> = events.iter().map(|e| e.meta["kind"].as_str()).collect();
-        assert_eq!(events.len(), 1, "told more than once: {kinds:?} {events:?}");
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].meta["kind"], "board_change");
+        assert_eq!(events[0].meta["action"], "moved");
+        assert_eq!(
+            events[0].content,
+            "developer changed idea \"An idea\":\nMoved from Drafts to Ready.\n\nAn idea\nthe draft text"
+        );
+        let reveal = events[0].item.clone();
+        let mut replay = Watcher::start(channel(None), Arc::clone(&work), Some(settings.clone()));
+        let replayed = take(&mut replay).await;
+        assert_eq!(replayed.len(), 1, "{replayed:?}");
+        assert_eq!(replayed[0].item, reveal);
+        work.record_receipt(&reveal, &author("orchestrator"), ReceiptStage::Received)
+            .await
+            .expect("received reveal only");
+        let mut fresh = Watcher::start(channel(None), Arc::clone(&work), Some(settings.clone()));
+        assert!(
+            take(&mut fresh).await.is_empty(),
+            "received reveal must not resurrect card"
+        );
+        let comment = work
+            .create_entry(
+                NewWorkNode {
+                    kind: WorkNodeKind::Comment,
+                    key: "later-message".into(),
+                    author: developer,
+                    body: "later ordinary message".into(),
+                    to: names(&["orchestrator"]),
+                },
+                &[(WorkEdgeKind::On, draft.id.clone())],
+                hylla_work::EntryMeta::default(),
+            )
+            .await
+            .expect("later comment");
+        let mut later = Watcher::start(channel(None), Arc::clone(&work), Some(settings));
+        let events = take(&mut later).await;
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].item, comment.id);
     }
 
     /// The person's unsent comment, naming the orchestrator, is the person's
@@ -4581,7 +5109,12 @@ mod tests {
     #[test]
     fn the_queue_is_named_only_to_a_serve_offered_it() {
         let says = |channel: &BoardChannel, offered: bool| {
-            channel.instructions(offered).contains("hylla_board_next")
+            let tools = crate::HyllaServer::combined_tool_router()
+                .list_all()
+                .into_iter()
+                .filter(|tool| offered && tool.name.as_ref() == "hylla_board_next")
+                .collect::<Vec<_>>();
+            channel.instructions(&tools).contains("hylla_board_next")
         };
         let open = BoardChannel::new(Duration::from_millis(1), author("orch"), None);
         assert!(says(&open, true), "the control names it");
@@ -4828,7 +5361,7 @@ mod tests {
             &["orchestrator"],
         )
         .await;
-        let mut watcher = Watcher::start(channel(None), work, None);
+        let mut watcher = watching(&dir, &work).await;
         let events = watcher.poll().await.expect("poll");
         assert_eq!(
             events.iter().map(|event| &event.item).collect::<Vec<_>>(),
@@ -4851,7 +5384,7 @@ mod tests {
             )
             .await;
         }
-        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+        let mut watcher = watching(&dir, &work).await;
         let initial = watcher.poll().await.expect("initial");
         assert_eq!(initial.len(), 24, "addressed positive control");
         watcher
@@ -5005,7 +5538,7 @@ mod tests {
             expected.insert(item.id);
         }
         work.observe_reads(true).expect("reader observer");
-        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+        let mut watcher = watching(&dir, &work).await;
         let events = watcher.poll().await.expect("poll");
         let turns = work.observe_reads(false).expect("reader observer").len();
         assert_eq!(
@@ -5027,7 +5560,7 @@ mod tests {
         let work = work(&dir).await;
         let target = card(&work, "target", "developer", &["orchestrator"]).await;
         let unrelated = card(&work, "unrelated", "developer", &[]).await;
-        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+        let mut watcher = watching(&dir, &work).await;
         let events = take(&mut watcher).await;
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].item, target.id, "addressed-item positive control");
@@ -5064,8 +5597,10 @@ mod tests {
         let corpus = hylla_storage_sqlite::SqliteStorage::open_in_memory()
             .await
             .expect("corpus");
+        // A card read refuses without settings.db, which declares the cards' column.
         let server = crate::HyllaServer::new(crate::ScopeBinding::unrestricted(), Arc::new(corpus))
             .with_notify(hylla_config::NotifyConfig::Disabled)
+            .with_settings(polling_settings(&dir).await)
             .with_work(Arc::into_inner(work(&dir).await).expect("sole handle"));
         let before = reader.reader_payload_row_count().expect("owned observer");
         let head = reader.head().await.expect("whole-head positive control");
@@ -5253,7 +5788,11 @@ mod tests {
             for readers in [1, 8, 20] {
                 let mut watchers = Vec::new();
                 for _ in 0..readers {
-                    watchers.push(Watcher::start(channel(None), work(&dir).await, None));
+                    watchers.push(Watcher::start(
+                        channel(None),
+                        work(&dir).await,
+                        Some(settings.clone()),
+                    ));
                 }
                 let corpus = hylla_storage_sqlite::SqliteStorage::open_in_memory()
                     .await
@@ -5261,6 +5800,7 @@ mod tests {
                 let server =
                     crate::HyllaServer::new(crate::ScopeBinding::unrestricted(), Arc::new(corpus))
                         .with_notify(hylla_config::NotifyConfig::Disabled)
+                        .with_settings(settings.clone())
                         .with_work(Arc::into_inner(work(&dir).await).expect("sole work handle"));
                 let mut card_samples = Vec::new();
                 for sample in 0..7 {
@@ -5468,7 +6008,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let work = work(&dir).await;
         let on = card(&work, "c1", "orchestrator", &[]).await;
-        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+        let mut watcher = watching(&dir, &work).await;
         let mut written = 0;
         for n in [25, 50, 100] {
             while written < n {
@@ -5669,10 +6209,10 @@ mod tests {
             let decided = DecisionsAhead::read_on_cards(&work, &head, &settings, &cards)
                 .await
                 .unwrap();
-            let private_columns = hylla_work::board_columns(&settings)
-                .await
-                .expect("columns")
-                .private();
+            let private_columns = Sight::of(
+                Reader::Agent,
+                &hylla_work::board_columns(&settings).await.expect("columns"),
+            );
             let events = due_events(
                 &mut head,
                 &channel(None),
@@ -5876,10 +6416,10 @@ mod tests {
         let decided = DecisionsAhead::read_on_cards(&work, &head, &settings, &cards)
             .await
             .unwrap();
-        let private_columns = hylla_work::board_columns(&settings)
-            .await
-            .expect("columns")
-            .private();
+        let private_columns = Sight::of(
+            Reader::Agent,
+            &hylla_work::board_columns(&settings).await.expect("columns"),
+        );
         let events = due_events(
             &mut head,
             &channel(None),

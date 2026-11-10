@@ -342,6 +342,113 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn offered_modes_follow_model_readiness_without_making_an_index() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = board(&dir).await;
+        let db = seeded().await;
+        db.board_search_set(&BoardSearchSettings {
+            embeddings: true,
+            embedding_model: Some("embed_board".to_owned()),
+            similarity_threshold: Some(0.3),
+            keyword_weight: 1.0,
+            vector_weight: 1.0,
+            search_deadline_ms: Some(30_000),
+        })
+        .await
+        .expect("on");
+        let valid = serde_json::json!({
+            "model": "local/fixture-embed", "embedding_dim": 8,
+            "max_input_tokens": 8192, "tokenizer": "cl100k_base"
+        });
+        db.setting_set(
+            "providers.local",
+            &serde_json::json!({
+                "base_url": "http://127.0.0.1:1/v1", "auth_mode": "none",
+                "timeout_ms": 100, "connect_timeout_ms": 100
+            }),
+        )
+        .await
+        .expect("provider");
+        for state in ["missing", "valid", "removed", "malformed"] {
+            match state {
+                "valid" => db
+                    .setting_set("models.embed_board", &valid)
+                    .await
+                    .expect("model"),
+                "removed" => {
+                    assert!(
+                        db.setting_delete("models.embed_board")
+                            .await
+                            .expect("delete")
+                    );
+                }
+                "malformed" => db
+                    .setting_set(
+                        "models.embed_board",
+                        &serde_json::json!({
+                            "model": "local/fixture-embed", "embedding_dim": "eight"
+                        }),
+                    )
+                    .await
+                    .expect("malformed"),
+                _ => {}
+            }
+            let mut declared = cascade();
+            declared.push(Layer::defaults(hylla_config::EMBED_BATCH_DEFAULTS_TOML).expect("batch"));
+            declared.push(Layer::defaults(hylla_config::WEIGHTS_DEFAULTS_TOML).expect("weights"));
+            let (layer, _) = db
+                .declared_layer_leaving_out_unreadable()
+                .await
+                .expect("layer");
+            declared.push(layer);
+            let found = board_search(
+                &work,
+                &db,
+                Some(&declared),
+                BoardSearchRequest {
+                    query: Some("kestrel".to_owned()),
+                    ..BoardSearchRequest::default()
+                },
+            )
+            .await
+            .expect("keyword");
+            assert_eq!(found.cards.len(), 2, "{state}");
+            let expected = if state == "valid" {
+                SearchMode::ALL.to_vec()
+            } else {
+                vec![SearchMode::Keyword]
+            };
+            assert_eq!(found.modes, expected, "{state}");
+            for mode in [SearchMode::Vector, SearchMode::Mixed] {
+                let err = board_search(
+                    &work,
+                    &db,
+                    Some(&declared),
+                    BoardSearchRequest {
+                        query: Some("kestrel".to_owned()),
+                        mode: Some(mode),
+                        ..BoardSearchRequest::default()
+                    },
+                )
+                .await
+                .expect_err("no usable index");
+                let wire = serde_json::to_value(BoardSearchRefusalWire::from(&err)).expect("wire");
+                if state == "valid" {
+                    assert!(
+                        matches!(err, BoardSearchRefusal::GettingReady { .. }),
+                        "{err:?}"
+                    );
+                    assert_eq!(wire["refusal"], "getting_ready");
+                } else {
+                    assert!(matches!(err, BoardSearchRefusal::Model(_)), "{err:?}");
+                    assert_eq!(wire["refusal"], "model");
+                }
+            }
+            assert_eq!(work.vector_index_width().await.expect("index"), None);
+        }
+    }
+
+    #[tokio::test]
     async fn vector_and_mixed_are_refused_while_embeddings_are_off() {
         let dir = tempfile::tempdir().expect("tempdir");
         let work = board(&dir).await;
