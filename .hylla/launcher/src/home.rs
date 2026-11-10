@@ -10,6 +10,7 @@ use camino::{Utf8Path, Utf8PathBuf};
 
 use crate::board;
 use crate::constitution::{self, Document, is_slug, sha256};
+use crate::defaults::{self, OWN_PROFILE};
 use crate::error::{LaunchError, io};
 use crate::gate::{self, MintRequest};
 use crate::isolation::{
@@ -413,6 +414,9 @@ pub struct NewAgent {
     /// Folders each holding a `.claude-plugin/plugin.json`, copied whole into the agent's config
     /// folder on every start and loaded with `--plugin-dir`.
     pub plugin_dirs: Vec<PathBuf>,
+    /// A profile named in the source's `profiles.json`; None or `own` is the agent's own config
+    /// folder.
+    pub profile: Option<String>,
     pub model: Option<String>,
     pub args: Vec<String>,
     pub compaction_warn: u32,
@@ -493,6 +497,7 @@ pub fn new_agent(
         skills,
         skill_dirs,
         plugin_dirs,
+        profile: spec.profile.filter(|p| p != OWN_PROFILE),
         model: spec.model,
         args: spec.args,
         worktrees: Vec::new(),
@@ -507,12 +512,13 @@ pub fn new_agent(
     };
     let files = generated(&doc, &record)?;
     let plugins = plugin_files(&record)?;
+    let user_config = profile_config(&record, env)?.unwrap_or_else(|| config.clone());
     let merged = agent_settings(
         (&spec.settings, &settings_value),
         &records,
         &home,
         &record,
-        &config,
+        &user_config,
         env,
         exe,
     )?;
@@ -743,6 +749,53 @@ fn plugin_files(record: &AgentRecord) -> Result<BTreeMap<String, Vec<u8>>, Launc
         copy_tree(dir, &format!("{PLUGINS_DIR}/{name}"), &mut files)?;
     }
     Ok(files)
+}
+
+/// The config folder the record's profile names, resolved from the source's `profiles.json` and
+/// checked to be a folder; None for the agent's own folder.
+fn profile_config(
+    record: &AgentRecord,
+    env: &Environment,
+) -> Result<Option<Utf8PathBuf>, LaunchError> {
+    let Some(profile) = record.profile.as_deref() else {
+        return Ok(None);
+    };
+    let profiles = defaults::profiles(record.source.as_std_path(), env.user_home.as_deref())?;
+    let path = profiles
+        .get(profile)
+        .ok_or_else(|| LaunchError::UnknownProfile {
+            profile: profile.to_owned(),
+            path: record
+                .source
+                .as_std_path()
+                .join(defaults::LAUNCHER_DIR)
+                .join(defaults::PROFILES_DEFAULT),
+            known: profiles.keys().cloned().collect(),
+        })?;
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.is_dir() => Ok(Some(utf8(path.clone())?)),
+        _ => Err(LaunchError::ProfileFolderMissing {
+            profile: profile.to_owned(),
+            path: path.clone(),
+        }),
+    }
+}
+
+/// Records the profile `name` runs with from now on: None or `own` for its own config folder.
+/// A profile the source does not declare, or whose folder is gone, is refused and nothing is
+/// written.
+pub fn set_profile(
+    place: &Place,
+    env: &Environment,
+    name: &str,
+    profile: Option<&str>,
+) -> Result<(), LaunchError> {
+    let (_, records) = place.agent(name)?;
+    let record_path = records.as_std_path().join(RECORD_FILE);
+    let mut record: AgentRecord = read_json(&record_path)?;
+    record.profile = profile.filter(|p| *p != OWN_PROFILE).map(str::to_owned);
+    profile_config(&record, env)?;
+    write_json(&record_path, &record)
 }
 
 /// Makes the agent's config folder, and the folder of every agent's, owner-only; an existing one
@@ -1065,6 +1118,7 @@ pub fn prepare(
     let config = place.config_path(name)?;
     check_plugin_dirs(&record.plugin_dirs, &home, &config)?;
     let plugins = plugin_files(&record)?;
+    let user_config = profile_config(&record, env)?.unwrap_or_else(|| config.clone());
     let declared_path = records.as_std_path().join(DECLARED_SETTINGS_FILE);
     let (_, declared) = settings::read(&declared_path)?;
     let merged = agent_settings(
@@ -1072,7 +1126,7 @@ pub fn prepare(
         &records,
         &home,
         &record,
-        &config,
+        &user_config,
         env,
         exe,
     )?;
@@ -1140,7 +1194,7 @@ pub fn prepare(
     Ok(Launch {
         argv: argv(&record, &records, &config, mode, program),
         worktrees: record.worktrees.clone(),
-        env: vec![(CONFIG_DIR_VAR.to_owned(), config.to_string())],
+        env: vec![(CONFIG_DIR_VAR.to_owned(), user_config.to_string())],
         home,
     })
 }

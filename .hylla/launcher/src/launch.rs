@@ -157,7 +157,13 @@ pub fn argv(
     for wt in &record.worktrees {
         argv.push(format!("--add-dir={wt}"));
     }
-    for dir in &record.plugin_dirs {
+    // A named profile brings its own plugins; the copies load only with the agent's own folder.
+    let own_plugins = if record.profile.is_none() {
+        &record.plugin_dirs[..]
+    } else {
+        &[]
+    };
+    for dir in own_plugins {
         if let Some(name) = dir.file_name() {
             argv.push(format!(
                 "--plugin-dir={}",

@@ -112,6 +112,12 @@ pub struct AgentRecord {
     /// every start and loaded with `--plugin-dir`; each folder's name is the plugin's.
     #[serde(default)]
     pub plugin_dirs: Vec<Utf8PathBuf>,
+    /// The Claude Code profile the agent runs with, by its name in the source's
+    /// `.hylla/launcher/profiles.json`. None is the agent's own config folder, which holds only
+    /// what the launcher copies in; a named profile brings that profile's skills, plugins and
+    /// login, and the copied plugins are not loaded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
     pub model: Option<String>,
     /// Extra claude arguments, passed as declared.
     pub args: Vec<String>,

@@ -239,6 +239,16 @@ pub enum LaunchError {
     NoSource { dir: PathBuf },
     #[error("{path} is refused: {why}")]
     PluginsDefault { path: PathBuf, why: String },
+    #[error("{path} is refused: {why}")]
+    ProfilesDefault { path: PathBuf, why: String },
+    #[error("no profile {profile} in {path}; the known ones are own and {known:?}")]
+    UnknownProfile {
+        profile: String,
+        path: PathBuf,
+        known: Vec<String>,
+    },
+    #[error("the profile {profile}'s config folder {path} does not exist or is not a folder")]
+    ProfileFolderMissing { profile: String, path: PathBuf },
     #[error("the plugin folder {path} does not exist or is not a folder")]
     PluginDirMissing { path: PathBuf },
     #[error("the plugin folder {path} now resolves to {now}; record it again")]

@@ -13,7 +13,7 @@ use hylla_agent_launch::{
     DEFAULT_BOARD_SERVER, DEFAULT_BOARD_TIMEOUT_SECS, DEFAULT_BUILD_CLAIM,
     DEFAULT_COMPACTION_ALARM, DEFAULT_COMPACTION_WARN, DEFAULT_PROGRAM, Environment, Level, Mode,
     NewAgent, Place, TARGET_DIR_VAR, claim_build_dir, compacted, defaults, new_agent,
-    override_start, prepare, show, start_worktrees, worktree_add, worktree_drop,
+    override_start, prepare, set_profile, show, start_worktrees, worktree_add, worktree_drop,
 };
 
 #[derive(Parser)]
@@ -66,6 +66,11 @@ struct NewOpts {
     /// start; repeat for more. Default: the folders .hylla/launcher/plugins.json lists.
     #[arg(long = "plugin")]
     plugins: Vec<PathBuf>,
+    /// The Claude Code profile: `own` (default) is the agent's own config folder, holding only
+    /// what the launcher copies in; any other name is one .hylla/launcher/profiles.json declares,
+    /// whose skills, plugins and login the agent then sees.
+    #[arg(long)]
+    profile: Option<String>,
     #[arg(long)]
     model: Option<String>,
     /// An extra claude argument, passed as written; repeat for more.
@@ -98,6 +103,10 @@ struct StartOpts {
     /// The model for this start only.
     #[arg(long)]
     model: Option<String>,
+    /// Switch the agent to this Claude Code profile (`own` or a name in
+    /// .hylla/launcher/profiles.json), kept for later starts.
+    #[arg(long)]
+    profile: Option<String>,
     /// An extra claude argument for this start only; repeat for more.
     #[arg(long = "arg", allow_hyphen_values = true)]
     args: Vec<String>,
@@ -260,6 +269,7 @@ fn make(
         skills,
         skill_dirs: opts.skill_dirs,
         plugin_dirs,
+        profile: opts.profile,
         model: opts.model,
         args: opts.args,
         compaction_warn: opts.compaction_warn,
@@ -281,6 +291,9 @@ fn start(
     exe: &Path,
 ) -> Result<()> {
     start_worktrees(place, name, add, &opts.wt)?;
+    if let Some(profile) = &opts.profile {
+        set_profile(place, env, name, Some(profile))?;
+    }
     let mut launch = prepare(place, env, name, mode, add, &opts.claude, exe)?;
     override_start(&mut launch, opts.model.as_deref(), &opts.args)?;
     opts.build.apply(&mut launch)?;
@@ -370,6 +383,7 @@ fn pick(place: &Place, env: &Environment, opts: &StartOpts, exe: &Path) -> Resul
                 skills: Vec::new(),
                 skill_dirs: Vec::new(),
                 plugins: Vec::new(),
+                profile: None,
                 model: None,
                 args: Vec::new(),
                 compaction_warn: DEFAULT_COMPACTION_WARN,
@@ -405,6 +419,42 @@ fn pick(place: &Place, env: &Environment, opts: &StartOpts, exe: &Path) -> Resul
     let worktree = listed[choose("Worktree: ", listed.len(), None)?.expect("no other word")]
         .path
         .clone();
+    let profiles = defaults::profiles(record.source.as_std_path(), env.user_home.as_deref())?;
+    let current = record.profile.as_deref().unwrap_or(defaults::OWN_PROFILE);
+    println!("Profiles (Claude Code config folders):");
+    println!(
+        "  1) {} (its own folder: only its skills and the plugins the launcher copies in; \
+         needs its own login){}",
+        defaults::OWN_PROFILE,
+        if current == defaults::OWN_PROFILE {
+            ", current"
+        } else {
+            ""
+        }
+    );
+    let names: Vec<&String> = profiles.keys().collect();
+    for (i, (profile, path)) in profiles.iter().enumerate() {
+        println!(
+            "  {}) {profile} ({}: the agent sees this profile's skills, plugins and login){}",
+            i + 2,
+            path.display(),
+            if current == profile { ", current" } else { "" }
+        );
+    }
+    let picked = loop {
+        let answer = ask(&format!("Profile [{current}]: "))?;
+        if answer.is_empty() {
+            break current.to_owned();
+        }
+        match answer.parse::<usize>() {
+            Ok(1) => break defaults::OWN_PROFILE.to_owned(),
+            Ok(n) if (2..names.len() + 2).contains(&n) => break names[n - 2].clone(),
+            _ => println!(
+                "Type a number from 1 to {}, or nothing to keep it.",
+                names.len() + 1
+            ),
+        }
+    };
     let shown_model = record.model.as_deref().unwrap_or("Claude Code's default");
     let model = ask(&format!("Model for this start [{shown_model}]: "))?;
     let extra = ask("Extra claude arguments for this start (blank for none): ")?;
@@ -418,6 +468,7 @@ fn pick(place: &Place, env: &Environment, opts: &StartOpts, exe: &Path) -> Resul
         claude: opts.claude.clone(),
         wt: opts.wt.clone(),
         model: (!model.is_empty()).then_some(model).or(opts.model.clone()),
+        profile: Some(picked.clone()),
         args: opts
             .args
             .iter()
@@ -430,7 +481,7 @@ fn pick(place: &Place, env: &Environment, opts: &StartOpts, exe: &Path) -> Resul
         },
     };
     println!(
-        "Starting {name} ({}) in {worktree}{}{}",
+        "Starting {name} ({}, profile {picked}) in {worktree}{}{}",
         record.role,
         this.model
             .as_deref()

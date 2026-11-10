@@ -59,14 +59,58 @@ pub fn plugins(source: &Path, user_home: Option<&Path>) -> Result<Vec<PathBuf>, 
     };
     let list: Vec<String> = serde_json::from_slice(&bytes).map_err(|e| bad(&e.to_string()))?;
     list.into_iter()
-        .map(|entry| match entry.strip_prefix("~/") {
-            Some(rest) => user_home
-                .map(|home| home.join(rest))
-                .ok_or_else(|| bad("names ~/ but no user home is known")),
-            None if Path::new(&entry).is_absolute() => Ok(PathBuf::from(entry)),
-            None => Err(bad(&format!("{entry:?} is neither absolute nor under ~/"))),
-        })
+        .map(|entry| home_path(&entry, user_home).map_err(|why| bad(&why)))
         .collect()
+}
+
+/// `entry` as a path: absolute as written, or `~/…` under `user_home`.
+fn home_path(entry: &str, user_home: Option<&Path>) -> Result<PathBuf, String> {
+    match entry.strip_prefix("~/") {
+        Some(rest) => user_home
+            .map(|home| home.join(rest))
+            .ok_or_else(|| format!("{entry:?} names ~/ but no user home is known")),
+        None if Path::new(entry).is_absolute() => Ok(PathBuf::from(entry)),
+        None => Err(format!("{entry:?} is neither absolute nor under ~/")),
+    }
+}
+
+/// The Claude Code profiles an agent may run with, relative to the launcher's folder: a JSON
+/// object from a profile name to its config folder (the one `CLAUDE_CONFIG_DIR` names), each
+/// absolute or starting `~/`.
+pub const PROFILES_DEFAULT: &str = "profiles.json";
+
+/// The profile no file declares: the agent's own config folder, holding only what the launcher
+/// copies in. It is the default.
+pub const OWN_PROFILE: &str = "own";
+
+/// The profiles `<source>/.hylla/launcher/profiles.json` declares, by name, `~/` resolved; none
+/// when the file is absent. A name that is no slug, or is [`OWN_PROFILE`], is refused.
+pub fn profiles(
+    source: &Path,
+    user_home: Option<&Path>,
+) -> Result<std::collections::BTreeMap<String, PathBuf>, LaunchError> {
+    let path = source.join(LAUNCHER_DIR).join(PROFILES_DEFAULT);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
+        Err(e) => return Err(crate::error::io(&path)(e)),
+    };
+    let bad = |why: String| LaunchError::ProfilesDefault {
+        path: path.clone(),
+        why,
+    };
+    let map: std::collections::BTreeMap<String, String> =
+        serde_json::from_slice(&bytes).map_err(|e| bad(e.to_string()))?;
+    let mut out = std::collections::BTreeMap::new();
+    for (name, entry) in map {
+        if name == OWN_PROFILE || !crate::constitution::is_slug(&name) {
+            return Err(bad(format!(
+                "the profile name {name:?} is reserved or not a plain slug"
+            )));
+        }
+        out.insert(name, home_path(&entry, user_home).map_err(bad)?);
+    }
+    Ok(out)
 }
 
 /// `<source>/.hylla/launcher/mcp.json`.

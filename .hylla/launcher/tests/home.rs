@@ -133,6 +133,7 @@ fn new_writes_exactly_the_home_files() {
             skills: vec!["test".into(), "plan".into()],
             skill_dirs: vec![],
             plugin_dirs: vec![],
+            profile: None,
             model: None,
             args: vec![],
             worktrees: vec![],

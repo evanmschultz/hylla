@@ -464,3 +464,142 @@ fn the_shipped_plugins_default_names_the_handoff_mod() {
     .unwrap();
     assert_eq!(list, ["~/.claude/local-plugins/handoff-guard"]);
 }
+
+#[test]
+fn the_profiles_default_maps_names_to_folders_and_reserves_own() {
+    let w = World::new();
+    assert!(defaults::profiles(&w.source, None).unwrap().is_empty());
+    let file = w.source.join(".hylla/launcher/profiles.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, r#"{"hylla": "~/.claude-hylla", "abs": "/x/y"}"#).unwrap();
+    let got = defaults::profiles(&w.source, Some(Path::new("/home/me"))).unwrap();
+    assert_eq!(got["hylla"], Path::new("/home/me/.claude-hylla"));
+    assert_eq!(got["abs"], Path::new("/x/y"));
+    for bad in [
+        r#"{"own": "/x"}"#,
+        r#"{"Bad_Name": "/x"}"#,
+        r#"{"a": "rel"}"#,
+        "[]",
+    ] {
+        std::fs::write(&file, bad).unwrap();
+        assert!(
+            matches!(
+                defaults::profiles(&w.source, Some(Path::new("/home/me"))),
+                Err(LaunchError::ProfilesDefault { .. })
+            ),
+            "{bad}"
+        );
+    }
+}
+
+/// A World whose source declares one profile, `personal`, at a folder of its own.
+fn with_profile(w: &World) -> PathBuf {
+    let folder = w.base().join("personal-config");
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = w.source.join(".hylla/launcher/profiles.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, serde_json::json!({"personal": folder}).to_string()).unwrap();
+    folder
+}
+
+#[test]
+fn a_profile_switches_the_config_folder_and_the_copied_plugins_step_aside() {
+    let w = World::new();
+    let personal = with_profile(&w);
+    let src = plugin(&w, "handoff-guard");
+    let mut spec = w.spec("b1", "builder", &[]);
+    spec.plugin_dirs = vec![src];
+    spec.profile = Some("personal".into());
+    new_agent(&w.place(), &clean_env(), spec, &w.exe).unwrap();
+    let wt = w.worktree("lane");
+    let start = |add: &[PathBuf]| {
+        prepare(
+            &w.place(),
+            &clean_env(),
+            "b1",
+            Mode::Start,
+            add,
+            "claude",
+            &w.exe,
+        )
+    };
+    let launch = start(std::slice::from_ref(&wt)).unwrap();
+    assert_eq!(
+        launch.env,
+        [(
+            "CLAUDE_CONFIG_DIR".to_owned(),
+            personal.display().to_string()
+        )]
+    );
+    assert!(
+        !launch.argv.iter().any(|a| a.starts_with("--plugin-dir")),
+        "the profile brings its own plugins: {:?}",
+        launch.argv
+    );
+
+    // The profile's own settings are the user settings every check judges.
+    let all = w.root.join("hylla/.records");
+    std::fs::write(
+        personal.join("settings.json"),
+        serde_json::json!({"sandbox": {"filesystem": {"allowWrite": [all]}}}).to_string(),
+    )
+    .unwrap();
+    assert!(matches!(
+        start(&[]),
+        Err(LaunchError::WriteScopeCoversRecords { .. })
+    ));
+    std::fs::remove_file(personal.join("settings.json")).unwrap();
+
+    // Back to its own folder: the copy loads again and the profile's folder is out of it.
+    hylla_agent_launch::set_profile(&w.place(), &clean_env(), "b1", Some("own")).unwrap();
+    let launch = start(&[]).unwrap();
+    let own = w.root.join("hylla/.claude-config/b1");
+    assert_eq!(launch.env[0].1, own.display().to_string());
+    assert!(launch.argv.contains(&format!(
+        "--plugin-dir={}",
+        own.join("plugins/handoff-guard").display()
+    )));
+}
+
+#[test]
+fn an_unknown_profile_or_a_missing_folder_is_refused_and_nothing_changes() {
+    let w = World::new();
+    let personal = with_profile(&w);
+    new_agent(
+        &w.place(),
+        &clean_env(),
+        w.spec("b1", "builder", &[]),
+        &w.exe,
+    )
+    .unwrap();
+    let record = || std::fs::read(w.records("b1").join("agent.json")).unwrap();
+    let before = record();
+    assert!(matches!(
+        hylla_agent_launch::set_profile(&w.place(), &clean_env(), "b1", Some("ghost")),
+        Err(LaunchError::UnknownProfile { ref known, .. }) if known == &["personal".to_owned()]
+    ));
+    std::fs::remove_dir(&personal).unwrap();
+    assert!(matches!(
+        hylla_agent_launch::set_profile(&w.place(), &clean_env(), "b1", Some("personal")),
+        Err(LaunchError::ProfileFolderMissing { .. })
+    ));
+    assert_eq!(record(), before, "a refusal writes nothing");
+
+    let mut spec = w.spec("b2", "builder", &[]);
+    spec.profile = Some("ghost".into());
+    assert!(matches!(
+        new_agent(&w.place(), &clean_env(), spec, &w.exe),
+        Err(LaunchError::UnknownProfile { .. })
+    ));
+    assert!(!w.home("b2").exists(), "a refusal makes no home");
+}
+
+#[test]
+fn the_shipped_profiles_name_his_two_config_folders() {
+    let map: std::collections::BTreeMap<String, String> = serde_json::from_slice(
+        &std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("profiles.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(map["default"], "~/.claude");
+    assert_eq!(map["hylla"], "~/.claude-hylla");
+}
