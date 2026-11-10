@@ -1762,6 +1762,7 @@ mod tests {
                     expected_version_start: self.probe.version.version_start,
                     intent: hylla_storage::CasIntent::InitializeContent {
                         expected: hylla_storage::traits::InitializeContentExpected::Missing,
+                        requires_open: std::collections::BTreeSet::new(),
                     },
                 };
                 let meta = ArtifactMeta {
@@ -2574,6 +2575,7 @@ mod tests {
                             expected_version_start: band,
                             intent: hylla_storage::CasIntent::InitializeContent {
                                 expected: hylla_storage::traits::InitializeContentExpected::Missing,
+                                requires_open: std::collections::BTreeSet::new(),
                             },
                         },
                         &[],
@@ -2618,6 +2620,7 @@ mod tests {
                             expected_version_start: band,
                             intent: hylla_storage::CasIntent::InitializeContent {
                                 expected: hylla_storage::traits::InitializeContentExpected::Missing,
+                                requires_open: std::collections::BTreeSet::new(),
                             },
                         },
                         &[],
@@ -2822,6 +2825,7 @@ mod tests {
                             expected_version_start: band,
                             intent: hylla_storage::CasIntent::InitializeContent {
                                 expected: hylla_storage::traits::InitializeContentExpected::Missing,
+                                requires_open: std::collections::BTreeSet::new(),
                             },
                         },
                     )

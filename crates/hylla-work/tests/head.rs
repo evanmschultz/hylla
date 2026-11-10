@@ -3975,11 +3975,10 @@ async fn refresh_preserves_its_pin_updates_versions_and_removes_both_edge_direct
         .await
         .expect("delete card and question");
     let deleted = work.high_water().await.expect("delete mark");
-    // The delete closes the card, its question and the question's edge, and
-    // it mints an empty draft for the card's comment and for the question's
-    // answer and closes both: those rows are what refuses the delete when a
-    // first draft lands while it runs. Each draft is read once opened and
-    // once closed.
+    // The delete closes the card, its question and the question's edge. It
+    // only checks, in its own write, that the card's comment draft and the
+    // question's answer draft still have no row, and writes none for them.
+    // Nothing opens.
     let mut opened = Vec::new();
     let mut closed = Vec::new();
     for (predicate, rows) in [
@@ -4012,51 +4011,15 @@ async fn refresh_preserves_its_pin_updates_versions_and_removes_both_edge_direct
     let closed_edges = edge_rows(SnapshotPredicate::ClosedAfter(through_late))
         .await
         .expect("closed edges");
-    let drafts_for = |rows: &[hylla_model::Node]| {
-        let mut drafts: Vec<(String, Option<String>, bool)> = rows
-            .iter()
-            .filter(|row| WorkNodeKind::of_id(&row.core.id) == Some(WorkNodeKind::Draft))
-            .map(|row| {
-                let payload: serde_json::Value =
-                    serde_json::from_str(row.core.content.as_deref().expect("draft content"))
-                        .expect("draft payload");
-                let record: hylla_work::DraftRecord =
-                    serde_json::from_value(payload["draft"].clone()).expect("draft record");
-                (
-                    record.card.as_str().to_owned(),
-                    record.question.map(|q| q.as_str().to_owned()),
-                    record.cleared,
-                )
-            })
-            .collect();
-        drafts.sort();
-        drafts
-    };
-    let mut minted = vec![
-        (a.id.as_str().to_owned(), None, true),
-        (
-            a.id.as_str().to_owned(),
-            Some(q.id.as_str().to_owned()),
-            true,
-        ),
-    ];
-    minted.sort();
-    assert_eq!(
-        drafts_for(&opened),
-        minted,
-        "the delete mints two empty drafts"
-    );
-    assert_eq!(opened.len(), 2, "and opens nothing else: {opened:?}");
-    assert_eq!(drafts_for(&closed), minted, "and closes both");
-    let mut closed_ids: Vec<&str> = closed
-        .iter()
-        .filter(|row| WorkNodeKind::of_id(&row.core.id) != Some(WorkNodeKind::Draft))
-        .map(|row| row.core.id.as_str())
-        .collect();
+    assert!(opened.is_empty(), "the delete opens nothing: {opened:?}");
+    let mut closed_ids: Vec<&str> = closed.iter().map(|row| row.core.id.as_str()).collect();
     closed_ids.sort_unstable();
     let mut thread = vec![a.id.as_str(), q.id.as_str()];
     thread.sort_unstable();
-    assert_eq!(closed_ids, thread, "the card and its question close");
+    assert_eq!(
+        closed_ids, thread,
+        "the card and its question close, and no draft row is written"
+    );
     assert!(opened_edges.is_empty(), "{opened_edges:?}");
     assert_eq!(
         closed_edges

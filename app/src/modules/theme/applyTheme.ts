@@ -1,3 +1,4 @@
+import { boardColours, boardColourToken } from "./boardColours";
 import { newDotFill, readableAccent } from "./readableAccent";
 import type { TerminalPalette, Theme, ThemeColors, ThemeMode } from "./types";
 
@@ -74,9 +75,16 @@ const ALL_VARS: readonly string[] = [
 ];
 
 let lastApplied: string | null = null;
+let boardTokens: string[] = [];
+
+function clearBoardColours(root: HTMLElement): void {
+  for (const token of boardTokens) root.style.removeProperty(token);
+  boardTokens = [];
+}
 
 export function applyTheme(theme: Theme, mode: ThemeMode): void {
   const root = document.documentElement;
+  root.style.colorScheme = mode;
   const variant =
     theme.variants[mode] ?? theme.variants.dark ?? theme.variants.light;
   if (!variant) {
@@ -88,6 +96,12 @@ export function applyTheme(theme: Theme, mode: ThemeMode): void {
   for (const v of ALL_VARS) root.style.removeProperty(v);
   if (colors) writeColors(root, colors);
   if (terminal) writeTerminal(root, terminal);
+  clearBoardColours(root);
+  for (const [name, colour] of Object.entries(boardColours(variant))) {
+    const token = boardColourToken(name);
+    root.style.setProperty(token, colour);
+    boardTokens.push(token);
+  }
   lastApplied = theme.id;
 }
 
@@ -95,6 +109,7 @@ export function clearTheme(): void {
   if (lastApplied === null) return;
   const root = document.documentElement;
   for (const v of ALL_VARS) root.style.removeProperty(v);
+  clearBoardColours(root);
   lastApplied = null;
 }
 

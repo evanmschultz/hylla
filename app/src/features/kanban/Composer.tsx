@@ -512,6 +512,21 @@ export function fitPinned(p: PinnedParts): PinnedFit {
   return { held: "none", saidMax: null, boxMax: null, squeeze: true };
 }
 
+/** The editor's share after the held controls and all following content. */
+export function pinnedBoxRoom(p: {
+  room: number;
+  held: number;
+  gap: number;
+  foot: number;
+  send: number;
+  boxLeast: number;
+}): number {
+  return Math.max(
+    p.boxLeast,
+    Math.floor(p.room - p.held - p.gap - p.send - p.foot),
+  );
+}
+
 /** How long a window keeps one size before it counts as resized. */
 const RESIZE_SETTLE_MS = 200;
 
@@ -2494,9 +2509,18 @@ export function Composer({
         // never moves the "To" about under the person's eyes, and Send's
         // row under it: held over a box with no room left for Send, the
         // label line put Send under a sideways phone's tab bar.
+        const footerRoom = sendFoot(form, gap);
+        const footPadding =
+          Number.parseFloat(getComputedStyle(area).paddingBottom) || 0;
+        const onPhone =
+          phone ||
+          document.querySelector(PHONE_TAB_BAR) !== null ||
+          document.querySelector(KEYBOARD_BAR) !== null;
         const under =
           (Number.isFinite(boxRoom.current) ? boxRoom.current : 0) +
-          Math.max(0, sendBelow(shown, form) - gap);
+          (onPhone
+            ? Math.max(0, sendBelow(shown, form) - gap)
+            : Math.max(0, footerRoom - gap) + footPadding);
         // Folded into the label line, it stays folded while the box is
         // written in or its list is open: the thread gives the area its room
         // then, and unfolding into that room would take it back, folding the
@@ -2513,10 +2537,6 @@ export function Composer({
         // which is held whole. Send away, nothing scrolls, and the row alone
         // is held under the whole line. The phone is known by its own build
         // or the bars it draws.
-        const onPhone =
-          phone ||
-          document.querySelector(PHONE_TAB_BAR) !== null ||
-          document.querySelector(KEYBOARD_BAR) !== null;
         const sendDrawn =
           (form.querySelector<HTMLElement>("[data-composer-send-row]")
             ?.offsetHeight ?? 0) > 0;
@@ -2536,11 +2556,22 @@ export function Composer({
           boxMax: null,
           squeeze: false,
         };
-        // The folded heading and Send keep their measured room. Only the
-        // editor gives way as its text grows, including a kept draft.
-        if (!onPhone && heldNow.current === "line" && shown !== null) {
-          const remaining = room - headRoom - gap - sendBelow(shown, form);
-          fit.boxMax = Math.max(boxRoom.current - gap, Math.floor(remaining));
+        // Held controls must not cover the editor when its text grows.
+        // Everything below it counts, including notices after Send.
+        if (!onPhone && fit.held !== "none" && shown !== null) {
+          fit.boxMax = pinnedBoxRoom({
+            room,
+            held:
+              fit.held === "both"
+                ? restRoom + whoRoom
+                : fit.held === "row"
+                  ? whoRoom
+                  : headRoom,
+            gap,
+            send: footerRoom,
+            foot: footPadding,
+            boxLeast: boxRoom.current - gap,
+          });
         }
       }
       // Holding "the row" holds the label line where that line says who.

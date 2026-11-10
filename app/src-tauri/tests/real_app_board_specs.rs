@@ -28,18 +28,20 @@ use std::path::Path;
 use real_app::Writer;
 
 /// Each spec, and who besides the person writes on the board it reads.
-const SPECS: [(&str, Writer); 8] = [
+const SPECS: [(&str, Writer); 10] = [
     ("tests/real-app/board.test.ts", Writer::Orchestrator),
     ("tests/real-app/board-send.test.ts", Writer::Orchestrator),
     ("tests/real-app/compose.test.ts", Writer::None),
     ("tests/real-app/links.test.ts", Writer::Orchestrator),
     ("tests/real-app/atpicker.test.ts", Writer::Orchestrator),
     ("tests/real-app/board-control.test.ts", Writer::Orchestrator),
+    ("tests/real-app/board-nesting.test.ts", Writer::Orchestrator),
     ("tests/real-app/narrow-board.test.ts", Writer::None),
     (
         "tests/real-app/card-edited-question.test.ts",
         Writer::Orchestrator,
     ),
+    ("tests/real-app/notice-read-sync.test.ts", Writer::None),
 ];
 
 /// Specs never start on a page WebKit counts as hidden: they would fail one
@@ -315,6 +317,17 @@ async fn real_app_board_column_readiness_passes_against_the_real_desktop() {
         "real_app_board_column_readiness_passes_against_the_real_desktop",
         "tests/real-app/board-control.test.ts",
         "board control on the real desktop app new cards start on top, newest first",
+        Writer::Orchestrator,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_nested_cards_pass_against_the_real_desktop() {
+    real_app::run_specs_as(
+        "real_app_nested_cards_pass_against_the_real_desktop",
+        &["tests/real-app/board-nesting.test.ts"],
         Writer::Orchestrator,
     )
     .await;
