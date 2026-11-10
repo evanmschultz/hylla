@@ -1886,7 +1886,9 @@ describe.skipIf(!declared)(
         ).toBe(0);
         await shot("send-accent-plain-text");
         expect(await axe('[data-testid="kanban-card-detail"]')).toEqual([]);
-        // Nothing reached the session whose name it starts with.
+        // Nothing reached the session whose name it starts with. An absence,
+        // which no event shows: a telling would come on a later check of the
+        // channel, so the channel is given several.
         await new Promise((r) => setTimeout(r, 4 * POLL_MS));
         expect(other.about(card.key)).toEqual([]);
 
@@ -2253,19 +2255,28 @@ describe.skipIf(!declared)(
 
       // A question the builder asked: the reply goes to the builder, then the default.
       const key = `realapp-send-ask-${stamp}`;
-      const asked = workWrite("hylla_card_create", {
-        card_id: key,
-        author: ORCH,
-        column: "backlog",
-        title: "Real app send ask",
-        body: "Minted by board-send.test.ts.",
-      }) as { node_id: string };
-      workWrite("hylla_question_ask", {
-        card_id: key,
-        author: BUILDER,
-        title: "Ship it?",
-        body: "Say yes or no.",
-      });
+      // One serve session: the card is first opened once it holds its question.
+      const [asked] = workWrites([
+        [
+          "hylla_card_create",
+          {
+            card_id: key,
+            author: ORCH,
+            column: "backlog",
+            title: "Real app send ask",
+            body: "Minted by board-send.test.ts.",
+          },
+        ],
+        [
+          "hylla_question_ask",
+          {
+            card_id: key,
+            author: BUILDER,
+            title: "Ship it?",
+            body: "Say yes or no.",
+          },
+        ],
+      ]) as [{ node_id: string }];
       await openCard(asked.node_id, "kanban-answer-form");
       await wd.until("the reply's To", async () =>
         JSON.stringify(await chips("kanban-answer-form")) ===

@@ -1135,13 +1135,14 @@ fn lint_build_steps(root: &Path) -> Vec<Step> {
 /// The remaining guards' suites: each refusal is one no other gate re-checks. The first proves a
 /// crashing PreToolUse guard denies, since Claude Code runs a call whose hook exits 1. The
 /// `.githooks/` suites drive the commit hook through real `git commit`s.
-const HOOK_GUARD_SUITES: [&str; 12] = [
+const HOOK_GUARD_SUITES: [&str; 13] = [
     ".claude/hooks/fail_closed_test.py",
     ".claude/hooks/app_control_guard_test.py",
     ".claude/hooks/subagent_gate_test.py",
     ".claude/hooks/board_write_guard_test.py",
     ".claude/hooks/rg_replace_guard_test.py",
     ".claude/hooks/interpreter_heredoc_guard_test.py",
+    ".claude/hooks/pipe_head_tail_guard_test.py",
     ".claude/hooks/tcc_guard_test.py",
     ".claude/hooks/signal_guard_test.py",
     // The shared shell reader itself: one parser eight hooks import, so a
@@ -1156,8 +1157,23 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
     steps_with_packages(job, root, None)
 }
 
-/// A merge run takes its package selection from the gate map, never the caller's environment.
-fn steps_with_packages(job: &Job, root: &Path, mapped_packages: Option<&str>) -> Vec<Step> {
+/// What the gate map narrows a merge run to: the test job's packages and the e2e job's specs.
+struct Mapped<'a> {
+    packages: &'a str,
+    e2e: &'a gate_map::E2eSpecs,
+}
+
+/// The selection `ci-job changed` runs `plan` with.
+fn mapped<'a>(packages: &'a str, plan: &'a gate_map::Plan) -> Mapped<'a> {
+    Mapped {
+        packages,
+        e2e: &plan.e2e,
+    }
+}
+
+/// A merge run takes its selection from the gate map, never the caller's environment.
+fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<Step> {
+    let mapped_packages = mapped.map(|m| m.packages);
     match job.name {
         "lint" => {
             let mut out = vec![
@@ -1173,6 +1189,9 @@ fn steps_with_packages(job: &Job, root: &Path, mapped_packages: Option<&str>) ->
                 // Always, so it is the one tier that sees a package.json-only
                 // change, and the FE half of the rule is unguarded anywhere else.
                 task("exact-pins", exact_pins::check),
+                // The gate map sends a constitution edit here, not to the test tiers, so its digest
+                // and budget are checked wherever it can change.
+                task("constitution check", crate::constitution::check),
             ];
             // Unused and duplicate dependencies (DL-401), every graph. Independent: each reads
             // manifests and source alone, so a red one must not hide the others or the build
@@ -1296,7 +1315,16 @@ fn steps_with_packages(job: &Job, root: &Path, mapped_packages: Option<&str>) ->
             .map(|args| cmd(root, "cargo", args))
             .collect(),
         E2E | E2E_FULL => match e2e_shard(std::env::var(E2E_SHARD_ENV).ok().as_deref()) {
-            Ok(shard) if job.name == E2E => e2e_steps(root, shard, E2eScope::PullRequest),
+            Ok(shard) if job.name == E2E => match mapped {
+                Some(m) => {
+                    let (steps, notes) = e2e_mapped_steps(root, shard, m.e2e);
+                    for n in notes {
+                        println!("{n}");
+                    }
+                    steps
+                }
+                None => e2e_steps(root, shard, E2eScope::PullRequest),
+            },
             Ok(shard) => e2e_steps(root, shard, E2eScope::Full),
             Err(_) => vec![task("e2e shard", e2e_shard_refused)],
         },
@@ -1430,6 +1458,133 @@ fn e2e_steps(root: &Path, shard: Option<(u32, u32)>, scope: E2eScope) -> Vec<Ste
     }
     out.push(task("tree leaks", tree_leaks::check));
     out
+}
+
+/// The spec the quiet config runs alone (`QUIET_BOARD_SPECS` in app/playwright.config.ts).
+const E2E_QUIET_SPEC: &str = "board-poll";
+/// The spec the stale config runs its one case of (its `testMatch`).
+const E2E_STALE_SPEC: &str = "board-send";
+/// The Chromium desktop project, the viewport of the size [`E2E_PR_PROJECT`] runs in WebKit. A
+/// narrowed main line runs it beside WebKit, since the WebKit `testMatch` admits only some specs;
+/// the quiet and stale configs, which hold no WebKit project, run on it alone.
+const E2E_NARROW_SIDE_PROJECT: &str = "desktop-1280x800";
+
+/// A Playwright file filter for exactly `path` (relative to `app/`). Playwright reads each bare
+/// argument as a regular expression tested against the test file's full path, so the dots are
+/// escaped and the match is held to the path's end and to a directory boundary.
+fn e2e_file_filter(path: &str) -> String {
+    let mut out = String::from("/");
+    for c in path.chars() {
+        if r"\.^$|?*+()[]{}".contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push('$');
+    out
+}
+
+/// The e2e job's steps for a merge run the gate map narrowed, and the lines it prints before the
+/// job: [`gate_map::E2eSpecs::Specs`] runs those specs alone; anything else is
+/// [`E2eScope::PullRequest`]'s whole run. The main line runs every listed spec on both
+/// desktop-width projects, and each project keeps only the files its own `testMatch` admits: a
+/// run of nothing would pass a spec unseen, and Playwright's "No tests found" refusal stays armed
+/// for the union.
+fn e2e_mapped_steps(
+    root: &Path,
+    shard: Option<(u32, u32)>,
+    specs: &gate_map::E2eSpecs,
+) -> (Vec<Step>, Vec<String>) {
+    let whole = |why: String| (e2e_steps(root, shard, E2eScope::PullRequest), vec![why]);
+    let gate_map::E2eSpecs::Specs(list) = specs else {
+        return whole("e2e: whole tier".to_owned());
+    };
+    let mut notes = Vec::new();
+    let mut present: Vec<&str> = Vec::new();
+    for path in list {
+        match path.strip_prefix("app/") {
+            Some(rel) if gate_map::plain_spec_path(path) && root.join(path).is_file() => {
+                present.push(rel);
+            }
+            Some(_) if gate_map::plain_spec_path(path) => notes.push(format!(
+                "e2e: {path} is not on disk (deleted or renamed); nothing to run for it"
+            )),
+            _ => return whole(format!("e2e: whole tier: {path} is no plain app path")),
+        }
+    }
+    let stem = |rel: &str| -> String {
+        rel.rsplit('/')
+            .next()
+            .unwrap_or(rel)
+            .trim_end_matches(".spec.ts")
+            .to_owned()
+    };
+    let listed = |name: &str| present.iter().any(|rel| stem(rel) == name);
+    // The main config ignores the quiet spec on every project, so it runs only in its own config.
+    let main: Vec<String> = present
+        .iter()
+        .filter(|rel| stem(rel) != E2E_QUIET_SPEC)
+        .map(|rel| e2e_file_filter(rel))
+        .collect();
+    let narrowed: Vec<String> = present.iter().map(|r| format!("app/{r}")).collect();
+    notes.insert(
+        0,
+        if narrowed.is_empty() {
+            "e2e: narrowed to no spec on disk".to_owned()
+        } else {
+            format!("e2e: narrowed to {}", narrowed.join(" "))
+        },
+    );
+
+    let app = root.join("app");
+    let bin = app.join("node_modules/.bin");
+    let shard = shard
+        .filter(|(_, n)| *n > 1)
+        .map(|(i, n)| format!("--shard={i}/{n}"));
+    let run = |config: &str, projects: &[&str], filters: &[String]| -> Step {
+        let projects: Vec<String> = projects.iter().map(|p| format!("--project={p}")).collect();
+        let mut args = vec!["test", "-c", config, E2E_FAIL_ON_FLAKY];
+        args.extend(projects.iter().map(String::as_str));
+        args.extend(shard.as_deref());
+        args.extend(filters.iter().map(String::as_str));
+        independent(in_dir(
+            cmd(root, bin.join("playwright"), &args),
+            app.clone(),
+        ))
+    };
+    let mut out = vec![in_dir(
+        cmd(
+            root,
+            bin.join("tsc"),
+            &["--noEmit", "-p", "tsconfig.e2e.json"],
+        ),
+        app.clone(),
+    )];
+    if !main.is_empty() {
+        out.push(run(
+            E2E_CONFIGS[0],
+            &[E2E_PR_PROJECT, E2E_NARROW_SIDE_PROJECT],
+            &main,
+        ));
+    }
+    for (config, name) in [
+        (E2E_CONFIGS[1], E2E_QUIET_SPEC),
+        (E2E_CONFIGS[2], E2E_STALE_SPEC),
+    ] {
+        if listed(name) {
+            let filter = e2e_file_filter(&format!("tests/e2e/{name}.spec.ts"));
+            out.push(run(config, &[E2E_NARROW_SIDE_PROJECT], &[filter]));
+        }
+    }
+    for config in E2E_SETUP_CONFIGS {
+        let args = ["test", "-c", config, E2E_FAIL_ON_FLAKY];
+        out.push(independent(in_dir(
+            cmd(root, bin.join("playwright"), &args),
+            app.clone(),
+        )));
+    }
+    out.push(task("tree leaks", tree_leaks::check));
+    (out, notes)
 }
 
 /// The test job's steps for `scope` (`None`: the whole workspace). A narrowed scope builds the
@@ -1595,7 +1750,7 @@ fn run_jobs_results(
     jobs: &[&'static Job],
     not_selected: &[(&'static Job, String)],
     keep: &dyn Fn(&Step) -> bool,
-    mapped_packages: Option<&str>,
+    mapped: Option<&Mapped>,
 ) -> Result<Vec<(String, Verdict)>> {
     let mut plan: Vec<(&Job, Option<String>)> = jobs.iter().map(|j| (*j, host_skip(j))).collect();
     plan.sort_by_key(|(j, _)| JOBS.iter().position(|k| k.name == j.name));
@@ -1639,8 +1794,8 @@ fn run_jobs_results(
             continue;
         }
         println!("\n\x1b[1m■ ci-job {}\x1b[0m", j.name);
-        let kept: Vec<Step> = match mapped_packages {
-            Some(packages) => steps_with_packages(j, root, Some(packages)),
+        let kept: Vec<Step> = match mapped {
+            Some(m) => steps_with_packages(j, root, Some(m)),
             None => steps(j, root),
         }
         .into_iter()
@@ -1982,7 +2137,8 @@ fn changed(root: &Path, args: &[String]) -> Result<()> {
     if run.iter().any(|j| j.name == TEST) && packages.is_empty() {
         bail!("ci-job changed: selected test job has no mapped packages");
     }
-    let results = run_jobs_results(root, &run, &skip, &|_| true, Some(&packages))?;
+    let selection = mapped(&packages, &plan);
+    let results = run_jobs_results(root, &run, &skip, &|_| true, Some(&selection))?;
     require_selected_passes(&run.iter().map(|j| j.name).collect::<Vec<_>>(), &results)?;
     if let Some(r) = runner {
         act::run_jobs(root, r, &act::linux_jobs())?;
@@ -2422,7 +2578,7 @@ pub(crate) mod tests {
             let plan = gate_map::plan(&pkgs, &files);
             let packages = gate_map::test_packages(&pkgs, &plan);
             assert!(!packages.is_empty());
-            let labels: Vec<_> = steps_with_packages(test, &root, Some(&packages))
+            let labels: Vec<_> = steps_with_packages(test, &root, Some(&mapped(&packages, &plan)))
                 .into_iter()
                 .map(|s| s.label)
                 .collect();
@@ -3051,6 +3207,185 @@ pub(crate) mod tests {
         assert!(!e2e_project_problems("").is_empty());
     }
 
+    const LEDGER: &str = gate_map::E2E_LEDGER_SPEC;
+    const PR_MAIN: &str = "playwright test -c playwright.config.ts --fail-on-flaky-tests \
+                           --project=webkit-1280x800";
+    const LEDGER_FILTER: &str = r"/tests/e2e/settled-summary\.spec\.ts$";
+    const ZOOM_FILTER: &str = r"/tests/e2e/zoom\.spec\.ts$";
+
+    /// The narrowed main line: the pull request's, on both desktop projects, with `filters`.
+    fn narrow_main(filters: &[&str]) -> String {
+        let filters = filters.join(" ");
+        format!("{PR_MAIN} --project=desktop-1280x800 {filters}")
+    }
+
+    fn narrowed(paths: &[&str]) -> (Vec<String>, Vec<String>) {
+        let specs = gate_map::E2eSpecs::Specs(paths.iter().map(|p| (*p).to_owned()).collect());
+        let (steps, notes) = e2e_mapped_steps(&root(), None, &specs);
+        let labels = steps.into_iter().map(|s| s.label).collect();
+        (labels, notes)
+    }
+
+    /// The warm-entry setup probes guard setup, not a spec, so a narrowed run keeps them whole.
+    fn assert_setup_whole(labels: &[String]) {
+        let n = labels.len();
+        assert_eq!(labels[n - 1], "tree leaks", "{labels:?}");
+        for (i, config) in E2E_SETUP_CONFIGS.iter().enumerate() {
+            let want = format!("playwright test -c {config} --fail-on-flaky-tests");
+            assert!(labels[n - 3 + i].ends_with(&want), "{labels:?}");
+        }
+        assert!(
+            labels[0].ends_with("tsc --noEmit -p tsconfig.e2e.json"),
+            "{labels:?}"
+        );
+    }
+
+    /// Each desktop project keeps only the listed files its own `testMatch` admits, so the ledger
+    /// spec, which no WebKit project matches, still runs on the Chromium one.
+    #[test]
+    fn a_narrowed_pull_request_runs_the_listed_specs_on_both_desktop_projects() {
+        assert_eq!(e2e_file_filter("tests/e2e/zoom.spec.ts"), ZOOM_FILTER);
+        let (labels, notes) = narrowed(&["app/tests/e2e/zoom.spec.ts", LEDGER]);
+        assert_eq!(labels.len(), 5, "{labels:?}");
+        assert!(
+            labels[1].ends_with(&narrow_main(&[LEDGER_FILTER, ZOOM_FILTER])),
+            "{labels:?}"
+        );
+        assert!(labels[1].contains(LEDGER_FILTER), "{labels:?}");
+        assert_setup_whole(&labels);
+        let want = format!("e2e: narrowed to {LEDGER} app/tests/e2e/zoom.spec.ts");
+        assert_eq!(notes, [want]);
+    }
+
+    /// The main config ignores the quiet spec, so it runs only in its own config.
+    #[test]
+    fn a_narrowed_quiet_spec_runs_the_quiet_config() {
+        let (labels, _) = narrowed(&["app/tests/e2e/board-poll.spec.ts", LEDGER]);
+        assert_eq!(labels.len(), 6, "{labels:?}");
+        assert!(
+            labels[1].ends_with(&narrow_main(&[LEDGER_FILTER])),
+            "{labels:?}"
+        );
+        assert!(
+            labels[2].ends_with(
+                "playwright test -c playwright.quiet.config.ts --fail-on-flaky-tests \
+                 --project=desktop-1280x800 /tests/e2e/board-poll\\.spec\\.ts$"
+            ),
+            "{labels:?}"
+        );
+        assert!(!labels[1].contains("board-poll"), "{labels:?}");
+        assert_setup_whole(&labels);
+    }
+
+    /// board-send's other cases run on the main line's Chromium project; its stale case runs in
+    /// the stale config.
+    #[test]
+    fn a_narrowed_stale_spec_runs_the_stale_config() {
+        let send = "app/tests/e2e/board-send.spec.ts";
+        let (labels, _) = narrowed(&[send, LEDGER, "app/tests/e2e/zoom.spec.ts"]);
+        assert_eq!(labels.len(), 6, "{labels:?}");
+        let send_filter = r"/tests/e2e/board-send\.spec\.ts$";
+        assert!(
+            labels[1].ends_with(&narrow_main(&[send_filter, LEDGER_FILTER, ZOOM_FILTER])),
+            "{labels:?}"
+        );
+        assert!(
+            labels[2].ends_with(
+                "playwright test -c playwright.stale.config.ts --fail-on-flaky-tests \
+                 --project=desktop-1280x800 /tests/e2e/board-send\\.spec\\.ts$"
+            ),
+            "{labels:?}"
+        );
+        assert_setup_whole(&labels);
+    }
+
+    #[test]
+    fn a_narrowed_spec_not_on_disk_is_dropped_and_named() {
+        let gone = "app/tests/e2e/gone-away.spec.ts";
+        let (labels, notes) = narrowed(&[gone, "app/tests/e2e/zoom.spec.ts"]);
+        assert!(
+            !labels.iter().any(|l| l.contains("gone-away")),
+            "{labels:?}"
+        );
+        assert!(
+            labels[1].ends_with(&narrow_main(&[ZOOM_FILTER])),
+            "{labels:?}"
+        );
+        assert!(
+            notes.contains(&format!(
+                "e2e: {gone} is not on disk (deleted or renamed); nothing to run for it"
+            )),
+            "{notes:?}"
+        );
+    }
+
+    /// A whole plan, or none, runs exactly today's pull request steps.
+    #[test]
+    fn a_whole_e2e_plan_keeps_the_pull_request_run() {
+        let today: Vec<String> = e2e_steps(&root(), None, E2eScope::PullRequest)
+            .into_iter()
+            .map(|s| s.label)
+            .collect();
+        assert!(today[1].ends_with(PR_MAIN), "{today:?}");
+        for specs in [gate_map::E2eSpecs::Full, gate_map::E2eSpecs::None] {
+            let (steps, notes) = e2e_mapped_steps(&root(), None, &specs);
+            let labels: Vec<String> = steps.into_iter().map(|s| s.label).collect();
+            assert_eq!(labels, today, "{specs:?}");
+            assert_eq!(notes, ["e2e: whole tier"], "{specs:?}");
+        }
+    }
+
+    /// The spec names held here are the configs' own: the quiet spec, the stale spec, and the
+    /// Chromium project the narrowed lines run on.
+    #[test]
+    fn the_narrowed_spec_names_are_held_to_the_playwright_configs() {
+        let read = |f: &str| std::fs::read_to_string(root().join(f)).unwrap();
+        let main = read("app/playwright.config.ts");
+        assert!(
+            main.contains(&format!(
+                "export const QUIET_BOARD_SPECS = /{E2E_QUIET_SPEC}\\.spec\\.ts$/;"
+            )),
+            "QUIET_BOARD_SPECS is no longer /{E2E_QUIET_SPEC}\\.spec\\.ts$/"
+        );
+        let stale = read("app/playwright.stale.config.ts");
+        assert!(
+            stale.contains(&format!("testMatch: /{E2E_STALE_SPEC}\\.spec\\.ts$/,")),
+            "the stale config's testMatch is no longer /{E2E_STALE_SPEC}\\.spec\\.ts$/"
+        );
+        let chromium = chromium_projects(&main);
+        assert!(
+            chromium.iter().any(|p| p == E2E_NARROW_SIDE_PROJECT),
+            "{chromium:?}"
+        );
+        for f in [
+            "app/playwright.quiet.config.ts",
+            "app/playwright.stale.config.ts",
+        ] {
+            assert!(read(f).contains("projects: CHROMIUM_VIEWPORTS.map("), "{f}");
+        }
+    }
+
+    /// `ci-job changed` hands the plan's e2e specs to the e2e job: a spec-only change narrows it,
+    /// a shared path runs it whole.
+    #[test]
+    fn changed_passes_the_plans_e2e_specs_to_the_e2e_job() {
+        let root = root();
+        let pkgs = gate_map::Packages::load(&root).unwrap();
+        let e2e = job(E2E).unwrap();
+        let run = |file: &str| -> Vec<String> {
+            let plan = gate_map::plan(&pkgs, &[file.to_owned()]);
+            let packages = gate_map::test_packages(&pkgs, &plan);
+            steps_with_packages(e2e, &root, Some(&mapped(&packages, &plan)))
+                .into_iter()
+                .map(|s| s.label)
+                .collect()
+        };
+        let narrow = run("app/tests/e2e/zoom.spec.ts");
+        let main = narrow_main(&[LEDGER_FILTER, ZOOM_FILTER]);
+        assert!(narrow.iter().any(|l| l.ends_with(&main)), "{narrow:?}");
+        assert_eq!(run("app/tests/e2e/backend.ts"), labels(E2E));
+    }
+
     /// The whole matrix still has a home (DL-716 item 3): `e2e-full`, registered to its own
     /// workflow, off the push path, running exactly what `pnpm test:e2e` runs, split six ways.
     #[test]
@@ -3097,6 +3432,28 @@ pub(crate) mod tests {
         assert!(
             all.iter().any(|s| s.label == "cargo fmt --all -- --check"),
             "fmt stays in lint-no-clippy"
+        );
+    }
+
+    /// The gate map sends a constitution edit to lint, not the test tiers, so lint must validate the
+    /// document; in both lint variants, since the local gate runs `lint-no-clippy`.
+    #[test]
+    fn lint_validates_the_constitution_document() {
+        let all = steps(job("lint").unwrap(), &root());
+        let check = all
+            .iter()
+            .find(|s| s.label == "constitution check")
+            .expect("lint has no constitution check step");
+        assert!(
+            matches!(check.action, Action::Task(f) if std::ptr::fn_addr_eq(
+                f,
+                crate::constitution::check as fn(&Path) -> Result<()>
+            )),
+            "the constitution check step does not run constitution::check"
+        );
+        assert!(
+            !is_workspace_build(check),
+            "lint-no-clippy must keep the constitution check"
         );
     }
 
@@ -3225,6 +3582,7 @@ pub(crate) mod tests {
             ".claude/hooks/board_write_guard_test.py",
             ".claude/hooks/rg_replace_guard_test.py",
             ".claude/hooks/interpreter_heredoc_guard_test.py",
+            ".claude/hooks/pipe_head_tail_guard_test.py",
             ".claude/hooks/tcc_guard_test.py",
             ".claude/hooks/signal_guard_test.py",
             ".githooks/commit_fmt_guard_test.py",

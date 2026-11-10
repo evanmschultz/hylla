@@ -208,11 +208,16 @@ describe.skipIf(!declared)("board control on the real desktop app", () => {
     await wd.run(
       `window.__boardControlTiming.cardsWritten = performance.now() - window.__boardControlTiming.started;`,
     );
-    const tab = await wd.hyllaTab("Board");
-    const back = await wd
-      .until("the board", () => wd.find("[data-board-page]"), 2_000)
-      .catch(() => null);
-    if (back === null) await wd.click(tab);
+    if (!(await wd.find("[data-board-page]"))) {
+      const tab = await wd.hyllaTab("Board");
+      // An unfolded Hylla sidebar shows the view last chosen in it, and its
+      // rail says which by aria-pressed; a press on the tab already showing
+      // would fold the sidebar again.
+      const showing = await wd.run<string | null>(
+        `return document.querySelector("[data-realapp-hylla-tab]")?.getAttribute("aria-pressed") ?? null;`,
+      );
+      if (showing !== "true") await wd.click(tab);
+    }
     await wd.until("the board in the page", () => wd.find("[data-board-page]"));
     await wd.run(
       `window.__boardControlTiming.boardNavigated = performance.now() - window.__boardControlTiming.started;`,
@@ -331,8 +336,12 @@ describe.skipIf(!declared)("board control on the real desktop app", () => {
     await wd.until("one more line in C's thread", async () =>
       (await movedLines("c")).length > before.length ? true : null,
     );
-    // Long enough for any second write to land, were there one.
-    await new Promise((r) => setTimeout(r, 1_500));
+    // An absence, which no event shows: the mover holds no signal that it is
+    // idle. A second write would go the moment the first settles, or after
+    // one more key rest (`KEYS_REST_MS` in `useCardMover.ts`); this wait is
+    // two of those rests, to cover either with the write's own time, and
+    // must grow if `KEYS_REST_MS` does.
+    await new Promise((r) => setTimeout(r, 600));
     const after = await movedLines("c");
     expect(after.slice(before.length)).toEqual([
       "Moved to place 1 in Real app order.",
@@ -419,7 +428,14 @@ describe.skipIf(!declared)("board control on the real desktop app", () => {
    * shows `nativeClick` is what opens it.
    */
   it("the card's menu stays shut on WebDriver's click and opens on AppKit's", async () => {
-    await wd.click(
+    // Opened by AppKit's own click, a press as a person's is. For 700 ms
+    // after a drag the board takes a click with no press before it as the
+    // drag's own (`CLICK_AFTER_DRAG_MS` in `useCardMover.ts`), and this test
+    // starts within that time of the drag two tests back, so WebDriver's
+    // press-less click was eaten. Card
+    // board-click-after-drag-eats-keyboard-activation-2026-11-09.
+    await wd.nativeClick(
+      path.join(reports, `mouse-${n++}.json`),
       await wd.until("card A", () =>
         wd.find(`[data-board-card-id="${ids.a}"]`),
       ),
@@ -436,9 +452,16 @@ describe.skipIf(!declared)("board control on the real desktop app", () => {
          return m !== null && m.getAnimations({ subtree: true }).every((a) => a.playState === "finished");`,
       );
     await wd.click(trigger);
-    // Shut for as long as a press-opened menu takes to show, and longer.
-    await new Promise((r) => setTimeout(r, 1_500));
-    expect(await menuOpen()).toBe(false);
+    // A menu the click opened is in the page, open, once React has drawn what
+    // the click did: two frames on. Asked of the menu at all, fading or not,
+    // so a menu still fading in is never read as shut.
+    expect(
+      await wd.runAsync<boolean>(
+        `const done = arguments[arguments.length - 1];
+         requestAnimationFrame(() => requestAnimationFrame(() =>
+           done(document.querySelector('[role="menu"][data-state="open"]') !== null)));`,
+      ),
+    ).toBe(false);
     await wd.nativeClick(path.join(reports, `mouse-${n++}.json`), trigger);
     await wd.until("the menu open", async () =>
       (await menuOpen()) ? true : null,
