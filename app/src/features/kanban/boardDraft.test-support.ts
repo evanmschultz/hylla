@@ -47,6 +47,31 @@ export class DraftBoard {
   gone = false;
   /** Set while the card is archived: a save is refused, nothing written. */
   archived = false;
+  /**
+   * Set to refuse every save in these words, as the desktop refuses one it
+   * read: its error body marked `draft_refused` (`hylla_fe_api`'s
+   * `DraftApiError::wire_body`), nothing written.
+   */
+  refusal: string | null = null;
+  /** As `refusal`, for every read of a draft. */
+  readRefusal: string | null = null;
+  /** As `refusal`, for every removal of a draft. */
+  clearRefusal: string | null = null;
+  /**
+   * The kind every refusal above names on the wire (`refusal_kind`, from
+   * `hylla_fe_api`'s `DraftApiError::wire_body`); `null` sends none, as a
+   * host that names no kind does.
+   */
+  refusalKind: string | null = null;
+
+  /** A refusal's error body in `words`, as the desktop sends it. */
+  private refused(words: string): Record<string, unknown> {
+    return {
+      error: words,
+      draft_refused: true,
+      ...(this.refusalKind !== null ? { refusal_kind: this.refusalKind } : {}),
+    };
+  }
 
   /** Removes a draft, as another device does once it sends it. */
   deleteDraft(target: DraftTarget): void {
@@ -102,6 +127,9 @@ export class DraftBoard {
     });
     const get = ({ request }: Record<string, unknown>) => {
       this.check();
+      if (this.readRefusal !== null) {
+        throw this.refused(this.readRefusal);
+      }
       return this.read(target(request as Record<string, unknown>)) ?? null;
     };
     // Archiving or deleting the card is a write as well as a draft's own.
@@ -118,6 +146,9 @@ export class DraftBoard {
         this.check();
         const r = request as Record<string, unknown>;
         if (this.gone) return { outcome: "gone" };
+        if (this.refusal !== null) {
+          throw this.refused(this.refusal);
+        }
         // The words `hylla_work::DraftError::Archived` says, as the desktop
         // answers them (`crates/hylla-fe-api/src/drafts.rs` proves the wire).
         if (this.archived) {
@@ -145,6 +176,9 @@ export class DraftBoard {
       },
       hylla_draft_clear: ({ request }) => {
         this.check();
+        if (this.clearRefusal !== null) {
+          throw this.refused(this.clearRefusal);
+        }
         const r = request as Record<string, unknown>;
         const t = target(r);
         const now = this.read(t);

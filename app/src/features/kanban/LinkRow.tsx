@@ -441,6 +441,13 @@ function LinkEntry({
         </li>
       );
     }
+    case "missing":
+      return (
+        <li className="flex items-center gap-2 text-label">
+          <Mark icon={Note01Icon} />
+          <span className={WORDS}>A deleted card</span>
+        </li>
+      );
     case "person":
       return (
         <li className="flex items-center gap-1 font-bold text-label">

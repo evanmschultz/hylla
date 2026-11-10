@@ -977,6 +977,74 @@ describe("mobile entry", () => {
     await waitFor(() => expect(disk).toEqual({}));
   });
 
+  it.each([
+    { kind: "identity", message: "keychain error, OSStatus -34018" },
+    {
+      kind: "corrupt-pin",
+      message: "stored desktop pin is 46 bytes and unreadable",
+    },
+  ])("keeps the actual $kind pairing-read cause visible", async (error) => {
+    mockPhone({});
+    const internals = (
+      window as unknown as {
+        __TAURI_INTERNALS__: { invoke: (...args: unknown[]) => unknown };
+      }
+    ).__TAURI_INTERNALS__;
+    const answered = internals.invoke.bind(internals);
+    let statusFails = true;
+    internals.invoke = (...args: unknown[]) => {
+      if (args[0] === "link_status" && statusFails)
+        return Promise.reject(error);
+      return answered(...args);
+    };
+    const MobileApp = await freshMobileApp();
+    render(<MobileApp />);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain(error.message);
+    if (error.kind === "identity") {
+      expect(alert.textContent).not.toMatch(/damaged/i);
+      expect(alert.textContent).toContain(
+        "Hylla could not open pairing on this device.",
+      );
+      expect(screen.queryByLabelText(/pairing link/i)).toBeNull();
+    } else {
+      expect(alert.textContent).toMatch(/your computer is damaged/i);
+      statusFails = false;
+      fireEvent.click(
+        screen.getByRole("button", { name: /forget link and pair again/i }),
+      );
+      expect(await screen.findByLabelText(/pairing link/i)).toBeTruthy();
+    }
+  });
+
+  it.each([
+    null,
+    undefined,
+    "read failed",
+    { message: 42 },
+  ])("renders an untyped rejection safely: %j", async (error) => {
+    mockPhone({});
+    const internals = (
+      window as unknown as {
+        __TAURI_INTERNALS__: { invoke: (...args: unknown[]) => unknown };
+      }
+    ).__TAURI_INTERNALS__;
+    const answered = internals.invoke.bind(internals);
+    internals.invoke = (...args: unknown[]) => {
+      if (args[0] === "link_status") return Promise.reject(error);
+      return answered(...args);
+    };
+    const MobileApp = await freshMobileApp();
+    render(<MobileApp />);
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain(`Cause: ${String(error)}`);
+    expect(alert.textContent).toContain(
+      "Hylla could not open pairing on this device.",
+    );
+    expect(alert.textContent).not.toMatch(/damaged/i);
+  });
+
   it("surfaces a link_status failure as an alert", async () => {
     mockIPC(() => {
       throw new Error("store unavailable");
@@ -986,7 +1054,8 @@ describe("mobile entry", () => {
     render(<MobileApp />);
 
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toMatch(/pair again/i);
+    expect(alert.textContent).toContain("store unavailable");
+    expect(alert.textContent).not.toMatch(/damaged/i);
   });
 
   // The only act that can clear an unreadable pairing is forgetting the link,
@@ -1001,8 +1070,8 @@ describe("mobile entry", () => {
     render(<MobileApp />);
     const alert = await screen.findByRole("alert");
     const shown = alert.textContent ?? "";
-    expect(shown).toMatch(/your computer is damaged/i);
-    expect(shown).not.toMatch(/desktop/i);
+    expect(shown).not.toMatch(/damaged/i);
+    expect(shown).toContain(link.refuseStatus);
     link.refuseStatus = null;
     fireEvent.click(
       screen.getByRole("button", { name: /forget link and pair again/i }),
@@ -1010,7 +1079,7 @@ describe("mobile entry", () => {
 
     expect(await screen.findByLabelText(/pairing link/i)).toBeTruthy();
     expect(calls.map((c) => c.cmd)).toContain("link_forget");
-    expect(shown).not.toMatch(/bytes/);
+    expect(shown).toMatch(/bytes/);
   });
 
   it("says so when the way out does not land either, instead of repainting the same screen", async () => {
@@ -1030,6 +1099,10 @@ describe("mobile entry", () => {
     );
 
     const said = await screen.findByText(/didn't work either/i);
+    expect(
+      screen.getByText(/Cause: the phone's keystore is unreachable/),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Cause: stored desktop pin/)).toBeNull();
     expect([before, said.getAttribute("role")]).toEqual([
       expect.not.stringMatching(/didn't work either/i),
       "alert",

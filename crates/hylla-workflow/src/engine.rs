@@ -55,8 +55,8 @@ use xxhash_rust::xxh64::xxh64;
 use hylla_settings::{GateOpen, GateRow, GateStatus, SettingsError};
 
 use crate::def::{
-    Arm, ForEach, Gate, GateExpiry, Graph, Inputs, Node, PromptKey, Subscription,
-    WorkflowDefinition, conditional_input_hash, expiry_targets, input_hash,
+    Arm, ForEach, Gate, GateExpiry, Graph, Inputs, ItemExhausted, ItemRetry, Node, PromptKey,
+    Subscription, WorkflowDefinition, conditional_input_hash, expiry_targets, input_hash,
 };
 use crate::event::{Event, EventEmitter, EventError, EventId, EventName};
 use crate::hooks::{
@@ -465,6 +465,108 @@ pub trait AgentSpawner: Send + Sync {
         req: AgentSpawnRequest,
         cancel: CancelToken,
     ) -> impl Future<Output = Result<AgentOutcome, AgentSpawnError>> + Send;
+}
+
+/// The resolved request one `command` step hands the [`CommandRunner`]. Carries
+/// the run's [`SpawnAuthority`] unchanged: a command runs with its caller's
+/// scope and never a wider one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CommandRunRequest {
+    /// Owning run id.
+    pub run_id: String,
+    /// This step's `/`-joined instance path.
+    pub step_key: String,
+    /// The saved command's id, as the step declared it.
+    pub command: String,
+    /// Resolved upstream inputs (a JSON object; also the `input_hash` preimage).
+    pub inputs: Value,
+    /// The step's declared deadline in milliseconds.
+    pub timeout_ms: u64,
+    /// Which attempt this is, from 1.
+    pub attempt: u32,
+    /// How each earlier attempt of this step ended, oldest first, so the
+    /// runner's record of this attempt names every attempt so far.
+    pub prior_attempts: Vec<CommandAttempt>,
+    /// Workflow + artifact identity of the run.
+    pub authority: SpawnAuthority,
+}
+
+/// How one attempt of a command step ended. A declared retry can turn a red
+/// into a green, so every attempt is kept on the result and never hidden.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommandAttempt {
+    /// Whether this attempt exited 0.
+    pub passed: bool,
+    /// Whether the deadline ended this attempt.
+    pub timed_out: bool,
+}
+
+/// One output stream of a command run, kept whole in a file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommandStream {
+    /// Where the stream is stored, relative to the command-output folder.
+    pub id: String,
+    /// Its size in bytes.
+    pub bytes: u64,
+    /// Its xxHash64, as 16 hex digits.
+    pub xxh64: String,
+}
+
+/// A command step's result, and the step's output a selector reads. Its field
+/// names are exactly [`crate::def::COMMAND_RESULT_FIELDS`].
+///
+/// The scalar fields describe the LAST attempt; `attempts` and `attempt_log`
+/// name every attempt, so a pass after a retry is visible, never silent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommandOutcome {
+    /// The exit code; `None` when the process ended by a signal, a timeout or
+    /// a cancel.
+    pub exit_code: Option<i32>,
+    /// Whether the command exited 0.
+    pub passed: bool,
+    /// Whether the deadline ended it.
+    pub timed_out: bool,
+    /// Wall-clock run time in milliseconds.
+    pub duration_ms: u64,
+    /// How many times the command ran for this step, from 1.
+    pub attempts: u32,
+    /// How each attempt ended, oldest first; its length is `attempts`.
+    pub attempt_log: Vec<CommandAttempt>,
+    /// Standard output.
+    pub stdout: CommandStream,
+    /// Standard error.
+    pub stderr: CommandStream,
+}
+
+/// Why a command step produced no result. A command that ran and did not pass
+/// is NOT one of these: it is a [`CommandOutcome`] with `passed: false`.
+#[derive(Debug, Error)]
+pub enum CommandRunError {
+    /// The command may not run: not saved, denied, or missing a declared
+    /// variable.
+    #[error("command refused: {0}")]
+    Refused(String),
+    /// The process could not be started, or its output could not be drained.
+    #[error("command spawn error: {0}")]
+    Spawn(String),
+    /// The run happened but its output or audit row could not be recorded.
+    #[error("command run not recorded: {0}")]
+    Record(String),
+}
+
+/// The future a [`CommandRunner`] returns.
+pub type CommandFuture =
+    Pin<Box<dyn Future<Output = Result<CommandOutcome, CommandRunError>> + Send + 'static>>;
+
+/// The command-step seam. Object-safe, so an [`Engine`] holds one as a trait
+/// object and agent-only engines need no second type parameter.
+pub trait CommandRunner: Send + Sync {
+    /// Run one command step to a result, cancellable via `cancel` (tree-kill in
+    /// the real runner).
+    fn run(&self, req: CommandRunRequest, cancel: CancelToken) -> CommandFuture;
 }
 
 /// The admission PROOF a [`RunSpec`] is minted from — the run's identity and its
@@ -887,6 +989,13 @@ pub enum EngineError {
         /// The definition it tried to enter (the ancestry entry never appended).
         definition_id: String,
     },
+    /// The definition holds a command step and the engine was given no
+    /// [`CommandRunner`]. Refused before `run_started`.
+    #[error("step {step:?} is a command step, and this engine has no command runner")]
+    NoCommandRunner {
+        /// The first command step, in declaration order.
+        step: String,
+    },
 }
 
 /// A single step-failure disposition surfaced out of graph execution (mapped to
@@ -964,6 +1073,7 @@ struct RunCtx<S> {
     /// declared, resolved once at the run door.
     hook_kinds: Arc<HookKindRegistry>,
     spawner: Arc<S>,
+    commands: Option<Arc<dyn CommandRunner>>,
     cache: StepCache,
     emitter: Arc<EventEmitter>,
     sem: Arc<Semaphore>,
@@ -1010,6 +1120,7 @@ impl<S> RunCtx<S> {
 /// The workflow engine executor. Cheap to hold; [`Engine::run`] drives one run.
 pub struct Engine<S> {
     spawner: Arc<S>,
+    commands: Option<Arc<dyn CommandRunner>>,
     cache: StepCache,
     emitter: Arc<EventEmitter>,
     max_concurrency: usize,
@@ -1030,11 +1141,20 @@ impl<S: AgentSpawner + 'static> Engine<S> {
         assert!(max_concurrency >= 1, "max_concurrency must be >= 1");
         Self {
             spawner: Arc::new(spawner),
+            commands: None,
             cache,
             emitter,
             max_concurrency,
             retry,
         }
+    }
+
+    /// The runner this engine's command steps run through. Without one, a
+    /// definition holding a command step is refused at the run door.
+    #[must_use]
+    pub fn with_commands(mut self, commands: Arc<dyn CommandRunner>) -> Self {
+        self.commands = Some(commands);
+        self
     }
 
     /// Execute one run to a terminal [`RunReport`].
@@ -1085,6 +1205,13 @@ impl<S: AgentSpawner + 'static> Engine<S> {
         // the run outright rather than failing mid-run at the arm that names it.
         let hook_kinds = Arc::new(HookKindRegistry::with_shipped(&spec.definition.hook_kinds)?);
         check_arm_hook_kinds(&spec.definition.graph, &hook_kinds)?;
+        if self.commands.is_none()
+            && let Some(step) = first_command_step(&spec.definition.graph)
+        {
+            return Err(EngineError::NoCommandRunner {
+                step: step.to_owned(),
+            });
+        }
         let content_hash = format!("{:016x}", spec.definition.content_hash());
         let resumed_by = spec.caused_by.clone();
 
@@ -1097,6 +1224,7 @@ impl<S: AgentSpawner + 'static> Engine<S> {
             hook_seed: spec.hook_seed,
             hook_kinds,
             spawner: self.spawner.clone(),
+            commands: self.commands.clone(),
             cache: self.cache.clone(),
             emitter: self.emitter.clone(),
             sem: Arc::new(Semaphore::new(self.max_concurrency)),
@@ -1726,6 +1854,230 @@ async fn run_node<S: AgentSpawner + 'static>(
             };
             run_conditional(ctx, key, decl, scopes, cause).await
         }
+        Node::Command {
+            id,
+            command,
+            inputs,
+            timeout_ms,
+            retry,
+        } => {
+            let key = base_key.push(StepSeg::Step(id));
+            let decl = CommandDecl {
+                command,
+                inputs,
+                timeout_ms,
+                retry,
+                step_def_hash,
+            };
+            run_command(ctx, key, decl, scopes, cause).await
+        }
+    }
+}
+
+/// The first command step anywhere in `graph`, in declaration order.
+fn first_command_step(graph: &Graph) -> Option<&str> {
+    graph.nodes.iter().find_map(|node| match node {
+        Node::Command { id, .. } => Some(id.as_str()),
+        Node::Parallel { body, .. } | Node::Pipeline { body, .. } | Node::Loop { body, .. } => {
+            first_command_step(body)
+        }
+        Node::Conditional { arms, .. } => arms.iter().find_map(|a| first_command_step(&a.body)),
+        Node::Agent { .. } => None,
+    })
+}
+
+/// One command step's declared payload, carried into [`run_command`] as a unit.
+struct CommandDecl {
+    command: String,
+    inputs: Inputs,
+    timeout_ms: Option<u64>,
+    retry: Option<ItemRetry>,
+    step_def_hash: u64,
+}
+
+/// How a command run that did not pass ended, for a step failure's detail.
+fn command_disposition(outcome: &CommandOutcome) -> String {
+    match outcome.exit_code {
+        Some(code) => format!("exit code {code}"),
+        None if outcome.timed_out => format!("timed out after {} ms", outcome.duration_ms),
+        None => "ended with no exit code".to_owned(),
+    }
+}
+
+/// Execute one command step: resolve inputs → cache-check → (on miss) run the
+/// saved command under the step's own [`ItemRetry`] → cache the result.
+///
+/// A run that does not pass is a RESULT: with no retry declared, or with
+/// `release` once every attempt is spent, the step completes carrying it, and a
+/// downstream conditional branches on `passed`. Only `fail_step` turns a spent
+/// run into a step failure. A refusal or a failure to start fails the step at
+/// once and is never retried. The run-wide [`RetryPolicy`] does not apply.
+async fn run_command<S: AgentSpawner + 'static>(
+    ctx: Arc<RunCtx<S>>,
+    key: StepKey,
+    decl: CommandDecl,
+    scopes: Arc<Vec<Outputs>>,
+    cause: Cause,
+) -> NodeResult {
+    let CommandDecl {
+        command,
+        inputs,
+        timeout_ms,
+        retry,
+        step_def_hash,
+    } = decl;
+    let key_str = key.render();
+    let resolved = resolve_inputs(&inputs, &scopes, &key_str)?;
+    let ih = input_hash(&resolved, step_def_hash);
+
+    // Cache hit → the command is not run again.
+    if let Some(cached) = ctx.cache.get(&ctx.run_id, &key_str, ih).await? {
+        return replay_cached(&ctx, key_str, cached.output, cause).await;
+    }
+
+    let corrupt = |detail: &str| {
+        StepOrEngine::Engine(EngineError::CorruptDefinition {
+            step_key: key_str.clone(),
+            detail: detail.to_owned(),
+        })
+    };
+    let timeout_ms =
+        timeout_ms.ok_or_else(|| corrupt("command missing timeout_ms post-validate"))?;
+    let attempts = match retry {
+        None => 1,
+        Some(r) => r
+            .max_attempts()
+            .ok_or_else(|| corrupt("command retry overflows the attempt count post-validate"))?,
+    };
+    let runner = ctx.commands.clone().ok_or_else(|| {
+        StepOrEngine::Engine(EngineError::NoCommandRunner {
+            step: key_str.clone(),
+        })
+    })?;
+
+    ctx.emit_caused(
+        EventName::StepScheduled,
+        cause.clone(),
+        Some(key_str.clone()),
+        json!({}),
+    )
+    .await?;
+
+    let mut start_cause = cause;
+    let mut attempt: u32 = 0;
+    let mut attempt_log: Vec<CommandAttempt> = Vec::new();
+    loop {
+        if ctx.cancel.is_cancelled() {
+            return Err(StepOrEngine::Cancelled);
+        }
+        let started = ctx
+            .emit_caused(
+                EventName::StepStarted,
+                start_cause.clone(),
+                Some(key_str.clone()),
+                json!({ "attempt": attempt }),
+            )
+            .await?;
+
+        // Load-queue admission joins this permit; card
+        // workflow-command-step-2026-11-05 (PR 2).
+        let permit = tokio::select! {
+            biased;
+            _ = ctx.cancel.cancelled() => return Err(StepOrEngine::Cancelled),
+            permit = ctx.sem.clone().acquire_owned() => {
+                permit.expect("engine semaphore never closed")
+            }
+        };
+        if ctx.cancel.is_cancelled() {
+            return Err(StepOrEngine::Cancelled);
+        }
+        let req = CommandRunRequest {
+            run_id: ctx.run_id.clone(),
+            step_key: key_str.clone(),
+            command: command.clone(),
+            inputs: resolved.clone(),
+            timeout_ms,
+            attempt: attempt + 1,
+            prior_attempts: attempt_log.clone(),
+            authority: SpawnAuthority {
+                workflow_id: ctx.workflow_id.clone(),
+                artifact_id: ctx.artifact_id.clone(),
+            },
+        };
+        let res = runner.run(req, ctx.cancel.clone()).await;
+        drop(permit);
+        if ctx.cancel.is_cancelled() {
+            return Err(StepOrEngine::Cancelled);
+        }
+
+        let mut outcome = match res {
+            Ok(outcome) => outcome,
+            Err(e) => {
+                ctx.emit(
+                    EventName::StepFailed,
+                    Some(key_str.clone()),
+                    json!({ "attempts": attempt + 1, "error": e.to_string() }),
+                )
+                .await?;
+                return Err(StepOrEngine::Step(StepFailure {
+                    step_key: key_str,
+                    attempts: attempt + 1,
+                    detail: e.to_string(),
+                }));
+            }
+        };
+        // The engine owns the attempt count, so the result says how many times
+        // the command ran whatever the runner reported.
+        attempt_log.push(CommandAttempt {
+            passed: outcome.passed,
+            timed_out: outcome.timed_out,
+        });
+        outcome.attempts = attempt + 1;
+        outcome.attempt_log = attempt_log.clone();
+        if !outcome.passed && attempt + 1 < attempts {
+            attempt += 1;
+            let retrying = ctx
+                .emit_caused(
+                    EventName::StepRetrying,
+                    Some(started),
+                    Some(key_str.clone()),
+                    json!({ "attempt": attempt }),
+                )
+                .await?;
+            start_cause = Some(retrying);
+            continue;
+        }
+        if !outcome.passed && retry.is_some_and(|r| r.on_exhausted == ItemExhausted::FailStep) {
+            let detail = format!(
+                "command {command:?} did not pass in {} attempts: {}",
+                attempt + 1,
+                command_disposition(&outcome)
+            );
+            ctx.emit(
+                EventName::StepFailed,
+                Some(key_str.clone()),
+                json!({ "attempts": attempt + 1, "error": detail }),
+            )
+            .await?;
+            return Err(StepOrEngine::Step(StepFailure {
+                step_key: key_str,
+                attempts: attempt + 1,
+                detail,
+            }));
+        }
+
+        let output = serde_json::to_value(&outcome).expect("a command outcome serializes");
+        let result = StepResult {
+            output,
+            hook_seed: None,
+        };
+        ctx.cache.put(&ctx.run_id, &key_str, ih, &result).await?;
+        // Progress events and waking the run's starter join here; card
+        // workflow-command-step-2026-11-05 (PR 3).
+        let completed = ctx
+            .emit(EventName::StepCompleted, Some(key_str.clone()), json!({}))
+            .await?;
+        return Ok((result.output, Some(completed)));
     }
 }
 
@@ -1767,7 +2119,7 @@ fn check_arm_hook_kinds(graph: &Graph, kinds: &HookKindRegistry) -> Result<(), E
             Node::Parallel { body, .. } | Node::Pipeline { body, .. } | Node::Loop { body, .. } => {
                 check_arm_hook_kinds(body, kinds)?;
             }
-            Node::Agent { .. } => {}
+            Node::Agent { .. } | Node::Command { .. } => {}
         }
     }
     Ok(())
@@ -2458,6 +2810,40 @@ mod tests {
     use crate::hooks::HookKindDecl;
     use hylla_settings::SettingsDb;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// The fields validation lets a selector name are exactly the fields a
+    /// command step's output carries.
+    #[test]
+    fn command_result_fields_match_the_serialized_outcome() {
+        let stream = CommandStream {
+            id: "a/b.stdout".into(),
+            bytes: 0,
+            xxh64: "0000000000000000".into(),
+        };
+        let outcome = CommandOutcome {
+            exit_code: None,
+            passed: false,
+            timed_out: false,
+            duration_ms: 0,
+            attempts: 1,
+            attempt_log: vec![CommandAttempt {
+                passed: false,
+                timed_out: false,
+            }],
+            stdout: stream.clone(),
+            stderr: stream,
+        };
+        let value = serde_json::to_value(&outcome).expect("serializes");
+        let keys: std::collections::BTreeSet<&str> = value
+            .as_object()
+            .expect("object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        let declared: std::collections::BTreeSet<&str> =
+            crate::def::COMMAND_RESULT_FIELDS.into_iter().collect();
+        assert_eq!(keys, declared);
+    }
 
     /// AC2: `MissingSpawnLineage` is constructible and its `Display` names the
     /// REAL cause (absent lineage + the depth-0 reset it would cause), carrying
@@ -4308,7 +4694,16 @@ mod tests {
         let c2 = cancel.clone();
         let handle =
             tokio::spawn(async move { engine.run(spec("run-cancel-permit", d), c2).await });
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        // Cancel only once the permit holder has spawned, so its sibling is the
+        // one queued on the permit; a fixed sleep let a loaded machine cancel
+        // before either step spawned, which proved nothing.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while spawns.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the permit holder spawns within 10s");
         cancel.cancel();
         let r = handle.await.expect("join").expect("run");
         assert_eq!(r.status, RunStatus::Cancelled);

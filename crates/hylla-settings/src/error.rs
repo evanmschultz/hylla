@@ -787,6 +787,23 @@ pub enum SettingsError {
         reason: String,
     },
 
+    /// A saved workflow command refused before anything was written. The
+    /// reason names fields and positions only, never a declared value.
+    #[error("command {id:?} refused: {reason}")]
+    InvalidCommandDefinition {
+        /// The command's id as given.
+        id: String,
+        /// Why it cannot be saved.
+        reason: String,
+    },
+
+    /// A command policy refused before anything was written.
+    #[error("command policy refused: {reason}")]
+    InvalidCommandPolicy {
+        /// Why it cannot be stored.
+        reason: String,
+    },
+
     /// A board declaration refused before anything was written: a blank or
     /// padded name, a colour the board does not offer, a name already taken,
     /// or a column order that is not every column once.
@@ -882,6 +899,8 @@ impl SettingsError {
             | Self::InvalidLagomAsset { .. }
             | Self::UnknownLagomAsset { .. }
             | Self::InvalidBoardSearch { .. }
+            | Self::InvalidCommandDefinition { .. }
+            | Self::InvalidCommandPolicy { .. }
             | Self::InvalidBoardDeclaration { .. } => true,
             Self::LagomAssetInUse { .. }
             | Self::UnknownBoardDeclaration { .. }

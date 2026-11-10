@@ -7,6 +7,7 @@ import {
 } from "@/features/pairing/desktop.test-support";
 import { DEFAULT_THEME_ID } from "@/modules/theme/types";
 import shippedNotices from "../../../../crates/hylla-settings/seed/notices.json";
+import shippedNoticeReadSync from "../../../../crates/hylla-settings/seed/notice_read_sync.json";
 
 export type { Answer, Call };
 
@@ -142,7 +143,7 @@ function storePlugin(disk: Disk): Record<string, Answer> {
  * What every Settings section reads from a desktop with nothing declared
  * yet: no model, provider, harness or prompt row, no shipped default
  * changed, no attachment limit or board-search row, no folder or file
- * trusted, the shipped notices and
+ * trusted, the shipped notices with their seeded read-sync preference, and
  * themes, autostart off, no shell, font or language server found, and a
  * phone link that was never paired. Each answer is the command's real empty
  * shape.
@@ -153,6 +154,7 @@ function nothingDeclared(): Record<string, Answer> {
     ...NEVER_PAIRED,
     ...themeAuthority().answers,
     hylla_notices_get: () => ({ notices: null, shipped: shippedNotices }),
+    hylla_notice_read_sync_get: () => ({ preference: shippedNoticeReadSync }),
     "plugin:autostart|is_enabled": () => false,
     pty_list_shells: empty,
     wsl_list_distros: empty,

@@ -1,18 +1,15 @@
-//! `hylla_node_full` — full detail for a single node, scope-filtered per
-//! SPEC §1.1.16.
+//! `hylla_node_full`, `hylla_node_history` and `hylla_snapshot_list` — exact node
+//! detail and complete persisted node/snapshot histories.
 //!
-//! A direct id lookup bypasses `hylla-search`'s ranking entirely (a caller
-//! already has an exact id, from a prior search/nav hit). It is a thin wrapper
-//! over the authority-bounded [`super::search::read_node_at`](crate::tools::search::read_node_at) (the node + its
-//! window read AS OF the pin, the latest when none is given) plus the
-//! visibility gate every read tool in this crate applies.
+//! Point reads enforce the authority ceiling. Complete histories refuse bound
+//! authority because one point pin cannot authorize every version.
 
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{tool, tool_router};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::search::{ToolError, read_node_at, visible};
+use super::search::{ToolError, visible};
 use crate::HyllaServer;
 
 /// Wire params for `hylla_node_full`.
@@ -41,6 +38,65 @@ pub struct NodeFullParams {
     pub version_range: Option<String>,
 }
 
+/// Exact scoped identity whose complete committed history is requested.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeHistoryParams {
+    /// Exact path id, not a prefix.
+    pub id: String,
+    /// Artifact identity.
+    pub artifact_id: String,
+    /// Branch identity.
+    pub branch: String,
+}
+
+/// Exhausted committed history, oldest version first.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct NodeHistoryOutput {
+    /// Each persisted row's own identity, window and payload.
+    pub versions: Vec<NodeFullOutput>,
+    /// False because this read has no implicit cap.
+    pub truncated: bool,
+}
+
+/// Identity of the artifact history to list. A point pin cannot describe history.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SnapshotListParams {
+    /// Artifact whose persisted mappings are requested.
+    pub artifact_id: String,
+    /// Branch is part of the artifact identity, never a wildcard.
+    pub branch: String,
+}
+
+/// One persisted mapping, including mappings that no graph window dates.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SnapshotListRow {
+    /// Packed snapshot identity, distinct from a release version.
+    pub snapshot: i64,
+    /// Encoding of this row's release value, absent when it has no release.
+    pub scheme: Option<String>,
+    /// Opaque release value in this row's scheme.
+    pub version: Option<i64>,
+    /// Optional display label, kept independently of the release value.
+    pub label: Option<String>,
+    /// Optional source commit provenance.
+    pub git_hash: Option<String>,
+    /// Persisted snapshot time, absent for an undated mapping.
+    pub created_at: Option<String>,
+    /// Whether the time was backfilled; absent when no time exists.
+    pub backfilled: Option<bool>,
+}
+
+/// Complete mapping membership: no implicit first page or point-in-time cut.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SnapshotListOutput {
+    /// Every persisted mapping in ascending snapshot order.
+    pub snapshots: Vec<SnapshotListRow>,
+    /// False because this surface drains every mapping.
+    pub truncated: bool,
+}
+
 /// A locator's byte/line span, wire-shaped.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct LocatorDto {
@@ -60,6 +116,8 @@ pub struct LocatorDto {
 /// under the current scope binding.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct NodeFullOutput {
+    /// Persisted UUID of this selected version range.
+    pub uuid: String,
     /// The node's id.
     pub id: String,
     /// Structural kind (e.g. `code.Function`).
@@ -92,6 +150,38 @@ pub struct NodeFullOutput {
 
 #[tool_router(router = read_tool_router, vis = "pub(crate)")]
 impl HyllaServer {
+    /// Complete node history cannot honor a bound point authority.
+    #[tool(
+        name = "hylla_node_history",
+        description = "Complete committed history for one exact scoped node id, oldest first. Each row includes its persisted UUID, window and full historical payload. No implicit cap. Refuses bound serve authority because complete history cannot honor a point pin."
+    )]
+    async fn hylla_node_history_tool(
+        &self,
+        Parameters(params): Parameters<NodeHistoryParams>,
+    ) -> Result<Json<NodeHistoryOutput>, rmcp::ErrorData> {
+        self.scope().check_tool("hylla_node_history")?;
+        self.run_node_history(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Complete history is explicit, not an as-of projection.
+    #[tool(
+        name = "hylla_snapshot_list",
+        description = "Lists every persisted snapshot mapping for one artifact and branch, with each row's optional release scheme, version, label, git hash and snapshot time. Mapping-only rows remain visible without a time. Refuses a bound serve because complete history cannot honour a single snapshot pin. No implicit limit."
+    )]
+    async fn hylla_snapshot_list_tool(
+        &self,
+        Parameters(params): Parameters<SnapshotListParams>,
+    ) -> Result<Json<SnapshotListOutput>, rmcp::ErrorData> {
+        self.scope().check_tool("hylla_snapshot_list")?;
+        self.run_snapshot_list(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
     /// Full detail for a single node, by exact id.
     #[tool(
         name = "hylla_node_full",
@@ -110,10 +200,90 @@ impl HyllaServer {
 }
 
 impl HyllaServer {
-    /// `pub(crate)` so cross-module integration tests (D-INT, `tools::gdd`) can
-    /// drive the REAL bound read-tool body — `resolve_authority` pin + pinned
-    /// `read_node_at` + visibility gate — rather than a raw `storage().nodes()`
-    /// read that bypasses the authority ceiling this funnel enforces.
+    pub(crate) async fn run_node_history(
+        &self,
+        params: NodeHistoryParams,
+    ) -> Result<NodeHistoryOutput, ToolError> {
+        if self.scope().authority.is_some() {
+            return Err(crate::McpError::HistoryRequiresUnbound {
+                wire_name: "hylla_node_history".into(),
+            }
+            .into());
+        }
+        let artifact =
+            hylla_model::ArtifactRef::new(params.artifact_id, params.branch).map_err(|err| {
+                crate::McpError::AuthorityMissing {
+                    detail: err.to_string(),
+                }
+            })?;
+        let scope = hylla_model::Scope::Artifact(artifact);
+        let id = super::search::parse_node_id(params.id.clone());
+        let rows = self
+            .storage()
+            .persisted_node_rows(&scope, &id, None)
+            .await?;
+        let mut versions = Vec::with_capacity(rows.len());
+        for row in rows {
+            if !visible(self.scope(), row.node.core.kind.as_str(), None) {
+                return Err(ToolError::NodeNotVisible { id: params.id });
+            }
+            versions.push(node_output(row));
+        }
+        Ok(NodeHistoryOutput {
+            versions,
+            truncated: false,
+        })
+    }
+
+    pub(crate) async fn run_snapshot_list(
+        &self,
+        params: SnapshotListParams,
+    ) -> Result<SnapshotListOutput, ToolError> {
+        // History must not turn a bound point read into an artifact-wide read,
+        // even when its bind-time pin was @LATEST.
+        if self.scope().authority.is_some() {
+            return Err(crate::McpError::HistoryRequiresUnbound {
+                wire_name: "hylla_snapshot_list".into(),
+            }
+            .into());
+        }
+        let artifact =
+            hylla_model::ArtifactRef::new(params.artifact_id, params.branch).map_err(|err| {
+                crate::McpError::AuthorityMissing {
+                    detail: err.to_string(),
+                }
+            })?;
+        let scope = hylla_model::Scope::Artifact(artifact.clone());
+        let mappings = self.storage().snapshot_versions(&artifact).await?;
+        let mut snapshots = Vec::with_capacity(mappings.len());
+        for mapping in mappings {
+            // The port exposes point times, not a bulk time read. An absent
+            // time is not an absent mapping: mapping membership is authoritative.
+            let time = self
+                .storage()
+                .snapshot_time(&scope, mapping.snapshot)
+                .await?;
+            snapshots.push(SnapshotListRow {
+                snapshot: mapping.snapshot.value(),
+                scheme: mapping
+                    .version
+                    .as_ref()
+                    .map(|stamp| stamp.scheme.as_str().into()),
+                version: mapping.version.as_ref().map(|stamp| stamp.value),
+                label: mapping.label,
+                git_hash: mapping.git_hash,
+                created_at: time.as_ref().map(|time| time.created_at.clone()),
+                backfilled: time.map(|time| time.backfilled),
+            });
+        }
+        Ok(SnapshotListOutput {
+            snapshots,
+            truncated: false,
+        })
+    }
+
+    /// Cross-module tests need the authority gate, persisted UUID and selected
+    /// payload together; a raw node stream bypasses that production boundary.
     pub(crate) async fn run_node_full(
         &self,
         params: NodeFullParams,
@@ -132,7 +302,17 @@ impl HyllaServer {
         let scope = hylla_model::Scope::Artifact(bounded.artifact_ref.clone());
         let id = super::search::parse_node_id(params.id.clone());
 
-        let node = read_node_at(self.storage(), &scope, &id, bounded.at).await?;
+        let row = self
+            .storage()
+            .persisted_node_rows(&scope, &id, Some(bounded.at))
+            .await?
+            .into_iter()
+            .next()
+            .ok_or_else(|| hylla_storage::StorageError::NodeNotFound {
+                scope: scope.clone(),
+                id: id.clone(),
+            })?;
+        let node = &row.node;
 
         // Non-byte-addressable nodes carry no locator and thus no language
         // either (see `NodeCore`'s own doc) — the visibility check mirrors
@@ -142,33 +322,39 @@ impl HyllaServer {
             return Err(ToolError::NodeNotVisible { id: params.id });
         }
 
-        Ok(NodeFullOutput {
-            id: node.core.id.to_string(),
-            kind: node.core.kind.to_string(),
-            name: node.core.name.to_string(),
-            locator: node.core.locator.map(|l| LocatorDto {
-                file_path: l.file_path.to_string(),
-                start_byte: l.start_byte,
-                end_byte: l.end_byte,
-                start_line: l.start_line,
-                end_line: l.end_line,
-            }),
-            content: node.core.content,
-            version_start: node.version.version_start.value(),
-            version_end: node.version.version_end.map(|v| v.value()),
-            structural_only: node.core.structural_only,
-            summary: node
-                .enrichment
-                .as_ref()
-                .filter(|e| e.status == hylla_model::EnrichmentStatus::Enriched)
-                .map(|e| e.summary.clone()),
-            enrichment_status: node.enrichment.map(|e| match e.status {
-                hylla_model::EnrichmentStatus::Enriched => "enriched".to_string(),
-                hylla_model::EnrichmentStatus::EnrichmentIneligible => {
-                    "enrichment_ineligible".to_string()
-                }
-            }),
-        })
+        Ok(node_output(row))
+    }
+}
+
+fn node_output(row: hylla_storage::PersistedNode) -> NodeFullOutput {
+    let node = row.node;
+    NodeFullOutput {
+        uuid: row.uuid,
+        id: node.core.id.to_string(),
+        kind: node.core.kind.to_string(),
+        name: node.core.name.to_string(),
+        locator: node.core.locator.map(|l| LocatorDto {
+            file_path: l.file_path.to_string(),
+            start_byte: l.start_byte,
+            end_byte: l.end_byte,
+            start_line: l.start_line,
+            end_line: l.end_line,
+        }),
+        content: node.core.content,
+        version_start: node.version.version_start.value(),
+        version_end: node.version.version_end.map(|v| v.value()),
+        structural_only: node.core.structural_only,
+        summary: node
+            .enrichment
+            .as_ref()
+            .filter(|e| e.status == hylla_model::EnrichmentStatus::Enriched)
+            .map(|e| e.summary.clone()),
+        enrichment_status: node.enrichment.map(|e| match e.status {
+            hylla_model::EnrichmentStatus::Enriched => "enriched".to_string(),
+            hylla_model::EnrichmentStatus::EnrichmentIneligible => {
+                "enrichment_ineligible".to_string()
+            }
+        }),
     }
 }
 
@@ -265,6 +451,181 @@ mod tests {
                 .expect("apply");
         }
         HyllaServer::new(scope, Arc::new(storage))
+    }
+
+    async fn assert_snapshot_list_handler_refuses_bound_history(pin: VersionPin) {
+        let artifact = artifact();
+        let storage = Arc::new(SqliteStorage::open_in_memory().await.expect("open"));
+        storage.ensure_schema().await.expect("schema");
+        let first = Snapshot::committed(1).unwrap();
+        let second = Snapshot::committed(2).unwrap();
+        storage
+            .apply(ChangeSet {
+                scope: Scope::Artifact(artifact.clone()),
+                evict_file_paths: Vec::new(),
+                nodes: vec![node(&artifact, "control.rs", "code.Function", "Control")],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("committed HEAD for the latest binding");
+        for snapshot in [first, second] {
+            storage
+                .record_snapshot_version(
+                    &artifact,
+                    &hylla_storage::SnapshotVersion {
+                        snapshot,
+                        version: Some(hylla_model::ReleaseStamp::git_ordinal(snapshot.value())),
+                        label: Some(format!("handler-control-{}", snapshot.value())),
+                        git_hash: Some(format!("{:040x}", snapshot.value())),
+                    },
+                )
+                .await
+                .expect("seed real persisted mapping");
+        }
+        let params = || SnapshotListParams {
+            artifact_id: artifact.artifact_id.to_string(),
+            branch: artifact.branch.to_string(),
+        };
+        let unbound = HyllaServer::new(ScopeBinding::unrestricted(), storage.clone());
+        let listed = unbound
+            .run_snapshot_list(params())
+            .await
+            .expect("unbound handler control");
+        assert_eq!(
+            listed
+                .snapshots
+                .iter()
+                .map(|row| row.snapshot)
+                .collect::<Vec<_>>(),
+            vec![first.value(), second.value()]
+        );
+        assert!(!listed.truncated);
+
+        let binding = AuthorityBinding {
+            artifact: artifact.clone(),
+            version_pin: pin,
+            version_range: None,
+            identity: None,
+        };
+        let bound = HyllaServer::new(
+            ScopeBinding::unrestricted().with_authority(Some(binding)),
+            storage,
+        );
+        let err = bound
+            .run_snapshot_list(params())
+            .await
+            .expect_err("bound handler refuses history");
+        assert!(
+            matches!(
+                &err,
+                ToolError::Scope(crate::McpError::HistoryRequiresUnbound { wire_name })
+                    if wire_name == "hylla_snapshot_list"
+            ),
+            "exact handler refusal, not a dispatcher or storage error: {err:?}"
+        );
+        let wire: rmcp::ErrorData = err.into();
+        assert_eq!(
+            wire.data.as_ref().and_then(|data| data.get("hylla_error")),
+            Some(&serde_json::json!("history-requires-unbound"))
+        );
+    }
+
+    #[tokio::test]
+    async fn snapshot_list_handler_refuses_a_bound_snapshot() {
+        assert_snapshot_list_handler_refuses_bound_history(VersionPin::Snapshot(
+            Snapshot::committed(1).unwrap(),
+        ))
+        .await;
+    }
+
+    #[tokio::test]
+    async fn snapshot_list_handler_refuses_a_bind_time_latest_pin() {
+        assert_snapshot_list_handler_refuses_bound_history(VersionPin::Latest).await;
+    }
+
+    #[tokio::test]
+    async fn node_history_handler_refuses_bound_authority_and_preserves_unbound_payloads() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let storage = Arc::new(SqliteStorage::open_in_memory().await.expect("open"));
+        storage.ensure_schema().await.expect("schema");
+        let mut id = None;
+        for ordinal in 1..=3 {
+            let mut target = node_at(
+                &artifact,
+                "history",
+                "code.Function",
+                "History",
+                Snapshot::committed(ordinal).unwrap(),
+            );
+            target.core.content = Some(format!("historical payload {ordinal}"));
+            id = Some(target.core.id.clone());
+            storage
+                .apply(ChangeSet {
+                    scope: scope.clone(),
+                    evict_file_paths: Vec::new(),
+                    nodes: vec![target],
+                    edges: Vec::new(),
+                })
+                .await
+                .expect("apply");
+        }
+        let id = id.unwrap();
+        let params = || NodeHistoryParams {
+            id: id.to_string(),
+            artifact_id: artifact.artifact_id.to_string(),
+            branch: artifact.branch.to_string(),
+        };
+        let expected = storage
+            .node_windows(&scope, &id)
+            .await
+            .expect("persisted UUIDs");
+        let unbound = HyllaServer::new(ScopeBinding::unrestricted(), storage.clone());
+        let output = unbound
+            .run_node_history(params())
+            .await
+            .expect("unbound control");
+        assert!(!output.truncated);
+        assert_eq!(output.versions.len(), 3);
+        for (index, row) in output.versions.iter().enumerate() {
+            assert_eq!(row.uuid, expected[index].uuid);
+            assert_eq!(
+                row.content,
+                Some(format!("historical payload {}", index + 1))
+            );
+            assert_eq!(row.version_start, expected[index].start.snapshot.value());
+            assert_eq!(
+                row.version_end,
+                expected[index].end.as_ref().map(|end| end.snapshot.value())
+            );
+        }
+        for pin in [
+            VersionPin::Latest,
+            VersionPin::Snapshot(Snapshot::committed(2).unwrap()),
+        ] {
+            let binding = AuthorityBinding {
+                artifact: artifact.clone(),
+                version_pin: pin,
+                version_range: None,
+                identity: None,
+            };
+            let bound = HyllaServer::new(
+                ScopeBinding::unrestricted().with_authority(Some(binding)),
+                storage.clone(),
+            );
+            let error = bound
+                .run_node_history(params())
+                .await
+                .expect_err("handler refuses");
+            assert!(matches!(error,
+                ToolError::Scope(crate::McpError::HistoryRequiresUnbound { ref wire_name })
+                    if wire_name == "hylla_node_history"));
+            let wire: rmcp::ErrorData = error.into();
+            assert_eq!(
+                wire.data.as_ref().and_then(|data| data.get("hylla_error")),
+                Some(&serde_json::json!("history-requires-unbound"))
+            );
+        }
     }
 
     #[tokio::test]

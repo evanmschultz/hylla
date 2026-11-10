@@ -1,5 +1,6 @@
-//! Declared size limits, in CHARACTERS, on what the orchestrator writes to the
-//! work board: titles, bodies and caller-chosen keys.
+//! Declared size limits on the work board: in CHARACTERS, what a writer puts on
+//! it (titles, bodies and caller-chosen keys); in CARDS, how many one read of
+//! card assignments may name.
 //!
 //! No limit is compiled. The numbers ship as an editable definition layer and
 //! the resolver only reads the cascade; an absent key is a loud missing key,
@@ -15,11 +16,16 @@ use crate::provenance::Resolved;
 ///
 /// A title is the one line a phone notification shows. A body is a full
 /// explanation a person reads, not a document. A key names a card in an id path.
+/// One assignment read costs a few row reads per card it names, and its reply holds
+/// every duty on each; 200 cards is more than a whole working column, so a caller
+/// asking about the cards it holds is never refused, while one reply stays a size
+/// a single MCP message carries.
 pub const WORK_LIMITS_DEFAULTS_TOML: &str = "\
 [work.limits]
 title_max_chars = 200
 body_max_chars = 20000
 key_max_chars = 200
+assignment_read_max_cards = 200
 ";
 
 /// Cascade key for the title limit.
@@ -28,6 +34,8 @@ pub const WORK_TITLE_MAX_CHARS_KEY: &str = "work.limits.title_max_chars";
 pub const WORK_BODY_MAX_CHARS_KEY: &str = "work.limits.body_max_chars";
 /// Cascade key for the caller-chosen key limit.
 pub const WORK_KEY_MAX_CHARS_KEY: &str = "work.limits.key_max_chars";
+/// Cascade key for the most cards one assignment read may name.
+pub const WORK_ASSIGNMENT_READ_MAX_CARDS_KEY: &str = "work.limits.assignment_read_max_cards";
 
 /// The resolved limits, each with its layer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,6 +46,8 @@ pub struct WorkLimitsDecl {
     pub body_max_chars: Resolved<NonZeroUsize>,
     /// Longest caller-chosen key, in characters.
     pub key_max_chars: Resolved<NonZeroUsize>,
+    /// Most cards one assignment read may name.
+    pub assignment_read_max_cards: Resolved<NonZeroUsize>,
 }
 
 fn positive(cascade: &Cascade, key: &str) -> Result<Resolved<NonZeroUsize>, ConfigError> {
@@ -65,6 +75,7 @@ pub fn resolve_work_limits(cascade: &Cascade) -> Result<WorkLimitsDecl, ConfigEr
         title_max_chars: positive(cascade, WORK_TITLE_MAX_CHARS_KEY)?,
         body_max_chars: positive(cascade, WORK_BODY_MAX_CHARS_KEY)?,
         key_max_chars: positive(cascade, WORK_KEY_MAX_CHARS_KEY)?,
+        assignment_read_max_cards: positive(cascade, WORK_ASSIGNMENT_READ_MAX_CARDS_KEY)?,
     })
 }
 
@@ -86,6 +97,7 @@ mod tests {
         assert_eq!(d.title_max_chars.value.get(), 200);
         assert_eq!(d.body_max_chars.value.get(), 20000);
         assert_eq!(d.key_max_chars.value.get(), 200);
+        assert_eq!(d.assignment_read_max_cards.value.get(), 200);
         assert_eq!(d.body_max_chars.provenance, Provenance::Default);
     }
 

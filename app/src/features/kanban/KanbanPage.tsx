@@ -108,6 +108,7 @@ import { BOARD_DOWN, FEED_DOWN, LoadError } from "./LoadError";
 import { UnsentMarkup } from "./markup/PhoneMarkupViews";
 import { NewCardPanel } from "./NewCard";
 import { sentTo } from "./recipients";
+import { SubCardsSwitch } from "./SubCardsSwitch";
 import {
   countCommentsOnce,
   forgetClosed,
@@ -1113,6 +1114,20 @@ export default function KanbanPage({
               three. */}
               <div className="ml-auto flex min-h-11 min-w-0 flex-wrap items-center justify-end gap-1">
                 {searching ? null : columnsButton}
+                {!searching && board !== null && !away && (
+                  <SubCardsSwitch
+                    client={seam}
+                    separate={board.sub_cards_separate === true}
+                    writesOff={writesOff}
+                    onChanged={async () => {
+                      if (!(await refresh())) {
+                        throw new Error(
+                          "View saved, but the board could not refresh. Try again.",
+                        );
+                      }
+                    }}
+                  />
+                )}
                 {canSearch && !searching ? (
                   <Button
                     ref={searchButton}
@@ -1470,6 +1485,7 @@ export default function KanbanPage({
           threadLoaded={threadLoaded}
           gone={openCardGone}
           columns={board?.columns}
+          kinds={board?.card_kinds}
           person={board?.person ?? null}
           recipientsDefault={board?.recipients_default}
           participants={board?.participants}

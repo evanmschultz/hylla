@@ -276,6 +276,25 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
 /// webview's own commands do. Written out because the writes need the app to
 /// tell, which `remote!` does not hand an arm.
 fn register_bell<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
+    let preference_app = app.clone();
+    table.add("hylla_notice_read_sync_get", move |_: Args, _| {
+        let app = preference_app.clone();
+        async move {
+            answer(crate::notices::hylla_notice_read_sync_get(managed(&app)?).await)
+        }
+    });
+    let preference_app = app.clone();
+    table.add("hylla_notice_read_sync_set", move |args: Args, _| {
+        let app = preference_app.clone();
+        async move {
+            let preference = arg("hylla_notice_read_sync_set", "preference", &args)?;
+            answer(crate::notices::notice_read_sync_set_told(
+                &app,
+                managed(&app)?.settings(),
+                &preference,
+            ).await)
+        }
+    });
     let list_app = app.clone();
     table.add("hylla_bell_list", move |_: Args, _| {
         let app = list_app.clone();
@@ -507,6 +526,14 @@ mod tests {
         let mut table = Table::default();
         super::register(&mut table, &mock_app_handle());
         table.arms.keys().map(|k| (*k).to_owned()).collect()
+    }
+
+    #[test]
+    fn the_phone_can_read_and_change_the_read_sync_preference() {
+        let arms = registered();
+        for command in ["hylla_notice_read_sync_get", "hylla_notice_read_sync_set"] {
+            assert!(arms.contains(command), "missing phone preference arm: {command}");
+        }
     }
 
     #[test]
@@ -1807,23 +1834,35 @@ mod tests {
             pairs.push(("hylla_board_tag", r, d));
             let none = json!({"card_id": "hylla.work@main/card/no-such-card"});
             let r = p.call("hylla_draft_get", json!({"request": none})).await;
-            let d = seen(settings_cmds::hylla_draft_get(st(), from(&none)).await);
+            let d = seen_typed(settings_cmds::hylla_draft_get(st(), from(&none)).await);
             assert_eq!(r, Ok(json!(null)));
             pairs.push(("hylla_draft_get", r, d));
             let save =
                 json!({"card_id": "hylla.work@main/card/no-such-card", "text": "x", "to": []});
             let r = p.call("hylla_draft_save", json!({"request": save})).await;
-            let d = seen(settings_cmds::hylla_draft_save(st(), from(&save)).await);
+            let d = seen_typed(settings_cmds::hylla_draft_save(st(), from(&save)).await);
             assert!(matches!(&r, Err(m) if m.contains("no-such-card")), "{r:?}");
+            // A refusal carries the field a device branches on, so it stops
+            // trying again rather than wait for a board it already reached.
+            let refused: Value =
+                serde_json::from_str(r.as_ref().expect_err("refused")).expect("json");
+            assert_eq!(refused["draft_refused"], json!(true), "{refused}");
+            // And the kind, so the phone says why in plain words, as the
+            // desktop's webview does.
+            assert_eq!(refused["refusal_kind"], json!("not_on_board"), "{refused}");
             pairs.push(("hylla_draft_save", r, d));
             let clear =
                 json!({"card_id": "hylla.work@main/card/no-such-card", "base": "no-such-version"});
             let r = p.call("hylla_draft_clear", json!({"request": clear})).await;
-            let d = seen(settings_cmds::hylla_draft_clear(st(), from(&clear)).await);
+            let d = seen_typed(settings_cmds::hylla_draft_clear(st(), from(&clear)).await);
             assert!(
                 matches!(&r, Err(m) if m.contains("no-such-version")),
                 "{r:?}"
             );
+            let refused: Value =
+                serde_json::from_str(r.as_ref().expect_err("refused")).expect("json");
+            assert_eq!(refused["draft_refused"], json!(true), "{refused}");
+            assert_eq!(refused["refusal_kind"], json!("bad_version"), "{refused}");
             pairs.push(("hylla_draft_clear", r, d));
         })
         .await;
@@ -1962,6 +2001,33 @@ mod tests {
             let d = seen_typed(attachments::hylla_card_comment(st(), open(), from(&comment)).await);
             assert!(r.is_err(), "an unknown card is refused: {r:?}");
             pairs.push(("hylla_card_comment", r, d));
+
+        let original_read_sync = st().settings().notice_read_sync().await.expect("preference");
+        let r = p.call("hylla_notice_read_sync_get", json!({})).await;
+        let d = seen(crate::notices::hylla_notice_read_sync_get(st()).await);
+        pairs.push(("hylla_notice_read_sync_get", r, d));
+        for sync in [false, true] {
+            let r = p.call("hylla_notice_read_sync_set", json!({"preference": {"sync": sync}})).await;
+            let d = seen(crate::notices::notice_read_sync_set_told(
+                &handle,
+                st().settings(),
+                &hylla_settings::NoticeReadSync { sync },
+            ).await);
+            assert!(r.is_ok(), "phone preference write: {r:?}");
+            pairs.push(("hylla_notice_read_sync_set", r, d));
+            assert_eq!(st().settings().notice_read_sync().await.expect("saved"),
+                Some(hylla_settings::NoticeReadSync { sync }));
+            assert_eq!(p.call("hylla_notice_read_sync_get", json!({})).await,
+                Ok(json!({"preference": {"sync": sync}})));
+        }
+        for preference in [json!({}), json!({"sync": "false"}), json!({"sync": false, "extra": true})] {
+            assert!(p.call("hylla_notice_read_sync_set", json!({"preference": preference})).await.is_err());
+            assert_eq!(st().settings().notice_read_sync().await.expect("unchanged"),
+                Some(hylla_settings::NoticeReadSync { sync: true }));
+        }
+        if let Some(preference) = original_read_sync {
+            st().settings().notice_read_sync_set(&preference).await.expect("restore");
+        }
 
             // The bell: each side keeps its own notice, and both read one list.
             let notice = |id: &str| {
@@ -4224,11 +4290,12 @@ mod tests {
         assert_eq!(r["outcome"], json!("saved"), "{r}");
     }
 
-    /// A draft at the declared size, made of text the wire must escape and
-    /// four-byte characters, crosses the phone link in parts and reads back
-    /// whole; one character more is refused, and nothing is kept for it.
+    /// A draft far over the declared body limit, made of text the wire must
+    /// escape and four-byte characters, crosses the phone link and reads back
+    /// whole, and a longer one saved over it does too: what the person writes
+    /// is never cut.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_draft_at_the_size_limit_crosses_the_phone_link_whole() {
+    async fn a_draft_over_the_body_limit_crosses_the_phone_link_whole() {
         let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let app = tauri::test::mock_app();
@@ -4262,8 +4329,8 @@ mod tests {
             )
             .await
             .expect("an agent's card");
-        let text: String = "\"\\\u{1}\u{1F600}".repeat(5_000);
-        assert_eq!(text.chars().count(), 20_000);
+        let text: String = "\"\\\u{1}\u{1F600}".repeat(15_000);
+        assert_eq!(text.chars().count(), 60_000);
         let saved = p
             .call(
                 "hylla_draft_save",
@@ -4287,13 +4354,14 @@ mod tests {
 
         let more = format!("{text}x");
         let version = saved["draft"]["version"].as_str().expect("version");
-        let over = p
+        let further = p
             .call(
                 "hylla_draft_save",
                 json!({"request": {"card_id": card.id.as_str(), "text": more, "to": [], "base": version}}),
             )
-            .await;
-        assert!(over.is_err(), "one character over is refused: {over:?}");
+            .await
+            .expect("a longer save lands");
+        assert_eq!(further["outcome"], json!("saved"), "{further}");
         let kept = p
             .call(
                 "hylla_draft_get",
@@ -4303,8 +4371,8 @@ mod tests {
             .expect("read");
         assert_eq!(
             kept["text"].as_str(),
-            Some(text.as_str()),
-            "the kept text stays"
+            Some(more.as_str()),
+            "the longer text reads back whole"
         );
     }
 

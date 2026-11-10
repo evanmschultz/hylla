@@ -14,7 +14,7 @@ use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
 use hylla_storage::StorageError;
 use hylla_work::{Author, DeclaredColumns, NewCard, WorkError, WorkGraph};
-use real_app::{RealApp, BIN_ENV};
+use real_app::{BIN_ENV, RealApp};
 
 /// Directory the screenshots of each step land in.
 const SHOT_DIR_ENV: &str = "HYLLA_REALAPP_SHOT_DIR";
@@ -51,6 +51,8 @@ try {{ {body} }} catch (e) {{ done({{ ok: false, error: String(e) }}); }}"
 
 #[tokio::test(flavor = "multi_thread")]
 async fn real_app_deletes_a_board_card_from_its_panel() {
+    let _workspace =
+        real_app::WorkspaceGuard::begin("real_app_deletes_a_board_card_from_its_panel");
     let Ok(bin) = std::env::var(BIN_ENV) else {
         println!("SKIP real_app_deletes_a_board_card_from_its_panel: set {BIN_ENV}");
         return;

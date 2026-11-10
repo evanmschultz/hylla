@@ -191,13 +191,22 @@ async fn a_gone_card_is_seen_only_through_a_column_declared_now() {
     assert!(!agent.sees_place(gone(Some("removed-since"))));
     assert!(!agent.sees_place(gone(None)));
     assert!(
-        agent.sees_place(Place::Card {
+        !agent.sees_place(Place::Card {
             column: Some("removed-since")
         }),
-        "a card on the board goes by its column as before"
+        "a card on the board in an undeclared column reads as private too"
+    );
+    assert!(
+        agent.sees_place(Place::Card {
+            column: Some(public.as_str())
+        }),
+        "the control: a card in a declared open column is seen"
     );
     let person = Sight::of(Reader::Person, &columns);
     assert!(person.sees_place(gone(Some("removed-since"))));
+    assert!(person.sees_place(Place::Card {
+        column: Some("removed-since")
+    }));
     let no_list = Sight::new(Reader::Agent, std::collections::BTreeSet::new());
     assert!(no_list.sees_place(gone(Some("removed-since"))));
 }
