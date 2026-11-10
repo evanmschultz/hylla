@@ -65,6 +65,12 @@ async fn opening_work_db_leaves_it_in_write_ahead_log_mode() {
     let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8 path");
     let work = WorkGraph::open_at(&path, &cascade()).await.expect("open");
     card(&work, "c").await;
+    // A second handle, as the app, the phone server and each agent server open
+    // their own, keeps the mode and writes through it.
+    let other = WorkGraph::open_at(&path, &cascade())
+        .await
+        .expect("second open");
+    card(&other, "d").await;
     let plain = rusqlite::Connection::open(path.as_std_path()).expect("plain open");
     let mode: String = plain
         .query_row("PRAGMA journal_mode", (), |row| row.get(0))

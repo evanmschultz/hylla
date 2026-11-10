@@ -479,6 +479,404 @@ mod tests {
     use super::*;
     use crate::registry::{AuthorityClass, REGISTRY};
 
+    async fn direct_route_approval_control(decision: &str) {
+        direct_route_dispatch_control(decision, None).await;
+    }
+
+    async fn direct_route_dispatch_control(decision: &str, public_tool: Option<&str>) {
+        use hylla_settings::{DirectRouteScope, SettingsDb, SettingsDecision, SettingsError};
+        use hylla_work::{WorkError, WorkGraph, WorkLimits};
+        use rmcp::ServiceExt as _;
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+
+        let dir = tempfile::tempdir().expect("owned fixture");
+        let settings = SettingsDb::open(
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).unwrap(),
+        )
+        .await
+        .unwrap();
+        let mut cascade = hylla_config::Cascade::new();
+        hylla_config::push_shipped_defaults(&mut cascade).unwrap();
+        let work_path = camino::Utf8PathBuf::from_path_buf(dir.path().join("work.db")).unwrap();
+        let work = WorkGraph::open_at(&work_path, &cascade).await.unwrap();
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
+            .await
+            .unwrap();
+        storage.ensure_schema().await.unwrap();
+        let scope = if decision == "role-denied" {
+            crate::ScopeBinding::unrestricted().with_authority(Some(
+                crate::authority::AuthorityBinding {
+                    artifact: hylla_model::ArtifactRef::new("fixture/approval", "main").unwrap(),
+                    version_pin: crate::authority::VersionPin::Latest,
+                    version_range: None,
+                    identity: None,
+                },
+            ))
+        } else {
+            crate::ScopeBinding::unrestricted()
+        };
+        let server = HyllaServer::new(scope, std::sync::Arc::new(storage))
+            .with_settings(settings.clone())
+            .with_work(work)
+            .with_work_limits(WorkLimits::resolve(&cascade).unwrap());
+        let (mut writes, server_reads) = tokio::io::duplex(64 * 1024);
+        let (server_writes, reads) = tokio::io::duplex(64 * 1024);
+        let mut reads = BufReader::new(reads);
+        let (running, ()) =
+            tokio::join!(server.serve((server_reads, server_writes)), async {
+                writes.write_all(concat!(
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{",
+                "\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},",
+                "\"clientInfo\":{\"name\":\"approval-control\",\"version\":\"0.1.0\"}}}\n"
+            ).as_bytes()).await.unwrap();
+                let mut line = String::new();
+                reads.read_line(&mut line).await.unwrap();
+                let init: serde_json::Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(init["id"], 1, "{init}");
+                writes
+                    .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
+                    .await
+                    .unwrap();
+            });
+        let running = running.expect("real MCP handshake");
+        let provider = serde_json::json!({
+            "base_url": "http://127.0.0.1:1/v1", "auth_mode": "api_key",
+            "key_env_var": "HYLLA_APPROVAL_CONTROL_KEY_NAME", "timeout_ms": 30000,
+            "connect_timeout_ms": 5000,
+            "request_extra": "{\"provider\":{\"order\":[\"fixture\"]}}"
+        });
+        let mut request = serde_json::json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+                "name": REQUEST_TOOL, "arguments": {"calls": [
+                    {"tool": "hylla_settings_provider_set", "arguments": {"provider_id": "fixture", "setting": provider}},
+                    {"tool": "hylla_settings_direct_route_set", "arguments": {
+                        "task": "summarize", "scope": "global", "model_algo_id": "summary_model"
+                    }}
+                ]}
+            }
+        });
+        if let Some(tool) = public_tool {
+            let call = request["params"]["arguments"]["calls"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|call| call["tool"] == tool)
+                .unwrap()
+                .clone();
+            request["params"] = serde_json::json!({"name": tool, "arguments": call["arguments"]});
+            if decision == "invalid" {
+                if tool == "hylla_settings_provider_set" {
+                    request["params"]["arguments"]["setting"]["request_extra"] =
+                        serde_json::json!("not JSON");
+                } else {
+                    request["params"]["arguments"]["model_algo_id"] = serde_json::json!("");
+                }
+            }
+        }
+        writes
+            .write_all(format!("{request}\n").as_bytes())
+            .await
+            .unwrap();
+        let response = loop {
+            let mut line = String::new();
+            assert_ne!(reads.read_line(&mut line).await.unwrap(), 0);
+            let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+            if value["id"] == 2 {
+                break value;
+            }
+        };
+        if matches!(decision, "invalid" | "role-denied") {
+            assert!(
+                response.get("error").is_some() || response["result"]["isError"] == true,
+                "{response}"
+            );
+            assert!(
+                !response.to_string().contains("waiting_for_approval"),
+                "{response}"
+            );
+            if decision == "role-denied" {
+                assert_eq!(
+                    response["error"]["data"]["hylla_error"], "settings-admin-forbidden",
+                    "{response}"
+                );
+            } else {
+                let text = response.to_string();
+                let field = if public_tool == Some("hylla_settings_provider_set") {
+                    "request_extra"
+                } else {
+                    "algorithm id"
+                };
+                assert!(text.contains(field), "{response}");
+            }
+            assert!(settings.provider_get("fixture").await.unwrap().is_none());
+            assert!(
+                settings
+                    .direct_route_get(&DirectRouteScope::Global, "summarize")
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            drop(writes);
+            drop(reads);
+            running.waiting().await.unwrap();
+            return;
+        }
+        assert!(response.get("error").is_none(), "{response}");
+        let body: serde_json::Value =
+            serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(body["status"], "waiting_for_approval", "{body}");
+        assert_eq!(body["applied"], false);
+        assert!(settings.provider_get("fixture").await.unwrap().is_none());
+        assert!(
+            settings
+                .direct_route_get(&DirectRouteScope::Global, "summarize")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let question: hylla_model::NodeId =
+            serde_json::from_value(body["question_id"].clone()).unwrap();
+        let work = WorkGraph::open_at(&work_path, &cascade).await.unwrap();
+        let pending = work.node(&question).await.unwrap();
+        let Some(hylla_work::SettingsApproval::Request { calls, shown, .. }) =
+            pending.settings_approval
+        else {
+            panic!("missing structured proposal");
+        };
+        let changes_provider = public_tool != Some("hylla_settings_direct_route_set");
+        let changes_route = public_tool != Some("hylla_settings_provider_set");
+        assert_eq!(calls.len(), if public_tool.is_some() { 1 } else { 2 });
+        if let Some(tool) = public_tool {
+            assert_eq!(calls[0].tool, tool);
+            assert_eq!(calls[0].arguments, request["params"]["arguments"]);
+        }
+        if changes_provider {
+            assert_eq!(calls[0].arguments["setting"], provider);
+        }
+        assert_eq!(
+            shown
+                .iter()
+                .any(|row| row.setting == "settings · providers.fixture"),
+            changes_provider
+        );
+        assert_eq!(
+            shown
+                .iter()
+                .any(|row| row.setting == "settings · routes.direct.global.summarize"),
+            changes_route
+        );
+        let expected_settings: std::collections::BTreeSet<&str> = [
+            changes_provider.then_some("settings · providers.fixture"),
+            changes_route.then_some("settings · routes.direct.global.summarize"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        assert_eq!(
+            shown
+                .iter()
+                .map(|row| row.setting.as_str())
+                .collect::<std::collections::BTreeSet<_>>(),
+            expected_settings
+        );
+        assert_eq!(
+            shown.len(),
+            usize::from(changes_provider) * provider.as_object().unwrap().len()
+                + usize::from(changes_route)
+        );
+        let developer = Author::new("developer").unwrap();
+        if decision == "stale" {
+            settings
+                .setting_set(
+                    if changes_route {
+                        "routes.direct.global.summarize"
+                    } else {
+                        "providers.fixture"
+                    },
+                    &if changes_route {
+                        serde_json::json!({"model_algo_id": "newer_model"})
+                    } else {
+                        let mut newer = provider.clone();
+                        newer["timeout_ms"] = serde_json::json!(45000);
+                        newer
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        let answer = hylla_work::settings_request::decide(
+            &work,
+            &settings,
+            &question,
+            &developer,
+            if decision == "deny" {
+                SettingsDecision::Deny {
+                    comment: Some("Keep the current route.".to_owned()),
+                }
+            } else {
+                SettingsDecision::Approve
+            },
+            vec!["approval-control".to_owned()],
+        )
+        .await;
+        match decision {
+            "approve" => {
+                let answered = answer.unwrap();
+                assert!(answered.answer.body.starts_with("Approved."));
+                let reopened = SettingsDb::open(
+                    camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).unwrap(),
+                )
+                .await
+                .unwrap();
+                let stored = reopened.provider_get("fixture").await.unwrap();
+                assert_eq!(stored.is_some(), changes_provider);
+                if let Some(stored) = stored {
+                    let stored = serde_json::to_value(stored).unwrap();
+                    for (field, expected) in provider.as_object().unwrap() {
+                        assert_eq!(&stored[field], expected, "{field}");
+                    }
+                }
+                let route = reopened
+                    .direct_route_get(&DirectRouteScope::Global, "summarize")
+                    .await
+                    .unwrap();
+                assert_eq!(route.is_some(), changes_route);
+                if let Some(route) = route {
+                    assert_eq!(route.model_algo_id, "summary_model");
+                }
+                assert_eq!(answered.answer.to, vec!["approval-control".to_owned()]);
+            }
+            "deny" => {
+                let answered = answer.unwrap();
+                assert!(answered.answer.body.contains("Keep the current route."));
+                assert!(settings.provider_get("fixture").await.unwrap().is_none());
+                assert!(
+                    settings
+                        .direct_route_get(&DirectRouteScope::Global, "summarize")
+                        .await
+                        .unwrap()
+                        .is_none()
+                );
+            }
+            "stale" => {
+                assert!(
+                    matches!(&answer, Err(WorkError::SettingsDecision(e)) if matches!(**e, SettingsError::ChangeStale { .. })),
+                    "{answer:?}"
+                );
+                if changes_route {
+                    assert!(
+                        settings.provider_get("fixture").await.unwrap().is_none(),
+                        "the other batch row must roll back"
+                    );
+                    assert_eq!(
+                        settings
+                            .direct_route_get(&DirectRouteScope::Global, "summarize")
+                            .await
+                            .unwrap()
+                            .unwrap()
+                            .model_algo_id,
+                        "newer_model"
+                    );
+                } else {
+                    let stored = serde_json::to_value(
+                        settings.provider_get("fixture").await.unwrap().unwrap(),
+                    )
+                    .unwrap();
+                    assert_eq!(stored["timeout_ms"], 45000);
+                    for (field, expected) in provider.as_object().unwrap() {
+                        if field != "timeout_ms" {
+                            assert_eq!(&stored[field], expected, "{field}");
+                        }
+                    }
+                    assert!(
+                        settings
+                            .direct_route_get(&DirectRouteScope::Global, "summarize")
+                            .await
+                            .unwrap()
+                            .is_none()
+                    );
+                }
+                assert!(
+                    settings
+                        .settings_request_decision(question.as_str())
+                        .await
+                        .unwrap()
+                        .is_none()
+                );
+            }
+            _ => unreachable!(),
+        }
+        drop(writes);
+        drop(reads);
+        running.waiting().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn direct_route_provider_proposal_approves_exact_rows() {
+        direct_route_approval_control("approve").await;
+    }
+
+    #[tokio::test]
+    async fn direct_route_provider_denial_keeps_settings_unchanged() {
+        direct_route_approval_control("deny").await;
+    }
+
+    #[tokio::test]
+    async fn direct_route_provider_stale_proposal_is_atomic() {
+        direct_route_approval_control("stale").await;
+    }
+
+    #[tokio::test]
+    async fn public_provider_set_approves_and_reopens() {
+        direct_route_dispatch_control("approve", Some("hylla_settings_provider_set")).await;
+    }
+
+    #[tokio::test]
+    async fn public_provider_set_denial_writes_nothing() {
+        direct_route_dispatch_control("deny", Some("hylla_settings_provider_set")).await;
+    }
+
+    #[tokio::test]
+    async fn public_provider_set_stale_keeps_newer_row() {
+        direct_route_dispatch_control("stale", Some("hylla_settings_provider_set")).await;
+    }
+
+    #[tokio::test]
+    async fn public_provider_set_invalid_extra_is_loud() {
+        direct_route_dispatch_control("invalid", Some("hylla_settings_provider_set")).await;
+    }
+
+    #[tokio::test]
+    async fn public_provider_set_role_bound_is_denied() {
+        direct_route_dispatch_control("role-denied", Some("hylla_settings_provider_set")).await;
+    }
+
+    #[tokio::test]
+    async fn public_direct_route_set_approves_and_reopens() {
+        direct_route_dispatch_control("approve", Some("hylla_settings_direct_route_set")).await;
+    }
+
+    #[tokio::test]
+    async fn public_direct_route_set_denial_writes_nothing() {
+        direct_route_dispatch_control("deny", Some("hylla_settings_direct_route_set")).await;
+    }
+
+    #[tokio::test]
+    async fn public_direct_route_set_stale_keeps_newer_row() {
+        direct_route_dispatch_control("stale", Some("hylla_settings_direct_route_set")).await;
+    }
+
+    #[tokio::test]
+    async fn public_direct_route_set_blank_model_is_loud() {
+        direct_route_dispatch_control("invalid", Some("hylla_settings_direct_route_set")).await;
+    }
+
+    #[tokio::test]
+    async fn public_direct_route_set_role_bound_is_denied() {
+        direct_route_dispatch_control("role-denied", Some("hylla_settings_direct_route_set")).await;
+    }
+
     /// Ranges over the WHOLE registry: a mutating Settings tool is gated or
     /// named as no setting with a reason, every gated tool is orch-only and
     /// routed, and a new settings writer is gated the moment it is registered.

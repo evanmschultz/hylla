@@ -1218,6 +1218,133 @@ async fn the_archived_lane_shows_a_decision_settings_db_holds() {
     );
 }
 
+#[tokio::test]
+async fn opening_a_card_keeps_other_cards_decision_moves_in_its_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = work_on_disk(dir.path()).await;
+    let settings = SettingsDb::open_in_memory().await.unwrap();
+    let columns = hylla_work::board_columns(&settings).await.unwrap();
+    let declared = columns.declared().unwrap();
+    let waiting = columns
+        .list()
+        .iter()
+        .find(|c| c.needs_human)
+        .unwrap()
+        .name
+        .clone();
+    let done = hylla_work::settings_request::decided_column(&settings)
+        .await
+        .unwrap();
+    let mut existing = new_card("existing-done");
+    existing.column = done;
+    let existing = work.create_card(existing, &declared).await.unwrap();
+    let mut asking = new_card("decision-ahead");
+    asking.column = waiting;
+    let asking = work.create_card(asking, &declared).await.unwrap();
+    let copy = settings.scratch_copy().await.unwrap();
+    copy.db()
+        .setting_set("probe.open-order", &serde_json::json!(true))
+        .await
+        .unwrap();
+    let changes = copy.changes().await.unwrap();
+    let mut cascade = hylla_config::Cascade::new();
+    cascade.push(hylla_config::Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML).unwrap());
+    let limits = hylla_work::WorkLimits::resolve(&cascade).unwrap();
+    let question = work
+        .ask_settings(
+            &asking.id,
+            hylla_work::NewQuestion {
+                key: "decision-ahead".into(),
+                author: Author::new("orch").unwrap(),
+                title: "Approve?".into(),
+                body: "One setting.".into(),
+                refs: Vec::new(),
+                to: Vec::new(),
+                terminal: None,
+            },
+            hylla_work::AskedChange {
+                reason: None,
+                calls: Vec::new(),
+                changes: changes.clone(),
+            },
+            &limits,
+        )
+        .await
+        .unwrap();
+    let before = crate::work_board::kanban_card_now(&work, &settings, existing.id.as_str())
+        .await
+        .unwrap();
+    assert_eq!(before.free_card.unwrap().position, Some(0));
+    settings
+        .settings_request_decide(
+            question.id.as_str(),
+            hylla_settings::SettingsDecision::Approve,
+            &changes,
+        )
+        .await
+        .unwrap();
+    let pin = work.high_water().await.unwrap();
+    let board = kanban_board(&work, &settings, None).await.unwrap();
+    let expected = board
+        .free_cards
+        .iter()
+        .find(|c| c.id == existing.id.as_str())
+        .unwrap();
+    assert_eq!(
+        expected.position,
+        Some(1),
+        "the incoming decision moves ahead of this card"
+    );
+    let opened = crate::work_board::kanban_card_now(&work, &settings, existing.id.as_str())
+        .await
+        .unwrap();
+    assert_eq!(
+        opened.free_card.as_ref(),
+        Some(expected),
+        "opening must keep the board's global decision order"
+    );
+    assert_eq!(work.high_water().await.unwrap(), pin, "reads do not write");
+    let opened_asking = crate::work_board::kanban_card_now(&work, &settings, asking.id.as_str())
+        .await
+        .unwrap();
+    assert_eq!(
+        opened_asking.free_card.as_ref(),
+        board.free_cards.iter().find(|c| c.id == asking.id.as_str())
+    );
+    hylla_work::Board::new(&work, &settings)
+        .pin(&work.node(&existing.id).await.unwrap(), &evan(), true)
+        .await
+        .unwrap();
+    let pinned_board = kanban_board(&work, &settings, None).await.unwrap();
+    let pinned_open = crate::work_board::kanban_card_now(&work, &settings, existing.id.as_str())
+        .await
+        .unwrap();
+    let pinned_expected = pinned_board
+        .free_cards
+        .iter()
+        .find(|c| c.id == existing.id.as_str())
+        .unwrap();
+    assert!(pinned_expected.pinned);
+    assert_eq!(pinned_expected.position, Some(0));
+    assert_eq!(pinned_open.free_card.as_ref(), Some(pinned_expected));
+    hylla_work::settings_request::finish_decided(&work, &settings, &evan())
+        .await
+        .unwrap();
+    let settled_board = kanban_board(&work, &settings, None).await.unwrap();
+    for id in [&existing.id, &asking.id] {
+        let opened = crate::work_board::kanban_card_now(&work, &settings, id.as_str())
+            .await
+            .unwrap();
+        assert_eq!(
+            opened.free_card.as_ref(),
+            settled_board
+                .free_cards
+                .iter()
+                .find(|c| c.id == id.as_str())
+        );
+    }
+}
+
 /// The Archived lane reads page by page, newest archived first, every card
 /// once, each page within the budget unless one card alone is larger, and
 /// says where the next page starts and how many the lane holds.

@@ -412,6 +412,20 @@ describe("bringing a refusal into view", () => {
     expect(a.said.getBoundingClientRect().top).toBe(236);
   });
 
+  it("shows a refusal just come whole though the box is typed in, and yields to the typed line after", () => {
+    // Send's foot 90 px past the area's foot: the words and Send do not both
+    // fit. Scrolled 50 px too far, the words begin under the held row.
+    const a = area({ said: 286, box: 461, send: 585 });
+    a.el.scrollTop = 100;
+    a.box.focus();
+    // Typed in, the words come back only as far as Send stays in sight.
+    revealRefusal(a.box, a.said, a.el, a.send);
+    expect(a.el.scrollTop).toBe(90);
+    // Just come, the words show whole from their top.
+    revealRefusal(a.box, a.said, a.el, a.send, true);
+    expect(a.said.getBoundingClientRect().top).toBe(236);
+  });
+
   // Short words, 60 px: the words, the box and Send end at 512, inside the
   // area's 531 px foot, so nothing moves until the tab bar covers that foot.
   const SHORT = { said: 286, box: 352, send: 476 };

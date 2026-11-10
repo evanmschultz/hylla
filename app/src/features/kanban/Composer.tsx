@@ -326,12 +326,17 @@ export function revealTyping(
  * refusal's words win, the box being right under them, unless the box is
  * being typed in. The refusal shows from its top, with its Dismiss, never
  * under what is held at the area's top.
+ *
+ * `whole`: the refusal has just come, so its words win even while the box
+ * is typed in: they say why nothing went. Yielding to the typed line there
+ * can leave the words' top edge under the "To" row.
  */
 export function revealRefusal(
   box: HTMLElement,
   said: HTMLElement,
   area: HTMLElement,
   send: HTMLElement | null = null,
+  whole = false,
 ): void {
   // Where what is held ends once it is stuck, as it is after the scroll, not
   // where it is drawn before it. Stuck, it sits inside the area's top
@@ -361,7 +366,7 @@ export function revealRefusal(
   // (`revealTyping`): the words come back only as far as it stays.
   if (saidTop < top)
     area.scrollTop -=
-      document.activeElement === box
+      document.activeElement === box && !whole
         ? Math.max(0, Math.min(top - saidTop, bottom - foot))
         : top - saidTop;
   else if (foot > bottom)
@@ -1779,6 +1784,12 @@ export interface ComposerProps {
    * foot, out of sight.
    */
   refused?: ReactNode;
+  /**
+   * Counts each refusal said in `refused`, the same words again included.
+   * Each one that comes is brought into view whole once, even while the box
+   * is typed in; the next key typed gives the typed line back.
+   */
+  refusals?: number;
   /** In place of the row with Send. */
   footer?: ReactNode;
   /** What the preview is of, as "Preview of {previewOf}". */
@@ -1843,6 +1854,7 @@ export function Composer({
   notices,
   heldWhy,
   refused,
+  refusals = 0,
   footer,
   previewOf,
   previewUnder,
@@ -2671,12 +2683,22 @@ export function Composer({
   // too, which can wrap to a second line.
   const sendRow =
     sendButton?.closest<HTMLElement>("[data-composer-send-row]") ?? sendButton;
+  // A refusal just come is shown whole once, even over the line being typed
+  // (`revealRefusal`'s `whole`), until the next key typed gives the line
+  // back. Set before the effects below read it, in the same commit.
+  const sayWhole = useRef(false);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each refusal counted has just come, though `refusing` stays true across them.
+  useLayoutEffect(() => {
+    sayWhole.current = refusing;
+  }, [refusing, refusals]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: runs when what is held changes, as well as on every resize it watches.
   useLayoutEffect(() => {
     const b = box.current;
     const area = top?.parentElement?.parentElement;
     if (!pinned || b === null || area == null) return;
     const keep = () => {
+      // The refusal just come holds the area until a key is typed.
+      if (sayWhole.current && refusing) return;
       if (document.activeElement !== b) {
         // Not written in, as once the phone's keyboard is put away: the box
         // and Send under it still stay in sight as the area changes size,
@@ -2709,6 +2731,8 @@ export function Composer({
     // that has happened, a frame on.
     let frame = 0;
     const typed = () => {
+      // A key typed: the line being typed wins again over a refusal.
+      sayWhole.current = false;
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(keep);
     };
@@ -2806,7 +2830,7 @@ export function Composer({
   // A refused send is said over the box: in the pinned area both show, or
   // the box with the kept text is pushed out of sight under the words. Again
   // as either changes size, as the refusal's own lines settle.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: runs again once what is held or capped changes, which moves where the refusal must show.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs again once what is held or capped changes, which moves where the refusal must show, and as each refusal comes.
   useLayoutEffect(() => {
     const b = box.current;
     const area = top?.parentElement?.parentElement;
@@ -2823,7 +2847,7 @@ export function Composer({
         area.scrollTop = 0;
         return;
       }
-      revealRefusal(b, shown, area, sendRow);
+      revealRefusal(b, shown, area, sendRow, sayWhole.current);
     };
     reveal();
     const observer =
@@ -2832,7 +2856,7 @@ export function Composer({
     observer?.observe(b);
     observer?.observe(area);
     return () => observer?.disconnect();
-  }, [pinned, refusing, top, alerts, held, sendRow, saidMax, boxMax]);
+  }, [pinned, refusing, refusals, top, alerts, held, sendRow, saidMax, boxMax]);
 
   // A refusal, or the cap that makes it scroll, shows from its first words,
   // its title and Dismiss: WebKit left a second refusal scrolled to its end.

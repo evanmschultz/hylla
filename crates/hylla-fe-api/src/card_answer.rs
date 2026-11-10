@@ -1100,6 +1100,10 @@ fn now_unix_ms() -> i64 {
 mod links_tests;
 
 #[cfg(test)]
+#[path = "card_answer_length_tests.rs"]
+mod length_tests;
+
+#[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;

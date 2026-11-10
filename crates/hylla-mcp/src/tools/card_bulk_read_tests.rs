@@ -198,11 +198,14 @@ impl Rig {
         let corpus = hylla_storage_sqlite::SqliteStorage::open_in_memory()
             .await
             .expect("corpus");
+        let mut limits = Cascade::new();
+        limits.push(Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML).expect("definition"));
         let settings = hylla_settings::SettingsDb::open(&self.settings_path)
             .await
             .expect("settings connection");
         HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(corpus))
             .with_notify(hylla_config::NotifyConfig::Disabled)
+            .with_work_limits(hylla_work::WorkLimits::resolve(&limits).expect("limits"))
             .with_settings(settings)
             .with_work(work)
             .with_card_pin(

@@ -583,6 +583,10 @@ export function LinkPicker({
   // that query lands; once it has, a choice no longer on the list is moved
   // to the first row, by cmdk's own Home key, so Return picks what is seen
   // and the combobox names it. A row refused at the pick leaves the list too.
+  // The named row must be the one cmdk marks selected: a name pointing at
+  // any other row tells a screen reader one card while Return picks another.
+  // Home runs once per change of rows, never again from its own result, so
+  // this cannot loop.
   // biome-ignore lint/correctness/useExhaustiveDependencies: runs as the rows shown change.
   useLayoutEffect(() => {
     const field = input.current;
@@ -592,7 +596,12 @@ export function LinkPicker({
       field.getAttribute("aria-controls") ?? "",
     );
     const row = active === null ? null : document.getElementById(active);
-    if (row !== null && list?.contains(row)) return;
+    if (
+      row !== null &&
+      list?.contains(row) &&
+      row.matches('[cmdk-item][aria-selected="true"]')
+    )
+      return;
     field.dispatchEvent(
       new KeyboardEvent("keydown", { key: "Home", bubbles: true }),
     );

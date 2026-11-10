@@ -655,6 +655,47 @@ describe("the [[ picker", () => {
     ]);
   });
 
+  it("in Comment mode, names the selected card through aria-activedescendant as a query narrows to the first card", async () => {
+    // The real app's sequence: Comment mode offers This card first, then
+    // the cards; the card wanted is first among them, and stays first as the
+    // query narrows to it. A screen reader hears the active descendant, so
+    // it must be the row Return would pick, not nothing.
+    const { box, d } = open();
+    const input = await openPicker(box);
+    fireEvent.click(screen.getByRole("tab", { name: "Comment" }));
+    await screen.findByRole("option", { name: /This card/ });
+    await screen.findByRole("option", { name: /Attachments ride the board/ });
+    typeInQuery(input, "attach");
+    // Setup: the page for the typed query has landed, This card has left,
+    // and one row is chosen.
+    await waitFor(() =>
+      expect(
+        d
+          .calls("hylla_link_candidates")
+          .map((c) => (c.request as { query: string }).query),
+      ).toContain("attach"),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("listbox").hasAttribute("aria-busy")).toBe(false),
+    );
+    expect(screen.queryByRole("option", { name: /This card/ })).toBeNull();
+    const chosen = await waitFor(() => {
+      const row = document.querySelector(
+        '[cmdk-item][aria-selected="true"]',
+      ) as HTMLElement | null;
+      expect(row?.textContent).toContain("Attachments ride the board");
+      return row as HTMLElement;
+    });
+    // The assert: the combobox names that same row.
+    await waitFor(() =>
+      expect(
+        document.getElementById(
+          input.getAttribute("aria-activedescendant") ?? "",
+        ),
+      ).toBe(chosen),
+    );
+  });
+
   it("on the phone, a swipe across the list moves between the modes", async () => {
     vi.stubEnv("MODE", "mobile");
     const { box } = open();

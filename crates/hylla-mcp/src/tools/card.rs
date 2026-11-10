@@ -5484,12 +5484,7 @@ impl HyllaServer {
         };
         let card = self.existing_card(work, tool, &card_key).await?;
         let to = self.addressed(tool, &author, to, Some(&card.id)).await?;
-        if params.body.trim().is_empty() {
-            return Err(CardToolError::refused_or_work(
-                tool,
-                WorkError::EmptyBody { field: "body" },
-            ));
-        }
+        self.check_note_body(tool, &params.body)?;
         let label_words = self
             .check_label(tool, params.label.as_deref(), escalate)
             .await?;
@@ -5525,12 +5520,7 @@ impl HyllaServer {
         let work = self.work_for(tool)?;
         self.check_card_pin(tool, &params.card_id, Some(&params.agent_id))?;
         let card = self.existing_card(work, tool, &params.card_id).await?;
-        if params.body.trim().is_empty() {
-            return Err(CardToolError::refused_or_work(
-                tool,
-                WorkError::EmptyBody { field: "body" },
-            ));
-        }
+        self.check_note_body(tool, &params.body)?;
         let author = writer(tool, params.agent_id)?;
         let mut note = NoteStep {
             tool,
@@ -5874,6 +5864,23 @@ impl HyllaServer {
     fn limits_for(&self, tool: &'static str) -> Result<&WorkLimits, CardToolError> {
         self.work_limits()
             .ok_or(CardToolError::LimitsNotConfigured { tool })
+    }
+
+    /// Refuses an agent's comment, outcome or pinned question whose body is
+    /// empty or over the declared body limit. The work graph leaves these
+    /// writes unchecked because the person's own routes share them and are
+    /// never capped; an agent's note is checked here instead, so a body of any
+    /// size can never be stored and then sent whole down the channel.
+    fn check_note_body(&self, tool: &'static str, body: &str) -> Result<(), CardToolError> {
+        if body.trim().is_empty() {
+            return Err(CardToolError::refused_or_work(
+                tool,
+                WorkError::EmptyBody { field: "body" },
+            ));
+        }
+        self.limits_for(tool)?
+            .check_body("body", body)
+            .map_err(|source| CardToolError::refused_or_work(tool, source))
     }
 
     /// The declared columns, and which of them need the developer.
@@ -6220,12 +6227,7 @@ impl HyllaServer {
         let author = writer(tool, author)?;
         let card = self.plan_card(work, plan, tool, &card_key).await?;
         let to = self.addressed(tool, &author, to, Some(&card.id)).await?;
-        if body.trim().is_empty() {
-            return Err(CardToolError::refused_or_work(
-                tool,
-                WorkError::EmptyBody { field: "body" },
-            ));
-        }
+        self.check_note_body(tool, &body)?;
         let label_words = self.check_label(tool, label.as_deref(), escalate).await?;
         let note = NoteStep {
             tool,
@@ -8108,12 +8110,7 @@ impl HyllaServer {
         body: &str,
         links: Vec<LinkWire>,
     ) -> Result<NoteStep, CardToolError> {
-        if body.trim().is_empty() {
-            return Err(CardToolError::refused_or_work(
-                tool,
-                WorkError::EmptyBody { field: "body" },
-            ));
-        }
+        self.check_note_body(tool, body)?;
         let author = writer(tool, agent_id)?;
         let mut note = NoteStep {
             tool,
@@ -10026,7 +10023,8 @@ impl ItemAudit {
 }
 
 /// Refuses a card that could not be asked about as a question, as
-/// [`WorkGraph::ask_about_card`] would.
+/// [`WorkGraph::ask_about_card`] would: its title is checked, and its stored
+/// text is carried over at any length.
 fn check_card_question(
     limits: &WorkLimits,
     title: Option<&str>,
@@ -10034,7 +10032,7 @@ fn check_card_question(
 ) -> Result<(), WorkError> {
     let (title, body) = hylla_work::card_question_text(title, body)?;
     limits.check_title(&title)?;
-    limits.check_body("body", &body)
+    limits.without_body_limit().check_body("body", &body)
 }
 
 fn failed_outcome(
@@ -11708,12 +11706,20 @@ mod tests {
                 .with_notify(hylla_config::NotifyConfig::Disabled)
                 .with_settings(settings);
         if let Some(work) = work {
-            server = server.with_work(work);
+            // A real serve always wires the declared limits beside the work
+            // graph, so every board fixture carries the shipped ones.
+            server = server.with_work(work).with_work_limits(shipped_limits());
         }
         if let Some(pin) = pin {
             server = server.with_card_pin(pin);
         }
         server
+    }
+
+    fn shipped_limits() -> WorkLimits {
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML).expect("limits"));
+        WorkLimits::resolve(&cascade).expect("limits")
     }
 
     fn pin() -> CardPin {
@@ -12579,7 +12585,8 @@ mod tests {
             .expect("storage");
         let orch = HyllaServer::new(ScopeBinding::unrestricted(), std::sync::Arc::new(storage))
             .with_settings(board_settings().await)
-            .with_work(work_graph(&dir).await);
+            .with_work(work_graph(&dir).await)
+            .with_work_limits(shipped_limits());
         let comment = |notify: Option<bool>| CardCommentParams {
             card_key: Some(CARD.into()),
             author: Some("orchestrator".into()),

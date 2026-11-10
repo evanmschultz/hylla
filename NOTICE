@@ -39,3 +39,9 @@ The shipped default theme uses the Catppuccin palette
     LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
     OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
     SOFTWARE.
+
+The desktop application ships cmdk 1.1.1 (https://github.com/dip/cmdk),
+Copyright (c) 2022 Paco Coursey, under the MIT license (text as above), with a
+patch at `app/patches/cmdk@1.1.1.patch` taken from pull request dip/cmdk#411 by
+Wan Xiankai (wanxiankai), so the list input names its selected row to a screen
+reader.

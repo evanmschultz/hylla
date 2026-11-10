@@ -60,6 +60,7 @@ export const usePlanStore = create<PlanState>((set, get) => ({
         results.push({ id: q.id, ok: false, error: String(e) });
       }
     }
+    // Drops failed edits and edits queued during the run; fix before AI chat is enabled; card a34-queued-edits-before-chat-2026-11-07.
     set({ queue: [] });
     return results;
   },

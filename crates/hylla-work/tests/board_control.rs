@@ -1139,11 +1139,106 @@ async fn a_declared_alias_keeps_the_makers_identity_without_giving_it_to_other_s
     }
 }
 
+#[tokio::test]
+async fn canonical_orch_edits_another_sessions_title_and_body_but_not_its_editors() {
+    let s = stores().await;
+    s.settings
+        .seed_default_board_aliases()
+        .await
+        .expect("shipped aliases");
+    let names = s.settings.board_names().await.expect("names");
+    assert_eq!(names.current("orchestrator"), "orch");
+    let board = Board::new(&s.work, &s.settings);
+    let limits = WorkLimits::resolve(&cascade()).expect("limits");
+    let made = card_by(
+        &s,
+        "builders-card",
+        "ready",
+        Author::new("builder")
+            .expect("builder")
+            .with_id("builder-id"),
+    )
+    .await;
+    for name in ["orch", "orchestrator", "hylla-main"] {
+        let orch = Author::new(name)
+            .expect("declared orch name")
+            .with_id("orch-id");
+        let edited = board
+            .edit_with_links(
+                &now(&s, &made).await,
+                &orch,
+                Some(format!("Reviewed by {name}")),
+                Some(format!("Clear text from {name}")),
+                Some(hylla_work::ItemLinks::default()),
+                &limits,
+            )
+            .await
+            .expect("canonical orch edits another agent's card");
+        assert_eq!(edited.title, Some(format!("Reviewed by {name}")));
+        assert_eq!(edited.body, format!("Clear text from {name}"));
+        let before = s.work.high_water().await.expect("before editor refusal");
+        let error = board
+            .set_editors(&edited, &orch, vec!["reviewer".to_owned()])
+            .await
+            .expect_err("orch gains no editor-management authority");
+        assert!(
+            matches!(&error, BoardControlError::EditorsRefused { reason }
+            if reason == "Only builder, who made this card, names who may edit it"),
+            "{error:?}"
+        );
+        assert_eq!(
+            s.work.high_water().await.expect("after editor refusal"),
+            before
+        );
+        assert!(now(&s, &made).await.editors.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn canonical_orch_cannot_edit_a_developer_made_card() {
+    let s = stores().await;
+    s.settings
+        .seed_default_board_aliases()
+        .await
+        .expect("shipped aliases");
+    let board = Board::new(&s.work, &s.settings);
+    let limits = WorkLimits::resolve(&cascade()).expect("limits");
+    let made = card_by(&s, "developers-card", "ready", developer()).await;
+    let before = s.work.high_water().await.expect("before refusals");
+    for name in ["orch", "orchestrator", "hylla-main", "unrelated"] {
+        let by = Author::new(name).expect("session").with_id("other-id");
+        let error = board
+            .edit_with_links(
+                &now(&s, &made).await,
+                &by,
+                Some("Taken over".to_owned()),
+                Some("Unauthorized text".to_owned()),
+                Some(hylla_work::ItemLinks::default()),
+                &limits,
+            )
+            .await
+            .expect_err("only the developer edits the developer's card");
+        assert!(
+            matches!(&error, BoardControlError::NotTheAuthor { maker, editors }
+            if maker == hylla_work::DEVELOPER && editors.is_empty()),
+            "{error:?}"
+        );
+        assert_eq!(s.work.high_water().await.expect("after refusal"), before);
+        let unchanged = now(&s, &made).await;
+        assert_eq!(unchanged.title, made.title);
+        assert_eq!(unchanged.body, made.body);
+    }
+}
+
 /// A name taken over by a new session after the maker's ended is someone
 /// else: one name with a different id is refused, the same id is the maker.
 #[tokio::test]
 async fn a_new_session_under_the_makers_name_is_not_the_maker() {
     let s = stores().await;
+    s.settings
+        .seed_default_board_aliases()
+        .await
+        .expect("shipped aliases");
     let board = Board::new(&s.work, &s.settings);
     let limits = WorkLimits::resolve(&cascade()).expect("limits");
     let made = card_by(&s, "made", "ready", agent().with_id("session-one")).await;
@@ -1158,7 +1253,7 @@ async fn a_new_session_under_the_makers_name_is_not_the_maker() {
         .await
         .expect_err("another session under the same name");
     assert!(
-        matches!(&refused, BoardControlError::NotTheAuthor { maker, .. } if maker == "orchestrator"),
+        matches!(&refused, BoardControlError::NotTheAuthor { maker, .. } if maker == "orch"),
         "{refused:?}"
     );
     let edited = board

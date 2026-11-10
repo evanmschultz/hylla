@@ -3,6 +3,7 @@ import { native } from "./native";
 /** Workspace-root file the agent reads as project memory and `/init` writes. */
 export const PROJECT_MEMORY_FILE = "HYLLA.md";
 
+// Counts UTF-16 units, not bytes, and a failed read is cached as absent; fix before AI chat is enabled; card a35-project-memory-before-chat-2026-11-07.
 const PROJECT_MEMORY_MAX_BYTES = 32 * 1024;
 type MemoryCacheEntry = { content: string | null; mtime: number };
 const projectMemoryCache = new Map<string, MemoryCacheEntry>();

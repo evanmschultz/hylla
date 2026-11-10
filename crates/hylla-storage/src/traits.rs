@@ -2877,6 +2877,22 @@ pub trait Storage: Send + Sync {
         Err(StorageError::NodeIdentityReadUnsupported)
     }
 
+    /// The committed row of `kind` opened earliest at or before `at`, closed rows
+    /// included, ties broken by id; `None` when there is none. It is the first
+    /// version of its node, and no later write can open an earlier one, so it
+    /// names what a scope held first without reading any node's history.
+    ///
+    /// # Errors
+    /// A malformed row, storage failure, or an unsupported adapter.
+    async fn first_opened_node_at(
+        &self,
+        _scope: &Scope,
+        _kind: &str,
+        _at: Snapshot,
+    ) -> Result<Option<Node>, StorageError> {
+        Err(StorageError::NodeIdentityReadUnsupported)
+    }
+
     /// Streams pinned identities as a set; absent identities are omitted.
     fn nodes_by_ids_at(
         &self,

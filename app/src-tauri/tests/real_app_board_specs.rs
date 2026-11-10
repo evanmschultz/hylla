@@ -7,10 +7,12 @@
 //! `atpicker.test.ts` ("@" picks who a text goes to, `[[` one kind at a time,
 //! a card's own recipients changed after it is made), `board-control.test.ts`
 //! (moves by key and by AppKit's mouse, pins, archives, the card's menu opened
-//! on the press) and `narrow-board.test.ts` (a window narrowed just after a
-//! wider one gave a sidebar back keeps the board open). An orchestrator changes
-//! the board beside the person through `hylla serve` on the app's own data
-//! dir, with the app binary as the CLI.
+//! on the press), `narrow-board.test.ts` (a window narrowed just after a
+//! wider one gave a sidebar back keeps the board open) and
+//! `draft-refused.test.ts` (what a comment box says when the board will not
+//! keep its draft), on a board seeded with a run's card. An orchestrator
+//! changes the board beside the person through `hylla serve` on the app's own
+//! data dir, with the app binary as the CLI.
 //!
 //! WHY one app per spec, one after another: vitest runs spec files in
 //! parallel, and two specs driving one app's board and windows at once leave
@@ -22,10 +24,12 @@
 //! fails it as NOT RUN. A spec's own SKIP fails it: it saw no app.
 
 mod real_app;
+mod run_card;
 
 use std::path::Path;
 
 use real_app::Writer;
+use run_card::seed_run_card;
 
 /// Each spec, and who besides the person writes on the board it reads.
 const SPECS: [(&str, Writer); 11] = [
@@ -168,7 +172,7 @@ async fn real_app_board_specs_pass_against_the_real_desktop() {
     for (spec, writer) in SPECS {
         let data = tempfile::tempdir().expect("data dir");
         declare_quick_board_sync(data.path()).await;
-        real_app::run_specs_on_as(test, &[spec], data.path(), writer).await;
+        real_app::run_specs_on_as(test, &[spec], data.path(), &[], writer).await;
     }
 }
 
@@ -348,6 +352,38 @@ async fn real_app_declared_kinds_are_readable() {
     real_app::run_specs_as(
         "real_app_declared_kinds_are_readable",
         &["tests/real-app/board-kinds.test.ts"],
+        Writer::Orchestrator,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_mentions_pass_against_the_real_desktop() {
+    real_app::run_specs_as(
+        "real_app_mentions_pass_against_the_real_desktop",
+        &["tests/real-app/atpicker.test.ts"],
+        Writer::Orchestrator,
+    )
+    .await;
+}
+
+/// `draft-refused.test.ts`: what a comment box says when the board will not
+/// keep its draft (a card deleted from outside, a run's card) and, as the
+/// control, when it does. Its own app, on a board seeded with a run's card.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_draft_refusal_said_on_the_real_desktop() {
+    let test = "real_app_draft_refusal_said_on_the_real_desktop";
+    // Before anything is seeded, so a missing binary is NOT RUN, not a seed.
+    real_app::wdio_bin(test);
+    let data = tempfile::tempdir().expect("data dir");
+    seed_run_card(data.path()).await;
+    real_app::run_specs_on_as(
+        test,
+        &["tests/real-app/draft-refused.test.ts"],
+        data.path(),
+        &[],
         Writer::Orchestrator,
     )
     .await;

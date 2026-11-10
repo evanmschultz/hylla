@@ -691,39 +691,44 @@ pub async fn hylla_card_pin(
 }
 
 /// The Tauri leg of the devserver's `POST /draft_get`: the person's draft of
-/// a comment or an answer, which every device opens (DL-738).
+/// a comment or an answer, which every device opens (DL-738). A failure
+/// crosses as the devserver's body, so a refusal carries the field a device
+/// branches on.
 #[tauri::command]
 pub async fn hylla_draft_get(
     state: State<'_, HyllaState>,
     request: hylla_fe_api::drafts::DraftTargetRequest,
-) -> Result<Option<hylla_fe_api::drafts::KanbanDraft>, String> {
+) -> Result<Option<hylla_fe_api::drafts::KanbanDraft>, serde_json::Value> {
     hylla_fe_api::drafts::kanban_draft_get(state.work(), &request)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.wire_body())
 }
 
-/// The Tauri leg of the devserver's `POST /draft_save`, sized by this host's
-/// declared work limits.
+/// The Tauri leg of the devserver's `POST /draft_save`. A failure crosses as
+/// the devserver's body, so a refusal carries `"draft_refused": true` and
+/// its `"refusal_kind"`.
 #[tauri::command]
 pub async fn hylla_draft_save(
     state: State<'_, HyllaState>,
     request: hylla_fe_api::drafts::DraftSaveRequest,
-) -> Result<hylla_fe_api::drafts::DraftSaveOutcome, String> {
-    let limits = hylla_fe_api::WorkLimits::resolve(state.cascade()).map_err(|e| e.to_string())?;
+) -> Result<hylla_fe_api::drafts::DraftSaveOutcome, serde_json::Value> {
+    let limits = hylla_fe_api::WorkLimits::resolve(state.cascade())
+        .map_err(|e| serde_json::json!({ "error": e.to_string() }))?;
     hylla_fe_api::drafts::kanban_draft_save(state.work(), &limits, request)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.wire_body())
 }
 
-/// The Tauri leg of the devserver's `POST /draft_clear`.
+/// The Tauri leg of the devserver's `POST /draft_clear`. A failure crosses as
+/// the devserver's body, as [`hylla_draft_save`]'s does.
 #[tauri::command]
 pub async fn hylla_draft_clear(
     state: State<'_, HyllaState>,
     request: hylla_fe_api::drafts::DraftClearRequest,
-) -> Result<hylla_fe_api::drafts::DraftClearOutcome, String> {
+) -> Result<hylla_fe_api::drafts::DraftClearOutcome, serde_json::Value> {
     hylla_fe_api::drafts::kanban_draft_clear(state.work(), &request)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.wire_body())
 }
 
 /// The Tauri leg of the devserver's `POST /card_edit`, sized by this host's
