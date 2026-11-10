@@ -27,6 +27,10 @@ busy_timeout_ms = 5000
 max_attempts = 8
 base_backoff_ms = 10
 max_backoff_ms = 500
+
+[storage.admission]
+wait_ms = 5000
+retry_ms = 50
 ";
 
 /// Cascade key for SQLite's in-statement lock wait.
