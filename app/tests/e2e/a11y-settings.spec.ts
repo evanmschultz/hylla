@@ -8,6 +8,7 @@ import type {
 } from "../../src/features/pairing/PhoneLinkSettings";
 import {
   answerAttachmentLimits,
+  answerBoardDeliverySettings,
   answerBoardSearchSettings,
   answerBoardSessions,
   answerCommands,
@@ -288,6 +289,7 @@ async function openSettings(
     ],
   });
   await answerAttachmentLimits(page);
+  await answerBoardDeliverySettings(page);
   await answerBoardSearchSettings(page);
   await answerBoardSessions(page);
   await page.goto(`/settings.html?tab=${tab}`);
