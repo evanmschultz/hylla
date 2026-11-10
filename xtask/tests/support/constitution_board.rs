@@ -643,7 +643,7 @@ fn board_skill_invalid_disable_model_invocation_refuses_without_partial_output()
             let out = if exporting {
                 export(&root, &transport)
             } else {
-                install(&root, &transport, "yes\n")
+                install(&root, &transport, "")
             };
             refused(&out, "Header(");
             for detail in ["skill-key", key, diagnostic] {
@@ -743,6 +743,8 @@ fn board_export_staging_failure_preserves_existing_document_and_staging_bytes() 
     assert!(!root.join(".claude/constitution").exists());
 }
 
+/// A refusal before the prompt exits without reading stdin, so its `answer` is `""`: any bytes
+/// would race the exit and fail the write with a broken pipe.
 fn install(root: &Path, declaration: &Path, answer: &str) -> std::process::Output {
     assert!(!root.join("constitutions/hylla.json").exists());
     xtask(
@@ -1108,7 +1110,7 @@ fn board_install_refuses_blank_and_non_string_notices_before_spawn_or_writes() {
         let mut config: Value = serde_json::from_slice(&original).unwrap();
         config["notice"] = notice.clone();
         fs::write(&path, config.to_string()).unwrap();
-        let out = install(&root, &path, "yes\n");
+        let out = install(&root, &path, "");
         refused(&out, "notice");
         assert!(
             !root.join("spawn-observed").exists(),
@@ -1188,7 +1190,7 @@ fn board_notice_budget_counts_full_unicode_context_at_exact_cap_and_one_below() 
         config["notice"] = json!(notice);
         fs::write(&path, config.to_string()).unwrap();
         if limit < cap {
-            let out = install(&root, &path, "yes\n");
+            let out = install(&root, &path, "");
             refused(&out, "hook");
             assert!(
                 !root.join(".claude").exists(),
@@ -1543,7 +1545,7 @@ fn board_install_rejects_unknown_duplicate_and_unpaired_options_before_writing()
     for extra in [vec!["--unknown", "value"], vec!["--source", "selection"]] {
         let mut args = base.to_vec();
         args.extend(extra);
-        let out = xtask(&root, &args, "yes\n", &[]);
+        let out = xtask(&root, &args, "", &[]);
         refused(&out, "usage: constitution board-install");
         assert!(!root.join(".claude").exists());
     }
@@ -1556,7 +1558,7 @@ fn board_install_rejects_unknown_duplicate_and_unpaired_options_before_writing()
             .arg(&root)
             .arg(trailing)
             .current_dir(&root);
-        let out = super::run(command, "yes\n", &[]);
+        let out = super::run(command, "", &[]);
         refused(&out, "usage: constitution board-install");
         assert!(!text(&out).contains("panicked"));
         assert!(!root.join(".claude").exists());
@@ -1692,7 +1694,7 @@ fn board_install_missing_or_wrong_author_approval_writes_no_targets() {
             wire["approval"] = Value::Null;
         }
         let declaration = declaration(&root, &wire);
-        let out = install(&root, &declaration, "yes\n");
+        let out = install(&root, &declaration, "");
         refused(&out, "approval");
         assert!(
             !root.join(".claude").exists(),
@@ -1709,7 +1711,7 @@ fn board_install_stale_source_version_approval_writes_no_targets() {
     // Content and hashes remain identical; only the source-set protocol version changes.
     wire["cards"]["selection"]["version"] = json!("opaque-selection-v2");
     let declaration = declaration(&root, &wire);
-    let out = install(&root, &declaration, "yes\n");
+    let out = install(&root, &declaration, "");
     refused(&out, "approval");
     assert!(
         !root.join(".claude").exists(),

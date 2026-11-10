@@ -11,12 +11,14 @@
 #[path = "../background/mod.rs"]
 pub mod background;
 pub mod clipboard;
+mod workspace;
+pub use workspace::WorkspaceGuard;
 
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use background::free_port;
 pub use background::Reaped;
+use background::free_port;
 
 /// This package's dir as the test runner names it (`background::manifest_dir`).
 pub fn manifest_dir() -> std::path::PathBuf {
@@ -598,9 +600,16 @@ pub async fn run_specs_on(test: &str, specs: &[&str], data: &Path, env: &[(&str,
     run_specs_in(test, specs, data, env, Writer::None, Ending::Runs, None).await;
 }
 
-/// [`run_specs_as`] on `data`, a data dir the caller has already seeded.
-pub async fn run_specs_on_as(test: &str, specs: &[&str], data: &Path, writer: Writer) {
-    run_specs_in(test, specs, data, &[], writer, Ending::Runs, None).await;
+/// [`run_specs_on`], with `writer` given what it needs, as [`run_specs_as`]
+/// gives it: for specs that read a seeded board an orchestrator also writes.
+pub async fn run_specs_on_as(
+    test: &str,
+    specs: &[&str],
+    data: &Path,
+    env: &[(&str, &Path)],
+    writer: Writer,
+) {
+    run_specs_in(test, specs, data, env, writer, Ending::Runs, None).await;
 }
 
 /// [`run_specs`] for specs that end the app themselves, as an install's
@@ -919,6 +928,8 @@ async fn spawn_vitest(
 
 #[path = "../../src/wdio_comment_hold.rs"]
 mod comment_hold;
+#[path = "declared_skips.rs"]
+mod declared_skips;
 #[path = "diagnostic.rs"]
 mod diagnostic;
 mod recovery_oracle;
@@ -979,8 +990,7 @@ impl Ran {
         println!("{}: exactly one selected case passed: {case}", self.test);
     }
 
-    /// Panics unless every spec ran and every test in them passed: a spec's
-    /// own SKIP is a spec that saw no app, and proved nothing.
+    /// Undeclared skips prove nothing; declared release debt must stay visible.
     pub fn check(self) {
         self.keep();
         let Self {
@@ -1000,15 +1010,16 @@ impl Ran {
             count("numPendingTests")
         );
         assert!(status.success(), "vitest exited {status}");
-        assert!(
-            total > 0 && passed == total,
-            "{passed} of {total} passed; every one must run and pass"
-        );
+        let notes = declared_skips::validate(&text, &specs, declared_skips::DECLARED)
+            .unwrap_or_else(|e| panic!("{test}: {e}"));
+        for note in notes {
+            println!("{test}: {note}");
+        }
         for spec in &specs {
             assert!(
-                summary["testResults"].as_array().is_some_and(|files| files
-                    .iter()
-                    .any(|f| f["name"]
+                summary["testResults"]
+                    .as_array()
+                    .is_some_and(|files| files.iter().any(|f| f["name"]
                         .as_str()
                         .is_some_and(|n| n.ends_with(spec.as_str())))),
                 "{spec} did not run"

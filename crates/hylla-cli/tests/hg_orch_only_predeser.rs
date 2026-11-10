@@ -366,10 +366,12 @@ const WITNESS_GROUP_MISSING: &str = "group-not-found";
 /// synthesized board queue declares no state, and settings refuse it as the caller's declaration.
 /// A queue write takes a key and a scope, or else a close handle or a row to repair, a choice the
 /// schema leaves to the handler, so a witness of only the required fields names none of them.
+/// A synthesized workflow run id names no run the event log saw, so a status read refuses it
+/// after the log lookup.
 ///
 /// ENUMERATED, never "any error": accepting an unnamed tag is how a re-stubbed handler would pass
 /// this test. Each tag owes a nonempty `data` field naming WHAT it refused, asserted below.
-const WITNESS_DECLARATION_REFUSED: [(&str, &str); 19] = [
+const WITNESS_DECLARATION_REFUSED: [(&str, &str); 20] = [
     ("assignment-invalid", "hylla_error"),
     ("not-approved", "approved_by"),
     ("invalid-declaration", "hylla_error"),
@@ -389,6 +391,7 @@ const WITNESS_DECLARATION_REFUSED: [(&str, &str); 19] = [
     ("no-such-terminal", "id"),
     ("unknown-harness-profile", "profile_name"),
     ("workflow-definition-invalid", "field"),
+    ("workflow-unknown-run", "run_id"),
 ];
 
 /// The one tag whose naming field is a LIST: a phone-link save reports every refusal at once.
@@ -616,6 +619,7 @@ fn assert_sm_refusal(wire_name: &str, response: &Value) {
             | "hylla_card_archive"
             | "hylla_card_unarchive"
             | "hylla_card_delete"
+            | "hylla_board_purge_archived"
             | "hylla_card_pin"
             | "hylla_card_edit"
             | "hylla_card_style"
@@ -840,6 +844,11 @@ fn every_sm_op_refuses_before_deserialization() {
             panic!("{wire_name}: advertised tool has no inputSchema: {advertised_tool}")
         });
         let mut valid = synthesize_valid(schema, schema, wire_name, "$", 0);
+        if wire_name == "hylla_board_purge_archived" {
+            // A preservation policy needs a writer, and calibration must never delete fixture cards.
+            valid["keep_authors"] = json!(["developer"]);
+            valid["dry_run"] = json!(true);
+        }
         if wire_name == "hylla_settings_board_catchup_set" {
             // JSON Schema cannot express the lease/renewal relation.
             valid["lease_ms"] = json!(60_000);
@@ -849,6 +858,12 @@ fn every_sm_op_refuses_before_deserialization() {
             // A generated string is not necessarily a declared column id.
             valid["skip_states"] = json!([]);
             valid["skip_columns"] = json!([]);
+        }
+        if wire_name == "hylla_settings_notice_read_sync_set" {
+            // The serve seeds sync=true and a schema-generated bool is always true, so ask
+            // for the other value: a trial that changes nothing answers directly and never
+            // reaches the person.
+            valid["sync"] = json!(false);
         }
         assert_unbound_valid_response(wire_name, &unbound.call(next_id, wire_name, valid.clone()));
         next_id += 1;

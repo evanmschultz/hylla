@@ -3,7 +3,8 @@
 //! are each decided here, keyed on who reads, before the target is read.
 //!
 //! The board has one level today. The person sees every card; an agent sees
-//! every card outside the person's private columns (DL-574 item 3). When
+//! every card outside the person's private columns (DL-574 item 3) and
+//! outside any column the board does not declare. When
 //! levels come, they change [`Sight::sees_place`] and nothing else: no
 //! picker, resolver or render path holds a visibility rule of its own.
 
@@ -76,8 +77,9 @@ pub struct Sight {
 
 impl Sight {
     /// What `reader` sees, given the columns whose cards are the person's
-    /// alone, and with no list of the board's columns to go by: so a gone card is
-    /// judged by these names alone, with no way to tell a column since removed.
+    /// alone, and with no list of the board's columns to go by: so a card is
+    /// judged by these names alone, with no way to tell an undeclared column or
+    /// one since removed. A serve reading the board's columns uses [`Self::of`].
     #[must_use]
     pub fn new(reader: Reader, private: BTreeSet<String>) -> Self {
         Self {
@@ -107,7 +109,9 @@ impl Sight {
     /// What every reader of text written on a card in `column` sees: the
     /// least any of them sees. A private card's text is the person's alone;
     /// any other is read by agents too, so a link in it offers only what an
-    /// agent sees, and no private title lands where an agent reads it.
+    /// agent sees, and no private title lands where an agent reads it. Text on
+    /// a card in an undeclared column offers what an agent sees too: that
+    /// column may yet be declared open.
     #[must_use]
     pub fn of_text_in(column: Option<&str>, columns: &BoardColumns) -> Self {
         let reader = if column.is_some_and(|c| columns.is_private(c)) {
@@ -130,9 +134,13 @@ impl Sight {
     pub fn sees_place(&self, place: Place<'_>) -> bool {
         match (self.reader, place) {
             (Reader::Person, _) | (Reader::Agent, Place::Person | Place::ProjectFile) => true,
-            (Reader::Agent, Place::Card { column }) => {
-                !column.is_some_and(|c| self.private.contains(c))
-            }
+            // An undeclared column may be one the person made private in a
+            // settings.db this work.db no longer sits beside, so an agent
+            // reads it as private.
+            (Reader::Agent, Place::Card { column }) => !column.is_some_and(|c| {
+                self.private.contains(c)
+                    || self.declared.as_ref().is_some_and(|all| !all.contains(c))
+            }),
             (Reader::Agent, Place::GoneCard { column }) => column.is_some_and(|c| {
                 !self.private.contains(c)
                     && self.declared.as_ref().is_none_or(|all| all.contains(c))

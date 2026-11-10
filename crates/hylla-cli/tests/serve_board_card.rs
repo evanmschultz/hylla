@@ -134,6 +134,22 @@ async fn an_orchestrator_card_is_asked_answered_and_read_back_over_stdio() {
             .await
             .expect("open work graph");
         let columns = DeclaredColumns::new(["todo", "doing"]).expect("declared columns");
+        // An undeclared column reads as private to an agent, so the serve's
+        // settings.db declares the two this card moves through.
+        let settings = hylla_settings::SettingsDb::open(
+            data_dir
+                .join("settings.db")
+                .to_str()
+                .expect("utf8 settings db"),
+        )
+        .await
+        .expect("open settings.db");
+        for (column, position) in [("todo", 90), ("doing", 91)] {
+            settings
+                .vocab_column_declare(column, position)
+                .await
+                .expect("declare the test column");
+        }
         let created = work
             .create_card(
                 NewCard {

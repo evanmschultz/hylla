@@ -21,7 +21,7 @@ mod real_app;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use real_app::{wdio_bin, RealApp};
+use real_app::{RealApp, wdio_bin};
 
 /// Directory the screenshots land in.
 const SHOT_DIR_ENV: &str = "HYLLA_REALAPP_SHOT_DIR";
@@ -78,6 +78,8 @@ fn escaped(p: &Path) -> String {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens the real app: set HYLLA_REALAPP_BIN, run with --run-ignored only"]
 async fn real_app_types_dropped_paths_into_a_terminal() {
+    let _workspace =
+        real_app::WorkspaceGuard::begin("real_app_types_dropped_paths_into_a_terminal");
     let bin = wdio_bin("real_app_types_dropped_paths_into_a_terminal");
     let shots = std::env::var(SHOT_DIR_ENV)
         .ok()

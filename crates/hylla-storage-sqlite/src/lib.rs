@@ -53,6 +53,7 @@ use hylla_model::{
     ApplyReport, ArtifactRef, ChangeSet, ChangeSetError, Cursor, DriftFinding, Edge, EdgeFamily,
     EdgeQuery, ModelError, Node, NodeId, NodeQuery, Page, Scope, SearchHit, SearchQuery, Snapshot,
 };
+use hylla_sqlite::admission::{AdmissionError, OperationPermit, RootAdmission};
 use hylla_storage::error::WorkingEdgeConflict;
 use hylla_storage::{
     AbandonReport, Activation, ArtifactMeta, CasExpectation, ConceptRefineWrite, DoiBinding,
@@ -296,6 +297,31 @@ pub enum SqliteError {
     /// Job admission is restricted to an explicitly initialized Work store.
     #[error("work embedding job admission requires Work schema initialization")]
     WorkEmbeddingJobSchemaRequired,
+
+    /// A whole-root copy or backup holds the data root's admission, and it did
+    /// not reopen within the declared wait. Nothing was opened: opening anyway
+    /// would let the copy capture a store mid-write.
+    #[error(
+        "data root {} is held by a copy or backup of the whole root; admission did not reopen within the declared wait of {} ms, so the store was not opened",
+        root.display(),
+        wait.as_millis()
+    )]
+    RootAdmissionBusy {
+        /// The data root whose admission is closed.
+        root: std::path::PathBuf,
+        /// The declared wait that expired.
+        wait: std::time::Duration,
+    },
+
+    /// The data root's admission files could not be opened or locked.
+    #[error("data root {} admission failed: {source}", root.display())]
+    RootAdmission {
+        /// The data root whose admission failed.
+        root: std::path::PathBuf,
+        /// What the admission protocol reported.
+        #[source]
+        source: hylla_sqlite::admission::AdmissionError,
+    },
 
     /// `get_artifact` was asked for a key with no row — never a
     /// silently-returned zero-value `ArtifactMeta` (SPEC identity-triple
@@ -860,12 +886,16 @@ pub enum SqliteError {
     /// write's outcome relative to its rivals is UNKNOWN, which is why this is
     /// not a `CasDrift`: drift is only reported once the gate has actually read
     /// the rival's committed state.
-    #[error("{database} stayed locked by another connection after {attempts} attempt(s): {source}")]
+    #[error(
+        "{database} stayed locked by another connection after {attempts} attempt(s); holder: unknown; last observed acquisition: {last_observed}: {source}"
+    )]
     WriteContention {
         /// The database file the lock was on, or `:memory:`.
         database: String,
         /// Attempts made, equal to the declared `max_attempts`.
         attempts: u32,
+        /// Non-authoritative acquisition history, possibly stale or unavailable.
+        last_observed: String,
         /// The last lock failure SQLite reported.
         #[source]
         source: BackendError,
@@ -876,11 +906,13 @@ pub enum SqliteError {
     /// bound of its own to choose.
     #[error(
         "{database} is locked by another connection and no write contention policy is declared \
-         (configure_write_contention was never called): {source}"
+         (configure_write_contention was never called); holder: unknown; last observed acquisition: {last_observed}: {source}"
     )]
     WriteContentionUndeclared {
         /// The database file the lock was on, or `:memory:`.
         database: String,
+        /// Non-authoritative acquisition history, possibly stale or unavailable.
+        last_observed: String,
         /// The lock failure SQLite reported.
         #[source]
         source: BackendError,
@@ -1342,6 +1374,10 @@ pub struct SqliteStorage {
     /// or why it failed, shared by every clone. `None` when it repaired
     /// everything.
     embedding_sweep_warning: Arc<std::sync::Mutex<Option<EmbeddingSweepWarning>>>,
+    /// The data root's shared admission. Every clone carries it, so a
+    /// whole-root copy stays refused until the last handle to this store drops.
+    /// `None` for a store opened without a root.
+    _root_admission: Option<OperationPermit>,
 }
 
 impl SqliteStorage {
@@ -1379,15 +1415,21 @@ impl SqliteStorage {
     /// Returns [`SqliteError::Backend`] if SQLite fails to open the
     /// in-memory database.
     pub async fn open_in_memory() -> Result<Self, SqliteError> {
-        Ok(Self {
-            conn: Conn::open_in_memory().await?,
+        // An in-memory store has no data root for a copy to capture.
+        Ok(Self::from_conn(Conn::open_in_memory().await?, None))
+    }
+
+    fn from_conn(conn: Conn, root_admission: Option<OperationPermit>) -> Self {
+        Self {
+            conn,
             embedding_dim: Arc::new(OnceLock::new()),
             reader_high_water_queries: Arc::new(AtomicU64::new(0)),
             reader_payload_rows: Arc::new(AtomicU64::new(0)),
             cas_commits: Arc::new(AtomicU64::new(0)),
             work_projection_schema: Arc::new(AtomicBool::new(false)),
             embedding_sweep_warning: Arc::new(std::sync::Mutex::new(None)),
-        })
+            _root_admission: root_admission,
+        }
     }
 
     /// Opens (creating if absent) a local on-disk database file.
@@ -1402,15 +1444,49 @@ impl SqliteStorage {
     /// Returns [`SqliteError::Backend`] if SQLite fails to open the database
     /// file.
     pub async fn open_local(path: impl AsRef<Path>) -> Result<Self, SqliteError> {
-        Ok(Self {
-            conn: Conn::open_local(path).await?,
-            embedding_dim: Arc::new(OnceLock::new()),
-            reader_high_water_queries: Arc::new(AtomicU64::new(0)),
-            reader_payload_rows: Arc::new(AtomicU64::new(0)),
-            cas_commits: Arc::new(AtomicU64::new(0)),
-            work_projection_schema: Arc::new(AtomicBool::new(false)),
-            embedding_sweep_warning: Arc::new(std::sync::Mutex::new(None)),
-        })
+        Ok(Self::from_conn(Conn::open_local(path).await?, None))
+    }
+
+    /// [`open_local`](Self::open_local) for a store that lives under data root
+    /// `root`: it holds the root's shared admission for as long as this store
+    /// or any clone of it lives, so a whole-root copy or backup cannot run
+    /// while the store is open.
+    ///
+    /// Admission is taken BEFORE the file opens, as the admission protocol
+    /// requires: a copy that has closed admission never sees a half-opened
+    /// store. The root is locked even when `path` lies outside it, because a
+    /// copy of the root takes the root's lock and nothing else.
+    ///
+    /// `wait` and `retry` are the host's declaration; a zero `wait` is one
+    /// immediate attempt.
+    ///
+    /// # Errors
+    /// [`SqliteError::RootAdmissionBusy`] when a copy holds the root past
+    /// `wait`; [`SqliteError::RootAdmission`] when the root or its admission
+    /// files cannot be used; [`SqliteError::Backend`] as
+    /// [`open_local`](Self::open_local).
+    pub async fn open_local_under_root(
+        path: impl AsRef<Path>,
+        root: &Path,
+        wait: std::time::Duration,
+        retry: std::time::Duration,
+    ) -> Result<Self, SqliteError> {
+        let refused = |source: AdmissionError| match source {
+            AdmissionError::Busy => SqliteError::RootAdmissionBusy {
+                root: root.to_path_buf(),
+                wait,
+            },
+            source => SqliteError::RootAdmission {
+                root: root.to_path_buf(),
+                source,
+            },
+        };
+        let permit = RootAdmission::open(root)
+            .map_err(refused)?
+            .operation(wait, retry)
+            .await
+            .map_err(refused)?;
+        Ok(Self::from_conn(Conn::open_local(path).await?, Some(permit)))
     }
 
     /// Opens an existing database without write or create authority.
@@ -1419,15 +1495,7 @@ impl SqliteStorage {
     /// # Errors
     /// [`SqliteError::Backend`] if the existing database cannot be opened read-only.
     pub async fn open_read_only(path: impl AsRef<Path>) -> Result<Self, SqliteError> {
-        Ok(Self {
-            conn: Conn::open_read_only(path).await?,
-            embedding_dim: Arc::new(OnceLock::new()),
-            reader_high_water_queries: Arc::new(AtomicU64::new(0)),
-            reader_payload_rows: Arc::new(AtomicU64::new(0)),
-            cas_commits: Arc::new(AtomicU64::new(0)),
-            work_projection_schema: Arc::new(AtomicBool::new(false)),
-            embedding_sweep_warning: Arc::new(std::sync::Mutex::new(None)),
-        })
+        Ok(Self::from_conn(Conn::open_read_only(path).await?, None))
     }
 
     /// Checks the DECLARED vector index against what this store can serve.
@@ -1717,6 +1785,17 @@ impl Storage for SqliteStorage {
         uuid: &str,
     ) -> Result<Option<hylla_storage::RowWindowTimes>, StorageError> {
         SqliteStorage::row_window_times(self, uuid)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn persisted_node_rows(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+        at: Option<hylla_model::SnapshotPredicate>,
+    ) -> Result<Vec<hylla_storage::PersistedNode>, StorageError> {
+        SqliteStorage::persisted_node_rows(self, scope, id, at)
             .await
             .map_err(StorageError::from)
     }
@@ -2223,6 +2302,19 @@ impl Storage for SqliteStorage {
     ) -> BoxStream<'_, Result<Node, StorageError>> {
         Box::pin(futures::StreamExt::map(
             SqliteStorage::open_nodes_with_id_prefix(self, scope, prefix),
+            |r| r.map_err(StorageError::from),
+        ))
+    }
+
+    // The same id range as the open read, filtered to the windows holding `at`.
+    fn nodes_with_id_prefix_at(
+        &self,
+        scope: &Scope,
+        prefix: &str,
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        Box::pin(futures::StreamExt::map(
+            SqliteStorage::nodes_with_id_prefix_at(self, scope, prefix, at),
             |r| r.map_err(StorageError::from),
         ))
     }

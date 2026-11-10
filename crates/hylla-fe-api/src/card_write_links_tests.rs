@@ -113,6 +113,174 @@ async fn world() -> World {
     }
 }
 
+#[tokio::test]
+async fn a_deleted_card_link_is_visible_missing_and_keeps_existing_links() {
+    use futures::TryStreamExt;
+    use hylla_model::{ArtifactRef, ChangeSet, EdgeQuery, Scope, Snapshot};
+
+    let w = world().await;
+    let target = w
+        .work
+        .create_card(
+            hylla_work::NewCard {
+                key: "doomed-link-target".into(),
+                author: person(),
+                title: "Target".into(),
+                column: "todo".into(),
+                body: String::new(),
+                to: Vec::new(),
+            },
+            &hylla_work::DeclaredColumns::new(["todo"]).expect("columns"),
+        )
+        .await
+        .expect("target");
+    w.comment(
+        "missing-card-link",
+        &["planner"],
+        vec![
+            LinkRequest {
+                key: "gone".into(),
+                target: LinkRequestTarget::Card {
+                    id: target.id.to_string(),
+                },
+            },
+            LinkRequest {
+                key: "here".into(),
+                target: LinkRequestTarget::Card {
+                    id: w.card_id.clone(),
+                },
+            },
+        ],
+    )
+    .await
+    .expect("links accepted while both cards exist");
+    let before = w.comments().await;
+    let links = &before[0].links;
+    assert_eq!(links.len(), 2);
+    assert_eq!(
+        links[0].target,
+        KanbanLinkTarget::Card {
+            id: target.id.to_string()
+        }
+    );
+    let existing = links[1].clone();
+
+    // Purge removes reference edges, but the surviving item's link text must stay readable.
+    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
+    let storage = w.work.storage();
+    let mark = storage.high_water(&scope).await.expect("mark");
+    let at = Snapshot::committed(mark.value() / Snapshot::SCALE + 1).expect("next");
+    let mut edges: Vec<hylla_model::Edge> = storage
+        .edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            to: Some(target.id.clone()),
+            kinds: vec![hylla_work::WorkEdgeKind::RefersTo.as_str().into()],
+            ..EdgeQuery::default()
+        })
+        .try_collect()
+        .await
+        .expect("fixture reference edges");
+    assert_eq!(edges.len(), 1, "the fixture has one incoming link");
+    for edge in &mut edges {
+        edge.version = edge.version.close(at).expect("close reference");
+    }
+    storage
+        .apply(ChangeSet {
+            scope,
+            nodes: vec![],
+            edges,
+            evict_file_paths: vec![],
+        })
+        .await
+        .expect("retire fixture references");
+    w.work
+        .delete_card(&target)
+        .await
+        .expect("delete fixture target");
+    assert!(matches!(
+        w.work.node(&target.id).await,
+        Err(WorkError::Storage(
+            hylla_storage::StorageError::NodeNotFound { .. }
+        ))
+    ));
+
+    let after = w.comments().await;
+    let links = &after[0].links;
+    assert_eq!(links.len(), 2, "a missing target must not drop its link");
+    assert_eq!(links[0].key, "gone");
+    let missing = serde_json::to_value(&links[0].target).expect("target json");
+    assert_eq!(
+        missing["kind"], "missing",
+        "a missing card is not a live card or unseen"
+    );
+    assert_eq!(missing["id"], target.id.as_str());
+    assert_eq!(
+        links[1], existing,
+        "the live-card control survives unchanged"
+    );
+    let head = w.work.head().await.expect("head after deletion");
+    let hidden = crate::work_board::kanban_links(
+        &head,
+        vec![hylla_work::Link {
+            key: "gone".into(),
+            target: hylla_work::LinkTarget::Card {
+                id: target.id.clone(),
+            },
+        }],
+        |_| Ok(false),
+    )
+    .expect("hidden deleted target");
+    assert_eq!(hidden[0].target, KanbanLinkTarget::Unseen);
+    assert!(
+        !serde_json::to_string(&hidden)
+            .expect("json")
+            .contains(target.id.as_str())
+    );
+}
+
+#[tokio::test]
+async fn link_visibility_read_errors_are_not_missing_targets() {
+    let w = world().await;
+    let id = crate::parse_node_id(&w.card_id).expect("card");
+    let stored = || {
+        vec![hylla_work::Link {
+            key: "here".into(),
+            target: hylla_work::LinkTarget::Card { id: id.clone() },
+        }]
+    };
+    let head = w.work.head().await.expect("head");
+    let corrupt = crate::work_board::kanban_links(&head, stored(), |_| {
+        Err(WorkError::Corrupt {
+            id: id.clone(),
+            reason: "fixture visibility failure".into(),
+        })
+    });
+    assert!(matches!(corrupt, Err(WorkError::Corrupt { id: failed, .. }) if failed == id));
+    let failed = crate::work_board::kanban_links(&head, stored(), |_| {
+        Err(WorkError::Storage(hylla_storage::StorageError::Backend(
+            Box::new(std::io::Error::other("fixture read failure")),
+        )))
+    });
+    assert!(matches!(
+        failed,
+        Err(WorkError::Storage(hylla_storage::StorageError::Backend(_)))
+    ));
+    let hidden =
+        crate::work_board::kanban_links(&head, stored(), |_| Ok(false)).expect("hidden link");
+    assert_eq!(
+        hidden,
+        vec![KanbanLink {
+            key: "here".into(),
+            target: KanbanLinkTarget::Unseen
+        }]
+    );
+    assert!(
+        !serde_json::to_string(&hidden)
+            .expect("json")
+            .contains(id.as_str())
+    );
+}
+
 fn person() -> Author {
     Author::new("developer").expect("author")
 }

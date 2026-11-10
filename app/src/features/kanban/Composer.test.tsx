@@ -10,6 +10,7 @@ import {
   fitPinned,
   type PinnedFit,
   type PinnedParts,
+  pinnedBoxRoom,
   revealRefusal,
   revealTyping,
   SendRefused,
@@ -258,6 +259,38 @@ describe("a draft notice over a pinned box, with the area's foot padding", () =>
   });
 });
 
+describe("the pinned editor's room without a refusal", () => {
+  const parts = {
+    room: 301 - 4,
+    gap: 6,
+    send: 309 - 134,
+    foot: 12,
+    boxLeast: 44,
+  };
+
+  it.each([
+    ["both", 100],
+    ["row", 50],
+    ["line", 50],
+  ] as const)("caps the editor below the held %s controls", (_mode, held) => {
+    const cap = pinnedBoxRoom({ ...parts, held });
+    expect(cap).toBe(Math.max(44, 297 - held - 6 - 175 - 12));
+    expect(cap).toBeLessThan(134);
+  });
+
+  it("keeps the row, one line, the whole footer and padding inside the area", () => {
+    const held = 50;
+    const cap = pinnedBoxRoom({ ...parts, held });
+    expect(cap).toBe(54);
+    expect(held + parts.gap + cap + parts.send + parts.foot).toBe(parts.room);
+  });
+
+  it("returns room as the area grows and keeps one line in a smaller area", () => {
+    expect(pinnedBoxRoom({ ...parts, held: 100, room: 649 })).toBe(356);
+    expect(pinnedBoxRoom({ ...parts, held: 50, room: 200 })).toBe(44);
+  });
+});
+
 describe("bringing a refusal into view", () => {
   // What a test puts on the page goes after it, passing or not: a tab bar
   // left behind covers the next test's area.
@@ -376,6 +409,20 @@ describe("bringing a refusal into view", () => {
     const a = area({ said: 286, box: 421, send: 545 });
     a.el.scrollTop = 62;
     revealRefusal(a.box, a.said, a.el, a.send);
+    expect(a.said.getBoundingClientRect().top).toBe(236);
+  });
+
+  it("shows a refusal just come whole though the box is typed in, and yields to the typed line after", () => {
+    // Send's foot 90 px past the area's foot: the words and Send do not both
+    // fit. Scrolled 50 px too far, the words begin under the held row.
+    const a = area({ said: 286, box: 461, send: 585 });
+    a.el.scrollTop = 100;
+    a.box.focus();
+    // Typed in, the words come back only as far as Send stays in sight.
+    revealRefusal(a.box, a.said, a.el, a.send);
+    expect(a.el.scrollTop).toBe(90);
+    // Just come, the words show whole from their top.
+    revealRefusal(a.box, a.said, a.el, a.send, true);
     expect(a.said.getBoundingClientRect().top).toBe(236);
   });
 

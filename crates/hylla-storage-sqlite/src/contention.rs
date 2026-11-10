@@ -153,11 +153,13 @@ where
         Err(Stopped::Final(err)) => Err(err),
         Err(Stopped::Exhausted { attempts, last }) => Err(SqliteError::WriteContention {
             database: database.to_owned(),
+            last_observed: hylla_sqlite::diagnostics::last_observed(database),
             attempts,
             source: lock_backend(last),
         }),
         Err(Stopped::Undeclared(last)) => Err(SqliteError::WriteContentionUndeclared {
             database: database.to_owned(),
+            last_observed: hylla_sqlite::diagnostics::last_observed(database),
             source: lock_backend(last),
         }),
     }
@@ -198,12 +200,14 @@ pub(crate) fn begin_immediate(
                     last: SqliteError::Backend(source),
                 } if refusal == Refusal::Lock => SqliteError::WriteContention {
                     database: database.into(),
+                    last_observed: hylla_sqlite::diagnostics::last_observed(database),
                     attempts,
                     source,
                 },
                 Stopped::Undeclared(SqliteError::Backend(source)) if refusal == Refusal::Lock => {
                     SqliteError::WriteContentionUndeclared {
                         database: database.into(),
+                        last_observed: hylla_sqlite::diagnostics::last_observed(database),
                         source,
                     }
                 }

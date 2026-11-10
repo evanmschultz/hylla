@@ -859,6 +859,27 @@ fn webkit_projects(src: &str) -> std::result::Result<Vec<String>, String> {
     Ok(names)
 }
 
+/// The spec the pull request's project must run: the ledger fails a spec file with no
+/// disposition, and that project is the only browser run a lane's change reaches before main.
+pub(crate) const E2E_LEDGER_SPEC: &str = "settled-summary";
+
+/// The spec stems the WebKit projects' `testMatch: /(a|b|...)\.spec\.ts$/` names, or why they
+/// cannot be read. One parser, so the lint and its test cannot read the config two ways.
+pub(crate) fn webkit_test_match(src: &str) -> std::result::Result<Vec<String>, String> {
+    let at = src
+        .find(WEBKIT_TEMPLATE)
+        .ok_or_else(|| format!("no `{WEBKIT_TEMPLATE}` project template"))?;
+    let (_, after) = src[at..]
+        .split_once("testMatch:")
+        .ok_or("the `webkit-` projects do not narrow by `testMatch`")?;
+    let (body, _) = after
+        .trim_start()
+        .strip_prefix("/(")
+        .and_then(|r| r.split_once(")\\.spec\\.ts$/"))
+        .ok_or("the `webkit-` `testMatch` is not `/(a|b|...)\\.spec\\.ts$/`")?;
+    Ok(body.split('|').map(str::to_owned).collect())
+}
+
 /// The names in `src`'s `CHROMIUM_VIEWPORTS` list.
 fn chromium_projects(src: &str) -> Vec<String> {
     src.split_once("CHROMIUM_VIEWPORTS = [")
@@ -875,7 +896,8 @@ fn chromium_projects(src: &str) -> Vec<String> {
 
 /// Where [`E2E_PR_PROJECT`] is not exactly one WebKit project of `src` (app/playwright.config.ts):
 /// a name no WebKit project carries runs something else or nothing, and a Chromium project of the
-/// same name would run Chromium on the pull request too.
+/// same name would run Chromium on the pull request too. That project must also run
+/// [`E2E_LEDGER_SPEC`], or a lane's new spec reaches main with no ledger run.
 pub fn e2e_project_problems(src: &str) -> Vec<String> {
     let mut out = Vec::new();
     match webkit_projects(src) {
@@ -886,6 +908,17 @@ pub fn e2e_project_problems(src: &str) -> Vec<String> {
         Ok(names) if !names.iter().any(|n| n == E2E_PR_PROJECT) => out.push(format!(
             "{PLAYWRIGHT_CONFIG}: the WebKit projects are {names:?}; the pull request runs \
              {E2E_PR_PROJECT} (E2E_PR_PROJECT in xtask/src/ci_job.rs)"
+        )),
+        Ok(_) => {}
+    }
+    match webkit_test_match(src) {
+        Err(why) => out.push(format!(
+            "{PLAYWRIGHT_CONFIG}: {why}, so {E2E_PR_PROJECT} cannot be shown to run \
+             {E2E_LEDGER_SPEC}.spec.ts"
+        )),
+        Ok(stems) if !stems.iter().any(|s| s == E2E_LEDGER_SPEC) => out.push(format!(
+            "{PLAYWRIGHT_CONFIG}: the `webkit-` testMatch does not name {E2E_LEDGER_SPEC}, so \
+             {E2E_PR_PROJECT}, the pull request's one project, never runs the ledger"
         )),
         Ok(_) => {}
     }
@@ -3207,6 +3240,60 @@ pub(crate) mod tests {
         assert!(!e2e_project_problems("").is_empty());
     }
 
+    /// The settled-summary ledger fails when a spec file has no disposition, and the pull
+    /// request's one project is the only browser run a lane's change reaches before main; the
+    /// Chromium projects run nightly. So that project must match the ledger spec, and the parity
+    /// check the lint runs must refuse a config whose project drops it. Card
+    /// gate-map-new-e2e-spec-runs-ledger-2026-11-06.
+    #[test]
+    fn the_pull_request_project_runs_the_settled_summary_ledger() {
+        const LEDGER: &str = E2E_LEDGER_SPEC;
+        let src = std::fs::read_to_string(root().join("app/playwright.config.ts")).unwrap();
+        let names = webkit_test_match(&src).unwrap();
+        assert!(
+            names.iter().any(|n| n == LEDGER),
+            "{E2E_PR_PROJECT} does not run {LEDGER}.spec.ts: {names:?}"
+        );
+        assert_eq!(e2e_project_problems(&src), Vec::<String>::new());
+
+        let mutated = src.replacen(&format!("|{LEDGER}"), "", 1);
+        assert_ne!(mutated, src, "the mutation must apply");
+        assert!(
+            !webkit_test_match(&mutated)
+                .unwrap()
+                .iter()
+                .any(|n| n == LEDGER)
+        );
+        let problems = e2e_project_problems(&mutated);
+        assert!(
+            problems.iter().any(|m| m.contains(LEDGER)),
+            "a pull request project without the ledger passed: {problems:?}"
+        );
+
+        let d = tempfile::tempdir().unwrap();
+        for f in ["app/package.json", "app/tests/e2e-bins.ts"] {
+            let to = d.path().join(f);
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            std::fs::copy(root().join(f), to).unwrap();
+        }
+        std::fs::write(d.path().join("app/playwright.config.ts"), &mutated).unwrap();
+        let p = e2e_parity_problems(d.path());
+        assert!(
+            p.iter().any(|m| m.contains(LEDGER)),
+            "the lint passed: {p:?}"
+        );
+
+        let unparsed = src.replacen("testMatch:", "testMatches:", 1);
+        assert_ne!(unparsed, src, "the mutation must apply");
+        assert!(webkit_test_match(&unparsed).is_err());
+        assert!(
+            e2e_project_problems(&unparsed)
+                .iter()
+                .any(|m| m.contains(LEDGER)),
+            "an unreadable testMatch passed"
+        );
+    }
+
     const LEDGER: &str = gate_map::E2E_LEDGER_SPEC;
     const PR_MAIN: &str = "playwright test -c playwright.config.ts --fail-on-flaky-tests \
                            --project=webkit-1280x800";
@@ -3240,8 +3327,8 @@ pub(crate) mod tests {
         );
     }
 
-    /// Each desktop project keeps only the listed files its own `testMatch` admits, so the ledger
-    /// spec, which no WebKit project matches, still runs on the Chromium one.
+    /// Each desktop project keeps only the listed files its own `testMatch` admits, and the ledger
+    /// stays in the narrowed run.
     #[test]
     fn a_narrowed_pull_request_runs_the_listed_specs_on_both_desktop_projects() {
         assert_eq!(e2e_file_filter("tests/e2e/zoom.spec.ts"), ZOOM_FILTER);

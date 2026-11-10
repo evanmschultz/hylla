@@ -17,6 +17,7 @@
         "hylla_card_ack_batch": { "presence": "keep" },
         "hylla_card_ack": { "presence": "keep" },
         "hylla_card_archive": { "presence": "keep", "args": { "archive_reach": { "pin": "own" } } },
+        "hylla_card_assignments": { "presence": "keep" },
         "hylla_card_attach": { "presence": "keep" },
         "hylla_card_children": { "presence": "keep" },
         "hylla_card_comment": { "presence": "keep", "args": { "escalate": "forbid" } },
@@ -47,6 +48,7 @@
         "hylla_card_ack_batch": { "presence": "keep" },
         "hylla_card_ack": { "presence": "keep" },
         "hylla_card_archive": { "presence": "keep", "args": { "archive_reach": { "pin": "own" } } },
+        "hylla_card_assignments": { "presence": "keep" },
         "hylla_card_attach": { "presence": "keep" },
         "hylla_card_children": { "presence": "keep" },
         "hylla_card_comment": { "presence": "keep", "args": { "escalate": "forbid" } },
@@ -222,6 +224,7 @@
             "override": "Archives a board card: hidden from the board, never deleted."
           }
         },
+        "hylla_card_assignments": { "presence": "keep" },
         "hylla_card_attach": {
           "presence": "keep",
           "description": {
@@ -257,7 +260,7 @@
         "hylla_card_history": {
           "presence": "keep",
           "description": {
-            "override": "Orch-only: a board card's stored versions, oldest first, with who wrote each and the write it was made at. A version whose column is private is left out whole, and withheld counts what this read left out. Privacy is the column's flag read now: a column made public later shows its old versions, and withheld 0 does not mean nothing private was ever written."
+            "override": "Orch-only: a board card's stored versions, oldest first, with who wrote each and the write it was made at. A version whose column is private is left out whole, and withheld counts what this read left out. A version in a column the board no longer declares is withheld too. Privacy is the column's flag read now: a column made public later shows its old versions, and withheld 0 does not mean nothing private was ever written."
           }
         },
         "hylla_card_move": {
@@ -419,6 +422,7 @@
         "hylla_card_ack_batch": { "presence": "keep" },
         "hylla_card_ack": { "presence": "keep" },
         "hylla_card_archive": { "presence": "keep", "args": { "archive_reach": { "pin": "own" } } },
+        "hylla_card_assignments": { "presence": "keep" },
         "hylla_card_attach": { "presence": "keep" },
         "hylla_card_children": { "presence": "keep" },
         "hylla_card_comment": { "presence": "keep", "args": { "escalate": "forbid" } },
@@ -439,6 +443,7 @@
       "lagom_policy": 1,
       "default_presence": "drop",
       "tools": {
+        "hylla_card_assignments": { "presence": "keep" },
         "hylla_concept_group": {
           "presence": "keep",
           "description": {

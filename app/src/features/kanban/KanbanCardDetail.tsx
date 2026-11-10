@@ -83,11 +83,11 @@ import {
   type KanbanFreeCard,
   type KanbanLink,
   type KanbanQuestion,
+  type KanbanTag,
   type SavedAttachment,
 } from "@/lib/hylla";
 import { requestQuestion } from "@/lib/questionLink";
 import { linkRemoved, onLinkRemoved } from "@/lib/remote/linkStatus";
-import { cn } from "@/lib/utils";
 import { useWorkingFolder } from "@/lib/workingFolder";
 import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
 import { KEYBOARD_BAR } from "@/mobile/KeyboardKeysBar";
@@ -159,7 +159,9 @@ import {
   useBoardDraft,
 } from "./boardDraft";
 import { BoardNamesContext } from "./boardNames";
+import { CardBreadcrumb } from "./CardBreadcrumb";
 import { CardEditText } from "./CardEditText";
+import { CardHeader, colourStyle } from "./CardHeader";
 import { CardRecipients } from "./CardRecipients";
 import {
   CardText,
@@ -239,6 +241,7 @@ import {
   decisionBody,
   SettingsRequestView,
 } from "./SettingsRequest";
+import { SubCardRow } from "./SubCardRow";
 import { othersCommentsOn } from "./seen";
 import { type SendContent, sameSendContent, useSendKeys } from "./sendKeys";
 import { leavesTooLittleRoom, useCardHeader } from "./useCardHeader";
@@ -823,11 +826,17 @@ function AnswerForm({
   keptTo,
   seen,
   choices,
+  toOptional = false,
 }: {
   cardId: string;
   /** The card's title, as a link to one of its own comments names it. */
   cardTitle: string;
   question: KanbanQuestion;
+  /**
+   * The card sits in a column that is the person's alone: a reply on a draft
+   * may go to no one, and notifies no one (DL-738 item 4).
+   */
+  toOptional?: boolean;
   threadHeld: boolean;
   threadStale: boolean;
   /** Who the reply goes to unless the person picks otherwise. */
@@ -950,7 +959,7 @@ function AnswerForm({
   const inFlight = useRef(false);
   const submit = async (decision?: CardDecision): Promise<void> => {
     if (inFlight.current || !sendable || closed || board.gone) return;
-    if (to.length === 0) return;
+    if (to.length === 0 && !toOptional) return;
     // A settings request is answered by a decision, never by words alone.
     if (asks !== (decision !== undefined)) return;
     inFlight.current = true;
@@ -1152,7 +1161,12 @@ function AnswerForm({
       }}
       fold={dock.fold}
       dropRegion={dock.dropRegion}
-      recipients={{ picked: to, choices, onChange: setTo }}
+      recipients={{
+        picked: to,
+        choices,
+        onChange: setTo,
+        optional: toOptional,
+      }}
       text={text}
       setText={setText}
       files={files}
@@ -1214,6 +1228,7 @@ function AnswerForm({
           <DraftUnreachedNotice draft={board} />
         </>
       }
+      refusals={board.refusals}
       refused={
         (refused || board.clash !== null || notKept(board)) && (
           <>
@@ -1354,6 +1369,7 @@ function linkOpener(
       }
       // A person is not a link; what the reader may not see opens nothing.
       case "person":
+      case "missing":
       case "unseen":
         return null;
     }
@@ -1912,6 +1928,7 @@ function CommentForm({
   to,
   setTo,
   choices,
+  toOptional = false,
 }: {
   cardId: string;
   /** The card's title, as a link to one of its own comments names it. */
@@ -1942,6 +1959,11 @@ function CommentForm({
   setTo: (to: string[]) => void;
   /** Everyone the person may pick. */
   choices: readonly string[];
+  /**
+   * The card sits in a column that is the person's alone: a comment on a
+   * draft may go to no one, and notifies no one (DL-738 item 4).
+   */
+  toOptional?: boolean;
 }): ReactElement {
   const [text, setText, draftSent] = useFieldDraft(commentDraftKey(cardId));
   const [files, setFiles] = useState<SavedAttachment[]>([]);
@@ -2081,7 +2103,7 @@ function CommentForm({
   }, [uncertain, reads, misses, sending, client, cardId]);
   const send = async (): Promise<void> => {
     if (inFlight.current || !sendable || board.gone) return;
-    if (to.length === 0) return;
+    if (to.length === 0 && !toOptional) return;
     inFlight.current = true;
     setSending(true);
     setFailure(null);
@@ -2161,7 +2183,12 @@ function CommentForm({
       label="Comment"
       fold={dock.fold}
       dropRegion={dock.dropRegion}
-      recipients={{ picked: to, choices, onChange: setTo }}
+      recipients={{
+        picked: to,
+        choices,
+        onChange: setTo,
+        optional: toOptional,
+      }}
       boxRef={boxRef}
       text={text}
       setText={setText}
@@ -2179,6 +2206,7 @@ function CommentForm({
       previewUnder={SECTION_LEVEL}
       maxLines={COMPOSER_MAX_LINES}
       linking={{ links, setLinks, cardId, cardTitle }}
+      refusals={board.refusals}
       refused={
         (failure !== null ||
           recheckFailure !== null ||
@@ -2639,19 +2667,21 @@ function Family({
 }
 
 /**
- * Every card under `card`, at any depth, as nested lists (DL-684 item 6):
- * the board's tile shows only direct sub-cards, so this is where the rest
- * are reached. Each row opens its card by the board's one linked jump. A
- * stored loop, which no write makes, lists each card once.
+ * Immediate children only: each row opens the next level without squeezing
+ * a deep chain into one view.
  */
 function SubCardTree({
   card,
   boardCards,
   columns,
+  kinds,
+  onMove,
 }: {
   card: KanbanFreeCard;
   boardCards: readonly DetailCard[];
   columns: readonly KanbanColumn[];
+  kinds: readonly KanbanTag[];
+  onMove?: (card: KanbanFreeCard, column: string) => Promise<boolean>;
 }): ReactElement | null {
   const board = boardCards.filter(isBoardCard);
   const under = new Map<string, KanbanFreeCard[]>();
@@ -2660,64 +2690,55 @@ function SubCardTree({
     under.set(c.parent, [...(under.get(c.parent) ?? []), c]);
   }
   const listed = new Set<string>([card.id]);
-  const level = (
-    parent: KanbanFreeCard,
-    depth: number,
-  ): ReactElement | null => {
+  const level = (parent: KanbanFreeCard): ReactElement | null => {
     const rows = (under.get(parent.id) ?? []).filter((c) => !listed.has(c.id));
     if (rows.length === 0) return null;
     for (const c of rows) listed.add(c.id);
     return (
       <ul
         aria-label={`Sub-cards of ${parent.title}`}
-        // Three steps in, then only the rule: a deep chain on a phone would
-        // otherwise squeeze its last titles to a word a line. Each deeper
-        // level still thickens the rule on the left and moves its titles.
-        className={cn(
-          "flex flex-col gap-1 border-l-2 border-primary/40",
-          depth < 3 && "pl-2",
-        )}
+        className="flex flex-col gap-1 border-l-2 border-primary/40 pl-2"
       >
         {rows.map((c) => {
           const where = columnLabel(columns, c.column);
           const open = c.questions.filter((q) => q.answers.length === 0).length;
           return (
             <li key={c.id} className="flex flex-col gap-1">
-              <Button
-                type="button"
-                variant="ghost"
-                size="touch"
-                data-tree-card={c.id}
-                aria-label={`Open ${c.title}, in ${where}${open > 0 ? `, ${open} open question${open === 1 ? "" : "s"}` : ""}`}
-                className="h-auto min-h-(--touch-target) w-full flex-col items-start justify-start gap-0 whitespace-normal py-1 text-left"
-                onClick={() => requestQuestion(c.id, "card")}
+              <SubCardRow
+                openLabel={`Open ${c.title}, in ${where}${open > 0 ? `, ${open} open question${open === 1 ? "" : "s"}` : ""}`}
+                card={c}
+                columns={columns}
+                kinds={kinds}
+                onMove={onMove ? (column) => onMove(c, column) : undefined}
+                onOpen={() => requestQuestion(c.id, "card")}
+                title={c.title}
               >
-                <span className="min-w-0 max-w-full wrap-anywhere">
-                  {c.title}
-                </span>
-                <span className="max-w-full text-small font-normal wrap-anywhere text-muted-foreground">
-                  In {where}
-                  {open > 0 && ` · ${open} open`}
-                </span>
-              </Button>
-              {level(c, depth + 1)}
+                <div
+                  data-tree-card={c.id}
+                  className="h-auto min-h-(--touch-target) w-full flex-col items-start justify-start gap-0 whitespace-normal py-1 text-left"
+                >
+                  <span className="max-w-full text-small font-normal wrap-anywhere text-muted-foreground">
+                    In {where}
+                    {open > 0 && ` · ${open} open`}
+                  </span>
+                </div>
+              </SubCardRow>
             </li>
           );
         })}
       </ul>
     );
   };
-  const tree = level(card, 0);
+  const tree = level(card);
   if (tree === null) return null;
   return (
-    <More
-      key={`${card.id}\nsub-cards`}
-      title="Sub-cards"
-      testId="kanban-card-sub-cards"
-      startsOpen
+    <section
+      data-testid="kanban-card-sub-cards"
+      className="flex flex-col gap-1"
     >
+      <h3 className="text-section">Sub-cards</h3>
       {tree}
-    </More>
+    </section>
   );
 }
 
@@ -3557,6 +3578,7 @@ export function KanbanCardDetail({
   writesOff = null,
   focusQuestionId = null,
   columns = NO_COLUMNS,
+  kinds = [],
   person = null,
   recipientsDefault = NO_NAMES,
   participants = NO_NAMES,
@@ -3580,6 +3602,7 @@ export function KanbanCardDetail({
   barEnd?: ReactNode;
   /** The board's declared columns, for the words the card's column shows by. */
   columns?: readonly KanbanColumn[];
+  kinds?: readonly KanbanTag[];
   /**
    * Who the desktop writes this reader's comments and replies as, from the
    * board read; `null` where it names no one.
@@ -4122,6 +4145,7 @@ export function KanbanCardDetail({
     const tall = el !== null && el.offsetHeight > cardBody.clientHeight;
     revealInCard(el, { block: tall ? "start" : "nearest" });
   });
+  const replyQuestionId = replyTo?.id ?? null;
   useEffect(() => {
     const dock = panel?.querySelector<HTMLElement>("[data-card-dock]");
     if (
@@ -4131,10 +4155,10 @@ export function KanbanCardDetail({
     )
       return;
     const heading =
-      replyTo === null
+      replyQuestionId === null
         ? null
         : ([...cardBody.querySelectorAll<HTMLElement>("[data-question-id]")]
-            .find((el) => el.dataset.questionId === replyTo.id)
+            .find((el) => el.dataset.questionId === replyQuestionId)
             ?.querySelector("h3") ?? null);
     const measure = () => {
       const body = cardBody.getBoundingClientRect();
@@ -4199,7 +4223,7 @@ export function KanbanCardDetail({
       observer.disconnect();
       cardBody.removeEventListener("scroll", onScroll);
     };
-  }, [panel, cardBody, replyTo?.id]);
+  }, [panel, cardBody, replyQuestionId]);
   const head = useCardHeader(panel, cardId);
   useTouchOutsidePutsKeyboardAway(panel);
   useLayoutEffect(() => {
@@ -4494,8 +4518,19 @@ export function KanbanCardDetail({
             title's room follows the bar's own width, not the window's. */}
           <div
             data-slot="card-header"
-            className="@container/cardbar flex shrink-0 flex-col border-b px-4"
+            className="@container/cardbar flex shrink-0 flex-col border-b border-l-4 px-4"
+            style={colourStyle(
+              columns.find((c) => c.name === (shownCard ?? card).column)
+                ?.colour,
+            )}
           >
+            {isBoardCard(card) && (
+              <CardBreadcrumb
+                card={card}
+                cards={boardCards.filter(isBoardCard)}
+                onOpen={(id) => requestQuestion(id, "card")}
+              />
+            )}
             <div
               data-testid="kanban-card-bar"
               data-card-head-bar=""
@@ -4509,10 +4544,6 @@ export function KanbanCardDetail({
                 className="ml-0"
               />
               {cardTitle}
-              {/* The bar's end, at its right on the title's row or, where the
-                title needs the row, on the line under it, still at the
-                right: the view's own controls, then the card's, in reading
-                and in focus order. */}
               <div className="ml-auto flex min-h-11 shrink-0 flex-wrap items-center justify-end gap-x-2 gap-y-1">
                 {barEnd !== undefined && barEnd !== null && (
                   <div className="flex min-h-11 shrink-0 items-center gap-1">
@@ -4551,7 +4582,61 @@ export function KanbanCardDetail({
                   </div>
                 )}
               </div>
+              {/* A separate line keeps the state whole without displacing
+                the folded title and actions. */}
+              {shownCard !== null && isBoardCard(shownCard) && (
+                <div className="hidden w-full min-w-0 pb-1 @max-[16rem]/cardbar:flex">
+                  <span
+                    data-card-state=""
+                    className="inline-flex max-w-full items-center gap-1 rounded-md border bg-card px-1 text-small"
+                  >
+                    <span
+                      aria-hidden
+                      className="size-2 shrink-0 rounded-full bg-current"
+                      style={{
+                        color: colourStyle(
+                          columns.find((c) => c.name === shownCard.column)
+                            ?.colour,
+                        ).borderLeftColor,
+                      }}
+                    />
+                    <span className="min-w-0 wrap-anywhere">
+                      {columnLabel(columns, shownCard.column)}
+                    </span>
+                  </span>
+                </div>
+              )}
             </div>
+            {/* Wider panes have room for the state editor and kind. Narrow
+              panes keep the state words below the bar's actions instead.
+              Use the last move's card so the state stays current while the
+              board refreshes. */}
+            {shownCard !== null && isBoardCard(shownCard) && (
+              <div
+                data-card-state-row=""
+                className="pb-2 @max-[16rem]/cardbar:hidden"
+              >
+                <CardHeader
+                  card={shownCard}
+                  columns={columns}
+                  kinds={kinds}
+                  onMove={
+                    writesOff === null
+                      ? async (column) => {
+                          afterMove(
+                            await client.kanbanCardMove(
+                              shownCard.id,
+                              shownCard.version,
+                              column,
+                            ),
+                          );
+                          return true;
+                        }
+                      : undefined
+                  }
+                />
+              </div>
+            )}
             <div
               id={detailsId}
               data-card-head-extra=""
@@ -4690,6 +4775,20 @@ export function KanbanCardDetail({
                 card={shownCard}
                 boardCards={boardCards}
                 columns={columns}
+                kinds={kinds}
+                onMove={
+                  writesOff === null
+                    ? async (child, column) => {
+                        await client.kanbanCardMove(
+                          child.id,
+                          child.version,
+                          column,
+                        );
+                        onMoved();
+                        return true;
+                      }
+                    : undefined
+                }
               />
             )}
             {/* In the part that scrolls, so it never takes the thread's or the
@@ -4976,6 +5075,9 @@ export function KanbanCardDetail({
                   keptTo={(k) => keptOnCard(k, names, card)}
                   seen={lastRecipientsChange(card)}
                   choices={choices}
+                  toOptional={columns.some(
+                    (c) => c.name === card.column && c.private === true,
+                  )}
                 />
               ) : (
                 <CommentForm
@@ -4991,6 +5093,9 @@ export function KanbanCardDetail({
                   to={commentRecipients}
                   setTo={(names) => setCommentTo(card, names)}
                   choices={choices}
+                  toOptional={columns.some(
+                    (c) => c.name === card.column && c.private === true,
+                  )}
                   onSending={() => {
                     setSaved(null);
                     return bodyIntent.current;

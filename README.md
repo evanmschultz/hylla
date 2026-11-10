@@ -585,8 +585,13 @@ Workflow hooks run in a sandboxed JavaScript runtime with fixed limits you canno
 heap, 256 KiB stack, 5,000,000 interrupt ticks, 1 MiB GC threshold, 1,000 ms deadline.
 
 **Audit.** `audit.db` records the tool calls of agents Hylla runs, separately from your corpus and
-settings. Query it with `hylla_audit_query_workflow`, `_agent` or `_run`. A retention setting is
+settings. Query it with `hylla_audit_query_workflow`, `_agent` or `_run`; read one workflow run's
+end-of-run report and its agents with `hylla_audit_query_workflow_run`. A retention setting is
 planned (below); there is no way to set one today.
+
+**Following a run.** `hylla workflow run` prints the run id to stderr before the run starts, and its
+`--json` report carries the run's output (null when the run failed, with the error). Poll a run
+with `hylla_workflow_status`: one page of its events after a cursor, and its state.
 
 The desktop app is a terminal first: launch your orchestrating agent in an in-app terminal at your
 project, and let it use Hylla over MCP. The graph, settings, trust and ingest views sit alongside.
