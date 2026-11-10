@@ -35,7 +35,7 @@ export function CardBreadcrumb({
         <span key={parent.id} className="contents">
           <button
             type="button"
-            className="min-h-(--touch-target) shrink-0 rounded text-left text-muted-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+            className="min-h-(--touch-target) shrink-0 rounded-sm text-left text-muted-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
             onClick={() => onOpen(parent.id)}
           >
             {parent.title}

@@ -102,7 +102,7 @@ export function SubCardRow({
               type="button"
               aria-label={`${expanded ? "Collapse" : "Expand"} ${card.title}`}
               aria-expanded={expanded}
-              className="min-h-(--touch-target) min-w-(--touch-target) rounded focus-visible:outline-2 focus-visible:outline-ring"
+              className="min-h-(--touch-target) min-w-(--touch-target) rounded-sm focus-visible:outline-2 focus-visible:outline-ring"
               onClick={() => {
                 const next = !expanded;
                 setExpanded(next);
@@ -123,7 +123,7 @@ export function SubCardRow({
               data-attention={!expanded && unseen ? "" : undefined}
               title={card.title}
               aria-label={openLabel ?? `Open ${card.title}`}
-              className={`min-h-(--touch-target) min-w-0 flex-1 rounded text-left focus-visible:outline-2 focus-visible:outline-ring ${expanded ? "wrap-anywhere" : "truncate"}${!expanded && unseen ? " font-bold" : ""}`}
+              className={`min-h-(--touch-target) min-w-0 flex-1 rounded-sm text-left focus-visible:outline-2 focus-visible:outline-ring ${expanded ? "wrap-anywhere" : "truncate"}${!expanded && unseen ? " font-bold" : ""}`}
               onClick={(e) => onOpen(e.currentTarget)}
             >
               {title}

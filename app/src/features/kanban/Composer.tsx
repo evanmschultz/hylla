@@ -532,6 +532,24 @@ export function pinnedBoxRoom(p: {
   );
 }
 
+/**
+ * How much more room the open card's thread can give the pinned area before
+ * it is at its least: `min(6rem, 25%)` of the card, as the thread's own
+ * `min-h` in `KanbanCardDetail`. 0 outside an open card, or not laid out.
+ */
+function threadSpare(form: HTMLElement): number {
+  const body = form
+    .closest('[data-testid="kanban-card-detail"]')
+    ?.querySelector<HTMLElement>('[data-testid="kanban-card-body"]');
+  const card = body?.parentElement;
+  if (body == null || card == null || body.offsetHeight === 0) return 0;
+  const rem =
+    Number.parseFloat(getComputedStyle(document.documentElement).fontSize) ||
+    16;
+  const least = Math.min(6 * rem, 0.25 * card.clientHeight);
+  return Math.max(0, Math.floor(body.offsetHeight - least));
+}
+
 /** How long a window keeps one size before it counts as resized. */
 const RESIZE_SETTLE_MS = 200;
 
@@ -2651,6 +2669,10 @@ export function Composer({
           squeeze: false,
         };
         let fittedHead = headRoom;
+        // The area is as tall as what it holds until the thread above is down
+        // to its least, so its own height is no limit while the thread can
+        // still give room: capped by it, the box could never grow.
+        const grow = room + threadSpare(form);
         const followingRoom = onPhone
           ? sendBelow(shown, form)
           : footerRoom + footPadding;
@@ -2677,7 +2699,7 @@ export function Composer({
               edgeAt(recipientButton, "Top") +
               edgeAt(recipientButton, "Bottom"),
             Math.floor(
-              room - otherHead - gap - boxRoom.current - followingRoom,
+              grow - otherHead - gap - boxRoom.current - followingRoom,
             ),
           );
           const whole =
@@ -2691,7 +2713,7 @@ export function Composer({
           setRecipientSqueezed(recipientCap !== null);
           fittedHead =
             otherHead + Math.min(summaryHeight, recipientCap ?? summaryHeight);
-          const remaining = room - fittedHead - gap - followingRoom;
+          const remaining = grow - fittedHead - gap - followingRoom;
           fit.boxMax = Math.max(boxRoom.current, Math.floor(remaining));
         } else {
           setRecipientsMax(null);
@@ -2701,7 +2723,7 @@ export function Composer({
         // Everything below it counts, including notices after Send.
         if (!onPhone && fit.held !== "none" && shown !== null) {
           fit.boxMax = pinnedBoxRoom({
-            room,
+            room: grow,
             held:
               fit.held === "both"
                 ? restRoom + whoRoom
@@ -3266,10 +3288,7 @@ export function Composer({
               // padding and its share of the screen, or the cap a refusal
               // leaves it. Taller, Send went under the pinned area's foot.
               style={{
-                maxHeight:
-                  boxMax !== null
-                    ? `${boxMax}px`
-                    : `min(calc(${maxLines}lh + 1.5rem + 2px), ${GROW_SHARE * 100}dvh)`,
+                maxHeight: `min(${boxMax !== null ? `${boxMax}px, ` : ""}calc(${maxLines}lh + 1.5rem + 2px), ${GROW_SHARE * 100}dvh)`,
               }}
               className="overflow-y-auto rounded-2xl border px-4 py-3 focus-visible:outline-2 focus-visible:outline-ring"
             >

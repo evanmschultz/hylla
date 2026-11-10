@@ -44,8 +44,6 @@ pub use board_kinds::BoardKindSeedReport;
 mod board_names;
 mod board_queue;
 mod board_recipients;
-mod board_reply;
-pub use board_reply::{BOARD_REPLY_KEY, BoardReplySettings};
 mod board_search;
 pub use board_embedding::{BoardEmbeddingIdentity, BoardEmbeddingPublicationError};
 mod board_sessions;

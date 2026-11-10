@@ -228,6 +228,12 @@ const ANSWERS: Record<string, (args: Args) => unknown> = {
   // Null is the app's own "no authority" state: built-in themes stand, and a
   // partial answer would fail its decoder and draw an alert.
   theme_authority_snapshot: () => null,
+  // The board's own sub-cards switch is pressed in plain view: it says so and
+  // keeps the view as it was, since a refusal would stand on the page as an alert.
+  hylla_board_sub_cards: () => {
+    raiseNotice("That change (hylla_board_sub_cards)");
+    return { separate: boardNow().sub_cards_separate === true };
+  },
 };
 
 /**
@@ -242,7 +248,7 @@ const WRITE =
  * would read as a card made, or fail as a raw TypeError. Refused in words.
  */
 const REFUSED =
-  /^(hylla_card_(?!history$)\w+|hylla_board_(column|archived_lane|sub_cards|tag|session_remove)|fs_search)$/;
+  /^(hylla_card_(?!history$)\w+|hylla_board_(column|archived_lane|tag|session_remove)|fs_search)$/;
 
 /** Commands the fixture had no answer for, in the order first asked. */
 const unknown: string[] = [];

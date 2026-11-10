@@ -92,6 +92,13 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   },
   {
     tab: "general",
+    title: "Read bubbles across devices",
+    description: "Opening an item clears it everywhere.",
+    keywords: ["notices", "bubbles", "read", "sync", "devices"],
+    only: "desktop",
+  },
+  {
+    tab: "general",
     title: "A terminal needs you",
     description: "An agent waits for your answer.",
     keywords: ["notices", "notifications", "alert"],

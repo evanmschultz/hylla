@@ -196,7 +196,7 @@ export function NoticesSettings() {
       )}
       <SettingRow
         title="Read bubbles across devices"
-        description="Opening an item clears its bubbles everywhere. Turn off to keep each device's reads separate."
+        description="Opening an item clears it everywhere."
       >
         <Switch
           aria-label="Read bubbles across devices"

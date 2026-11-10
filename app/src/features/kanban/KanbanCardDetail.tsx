@@ -4616,11 +4616,12 @@ export function KanbanCardDetail({
             {/* Wider panes have room for the state editor and kind. Narrow
               panes keep the state words below the bar's actions instead.
               Use the last move's card so the state stays current while the
-              board refreshes. */}
+              board refreshes. Below iPad width a folded head is the one bar
+              alone (DL-607); pressing the title opens it with the state. */}
             {shownCard !== null && isBoardCard(shownCard) && (
               <div
                 data-card-state-row=""
-                className="pb-2 @max-[16rem]/cardbar:hidden"
+                className={`pb-2 @max-[16rem]/cardbar:hidden${head.hidden ? " max-md:hidden" : ""}`}
               >
                 <CardHeader
                   card={shownCard}

@@ -79,8 +79,8 @@ export function CardHeader({
       style={colourStyle(kind.colour)}
       className={
         compact
-          ? "max-w-full shrink-0 rounded border border-l-4 px-1 text-small text-foreground wrap-anywhere"
-          : "w-fit max-w-full rounded border border-l-4 px-1 text-small text-foreground wrap-anywhere"
+          ? "max-w-full shrink-0 rounded-sm border border-l-4 px-1 text-small text-foreground wrap-anywhere"
+          : "w-fit max-w-full rounded-sm border border-l-4 px-1 text-small text-foreground wrap-anywhere"
       }
       title={kind.label ?? kind.name}
     >
