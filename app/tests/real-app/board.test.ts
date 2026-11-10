@@ -1235,7 +1235,7 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
     );
   }, 120_000);
 
-  // Declared skip (rare edge, MVP order DL-765): fold bars overflow the panel for one frame during a live resize. Turn back on and fix once the feature is built; card carddetail-resize-transient-overflow-2026-10-31.
+  // Declared skip (rare edge, MVP order DL-765): fold bars overflow the panel for one frame during a live resize. Turn back on and fix once the feature is built; card carddetail-resize-transient-overflow-2026-10-31. Listed in DECLARED_SKIPS (app/src-tauri/tests/real_app/mod.rs); remove it there too.
   it.skip("keeps every sampled fold bar inside both clipping edges during native resize and sidebar entrance, light and dark", async () => {
     const was = await wd.size();
     const originalTheme = await wd.run<string>(
