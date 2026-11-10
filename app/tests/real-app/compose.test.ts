@@ -357,6 +357,16 @@ describe.skipIf(WEBDRIVER === undefined)(
     /** Opens the card the first test made, its pinned box unfolded. */
     async function openMadeCard(): Promise<void> {
       await openBoardCard(`Made in the real app ${stamp}`);
+      // The card folds its parts once its thread loads, so a fold read
+      // before that may change under the test. Card
+      // card-detail-fold-flash-before-thread-loads-2026-11-09.
+      await wd.until("the card's thread loaded", async () =>
+        (await wd.run<boolean>(
+          `return document.querySelector('[data-testid="kanban-card-detail"]')?.getAttribute('data-thread-loaded') === 'true';`,
+        ))
+          ? true
+          : null,
+      );
       await unfoldComment('[data-testid="kanban-comment-form"]');
     }
 

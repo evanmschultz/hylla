@@ -31,10 +31,11 @@ async function installTauriMock(page: Page): Promise<void> {
     origin: `http://${BACKEND}`,
     answers: {
       ...SETTINGS_WINDOW,
-      // The Board tab's delivery row and this row read these on mount.
+      // The Board tab's delivery row (settings and declared columns only) and
+      // this row read these on mount.
       ...reads(
         "hylla_board_delivery_settings_get",
-        "hylla_kanban_board",
+        "hylla_board_columns",
         "hylla_attachment_limits_get",
       ),
       // The Board tab's sessions and search rows read these; `null` is the
