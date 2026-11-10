@@ -627,6 +627,14 @@ pub(crate) enum CardToolError {
         #[source]
         source: Box<BoardControlError>,
     },
+    /// A batch `edit` of a card an earlier item in the same batch writes or reads. The edit is
+    /// anchored on the version its caller read, which that earlier item's write would make
+    /// stale by the time the edit lands, so the batch would stop partway; it is refused before
+    /// anything is written instead.
+    #[error(
+        "`{tool}` refused: an earlier item in this batch names card {card_id}, so this edit's version would be stale when it lands; put the edit before every other item on that card, or send it in its own call"
+    )]
+    EditAfterBatchItem { tool: &'static str, card_id: String },
     /// A patch op that names no one unit of the card's text as read, or the text could not be
     /// read as units at all.
     #[error("`{tool}` refused: {source}")]
@@ -985,6 +993,8 @@ impl CardToolError {
             WorkError::IllegalEdge { .. } => "attachment-target-invalid",
             WorkError::BadTag { .. } | WorkError::EntryMetaNotTaken { .. } => "tag-invalid",
             WorkError::BadRecipient { .. } => "recipient-invalid",
+            WorkError::Link(hylla_work::LinkError::KeyTaken { .. }) => "link-key-taken",
+            WorkError::Link(hylla_work::LinkError::KeyUnknown { .. }) => "link-key-unknown",
             WorkError::Link(_) => "link-invalid",
             _ => return Self::work(tool, source),
         };
@@ -1040,7 +1050,8 @@ impl CardToolError {
             },
             not_allowed @ (BoardControlError::NoRecipients { .. }
             | BoardControlError::NotTheAuthor { .. }
-            | BoardControlError::EditorsRefused { .. }) => Self::NotAllowed {
+            | BoardControlError::EditorsRefused { .. }
+            | BoardControlError::LinkDropOpen { .. }) => Self::NotAllowed {
                 tool,
                 source: Box::new(not_allowed),
             },
@@ -1186,9 +1197,11 @@ impl CardToolError {
             Self::NotAllowed { source, .. } => match **source {
                 BoardControlError::NoRecipients { .. } => "no-recipients",
                 BoardControlError::EditorsRefused { .. } => "editors-refused",
+                BoardControlError::LinkDropOpen { .. } => "link-drop-open",
                 _ => "not-the-author",
             },
             Self::Unit { source, .. } => source.code(),
+            Self::EditAfterBatchItem { .. } => "edit-after-batch-item",
             Self::QueueRead { source, .. } => match **source {
                 hylla_work::QueueHolesError::QueueAbsent => "queue-absent",
                 hylla_work::QueueHolesError::LastPlacementUnknown => "queue-placement-unknown",
@@ -1286,6 +1299,7 @@ impl CardToolError {
             | Self::NamedCardArchived { card_id, .. }
             | Self::NeedsYouNotRaised { card_id, .. }
             | Self::NeedsYouRowUnreadable { card_id, .. }
+            | Self::EditAfterBatchItem { card_id, .. }
             | Self::CardKeyAmbiguous {
                 prefix: card_id, ..
             } => Some(("card_id", card_id.clone())),
@@ -1660,6 +1674,14 @@ pub struct CardPatchParams {
     #[serde(default)]
     #[schemars(description = PATCH_OPS_DOC)]
     pub ops: Vec<PatchOpWire>,
+    /// Links that join the card, each under a key it does not hold yet.
+    #[serde(default)]
+    #[schemars(description = LINKS_ADD_DOC)]
+    pub links_add: Vec<LinkWire>,
+    /// Keys of links that go.
+    #[serde(default)]
+    #[schemars(description = LINKS_REMOVE_DOC)]
+    pub links_remove: Vec<String>,
 }
 
 /// One change to a card's text, by the unit it names.
@@ -1714,6 +1736,10 @@ pub struct PatchLines {
 
 /// What `ops` means on `hylla_card_patch`.
 const PATCH_OPS_DOC: &str = "Changes to the text, applied together against the text as read, so line numbers never shift between ops. Each names a unit from hylla_card_outline by unit.region_hash, and unit.lines {start, end} when two units hold the same text. A unit is exactly its start_byte..end_byte, so a paragraph inside a list item is not the item. op replace puts text in place of those bytes; a unit that ends on its line break, as a paragraph or heading does, keeps one, added when the text lacks it, and a table row takes the text as given; insert_after and insert_before put text at the unit's end or start byte, on a line of its own; remove takes those bytes out, and a table row's line break with it, and takes no text. A hash no unit holds (its text changed) is refused as unit-conflict, one several units hold without lines as unit-ambiguous, and two ops on the same bytes as unit-overlap; any refusal writes nothing.";
+/// What `links_add` means.
+const LINKS_ADD_DOC: &str = "Links that join the card, each a key and target as links on hylla_card_edit takes them. A key the card keeps is refused as link-key-taken; every link not named in links_remove stays exactly as stored.";
+/// What `links_remove` means.
+const LINKS_REMOVE_DOC: &str = "Keys of links that go. A key the card does not hold is refused as link-key-unknown. This is the way to drop a link to a card whose work is still open.";
 
 /// `hylla_card_outline` output.
 #[derive(Debug, Serialize, JsonSchema)]
@@ -1746,7 +1772,7 @@ pub struct CardUnitDto {
 }
 
 /// What `links` means on `hylla_card_edit`.
-const EDIT_LINKS_DOC: &str = "The card's links, replacing the ones it has: [] removes them all, and omitted keeps them. Give each a key and write [label](./ref/<key>) in the text where it goes. target.kind is card (card_id: its key, the card_id hylla_board_get returns, as is the card_id hylla_card_get returns; a card may link itself), comment (node_id of a comment, question, answer or outcome), file (path: absolute; lines: {start, end}, omitted for the whole file; branch: only when the folder's git HEAD is on no branch, naming the branch it is compared with) or person (name of someone on the card, or named in this item's to). A file link attaches the file to the card, pinned to the commit HEAD is at in its folder (or to its bytes when no commit holds it); no other commit can be named, and whoever opens it in Hylla is asked first whether they trust the file. A person link is a mention and sends nothing: only to sends.";
+const EDIT_LINKS_DOC: &str = "The card's links, replacing the ones it has: [] removes them all, and omitted keeps them. Give each a key and write [label](./ref/<key>) in the text where it goes. target.kind is card (card_id: its key, the card_id hylla_board_get returns, as is the card_id hylla_card_get returns; a card may link itself), comment (node_id of a comment, question, answer or outcome), file (path: absolute; lines: {start, end}, omitted for the whole file; branch: only when the folder's git HEAD is on no branch, naming the branch it is compared with) or person (name of someone on the card, or named in this item's to). A file link attaches the file to the card, pinned to the commit HEAD is at in its folder (or to its bytes when no commit holds it); no other commit can be named, and whoever opens it in Hylla is asked first whether they trust the file. A person link is a mention and sends nothing: only to sends. Leaving out a link to a card whose work is still open, neither archived nor in a column board.settled declares, is refused as link-drop-open; drop such a link by its key with hylla_card_patch links_remove.";
 
 /// `hylla_card_style` input.
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -3443,6 +3469,35 @@ pub enum BoardBatchItem {
         /// readable file refuses the whole batch before anything is written.
         paths: Vec<String>,
     },
+    /// As hylla_card_patch: the card's title, its text by unit and its links by key.
+    Edit {
+        /// The card's key.
+        card_key: String,
+        /// The card's `version` as last read; a card changed since is refused as `drift`.
+        version: String,
+        /// The new title, one line.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        /// Changes to the text, as `ops` on hylla_card_patch.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[schemars(description = PATCH_OPS_DOC)]
+        patch: Vec<PatchOpWire>,
+        /// Links that join the card.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[schemars(description = LINKS_ADD_DOC)]
+        links_add: Vec<LinkWire>,
+        /// Keys of links that go.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[schemars(description = LINKS_REMOVE_DOC)]
+        links_remove: Vec<String>,
+    },
+    /// As hylla_card_ack: records that this serve's session read one item addressed to it.
+    Ack {
+        /// The card the item is on: the event's `card_id`.
+        card_key: String,
+        /// The item read: the event's `item_id`.
+        item_id: String,
+    },
 }
 
 impl BoardBatchItem {
@@ -3457,6 +3512,8 @@ impl BoardBatchItem {
             Self::Comment { .. } => "hylla_card_comment",
             Self::Outcome { .. } => "hylla_card_outcome",
             Self::Attach { .. } => "hylla_card_attach",
+            Self::Edit { .. } => "hylla_card_patch",
+            Self::Ack { .. } => "hylla_card_ack",
         }
     }
 }
@@ -3532,6 +3589,8 @@ pub enum BatchItemResult {
     State(CardStateOutput),
     /// Files attached to a card or to something on it.
     Attached(CardAttachOutput),
+    /// An item recorded as read.
+    Acked(CardAckOutput),
 }
 
 /// Where one batch item got to.
@@ -6107,7 +6166,9 @@ impl HyllaServer {
             | BoardBatchItem::Ask { card_key, .. }
             | BoardBatchItem::Comment { card_key, .. }
             | BoardBatchItem::Outcome { card_key, .. }
-            | BoardBatchItem::Attach { card_key, .. } => {
+            | BoardBatchItem::Attach { card_key, .. }
+            | BoardBatchItem::Edit { card_key, .. }
+            | BoardBatchItem::Ack { card_key, .. } => {
                 check_card_key(item.tool(), "card_key", card_key)?
             }
         }
@@ -6274,6 +6335,53 @@ impl HyllaServer {
                 .plan_attach(work, plan, author, card_key, target_id, paths)
                 .await
                 .map(BoardStep::Attach),
+            BoardBatchItem::Edit {
+                card_key,
+                version,
+                title,
+                patch,
+                links_add,
+                links_remove,
+            } => {
+                let step = self
+                    .plan_patch(
+                        work,
+                        "hylla_card_patch",
+                        author,
+                        PatchRequest {
+                            card_key,
+                            version,
+                            title,
+                            ops: patch,
+                            links_add,
+                            links_remove,
+                        },
+                        Some((plan, plan.created.len())),
+                    )
+                    .await?;
+                // Later items see the card as this edit leaves it, and a second edit of it is
+                // refused, since this one re-versions it.
+                plan.cards.insert(
+                    step.card_key.clone(),
+                    PlannedCard {
+                        id: step.card.id.clone(),
+                        column: step.card.column.clone(),
+                        title: step.title.clone().or_else(|| step.card.title.clone()),
+                        body: step.body.clone().unwrap_or_else(|| step.card.body.clone()),
+                        archived: step.card.archived,
+                    },
+                );
+                Ok(BoardStep::Edit(Box::new(step)))
+            }
+            BoardBatchItem::Ack { card_key, item_id } => self
+                .validate_ack_item("hylla_card_ack", CardAckParams { card_key, item_id })
+                .await
+                .map(|(card_key, item)| {
+                    BoardStep::Ack(AckStep {
+                        card_key,
+                        item: item.id,
+                    })
+                }),
         }
     }
 
@@ -6329,6 +6437,11 @@ impl HyllaServer {
             BoardStep::Attach(step) => Self::apply_attach(work, step)
                 .await
                 .map(BatchItemResult::Attached),
+            BoardStep::Edit(step) => self.apply_patch(*step).await.map(BatchItemResult::State),
+            BoardStep::Ack(step) => self
+                .write_ack(work, step.card_key, &step.item)
+                .await
+                .map(BatchItemResult::Acked),
         }
     }
 
@@ -7497,25 +7610,60 @@ impl HyllaServer {
         })
     }
 
-    /// Changes a card's title and its text by unit, as one card write. Every op resolves
-    /// against the text at the version read before anything is written, and the card's links
-    /// are never resent, so each stays exactly as stored.
+    /// Changes a card's title, its text by unit and its links by key, as one card write.
+    /// Every op resolves against the text at the version read before anything is written,
+    /// and a link not named stays exactly as stored.
     pub(crate) async fn run_card_patch(
         &self,
         params: CardPatchParams,
     ) -> Result<CardStateOutput, CardToolError> {
         const TOOL: &str = "hylla_card_patch";
-        let (key, card, author) = self
-            .board_card(TOOL, &params.card_key, &params.author)
-            .await?;
         let work = self.work_for(TOOL)?;
+        let step = self
+            .plan_patch(
+                work,
+                TOOL,
+                &params.author,
+                PatchRequest {
+                    card_key: params.card_key,
+                    version: params.version,
+                    title: params.title,
+                    ops: params.ops,
+                    links_add: params.links_add,
+                    links_remove: params.links_remove,
+                },
+                None,
+            )
+            .await?;
+        self.apply_patch(step).await
+    }
+
+    /// Checks a patch whole before anything is written: the card at the version read, every
+    /// op resolved to one unit of its text, every key named, then the links added resolved,
+    /// last, so a refusal above never leaves a copy made for one.
+    async fn plan_patch(
+        &self,
+        work: &WorkGraph,
+        tool: &'static str,
+        author: &str,
+        request: PatchRequest,
+        planned: Option<(&BoardPlan, usize)>,
+    ) -> Result<PatchStep, CardToolError> {
+        let (key, card, author) = self.board_card(tool, &request.card_key, author).await?;
         // Anchored on the version the caller read, so a patch of a card changed since drifts
         // instead of splicing into text it never saw.
         let card = work
-            .as_shown(&card.id, &params.version)
+            .as_shown(&card.id, &request.version)
             .await
-            .map_err(|source| CardToolError::refused_or_work(TOOL, source))?;
-        let ops: Vec<units::Op<'_>> = params
+            .map_err(|source| CardToolError::refused_or_work(tool, source))?;
+        // Every batch item but an ack reads its card through the plan, so a card in the plan
+        // is one an earlier item may re-version before this edit lands. Acks write no card.
+        if let Some((plan, _)) = planned
+            && plan.cards.values().any(|c| c.id == card.id)
+        {
+            return Err(CardToolError::EditAfterBatchItem { tool, card_id: key });
+        }
+        let ops: Vec<units::Op<'_>> = request
             .ops
             .iter()
             .map(|op| units::Op {
@@ -7535,18 +7683,66 @@ impl HyllaServer {
         } else {
             Some(
                 units::patched(&card.body, &ops).map_err(|source| CardToolError::Unit {
-                    tool: TOOL,
+                    tool,
                     source: Box::new(source),
                 })?,
             )
         };
-        let limits = self.limits_for(TOOL)?;
-        let edited = self
-            .board_for(TOOL)?
-            .edit_with_links(&card, &author, params.title, body, None, limits)
+        hylla_work::links_kept_by_key(
+            &card.links,
+            request.links_add.iter().map(|l| l.key.as_str()),
+            &request.links_remove,
+        )
+        .map_err(|source| CardToolError::refused_or_work(tool, WorkError::Link(source)))?;
+        let links = self
+            .wire_links_in_plan(tool, work, Some(&card.id), request.links_add, planned)
+            .await?;
+        Ok(PatchStep {
+            tool,
+            card_key: key,
+            card,
+            author,
+            title: request.title,
+            body,
+            links,
+            links_remove: request.links_remove,
+        })
+    }
+
+    /// Writes a checked patch as one card write; a refusal removes the copies its links made.
+    async fn apply_patch(&self, step: PatchStep) -> Result<CardStateOutput, CardToolError> {
+        let PatchStep {
+            tool,
+            card_key,
+            card,
+            author,
+            title,
+            body,
+            links,
+            links_remove,
+        } = step;
+        let copies = links.copies;
+        let unlinked = |e: CardToolError| {
+            remove_link_copies(&copies);
+            e
+        };
+        let limits = self.limits_for(tool).map_err(unlinked)?;
+        let board = self.board_for(tool).map_err(unlinked)?;
+        let patched = board
+            .patch(
+                &card,
+                &author,
+                hylla_work::CardPatch {
+                    title,
+                    body,
+                    links_add: links.links,
+                    links_remove,
+                },
+                limits,
+            )
             .await
-            .map_err(|source| CardToolError::board(TOOL, source))?;
-        Ok(card_state(work, key, edited, None).await)
+            .map_err(|source| unlinked(CardToolError::board(tool, source)))?;
+        Ok(card_state(card_key, patched, None))
     }
 
     pub(crate) async fn run_card_style(
@@ -8410,14 +8606,25 @@ impl HyllaServer {
     ) -> Result<CardAckOutput, CardToolError> {
         const TOOL: &str = "hylla_card_ack";
         let (card_key, id) = self.validate_ack(TOOL, params).await?;
+        self.write_ack(self.work_for(TOOL)?, card_key, &id).await
+    }
+
+    /// Records that this serve's channel author read the item `id` on the card keyed
+    /// `card_key`, once [`validate_ack_item`](Self::validate_ack_item) has checked it.
+    async fn write_ack(
+        &self,
+        work: &WorkGraph,
+        card_key: String,
+        id: &NodeId,
+    ) -> Result<CardAckOutput, CardToolError> {
+        const TOOL: &str = "hylla_card_ack";
         let recipient = self
             .board_channel
             .as_ref()
-            .expect("validated channel")
+            .ok_or(CardToolError::BoardChannelOff { tool: TOOL })?
             .author();
-        let receipt = self
-            .work_for(TOOL)?
-            .record_receipt(&id, recipient, hylla_work::ReceiptStage::Received)
+        let receipt = work
+            .record_receipt(id, recipient, hylla_work::ReceiptStage::Received)
             .await
             .map_err(|source| CardToolError::refused_or_work(TOOL, source))?;
         let at = receipt
@@ -9029,47 +9236,36 @@ impl HyllaServer {
             .settings_db()
             .map_err(|_| CardToolError::SettingsNotConfigured { tool })?;
         let work_err = |source| CardToolError::work(tool, source);
+        // Only a file link reuses a copy the card holds, so links to anything else read none.
+        let links_a_file = wire
+            .iter()
+            .any(|l| matches!(l.target, LinkTargetWire::File { .. }));
         let mut reusable: Vec<hylla_work::AttachmentFile> = match card {
-            Some(card) => work
+            Some(card) if links_a_file => work
                 .card_files(card)
                 .await
                 .map_err(work_err)?
                 .into_iter()
                 .filter_map(|node| node.attachment)
                 .collect(),
-            None => Vec::new(),
+            _ => Vec::new(),
         };
         let mut project: Option<Option<String>> = None;
         // Every target passes the one access check, keyed on the caller,
-        // before it is read (DL-691 item 3).
+        // before it is read (DL-691 item 3). Each is looked up alone at one pin,
+        // so the check costs a row or two per link, never a read of the board.
         let sight = self.sight(tool).await?;
-        let head = work.head().await.map_err(work_err)?;
+        let at = work.high_water().await.map_err(work_err)?;
+        let ahead = DecisionsAhead::default();
         for LinkWire { key, target } in wire {
             let bad = |reason: String| CardToolError::BadLink {
                 tool,
                 key: key.clone(),
                 reason,
             };
-            let unseen_as = |subject: Subject<'_>, said: String| -> Result<(), CardToolError> {
-                if sight.sees(&head, None, subject).map_err(work_err)? {
-                    Ok(())
-                } else {
-                    Err(bad(said))
-                }
-            };
             let target = match target {
                 LinkTargetWire::Card { card_id } => {
                     let reached = self.reached(tool, Some(&card_id))?.to_owned();
-                    if let Ok(id) = work.id_for(WorkNodeKind::Card, &reached)
-                        && !sight
-                            .sees(&head, None, Subject::Card(&id))
-                            .map_err(work_err)?
-                    {
-                        return Err(CardToolError::CardNotFound {
-                            tool,
-                            card_id: reached,
-                        });
-                    }
                     let prior = planned.and_then(|(plan, count)| {
                         plan.cards
                             .get(&reached)
@@ -9086,7 +9282,20 @@ impl HyllaServer {
                         }
                         card.id.clone()
                     } else {
-                        self.existing_card(work, tool, &reached).await?.id
+                        // Its own row checks a card in a column; a run's card keeps its
+                        // column in its text, so only the stored check can place it.
+                        let node = self.existing_card(work, tool, &reached).await?;
+                        if node.column.is_none()
+                            && !sees_target(&sight, work, &ahead, at, Subject::Card(&node.id))
+                                .await
+                                .map_err(work_err)?
+                        {
+                            return Err(CardToolError::CardNotFound {
+                                tool,
+                                card_id: reached,
+                            });
+                        }
+                        node.id
                     };
                     hylla_work::NewLinkTarget::Card(id)
                 }
@@ -9096,10 +9305,12 @@ impl HyllaServer {
                     // is or where it lives.
                     let unseen = || bad(format!("no comment has the id {node_id:?}"));
                     let id = super::search::parse_node_id(node_id.clone());
-                    unseen_as(
-                        Subject::Entry(&id),
-                        format!("no comment has the id {node_id:?}"),
-                    )?;
+                    if !sees_target(&sight, work, &ahead, at, Subject::Entry(&id))
+                        .await
+                        .map_err(work_err)?
+                    {
+                        return Err(unseen());
+                    }
                     let node = match work.node(&id).await {
                         Ok(node) if node.kind.is_entry() => node,
                         Ok(_)
@@ -9124,10 +9335,9 @@ impl HyllaServer {
                     hylla_work::NewLinkTarget::Comment(id)
                 }
                 LinkTargetWire::Person { name } => {
-                    unseen_as(
-                        Subject::Person,
-                        format!("no one on this board goes by {name:?}"),
-                    )?;
+                    if !sight.sees_place(Place::Person) {
+                        return Err(bad(format!("no one on this board goes by {name:?}")));
+                    }
                     let id = hylla_work::mention_id(settings, &done.links.names, &name)
                         .await
                         .map_err(|source| CardToolError::settings(tool, FINDING_MENTION, source))?
@@ -9150,7 +9360,9 @@ impl HyllaServer {
                             .clone(),
                     };
                     // A file in an attachments folder is a project file like any other.
-                    unseen_as(Subject::ProjectFile, format!("{path:?} cannot be linked"))?;
+                    if !sight.sees_place(Place::ProjectFile) {
+                        return Err(bad(format!("{path:?} cannot be linked")));
+                    }
                     let lines = lines
                         .map(|l| hylla_work::LineRange::new(l.start, l.end))
                         .transpose()
@@ -9226,6 +9438,24 @@ impl HyllaServer {
 /// same batch makes it, when nothing is on it yet to reuse.
 fn planned_link_card<'c>(plan: &BoardPlan, card: Option<&'c NodeId>) -> Option<&'c NodeId> {
     card.filter(|id| !plan.created.contains(id))
+}
+
+/// Whether `sight` sees a link's target, read at the pin `at` from the target's own rows: the
+/// one access check, at a row or two per target.
+async fn sees_target(
+    sight: &Sight,
+    work: &WorkGraph,
+    ahead: &DecisionsAhead,
+    at: Snapshot,
+    subject: Subject<'_>,
+) -> Result<bool, WorkError> {
+    match subject {
+        Subject::Person => Ok(sight.sees_place(Place::Person)),
+        Subject::ProjectFile => Ok(sight.sees_place(Place::ProjectFile)),
+        Subject::Card(id) | Subject::Entry(id) | Subject::Attachment(id) => {
+            sight.sees_stored(work, ahead, id, at).await
+        }
+    }
 }
 
 /// The card the thread entry `node` is on: through its `on` edge, or for an answer through the
@@ -9480,6 +9710,36 @@ struct AttachStep {
     files: ProbedFiles,
 }
 
+/// A patch as `hylla_card_patch` and a batch `edit` name it.
+struct PatchRequest {
+    card_key: String,
+    version: String,
+    title: Option<String>,
+    ops: Vec<PatchOpWire>,
+    links_add: Vec<LinkWire>,
+    links_remove: Vec<String>,
+}
+
+/// A checked patch: the card at the version read, its new text, and its links by key.
+struct PatchStep {
+    tool: &'static str,
+    card_key: String,
+    card: WorkNode,
+    author: Author,
+    title: Option<String>,
+    /// The text with every op applied; `None` when no op was given.
+    body: Option<String>,
+    /// The links added, resolved, with the copies made for them.
+    links: WireLinks,
+    links_remove: Vec<String>,
+}
+
+/// A checked acknowledgement of one item addressed to this serve.
+struct AckStep {
+    card_key: String,
+    item: NodeId,
+}
+
 /// A checked orchestrator board write.
 enum BoardStep {
     Create(CreateStep),
@@ -9488,6 +9748,10 @@ enum BoardStep {
     Ask(AskStep),
     Note(NoteStep),
     Attach(AttachStep),
+    /// Boxed: a patch step carries the whole card it edits, several times the
+    /// size of every other step, and each queued batch item would pay for it.
+    Edit(Box<PatchStep>),
+    Ack(AckStep),
 }
 
 /// A checked comment, question or outcome on a card.
@@ -9600,7 +9864,13 @@ impl Planned {
             Self::Board(BoardStep::Create(step)) => &step.links,
             Self::Board(BoardStep::Ask(step)) => &step.links,
             Self::Board(BoardStep::Note(note)) | Self::Note(note) => &note.links,
-            Self::Board(BoardStep::Move(_) | BoardStep::Archive(_) | BoardStep::Attach(_)) => {
+            Self::Board(BoardStep::Edit(step)) => &step.links,
+            Self::Board(
+                BoardStep::Move(_)
+                | BoardStep::Archive(_)
+                | BoardStep::Attach(_)
+                | BoardStep::Ack(_),
+            ) => {
                 return;
             }
         };
@@ -9952,7 +10222,7 @@ impl HyllaServer {
     /// Changes a board card's title or text.
     #[tool(
         name = "hylla_card_edit",
-        description = "Orch-only: changes a board card's title, its text, or both; the text is Markdown, shown rendered. Only the card's author, or an editor the card names, changes its title and text; anyone else is refused as not-the-author and adds a comment instead, and nobody but the person changes the person's own cards. editors, on its own, sets who besides the author may edit, by name, [] for no one: only the author names editors, and an editor cannot name more. The earlier text stays in the card's history, and a line in its thread says who changed what. to, on its own, changes who the card goes to: each name added is told once, by the card, and each name removed hears nothing more. A version from the caller's last read refuses a card changed since as drift. links replaces the card's links, and omitted keeps them: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends); a card may link itself, by the card_id hylla_card_get returns."
+        description = "Orch-only: changes a board card's title, its text, or both; the text is Markdown, shown rendered. Only the card's author, or an editor the card names, changes its title and text; anyone else is refused as not-the-author and adds a comment instead, and nobody but the person changes the person's own cards. editors, on its own, sets who besides the author may edit, by name, [] for no one: only the author names editors, and an editor cannot name more. The earlier text stays in the card's history, and a line in its thread says who changed what. to, on its own, changes who the card goes to: each name added is told once, by the card, and each name removed hears nothing more. A version from the caller's last read refuses a card changed since as drift. links replaces the card's links, and omitted keeps them: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends); a card may link itself, by the card_id hylla_card_get returns. links that leave out a link to a card whose work is still open, neither archived nor in a column board.settled declares, are refused as link-drop-open naming it: drop such a link by its key with hylla_card_patch links_remove. To change one part of a long text, or one link, use hylla_card_outline and hylla_card_patch."
     )]
     async fn hylla_card_edit_tool(
         &self,
@@ -9979,10 +10249,10 @@ impl HyllaServer {
             .map_err(rmcp::ErrorData::from)
     }
 
-    /// Changes a board card's text by unit.
+    /// Changes a board card's text by unit and its links by key.
     #[tool(
         name = "hylla_card_patch",
-        description = "Orch-only: changes a board card's Markdown text by unit in one write, so the whole text need not be sent again. version, from hylla_card_outline or hylla_card_get, is required: a card changed since, even only moved, is refused as drift. Each op names a unit hylla_card_outline gave by unit.region_hash, with unit.lines when two units hold the same text: replace puts text in place of its bytes, insert_after and insert_before put text on new lines beside it, remove takes it out. All ops apply to the text as read. A unit whose text changed is refused as unit-conflict, a hash several units hold without lines as unit-ambiguous. The card's links are not touched: each stays exactly as stored. title, given, renames the card. Only the card's author, or an editor the card names, changes its title and text. Any refusal writes nothing."
+        description = "Orch-only: changes a board card's Markdown text by unit, and its links by key, in one write, so the whole text and every link need not be sent again. version, from hylla_card_outline or hylla_card_get, is required: a card changed since, even only moved, is refused as drift. Each op names a unit hylla_card_outline gave by unit.region_hash, with unit.lines when two units hold the same text: replace puts text in place of its bytes, insert_after and insert_before put text on new lines beside it, remove takes it out. All ops apply to the text as read. A unit whose text changed is refused as unit-conflict, a hash several units hold without lines as unit-ambiguous. links_add adds links by key, each as hylla_card_edit's links takes it, and refuses a key the card keeps as link-key-taken. links_remove takes out the keys named, refusing one the card does not hold as link-key-unknown; it is the way to drop a link to a card whose work is still open. Every other link stays exactly as stored: a file keeps its pin, a person their id. title, given, renames the card. Only the card's author, or an editor the card names, changes its title and text. Any refusal writes nothing."
     )]
     async fn hylla_card_patch_tool(
         &self,
@@ -10207,7 +10477,7 @@ impl HyllaServer {
     /// Many board writes in one call, checked whole before any lands.
     #[tool(
         name = "hylla_board_batch",
-        description = "Orch-only: applies many board writes in order (create, move, archive, unarchive, ask, comment, outcome, attach), each with its single tool's arguments and checks; a comment notifies the developer as a question does unless its card is archived or its to names other sessions and not him, and escalate true also puts its card back on top of its column. Every item is checked before any is written, so one bad item writes nothing. Each item gets its own audit row and outcome; a write that fails midway stops the batch and the error lists which items landed. Card text in every item is Markdown, shown rendered. Each item that writes text (create, ask, comment, outcome) takes links, which tie the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends); a card may link itself, by the card_id hylla_card_get returns."
+        description = "Orch-only: applies many board writes in order (create, move, archive, unarchive, ask, comment, outcome, attach, edit, ack), each with its single tool's arguments and checks; edit is hylla_card_patch's (version, title, patch, links_add, links_remove) and ack is hylla_card_ack's; a comment notifies the developer as a question does unless its card is archived or its to names other sessions and not him, and escalate true also puts its card back on top of its column. Every item is checked before any is written, so one bad item writes nothing; an edit of a card an earlier item in the batch names is refused as edit-after-batch-item, so put the edit first. Each item gets its own audit row and outcome; a write that fails midway stops the batch and the error lists which items landed. Card text in every item is Markdown, shown rendered. Each item that writes text (create, ask, comment, outcome) takes links, which tie the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends); a card may link itself, by the card_id hylla_card_get returns."
     )]
     async fn hylla_board_batch_tool(
         &self,
