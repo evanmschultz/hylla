@@ -154,6 +154,57 @@ pub(crate) fn get_node_sql() -> String {
 }
 
 impl SqliteStorage {
+    /// Exact identity reads keep the UUID and historical payload in one transaction.
+    ///
+    /// # Errors
+    /// Returns a typed adapter error for corrupt rows or failed reads.
+    pub async fn persisted_node_rows(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+        at: Option<SnapshotPredicate>,
+    ) -> Result<Vec<hylla_storage::PersistedNode>, SqliteError> {
+        let (scope, id) = (scope.clone(), id.clone());
+        let payload_rows = Arc::clone(&self.reader_payload_rows);
+        self.conn
+            .with_read(move |conn| {
+                let (kind, artifact, branch) = scope_columns(&scope);
+                let mut clauses = vec![
+                    "scope_kind = ?".to_string(),
+                    "artifact_id = ?".to_string(),
+                    "branch = ?".to_string(),
+                    "node_id = ?".to_string(),
+                ];
+                let mut params = vec![
+                    Value::Text(kind.into()),
+                    Value::Text(artifact.into()),
+                    Value::Text(branch.into()),
+                    Value::Text(id.to_string()),
+                ];
+                if let Some(at) = at {
+                    push_snapshot_predicate(&mut clauses, &mut params, Some(at), NODE_IDENTITY);
+                } else {
+                    push_exclude_working_band(&mut clauses, &mut params);
+                }
+                let sql = format!(
+                    "SELECT {NODE_COLUMNS}, uuid FROM nodes {} ORDER BY version_start",
+                    where_clause(&clauses)
+                );
+                let mut stmt = conn.prepare(&sql)?;
+                let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+                let mut result = Vec::new();
+                while let Some(row) = rows.next()? {
+                    count_payload(&payload_rows);
+                    result.push(hylla_storage::PersistedNode {
+                        uuid: row.get("uuid")?,
+                        node: row_to_node(row)?,
+                    });
+                }
+                Ok(result)
+            })
+            .await
+    }
+
     /// A change token comparable only across samples on this handle or its clones.
     ///
     /// The persistent query-only reader sees commits from this handle's writer

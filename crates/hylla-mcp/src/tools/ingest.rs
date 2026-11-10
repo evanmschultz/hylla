@@ -637,6 +637,15 @@ impl Storage for StorageAdapter {
         self.0.row_window_times(uuid).await
     }
 
+    async fn persisted_node_rows(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+        at: Option<hylla_model::SnapshotPredicate>,
+    ) -> Result<Vec<hylla_storage::PersistedNode>, StorageError> {
+        self.0.persisted_node_rows(scope, id, at).await
+    }
+
     async fn node_windows(
         &self,
         scope: &Scope,

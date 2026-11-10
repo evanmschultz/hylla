@@ -107,7 +107,8 @@ pub mod tools {
     /// declared weights — plus the orch-only `hylla_settings_query_get` /
     /// `hylla_settings_query_set` that declare its defaults.
     pub mod query;
-    /// `hylla_node_full` — full detail for a single node.
+    /// `hylla_node_full` — selected persisted node detail;
+    /// `hylla_node_history` and `hylla_snapshot_list` — complete committed histories.
     pub mod read;
     /// Version/git-hash RANGE → snapshot-bound resolution (F12): the MCP-layer
     /// join turning release/commit ranges into storage `SnapshotPredicate`s.
@@ -1372,6 +1373,15 @@ impl HyllaServer {
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::CallToolResult, rmcp::ErrorData> {
         self.scope().check_tool(request.name.as_ref())?;
+        if registry::find(request.name.as_ref())
+            .is_some_and(|spec| spec.authority == AuthorityClass::RHistory)
+            && self.scope().authority.is_some()
+        {
+            return Err(McpError::HistoryRequiresUnbound {
+                wire_name: request.name.to_string(),
+            }
+            .into());
+        }
         if registry::find(request.name.as_ref())
             .is_some_and(|spec| spec.authority == AuthorityClass::Sm)
         {

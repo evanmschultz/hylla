@@ -1789,6 +1789,17 @@ impl Storage for SqliteStorage {
             .map_err(StorageError::from)
     }
 
+    async fn persisted_node_rows(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+        at: Option<hylla_model::SnapshotPredicate>,
+    ) -> Result<Vec<hylla_storage::PersistedNode>, StorageError> {
+        SqliteStorage::persisted_node_rows(self, scope, id, at)
+            .await
+            .map_err(StorageError::from)
+    }
+
     async fn node_windows(
         &self,
         scope: &Scope,
