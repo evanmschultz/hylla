@@ -1322,6 +1322,8 @@ pub struct SqliteStorage {
     /// Reader high-water aggregates only, not all SQL or write-side checks.
     reader_high_water_queries: Arc<AtomicU64>,
     reader_payload_rows: Arc<AtomicU64>,
+    reader_coverage_payload_rows: Arc<AtomicU64>,
+    reader_edge_rows: Arc<AtomicU64>,
     cas_commits: Arc<AtomicU64>,
     work_projection_schema: Arc<AtomicBool>,
     /// The CONFIGURED vector width (components per embedding), or
@@ -1384,6 +1386,8 @@ impl SqliteStorage {
             embedding_dim: Arc::new(OnceLock::new()),
             reader_high_water_queries: Arc::new(AtomicU64::new(0)),
             reader_payload_rows: Arc::new(AtomicU64::new(0)),
+            reader_coverage_payload_rows: Arc::new(AtomicU64::new(0)),
+            reader_edge_rows: Arc::new(AtomicU64::new(0)),
             cas_commits: Arc::new(AtomicU64::new(0)),
             work_projection_schema: Arc::new(AtomicBool::new(false)),
             embedding_sweep_warning: Arc::new(std::sync::Mutex::new(None)),
@@ -1407,6 +1411,8 @@ impl SqliteStorage {
             embedding_dim: Arc::new(OnceLock::new()),
             reader_high_water_queries: Arc::new(AtomicU64::new(0)),
             reader_payload_rows: Arc::new(AtomicU64::new(0)),
+            reader_coverage_payload_rows: Arc::new(AtomicU64::new(0)),
+            reader_edge_rows: Arc::new(AtomicU64::new(0)),
             cas_commits: Arc::new(AtomicU64::new(0)),
             work_projection_schema: Arc::new(AtomicBool::new(false)),
             embedding_sweep_warning: Arc::new(std::sync::Mutex::new(None)),
@@ -1424,6 +1430,8 @@ impl SqliteStorage {
             embedding_dim: Arc::new(OnceLock::new()),
             reader_high_water_queries: Arc::new(AtomicU64::new(0)),
             reader_payload_rows: Arc::new(AtomicU64::new(0)),
+            reader_coverage_payload_rows: Arc::new(AtomicU64::new(0)),
+            reader_edge_rows: Arc::new(AtomicU64::new(0)),
             cas_commits: Arc::new(AtomicU64::new(0)),
             work_projection_schema: Arc::new(AtomicBool::new(false)),
             embedding_sweep_warning: Arc::new(std::sync::Mutex::new(None)),
@@ -1488,12 +1496,27 @@ impl SqliteStorage {
         self.conn.lock_retry_snapshot()
     }
 
-    /// Full node payload rows mapped by identity, stream and page reads.
+    /// Node payload rows mapped by identity, stream, page and current coverage reads.
     /// Includes buffered and page-lookahead rows; excludes id-only projections.
     /// Clones share a saturating count; independent opens do not.
     #[must_use]
     pub fn reader_payload_row_count(&self) -> u64 {
         self.reader_payload_rows.load(Ordering::Relaxed)
+    }
+
+    /// Current-coverage payload rows checked for content fingerprints.
+    /// Excludes ordinary board hydration; clones share a saturating count.
+    #[must_use]
+    pub fn reader_coverage_payload_row_count(&self) -> u64 {
+        self.reader_coverage_payload_rows.load(Ordering::Relaxed)
+    }
+
+    /// Edge rows mapped by the edge stream, page and endpoint-set reads.
+    /// Includes buffered and page-lookahead rows. Clones share a saturating
+    /// count; independent opens do not.
+    #[must_use]
+    pub fn reader_edge_row_count(&self) -> u64 {
+        self.reader_edge_rows.load(Ordering::Relaxed)
     }
 
     /// Successful CAS transactions on this handle and its clones.
@@ -1511,6 +1534,14 @@ impl SqliteStorage {
     #[must_use]
     pub fn read_timing(&self) -> hylla_sqlite::OperationTimingSnapshot {
         self.conn.read_timing()
+    }
+
+    /// Cumulative writer gate, blocking-pool queue and operation elapsed time.
+    /// A rising queue time shows a write's closure began on the blocking pool;
+    /// a rising operation time shows it ended, whoever still waits for it.
+    #[must_use]
+    pub fn write_timing(&self) -> hylla_sqlite::OperationTimingSnapshot {
+        self.conn.write_timing()
     }
 
     /// Cumulative reader high-water aggregate statement dispatches, including
@@ -1961,6 +1992,17 @@ impl Storage for SqliteStorage {
             .map_err(StorageError::from)
     }
 
+    async fn work_cards_files_latest(
+        &self,
+        scope: &Scope,
+        cards: &[NodeId],
+        at: Snapshot,
+    ) -> Result<Vec<(NodeId, Option<Snapshot>)>, StorageError> {
+        SqliteStorage::work_cards_files_latest(self, scope, cards, at)
+            .await
+            .map_err(StorageError::from)
+    }
+
     async fn get_node_at(
         &self,
         scope: &Scope,
@@ -1968,6 +2010,17 @@ impl Storage for SqliteStorage {
         at: Snapshot,
     ) -> Result<Node, StorageError> {
         SqliteStorage::get_node_at(self, scope, id, at)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn first_opened_node_at(
+        &self,
+        scope: &Scope,
+        kind: &str,
+        at: Snapshot,
+    ) -> Result<Option<Node>, StorageError> {
+        SqliteStorage::first_opened_node_at(self, scope, kind, at)
             .await
             .map_err(StorageError::from)
     }
@@ -1995,6 +2048,18 @@ impl Storage for SqliteStorage {
     ) -> BoxStream<'_, Result<Node, StorageError>> {
         Box::pin(futures::StreamExt::map(
             SqliteStorage::nodes_by_ids_at(self, scope, ids, at),
+            |row| row.map_err(StorageError::from),
+        ))
+    }
+
+    fn node_versions_by_ids_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        Box::pin(futures::StreamExt::map(
+            SqliteStorage::node_versions_by_ids_at(self, scope, ids, at),
             |row| row.map_err(StorageError::from),
         ))
     }
@@ -2165,6 +2230,18 @@ impl Storage for SqliteStorage {
             .map_err(StorageError::from)
     }
 
+    async fn apply_work_embedding_forward(
+        &self,
+        cs: ChangeSet,
+        expect: CasExpectation,
+        routes: &[hylla_storage::WorkAddressedRoute],
+        declaration: &hylla_storage::WorkEmbeddingDeclarationId,
+    ) -> Result<ApplyReport, StorageError> {
+        SqliteStorage::apply_work_embedding_forward(self, cs, expect, routes, declaration)
+            .await
+            .map_err(StorageError::from)
+    }
+
     async fn apply_work_receipts_forward(
         &self,
         cs: ChangeSet,
@@ -2201,6 +2278,19 @@ impl Storage for SqliteStorage {
     fn node_ids(&self, q: NodeQuery) -> BoxStream<'_, Result<NodeId, StorageError>> {
         Box::pin(futures::StreamExt::map(
             SqliteStorage::node_ids(self, q),
+            |r| r.map_err(StorageError::from),
+        ))
+    }
+
+    // Overrides the trait's whole-scope default: the primary key leads with the
+    // id inside a scope, so this seeks the range and never touches another row.
+    fn open_nodes_with_id_prefix(
+        &self,
+        scope: &Scope,
+        prefix: &str,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        Box::pin(futures::StreamExt::map(
+            SqliteStorage::open_nodes_with_id_prefix(self, scope, prefix),
             |r| r.map_err(StorageError::from),
         ))
     }

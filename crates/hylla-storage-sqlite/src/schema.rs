@@ -801,7 +801,7 @@ pub(crate) const WORK_LIVE_END: &str = "(CASE WHEN version_end IS NULL OR versio
 pub(crate) const WORK_QUESTION_IS_REQUEST: &str = "CASE WHEN json_valid(content) THEN json_extract(content, '$.settings_approval.state') = 'request' ELSE 1 END";
 
 /// Finds a column's open cards, a card's open windows, a card's thread, a question's
-/// answers and the settings requests with no read of any other card, closed version,
+/// answers, the files hung on a row, and the settings requests with no read of any other card, closed version,
 /// receipt or ordinary question. SQLite maintains these in the same write as the row, so
 /// they have no ready state that could go stale. The edge indexes stay out of the corpus
 /// schema: `idx_edges_into` is shared with every corpus edge write, and only the work
@@ -821,6 +821,9 @@ fn ensure_work_board_read_indexes(conn: &Connection) -> Result<(), SqliteError> 
          CREATE INDEX IF NOT EXISTS idx_work_answers_into ON edges
          (scope_kind, artifact_id, branch, to_id, {WORK_LIVE_END}, from_id, version_start, version_end)
          WHERE relation_kind = 'answers';
+         CREATE INDEX IF NOT EXISTS idx_work_attached_into ON edges
+         (scope_kind, artifact_id, branch, to_id, {WORK_LIVE_END}, version_start, version_end)
+         WHERE relation_kind = 'attached_to';
          CREATE INDEX IF NOT EXISTS idx_work_requests ON nodes
          (scope_kind, artifact_id, branch, node_id, version_start, version_end)
          WHERE kind='work.question' AND {WORK_QUESTION_IS_REQUEST};"
@@ -1939,7 +1942,7 @@ mod tests {
         storage.ensure_schema().await.expect("schema");
         storage.conn.with_read(|conn| {
             let present: bool = conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name LIKE 'work_receipt_%' OR name LIKE 'work_addressed_%' OR name IN ('idx_work_receipt_recipient','idx_work_addressed_recipient','idx_work_card_open_place','idx_work_card_live','idx_work_on_into','idx_work_answers_into','idx_work_requests'))",
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name LIKE 'work_receipt_%' OR name LIKE 'work_addressed_%' OR name IN ('idx_work_receipt_recipient','idx_work_addressed_recipient','idx_work_card_open_place','idx_work_card_live','idx_work_on_into','idx_work_answers_into','idx_work_attached_into','idx_work_requests'))",
                 [], |row| row.get(0),
             )?;
             assert!(!present, "corpus schema must not acquire Work projection objects");

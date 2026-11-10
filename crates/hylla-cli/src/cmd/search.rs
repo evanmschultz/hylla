@@ -129,6 +129,7 @@ async fn execute(
         imports: args.imports.map(Into::into),
         language: None,
         kind: args.kind.map(Into::into),
+        kinds: Vec::new(),
         scope: scope.clone(),
         snapshot,
         after: None,

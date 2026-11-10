@@ -70,7 +70,7 @@ async fn delivery_policy_archived_pending_restores_without_receipts() {
         );
         let items = pending["result"]["structuredContent"]["items"]
             .as_array()
-            .expect("pending items");
+            .unwrap_or_else(|| panic!("pending items missing: {pending}; events: {events:?}"));
         assert!(
             items
                 .iter()
@@ -403,6 +403,161 @@ async fn pending_inventory_and_batch_ack_work_over_stdio() {
     serve.finish();
 }
 
+#[tokio::test]
+async fn stdio_eof_joins_held_board_batch_and_releases_durable_ownership() {
+    use hylla_test_support::fixture_server::{
+        EmbedHold, spawn_bag_of_words_embeddings_server_holding,
+    };
+    let fixture = Fixture::new();
+    let hold = EmbedHold::on("shutdown batch");
+    let provider =
+        spawn_bag_of_words_embeddings_server_holding(16, "provider-refuses", hold.clone());
+    let settings = fixture.settings().await;
+    settings
+        .setting_set(
+            "models.shutdown",
+            &json!({
+                "model": "fx/bag-of-words", "embedding_dim": 16,
+                "max_input_tokens": 8192, "tokenizer": "cl100k_base", "max_batch_tokens": 100000
+            }),
+        )
+        .await
+        .expect("fixture model");
+    settings
+        .setting_set(
+            "providers.fx",
+            &json!({
+                "base_url": format!("{}/v1", provider.base_url), "auth_mode": "none",
+                "timeout_ms": 5000, "connect_timeout_ms": 5000
+            }),
+        )
+        .await
+        .expect("fixture provider");
+    settings
+        .board_search_set(&hylla_settings::BoardSearchSettings {
+            embeddings: true,
+            embedding_model: Some("shutdown".into()),
+            similarity_threshold: Some(-1.0),
+            keyword_weight: 1.0,
+            vector_weight: 1.0,
+            search_deadline_ms: Some(5000),
+        })
+        .await
+        .expect("fixture search");
+    let mut serve = Serve::spawn(&fixture.data_dir, false);
+    serve.initialize();
+    let created = serve.call(
+        "hylla_card_create",
+        json!({
+            "card_id": "shutdown-batch", "author": ASKER,
+            "title": "shutdown batch", "column": COLUMN,
+            "body": "accepted before EOF", "to": []
+        }),
+    );
+    assert!(created.get("error").is_none(), "{created}");
+    assert_ne!(created["result"]["isError"], true, "{created}");
+    assert!(
+        tokio::task::spawn_blocking({
+            let hold = hold.clone();
+            move || hold.wait_held(Duration::from_secs(5))
+        })
+        .await
+        .expect("provider observation"),
+        "production consumer submitted a batch"
+    );
+    drop(serve.stdin.take());
+    // A live held request is the control: EOF must not abandon its accepted result.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let premature = serve.child.try_wait().expect("inspect owned serve");
+    hold.release();
+    assert!(
+        premature.is_none(),
+        "host exited before its provider batch completed: {premature:?}"
+    );
+    tokio::time::timeout(response_ceiling(), async {
+        loop {
+            if let Some(status) = serve.child.try_wait().expect("owned serve status") {
+                assert!(status.success(), "serve shutdown failed: {status:?}");
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("bounded EOF shutdown");
+    serve.io.remaining_after_exit();
+    serve.io.join();
+    let declared = fixture.cascade();
+    let work = fixture.work().await;
+    let node = work
+        .node(
+            &work
+                .id_for(WorkNodeKind::Card, "shutdown-batch")
+                .expect("id"),
+        )
+        .await
+        .expect("saved card");
+    let indexed = work
+        .with_vectors(&declared, std::num::NonZeroU32::new(16).unwrap())
+        .await
+        .expect("index");
+    let vectors = indexed
+        .storage()
+        .vector()
+        .expect("vectors")
+        .top_k(&[1.0; 16], std::num::NonZeroU32::new(10).unwrap(), None)
+        .await
+        .expect("read published vectors");
+    assert!(
+        vectors.iter().any(|hit| hit.id == node.id),
+        "EOF waited for durable publication"
+    );
+    let identity = settings.board_embedding_identity().await.expect("identity");
+    let declaration =
+        hylla_storage::WorkEmbeddingDeclarationId::parse(identity.declaration_digest())
+            .expect("digest");
+    let scope = hylla_model::ArtifactRef::new("hylla.work", "main").expect("scope");
+    let job = indexed
+        .storage()
+        .admit_work_embedding_job(&scope, &declaration)
+        .await
+        .expect("job");
+    let control = hylla_work::open_sqlite_at(&fixture.work_db, &declared)
+        .await
+        .expect("control");
+    control
+        .ensure_work_receipt_schema()
+        .await
+        .expect("work schema");
+    let now = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_millis(),
+    )
+    .expect("timestamp");
+    let fence = control
+        .claim_work_embedding_job(
+            &job.uuid,
+            "11111111-1111-4111-8111-111111111111",
+            hylla_storage::WorkEmbeddingJobLease {
+                now_ms: now,
+                lease_until_ms: now + 5000,
+            },
+        )
+        .await
+        .expect("EOF released ownership without waiting for lease expiry");
+    control
+        .release_work_embedding_job(&fence, now)
+        .await
+        .expect("release control");
+    assert_eq!(
+        provider.calls.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "publication did not resubmit accepted content"
+    );
+}
+
 struct Fixture {
     _dir: tempfile::TempDir,
     data_dir: PathBuf,
@@ -437,6 +592,10 @@ impl Fixture {
     fn cascade(&self) -> Cascade {
         let mut cascade = Cascade::new();
         cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("definition"));
+        cascade.push(
+            Layer::defaults(hylla_config::shipped::BOARD_WRITE_EMBEDDINGS_DEFAULTS_TOML)
+                .expect("board write bounds"),
+        );
         cascade.push(Layer::from_pairs(std::iter::once((
             "HYLLA_DATA_DIR".to_owned(),
             self.data_dir.to_str().expect("utf8").to_owned(),
@@ -1501,7 +1660,7 @@ async fn a_serve_whose_transport_dies_with_stdin_open_exits_and_frees_its_name()
 
     unread.try_send(&json!({"jsonrpc": "2.0"}));
     let status = unread.exit();
-    // rmcp 2.1.0 ends this loop as `Closed`, the reason stdin EOF gives too, so the serve
+    // rmcp 3.9 ends this loop as `Closed`, the reason stdin EOF gives too, so the serve
     // cannot tell it from the client leaving.
     assert!(status.success(), "{status:?}\n{}", unread.stderr());
 
@@ -1755,9 +1914,10 @@ async fn a_serve_whose_start_fails_says_why_in_one_plain_line() {
         "the client closed the connection",
     );
 
-    // The client's first message asks for something else.
+    // The client's first message is not a request at all. (A first request of another kind is
+    // answered with an error and the serve waits for the start.)
     let mut serve = Serve::spawn_logged(&fixture.data_dir, true);
-    serve.send(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}));
+    serve.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
     let stderr = serve.failed_stderr();
     the_one_error_line(
         &stderr,

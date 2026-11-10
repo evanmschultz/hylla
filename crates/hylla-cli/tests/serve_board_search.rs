@@ -9,6 +9,7 @@ use std::process::Stdio;
 
 use serde_json::{Value, json};
 
+mod serve_embed;
 mod settings_approval;
 mod settings_rows;
 
@@ -307,6 +308,93 @@ fn turning_embeddings_on_offers_and_serves_vector_and_mixed() {
         advertised_modes(&listed),
         vec!["keyword", "vector", "mixed"]
     );
+    let (tool, mut params) = create("write-vector", "a newly saved pelican");
+    params["column"] = json!("running");
+    let written = ok(dir, (tool, params));
+    let written = &written["result"]["structuredContent"];
+    assert!(written["embedding"].is_object(), "{written}");
+    assert!(
+        written["embedding"]["failure"].is_null()
+            || written["embedding"]["failure"]["kind"] == json!("pending"),
+        "{written}"
+    );
+    let comment = ok(
+        dir,
+        (
+            "hylla_card_comment",
+            json!({
+                "card_key": "write-vector", "author": "orchestrator",
+                "body": "The pelican count is saved.", "notify": false,
+            }),
+        ),
+    );
+    let comment = &comment["result"]["structuredContent"];
+    assert!(comment["embedding"].is_object(), "{comment}");
+    assert!(
+        comment["embedding"]["failure"].is_null()
+            || comment["embedding"]["failure"]["kind"] == json!("pending"),
+        "{comment}"
+    );
+    let edited = ok(
+        dir,
+        (
+            "hylla_card_edit",
+            json!({
+                "card_key": "write-vector", "author": "orchestrator",
+                "body": "The revised pelican survey is saved.",
+            }),
+        ),
+    );
+    let edited = &edited["result"]["structuredContent"];
+    assert!(edited["embedding"].is_object(), "{edited}");
+    assert!(
+        edited["embedding"]["failure"].is_null()
+            || edited["embedding"]["failure"]["kind"] == json!("pending"),
+        "{edited}"
+    );
+    assert_eq!(edited["node_id"], written["node_id"]);
+    serve_embed::wait_for_vector(
+        dir,
+        None,
+        json!({"query":"pelicans", "mode":"vector", "columns":["running"]}),
+        "write-vector",
+    );
+    tokio::runtime::Runtime::new()
+        .expect("runtime")
+        .block_on(async {
+            let mut cascade = hylla_config::Cascade::new();
+            hylla_config::push_shipped_defaults(&mut cascade).expect("defaults");
+            let path = camino::Utf8PathBuf::from_path_buf(dir.join("work.db")).expect("path");
+            let work = hylla_work::WorkGraph::open_at(&path, &cascade)
+                .await
+                .expect("saved work");
+            let indexed = work
+                .reading_vectors(&cascade, std::num::NonZeroU32::new(8).expect("width"))
+                .await
+                .expect("write created index");
+            let hits = indexed
+                .storage()
+                .vector()
+                .expect("vectors")
+                .top_k(&[1.0; 8], std::num::NonZeroU32::new(100).expect("k"), None)
+                .await
+                .expect("persisted vector rows before search");
+            for output in [edited, comment] {
+                assert!(
+                    hits.iter()
+                        .any(|hit| hit.id.as_str()
+                            == output["node_id"].as_str().expect("written id")),
+                    "real stdio write must persist its vector before search: {hits:?}"
+                );
+            }
+            assert_eq!(
+                hits.iter()
+                    .filter(|hit| hit.id.as_str() == edited["node_id"].as_str().expect("edited id"))
+                    .count(),
+                1,
+                "edit must leave one open vector for the card"
+            );
+        });
 
     // In the backlog: the person's yes to turning it on is a card too, in the
     // column that waits on them, and the fixture model scores every text alike.
@@ -320,12 +408,12 @@ fn turning_embeddings_on_offers_and_serves_vector_and_mixed() {
     let vector = &vector["result"]["structuredContent"];
     assert_eq!(vector["cards"][0]["card_id"], json!("heron"), "{vector}");
     assert_eq!(vector["matched"], json!(1), "{vector}");
-    // The first meaning search embeds what was not yet embedded; the next
-    // embeds nothing.
-    assert!(
-        vector["filtered"]["embedded_now"].as_u64() >= Some(1),
-        "{vector}"
+    assert_eq!(
+        vector["filtered"]["embedded_now"],
+        json!(0),
+        "search must not embed: {vector}"
     );
+    assert_eq!(vector["filtered"]["not_yet_embedded"], json!(0), "{vector}");
 
     let mixed = ok(
         dir,

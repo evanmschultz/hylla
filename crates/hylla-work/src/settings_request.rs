@@ -78,6 +78,20 @@ pub struct Decided {
     pub answer: WorkNode,
     /// What `settings.db` recorded.
     pub decision: DecidedRequest,
+    /// Why what the decision released was not pushed to the agents it held.
+    /// The decision stands, and each of them is handed its work by its next
+    /// event.
+    pub queue_push_failed: Option<String>,
+}
+
+/// What a catch-up pass over recorded decisions did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FinishedDecisions {
+    /// The questions it answered.
+    pub answered: Vec<NodeId>,
+    /// Why what those answers released was not pushed to the agents it held.
+    /// The answers stand, and each agent is handed its work by its next event.
+    pub queue_push_failed: Option<String>,
 }
 
 impl WorkGraph {
@@ -386,10 +400,37 @@ pub async fn decide(
             answer,
         });
     }
+    let queue_push_failed = push_decided(work, settings, question, developer)
+        .await
+        .err()
+        .map(|e| e.to_string());
     Ok(Decided {
         answer: work.node(&answer).await?,
         decision: recorded,
+        queue_push_failed,
     })
+}
+
+/// Hands over what a landed decision released: its question, now answered, and
+/// the card the question is on, now in the column a decision leaves it. One
+/// failing keeps nothing from the other, and the first failure is the one said.
+async fn push_decided(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    question: &NodeId,
+    developer: &Author,
+) -> Result<(), crate::board::BoardControlError> {
+    let board = crate::board::Board::new(work, settings);
+    let mut failed = board.release(question, developer).await.err();
+    for edge in work.edges_from(question).await? {
+        if edge.kind == crate::WorkEdgeKind::On
+            && let Err(error) = board.release(&edge.to, developer).await
+            && failed.is_none()
+        {
+            failed = Some(error);
+        }
+    }
+    failed.map_or(Ok(()), Err)
 }
 
 /// A decision `settings.db` holds on a settings request, as [`record`] found
@@ -541,6 +582,7 @@ async fn write_answer(
                 },
                 settle.columns.shown(settle.done)
             ),
+            private: settle.columns.private(),
             body: outcome_words(recorded, shown),
         }),
         crate::ItemLinks::none(),
@@ -834,7 +876,8 @@ impl DecisionsAhead {
 /// ([`DecisionsAhead`]).
 ///
 /// Returns the questions it answered. Another process finishing the same
-/// request first is no failure: its answer is the one.
+/// request first is no failure: its answer is the one. A push that fails once
+/// its answer has landed fails nothing the answer did, so the outcome says it.
 ///
 /// # Errors
 /// A board that declares no column for [`DECIDED_EVENT`]; storage or
@@ -844,15 +887,21 @@ pub async fn finish_decided(
     work: &WorkGraph,
     settings: &SettingsDb,
     developer: &Author,
-) -> Result<Vec<NodeId>, WorkError> {
-    let head = work.head().await?;
+) -> Result<FinishedDecisions, WorkError> {
+    // It runs after every decision and answer, so it reads only the pending
+    // requests' ids and settings.db; a request's own row is read only once a
+    // decision is found on it. The pending-id read already leaves out every
+    // answered request at the pin, so a head holding no answer edge is enough.
+    let at = work.high_water().await?;
+    let head = work.recipient_items_head_at(Vec::new(), at).await?;
     let ahead = DecisionsAhead::read(work, &head, settings).await?;
     if ahead.is_empty() {
-        return Ok(Vec::new());
+        return Ok(FinishedDecisions::default());
     }
     let mut unfinished = Vec::new();
     for (id, decided) in ahead.by_question {
-        unfinished.push((head.node(&id)?, decided.decision, decided.to));
+        let question = crate::decode(&work.storage.get_node_at(&work.scope, &id, at).await?)?;
+        unfinished.push((question, decided.decision, decided.to));
     }
     let columns = crate::board_columns(settings)
         .await
@@ -865,13 +914,20 @@ pub async fn finish_decided(
         declared: &declared,
         done: &done,
     };
-    let mut finished = Vec::new();
+    let mut finished = FinishedDecisions::default();
     for (question, recorded, to) in unfinished {
         let Some(SettingsApproval::Request { shown, .. }) = &question.settings_approval else {
             continue;
         };
         match write_answer(work, &question, shown, developer, &recorded, to, &settle).await {
-            Ok(_) => finished.push(question.id.clone()),
+            Ok(_) => {
+                finished.answered.push(question.id.clone());
+                if let Err(e) = push_decided(work, settings, &question.id, developer).await {
+                    finished
+                        .queue_push_failed
+                        .get_or_insert_with(|| e.to_string());
+                }
+            }
             Err(e) => {
                 if work.answer_of(&question.id).await?.is_none() {
                     return Err(e);

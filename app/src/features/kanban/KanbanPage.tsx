@@ -279,6 +279,8 @@ export default function KanbanPage({
     board,
     error: boardError,
     reads,
+    threadReads,
+    threadReadSequence,
     misses,
     refresh,
     hold,
@@ -326,6 +328,27 @@ export default function KanbanPage({
 
   // By id, so each poll's fresh card replaces the one shown.
   const [openCardId, setOpenCardId] = useState<string | null>(null);
+  const [openThread, setOpenThread] = useState<{
+    id: string | null;
+    after: number;
+    loaded: boolean;
+  }>({ id: null, after: 0, loaded: false });
+  // Readiness belongs to this open, not to a cached thread or its comment count.
+  // Once rendered complete it stays ready while this open keeps its old thread.
+  let threadLoaded = false;
+  if (openThread.id !== openCardId) {
+    setOpenThread({
+      id: openCardId,
+      after: threadReadSequence,
+      loaded: false,
+    });
+  } else if (openCardId !== null) {
+    threadLoaded =
+      openThread.loaded ||
+      (threadReads.get(openCardId) ?? 0) > openThread.after;
+    if (threadLoaded && !openThread.loaded)
+      setOpenThread({ ...openThread, loaded: true });
+  }
   // The board list is light; the open card's whole thread is read while it
   // is open, and again whenever it changes.
   useEffect(
@@ -521,7 +544,7 @@ export default function KanbanPage({
   const [sort, setSort] = useBoardSort();
   const [filter, setFilter] = useState<BoardFilter>(NO_FILTER);
   const [searchMode, setSearchMode] = useState<BoardSearchMode>("keyword");
-  const search = useBoardSearch(seam, filter.text, searchMode, board);
+  const search = useBoardSearch(seam, filter.text, searchMode, reads);
   // Said when a mode the person chose stops being offered.
   const [modeNotice, setModeNotice] = useState<string | null>(null);
   // The person chose to search by meaning, so the finder keeps a line for
@@ -993,6 +1016,7 @@ export default function KanbanPage({
                       searchError: search.error,
                       gettingReady: search.gettingReady,
                       meaningFailed: search.meaningFailed,
+                      embeddingNotice: search.embeddingNotice,
                       onRetryMeaning: search.retryMeaning,
                     }}
                     lead={
@@ -1376,6 +1400,7 @@ export default function KanbanPage({
           when the reader comes back to it. */}
         <KanbanCardDetail
           card={openCard}
+          threadLoaded={threadLoaded}
           gone={openCardGone}
           columns={board?.columns}
           person={board?.person ?? null}

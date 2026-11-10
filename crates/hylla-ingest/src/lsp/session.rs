@@ -1484,18 +1484,96 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn real_gopls_late_callback_keeps_its_original_trace_phase() {
+    async fn captured_lsp_reply_keeps_its_original_trace_phase() {
         use crate::lsp::trace::{TraceDeclaration, TraceWriter};
+        use std::io::{Cursor, Read, Write};
+
+        struct PeerReader {
+            frames: std::sync::mpsc::Receiver<Option<Vec<u8>>>,
+            current: Cursor<Vec<u8>>,
+        }
+        impl Read for PeerReader {
+            fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+                if bytes.is_empty() {
+                    return Ok(0);
+                }
+                loop {
+                    let read = self.current.read(bytes)?;
+                    if read != 0 {
+                        return Ok(read);
+                    }
+                    match self.frames.recv() {
+                        Ok(Some(frame)) => self.current = Cursor::new(frame),
+                        Ok(None) | Err(_) => return Ok(0),
+                    }
+                }
+            }
+        }
+        struct PeerWriter {
+            frames: std::sync::mpsc::Sender<Option<Vec<u8>>>,
+            pending: Vec<u8>,
+            captured: std::sync::mpsc::Receiver<()>,
+        }
+        impl Write for PeerWriter {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.pending.extend_from_slice(bytes);
+                while let Some(header_end) = self.pending.windows(4).position(|w| w == b"\r\n\r\n")
+                {
+                    let header = std::str::from_utf8(&self.pending[..header_end]).unwrap();
+                    let length: usize = header
+                        .strip_prefix("Content-Length: ")
+                        .expect("LSP frame length")
+                        .parse()
+                        .unwrap();
+                    let end = header_end + 4 + length;
+                    if self.pending.len() < end {
+                        break;
+                    }
+                    let request: serde_json::Value =
+                        serde_json::from_slice(&self.pending[header_end + 4..end]).unwrap();
+                    self.pending.drain(..end);
+                    if request["method"] == "shutdown" {
+                        let response = serde_json::json!({
+                            "jsonrpc": "2.0", "id": request["id"], "result": null
+                        })
+                        .to_string();
+                        self.frames
+                            .send(Some(
+                                format!("Content-Length: {}\r\n\r\n{response}", response.len())
+                                    .into_bytes(),
+                            ))
+                            .expect("live client reader");
+                        // The request deadline starts after write returns. Require
+                        // actual reader capture first, not a fast peer response.
+                        self.captured
+                            .recv_timeout(Duration::from_secs(10))
+                            .expect("reader captured shutdown reply");
+                    } else if request["method"] == "exit" {
+                        self.frames.send(None).expect("reader EOF");
+                    }
+                }
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
 
         struct PausedReply {
             sink: Arc<dyn RequestTraceSink>,
             entered: std::sync::mpsc::SyncSender<()>,
+            captured: std::sync::mpsc::SyncSender<()>,
             release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+            finished: std::sync::mpsc::SyncSender<()>,
         }
         impl RequestTraceSink for PausedReply {
             fn record(&self, event: &RequestTraceEvent) {
-                if event.method == "initialize" && event.hop == bage::lsp::RequestTraceHop::Reply {
+                let held =
+                    event.method == "shutdown" && event.hop == bage::lsp::RequestTraceHop::Reply;
+                if held {
                     self.entered.send(()).expect("callback observed");
+                    self.captured.send(()).expect("request write acknowledged");
                     self.release
                         .lock()
                         .expect("release lock")
@@ -1503,10 +1581,12 @@ mod tests {
                         .expect("bounded callback release");
                 }
                 self.sink.record(event);
+                if held {
+                    self.finished.send(()).expect("callback drained");
+                }
             }
         }
 
-        let (_source_dir, _base_dir, source, base) = world();
         let evidence = tempfile::tempdir().expect("evidence");
         let path = Utf8PathBuf::from_path_buf(evidence.path().join("late.jsonl")).unwrap();
         let (writer, sender) = TraceWriter::open(&TraceDeclaration {
@@ -1516,30 +1596,61 @@ mod tests {
         .expect("trace");
         let (entered_tx, entered) = std::sync::mpsc::sync_channel(1);
         let (release, release_rx) = std::sync::mpsc::sync_channel(1);
-        let mut sessions = LspSessions::start_traced(
-            &source,
-            &base,
-            "late-callback",
-            &[detected("go", "gopls", &[])],
-            &short_bounds(Duration::from_secs(2)),
-            &ProjectDirs::new(),
+        let (finished_tx, finished) = std::sync::mpsc::sync_channel(1);
+        let (frames, replies) = std::sync::mpsc::channel();
+        let (captured_tx, captured) = std::sync::mpsc::sync_channel(1);
+        let mut client = Client::from_conn(
+            PeerReader {
+                frames: replies,
+                current: Cursor::new(Vec::new()),
+            },
+            PeerWriter {
+                frames,
+                pending: Vec::new(),
+                captured,
+            },
+        );
+        client
+            .configure(short_bounds(Duration::from_secs(2)))
+            .expect("declared bounds");
+        client.set_request_trace(
+            "captured-reply".into(),
             Some(Arc::new(PausedReply {
-                sink: sender.sink("lsp.start"),
+                sink: sender.sink("lsp.close"),
                 entered: entered_tx,
+                captured: captured_tx,
                 release: std::sync::Mutex::new(release_rx),
+                finished: finished_tx,
             })),
-        )
+        );
+        let (mut client, closed) = tokio::task::spawn_blocking(move || {
+            let closed = client.close();
+            (client, closed)
+        })
         .await
-        .expect("installed gopls");
-        let outcome = sessions.initialize().await;
-        let captured = entered.try_recv();
-        sessions.set_trace(Some(sender.sink("lsp.close")));
+        .expect("close task");
+        entered
+            .try_recv()
+            .expect("real client captured shutdown reply");
+        client.set_request_trace(
+            "captured-reply".into(),
+            Some(sender.sink("lsp.after_close")),
+        );
         release.send(()).expect("release captured callback");
-        sessions.close().await;
+        tokio::task::spawn_blocking(move || {
+            finished
+                .recv_timeout(Duration::from_secs(10))
+                .expect("captured callback forwarded");
+        })
+        .await
+        .expect("callback completion waiter");
+        drop(client);
         drop(sender);
         writer.finish().await.expect("captured callback drained");
-        captured.expect("real reply captured before timeout");
-        outcome.expect_err("paused reply cannot reach initialize caller before its bound");
+        assert!(matches!(
+            closed,
+            Err(LspError::Timeout { method, .. }) if method == "shutdown"
+        ));
         let events: Vec<serde_json::Value> = std::fs::read_to_string(path)
             .unwrap()
             .lines()
@@ -1547,18 +1658,15 @@ mod tests {
             .collect();
         let reply = events
             .iter()
-            .find(|event| event["method"] == "initialize" && event["hop"] == "reply")
+            .find(|event| event["method"] == "shutdown" && event["hop"] == "reply")
             .expect("late reply remains durable");
         assert_eq!(
-            reply["phase"], "lsp.start",
+            reply["phase"], "lsp.close",
             "late reply must not use the new phase"
         );
-        assert!(
-            events
-                .iter()
-                .filter(|event| event["method"] == "shutdown")
-                .all(|event| event["phase"] == "lsp.close")
-        );
+        assert!(events.iter().any(|event| {
+            event["method"] == "shutdown" && event["hop"] == "send" && event["phase"] == "lsp.close"
+        }));
     }
 
     #[tokio::test(flavor = "multi_thread")]

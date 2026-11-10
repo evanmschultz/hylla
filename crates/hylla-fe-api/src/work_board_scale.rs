@@ -68,7 +68,7 @@ async fn question_history_preparation_batches_deduplicates_and_reuses_pairs() {
     let pair = (question.id.clone(), card.id.clone());
     spy.take();
     spy.history_pairs.store(0, Ordering::SeqCst);
-    head.prepare_question_words(&[pair.clone(), pair.clone()])
+    head.prepare_question_words(&hylla_work::Sight::person(), &[pair.clone(), pair.clone()])
         .await
         .unwrap();
     assert_eq!(spy.take(), (1, 0), "one batch, no point reads");
@@ -78,14 +78,16 @@ async fn question_history_preparation_batches_deduplicates_and_reuses_pairs() {
         "duplicate pair read once"
     );
     assert_eq!(
-        head.card_question_words(&question, &card.id)
+        head.card_question_words(&hylla_work::Sight::person(), &question, &card.id)
             .await
             .unwrap()
             .1,
         "Before body"
     );
     assert_eq!(spy.take(), (0, 0), "projection uses prepared history");
-    head.prepare_question_words(&[pair]).await.unwrap();
+    head.prepare_question_words(&hylla_work::Sight::person(), &[pair])
+        .await
+        .unwrap();
     assert_eq!(spy.take(), (0, 0), "same pin needs no second preparation");
     assert_eq!(spy.history_pairs.load(Ordering::SeqCst), 1);
 }
@@ -93,8 +95,8 @@ async fn question_history_preparation_batches_deduplicates_and_reuses_pairs() {
 #[path = "question_words_measure.rs"]
 mod question_words_measure;
 
-/// Counts every storage call a read makes, over the real adapter, changing
-/// nothing it forwards.
+/// Counts instrumented Storage dispatches over the real adapter, not SQL
+/// statements, SQLite VM work, returned rows, or settings.db calls.
 pub(crate) struct CallCount {
     inner: Arc<dyn Storage>,
     pub(crate) calls: AtomicUsize,
@@ -241,6 +243,15 @@ impl Storage for CallCount {
         self.call();
         self.inner.get_node_at(scope, id, at).await
     }
+    async fn first_opened_node_at(
+        &self,
+        scope: &Scope,
+        kind: &str,
+        at: Snapshot,
+    ) -> Result<Option<Node>, StorageError> {
+        self.call();
+        self.inner.first_opened_node_at(scope, kind, at).await
+    }
     async fn get_node_pairs(
         &self,
         scope: &Scope,
@@ -277,6 +288,15 @@ impl Storage for CallCount {
         self.call();
         self.inner.work_card_places_of(scope, cards, at).await
     }
+    async fn work_cards_files_latest(
+        &self,
+        scope: &Scope,
+        cards: &[NodeId],
+        at: Snapshot,
+    ) -> Result<Vec<(NodeId, Option<Snapshot>)>, StorageError> {
+        self.call();
+        self.inner.work_cards_files_latest(scope, cards, at).await
+    }
     fn work_pending_request_ids(
         &self,
         scope: Scope,
@@ -294,6 +314,16 @@ impl Storage for CallCount {
         self.call();
         self.streams.fetch_add(1, Ordering::SeqCst);
         self.inner.nodes_by_ids_at(scope, ids, at)
+    }
+    fn node_versions_by_ids_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        self.call();
+        self.streams.fetch_add(1, Ordering::SeqCst);
+        self.inner.node_versions_by_ids_at(scope, ids, at)
     }
     fn edges_by_ids_at(
         &self,
@@ -1073,6 +1103,106 @@ async fn the_mark_moves_on_every_change_and_only_then() {
     assert_eq!(mark().await, last, "reading moves nothing");
 }
 
+#[tokio::test]
+async fn selected_card_dispatches_do_not_grow_with_unrelated_ordinary_threads() {
+    use crate::work_board::{kanban_card, kanban_card_now};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (work, spy) = counted_work(dir.path()).await;
+    let settings = seeded_settings().await;
+    let columns = hylla_work::DeclaredColumns::new(["todo"]).unwrap();
+    let selected = work
+        .create_card(
+            hylla_work::NewCard {
+                key: "selected-scaling".into(),
+                author: author("orchestrator"),
+                title: "Selected card".into(),
+                column: "todo".into(),
+                body: "Selected body".into(),
+                to: Vec::new(),
+            },
+            &columns,
+        )
+        .await
+        .unwrap();
+    work.create(
+        node(WorkNodeKind::Comment, "selected-comment", "Selected thread"),
+        &[(WorkEdgeKind::On, selected.id.clone())],
+    )
+    .await
+    .unwrap();
+    let mut baseline = None;
+    let mut seeded = 0;
+    for unrelated in [0, 8, 64] {
+        for index in seeded..unrelated {
+            let card = work
+                .create_card(
+                    hylla_work::NewCard {
+                        key: format!("unrelated-scaling-{index}"),
+                        author: author("orchestrator"),
+                        title: format!("Unrelated {index}"),
+                        column: "todo".into(),
+                        body: "Unrelated body".into(),
+                        to: Vec::new(),
+                    },
+                    &columns,
+                )
+                .await
+                .unwrap();
+            for comment in 0..3 {
+                work.create(
+                    node(
+                        WorkNodeKind::Comment,
+                        &format!("unrelated-scaling-{index}-{comment}"),
+                        "Unrelated thread",
+                    ),
+                    &[(WorkEdgeKind::On, card.id.clone())],
+                )
+                .await
+                .unwrap();
+            }
+        }
+        seeded = unrelated;
+        spy.take();
+        let stored = kanban_card(&work, selected.id.as_str()).await.unwrap();
+        let stored_cost = spy.take();
+        let current = kanban_card_now(&work, &settings, selected.id.as_str())
+            .await
+            .unwrap();
+        let current_cost = spy.take();
+        assert_eq!(stored.free_card, current.free_card);
+        let mut card = stored.free_card.unwrap();
+        assert_eq!(card.position, Some(unrelated));
+        // New cards precede this card; compare its unchanged content separately.
+        card.position = None;
+        assert_eq!(card.id, selected.id.as_str());
+        assert_eq!(card.body, "Selected body");
+        assert_eq!(card.comments.len(), 1);
+        assert!(stored_cost.0 > 0 && stored_cost.1 > 0);
+        assert!(current_cost.0 > 0 && current_cost.1 > 0);
+        eprintln!(
+            "CARD_DISPATCH unrelated_cards={unrelated} unrelated_comments={} stored={stored_cost:?} current={current_cost:?}; instrumented Storage calls/streams, not SQL/VM or settings calls",
+            unrelated * 3
+        );
+        if let Some((expected_card, expected_stored, expected_current)) = &baseline {
+            assert_eq!(
+                &card, expected_card,
+                "unrelated threads do not change the card"
+            );
+            assert_eq!(
+                &stored_cost, expected_stored,
+                "stored read dispatch amplification"
+            );
+            assert_eq!(
+                &current_cost, expected_current,
+                "current read dispatch amplification"
+            );
+        } else {
+            baseline = Some((card, stored_cost, current_cost));
+        }
+    }
+}
+
 /// One card reads as the board shows it, for a free card and a run's card;
 /// an archived card reads flagged `archived`; a deleted or never-made card
 /// reads as not on the board; the id of another kind of node is refused by
@@ -1084,17 +1214,36 @@ async fn one_card_reads_as_the_board_shows_it() {
     let (work, spy) = counted_work(dir.path()).await;
     seed_board(&work, 60, dir.path()).await;
     let settings = seeded_settings().await;
+    let revised_id = work.id_for(WorkNodeKind::Card, "card-0").unwrap();
+    let original = work.node(&revised_id).await.unwrap();
+    work.revise(&original, author("different-editor"), "Revised body")
+        .await
+        .unwrap();
     let board = kanban_board(&work, &settings, None).await.unwrap();
+    let revised = board
+        .free_cards
+        .iter()
+        .find(|card| card.id == revised_id.as_str())
+        .unwrap();
+    assert_eq!(revised.author, original.author.as_str());
+    assert_eq!(revised.sent_at, original.sent_at);
+    assert_eq!(revised.body, "Revised body");
+    let opened = crate::work_board::kanban_card_now(&work, &settings, revised_id.as_str())
+        .await
+        .unwrap();
+    assert_eq!(opened.free_card.as_ref(), Some(revised));
 
     for free in board.free_cards.iter().step_by(7) {
         spy.take();
         let read = kanban_card(&work, &free.id).await.unwrap();
         assert_eq!(read.free_card.as_ref(), Some(free));
         assert_eq!(read.card, None);
-        assert_eq!(
-            spy.take(),
-            (4, 3),
-            "one card costs one view, not one per row"
+        // Targeted reads trade broad streams for thread-local queries. The real
+        // big-board payload budget lives in tests/board_read_cost.rs.
+        eprintln!(
+            "selected card {} storage calls/drains: {:?}",
+            free.id,
+            spy.take()
         );
     }
     let step = &board.cards[0];

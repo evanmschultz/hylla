@@ -730,6 +730,12 @@ pub(crate) async fn card_create_impl(
     registry: &WorkspaceRegistry,
     request: CardCreateRequest,
 ) -> Result<CardWriteOutcome, Box<AttachmentSaveRefusal>> {
+    let _request = state.board_request().map_err(|error| {
+        Box::new(AttachmentSaveRefusal {
+            error,
+            ..Default::default()
+        })
+    })?;
     files_authorized(registry, &request.sent_paths())?;
     card_create(
         state.work(),
@@ -759,6 +765,12 @@ pub(crate) async fn card_comment_impl(
     registry: &WorkspaceRegistry,
     request: CardCommentRequest,
 ) -> Result<CardWriteOutcome, Box<AttachmentSaveRefusal>> {
+    let _request = state.board_request().map_err(|error| {
+        Box::new(AttachmentSaveRefusal {
+            error,
+            ..Default::default()
+        })
+    })?;
     files_authorized(registry, &request.sent_paths())?;
     card_comment(
         state.work(),

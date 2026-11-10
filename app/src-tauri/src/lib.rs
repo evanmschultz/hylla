@@ -2229,9 +2229,8 @@ fn app_context() -> tauri::Context<tauri::Wry> {
 
 /// `HYLLA_LANE__DEV_URL`: where a dev build loads its front end from.
 ///
-/// A dev build embeds no front end, so one shared build per main commit can serve
-/// every front-end-only lane, each pointing it at its own server: those lanes
-/// compile no Rust (DL-591 item 3). A build that embeds its front end
+/// A dev build embeds no front end, so a shared binary can load each test's own
+/// server without recompiling Rust. A build that embeds its front end
 /// (`custom-protocol`, every shipped one) never reads it.
 const LANE_DEV_URL_KEY: &str = "lane.dev_url";
 
@@ -2279,7 +2278,10 @@ fn show_windowless(text: String) -> ! {
     match built {
         Ok(mut app) => {
             focus::hold_at_launch(&mut app, &identifier);
-            app.run(|app, event| {
+            app.run(move |app, event| {
+                if let tauri::RunEvent::Ready = event {
+                    focus::observe_ready(&identifier);
+                }
                 if let tauri::RunEvent::Exit = event {
                     exit_refused(app);
                 }
@@ -2293,6 +2295,8 @@ fn show_windowless(text: String) -> ! {
 /// Set once a launch is refused inside setup: the window teardown's exit
 /// request then waits for the dialog, and the process ends with status 1.
 static LAUNCH_REFUSED: AtomicBool = AtomicBool::new(false);
+static BOARD_SHUTDOWN_STARTED: AtomicBool = AtomicBool::new(false);
+static BOARD_SHUTDOWN_FINISHED: AtomicBool = AtomicBool::new(false);
 
 /// The runtime drops `AppHandle::exit`'s code and ends with 0, and a Dock or
 /// Cmd-Q quit ends the process from `applicationWillTerminate` without ever
@@ -2629,13 +2633,31 @@ pub fn run() {
             refuse_launch(&format!("Hylla could not start: {e}"), STARTUP_REFUSAL_FILE)
         });
     focus::hold_at_launch(&mut app, &identifier);
-    app.run(|app, event| {
+    app.run(move |app, event| {
+        if let tauri::RunEvent::Ready = event {
+            focus::observe_ready(&identifier);
+        }
         // Servers exit on stdin EOF, but destructors are not guaranteed
         // on process exit; kill explicitly.
         match event {
             tauri::RunEvent::ExitRequested {
                 code: None, api, ..
             } if LAUNCH_REFUSED.load(Ordering::SeqCst) => api.prevent_exit(),
+            tauri::RunEvent::ExitRequested { api, code, .. }
+                if !BOARD_SHUTDOWN_FINISHED.load(Ordering::SeqCst) =>
+            {
+                api.prevent_exit();
+                if !BOARD_SHUTDOWN_STARTED.swap(true, Ordering::SeqCst) {
+                    let app = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        if let Some(state) = app.try_state::<hylla::HyllaState>() {
+                            state.stop_board_write_embeddings().await;
+                        }
+                        BOARD_SHUTDOWN_FINISHED.store(true, Ordering::SeqCst);
+                        app.exit(code.unwrap_or(0));
+                    });
+                }
+            }
             tauri::RunEvent::Exit => {
                 // After the window-state plugin saved what it saw: this
                 // callback runs after every plugin's.
@@ -2867,7 +2889,9 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         settings_cmds::hylla_kanban_board_since,
         settings_cmds::hylla_kanban_archived,
         settings_cmds::hylla_board_sync_settings,
+        settings_cmds::hylla_board_columns,
         settings_cmds::hylla_board_search,
+        settings_cmds::hylla_board_search_offer,
         settings_cmds::hylla_board_search_retry,
         settings_cmds::hylla_board_search_settings_get,
         settings_cmds::hylla_board_search_settings_set,

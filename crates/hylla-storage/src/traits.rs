@@ -2838,6 +2838,23 @@ pub trait Storage: Send + Sync {
         Err(StorageError::WorkBoardReadUnsupported)
     }
 
+    /// The newest opening, at one pin, of a file edge hung on each card, on an entry of
+    /// its thread or on an answer to one of its questions: one number per card, so a
+    /// poll learns what changed without mapping any edge. `None` when none hangs there.
+    /// One entry per requested card, in request order. A read receipt is not counted: it
+    /// records who read, not a change to the card.
+    ///
+    /// # Errors
+    /// Storage failure or an adapter without the work board read.
+    async fn work_cards_files_latest(
+        &self,
+        _scope: &Scope,
+        _cards: &[NodeId],
+        _at: Snapshot,
+    ) -> Result<Vec<(NodeId, Option<Snapshot>)>, StorageError> {
+        Err(StorageError::WorkBoardReadUnsupported)
+    }
+
     /// Reads one identity at a temporal pin without hydrating unrelated payloads.
     ///
     /// # Errors
@@ -2861,8 +2878,39 @@ pub trait Storage: Send + Sync {
         Err(StorageError::NodeIdentityReadUnsupported)
     }
 
+    /// The committed row of `kind` opened earliest at or before `at`, closed rows
+    /// included, ties broken by id; `None` when there is none. It is the first
+    /// version of its node, and no later write can open an earlier one, so it
+    /// names what a scope held first without reading any node's history.
+    ///
+    /// # Errors
+    /// A malformed row, storage failure, or an unsupported adapter.
+    async fn first_opened_node_at(
+        &self,
+        _scope: &Scope,
+        _kind: &str,
+        _at: Snapshot,
+    ) -> Result<Option<Node>, StorageError> {
+        Err(StorageError::NodeIdentityReadUnsupported)
+    }
+
     /// Streams pinned identities as a set; absent identities are omitted.
     fn nodes_by_ids_at(
+        &self,
+        _scope: &Scope,
+        _ids: &[NodeId],
+        _at: Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        Box::pin(futures::stream::once(async {
+            Err(StorageError::NodeIdentityReadUnsupported)
+        }))
+    }
+
+    /// Streams every committed version of `ids` opened at or before `at`, closed or
+    /// open, in id then `version_start` order; absent identities are omitted. This is
+    /// the read for what became of a few named nodes, which never pays for the rest of
+    /// the history.
+    fn node_versions_by_ids_at(
         &self,
         _scope: &Scope,
         _ids: &[NodeId],
@@ -3023,6 +3071,18 @@ pub trait Storage: Send + Sync {
         Err(StorageError::WorkReceiptProjectionUnsupported)
     }
 
+    /// Commits a Work forward CAS, addressed metadata and embedding intent atomically.
+    /// An adapter without durable admission must refuse before writing the item.
+    async fn apply_work_embedding_forward(
+        &self,
+        _cs: ChangeSet,
+        _expect: CasExpectation,
+        _routes: &[WorkAddressedRoute],
+        _declaration: &crate::WorkEmbeddingDeclarationId,
+    ) -> Result<ApplyReport, StorageError> {
+        Err(StorageError::WorkEmbeddingJobUnsupported)
+    }
+
     /// Reads the addressed-metadata source generation and readiness.
     async fn work_addressed_projection_state(
         &self,
@@ -3075,6 +3135,32 @@ pub trait Storage: Send + Sync {
         Box::pin(futures::StreamExt::map(self.nodes(q), |r| {
             r.map(|n| n.core.id)
         }))
+    }
+
+    /// Streams every open row of `scope` whose id starts with `prefix`, in id
+    /// order, with the same cursor-drained no-cap contract as [`Storage::nodes`].
+    ///
+    /// An id can say what its row is, and no index leads with a row's kind, so
+    /// asking by id is how a small kind is read on a large graph without paying
+    /// for the graph.
+    ///
+    /// The DEFAULT filters a whole-scope drain, so every adapter answers
+    /// truthfully by construction. An adapter that can seek the id range
+    /// overrides this; the override owes the same rows, which the shared
+    /// contract suite holds it to.
+    fn open_nodes_with_id_prefix(
+        &self,
+        scope: &Scope,
+        prefix: &str,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        let prefix = prefix.to_owned();
+        Box::pin(futures::TryStreamExt::try_filter(
+            self.nodes(NodeQuery {
+                scope: Some(scope.clone()),
+                ..NodeQuery::default()
+            }),
+            move |node| std::future::ready(node.core.id.as_str().starts_with(prefix.as_str())),
+        ))
     }
 
     /// Reads one bounded page of nodes matching `q`.

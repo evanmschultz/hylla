@@ -199,14 +199,8 @@ async fn project_unprojected_runs(
         .collect();
     let author = Author::new(PROJECTION_AUTHOR)?;
     for run in &fresh {
-        let mut projection = WorkProjection::new(
-            WorkGraph::from_storage(work.storage().clone())
-                .await?
-                .with_lock_policy(work.lock_policy()),
-            settings.clone(),
-            author.clone(),
-            run.clone(),
-        );
+        let mut projection =
+            WorkProjection::new(work.clone(), settings.clone(), author.clone(), run.clone());
         // `apply` ignores every other run's events.
         for event in &logged.items {
             projection.apply(event).await?;
@@ -228,7 +222,9 @@ async fn project_logged_runs(cascade: &Cascade) -> Result<(), BoxError> {
         .into());
     }
     let settings = open_settings(dirs.as_ref(), cascade).await?;
-    let work = open_work(dirs.as_ref(), cascade).await?;
+    let work = open_work(dirs.as_ref(), cascade)
+        .await?
+        .with_board_write_embeddings(settings.clone(), cascade.clone())?;
     let capacity = hylla_config::resolve_workflow_run_bounds(cascade)?
         .emitter_capacity
         .value;
@@ -657,6 +653,8 @@ async fn seed_shipped(settings: &SettingsDb) -> Result<(), BoxError> {
     settings.seed_default_board_sync().await?;
     // Insert-if-absent: how long a session stays in the recipient picker.
     settings.seed_default_board_sessions().await?;
+    // Insert-if-absent: without it a person's move hands no agent its work.
+    settings.seed_default_board_queue().await?;
     Ok(())
 }
 
@@ -790,7 +788,8 @@ async fn main() -> Result<(), BoxError> {
     // Every item written through this host stores its writer's id.
     let work = open_work(dirs.as_ref(), &cascade)
         .await?
-        .with_author_ids(settings.clone());
+        .with_author_ids(settings.clone())
+        .with_board_write_embeddings(settings.clone(), cascade.clone())?;
     if let Some(path) = board_seed::seed_board_arg()? {
         board_seed::seed_board(&work, &settings, &path).await?;
     }
@@ -843,6 +842,7 @@ async fn main() -> Result<(), BoxError> {
                 .without_workflow_start(format!("{why} for a run to start in"))
         }
     };
+    let owner = state.clone();
     let app = hylla_fe_api::router::router(state)
         // TERMINAL call: a layer covers only what was registered before it, so
         // anything chained after this line would escape the gate.
@@ -853,8 +853,38 @@ async fn main() -> Result<(), BoxError> {
 
     tracing::info!(%addr, "hylla-fe-api devserver listening");
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    axum::serve(listener, app).await?;
-    Ok(())
+    // Install before serving so a signal-registration failure cannot strand live owners.
+    #[cfg(unix)]
+    let shutdown = {
+        let mut interrupt =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
+        let mut terminate =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+        async move {
+            tokio::select! {
+                _ = interrupt.recv() => {},
+                _ = terminate.recv() => {},
+            }
+        }
+    };
+    #[cfg(not(unix))]
+    let shutdown = async {
+        if let Err(error) = tokio::signal::ctrl_c().await {
+            tracing::error!(%error, "shutdown signal handler failed; draining HTTP requests");
+        }
+    };
+    let served = axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown)
+        .await;
+    let stopped = owner.stop_board_write_embeddings().await;
+    match (served, stopped) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(error), Ok(())) => Err(error.into()),
+        (served, Err(failures)) => Err(format!(
+            "HTTP server outcome: {served:?}; board embedding shutdown failures: {failures:?}"
+        )
+        .into()),
+    }
 }
 
 #[cfg(test)]
@@ -865,6 +895,68 @@ mod tests {
 
     use super::*;
     use hylla_fe_api::SearchRequest;
+
+    #[tokio::test]
+    async fn http_shutdown_drains_an_admitted_request_before_returning() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("address");
+        let admitted = Arc::new(tokio::sync::Semaphore::new(0));
+        let release = Arc::new(tokio::sync::Semaphore::new(0));
+        let route = axum::Router::new().route(
+            "/",
+            axum::routing::get({
+                let admitted = admitted.clone();
+                let release = release.clone();
+                move || {
+                    let admitted = admitted.clone();
+                    let release = release.clone();
+                    async move {
+                        admitted.add_permits(1);
+                        release.acquire().await.expect("release").forget();
+                        "saved"
+                    }
+                }
+            }),
+        );
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let mut server = tokio::spawn(async move {
+            axum::serve(listener, route)
+                .with_graceful_shutdown(async {
+                    stopped.await.expect("shutdown signal");
+                })
+                .await
+                .expect("serve");
+        });
+        let mut client = tokio::net::TcpStream::connect(addr).await.expect("connect");
+        client
+            .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await
+            .expect("request");
+        admitted.acquire().await.expect("handler admitted").forget();
+        stop.send(()).expect("stop accepting");
+        assert!(
+            futures::poll!(&mut server).is_pending(),
+            "held request keeps host alive"
+        );
+        release.add_permits(1);
+        let mut response = String::new();
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            client
+                .read_to_string(&mut response)
+                .await
+                .expect("response");
+            server.await.expect("server joined");
+        })
+        .await
+        .expect("shutdown completes after request");
+        assert!(
+            response.ends_with("saved"),
+            "accepted response is not abandoned: {response}"
+        );
+    }
     use hylla_model::{Page, Scope, SearchHit};
 
     /// Formatted subscriber output, readable after the subscriber is done with it.
@@ -891,6 +983,29 @@ mod tests {
         fn make_writer(&self) -> Self::Writer {
             self.clone()
         }
+    }
+
+    /// This host declares the board's queue as it declares its sessions, so a person's
+    /// move here hands work over as it does on every other host, and a person's own
+    /// declaration outlives a restart. The control is a store this host never seeded.
+    #[tokio::test]
+    async fn the_startup_seed_declares_the_boards_sessions_and_queue() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        assert_eq!(settings.board_queue().await.expect("read"), None, "control");
+        seed_shipped(&settings).await.expect("first start");
+        assert!(settings.board_sessions().await.expect("read").is_some());
+        let mut queue = settings
+            .board_queue()
+            .await
+            .expect("read")
+            .expect("declared");
+        queue.quiet_seconds += 60;
+        settings
+            .setting_set("board.queue", &serde_json::to_value(&queue).expect("json"))
+            .await
+            .expect("the person's edit");
+        seed_shipped(&settings).await.expect("restart");
+        assert_eq!(settings.board_queue().await.expect("read"), Some(queue));
     }
 
     /// A restart over a kept language-server edit and a kept route edit names both at WARN,

@@ -569,7 +569,7 @@ async fn at_start_a_recorded_decision_without_its_answer_is_finished_once() {
         hylla_work::settings_request::finish_decided(&w.work, &w.settings, &who("developer"))
             .await
             .expect("finish");
-    assert_eq!(finished, vec![question.id.clone()]);
+    assert_eq!(finished.answered, vec![question.id.clone()]);
     let done = hylla_work::settings_request::decided_column(&w.settings)
         .await
         .expect("declared");
@@ -598,7 +598,7 @@ async fn at_start_a_recorded_decision_without_its_answer_is_finished_once() {
         hylla_work::settings_request::finish_decided(&w.work, &w.settings, &who("developer"))
             .await
             .expect("finish again");
-    assert!(again.is_empty(), "{again:?}");
+    assert!(again.answered.is_empty(), "{again:?}");
 }
 
 /// A decision `settings.db` holds whose answer the board's rows lack reads,
@@ -1309,7 +1309,7 @@ async fn a_delayed_settings_answer_preserves_explicit_question_words() {
     );
     assert_eq!(
         before
-            .card_question_words(&question, &card.id)
+            .card_question_words(&hylla_work::Sight::person(), &question, &card.id)
             .await
             .unwrap(),
         (question.title.clone(), question.body.clone())
@@ -1321,7 +1321,7 @@ async fn a_delayed_settings_answer_preserves_explicit_question_words() {
     assert_ne!(after.node(&card.id).unwrap().body, edited.body);
     assert_eq!(
         after
-            .card_question_words(&question, &card.id)
+            .card_question_words(&hylla_work::Sight::person(), &question, &card.id)
             .await
             .unwrap(),
         (question.title.clone(), question.body.clone())
@@ -1397,7 +1397,7 @@ async fn automatic_provenance_on_a_delayed_settings_answer_pins_before_settlemen
     let before = w.work.head().await.unwrap();
     assert_eq!(
         before
-            .card_question_words(&question, &card.id)
+            .card_question_words(&hylla_work::Sight::person(), &question, &card.id)
             .await
             .unwrap(),
         (edited.title.clone(), edited.body.clone())
@@ -1409,11 +1409,236 @@ async fn automatic_provenance_on_a_delayed_settings_answer_pins_before_settlemen
     assert_ne!(after.node(&card.id).unwrap().body, edited.body);
     assert_eq!(
         after
-            .card_question_words(&question, &card.id)
+            .card_question_words(&hylla_work::Sight::person(), &question, &card.id)
             .await
             .unwrap(),
         (edited.title.clone(), edited.body.clone())
     );
+}
+
+/// One agent's work on its own card, in a column work is handed out from, held
+/// by `blocker`.
+async fn held_work(
+    w: &World,
+    key: &str,
+    agent: &str,
+    blocker: &hylla_model::NodeId,
+) -> hylla_work::Assignment {
+    let declared = hylla_work::board_columns(&w.settings)
+        .await
+        .expect("columns")
+        .declared()
+        .expect("declared");
+    let on = w
+        .work
+        .create_card(
+            NewCard {
+                key: key.to_owned(),
+                author: who("orch"),
+                title: key.to_owned(),
+                column: "ready".to_owned(),
+                body: "work".to_owned(),
+                to: Vec::new(),
+            },
+            &declared,
+        )
+        .await
+        .expect("card");
+    let queue = w
+        .settings
+        .board_queue()
+        .await
+        .expect("read")
+        .expect("declared");
+    let names = w.settings.board_names().await.expect("names");
+    let sight = hylla_work::Sight::new(hylla_work::Reader::Agent, Default::default());
+    let row = w
+        .work
+        .assignment_set(
+            hylla_work::AssignmentSet {
+                card: on.id,
+                duty: None,
+                owner: Some("orch".to_owned()),
+                assignee: Some(agent.to_owned()),
+                rank: Some(1),
+                state: "queued".to_owned(),
+                blocked_by: vec![blocker.clone()],
+                scope: "the scope".to_owned(),
+                author: who("orch"),
+            },
+            None,
+            hylla_work::QueueRules {
+                queue: &queue,
+                sight: &sight,
+                names: &names,
+            },
+            &[agent.to_owned()],
+            &w.limits,
+        )
+        .await
+        .expect("assigned");
+    assert!(row.record.offer.is_none(), "held: {row:?}");
+    row
+}
+
+async fn offer_of(w: &World, row: &hylla_work::Assignment) -> Option<hylla_work::QueueOffer> {
+    w.work
+        .assignment(&row.record.card, None)
+        .await
+        .expect("read")
+        .expect("there")
+        .record
+        .offer
+}
+
+/// A decision answers its question and moves its card in one write, so it frees
+/// what either held, and the agent held is told: when `decide` writes the answer,
+/// and when the catch-up does after only `settings.db` recorded it.
+#[tokio::test]
+async fn a_decision_pushes_what_its_question_and_its_card_held() {
+    let w = world().await;
+    w.settings
+        .seed_default_board_queue()
+        .await
+        .expect("the queue");
+
+    let (card, question) = ask_on_the_board(&w, "now").await;
+    let on_question = held_work(&w, "on-question", "b-one", &question.id).await;
+    let on_card = held_work(&w, "on-card", "b-two", &card.id).await;
+    let decided = decide(
+        &w.work,
+        &w.settings,
+        &question.id,
+        &who("developer"),
+        SettingsDecision::Approve,
+        vec!["orch".to_owned()],
+    )
+    .await
+    .expect("decide");
+    assert_eq!(decided.queue_push_failed, None);
+    for row in [&on_question, &on_card] {
+        let offer = offer_of(&w, row).await.expect("pushed");
+        assert_eq!(offer.cause, hylla_settings::QueueTrigger::Released);
+    }
+
+    let (card, question) = ask_on_the_board(&w, "later").await;
+    let on_question = held_work(&w, "later-question", "b-three", &question.id).await;
+    let on_card = held_work(&w, "later-card", "b-four", &card.id).await;
+    hylla_work::settings_request::record(
+        &w.work,
+        &w.settings,
+        &question.id,
+        &who("developer"),
+        SettingsDecision::Deny { comment: None },
+        Some(vec!["orch".to_owned()]),
+    )
+    .await
+    .expect("recorded");
+    assert!(
+        offer_of(&w, &on_question).await.is_none(),
+        "not on the board yet"
+    );
+    hylla_work::settings_request::finish_decided(&w.work, &w.settings, &who("developer"))
+        .await
+        .expect("caught up");
+    for row in [&on_question, &on_card] {
+        assert!(offer_of(&w, row).await.is_some(), "pushed by the catch-up");
+    }
+}
+
+/// A bad row elsewhere fails the release of the question, which touches no work,
+/// and keeps nothing from the release of its card. The push still names the row.
+#[tokio::test]
+async fn a_bad_row_elsewhere_keeps_no_decision_from_its_card() {
+    let w = world().await;
+    w.settings
+        .seed_default_board_queue()
+        .await
+        .expect("the queue");
+    let (card, question) = ask_on_the_board(&w, "beside-a-bad-row").await;
+    let on_card = held_work(&w, "beside-on-card", "b-two", &card.id).await;
+    let bad = held_work(&w, "bad-elsewhere", "b-three", &card.id).await;
+    let plain = rusqlite::Connection::open(&w.work_db).expect("plain connection");
+    let changed = plain
+        .execute(
+            "UPDATE nodes SET content = json_remove(content, '$.assignment.at') \
+             WHERE node_id = ?1 AND version_end IS NULL",
+            [bad.id.as_str()],
+        )
+        .expect("write the row");
+    assert_eq!(changed, 1);
+
+    let decided = decide(
+        &w.work,
+        &w.settings,
+        &question.id,
+        &who("developer"),
+        SettingsDecision::Approve,
+        vec!["orch".to_owned()],
+    )
+    .await
+    .expect("the decision stands");
+    let said = decided.queue_push_failed.expect("it says so");
+    assert!(said.contains(bad.id.as_str()), "{said}");
+    assert!(
+        offer_of(&w, &on_card).await.is_some(),
+        "the card's release ran"
+    );
+}
+
+/// A push that fails after a decision lands leaves the decision standing, and
+/// says so.
+#[tokio::test]
+async fn a_decisions_failed_push_says_so() {
+    let w = world().await;
+    let (_, question) = ask_on_the_board(&w, "bad-queue").await;
+    w.settings
+        .setting_set("board.queue", &serde_json::json!({"states": "not a list"}))
+        .await
+        .expect("write the row");
+    let decided = decide(
+        &w.work,
+        &w.settings,
+        &question.id,
+        &who("developer"),
+        SettingsDecision::Deny { comment: None },
+        vec!["orch".to_owned()],
+    )
+    .await
+    .expect("the decision stands");
+    assert!(decided.queue_push_failed.is_some(), "{decided:?}");
+}
+
+/// The catch-up's answer lands whatever its push does, so the push's failure is
+/// said as that and never as a failure to answer.
+#[tokio::test]
+async fn a_catch_ups_failed_push_keeps_its_answer_and_says_so() {
+    let w = world().await;
+    let (_, question) = ask_on_the_board(&w, "bad-queue-later").await;
+    let recorded = hylla_work::settings_request::record(
+        &w.work,
+        &w.settings,
+        &question.id,
+        &who("developer"),
+        SettingsDecision::Deny { comment: None },
+        Some(vec!["orch".to_owned()]),
+    )
+    .await
+    .expect("recorded");
+    w.settings
+        .setting_set("board.queue", &serde_json::json!({"states": "not a list"}))
+        .await
+        .expect("write the row");
+    let finished =
+        hylla_work::settings_request::finish_decided(&w.work, &w.settings, &who("developer"))
+            .await
+            .expect("the answer lands");
+    assert_eq!(finished.answered, vec![question.id.clone()]);
+    assert!(finished.queue_push_failed.is_some(), "{finished:?}");
+    w.work
+        .node(&recorded.answer_id)
+        .await
+        .expect("the answer stands");
 }
 
 /// DL-561: once decided, the request no longer waits on the person, so its
@@ -1812,7 +2037,7 @@ async fn a_board_write_that_fails_after_the_decision_says_so_and_is_finished_lat
         hylla_work::settings_request::finish_decided(&w.work, &w.settings, &who("developer"))
             .await
             .expect("finish");
-    assert_eq!(finished, vec![question.id.clone()]);
+    assert_eq!(finished.answered, vec![question.id.clone()]);
     let done = hylla_work::settings_request::decided_column(&w.settings)
         .await
         .expect("declared");
@@ -1899,7 +2124,7 @@ async fn recording_a_decision_never_waits_on_work_db_and_the_finisher_writes_it_
         hylla_work::settings_request::finish_decided(&w.work, &w.settings, &who("developer"))
             .await
             .expect("finish");
-    assert_eq!(finished, vec![question.id.clone()]);
+    assert_eq!(finished.answered, vec![question.id.clone()]);
     let answer = w.work.node(&recorded.answer_id).await.expect("the answer");
     assert_eq!(
         answer.to,
@@ -1983,7 +2208,7 @@ async fn a_recorded_pick_survives_a_restart_and_no_pick_reaches_the_asker_and_th
         hylla_work::settings_request::finish_decided(&after, &settings_after, &developer)
             .await
             .expect("finish after the restart");
-    assert_eq!(finished.len(), 2, "{finished:?}");
+    assert_eq!(finished.answered.len(), 2, "{finished:?}");
     assert_eq!(
         after
             .node(&picked.answer_id)

@@ -930,12 +930,22 @@ export interface HyllaClient {
   /** How a board view keeps up, as the desktop's `board.sync` declares it. */
   boardSyncSettings(): Promise<BoardSyncDecl>;
   /**
+   * The declared columns in declared order, read from settings alone and
+   * never from the board; `order` is always empty.
+   */
+  boardColumns(): Promise<KanbanColumn[]>;
+  /**
    * The one board search the MCP runs too: words matched by keyword, or by
    * meaning while board embeddings are on, over every card's text and its
    * comments, questions and answers. `modes` says what this host offers now;
    * a mode it does not offer is refused naming the `board.search` setting.
    */
   boardSearch(request: BoardSearchRequest): Promise<BoardSearchAnswer>;
+  /**
+   * The modes a search would offer now, equal to a search answer's `modes`,
+   * read from settings alone and never from the board.
+   */
+  boardSearchOffer(): Promise<Pick<BoardSearchAnswer, "modes">>;
   /**
    * The person's "Try again" after search by meaning failed to get ready.
    * Resolves at once; the next search says how the try went.
@@ -1848,6 +1858,18 @@ class HyllaTransportClient implements HyllaClient {
     );
   }
 
+  // Settings asks this when a section needs only the column names, so that
+  // opening it never costs a whole-board read.
+  async boardColumns(): Promise<KanbanColumn[]> {
+    const t = this.transport;
+    return expectList<KanbanColumn>(
+      "the board's declared columns",
+      await (t.kind === "tauri"
+        ? tauriInvoke<unknown>("hylla_board_columns")
+        : httpRequest<unknown>(t.baseUrl, "/board_columns")),
+    );
+  }
+
   // A refusal carries the desktop's words as the message and its typed kind
   // on `body`, on either leg (`boardSearchWords`).
   async boardSearch(request: BoardSearchRequest): Promise<BoardSearchAnswer> {
@@ -1859,6 +1881,24 @@ class HyllaTransportClient implements HyllaClient {
           : httpRequest(t.baseUrl, "/board_search", { body: request }),
       ),
     );
+  }
+
+  // The modes a search would offer, read from settings alone: the finder asks
+  // this on every focus, so it must never cost a board read.
+  async boardSearchOffer(): Promise<Pick<BoardSearchAnswer, "modes">> {
+    const t = this.transport;
+    const raw = await refusedInWords(() =>
+      t.kind === "tauri"
+        ? tauriInvoke<unknown>("hylla_board_search_offer")
+        : httpRequest<unknown>(t.baseUrl, "/board_search_offer"),
+    );
+    const offer = raw as Partial<BoardSearchAnswer> | null;
+    return {
+      modes: expectList<BoardSearchAnswer["modes"][number]>(
+        "the board search's offered modes",
+        offer?.modes,
+      ),
+    };
   }
 
   async boardSearchRetry(): Promise<void> {

@@ -16,6 +16,12 @@ apns_key_path_env_var = "HYLLA_APNS_KEY_PATH"
 [board.channel]
 poll_interval_ms = 2000
 
+[board.write_embeddings]
+concurrency = 2
+timeout_ms = 15000
+batch_items = 64
+retry_interval_ms = 1000
+
 [doc]
 pdfium_lib_path = "@ROOT@/pdfium/lib"
 
@@ -60,6 +66,10 @@ upstream_probe_ms = 15000
 
 [storage]
 db_path = "@ROOT@/corpus/hylla.db"
+
+[storage.admission]
+wait_ms = 5000
+retry_ms = 50
 
 [storage.write]
 busy_timeout_ms = 4000

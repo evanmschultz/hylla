@@ -115,7 +115,8 @@ async fn receipts(work: &WorkGraph, item: &NodeId) -> Result<Vec<KanbanReceipt>,
         .collect())
 }
 
-/// `item`'s own version and every file and receipt hung on it, node by node.
+/// `item`'s own version and every file hung on it, node by node. A receipt
+/// records who read, so it never touches what it is on.
 async fn own_touched(
     work: &WorkGraph,
     scope: &Scope,
@@ -123,10 +124,8 @@ async fn own_touched(
     at: Snapshot,
 ) -> Result<Snapshot, KanbanBoardError> {
     let mut latest = at;
-    for kind in [WorkEdgeKind::AttachedTo, WorkEdgeKind::ReceiptOf] {
-        for source in incoming(work, scope, item, kind).await? {
-            latest = latest.max(work.node_version(&source).await?.window.version_start);
-        }
+    for source in incoming(work, scope, item, WorkEdgeKind::AttachedTo).await? {
+        latest = latest.max(work.node_version(&source).await?.window.version_start);
     }
     Ok(latest)
 }

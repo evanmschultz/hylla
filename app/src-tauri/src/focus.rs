@@ -220,8 +220,8 @@ pub trait Activation {
     /// The policy, applied at once. Only once the launch has finished.
     ///
     /// # Errors
-    /// The runtime could not be told.
-    fn policy_now(&self, policy: Policy) -> tauri::Result<()>;
+    /// The runtime could not be told, or AppKit refused the policy.
+    fn policy_now(&self, policy: Policy) -> Result<(), ReleaseError>;
     /// What AppKit itself reports of the app now.
     ///
     /// # Errors
@@ -264,6 +264,8 @@ pub fn read_back_line(identifier: &str, read: &ReadBack) -> String {
 pub enum ReleaseError {
     /// The runtime could not be told.
     Runtime(tauri::Error),
+    /// The native call could not be made, or AppKit returned NO.
+    Native(String),
     /// AppKit could not be read, or read back something other than a regular
     /// app with a main menu.
     NotRegular(String),
@@ -273,7 +275,7 @@ impl std::fmt::Display for ReleaseError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Runtime(e) => write!(f, "the activation policy was not set: {e}"),
-            Self::NotRegular(why) => write!(f, "{why}"),
+            Self::Native(why) | Self::NotRegular(why) => write!(f, "{why}"),
         }
     }
 }
@@ -282,7 +284,7 @@ impl std::error::Error for ReleaseError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Runtime(e) => Some(e),
-            Self::NotRegular(_) => None,
+            Self::Native(_) | Self::NotRegular(_) => None,
         }
     }
 }
@@ -291,18 +293,20 @@ impl<R: tauri::Runtime> Activation for tauri::App<R> {
     fn policy_at_launch(&mut self, policy: Policy) {
         #[cfg(target_os = "macos")]
         {
-            appkit_policy_now(policy);
+            if let Err(e) = appkit_policy_now(policy, "hold-before-run") {
+                log::error!("focus: {e}");
+            }
             self.set_activation_policy(macos_policy(policy));
         }
         #[cfg(not(target_os = "macos"))]
         let _ = policy; // WHY: only macOS activates an app as its launch finishes.
     }
-    fn policy_now(&self, policy: Policy) -> tauri::Result<()> {
+    fn policy_now(&self, policy: Policy) -> Result<(), ReleaseError> {
         #[cfg(target_os = "macos")]
         {
-            use tauri::Manager as _;
-            self.app_handle()
-                .set_activation_policy(macos_policy(policy))
+            // Tao's runtime setter only calls this native setter and discards
+            // its BOOL. One call here keeps rejection distinct from readback.
+            appkit_policy_now(policy, "release-in-setup")
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -351,37 +355,77 @@ fn appkit_read_back() -> Result<ReadBack, String> {
     }
 }
 
-/// Sets `policy` on AppKit's application at once. Before the event loop runs,
-/// tao only records a policy and applies it in `applicationDidFinishLaunching`,
-/// after AppKit's own launch has already asked to bring the app in front (seen
-/// in WindowServer's log before the launch signals ready). Set here, AppKit
-/// finishes the launch with the app already held.
+/// AppKit's BOOL distinguishes a rejected request from an accepted request
+/// whose state is wrong later. A second setter call would hide that distinction.
 #[cfg(target_os = "macos")]
-fn appkit_policy_now(policy: Policy) {
+fn appkit_policy_now(policy: Policy, position: &str) -> Result<(), ReleaseError> {
     use objc2::runtime::{AnyClass, AnyObject, Bool};
     use objc2::{msg_send, MainThreadMarker};
-    // NSApplicationActivationPolicy's raw values.
+    let main_thread = MainThreadMarker::new().is_some();
+    eprintln!(
+        "focus: native-policy position={position} requested={policy:?} main_thread={main_thread} thread={:?} before={:?}",
+        std::thread::current().id(),
+        appkit_read_back()
+    );
+    if !main_thread {
+        return Err(ReleaseError::Native(format!(
+            "focus: {position}: the activation policy requires the main thread"
+        )));
+    }
+    let class = AnyClass::get(c"NSApplication")
+        .ok_or_else(|| ReleaseError::Native("AppKit has no NSApplication".to_owned()))?;
     let value: isize = match policy {
         Policy::Regular => 0,
         Policy::Prohibited => 2,
     };
-    if MainThreadMarker::new().is_none() {
-        log::error!("focus: the activation policy was not set: not on the main thread");
-        return;
-    }
-    let Some(class) = AnyClass::get(c"NSApplication") else {
-        log::error!("focus: the activation policy was not set: AppKit has no NSApplication");
-        return;
-    };
-    // SAFETY: on the main thread, checked above; `sharedApplication` returns
-    // the app tao already made, and `setActivationPolicy:` takes the raw value.
-    let set: Bool = unsafe {
+    // SAFETY: the main thread is checked above. The shared application is
+    // checked for nil; the setter takes NSInteger and returns BOOL.
+    let (accepted, running) = unsafe {
         let app: *mut AnyObject = msg_send![class, sharedApplication];
-        msg_send![app, setActivationPolicy: value]
+        if app.is_null() {
+            return Err(ReleaseError::Native(
+                "NSApplication has no shared application".to_owned(),
+            ));
+        }
+        let running: Bool = msg_send![app, isRunning];
+        let accepted: Bool = msg_send![app, setActivationPolicy: value];
+        (accepted.as_bool(), running.as_bool())
     };
-    if !set.as_bool() {
-        log::error!("focus: AppKit refused the activation policy {policy:?}");
+    eprintln!(
+        "focus: native-policy position={position} requested={policy:?} accepted={accepted} main_thread={main_thread} is_running={running} immediate={:?}",
+        appkit_read_back()
+    );
+    native_policy_result(policy, position, accepted)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn native_policy_result(
+    policy: Policy,
+    position: &str,
+    accepted: bool,
+) -> Result<(), ReleaseError> {
+    if accepted {
+        Ok(())
+    } else {
+        Err(ReleaseError::Native(format!(
+            "focus: {position}: AppKit refused the activation policy {policy:?} (setActivationPolicy returned NO)"
+        )))
     }
+}
+
+/// A later lifecycle read distinguishes an immediate success from an overwrite.
+/// It never changes policy or brings the app forward.
+pub fn observe_ready(identifier: &str) {
+    #[cfg(target_os = "macos")]
+    if !may_activate(identifier) {
+        eprintln!(
+            "focus: native-policy position=run-ready identifier={identifier} main_thread={} read={:?}",
+            objc2::MainThreadMarker::new().is_some(),
+            appkit_read_back()
+        );
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = identifier;
 }
 
 #[cfg(target_os = "macos")]
@@ -415,9 +459,9 @@ pub fn hold_at_launch(app: &mut impl Activation, identifier: &str) -> bool {
 /// Makes a build [`hold_at_launch`] held a regular app again, with its Dock
 /// icon. Call first thing in setup: tao runs setup on the main thread right
 /// after its launch-time activation, within the same
-/// `applicationDidFinishLaunching`, and the runtime applies a policy set from
-/// the main thread at once, before any window shows (config windows are
-/// created hidden just before setup). The policy is then read back from
+/// `applicationDidFinishLaunching`. The native setter runs on the main thread
+/// before any window shows (config windows are created hidden just before
+/// setup), and its BOOL reports acceptance. The policy is then read back from
 /// AppKit with the menu bar: an app left held has no Dock icon and an empty
 /// menu bar. Returns whether it changed anything.
 ///
@@ -428,8 +472,7 @@ pub fn release_after_launch(app: &impl Activation, identifier: &str) -> Result<b
     if may_activate(identifier) {
         return Ok(false);
     }
-    app.policy_now(Policy::Regular)
-        .map_err(ReleaseError::Runtime)?;
+    app.policy_now(Policy::Regular)?;
     let read = app.read_back().map_err(|e| {
         ReleaseError::NotRegular(format!(
             "focus: {identifier}: AppKit could not be read: {e}"
@@ -513,6 +556,7 @@ mod tests {
     struct Held {
         calls: RefCell<Vec<(&'static str, Policy)>>,
         fail_now: bool,
+        native_accepted: Option<bool>,
         read: Option<Result<ReadBack, String>>,
     }
 
@@ -525,12 +569,16 @@ mod tests {
         fn policy_at_launch(&mut self, policy: Policy) {
             self.calls.borrow_mut().push(("at launch", policy));
         }
-        fn policy_now(&self, policy: Policy) -> tauri::Result<()> {
+        fn policy_now(&self, policy: Policy) -> Result<(), ReleaseError> {
             self.calls.borrow_mut().push(("now", policy));
             if self.fail_now {
-                return Err(tauri::Error::FailedToReceiveMessage);
+                return Err(ReleaseError::Runtime(tauri::Error::FailedToReceiveMessage));
             }
-            Ok(())
+            native_policy_result(
+                policy,
+                "release-in-setup",
+                self.native_accepted.unwrap_or(true),
+            )
         }
         fn read_back(&self) -> Result<ReadBack, String> {
             self.read.clone().unwrap_or(Ok(REGULAR_WITH_MENU))
@@ -661,8 +709,8 @@ mod tests {
         }
     }
 
-    /// The lane builds `lanes.py app` makes and the ones the Tauri suites wrap
-    /// (`background::launch`).
+    /// Lane and suite wrapper identities must suppress activation even when
+    /// the wrapped binary was compiled with the real app's identifier.
     const UNSEEN: [&str; 3] = [LANE, "app.hylla.test.shared", "app.hylla.test.bg-49651"];
 
     #[test]
@@ -736,6 +784,37 @@ mod tests {
         assert!(matches!(
             release_after_launch(&app, LANE),
             Err(ReleaseError::Runtime(_))
+        ));
+    }
+
+    #[test]
+    fn native_rejection_is_not_hidden_by_a_regular_readback() {
+        let app = Held {
+            native_accepted: Some(false),
+            read: Some(Ok(REGULAR_WITH_MENU)),
+            ..Held::default()
+        };
+        let error = release_after_launch(&app, LANE).expect_err("AppKit returned NO");
+        assert!(matches!(&error, ReleaseError::Native(_)));
+        assert!(error
+            .to_string()
+            .contains("setActivationPolicy returned NO"));
+        assert_eq!(app.calls.into_inner(), [("now", Policy::Regular)]);
+    }
+
+    #[test]
+    fn native_acceptance_does_not_replace_the_readback_guard() {
+        let app = Held {
+            native_accepted: Some(true),
+            read: Some(Ok(ReadBack {
+                policy: 2,
+                menu_items: Some(6),
+            })),
+            ..Held::default()
+        };
+        assert!(matches!(
+            release_after_launch(&app, LANE),
+            Err(ReleaseError::NotRegular(_))
         ));
     }
 

@@ -356,6 +356,15 @@ impl Storage for StaleOnce {
         self.inner.get_node_at(scope, id, at).await
     }
 
+    async fn first_opened_node_at(
+        &self,
+        scope: &Scope,
+        kind: &str,
+        at: Snapshot,
+    ) -> Result<Option<Node>, StorageError> {
+        self.inner.first_opened_node_at(scope, kind, at).await
+    }
+
     async fn work_recipient_removals(
         &self,
         scope: &Scope,
@@ -383,6 +392,15 @@ impl Storage for StaleOnce {
         self.inner.work_card_places_of(scope, cards, at).await
     }
 
+    async fn work_cards_files_latest(
+        &self,
+        scope: &Scope,
+        cards: &[NodeId],
+        at: Snapshot,
+    ) -> Result<Vec<(NodeId, Option<Snapshot>)>, StorageError> {
+        self.inner.work_cards_files_latest(scope, cards, at).await
+    }
+
     fn work_pending_request_ids(
         &self,
         scope: Scope,
@@ -399,6 +417,16 @@ impl Storage for StaleOnce {
     ) -> BoxStream<'_, Result<Node, StorageError>> {
         self.inner.nodes_by_ids_at(scope, ids, at)
     }
+
+    fn node_versions_by_ids_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        self.inner.node_versions_by_ids_at(scope, ids, at)
+    }
+
     fn edges_by_ids_at(
         &self,
         scope: &Scope,

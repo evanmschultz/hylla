@@ -890,6 +890,27 @@ pub mod run {
         /// `work.db` could not be opened for the run's projection.
         #[error(transparent)]
         Work(#[from] hylla_work::WorkError),
+        /// The owned projection's embedding consumer could not release cleanly.
+        #[error(transparent)]
+        BoardEmbeddingShutdown(#[from] hylla_work::BoardWriteEmbedFailure),
+        /// A completed drive must not be mistaken for work that can be rerun.
+        #[error("workflow run {} finished {:?}; board embedding shutdown failed: {shutdown}", .report.run_id, .report.status)]
+        ReportShutdown {
+            /// The completed and audited drive outcome.
+            report: Box<RunReport>,
+            /// Why its owned consumer did not release cleanly.
+            #[source]
+            shutdown: hylla_work::BoardWriteEmbedFailure,
+        },
+        /// Both the drive report and its owned consumer failed.
+        #[error("{primary}; board embedding shutdown also failed: {shutdown}")]
+        DriveAndShutdown {
+            /// The primary drive or audit failure.
+            #[source]
+            primary: Box<DeclaredRunError>,
+            /// The failure while joining the owned consumer.
+            shutdown: hylla_work::BoardWriteEmbedFailure,
+        },
         /// Composing or driving the run failed, including a gate that cannot take the answer.
         #[error(transparent)]
         Runtime(Box<RuntimeError>),
@@ -916,6 +937,9 @@ pub mod run {
         FailedUnaudited {
             /// The run that ended.
             run_id: String,
+            /// What the drive returned, when it returned before the projection failed: the drive
+            /// is over, and a caller told only "failed" could re-run work that already completed.
+            report: Option<Box<RunReport>>,
             /// The error the drive ended on.
             drive: Box<RuntimeError>,
             /// Why the audit was not recorded. Boxed so this variant does not size every
@@ -923,6 +947,33 @@ pub mod run {
             #[source]
             source: Box<crate::run_audit::RunAuditError>,
         },
+        /// The run ended on a report and was audited, but projecting it onto the board failed.
+        /// The report is carried: the drive is over, and a caller told only "failed" could re-run
+        /// work that already completed.
+        #[error(transparent)]
+        Unprojected(Box<UnprojectedRun>),
+    }
+
+    /// A run with a report whose board projection failed. It reads as the projection's error
+    /// alone, so every reader of that error sees the words it always did.
+    #[derive(Debug)]
+    pub struct UnprojectedRun {
+        /// What the drive returned.
+        pub report: RunReport,
+        /// Why the board could not follow it.
+        pub error: RuntimeError,
+    }
+
+    impl std::fmt::Display for UnprojectedRun {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            std::fmt::Display::fmt(&self.error, f)
+        }
+    }
+
+    impl std::error::Error for UnprojectedRun {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            std::error::Error::source(&self.error)
+        }
     }
 
     impl From<RuntimeError> for DeclaredRunError {
@@ -1003,7 +1054,9 @@ pub mod run {
         )
         .await?;
         // Opened before anything is driven: a run the board cannot follow is refused up front.
-        let work = hylla_work::WorkGraph::open(&host.dirs, &host.cascade).await?;
+        let work = hylla_work::WorkGraph::open(&host.dirs, &host.cascade)
+            .await?
+            .with_board_write_embeddings(host.settings.clone(), host.cascade.clone())?;
         let projection = WorkProjection::new(
             work,
             host.settings.clone(),
@@ -1037,9 +1090,10 @@ pub mod run {
     /// # Errors
     /// [`DeclaredRunError`] naming the refusal. A run that was driven and FAILED is an `Ok` report
     /// carrying that disposition. A run that finished but could not be audited is
-    /// [`DeclaredRunError::Unaudited`], which carries the report. A drive that ends on an error
-    /// after starting the run is audited too, and that error is returned; when its audit also
-    /// fails, [`DeclaredRunError::FailedUnaudited`] carries both.
+    /// [`DeclaredRunError::Unaudited`], which carries the report, and one the board could not
+    /// follow is [`DeclaredRunError::Unprojected`], which carries it too. A drive that ends on an
+    /// error after starting the run is audited too, and that error is returned; when its audit
+    /// also fails, [`DeclaredRunError::FailedUnaudited`] carries both.
     pub async fn run_declared(
         host: &DeclaredRunHost,
         token: &str,
@@ -1070,18 +1124,20 @@ pub mod run {
         )
         .await?;
         let (composition, projection) = compose(host, &admitted, hook_seed).await?;
+        let owner = projection.work().clone();
         let drive = drive_projected(&admitted, composition, projection, CancelToken::new()).await;
-        audit_drive(host, &admitted, drive).await
+        finish_owned_drive(host, &admitted, drive, &owner).await
     }
 
     /// Audit the run a drive just ended — on a disposition, or on an error once the drive had
     /// started the run — then hand back what the drive returned. See [`crate::run_audit`].
     ///
     /// # Errors
-    /// The drive's own error, else the projection's; [`DeclaredRunError::Unaudited`], carrying
-    /// the report, for a returned run whose audit was not recorded;
+    /// The drive's own error; [`DeclaredRunError::Unprojected`], carrying the report, for a
+    /// returned run whose projection failed; [`DeclaredRunError::Unaudited`], carrying the report,
+    /// for a returned run whose audit was not recorded;
     /// [`DeclaredRunError::FailedUnaudited`] for an error whose run's audit was not recorded or
-    /// could not be decided.
+    /// could not be decided, carrying the report when the run returned one.
     async fn audit_drive(
         host: &DeclaredRunHost,
         admitted: &AdmittedRun,
@@ -1101,14 +1157,25 @@ pub mod run {
                 report: Box::new(report),
                 source,
             }),
-            (Err(err), _, Ok(_)) | (Ok(_), Err(err), Ok(_)) => Err(err.into()),
-            (Err(err), _, Err(source)) | (Ok(_), Err(err), Err(source)) => {
-                Err(DeclaredRunError::FailedUnaudited {
-                    run_id: run_id.to_owned(),
-                    drive: Box::new(err),
-                    source: Box::new(source),
-                })
+            (Err(err), _, Ok(_)) => Err(err.into()),
+            (Ok(report), Err(error), Ok(_)) => {
+                Err(DeclaredRunError::Unprojected(Box::new(UnprojectedRun {
+                    report,
+                    error,
+                })))
             }
+            (Err(err), _, Err(source)) => Err(DeclaredRunError::FailedUnaudited {
+                run_id: run_id.to_owned(),
+                report: None,
+                drive: Box::new(err),
+                source: Box::new(source),
+            }),
+            (Ok(report), Err(err), Err(source)) => Err(DeclaredRunError::FailedUnaudited {
+                run_id: run_id.to_owned(),
+                report: Some(Box::new(report)),
+                drive: Box::new(err),
+                source: Box::new(source),
+            }),
         }
     }
 
@@ -1184,7 +1251,8 @@ pub mod run {
     /// [`DeclaredRunError::Runtime`] carrying `GateNotWaiting` (absent, answered, expired),
     /// `GateExpired`, [`RuntimeError::ReplayUnbound`], [`RuntimeError::DefinitionChanged`] or
     /// [`RuntimeError::SeedMismatch`]; [`DeclaredRunError::Unaudited`], carrying the report, for a
-    /// run that finished but could not be audited; [`DeclaredRunError::FailedUnaudited`] as
+    /// run that finished but could not be audited; [`DeclaredRunError::Unprojected`], carrying the
+    /// report, for one the board could not follow; [`DeclaredRunError::FailedUnaudited`] as
     /// [`run_declared`]; otherwise the refusal named.
     async fn resume_run(
         host: &DeclaredRunHost,
@@ -1221,6 +1289,7 @@ pub mod run {
             }
         };
         let (composition, projection) = compose(host, &admitted, hook_seed).await?;
+        let owner = projection.work().clone();
         let drive = resume_admitted_projected(
             &admitted,
             composition,
@@ -1230,7 +1299,29 @@ pub mod run {
             CancelToken::new(),
         )
         .await;
-        audit_drive(host, &admitted, drive).await
+        finish_owned_drive(host, &admitted, drive, &owner).await
+    }
+
+    async fn finish_owned_drive(
+        host: &DeclaredRunHost,
+        admitted: &AdmittedRun,
+        drive: ProjectedDrive,
+        owner: &hylla_work::WorkGraph,
+    ) -> Result<RunReport, DeclaredRunError> {
+        // compose opens a fresh consumer for this drive; caller-supplied projections can be shared.
+        let stopped = owner.stop_board_write_embeddings().await;
+        match (audit_drive(host, admitted, drive).await, stopped) {
+            (Ok(report), Ok(())) => Ok(report),
+            (Err(primary), Ok(())) => Err(primary),
+            (Ok(report), Err(shutdown)) => Err(DeclaredRunError::ReportShutdown {
+                report: Box::new(report),
+                shutdown,
+            }),
+            (Err(primary), Err(shutdown)) => Err(DeclaredRunError::DriveAndShutdown {
+                primary: Box::new(primary),
+                shutdown,
+            }),
+        }
     }
 
     /// Every pre-admission check of [`resume_run`] past the grant. Read-only, so a refusal costs

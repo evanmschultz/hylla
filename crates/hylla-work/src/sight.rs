@@ -9,13 +9,13 @@
 
 use std::collections::BTreeSet;
 
-use hylla_model::NodeId;
+use hylla_model::{NodeId, Snapshot};
 use hylla_storage::StorageError;
 
 use crate::board::BoardColumns;
 use crate::head::WorkHead;
 use crate::settings_request::DecisionsAhead;
-use crate::{WorkEdgeKind, WorkError, WorkNodeKind};
+use crate::{WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind};
 
 /// Who reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +33,13 @@ pub enum Place<'a> {
     /// its thread, or a file attached to either.
     Card {
         /// The card's column, as the read sees it.
+        column: Option<&'a str>,
+    },
+    /// On a card no longer on the board, which last stood in `column`. Its key
+    /// still names it, and only a column declared now can say what that column
+    /// is: a name since removed may have been private.
+    GoneCard {
+        /// The column of the card's last stored version.
         column: Option<&'a str>,
     },
     /// A person or agent, by board identity.
@@ -63,14 +70,21 @@ pub enum Subject<'a> {
 pub struct Sight {
     reader: Reader,
     private: BTreeSet<String>,
+    /// Every column the board declares, when this sight was read from them.
+    declared: Option<BTreeSet<String>>,
 }
 
 impl Sight {
     /// What `reader` sees, given the columns whose cards are the person's
-    /// alone.
+    /// alone, and with no list of the board's columns to go by: so a gone card is
+    /// judged by these names alone, with no way to tell a column since removed.
     #[must_use]
     pub fn new(reader: Reader, private: BTreeSet<String>) -> Self {
-        Self { reader, private }
+        Self {
+            reader,
+            private,
+            declared: None,
+        }
     }
 
     /// What the board's person sees, for a read that is theirs. The person
@@ -83,7 +97,11 @@ impl Sight {
     /// What `reader` sees on a board declaring `columns`.
     #[must_use]
     pub fn of(reader: Reader, columns: &BoardColumns) -> Self {
-        Self::new(reader, columns.private())
+        Self {
+            reader,
+            private: columns.private(),
+            declared: Some(columns.list().iter().map(|c| c.name.clone()).collect()),
+        }
     }
 
     /// What every reader of text written on a card in `column` sees: the
@@ -115,13 +133,18 @@ impl Sight {
             (Reader::Agent, Place::Card { column }) => {
                 !column.is_some_and(|c| self.private.contains(c))
             }
+            (Reader::Agent, Place::GoneCard { column }) => column.is_some_and(|c| {
+                !self.private.contains(c)
+                    && self.declared.as_ref().is_none_or(|all| all.contains(c))
+            }),
         }
     }
 
     /// Whether the reader sees `subject` in `head`, its card's column as
     /// `ahead`'s pending decisions leave it. Only where the target lives is
-    /// read: its card and that card's column. A card no longer on the board
-    /// holds nothing private.
+    /// read: its card and that card's column. A card no longer on the board has
+    /// no column to read here; the queue, which names ids, does not trust this
+    /// answer for one.
     ///
     /// # Errors
     /// A malformed row, or an edge of a kind the work graph does not write.
@@ -154,6 +177,165 @@ impl Sight {
             column: column.as_deref(),
         }))
     }
+
+    /// [`Self::sees`], read from `work` at the pin `at` rather than from a
+    /// whole head: only the target's edges to its card and that card's own row
+    /// are read, so a check costs the same however large the board is. One
+    /// caller passes one `at` for every check it makes, so they all see one
+    /// board.
+    ///
+    /// # Errors
+    /// A malformed row, or storage failure.
+    pub async fn sees_at(
+        &self,
+        work: &WorkGraph,
+        at: Snapshot,
+        ahead: Option<&DecisionsAhead>,
+        subject: Subject<'_>,
+    ) -> Result<bool, WorkError> {
+        let card = match subject {
+            Subject::Person => return Ok(self.sees_place(Place::Person)),
+            Subject::ProjectFile => return Ok(self.sees_place(Place::ProjectFile)),
+            Subject::Card(id) => Some(id.clone()),
+            Subject::Entry(id) => work.entry_card_at(id, at).await?,
+            Subject::Attachment(id) => match attachment_target_at(work, id, at).await? {
+                Some(on) if WorkNodeKind::of_id(&on) == Some(WorkNodeKind::Card) => Some(on),
+                Some(on) => work.entry_card_at(&on, at).await?,
+                None => None,
+            },
+        };
+        let Some(card) = card else {
+            return Ok(self.sees_place(Place::Card { column: None }));
+        };
+        // No card row at the pin, or a row that is not a card, holds nothing
+        // private: the same answer `sees` gives a card no longer on the board.
+        let column = work.card_at(&card, at).await?.and_then(|held| held.column);
+        let column = match ahead {
+            Some(ahead) => ahead.column_of(&card, column.as_deref()).map(str::to_owned),
+            None => column,
+        };
+        Ok(self.sees_place(Place::Card {
+            column: column.as_deref(),
+        }))
+    }
+
+    /// The open cards in `columns` at the pin `at` that the reader sees,
+    /// each standing in a column of its own: the run steps and archived cards
+    /// a column's facts also name are left out. Which columns the reader sees
+    /// is asked first, so no row of a card it may not see is read; the rest
+    /// cost one compact facts read and one row each, and no thread.
+    ///
+    /// # Errors
+    /// A malformed row or facts row, or storage failure.
+    pub async fn open_cards_at(
+        &self,
+        work: &WorkGraph,
+        columns: &[String],
+        at: Snapshot,
+    ) -> Result<Vec<WorkNode>, WorkError> {
+        use futures::TryStreamExt;
+
+        let sees_column = |column: &str| {
+            self.sees_place(Place::Card {
+                column: Some(column),
+            })
+        };
+        let seen: Vec<String> = columns
+            .iter()
+            .filter(|column| sees_column(column.as_str()))
+            .cloned()
+            .collect();
+        if seen.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<NodeId> = work
+            .card_facts_in_columns_at(&seen, at)
+            .await?
+            .into_iter()
+            .filter(|fact| !fact.archived && fact.column.as_deref().is_some_and(sees_column))
+            .map(|fact| fact.id)
+            .collect();
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows: Vec<hylla_model::Node> = work
+            .storage
+            .nodes_by_ids_at(&work.scope, &ids, at)
+            .try_collect()
+            .await?;
+        let mut cards = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let card = crate::decode(row)?;
+            if card.kind == WorkNodeKind::Card && !card.archived && card.column.is_some() {
+                cards.push(card);
+            }
+        }
+        Ok(cards)
+    }
+
+    /// Whether the reader sees the stored node `id` at the pin `at`, its card's
+    /// column as `ahead`'s pending decisions leave it. This asks the store for
+    /// the one card that matters, so a write route checks an id it was given
+    /// without reading the board. A person's draft has no card to read: it is
+    /// theirs alone wherever it was written for. A column's order row hangs on no
+    /// card either, and its id names its column, so a private column's row is as
+    /// private as the cards it lists.
+    ///
+    /// Named limit: any other row on no card (a notice, a run, a branch, a column's
+    /// own row, a public column's order row) counts as seen, so a route naming one
+    /// says it exists and what kind it is. Such a row is no one's card.
+    ///
+    /// # Errors
+    /// A malformed card row, or storage failure.
+    pub async fn sees_stored(
+        &self,
+        work: &WorkGraph,
+        ahead: &DecisionsAhead,
+        id: &NodeId,
+        at: Snapshot,
+    ) -> Result<bool, WorkError> {
+        if WorkNodeKind::of_id(id) == Some(WorkNodeKind::Draft) {
+            return Ok(self.reader == Reader::Person);
+        }
+        if WorkNodeKind::of_id(id) == Some(WorkNodeKind::Order) {
+            let column = self.private.iter().find(|column| {
+                work.id_for(WorkNodeKind::Order, &crate::order_key(column))
+                    .is_ok_and(|order| order == *id)
+            });
+            return Ok(self.sees_place(Place::Card {
+                column: column.map(String::as_str),
+            }));
+        }
+        let Some(card) = work.holding_card_at(id, at).await? else {
+            return Ok(self.sees_place(Place::Card { column: None }));
+        };
+        let column = work.card_at(&card, at).await?.and_then(|row| row.column);
+        Ok(self.sees_place(Place::Card {
+            column: ahead.column_of(&card, column.as_deref()),
+        }))
+    }
+}
+
+/// What the attachment `id` is attached to at `at`, from its edge alone.
+async fn attachment_target_at(
+    work: &WorkGraph,
+    id: &NodeId,
+    at: Snapshot,
+) -> Result<Option<NodeId>, WorkError> {
+    use futures::TryStreamExt;
+
+    let edges: Vec<hylla_model::Edge> = work
+        .storage
+        .edges_by_ids_at(
+            &work.scope,
+            std::slice::from_ref(id),
+            false,
+            &[WorkEdgeKind::AttachedTo.as_str().to_owned()],
+            at,
+        )
+        .try_collect()
+        .await?;
+    Ok(edges.into_iter().next().map(|edge| edge.to))
 }
 
 /// The node `id` points at through its edge of `kind`, if it has one.

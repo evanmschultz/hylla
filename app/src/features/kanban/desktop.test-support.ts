@@ -6,7 +6,7 @@ import {
 } from "@/lib/hylla";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { DraftBoard, draftsStamp } from "./boardDraft.test-support";
-import { answering } from "./boardSearch.test-support";
+import { answering, offering } from "./boardSearch.test-support";
 
 /** One desktop command's answer: what the Rust side returns, or throws. */
 export type Answer = (args: Record<string, unknown>) => unknown;
@@ -68,6 +68,7 @@ export function desktop(
     },
     hylla_workflow_events: () => ({ items: [], truncated: false }),
     hylla_board_search: answering(),
+    hylla_board_search_offer: offering(),
     hylla_board_sync_settings: () => ({
       mark_poll_ms: 1000,
       archived_page_bytes: 262144,
@@ -81,6 +82,15 @@ export function desktop(
   if (all.hylla_kanban_board_since === undefined && whole !== undefined) {
     all.hylla_kanban_board_since = async (args) =>
       wholeChanges((await whole(args)) as KanbanBoard);
+  }
+  // The declared columns are the board's own, with no card order, as the
+  // desktop reads them from settings alone.
+  if (all.hylla_board_columns === undefined && whole !== undefined) {
+    all.hylla_board_columns = async (args) =>
+      ((await whole(args)) as KanbanBoard).columns.map((column) => ({
+        ...column,
+        order: [],
+      }));
   }
   // A card opened reads whole from the board the test answers.
   if (all.hylla_kanban_card === undefined && whole !== undefined) {

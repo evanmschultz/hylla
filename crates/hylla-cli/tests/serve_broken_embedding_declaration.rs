@@ -257,23 +257,27 @@ fn a_malformed_board_model_row_serves_and_board_vector_search_names_the_row() {
             "the notice names the board row: {notice}"
         );
     }
-    let (response, _) = serve_embed::one(
-        &env.data_dir,
-        Some(serve_embed::DUMMY_TOKEN),
-        "hylla_board_search",
-        json!({"query": "herons", "mode": "vector"}),
-    );
-    let error = serve_embed::error_of("hylla_board_search", &response);
-    assert_eq!(
-        error["data"]["hylla_error"],
-        json!("board-embedding-model-invalid"),
-        "{error}"
-    );
-    let message = error["message"].as_str().expect("message");
-    assert!(
-        message.contains("models.embed_board") && message.contains("settings.db row"),
-        "{message}"
-    );
+    for mode in ["vector", "mixed"] {
+        let (response, _) = serve_embed::one(
+            &env.data_dir,
+            Some(serve_embed::DUMMY_TOKEN),
+            "hylla_board_search",
+            json!({"query": "herons", "mode": mode}),
+        );
+        let error = serve_embed::error_of("hylla_board_search", &response);
+        assert_eq!(error["code"], json!(-32602), "{mode}: {error}");
+        assert_eq!(
+            error["data"]["hylla_error"],
+            json!("board-embedding-model-invalid"),
+            "{error}"
+        );
+        let message = error["message"].as_str().expect("message");
+        assert!(
+            message.contains("models.embed_board") && message.contains("settings.db row"),
+            "{message}"
+        );
+        assert!(message.contains("invalid type: sequence"), "{message}");
+    }
 }
 
 /// A malformed `board.search` row: keyword board search serves, and a vector

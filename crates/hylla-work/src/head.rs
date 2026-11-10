@@ -15,9 +15,10 @@ use hylla_model::{
 use hylla_storage::{StorageError, WorkCardSelection};
 
 use super::{
-    Receipt, WorkEdge, WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind, WorkNodeVersion,
-    decode, receipt_from,
+    Place, Receipt, Sight, WorkEdge, WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind,
+    WorkNodeVersion, decode, receipt_from,
 };
+use crate::Reader;
 
 /// Refuses a card row whose stored `key` is not the key its `id` was made from. The id
 /// decides which card a row is. A name saying another key, printed, would send the
@@ -341,12 +342,15 @@ impl WorkHead {
 
     /// Automatic questions use current card words while open and answer-time words once answered.
     ///
-    /// Explicit questions preserve their own words.
+    /// Explicit questions preserve their own words. A reader may not see a
+    /// card version written while its column was the person's alone, so one
+    /// answered in such a version shows the card's current visible words.
     ///
     /// # Errors
     /// A missing or malformed question, card or edge.
     pub async fn card_question_words(
         &self,
+        sight: &Sight,
         question: &WorkNode,
         card: &NodeId,
     ) -> Result<(Option<String>, String), WorkError> {
@@ -362,19 +366,151 @@ impl WorkHead {
         match self.question_word_source(&question.id, card)? {
             QuestionWords::Ready(words) => Ok(words),
             QuestionWords::Historical(at) => {
-                let shown = decode(&self.storage.get_node_at(&self.scope, card, at).await?)?;
+                let row = self.storage.get_node_at(&self.scope, card, at).await?;
+                let shown = decode(&row)?;
+                if !sight.sees_place(Place::Card {
+                    column: shown.column.as_deref(),
+                }) {
+                    return self.current_question_words(card);
+                }
+                // The person wrote this text and may read it; an agent may not
+                // (DL-574 item 3).
+                if sight.reader() == Reader::Agent && self.private_era_text_at(card, at).await? {
+                    return self.current_question_words(card);
+                }
                 let (title, body) = super::card_question_text(shown.title.as_deref(), &shown.body)?;
                 Ok((Some(title), body))
             }
         }
     }
 
-    fn question_word_source(
+    /// The words an automatic question shows while its card is what the
+    /// reader sees now.
+    ///
+    /// # Errors
+    /// A missing or malformed card.
+    fn current_question_words(&self, card: &NodeId) -> Result<(Option<String>, String), WorkError> {
+        let current = self.version(card)?;
+        let (title, body) =
+            super::card_question_text(current.node.title.as_deref(), &current.node.body)?;
+        Ok((Some(title), body))
+    }
+
+    /// Whether the card's title or text, as they read at `at`, was last put
+    /// there by a write made while the card's column was the person's alone:
+    /// the write's own thread line carries the fixed words as its mark
+    /// (DL-574 item 3). The title an agent would read at `at` is exactly what
+    /// the last title-changing write put there, and the text what the last
+    /// text-changing write did, so those writes' marks decide; a write that
+    /// changed no text decides nothing.
+    ///
+    /// # Errors
+    /// Storage failure, a malformed line, or a line whose row is gone.
+    async fn private_era_text_at(&self, card: &NodeId, at: Snapshot) -> Result<bool, WorkError> {
+        let edges: Vec<Edge> = self
+            .storage
+            .edges_by_ids_at(
+                &self.scope,
+                std::slice::from_ref(card),
+                true,
+                &[WorkEdgeKind::On.as_str().to_owned()],
+                at,
+            )
+            .try_collect()
+            .await?;
+        let mut ids: Vec<NodeId> = edges.iter().map(|edge| edge.from.clone()).collect();
+        ids.sort();
+        ids.dedup();
+        let rows: Vec<Node> = self
+            .storage
+            .nodes_by_ids_at(&self.scope, &ids, at)
+            .try_collect()
+            .await?;
+        let mut seen: BTreeSet<NodeId> = BTreeSet::new();
+        // The last write at or before `at` that changed the title, and the
+        // last that changed the text, each with whether its line is marked.
+        let mut title: Option<(Snapshot, bool)> = None;
+        let mut body: Option<(Snapshot, bool)> = None;
+        let keep = |kept: &mut Option<(Snapshot, bool)>, start: Snapshot, marked: bool| {
+            // One write leaves one line; were there two, the marked one wins,
+            // so a tie never shows what a mark hides.
+            let later = kept
+                .as_ref()
+                .is_none_or(|(was, was_marked)| start > *was || (start == *was && !was_marked));
+            if later {
+                *kept = Some((start, marked));
+            }
+        };
+        for row in rows {
+            seen.insert(row.core.id.clone());
+            let start = row.version.version_start;
+            let line = decode(&row)?;
+            let Some(super::BoardChange::Edited {
+                title: changed_title,
+                body: changed_body,
+            }) = line.change
+            else {
+                continue;
+            };
+            let marked = [
+                crate::PRIVATE_TITLE_WORDS,
+                crate::PRIVATE_TITLE_AND_TEXT_WORDS,
+                crate::PRIVATE_TEXT_WORDS,
+            ]
+            .contains(&line.body.as_str());
+            if changed_title {
+                keep(&mut title, start, marked);
+            }
+            if changed_body {
+                keep(&mut body, start, marked);
+            }
+        }
+        if let Some(id) = ids.iter().find(|id| !seen.contains(*id)) {
+            return Err(WorkError::Corrupt {
+                id: id.clone(),
+                reason: "thread line has no row at the pin".to_owned(),
+            });
+        }
+        Ok(title.is_some_and(|(_, marked)| marked) || body.is_some_and(|(_, marked)| marked))
+    }
+
+    /// The words an agent reads for a question on `card`: an automatic
+    /// question shows the card's words as they are now, even once answered.
+    ///
+    /// Reads only stored nodes in this view, not prepared or caller-supplied
+    /// words, so a view a person's route prepared never hands an agent
+    /// answer-time words. Explicit questions keep their stored own words.
+    ///
+    /// # Errors
+    /// A missing or malformed question, card or edge.
+    pub fn card_question_words_now(
+        &self,
+        question: &WorkNode,
+        card: &NodeId,
+    ) -> Result<(Option<String>, String), WorkError> {
+        if !self.is_automatic_question(&question.id, card)? {
+            // The stored node, not the caller's copy, which a person's route
+            // may have filled with answer-time words.
+            let own = self.node_ref(&question.id)?;
+            return Ok((own.title.clone(), own.body.clone()));
+        }
+        let current = self.node_ref(card)?;
+        let (title, body) = super::card_question_text(current.title.as_deref(), &current.body)?;
+        Ok((Some(title), body))
+    }
+
+    /// Whether `question` is the one `card` raised about itself: its single
+    /// cause is the card it hangs on. Such a question stores the card's words
+    /// as they were when it was asked, not words of its own.
+    ///
+    /// # Errors
+    /// A question with more than one cause, or one caused by `card` but not
+    /// on it.
+    pub(crate) fn is_automatic_question(
         &self,
         question: &NodeId,
         card: &NodeId,
-    ) -> Result<QuestionWords, WorkError> {
-        let node = self.node(question)?;
+    ) -> Result<bool, WorkError> {
         let edges = self.edges_from(question)?;
         let causes: Vec<_> = edges
             .iter()
@@ -387,7 +523,7 @@ impl WorkHead {
             });
         }
         if !causes.first().is_some_and(|cause| cause.to == *card) {
-            return Ok(QuestionWords::Ready((node.title, node.body)));
+            return Ok(false);
         }
         if !edges
             .iter()
@@ -397,6 +533,18 @@ impl WorkHead {
                 id: question.clone(),
                 reason: "automatic question is not on its causing card".into(),
             });
+        }
+        Ok(true)
+    }
+
+    fn question_word_source(
+        &self,
+        question: &NodeId,
+        card: &NodeId,
+    ) -> Result<QuestionWords, WorkError> {
+        let node = self.node(question)?;
+        if !self.is_automatic_question(question, card)? {
+            return Ok(QuestionWords::Ready((node.title, node.body)));
         }
         let current = self.version(card)?;
         let mut answered = None;
@@ -422,7 +570,11 @@ impl WorkHead {
     }
 
     /// Prepares the discussions on only the cards this reader reaches.
-    pub async fn prepare_card_question_words(&mut self, cards: &[NodeId]) -> Result<(), WorkError> {
+    pub async fn prepare_card_question_words(
+        &mut self,
+        sight: &Sight,
+        cards: &[NodeId],
+    ) -> Result<(), WorkError> {
         let mut pairs = Vec::new();
         for card in cards {
             for question in self.sources_into(card, WorkEdgeKind::On) {
@@ -431,12 +583,13 @@ impl WorkHead {
                 }
             }
         }
-        self.prepare_question_words(&pairs).await
+        self.prepare_question_words(sight, &pairs).await
     }
 
     /// Prepares only the question/card pairs this reader will show, retaining each failure on its pair.
     pub async fn prepare_question_words(
         &mut self,
+        sight: &Sight,
         pairs: &[(NodeId, NodeId)],
     ) -> Result<(), WorkError> {
         let mut pending = Vec::new();
@@ -477,12 +630,29 @@ impl WorkHead {
                     reason: "historical batch omitted requested pairs".into(),
                 });
             }
-            for (key, row) in pending.into_iter().zip(rows) {
-                let words = row
-                    .map_err(WorkError::from)
-                    .and_then(|row| decode(&row))
-                    .and_then(|card| super::card_question_text(card.title.as_deref(), &card.body))
-                    .map(|(title, body)| (Some(title), body));
+            for ((key, row), (_, at)) in pending.into_iter().zip(rows).zip(pins) {
+                let words = match row.map_err(WorkError::from).and_then(|row| decode(&row)) {
+                    Err(error) => Err(error),
+                    Ok(shown) => {
+                        if !sight.sees_place(Place::Card {
+                            column: shown.column.as_deref(),
+                        }) {
+                            self.current_question_words(&key.1)
+                        } else if sight.reader() == Reader::Agent {
+                            match self.private_era_text_at(&key.1, at).await {
+                                Ok(true) => self.current_question_words(&key.1),
+                                Ok(false) => {
+                                    super::card_question_text(shown.title.as_deref(), &shown.body)
+                                        .map(|(title, body)| (Some(title), body))
+                                }
+                                Err(error) => Err(error),
+                            }
+                        } else {
+                            super::card_question_text(shown.title.as_deref(), &shown.body)
+                                .map(|(title, body)| (Some(title), body))
+                        }
+                    }
+                };
                 self.question_words.insert(key, words.map_err(Arc::new));
             }
         }
@@ -614,9 +784,10 @@ impl WorkHead {
 
     /// The latest write that changed anything a board shows for card `id`:
     /// [`thread_latest`](Self::thread_latest), and also every file attached to
-    /// the card or to an entry of its thread, and every receipt on them. A
-    /// reader that holds what it saw at `s` has missed a change to this card
-    /// exactly when this is after `s`.
+    /// the card or to an entry of its thread. A read receipt never counts: it
+    /// records who read, and reading must not mark a card touched. A reader
+    /// that holds what it saw at `s` has missed a change to this card exactly
+    /// when this is after `s`.
     ///
     /// # Errors
     /// A missing or malformed row.
@@ -629,8 +800,8 @@ impl WorkHead {
     }
 
     /// The latest write that changed thread entry `item` as a board shows
-    /// it: the entry itself, its files and receipts, and for a question each
-    /// answer with its own files and receipts.
+    /// it: the entry itself, its files, and for a question each answer with its
+    /// own files. Receipts do not count.
     ///
     /// # Errors
     /// A missing or malformed row.
@@ -642,13 +813,12 @@ impl WorkHead {
         Ok(latest)
     }
 
-    /// `id`'s own version, and the files and receipts hung on it.
+    /// `id`'s own version, and the files hung on it. A receipt is not a change
+    /// to what it is on, so it never counts.
     fn own_touched(&self, id: &NodeId) -> Result<Snapshot, WorkError> {
         let mut latest = self.row(id)?.version.version_start;
-        for kind in [WorkEdgeKind::AttachedTo, WorkEdgeKind::ReceiptOf] {
-            for source in self.sources_into(id, kind) {
-                latest = latest.max(self.row(&source)?.version.version_start);
-            }
+        for source in self.sources_into(id, WorkEdgeKind::AttachedTo) {
+            latest = latest.max(self.row(&source)?.version.version_start);
         }
         Ok(latest)
     }
@@ -1218,6 +1388,32 @@ impl WorkGraph {
         }
     }
 
+    /// The card whose column decides who sees node `id` at a pin, from edges
+    /// alone: the card itself, the card an entry hangs on, or the card of what a
+    /// file or receipt hangs on. `None` for a node on no card.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub async fn holding_card_at(
+        &self,
+        id: &NodeId,
+        at: Snapshot,
+    ) -> Result<Option<NodeId>, WorkError> {
+        let through = match WorkNodeKind::of_id(id) {
+            Some(WorkNodeKind::Card) => return Ok(Some(id.clone())),
+            Some(WorkNodeKind::Attachment) => WorkEdgeKind::AttachedTo,
+            Some(WorkNodeKind::Receipt) => WorkEdgeKind::ReceiptOf,
+            _ => return self.entry_card_at(id, at).await,
+        };
+        let Some(on) = self.edge_target_at(id, through, at).await? else {
+            return Ok(None);
+        };
+        if WorkNodeKind::of_id(&on) == Some(WorkNodeKind::Card) {
+            return Ok(Some(on));
+        }
+        self.entry_card_at(&on, at).await
+    }
+
     async fn edge_target_at(
         &self,
         from: &NodeId,
@@ -1238,6 +1434,74 @@ impl WorkGraph {
         Ok(edges.into_iter().next().map(|edge| edge.to))
     }
 
+    /// One identity's version at a caller's pin, without reading its kind's history.
+    ///
+    /// # Errors
+    /// A missing or malformed row, or storage failure.
+    pub async fn node_version_at(
+        &self,
+        id: &NodeId,
+        at: Snapshot,
+    ) -> Result<WorkNodeVersion, WorkError> {
+        let row = self.storage.get_node_at(&self.scope, id, at).await?;
+        Ok(WorkNodeVersion {
+            node: decode(&row)?,
+            window: row.version,
+        })
+    }
+
+    /// The first version of the earliest card made at or before `at`, deleted
+    /// or not: the earliest entry of [`first_versions`](Self::first_versions)
+    /// for cards, ties by id, read as one row. A delete closes a row and never
+    /// removes it, so what this names never changes once a card exists. `None`
+    /// while no card was made.
+    ///
+    /// # Errors
+    /// A malformed row or storage failure.
+    pub async fn first_card_at(&self, at: Snapshot) -> Result<Option<WorkNodeVersion>, WorkError> {
+        let Some(row) = self
+            .storage
+            .first_opened_node_at(&self.scope, WorkNodeKind::Card.as_str(), at)
+            .await?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(WorkNodeVersion {
+            node: decode(&row)?,
+            window: row.version,
+        }))
+    }
+
+    /// Each identity's version at its own pin, in the order asked, in one read:
+    /// what a reader naming many cards' first versions needs without their history.
+    ///
+    /// # Errors
+    /// A missing or malformed row, or storage failure.
+    pub async fn node_versions_at(
+        &self,
+        pairs: &[(NodeId, Snapshot)],
+    ) -> Result<Vec<WorkNodeVersion>, WorkError> {
+        if pairs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows = self.storage.get_node_pairs(&self.scope, pairs).await?;
+        if rows.len() != pairs.len() {
+            return Err(WorkError::Corrupt {
+                id: pairs[0].0.clone(),
+                reason: "version batch omitted requested pairs".into(),
+            });
+        }
+        rows.into_iter()
+            .map(|row| {
+                let row = row?;
+                Ok(WorkNodeVersion {
+                    node: decode(&row)?,
+                    window: row.version,
+                })
+            })
+            .collect()
+    }
+
     /// A card's own thread at one pin, without other cards' discussions.
     /// Linked rows carry ownership context but never expand another discussion.
     ///
@@ -1248,8 +1512,242 @@ impl WorkGraph {
         card: &NodeId,
         at: Snapshot,
     ) -> Result<WorkHead, WorkError> {
-        self.support_head_at(vec![card.clone()], Some(card), at, None)
+        self.cards_thread_head_at(std::slice::from_ref(card), at)
             .await
+    }
+
+    /// These cards' own threads at one pin, read together, without any other
+    /// card's discussion: what a reader showing several changed cards needs.
+    ///
+    /// # Errors
+    /// A missing thread row or storage failure.
+    pub async fn cards_thread_head_at(
+        &self,
+        cards: &[NodeId],
+        at: Snapshot,
+    ) -> Result<WorkHead, WorkError> {
+        let threads: std::collections::HashSet<NodeId> = cards.iter().cloned().collect();
+        self.support_head_at(cards.to_vec(), Some(&threads), at, None)
+            .await
+    }
+
+    /// These cards' threads at one pin, holding only what a board search reads
+    /// of them: each card's row and its `step_of` edge, the entries `on` it,
+    /// the answers to its questions and each question's causes, and the files
+    /// on any of those. A search shows no receipt and follows no link, so
+    /// neither is read, and every edge is read once, in the one direction the
+    /// walk takes it. A row the search never reads, such as a malformed
+    /// receipt, then fails it on neither read: the whole board read leaves
+    /// such a row undecoded too. The full thread is
+    /// [`cards_thread_head_at`](Self::cards_thread_head_at).
+    ///
+    /// # Errors
+    /// Storage failure. An edge from a row with no open row here fails the
+    /// reader that follows it, as on the whole board read.
+    pub async fn cards_search_head_at(
+        &self,
+        cards: &[NodeId],
+        at: Snapshot,
+    ) -> Result<WorkHead, WorkError> {
+        let cards: Vec<NodeId> = cards
+            .iter()
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let mut edges = self
+            .edges_of_kinds_at(&cards, false, &[WorkEdgeKind::StepOf], at)
+            .await?;
+        let on_cards = self
+            .edges_of_kinds_at(
+                &cards,
+                true,
+                &[WorkEdgeKind::On, WorkEdgeKind::AttachedTo],
+                at,
+            )
+            .await?;
+        let sources = |edges: &[Edge], kind: WorkEdgeKind| -> BTreeSet<NodeId> {
+            edges
+                .iter()
+                .filter(|edge| edge.relation_kind.as_deref() == Some(kind.as_str()))
+                .map(|edge| edge.from.clone())
+                .collect()
+        };
+        let entries = sources(on_cards.as_slice(), WorkEdgeKind::On);
+        let (questions, others): (Vec<NodeId>, Vec<NodeId>) = entries
+            .iter()
+            .cloned()
+            .partition(|id| WorkNodeKind::of_id(id) == Some(WorkNodeKind::Question));
+        let on_questions = self
+            .edges_of_kinds_at(
+                &questions,
+                true,
+                &[WorkEdgeKind::Answers, WorkEdgeKind::AttachedTo],
+                at,
+            )
+            .await?;
+        // Only an agent's search asks whether a question is its card's own,
+        // but the causes are a few edges and keep one read for every reader.
+        let causes = self
+            .edges_of_kinds_at(&questions, false, &[WorkEdgeKind::CausedBy], at)
+            .await?;
+        let on_others = self
+            .edges_of_kinds_at(&others, true, &[WorkEdgeKind::AttachedTo], at)
+            .await?;
+        let answers: Vec<NodeId> = sources(on_questions.as_slice(), WorkEdgeKind::Answers)
+            .into_iter()
+            .collect();
+        let on_answers = self
+            .edges_of_kinds_at(&answers, true, &[WorkEdgeKind::AttachedTo], at)
+            .await?;
+        let mut ids: BTreeSet<NodeId> = cards.into_iter().collect();
+        ids.extend(entries);
+        ids.extend(answers);
+        for hung in [&on_cards, &on_questions, &on_others, &on_answers] {
+            ids.extend(sources(hung.as_slice(), WorkEdgeKind::AttachedTo));
+        }
+        let ids: Vec<NodeId> = ids.into_iter().collect();
+        let rows: Vec<Node> = self
+            .storage
+            .nodes_by_ids_at(&self.scope, &ids, at)
+            .try_collect()
+            .await?;
+        edges.extend(on_cards);
+        edges.extend(on_questions);
+        edges.extend(causes);
+        edges.extend(on_others);
+        edges.extend(on_answers);
+        Ok(self.view_of(rows.into_iter(), edges.into_iter(), at))
+    }
+
+    async fn edges_of_kinds_at(
+        &self,
+        ids: &[NodeId],
+        incoming: bool,
+        kinds: &[WorkEdgeKind],
+        at: Snapshot,
+    ) -> Result<Vec<Edge>, WorkError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let kinds: Vec<String> = kinds.iter().map(|kind| kind.as_str().to_owned()).collect();
+        Ok(self
+            .storage
+            .edges_by_ids_at(&self.scope, ids, incoming, &kinds, at)
+            .try_collect()
+            .await?)
+    }
+
+    /// Only the run rows at a pin: what names each run a board card is a step of.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub async fn runs_head_at(&self, at: Snapshot) -> Result<WorkHead, WorkError> {
+        let nodes: Vec<Node> = self
+            .storage
+            .nodes(NodeQuery {
+                scope: Some(self.scope.clone()),
+                kinds: vec![WorkNodeKind::Run.as_str().into()],
+                snapshot: Some(SnapshotPredicate::At(at)),
+                ..NodeQuery::default()
+            })
+            .try_collect()
+            .await?;
+        Ok(self.orders_head(nodes, at))
+    }
+
+    /// Each card's [`WorkHead::card_touched`] at the facts' pin, as numbers alone: no
+    /// row or edge of a thread is mapped, so a reader checking every card for change
+    /// pays one aggregate per card, not the board's edges.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub async fn cards_touched_at(
+        &self,
+        facts: &[hylla_storage::WorkCardFacts],
+        at: Snapshot,
+    ) -> Result<BTreeMap<NodeId, Snapshot>, WorkError> {
+        // The facts' activity already covers the card, its entries and their answers.
+        let mut touched: BTreeMap<NodeId, Snapshot> = facts
+            .iter()
+            .map(|fact| (fact.id.clone(), fact.thread_latest))
+            .collect();
+        let cards: Vec<NodeId> = touched.keys().cloned().collect();
+        // Files only: a receipt records who read, and reading never touches a
+        // card. A file is never revised: it is written once with its edge, so
+        // the edge opens when the row does. An edge reopened by a write to what
+        // it hangs on opens at that write, which the facts already count. An
+        // item `on` two cards would credit both; the write path never makes one.
+        let hung = self
+            .storage
+            .work_cards_files_latest(&self.scope, &cards, at)
+            .await?;
+        for (card, newest) in hung {
+            if let Some(newest) = newest
+                && let Some(latest) = touched.get_mut(&card)
+            {
+                *latest = (*latest).max(newest);
+            }
+        }
+        Ok(touched)
+    }
+
+    /// Who has written on `card` at one pin: the card, the entries on it and the
+    /// answers to them, and nothing hanging off those. A bad receipt, file or link
+    /// target says nothing of who wrote, so it cannot fail a read of this. `None` when
+    /// no row holds `card` at the pin. An edge from a node with no open row stays in
+    /// the view, so whoever reads that node fails loud.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub async fn card_writers_head_at(
+        &self,
+        card: &NodeId,
+        at: Snapshot,
+    ) -> Result<Option<WorkHead>, WorkError> {
+        let mut rows: Vec<Node> = self
+            .storage
+            .nodes_by_ids_at(&self.scope, std::slice::from_ref(card), at)
+            .try_collect()
+            .await?;
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        let entries: Vec<Edge> = self
+            .storage
+            .edges_by_ids_at(
+                &self.scope,
+                std::slice::from_ref(card),
+                true,
+                &[WorkEdgeKind::On.as_str().to_owned()],
+                at,
+            )
+            .try_collect()
+            .await?;
+        let mut ids: Vec<NodeId> = entries.iter().map(|edge| edge.from.clone()).collect();
+        let answers: Vec<Edge> = self
+            .storage
+            .edges_by_ids_at(
+                &self.scope,
+                &ids,
+                true,
+                &[WorkEdgeKind::Answers.as_str().to_owned()],
+                at,
+            )
+            .try_collect()
+            .await?;
+        ids.extend(answers.iter().map(|edge| edge.from.clone()));
+        let written: Vec<Node> = self
+            .storage
+            .nodes_by_ids_at(&self.scope, &ids, at)
+            .try_collect()
+            .await?;
+        rows.extend(written);
+        Ok(Some(self.view_of(
+            rows.into_iter(),
+            entries.into_iter().chain(answers),
+            at,
+        )))
     }
 
     /// Only addressed entries and their rendering context belong in a channel read.
@@ -1485,23 +1983,24 @@ impl WorkGraph {
     async fn support_head_at(
         &self,
         pending: Vec<NodeId>,
-        thread: Option<&NodeId>,
+        threads: Option<&std::collections::HashSet<NodeId>>,
         at: Snapshot,
         previous: Option<&WorkHead>,
     ) -> Result<WorkHead, WorkError> {
-        self.support_head_with_receipts_at(pending, thread, at, previous, HashMap::new())
+        self.support_head_with_receipts_at(pending, threads, at, previous, HashMap::new())
             .await
     }
 
     async fn support_head_with_receipts_at(
         &self,
         mut pending: Vec<NodeId>,
-        thread: Option<&NodeId>,
+        threads: Option<&std::collections::HashSet<NodeId>>,
         at: Snapshot,
         previous: Option<&WorkHead>,
         mut receipt_rows: HashMap<NodeId, Node>,
     ) -> Result<WorkHead, WorkError> {
-        let delivery_candidates = thread.is_none().then(|| pending.iter().cloned().collect());
+        let delivery_candidates = threads.is_none().then(|| pending.iter().cloned().collect());
+        let in_thread = |id: &NodeId| threads.is_some_and(|threads| threads.contains(id));
         let mut rows = HashMap::new();
         let mut edges = Vec::new();
         let support_decodes = previous.map_or_else(
@@ -1535,7 +2034,7 @@ impl WorkGraph {
                 (
                     frontier
                         .iter()
-                        .filter(|id| thread == Some(*id))
+                        .filter(|id| in_thread(id))
                         .cloned()
                         .collect::<Vec<_>>(),
                     vec!["on".into(), "attached_to".into(), "receipt_of".into()],
@@ -1544,8 +2043,8 @@ impl WorkGraph {
                     frontier
                         .iter()
                         .filter(|id| {
-                            thread.is_some()
-                                && thread != Some(*id)
+                            threads.is_some()
+                                && !in_thread(id)
                                 && WorkNodeKind::of_id(id) == Some(WorkNodeKind::Question)
                         })
                         .cloned()
@@ -1556,8 +2055,8 @@ impl WorkGraph {
                     frontier
                         .iter()
                         .filter(|id| {
-                            thread != Some(*id)
-                                && !(thread.is_some()
+                            !in_thread(id)
+                                && !(threads.is_some()
                                     && WorkNodeKind::of_id(id) == Some(WorkNodeKind::Question))
                         })
                         .cloned()
@@ -1729,6 +2228,110 @@ impl WorkGraph {
             storage: Arc::clone(&self.storage),
             question_words: HashMap::new(),
         })
+    }
+
+    /// A view at `at` holding only `rows`, the rows `ids` name, what those rows point
+    /// at by edge, who answers them, and the card each named question stands on, for a
+    /// rule that reads just these on a board it must not pay for. It is exactly the
+    /// board at `at` for these rows only when the caller read `rows` at that mark.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub(crate) async fn narrow_head(
+        &self,
+        rows: Vec<Node>,
+        ids: Vec<NodeId>,
+        at: Snapshot,
+    ) -> Result<WorkHead, WorkError> {
+        let mut named: Vec<Node> = self
+            .storage
+            .nodes_by_ids_at(&self.scope, &ids, at)
+            .try_collect()
+            .await?;
+        let found: Vec<NodeId> = named.iter().map(|row| row.core.id.clone()).collect();
+        let mut outgoing: Vec<Edge> = self
+            .storage
+            .edges_by_ids_at(&self.scope, &found, false, &[], at)
+            .try_collect()
+            .await?;
+        // A question is seen through its card, which no row need name, and a view
+        // without that card would read a private question as public.
+        let question_cards: Vec<NodeId> = outgoing
+            .iter()
+            .filter(|edge| {
+                WorkNodeKind::of_id(&edge.from) == Some(WorkNodeKind::Question)
+                    && edge.relation_kind.as_deref() == Some(WorkEdgeKind::On.as_str())
+                    && !found.contains(&edge.to)
+            })
+            .map(|edge| edge.to.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let cards: Vec<Node> = self
+            .storage
+            .nodes_by_ids_at(&self.scope, &question_cards, at)
+            .try_collect()
+            .await?;
+        let card_edges: Vec<Edge> = self
+            .storage
+            .edges_by_ids_at(&self.scope, &question_cards, false, &[], at)
+            .try_collect()
+            .await?;
+        named.extend(cards);
+        outgoing.extend(card_edges);
+        let answers: Vec<Edge> = self
+            .storage
+            .edges_by_ids_at(
+                &self.scope,
+                &found,
+                true,
+                &[WorkEdgeKind::Answers.as_str().to_owned()],
+                at,
+            )
+            .try_collect()
+            .await?;
+        Ok(self.view_of(
+            rows.into_iter().chain(named),
+            outgoing.into_iter().chain(answers),
+            at,
+        ))
+    }
+
+    /// A view at `at` holding only these rows and edges.
+    fn view_of(
+        &self,
+        rows: impl Iterator<Item = Node>,
+        edges: impl Iterator<Item = Edge>,
+        at: Snapshot,
+    ) -> WorkHead {
+        let rows: HashMap<NodeId, Arc<Node>> = rows
+            .map(|row| (row.core.id.clone(), Arc::new(row)))
+            .collect();
+        let decoded = rows
+            .keys()
+            .map(|id| (id.clone(), Arc::new(std::sync::OnceLock::new())))
+            .collect();
+        let mut from: HashMap<NodeId, Vec<Arc<Edge>>> = HashMap::new();
+        let mut into: HashMap<NodeId, Vec<Arc<Edge>>> = HashMap::new();
+        for edge in edges {
+            let edge = Arc::new(edge);
+            into.entry(edge.to.clone())
+                .or_default()
+                .push(Arc::clone(&edge));
+            from.entry(edge.from.clone()).or_default().push(edge);
+        }
+        WorkHead {
+            at,
+            scope: self.scope.clone(),
+            rows,
+            from,
+            into,
+            decoded,
+            delivery_candidates: None,
+            decode_calls: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            storage: Arc::clone(&self.storage),
+            question_words: HashMap::new(),
+        }
     }
 
     /// Every work row at an already captured write mark.

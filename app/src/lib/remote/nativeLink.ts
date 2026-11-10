@@ -113,12 +113,13 @@ function phoneFault(e: unknown): PhoneLinkError | undefined {
 }
 
 /**
- * The native side holds ONE link, so every `link_*` call is ordered on one queue. A React
- * cleanup cannot await `close()` — `WebSocketLike.close` returns void — so without this a
- * redial reaches the native side before the close of the link it replaces, and that close then
- * ends the session that replaced it. Queueing puts the ordering where the caller cannot forget
- * it. `link_send` rides the same queue because `link_send` is async natively and frames must
- * keep their order.
+ * The native side holds ONE link, so `link_open`, `link_send` and `link_close` are ordered on
+ * one queue. A React cleanup cannot await `close()` — `WebSocketLike.close` returns void — so
+ * without this a redial reaches the native side before the close of the link it replaces, and
+ * that close then ends the session that replaced it. Queueing puts the ordering where the caller
+ * cannot forget it. `link_send` rides the same queue because `link_send` is async natively and
+ * frames must keep their order. `link_abandon` stays off it: what it frees is the call holding
+ * this queue.
  */
 let native: Promise<unknown> = Promise.resolve();
 
@@ -127,6 +128,21 @@ function queued<T>(call: () => Promise<T>): Promise<T> {
   // A failed call must not stall every later one; its own caller still sees the rejection.
   native = next.catch(() => undefined);
   return next;
+}
+
+/** `link_send`'s body is the raw frame, so the link it names travels in a header. */
+const LINK_ID_HEADER = "x-hylla-link-id";
+
+/**
+ * How long a close may stay unsettled before its link is abandoned. Null while no
+ * bound is declared: nothing then tells a slow close from a stuck one, so the
+ * close is left to take as long as it takes.
+ */
+let closeBoundMs: number | null = null;
+
+/** Sets that bound for every close asked for from now on. */
+export function setNativeCloseBound(ms: number | null): void {
+  closeBoundMs = ms;
 }
 
 type Listeners = {
@@ -141,6 +157,20 @@ type Listeners = {
 export function openNativeLink(path: string): WebSocketLike {
   const listeners: Listeners = { open: [], message: [], close: [], error: [] };
   let phase: "opening" | "open" | "closing" | "closed" = "opening";
+  let linkId: string | null = null;
+  const endOwnLink = () => {
+    if (linkId === null) return Promise.resolve();
+    const id = linkId;
+    return queued(() => invoke("link_close", { linkId: id }));
+  };
+  let abandoned = false;
+  const abandonOwnLink = () => {
+    if (linkId === null || abandoned) return;
+    abandoned = true;
+    void invoke("link_abandon", { linkId }).catch((e: unknown) => {
+      console.error("hylla: the native link was not abandoned:", message(e));
+    });
+  };
   // The native pump starts before `link_open` resolves, so the desktop's first
   // frame can overtake the reply; it waits here until `open` has fired.
   let early: unknown[] = [];
@@ -192,17 +222,24 @@ export function openNativeLink(path: string): WebSocketLike {
       "the native link delivered a message that is neither a frame nor its end",
     );
     // The native side still holds a live link this side can no longer read.
-    void queued(() => invoke("link_close")).catch(() => undefined);
+    void endOwnLink().catch(() => undefined);
   };
 
   const channel = new Channel<unknown>(receive);
 
   const closeNative = (code: number, reason: string) => {
-    void queued(() => invoke("link_close"))
+    // Started here, not when the close reaches native: a close queued behind a
+    // stuck send never gets there, and that is the close this must free.
+    const watch =
+      closeBoundMs === null ? null : setTimeout(abandonOwnLink, closeBoundMs);
+    void endOwnLink()
       // A link the desktop already ended has nothing left to close; the phone's
       // close still completes.
       .catch(() => undefined)
-      .then(() => finish(code, reason));
+      .then(() => {
+        if (watch !== null) clearTimeout(watch);
+        finish(code, reason);
+      });
   };
 
   let requested = { code: PHONE_CLOSE, reason: "" };
@@ -211,6 +248,18 @@ export function openNativeLink(path: string): WebSocketLike {
 
   queued(() => invoke<unknown>("link_open", { path, channel })).then(
     (opened) => {
+      const identity =
+        typeof opened === "object" && opened !== null
+          ? (opened as Record<string, unknown>).link_id
+          : undefined;
+      if (typeof identity !== "string" || identity.length === 0) {
+        console.error(
+          "hylla: the native link opened without its link identity",
+        );
+        fail("the native link opened without its link identity");
+        return;
+      }
+      linkId = identity;
       const declared =
         typeof opened === "object" && opened !== null
           ? (opened as Record<string, unknown>).max_frame
@@ -221,7 +270,7 @@ export function openNativeLink(path: string): WebSocketLike {
         fail(
           `the native link opened without the desktop's frame bound (got ${JSON.stringify(opened)})`,
         );
-        void queued(() => invoke("link_close")).catch(() => undefined);
+        void endOwnLink().catch(() => undefined);
         return;
       }
       maxFrame = declared;
@@ -265,14 +314,17 @@ export function openNativeLink(path: string): WebSocketLike {
       listeners[type].push(fn);
     },
     send(data) {
-      if (phase !== "open") {
+      const named = linkId;
+      if (phase !== "open" || named === null) {
         throw new Error(`the link to the computer is not open (${phase})`);
       }
       // Copied now: the caller may reuse its buffer before the send runs.
       const frame = data.slice();
-      void queued(() => invoke("link_send", frame)).catch((e: unknown) =>
-        fail(`send failed: ${message(e)}`),
-      );
+      // Named because this socket's frames carry its session's protocol state,
+      // which the link that replaced it must never act on.
+      void queued(() =>
+        invoke("link_send", frame, { headers: { [LINK_ID_HEADER]: named } }),
+      ).catch((e: unknown) => fail(`send failed: ${message(e)}`));
     },
     close(code = PHONE_CLOSE, reason = "") {
       if (phase === "closed" || phase === "closing") return;
@@ -285,5 +337,6 @@ export function openNativeLink(path: string): WebSocketLike {
       phase = "closing";
       closeNative(code, reason);
     },
+    abandon: abandonOwnLink,
   };
 }

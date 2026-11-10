@@ -287,6 +287,15 @@ fn search_sql(q: &SearchQuery, offset: usize, limit: usize) -> (String, Vec<Valu
         params.push(Value::Text(kind.to_string()));
     }
 
+    if !q.kinds.is_empty() {
+        // Strict like `kind`, so a row of another kind never leaves SQLite:
+        // a word every row stores (a payload key) would otherwise ship the
+        // whole index to the caller.
+        let marks = vec!["?"; q.kinds.len()].join(", ");
+        clauses.push(format!("n.kind IN ({marks})"));
+        params.extend(q.kinds.iter().map(|k| Value::Text(k.to_string())));
+    }
+
     // Fetch one more than the page size so a real "more rows exist"
     // check never depends on a second COUNT(*) round trip — same
     // over-fetch pattern `reads.rs`'s `nodes_page` uses.
@@ -666,12 +675,17 @@ mod tests {
         ];
         for snapshot in predicates {
             for scoped in [false, true] {
-                for kind in [None, Some("work.card".into())] {
+                for (kind, kinds) in [
+                    (None, Vec::new()),
+                    (Some("work.card".into()), Vec::new()),
+                    (None, vec!["work.card".into(), "work.comment".into()]),
+                ] {
                     let query = SearchQuery {
                         query: "wave wind".into(),
                         scope: scoped.then(|| Scope::Artifact(artifact.clone())),
                         snapshot,
                         kind,
+                        kinds,
                         ..SearchQuery::default()
                     };
                     let (sql, params) = search_sql(&query, 20, DEFAULT_SEARCH_LIMIT as usize);
@@ -1186,6 +1200,54 @@ mod tests {
         assert_eq!(filtered_page.items.len(), 1);
         assert_eq!(filtered_page.items[0].id, struct_node.core.id);
         assert_eq!(filtered_page.items[0].kind.as_str(), "code.struct_item");
+    }
+
+    /// A set of kinds filters as strictly as one kind: a row of any other
+    /// kind is never returned, and every row of a listed kind still is.
+    #[tokio::test]
+    async fn search_with_a_kind_set_returns_only_those_kinds() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let mut rows = Vec::new();
+        for (key, kind) in [
+            ("kindsettarget_card", "work.card"),
+            ("kindsettarget_comment", "work.comment"),
+            ("kindsettarget_receipt", "work.receipt"),
+        ] {
+            let mut node = make_node(&artifact, key, 1);
+            node.core.name = "kindsettarget".into();
+            node.core.kind = kind.into();
+            rows.push(node);
+        }
+        storage
+            .apply(make_changeset(scope.clone(), rows))
+            .await
+            .expect("apply");
+
+        let page = storage
+            .search(SearchQuery {
+                query: "kindsettarget".to_string(),
+                kinds: vec!["work.card".into(), "work.comment".into()],
+                scope: Some(scope.clone()),
+                ..Default::default()
+            })
+            .await
+            .expect("kind-set search");
+        let mut kinds: Vec<&str> = page.items.iter().map(|h| h.kind.as_str()).collect();
+        kinds.sort_unstable();
+        assert_eq!(kinds, ["work.card", "work.comment"]);
+
+        // Control: with no set, the third kind is there to be filtered.
+        let all = storage
+            .search(SearchQuery {
+                query: "kindsettarget".to_string(),
+                scope: Some(scope),
+                ..Default::default()
+            })
+            .await
+            .expect("unfiltered search");
+        assert_eq!(all.items.len(), 3);
     }
 
     #[tokio::test]

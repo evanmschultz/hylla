@@ -137,6 +137,39 @@ impl SettingsDb {
             .await
     }
 
+    /// Removes a setting and upserts related values atomically.
+    ///
+    /// # Errors
+    /// Serialization, timestamp, contention or driver failures leave all values unchanged.
+    pub async fn setting_delete_and_set_all(
+        &self,
+        key: &str,
+        rows: &[(String, Json)],
+    ) -> Result<(), SettingsError> {
+        let key = key.to_owned();
+        let now = util::now_rfc3339()?;
+        let rows = rows
+            .iter()
+            .map(|(key, value)| Ok((key.clone(), serde_json::to_string(value)?)))
+            .collect::<Result<Vec<_>, SettingsError>>()?;
+        self.conn()
+            .with_conn(move |conn| {
+                let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
+                tx.execute("DELETE FROM settings WHERE key = ?1", [Value::Text(key)])
+                    .seal()?;
+                for (key, value) in rows {
+                    tx.execute(
+                        "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+                         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                        [Value::Text(key), Value::Text(value), Value::Text(now.clone())],
+                    )
+                    .seal()?;
+                }
+                commit_with_lock_retry(tx)
+            })
+            .await
+    }
+
     /// Fetches one setting; a miss is `Ok(None)` (not an error — settings are
     /// optional, callers layer defaults elsewhere).
     ///
@@ -217,6 +250,51 @@ impl SettingsDb {
                 source: Box::new(source),
             },
         )
+    }
+
+    /// Current stored declarations with the host's defaults and environment
+    /// precedence, so changes take effect without a restart.
+    ///
+    /// # Errors
+    /// As [`Self::declared_layer`].
+    pub async fn current_cascade(
+        &self,
+        host: &hylla_config::Cascade,
+    ) -> Result<hylla_config::Cascade, SettingsError> {
+        Ok(host.with_settings_layer(self.declared_layer().await?))
+    }
+
+    /// Reads the layer within an accepted logical operation, including SQL retries.
+    /// The token must belong to this handle's explicit root. The ordinary handle
+    /// retains no token after this call.
+    ///
+    /// # Errors
+    /// Wrong-root admission, or the failures of [`Self::declared_layer`].
+    pub async fn declared_layer_admitted(
+        &self,
+        permit: &hylla_sqlite::admission::OperationPermit,
+    ) -> Result<hylla_config::Layer, SettingsError> {
+        self.scoped_admission(permit)?.declared_layer().await
+    }
+
+    /// Reads the tolerant layer within an accepted logical operation.
+    ///
+    /// # Errors
+    /// Wrong-root admission, or the failures of
+    /// [`Self::declared_layer_leaving_out_unreadable`].
+    pub async fn declared_layer_leaving_out_unreadable_admitted(
+        &self,
+        permit: &hylla_sqlite::admission::OperationPermit,
+    ) -> Result<
+        (
+            hylla_config::Layer,
+            Vec<hylla_config::UnreadableDeclaration>,
+        ),
+        SettingsError,
+    > {
+        self.scoped_admission(permit)?
+            .declared_layer_leaving_out_unreadable()
+            .await
     }
 
     /// [`Self::declared_layer`] with every `models.*` and `providers.*` row
@@ -766,6 +844,41 @@ mod tests {
                 if matches!(source.as_ref(), hylla_config::ConfigError::InvalidSettingsRow { key, .. } if key == "storage")),
             "{err:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn current_cascade_refreshes_rows_preserving_environment_and_refusing_malformed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = SettingsDb::open(&settings_path(&dir)).await.expect("open");
+        let mut host = hylla_config::Cascade::new();
+        host.push(hylla_config::Layer::defaults("[weights]\nucb_c = 1.0").unwrap());
+        db.setting_set("weights", &json!({"ucb_c": 2.0}))
+            .await
+            .unwrap();
+        host.push(db.declared_layer().await.unwrap());
+        let stale = host.clone();
+        db.setting_set("weights", &json!({"ucb_c": 3.0}))
+            .await
+            .unwrap();
+        let current = db.current_cascade(&host).await.unwrap();
+        assert_eq!(current.resolve::<f64>("weights.ucb_c").unwrap().value, 3.0);
+        host.push(hylla_config::Layer::from_pairs(
+            [("HYLLA_WEIGHTS__UCB_C".into(), "4.0".into())].into_iter(),
+        ));
+        let current = db.current_cascade(&host).await.unwrap();
+        assert_eq!(current.resolve::<f64>("weights.ucb_c").unwrap().value, 4.0);
+        db.setting_delete("weights").await.unwrap();
+        let current = db.current_cascade(&current).await.unwrap();
+        assert_eq!(current.resolve::<f64>("weights.ucb_c").unwrap().value, 4.0);
+        let current = db.current_cascade(&stale).await.unwrap();
+        assert_eq!(current.resolve::<f64>("weights.ucb_c").unwrap().value, 1.0);
+        db.setting_set("storage", &json!({"db_pth": "/x"}))
+            .await
+            .unwrap();
+        assert!(matches!(
+            db.current_cascade(&host).await,
+            Err(SettingsError::UnreadableDeclaration { .. })
+        ));
     }
 
     /// Every row lands, a stored one replaced, and each reads back as written.

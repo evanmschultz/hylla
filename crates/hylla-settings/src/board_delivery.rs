@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::board_names::BOARD_ALIASES_KEY;
 use crate::seed::{SeedRow, seed_set};
 use crate::{SettingsDb, SettingsError, util};
 
@@ -138,6 +139,83 @@ impl SettingsDb {
         self.setting_set(BOARD_DELIVERY_KEY, &serde_json::to_value(declared)?)
             .await
     }
+
+    /// Samples every `settings.db` row that decides what a pending read or a
+    /// board channel's scan returns, in one read transaction: the delivery
+    /// declaration, the aliases, the columns, the event names and a mark of
+    /// the recorded request decisions.
+    ///
+    /// The decisions mark is their count and newest rowid. It is exact
+    /// because product code only inserts there: the one write is the
+    /// `INSERT` in [`SettingsDb::settings_request_decide`], and a change-set
+    /// refuses the table, so every new decision moves the mark.
+    ///
+    /// Some rows either read touches are left out on purpose, because none
+    /// of them reaches its output:
+    /// - identity and author rows, read by [`SettingsDb::board_names`]: a
+    ///   reader's names come from the aliases alone, so a session's
+    ///   `last_seen` mark or a new session's bind never changes it;
+    /// - `board.recipients`, read for a decided answer's `to`, which neither
+    ///   read puts in what it returns.
+    ///
+    /// A corrupt row there fails the read with a typed error, never a wrong
+    /// answer.
+    ///
+    /// # Errors
+    /// [`SettingsError::LockRetryExhausted`] when a rival's lock outlasts the
+    /// shared retry budget; other SQLite failures surface without retry.
+    pub async fn board_delivery_token(&self) -> Result<BoardDeliveryToken, SettingsError> {
+        self.conn()
+            .with_conn(|conn| {
+                // The whole read reruns after a refusal: it writes nothing, so
+                // a rerun is a fresh sample, never a partial one.
+                crate::retry::run_in_turn_with_lock_retry(
+                    || {
+                        let tx = crate::db::Transaction::new_unchecked(
+                            conn,
+                            crate::db::TransactionBehavior::Deferred,
+                        )?;
+                        let mut tables = Vec::with_capacity(DELIVERY_READS.len());
+                        for sql in DELIVERY_READS {
+                            let mut statement = tx.prepare(sql)?;
+                            let width = statement.column_count();
+                            let keys = [BOARD_DELIVERY_KEY, BOARD_ALIASES_KEY];
+                            let bound = keys.iter().take(statement.parameter_count());
+                            let rows: Vec<Vec<rusqlite::types::Value>> = statement
+                                .query_map(rusqlite::params_from_iter(bound), |row| {
+                                    (0..width).map(|i| row.get(i)).collect()
+                                })?
+                                .collect::<rusqlite::Result<_>>()?;
+                            tables.push(rows);
+                        }
+                        tx.commit()?;
+                        Ok(BoardDeliveryToken { tables })
+                    },
+                    |_| (),
+                )
+            })
+            .await
+    }
+}
+
+/// What [`SettingsDb::board_delivery_token`] reads. The vocabulary tables are
+/// read whole with every column, so a column a later schema adds is covered
+/// too. The decisions table grows with every answer, so it is read as the
+/// same cheap mark as [`SettingsDb::settings_decisions_mark`], inside this
+/// transaction. Only the first statement binds the two keys.
+const DELIVERY_READS: [&str; 4] = [
+    "SELECT key, value FROM settings WHERE key IN (?1, ?2) ORDER BY key",
+    "SELECT * FROM workflow_board_columns ORDER BY name",
+    "SELECT * FROM workflow_event_names ORDER BY name",
+    "SELECT count(request), coalesce(max(rowid), 0) FROM settings_decisions",
+];
+
+/// The exact bytes of the rows that decide a pending read, plus the
+/// decisions mark. Two tokens differ whenever one of those changed, and no
+/// other write can tell them apart.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BoardDeliveryToken {
+    tables: Vec<Vec<Vec<rusqlite::types::Value>>>,
 }
 
 #[cfg(test)]
@@ -199,6 +277,79 @@ mod tests {
             serde_json::json!({"skip_states":[]}),
         ] {
             assert!(serde_json::from_value::<BoardDeliverySettings>(bad).is_err());
+        }
+    }
+
+    /// A pending read refuses only when a row it reads changes: a session's
+    /// heartbeat, a new session's bind, a writer's id and an unrelated setting
+    /// leave the token equal, and each row a delivery decision reads moves it.
+    #[tokio::test]
+    async fn the_delivery_token_moves_only_with_the_rows_delivery_reads() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_board_delivery().await.expect("seed");
+        db.seed_default_board_aliases().await.expect("aliases");
+        db.board_identity_bind("agent-a", "u-a")
+            .await
+            .expect("bind");
+        let token = db.board_delivery_token().await.expect("token");
+        assert_eq!(db.board_delivery_token().await.expect("again"), token);
+
+        db.board_identity_bind("agent-a", "u-ignored")
+            .await
+            .expect("heartbeat");
+        db.board_identity_bind("agent-b", "u-b")
+            .await
+            .expect("a new session binds");
+        db.board_author_id("developer", "u-dev")
+            .await
+            .expect("a writer's id");
+        db.setting_set("unrelated.row", &serde_json::json!(1))
+            .await
+            .expect("unrelated");
+        assert_eq!(
+            db.board_delivery_token().await.expect("after"),
+            token,
+            "no row a delivery decision reads changed"
+        );
+
+        let mut seen = token;
+        let mut moved = |label: &str, now: BoardDeliveryToken| {
+            assert_ne!(now, seen, "{label} must move the token");
+            seen = now;
+        };
+        db.board_delivery_set(&BoardDeliverySettings {
+            skip_states: vec![],
+            skip_columns: vec![],
+        })
+        .await
+        .expect("delivery");
+        moved("delivery", db.board_delivery_token().await.expect("t"));
+        db.board_aliases_set(&crate::BoardAliases {
+            aliases: [("agent-old".to_owned(), "agent-a".to_owned())].into(),
+        })
+        .await
+        .expect("aliases");
+        moved("aliases", db.board_delivery_token().await.expect("t"));
+        db.board_column_set_private("done", true)
+            .await
+            .expect("private");
+        moved(
+            "a private column",
+            db.board_delivery_token().await.expect("t"),
+        );
+        db.vocab_event_declare("token.probe", "board", Some("done"))
+            .await
+            .expect("event");
+        moved("an event name", db.board_delivery_token().await.expect("t"));
+        for request in ["q-token-1", "q-token-2"] {
+            db.settings_request_decide(
+                request,
+                crate::SettingsDecision::Deny { comment: None },
+                &crate::SettingsChangeSet::default(),
+            )
+            .await
+            .expect("decision");
+            moved(request, db.board_delivery_token().await.expect("t"));
         }
     }
 

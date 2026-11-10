@@ -318,6 +318,158 @@ async fn coverage_requires_published_exact_declaration_node_facet_version_and_fi
     );
 }
 
+#[tokio::test]
+async fn exact_current_coverage_excludes_unrelated_payload_before_hydration() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("work.db");
+    let store = open(&path).await;
+    let (fence, _) = accepted(&store).await;
+    let target = node();
+    assert!(
+        !store
+            .current_work_embedding_node(&scope(), &declaration('a'), &target.core.id)
+            .await
+            .unwrap(),
+        "accepted is not current coverage"
+    );
+    store
+        .publish_work_embedding_accepted_attempt(&fence, ATTEMPT, &scope(), &declaration('a'), 12)
+        .await
+        .unwrap();
+
+    let mut unrelated = node();
+    unrelated.core.id = NodeIdBuilder::new(&scope())
+        .segment("unrelated-card")
+        .build();
+    unrelated.core.name = "unrelated-card".into();
+    unrelated.version = SnapshotWindow::open(Snapshot::committed(2).unwrap());
+    Storage::apply(
+        &store,
+        ChangeSet {
+            scope: Scope::Artifact(scope()),
+            nodes: vec![unrelated.clone()],
+            edges: vec![],
+            evict_file_paths: vec![],
+        },
+    )
+    .await
+    .unwrap();
+    store
+        .checkpoint_work_embedding_result(
+            &fence,
+            WorkEmbeddingAcceptedBatch {
+                job_uuid: fence.job_uuid.clone(),
+                attempt_uuid: NEXT_ATTEMPT.into(),
+                writes: vec![EmbeddingWrite {
+                    node_id: unrelated.core.id.clone(),
+                    facet: EmbeddingFacet::Content,
+                    expected_version_start: unrelated.version.version_start,
+                    expected_content_fingerprint: unrelated.core.content_fingerprint(),
+                    outcome: EmbeddingOutcome::Embedded(vec![0.25, 0.0, 0.75]),
+                }],
+            },
+            13,
+        )
+        .await
+        .unwrap();
+    store
+        .publish_work_embedding_accepted_attempt(
+            &fence,
+            NEXT_ATTEMPT,
+            &scope(),
+            &declaration('a'),
+            14,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .current_work_embedding_nodes(&scope(), &declaration('a'))
+            .await
+            .unwrap()
+            .len(),
+        2,
+        "both payloads must enter the unfiltered control"
+    );
+
+    // An unrelated decoding failure distinguishes SQL filtering from fetch-and-filter.
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE nodes SET locator_json='not-json' WHERE node_id=?1 AND version_end IS NULL",
+            [unrelated.core.id.as_str()],
+        )
+        .unwrap();
+    assert!(
+        store
+            .current_work_embedding_node(&scope(), &declaration('a'), &target.core.id)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .current_work_embedding_node(&scope(), &declaration('b'), &target.core.id)
+            .await
+            .unwrap()
+    );
+    let missing = NodeIdBuilder::new(&scope()).segment("missing-card").build();
+    assert!(
+        !store
+            .current_work_embedding_node(&scope(), &declaration('a'), &missing)
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .current_work_embedding_node(&scope(), &declaration('a'), &unrelated.core.id)
+            .await
+            .is_err(),
+        "exact lookup must still validate its own payload"
+    );
+    assert!(
+        store
+            .current_work_embedding_nodes(&scope(), &declaration('a'))
+            .await
+            .is_err(),
+        "the broad control must encounter the unrelated payload"
+    );
+
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute(
+        "UPDATE nodes SET embedding_rejected=1 WHERE node_id=?1 AND version_end IS NULL",
+        [target.core.id.as_str()],
+    )
+    .unwrap();
+    assert!(
+        !store
+            .current_work_embedding_node(&scope(), &declaration('a'), &target.core.id)
+            .await
+            .unwrap(),
+        "a rejected node is not ready"
+    );
+    conn.execute(
+        "UPDATE nodes SET embedding_rejected=0 WHERE node_id=?1 AND version_end IS NULL",
+        [target.core.id.as_str()],
+    )
+    .unwrap();
+    assert!(
+        store
+            .current_work_embedding_node(&scope(), &declaration('a'), &target.core.id)
+            .await
+            .unwrap(),
+        "restoring the guard restores coverage"
+    );
+    drop(conn);
+    replace_node(&store).await;
+    assert!(
+        !store
+            .current_work_embedding_node(&scope(), &declaration('a'), &target.core.id)
+            .await
+            .unwrap(),
+        "historical coverage cannot cover a new current window"
+    );
+}
+
 async fn replace_node(store: &SqliteStorage) -> Node {
     let mut replacement = node();
     replacement.core.content = Some("replacement card content".into());

@@ -1526,78 +1526,19 @@ fn dismiss(sessions: &Sessions, name: &str, grace: Option<Duration>) -> bool {
         }
     }
     // Before the hang-up, while the shell certainly leads its session.
-    let members = crate::process::session_members(session.pid);
+    let closing = crate::ClosingSession::capture(session.pid);
     if let Err(e) = session.hang_up() {
         log!(
             "hylla-sessions: dismissing {name}: hanging up pid {}: {e}",
             session.pid
         );
     }
-    if let Some(grace) = grace {
-        end_the_rest(name, session.pid, members, grace);
-    }
-    true
-}
-
-/// How many times the rest of a closed session is listed and killed: a
-/// process can fork between a listing and its kill, and a child it made then
-/// is only in the next listing. Bounded, so a process forking without end
-/// cannot hold a thread for good.
-const KILL_ROUNDS: usize = 8;
-
-/// Kills whatever is still in session `sid` `grace` after its hang-up: a job
-/// started with `nohup`, or anything else that ignores SIGHUP. Closing a
-/// terminal ends everything in it (DL-429).
-///
-/// Only while one of `members`, the session as it was at the hang-up, is
-/// still in it: a session id is in use while any member lives, so the
-/// session found is that terminal's and never one a stranger started under
-/// a reused number.
-fn end_the_rest(name: &str, sid: u32, members: Vec<u32>, grace: Duration) {
-    // SAFETY: getsid(0) takes no pointers and names this process.
-    let own = unsafe { libc::getsid(0) };
-    if sid <= 1 || i64::from(sid) == i64::from(own) || members.is_empty() {
-        return;
-    }
-    let session = name.to_owned();
-    let spawned = thread::Builder::new()
-        .name(format!("hylla-sessions-end-{sid}"))
-        .spawn(move || {
-            thread::sleep(grace);
-            let left = crate::process::session_members(sid);
-            if !left.iter().any(|pid| members.contains(pid)) {
-                return;
-            }
-            // A killed process may stay listed until it is reaped; it is
-            // killed once.
-            let mut killed = std::collections::HashSet::new();
-            for _ in 0..KILL_ROUNDS {
-                let fresh: Vec<u32> = crate::process::session_members(sid)
-                    .into_iter()
-                    .filter(|pid| !killed.contains(pid))
-                    .collect();
-                if fresh.is_empty() {
-                    break;
-                }
-                for pid in fresh {
-                    // Asked again at the kill, so a process gone since the
-                    // listing is never confused with one that took its pid.
-                    if crate::process::session_of(pid) == Some(sid)
-                        // SAFETY: kill(2) on a pid in this terminal's session.
-                        && unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) } == 0
-                    {
-                        killed.insert(pid);
-                    }
-                }
-            }
-            log!(
-                "hylla-sessions: {session}: killed {} process(es) left after its hang-up",
-                killed.len()
-            );
-        });
-    if let Err(e) = spawned {
+    if let Some(grace) = grace
+        && let Err(e) = closing.end_after(name, grace)
+    {
         log!("hylla-sessions: {name}: cannot end what its hang-up left running: {e}");
     }
+    true
 }
 
 fn open_session(core: &Arc<Core>, open: &Open) -> Result<(Arc<Session>, bool), String> {

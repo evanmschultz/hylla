@@ -6,6 +6,7 @@
 //! this file. That is the whole separation; there is no filter to forget.
 
 mod address;
+mod assignment;
 mod attachment;
 mod board;
 mod declared;
@@ -16,10 +17,16 @@ mod link;
 /// A new file saved into a project's own folder for attaching.
 pub mod new_file;
 mod notice;
+mod queue;
+pub mod queue_holder;
+pub mod queue_holes;
+mod queue_rows;
 mod search;
 /// Settings changes an agent asks for, decided by the person.
 pub mod settings_request;
 mod sight;
+mod write_embed;
+pub use write_embed::{BoardWriteEmbedFailure, BoardWriteEmbedding};
 pub mod write_counter;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,13 +34,14 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 pub use address::{AddressError, address};
+pub use assignment::{Assignment, AssignmentError, AssignmentRecord, AssignmentSet};
 pub use attachment::{AttachPolicy, AttachmentFile, plain_size, probe_all};
 pub use board::{
     Board, BoardColumns, BoardControlError, ColumnChange, MoveOutcome, board_columns, board_order,
     check_entry_label, taken_off,
 };
 pub use declared::{
-    BoardSearchAnswer, BoardSearchRefusal, BoardSearchRequest, IndexFailCause,
+    BoardSearchAnswer, BoardSearchRefusal, BoardSearchRequest, IndexFailCause, board_search_offer,
     board_search_setting, check_board_search, declare_board_search, declare_board_search_unready,
     offered_modes, ready_board_search, ready_declared_board_search, search_board_as_declared,
     search_board_withholding,
@@ -52,6 +60,15 @@ pub use link::{
     plain_words, probe_link,
 };
 pub use notice::{NewNotice, Notice, NoticeKind, NoticeRecord, NoticeSource};
+pub use queue::{
+    NextWork, QueueEvent, QueueEventSource, QueueOffer, QueueRules, QueueWait, sees_blocker,
+};
+pub use queue_holes::{
+    ActualSignal, HiddenRow, HiddenRowKind, HolderStatus, HoleEvidence, HoleSource, HoleState,
+    LastCardPlacement, MissingObservation, Observed, QueueHole, QueueHoles, QueueHolesError,
+    UnknownEvidence, UnreceivedItem,
+};
+pub use queue_rows::{QueueCursor, QueueRow, QueueRows};
 pub use search::{
     BoardListing, BoardQuery, BoardSearch, BoardSearchCounts, BoardSearchPage, BoardSearchReport,
     CardHit, CardKind, CardState, MatchField, MatchReason, MatchVia, MixedWeights, SearchMode,
@@ -121,10 +138,17 @@ pub enum WorkNodeKind {
     /// kept so every device the person uses opens it (DL-738). No edge ties
     /// it to the card, so no thread, board or search read meets it.
     Draft,
+    /// Who owes and who does one duty on a card, and its place in the queue.
+    /// No edge ties it to the card, so writing it disturbs nothing of the card.
+    Assignment,
+    /// One event that handed work over: what happened, recorded so a handover's
+    /// line can name it. It hangs on nothing, so it holds nothing open.
+    // A second event system beside workflow events; card refactor-one-core-after-dogfood-2026-11-05.
+    QueueEvent,
 }
 
 impl WorkNodeKind {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 16] = [
         Self::Run,
         Self::Card,
         Self::Comment,
@@ -139,6 +163,8 @@ impl WorkNodeKind {
         Self::Notice,
         Self::Nesting,
         Self::Draft,
+        Self::Assignment,
+        Self::QueueEvent,
     ];
 
     /// Whether a node of this kind is something written for someone to read,
@@ -179,6 +205,8 @@ impl WorkNodeKind {
             Self::Notice => "work.notice",
             Self::Nesting => "work.nesting",
             Self::Draft => "work.draft",
+            Self::Assignment => "work.assignment",
+            Self::QueueEvent => "work.queue_event",
         }
     }
 
@@ -483,6 +511,7 @@ struct RetirePlan {
     rows: Vec<Node>,
     anchors: BTreeMap<NodeId, RetireAnchor>,
     edges: Vec<Edge>,
+    assignments: Vec<NodeId>,
 }
 
 /// The refusal of a write anchored on `card`'s thread as it was read, which
@@ -491,7 +520,28 @@ fn thread_changed(card: &WorkNode) -> WorkError {
     WorkError::Drift {
         id: card.id.clone(),
         expected: card.uuid,
-        what: by_another("added to or removed from its thread"),
+        what: thread_changed_what(),
+    }
+}
+
+/// What [`thread_changed`] says changed, for a route that reads
+/// [`WorkError::ThreadNotAsRead`] alike: a person never typed the thread they
+/// were shown, so a wrong one reads to them as one that changed.
+#[must_use]
+pub fn thread_changed_what() -> String {
+    by_another("added to or removed from its thread")
+}
+
+/// What a refused delete says points at the node. A delete must not break a link
+/// the reader cannot see, so the refusal stands with nothing it may name. Named
+/// limit: an agent can so learn that something unseen refers to the node, as a
+/// node nothing refers to would have gone. With any referrer it may see, the
+/// words are the same whether or not a hidden one sits beside it.
+fn pointed_at_by(by: &[NodeId]) -> String {
+    if by.is_empty() {
+        "something the caller cannot see".to_owned()
+    } else {
+        format!("{by:?}")
     }
 }
 
@@ -514,8 +564,9 @@ impl WorkError {
     /// into one, or an id with no row where it was looked up. Such an error
     /// holds the row's id or text, which can belong to a card its reader has no
     /// access to. A missing row is usually damage and can be a delete that
-    /// landed first; this does not tell them apart. A lock, a driver failure or
-    /// a refused write is not one: a caller can act on those.
+    /// landed first; this does not tell them apart. A storage refusal no read
+    /// cures, [`Self::is_raw_cas_fault`], is one too. A lock, a driver failure or
+    /// any other refused write is not one: a caller can act on those.
     #[must_use]
     pub fn is_row_failure(&self) -> bool {
         match self {
@@ -523,6 +574,7 @@ impl WorkError {
             | Self::Storage(
                 StorageError::WorkNodeCorrupt { .. } | StorageError::NodeNotFound { .. },
             ) => true,
+            Self::Storage(StorageError::CasDrift { .. }) => self.is_raw_cas_fault(),
             Self::Storage(StorageError::Backend(source)) => matches!(
                 source.downcast_ref::<hylla_storage_sqlite::SqliteError>(),
                 Some(
@@ -537,6 +589,7 @@ impl WorkError {
                 matches!(&**source, hylla_settings::SettingsError::CorruptRow(_))
             }
             Self::DecidedBoardBehind { source, .. } => source.is_row_failure(),
+            Self::QuestionRead { source, .. } => source.is_row_failure(),
             _ => false,
         }
     }
@@ -550,6 +603,39 @@ impl WorkError {
                 .and_then(hylla_storage_sqlite::SqliteError::store_fault),
             _ => None,
         }
+    }
+
+    /// A storage refusal of a guarded write that no layer here named as a
+    /// [`Self::Drift`]: a write out of retries, a target closed under it, or a
+    /// fault in stored history. An agent's reply never holds its text, so that
+    /// edge logs this error.
+    #[must_use]
+    pub fn is_raw_cas_refusal(&self) -> bool {
+        matches!(self, Self::Storage(StorageError::CasDrift { .. }))
+    }
+
+    /// A raw storage refusal that is a lost race, which a fresh read may cure.
+    /// This is the one place that names such a cause. A cause it does not name is
+    /// a fault, so a new one never tells an agent that another writer got there
+    /// first.
+    #[must_use]
+    pub fn is_raw_cas_race(&self) -> bool {
+        matches!(
+            self,
+            Self::Storage(StorageError::CasDrift {
+                cause: CasDriftCause::AnchorDrift
+                    | CasDriftCause::TargetAbsent
+                    | CasDriftCause::StaleSnapshot,
+                ..
+            })
+        )
+    }
+
+    /// A raw storage refusal no read cures: broken stored history, a request
+    /// that breaks its contract, or the working band.
+    #[must_use]
+    pub fn is_raw_cas_fault(&self) -> bool {
+        self.is_raw_cas_refusal() && !self.is_raw_cas_race()
     }
 
     /// The refusal of a write anchored on `read` that found `now` there
@@ -666,6 +752,11 @@ pub struct WorkNode {
     /// What a draft node is for and its picked links; `None` on every other
     /// kind.
     pub draft: Option<DraftRecord>,
+    /// Who owes and does an assignment's duty, and its queue place; `None` on
+    /// every other kind.
+    pub assignment: Option<AssignmentRecord>,
+    /// What happened, on a queue event node; `None` on every other kind.
+    pub queue_event: Option<QueueEvent>,
 }
 
 impl WorkNode {
@@ -702,6 +793,8 @@ impl WorkNode {
             links: Vec::new(),
             editors: Vec::new(),
             draft: None,
+            assignment: None,
+            queue_event: None,
         }
     }
 
@@ -718,7 +811,106 @@ impl WorkNode {
             .and_then(|c| c.reparent_words(name))
             .unwrap_or_else(|| Ok(self.body.clone()))
     }
+
+    /// The fields of this line's recorded change that an agent's read leaves
+    /// out, as they name a column or a place from while the card was the
+    /// person's alone. Empty for any other line. A line that entered such a
+    /// column marks itself by its stored flag, since its words name its two ends
+    /// and so cannot equal one fixed string.
+    #[must_use]
+    pub fn private_place_fields(&self) -> &'static [&'static str] {
+        let in_the_words = self.body == PRIVATE_MOVE_WORDS;
+        let settled_there = self.body.starts_with(PRIVATE_SETTLE_WORDS);
+        match &self.change {
+            Some(BoardChange::Moved { .. }) if in_the_words => &["from", "to", "position"],
+            Some(BoardChange::Reordered { .. }) if in_the_words => &["column", "position"],
+            Some(BoardChange::Moved { .. }) if settled_there => &["from"],
+            Some(BoardChange::Moved { revealed: true, .. }) => &["from"],
+            Some(BoardChange::Moved {
+                concealed: true,
+                position: Some(_),
+                ..
+            }) => &["position"],
+            _ => &[],
+        }
+    }
 }
+
+/// What a [`BoardChange::Moved`] or [`BoardChange::Reordered`] line says while
+/// both of its ends are the person's alone, and the only mark such a line
+/// carries. Where a card went before it was sent stays the person's after it is
+/// sent. The line sending it says only where it went now.
+///
+/// The words are the stored text, so every reader gets them, the person too.
+/// The change keeps its columns and place for the person's own routes, and an
+/// agent's read leaves them out by [`WorkNode::private_place_fields`]. A stored
+/// field would stop an older serve reading the line, since [`BoardChange`]
+/// refuses unknown fields. A line already stored keeps these words, so
+/// rewording them shows its places.
+///
+/// Named limits: these words are stored bodies, so the person's thread shows them
+/// too, and the app renders no `from`, `to`, `column` or `position`, so on screen
+/// the person cannot read where their card went inside their own columns. A line
+/// stored before these words keeps the column names and place in its text and its
+/// change, as no read can tell which columns were private then; only what such a
+/// line records itself is left out, a sending line's `from` and a going-in line's
+/// `position`, whose words still say the place. An old serve shows these
+/// fields to agents until it restarts. The line a card leaves a public column on
+/// keeps its two ends, as agents are told that move when it happens; its place
+/// inside the person's column stays out of its words and out of an agent's read,
+/// and `hidden` then says a place was set, never which.
+pub const PRIVATE_MOVE_WORDS: &str = "Moved while private.";
+
+/// How the line starts when a settings decision moves a card out of a column
+/// that is the person's alone, and the only mark such a line carries. The rest
+/// says what was decided and where the card went, which agents may read, so the
+/// line cannot equal one fixed string; the column it left stays stored for the
+/// person and an agent's read leaves it out. Lines a decision moves from a public
+/// column never start this way. A line already stored keeps these words, so
+/// rewording them shows its column.
+pub const PRIVATE_SETTLE_WORDS: &str = "Decided while private.";
+
+/// The words of a [`BoardChange::Recipients`] line written while the card's
+/// column was the person's alone, and the only mark such a line carries. Its
+/// names stay stored, because what a card took off is read back from them
+/// (DL-694), and an agent's read and search leave them out of a line in these
+/// words. A stored field would stop an older serve reading the line, since
+/// [`BoardChange`] refuses unknown fields.
+///
+/// A line already stored keeps these words, so rewording them shows its names.
+///
+/// Named limits: an old serve shows these names to agents until it restarts.
+/// The channel's notice to a reader such a line added tells them only that
+/// they were added, and by whom. A line naming a reader as added also turns
+/// that reader's `hylla_board_pending` `total` to null when it is left unread
+/// at the limit: this tells them only about their own name, and other rows
+/// give the same null. Search leaves the line's names out of its hits, but
+/// bm25 reads the whole index, so the score on a visible row holding one of
+/// those words moves with the hidden rows holding it, this one among them.
+pub const PRIVATE_RECIPIENTS_WORDS: &str = "Changed who it goes to.";
+
+/// The words of a title-only edit line written while the card's column was the
+/// person's alone, and the mark that names the write. The public words of the
+/// same edit quote the old and new title, which an agent must not read from
+/// before the card was sent (DL-574 item 3). A line already stored keeps these
+/// words, so rewording them shows the title it hid.
+pub const PRIVATE_TITLE_WORDS: &str = "Edited the title.";
+
+/// The words of an edit line that changed both title and text while the card's
+/// column was the person's alone, and the mark that names the write. A line
+/// already stored keeps these words, so rewording them shows the text it hid.
+pub const PRIVATE_TITLE_AND_TEXT_WORDS: &str = "Edited the title and the text.";
+
+/// The words of a text-only edit line written while the card's column was the
+/// person's alone, and the mark that names the write. The public words of the
+/// same edit name nothing hidden, but the two must not share one string: the
+/// words are the only mark a read has, and a shared one would leave a private
+/// text edit unreadable as such (DL-574 item 3).
+///
+/// Named limit: a text-only line stored while the two strings were shared
+/// carries the public words, so no read can tell it from a public edit and its
+/// text can still reach an agent through an answered question's words.
+pub const PRIVATE_TEXT_WORDS: &str = "Edited the text while private.";
 
 /// One board change, as the thread line that records it carries it
 /// (DL-574 item 4). Column names are the ids cards store.
@@ -1375,6 +1567,9 @@ pub struct CardDeletion {
     /// The snapshot every window closed at; a read pinned before it still
     /// sees them.
     pub closed_at: Snapshot,
+    /// Every assignment naming the card: not closed, because each duty outlives
+    /// its card until someone closes it, and named so the delete says so.
+    pub assignments_left: Vec<NodeId>,
 }
 
 /// A work edge as read back.
@@ -1400,6 +1595,12 @@ fn decided_words(approved: bool) -> &'static str {
 /// Work-graph failures.
 #[derive(Debug, thiserror::Error)]
 pub enum WorkError {
+    /// A committed item's embedding outcome could not be read.
+    #[error("board embedding status could not be read: {0}")]
+    BoardEmbeddingStatus(#[source] Box<hylla_settings::SettingsError>),
+    /// Current embedding identity could not be established from its declaration.
+    #[error("board embedding identity could not be read: {0}")]
+    BoardEmbeddingIdentity(#[source] Box<hylla_settings::BoardEmbeddingPublicationError>),
     /// The whole-search budget expired before publication was admitted.
     #[error(
         "board search exceeded search_deadline_ms: budget {budget_ms}ms, elapsed {elapsed_ms}ms"
@@ -1514,6 +1715,19 @@ pub enum WorkError {
         /// What is wrong with it, in words.
         reason: String,
     },
+    /// An assignment that could not say what it assigns, or that the board's
+    /// queue could not act on.
+    #[error("assignment refused: {reason}")]
+    BadAssignment {
+        /// What is wrong with it, in words.
+        reason: String,
+    },
+    /// A write of an assignment over a version that is not the one there.
+    #[error("the assignment is at version {}: read it again before writing over it", current.as_deref().unwrap_or("none, it was never written"))]
+    AssignmentDrift {
+        /// The version there now; `None` when none was ever written.
+        current: Option<String>,
+    },
     /// `create` targeted an id that already exists; it never overwrites.
     #[error("work node already exists: {id}")]
     AlreadyExists {
@@ -1532,6 +1746,21 @@ pub enum WorkError {
         /// style or text, a column's order, or the node going.
         what: String,
     },
+    /// A version this node never had. What the caller sent is wrong, so no read
+    /// of the board makes it right. Nothing was written.
+    #[error("{version:?} is no version this node ever had")]
+    UnknownVersion {
+        /// The version as the caller sent it.
+        version: String,
+    },
+    /// A thread the caller sent names one entry twice, so it cannot be a thread
+    /// anyone read. Nothing was written.
+    #[error("the thread given names one entry twice, so it is not the thread as read")]
+    RepeatedThreadEntry,
+    /// A thread the caller sent names an entry that is not on the card, or is
+    /// empty while the card has entries. Nothing was written.
+    #[error("the thread given is not the thread as read")]
+    ThreadNotAsRead,
     /// A title was blank.
     #[error("title must not be empty")]
     EmptyTitle,
@@ -1641,11 +1870,15 @@ pub enum WorkError {
     },
     /// A delete would leave `by` pointing at a closed node. Nothing was closed;
     /// delete or re-point them first.
-    #[error("{node} is still pointed at by {by:?}; nothing was deleted")]
+    #[error(
+        "{node} is still pointed at by {}; nothing was deleted",
+        pointed_at_by(by)
+    )]
     StillReferenced {
         /// The node the delete would close.
         node: NodeId,
-        /// The open nodes outside the delete that point at it.
+        /// The open nodes outside the delete that point at it, as far as the
+        /// reader may see them. Empty when the reader may see none.
         by: Vec<NodeId>,
     },
     /// A card already on one branch was linked to another.
@@ -1824,6 +2057,19 @@ pub enum WorkError {
         "the board's private columns changed since this listing began, which would move its positions; list again from the start"
     )]
     ListingPrivacyChanged,
+    /// The keyword index answered a page with no rows and a cursor saying
+    /// more follow. Asking again from that cursor would get the same answer
+    /// forever, and stopping quietly could leave matches out, so the search
+    /// fails.
+    #[error(
+        "the keyword index returned an empty page that says more rows follow (query {query:?}, cursor {cursor:?}); the board search stopped instead of asking again"
+    )]
+    KeywordPageStalled {
+        /// The words sent to the keyword index.
+        query: String,
+        /// The cursor the empty page returned.
+        cursor: String,
+    },
     /// A search query longer than the embedding model's declared input cap.
     #[error("the search text is over the embedding model's input cap of {cap} tokens{}", tokens.map(|t| format!(" ({t} tokens)")).unwrap_or_default())]
     QueryTooLong {
@@ -2001,6 +2247,10 @@ struct Payload {
     editors: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     draft: Option<DraftRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    assignment: Option<AssignmentRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    queue_event: Option<QueueEvent>,
 }
 
 impl Payload {
@@ -2034,6 +2284,8 @@ impl Payload {
             links: node.links.clone(),
             editors: node.editors.clone(),
             draft: node.draft.clone(),
+            assignment: node.assignment.clone(),
+            queue_event: node.queue_event.clone(),
         }
     }
 }
@@ -2175,6 +2427,9 @@ pub(crate) struct Settle<'a> {
     pub(crate) columns: &'a DeclaredColumns,
     /// The thread line's words for the move.
     pub(crate) line: String,
+    /// The columns whose cards are the person's alone, which decide what the
+    /// line may keep of those words.
+    pub(crate) private: BTreeSet<String>,
     /// The card's body from now on: what was decided, never the ask, which
     /// the question still holds.
     pub(crate) body: String,
@@ -2467,6 +2722,18 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
         (None, true) => return Err(corrupt("draft node carries no record".to_owned())),
         (Some(_), false) => return Err(corrupt(format!("{kind:?} node carries a draft"))),
     }
+    match (&payload.assignment, kind == WorkNodeKind::Assignment) {
+        (Some(record), true) => record.check().map_err(|e| corrupt(e.to_string()))?,
+        (None, false) => {}
+        (None, true) => return Err(corrupt("assignment node carries no record".to_owned())),
+        (Some(_), false) => return Err(corrupt(format!("{kind:?} node carries an assignment"))),
+    }
+    match (&payload.queue_event, kind == WorkNodeKind::QueueEvent) {
+        (Some(event), true) => event.check().map_err(|e| corrupt(e.to_string()))?,
+        (None, false) => {}
+        (None, true) => return Err(corrupt("queue event node carries no record".to_owned())),
+        (Some(_), false) => return Err(corrupt(format!("{kind:?} node carries a queue event"))),
+    }
     if !payload.links.is_empty() && !carries_links(kind) {
         return Err(corrupt(format!("{kind:?} node carries links")));
     }
@@ -2502,6 +2769,8 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
         links: payload.links,
         editors: payload.editors,
         draft: payload.draft,
+        assignment: payload.assignment,
+        queue_event: payload.queue_event,
     })
 }
 
@@ -2569,6 +2838,7 @@ struct ReceiptProjectionFailure {
 }
 
 /// The work graph over one storage handle.
+#[derive(Clone)]
 pub struct WorkGraph {
     storage: Arc<dyn Storage>,
     artifact: ArtifactRef,
@@ -2590,12 +2860,157 @@ pub struct WorkGraph {
     /// The adapter `storage` is, when this graph opened `work.db` itself, for
     /// what only a file can answer: whether it holds a vector index yet.
     file: Option<Arc<SqliteStorage>>,
+    write_embeddings: Option<Arc<write_embed::WriteEmbeddings>>,
     // One corrupt generation must not make every channel tick scan receipt history.
     receipt_projection_failure: Arc<tokio::sync::Mutex<Option<ReceiptProjectionFailure>>>,
     addressed_projection_failure: Arc<tokio::sync::Mutex<Option<ReceiptProjectionFailure>>>,
 }
 
 impl WorkGraph {
+    /// Attaches the host's declarations so every committed board item is prepared for meaning search.
+    ///
+    /// # Errors
+    /// Missing or invalid write-embedding resource bounds.
+    pub fn with_board_write_embeddings(
+        mut self,
+        settings: hylla_settings::SettingsDb,
+        cascade: Cascade,
+    ) -> Result<Self, ConfigError> {
+        let runtime = Arc::new(write_embed::WriteEmbeddings::new(settings, cascade)?);
+        self.write_embeddings = Some(Arc::clone(&runtime));
+        runtime.start(self.clone());
+        Ok(self)
+    }
+
+    /// Whether this host has wired the committed-write embedding path.
+    #[must_use]
+    pub fn board_write_embeddings_attached(&self) -> bool {
+        self.write_embeddings.is_some()
+    }
+
+    /// Reads the embedding outcome for exactly this committed version.
+    ///
+    /// # Errors
+    /// A status read or decode failure; never a refusal of the already committed item.
+    pub async fn board_write_embedding(
+        &self,
+        node: &WorkNode,
+    ) -> Result<Option<BoardWriteEmbedding>, WorkError> {
+        let Some(runtime) = &self.write_embeddings else {
+            return Ok(None);
+        };
+        let saved = runtime.outcome(node).await?;
+        let eligible = match node.kind {
+            WorkNodeKind::Card => node.column.is_some(),
+            WorkNodeKind::Comment
+            | WorkNodeKind::Question
+            | WorkNodeKind::Answer
+            | WorkNodeKind::Outcome => true,
+            _ => false,
+        };
+        if !eligible {
+            return Ok(saved);
+        }
+        let obsolete_declaration = saved.as_ref().is_some_and(|report| {
+            matches!(
+                report.failure,
+                Some(BoardWriteEmbedFailure::Declaration { .. })
+            )
+        });
+        match runtime.declaration().await {
+            Err(error) if write_embed::declaration_failure(&error) => {
+                if saved.as_ref().is_some_and(|report| {
+                    matches!(
+                        report.failure,
+                        Some(
+                            BoardWriteEmbedFailure::Timeout { .. }
+                                | BoardWriteEmbedFailure::Failed { .. }
+                                | BoardWriteEmbedFailure::OverCap
+                                | BoardWriteEmbedFailure::Status { .. }
+                        )
+                    )
+                }) {
+                    return Ok(saved);
+                }
+                let (version, _) = self.embedding_node_version(node).await?;
+                let report = BoardWriteEmbedding {
+                    node_id: node.id.clone(),
+                    version: Some(version),
+                    failure: Some(BoardWriteEmbedFailure::Declaration {
+                        reason: error.to_string(),
+                    }),
+                };
+                runtime.settle(node, saved.as_ref(), Some(&report)).await?;
+                Ok(Some(report))
+            }
+            Err(error) => Err(error),
+            Ok(None) => {
+                runtime.settle(node, saved.as_ref(), None).await?;
+                Ok(None)
+            }
+            Ok(Some(_)) => {
+                // A current receipt cannot establish readiness for a captured older UUID.
+                if saved
+                    .as_ref()
+                    .is_some_and(|report| report.failure.is_some())
+                {
+                    let (version, current) = self.embedding_node_version(node).await?;
+                    if current && self.current_board_embedding_node(&node.id).await? {
+                        let report = BoardWriteEmbedding {
+                            node_id: node.id.clone(),
+                            version: Some(version),
+                            failure: None,
+                        };
+                        runtime.settle(node, saved.as_ref(), Some(&report)).await?;
+                        return Ok(Some(report));
+                    }
+                }
+                if saved.is_some() && !obsolete_declaration {
+                    return Ok(saved);
+                }
+                let failure = if obsolete_declaration {
+                    BoardWriteEmbedFailure::Pending
+                } else {
+                    match runtime
+                        .failure
+                        .lock()
+                        .expect("embedding failure lock")
+                        .clone()
+                    {
+                        Some(reason) => BoardWriteEmbedFailure::Failed { reason },
+                        None => BoardWriteEmbedFailure::Pending,
+                    }
+                };
+                let report = BoardWriteEmbedding {
+                    node_id: node.id.clone(),
+                    version: None,
+                    failure: Some(failure),
+                };
+                if obsolete_declaration {
+                    runtime.settle(node, saved.as_ref(), Some(&report)).await?;
+                }
+                Ok(Some(report))
+            }
+        }
+    }
+
+    async fn embedding_node_version(&self, node: &WorkNode) -> Result<(i64, bool), WorkError> {
+        let head = self.node_version(&node.id).await?;
+        if head.node.uuid == node.uuid {
+            return Ok((head.window.version_start.value(), true));
+        }
+        let captured = self
+            .history(&node.id)
+            .await?
+            .into_iter()
+            .find(|version| version.node.uuid == node.uuid)
+            .ok_or_else(|| WorkError::Corrupt {
+                id: node.id.clone(),
+                reason: format!("committed work UUID {} was not found", node.uuid),
+            })?;
+        Ok((captured.window.version_start.value(), false))
+    }
+
     /// Starts or drains adapter reader intervals for an owned measurement.
     pub fn observe_reads(
         &self,
@@ -2620,6 +3035,24 @@ impl WorkGraph {
         self.file
             .as_ref()
             .map(|store| store.reader_payload_row_count())
+    }
+
+    /// Current-coverage fingerprint payload rows, excluding board hydration.
+    /// `None` means supplied storage has no observer here.
+    #[must_use]
+    pub fn reader_coverage_payload_row_count(&self) -> Option<u64> {
+        self.file
+            .as_ref()
+            .map(|store| store.reader_coverage_payload_row_count())
+    }
+
+    /// Edge rows mapped by the owned adapter, including buffered rows.
+    /// `None` means supplied storage has no observer here.
+    #[must_use]
+    pub fn reader_edge_row_count(&self) -> Option<u64> {
+        self.file
+            .as_ref()
+            .map(|store| store.reader_edge_row_count())
     }
 
     /// Successful CAS transactions observed by the owned adapter.
@@ -2766,34 +3199,6 @@ impl WorkGraph {
         self.over_held_index(storage, dim).await
     }
 
-    /// A handle on this graph's `work.db` index, `dim` wide, whose writes
-    /// try once and never wait: for saving what a read already holds in
-    /// hand, which a held lock leaves for a later try rather than holding
-    /// the person's wait.
-    ///
-    /// # Errors
-    /// As [`reading_vectors`](Self::reading_vectors).
-    pub(crate) async fn trying_vectors(&self, dim: NonZeroU32) -> Result<Self, WorkError> {
-        let path = self.path.as_deref().ok_or(WorkError::VectorsNeedAFile)?;
-        let storage = SqliteStorage::open_local(path.as_std_path())
-            .await
-            .map_err(StorageError::from)?;
-        // One attempt with no in-statement wait: the try is the whole point,
-        // so there is nothing here a declaration could tune.
-        let once = WriteContention::new(
-            std::time::Duration::ZERO,
-            NonZeroU32::MIN,
-            std::time::Duration::ZERO,
-            std::time::Duration::ZERO,
-        )
-        .map_err(StorageError::from)?;
-        storage
-            .configure_write_contention(once)
-            .await
-            .map_err(StorageError::from)?;
-        self.over_held_index(Arc::new(storage), dim).await
-    }
-
     /// This graph over `storage`, a fresh handle on the same file, carrying
     /// the index the file already holds at `dim`. The schema is not ensured
     /// again: that is a write, and this graph ensured it on open.
@@ -2827,6 +3232,7 @@ impl WorkGraph {
             author_ids: self.author_ids.clone(),
             lock: storage.write_contention(),
             file: Some(storage),
+            write_embeddings: None,
             receipt_projection_failure: Arc::clone(&self.receipt_projection_failure),
             addressed_projection_failure: Arc::clone(&self.addressed_projection_failure),
         })
@@ -2893,6 +3299,7 @@ impl WorkGraph {
             author_ids: None,
             lock: None,
             file: None,
+            write_embeddings: None,
             receipt_projection_failure: Arc::new(tokio::sync::Mutex::new(None)),
             addressed_projection_failure: Arc::new(tokio::sync::Mutex::new(None)),
         };
@@ -4005,6 +4412,22 @@ impl WorkGraph {
         related: &[NodeId],
         pending: &[NodeId],
     ) -> Result<(), WorkError> {
+        self.check_related_unseen(related, pending, &BTreeSet::new())
+            .await
+    }
+
+    /// [`check_related`](Self::check_related), with each id in `unseen` refused
+    /// as one that does not exist, in its own turn: a caller comparing lists of
+    /// ids cannot tell a row it may not see from no row at all.
+    ///
+    /// # Errors
+    /// As [`check_related`](Self::check_related).
+    pub async fn check_related_unseen(
+        &self,
+        related: &[NodeId],
+        pending: &[NodeId],
+        unseen: &BTreeSet<NodeId>,
+    ) -> Result<(), WorkError> {
         for (i, id) in related.iter().enumerate() {
             if related[..i].contains(id) {
                 return Err(WorkError::DuplicateRef {
@@ -4019,6 +4442,9 @@ impl WorkGraph {
             }
             if pending.contains(id) {
                 continue;
+            }
+            if unseen.contains(id) {
+                return Err(WorkError::UnknownRef { id: id.clone() });
             }
             match self.storage.get_node(&self.scope, id).await {
                 Ok(_) => {}
@@ -4236,9 +4662,16 @@ impl WorkGraph {
         next.body = settle.body;
         next.uuid = Uuid::new_v4();
         revisions.push((card.clone(), next));
-        let head = self.head().await?;
-        if moving
-            && let Some(list) = head.order_node(&from)?
+        // Only the column the card leaves: an answer never reads the board.
+        let left = if moving {
+            let at = self.high_water().await?;
+            self.column_orders_head_at(std::slice::from_ref(&from), at)
+                .await?
+                .order_node(&from)?
+        } else {
+            None
+        };
+        if let Some(list) = left
             && let Some(cards) = list.order.clone()
             && cards.contains(&card.id)
         {
@@ -4263,11 +4696,21 @@ impl WorkGraph {
         }];
         riders.extend(files);
         if moving {
+            // A decision can land on a card the person has taken into their own
+            // columns, and these words outlive that column's privacy.
+            let body = match (
+                settle.private.contains(&from),
+                settle.private.contains(settle.column),
+            ) {
+                (true, true) => PRIVATE_MOVE_WORDS.to_owned(),
+                (true, false) => format!("{PRIVATE_SETTLE_WORDS} {}", settle.line),
+                (false, _) => settle.line,
+            };
             riders.push(self.change_rider(
                 &card.id,
                 ChangeLine {
                     author: author.clone(),
-                    body: settle.line,
+                    body,
                     change: BoardChange::Moved {
                         from,
                         to: settle.column.to_owned(),
@@ -4552,10 +4995,12 @@ impl WorkGraph {
     }
 
     /// `id` at HEAD when it is still the version `version` a caller was shown;
-    /// otherwise [`WorkError::Drift`] saying what changed since that version.
+    /// otherwise [`WorkError::Drift`] saying what changed since that version, or
+    /// [`WorkError::UnknownVersion`] for text that was never a version of it.
     ///
     /// # Errors
-    /// [`WorkError::Drift`], a missing node, malformed row or storage failure.
+    /// [`WorkError::Drift`], [`WorkError::UnknownVersion`], a missing node,
+    /// malformed row or storage failure.
     pub async fn as_shown(&self, id: &NodeId, version: &str) -> Result<WorkNode, WorkError> {
         let now = self.read_node(id).await?;
         if now.uuid.to_string() == version {
@@ -4569,10 +5014,8 @@ impl WorkGraph {
             .find(|node| node.uuid.to_string() == version);
         Err(match shown {
             Some(shown) => WorkError::drift(&shown, Some(&now)),
-            None => WorkError::Drift {
-                id: id.clone(),
-                expected: Uuid::parse_str(version).unwrap_or_default(),
-                what: format!("{version:?} is no version this node ever had"),
+            None => WorkError::UnknownVersion {
+                version: version.to_owned(),
             },
         })
     }
@@ -4733,11 +5176,13 @@ impl WorkGraph {
 
     /// [`delete_card`](Self::delete_card) for a caller that showed a person
     /// the thread first: `thread` is every thread node it showed, and a thread
-    /// that differs from it — a comment added or removed since — is refused as
-    /// [`WorkError::Drift`], so nothing goes that the person never saw.
+    /// that leaves out an entry is refused as [`WorkError::Drift`], so nothing
+    /// goes that the person never saw. A thread naming an entry not on the card,
+    /// or empty while the card has entries, is refused as
+    /// [`WorkError::ThreadNotAsRead`].
     ///
     /// # Errors
-    /// As [`delete_card`](Self::delete_card).
+    /// [`WorkError::ThreadNotAsRead`], or as [`delete_card`](Self::delete_card).
     pub async fn delete_card_seen(
         &self,
         expected: &WorkNode,
@@ -4784,7 +5229,16 @@ impl WorkGraph {
             let thread: std::collections::BTreeSet<&NodeId> =
                 doomed.iter().filter(|id| **id != expected.id).collect();
             if thread != seen.iter().collect() {
-                return Err(thread_changed(expected));
+                // No writer takes one entry off a live card, so an entry given and
+                // not here never was, and no other writer did anything. Named
+                // limit: a comment landing after a true read of no entries looks
+                // the same as a caller sending none, so it reads these words too.
+                let not_as_read = seen.is_empty() || seen.iter().any(|id| !thread.contains(&id));
+                return Err(if not_as_read {
+                    WorkError::ThreadNotAsRead
+                } else {
+                    thread_changed(expected)
+                });
             }
         }
         // What hangs on an item belongs to it and has no life of its own, so it
@@ -4860,11 +5314,14 @@ impl WorkGraph {
             );
             rows.push(row);
         }
+        let mut assignments = self.assignment_ids_on(&expected.id).await?;
+        assignments.sort();
         Ok(RetirePlan {
             doomed,
             rows,
             anchors,
             edges,
+            assignments,
         })
     }
 
@@ -4879,6 +5336,7 @@ impl WorkGraph {
             rows,
             anchors,
             edges,
+            assignments,
         } = plan;
         let edges_closed = edges.len();
 
@@ -4949,6 +5407,7 @@ impl WorkGraph {
             nodes,
             edges_closed,
             closed_at,
+            assignments_left: assignments,
         })
     }
 
@@ -5107,6 +5566,10 @@ impl WorkGraph {
                 at = Snapshot::committed(read_at.value() / Snapshot::SCALE + 1)?;
                 (changes, expect) = build(at)?;
             }
+            let embedding_declaration = match &self.write_embeddings {
+                Some(runtime) => runtime.admission(&changes.nodes).await?,
+                None => None,
+            };
             let receipt_batch = !changes.nodes.is_empty()
                 && changes
                     .nodes
@@ -5151,15 +5614,21 @@ impl WorkGraph {
                     })
                     .map(addressed_route)
                     .collect::<Result<Vec<_>, _>>()?;
-                match self
-                    .storage
-                    .apply_work_addressed_forward(changes.clone(), expect.clone(), &routes)
-                    .await
-                {
-                    Err(StorageError::WorkReceiptProjectionUnsupported) => {
-                        self.storage.apply_cas_forward(changes, expect).await
+                if let Some(declaration) = embedding_declaration {
+                    self.storage
+                        .apply_work_embedding_forward(changes, expect, &routes, &declaration)
+                        .await
+                } else {
+                    match self
+                        .storage
+                        .apply_work_addressed_forward(changes.clone(), expect.clone(), &routes)
+                        .await
+                    {
+                        Err(StorageError::WorkReceiptProjectionUnsupported) => {
+                            self.storage.apply_cas_forward(changes, expect).await
+                        }
+                        result => result,
                     }
-                    result => result,
                 }
             };
             match landed {
@@ -5167,7 +5636,14 @@ impl WorkGraph {
                     cause: CasDriftCause::StaleSnapshot,
                     ..
                 }) if retry.again() => {}
-                landed => return Ok((at, landed)),
+                landed => {
+                    if landed.is_ok()
+                        && let Some(runtime) = &self.write_embeddings
+                    {
+                        runtime.wake.notify_one();
+                    }
+                    return Ok((at, landed));
+                }
             }
         }
     }
@@ -5849,7 +6325,12 @@ impl WorkGraph {
         let first_start = anchors[&first].expected_version_start;
         for rider in &riders {
             for (edge, target) in &rider.links {
-                let to = self.read_node(target).await?.kind;
+                // A link to a node this same write creates takes its kind from
+                // there: no read can find it yet.
+                let to = match riders.iter().find(|other| other.node.id == *target) {
+                    Some(born) => born.node.kind,
+                    None => self.read_node(target).await?.kind,
+                };
                 if !edge.admits(rider.node.kind, to) {
                     return Err(WorkError::IllegalEdge {
                         edge: *edge,
@@ -5983,6 +6464,53 @@ impl WorkGraph {
                 };
                 Err(self.drifted(read).await?)
             }
+            Err(other) => Err(other.into()),
+        }
+    }
+
+    /// Lands `next` as the new version of the row `stored`, which cannot be read, so
+    /// nothing here decodes it. The write is anchored on that row's own bytes. Answers
+    /// false, with nothing landed, when a rival wrote over them first.
+    async fn land_over_unreadable(
+        &self,
+        stored: &Node,
+        next: &mut WorkNode,
+    ) -> Result<bool, WorkError> {
+        self.identify(next).await?;
+        let next = &*next;
+        let anchors = BTreeMap::from([(
+            stored.core.id.clone(),
+            VeracityAnchor {
+                expected_version_start: stored.version.version_start,
+                expected_content_hash: stored.core.content_fingerprint(),
+            },
+        )]);
+        let name = stored.core.name.as_str();
+        let (_, landed) = self
+            .land_forward(|at| {
+                Ok((
+                    ChangeSet {
+                        scope: self.scope.clone(),
+                        evict_file_paths: Vec::new(),
+                        nodes: vec![self.row(next, name, SnapshotWindow::open(at))?],
+                        edges: Vec::new(),
+                    },
+                    CasExpectation {
+                        node_id: stored.core.id.clone(),
+                        expected_version_start: stored.version.version_start,
+                        intent: CasIntent::VeracityWrite {
+                            anchors: anchors.clone(),
+                        },
+                    },
+                ))
+            })
+            .await?;
+        match landed {
+            Ok(_) => Ok(true),
+            Err(StorageError::CasDrift {
+                cause: CasDriftCause::AnchorDrift | CasDriftCause::TargetAbsent,
+                ..
+            }) => Ok(false),
             Err(other) => Err(other.into()),
         }
     }
@@ -6555,6 +7083,45 @@ impl WorkGraph {
     pub async fn card_files(&self, card: &NodeId) -> Result<Vec<WorkNode>, WorkError> {
         let thread = self.card_thread(card).await?;
         self.files_on(&thread).await
+    }
+
+    /// Whether replacing `card`'s links with `links` adds, cuts or swaps a
+    /// file link. Files are compared by the attachment each link resolves to,
+    /// as the write resolves them, so a kept file with other links beside it
+    /// changes no file, and another line range of one kept file changes none.
+    ///
+    /// # Errors
+    /// Malformed row or storage failure.
+    pub async fn links_change_files(
+        &self,
+        card: &WorkNode,
+        links: &ItemLinks,
+    ) -> Result<bool, WorkError> {
+        let on_card = self.card_files(&card.id).await?;
+        let mut wanted: BTreeSet<&NodeId> = BTreeSet::new();
+        for link in &links.links {
+            let NewLinkTarget::File { pinned, .. } = &link.target else {
+                continue;
+            };
+            let found = on_card.iter().find(|node| {
+                node.attachment
+                    .as_ref()
+                    .is_some_and(|file| file.same_pin(&pinned.file))
+            });
+            let Some(found) = found else {
+                return Ok(true);
+            };
+            wanted.insert(&found.id);
+        }
+        let linked: BTreeSet<&NodeId> = card
+            .links
+            .iter()
+            .filter_map(|link| match &link.target {
+                LinkTarget::File { attachment, .. } => Some(attachment),
+                _ => None,
+            })
+            .collect();
+        Ok(wanted != linked)
     }
 
     /// The attachments on each of `thread`'s nodes, in order.
@@ -7184,6 +7751,34 @@ mod tests {
         assert!(!WriteRetry::new(None).again(), "undeclared: no re-read");
         let no_wait = WriteContention::from_millis(0, 1, 0, 0).unwrap();
         assert!(!WriteRetry::new(Some(no_wait)).again(), "a spent budget");
+    }
+
+    /// A question read that failed on stored damage is a row failure, sealed
+    /// like any other. One that failed on a storage refusal no row names is
+    /// not: no row holds it, so a reply that carries it fails whole, never as
+    /// one row's fixed words while the rest of the reply reads on.
+    #[test]
+    fn a_question_read_storage_failure_is_not_a_row_failure() {
+        let question =
+            NodeIdBuilder::new(&ArtifactRef::new("hylla.work", "main").expect("artifact"))
+                .segment(WorkNodeKind::Question.segment())
+                .segment("unreadable")
+                .build();
+        let damaged = WorkError::QuestionRead {
+            question: question.clone(),
+            source: Arc::new(WorkError::Corrupt {
+                id: question.clone(),
+                reason: "not a work row".to_owned(),
+            }),
+        };
+        assert!(damaged.is_row_failure(), "{damaged:?}");
+        let refused = WorkError::QuestionRead {
+            question,
+            source: Arc::new(WorkError::Storage(
+                StorageError::NodeIdentityReadUnsupported,
+            )),
+        };
+        assert!(!refused.is_row_failure(), "{refused:?}");
     }
 
     /// What one `land_forward` did while a rival handle on the same file

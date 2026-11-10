@@ -109,6 +109,21 @@ where
 }
 
 #[cfg(not(target_os = "linux"))]
+fn native_service(launch_identity: &str, requested_service: &str) -> String {
+    if launch_identity.starts_with("app.hylla.test.") {
+        // The byte length keeps identity/service boundaries distinct even with delimiters.
+        format!(
+            "{}:{launch_identity}:{requested_service}",
+            launch_identity.len()
+        )
+    } else {
+        // Explicit encoded test names remain valid production requests; release decision:
+        // card keychain-test-service-name-collision-edge-2026-11-08.
+        requested_service.to_owned()
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
 fn entry(service: &str, account: &str) -> Result<keyring::Entry, String> {
     keyring::Entry::new(service, account).map_err(|e| e.to_string())
 }
@@ -154,7 +169,9 @@ pub async fn secrets_get(
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (app, state);
+        let _ = state;
+        let identity = crate::focus::launch_identity(&app.config().identifier);
+        let service = native_service(&identity, &service);
         read_password(&service, &account)
     }
 }
@@ -181,7 +198,9 @@ pub async fn secrets_set(
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (app, state);
+        let _ = state;
+        let identity = crate::focus::launch_identity(&app.config().identifier);
+        let service = native_service(&identity, &service);
         let e = entry(&service, &account)?;
         e.set_password(&password).map_err(|e| e.to_string())
     }
@@ -208,7 +227,9 @@ pub async fn secrets_delete(
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (app, state);
+        let _ = state;
+        let identity = crate::focus::launch_identity(&app.config().identifier);
+        let service = native_service(&identity, &service);
         let e = entry(&service, &account)?;
         match e.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
@@ -319,7 +340,9 @@ pub async fn secrets_get_all(
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (app, state);
+        let _ = state;
+        let identity = crate::focus::launch_identity(&app.config().identifier);
+        let service = native_service(&identity, &service);
         read_all(&accounts, |a| read_password(&service, a))
     }
 }
@@ -327,6 +350,117 @@ pub async fn secrets_get_all(
 #[cfg(all(test, not(target_os = "linux")))]
 mod keychain_tests {
     use super::*;
+
+    #[test]
+    fn native_service_preserves_production_requests() {
+        for identity in [
+            "app.hylla",
+            "app.hylla.dev",
+            "app.hylla.test",
+            "app.hylla.testing.slot0",
+            "other.app",
+            "",
+        ] {
+            for requested in [
+                "app.hylla",
+                "hylla",
+                "terax",
+                "terax-ai",
+                "custom-service",
+                "",
+                "app.hylla.test.slot0:terax-ai",
+            ] {
+                assert_eq!(native_service(identity, requested), requested, "{identity}");
+            }
+        }
+    }
+
+    #[test]
+    fn native_service_isolates_every_test_identity_from_production_and_legacy_services() {
+        let mut collisions = Vec::new();
+        for identity in [
+            "app.hylla.test.slot0",
+            "app.hylla.test.slot12",
+            "app.hylla.test.shared",
+            "app.hylla.test.bg-secrets-a1b2-0",
+            "app.hylla.test.arbitrary-job",
+            "app.hylla.test.",
+        ] {
+            for requested in [
+                "app.hylla",
+                "hylla",
+                "terax",
+                "terax-ai",
+                "arbitrary/service:with::delimiters",
+                "",
+                "秘密",
+            ] {
+                if native_service(identity, requested) == requested {
+                    collisions.push(format!("{identity} -> {requested}"));
+                }
+            }
+        }
+        assert!(
+            collisions.is_empty(),
+            "test identities still select production or legacy services: {collisions:?}"
+        );
+    }
+
+    #[test]
+    fn native_service_routes_exact_terax_ai_request() {
+        assert_eq!(
+            native_service("app.hylla.test.slot0", "terax-ai"),
+            "20:app.hylla.test.slot0:terax-ai"
+        );
+    }
+
+    #[test]
+    fn native_service_keeps_distinct_identity_service_pairs_distinct() {
+        let mut selected = std::collections::HashSet::new();
+        for identity in [
+            "app.hylla.test.slot0",
+            "app.hylla.test.slot1",
+            "app.hylla.test.shared",
+            "app.hylla.test.bg-secrets-a1b2-0",
+            "app.hylla.test.",
+            "app.hylla.test.秘密",
+        ] {
+            for requested in ["terax-ai", "custom-service", "", ":", "::", "秘密"] {
+                let service = native_service(identity, requested);
+                assert_eq!(service, native_service(identity, requested));
+                assert!(
+                    selected.insert(service),
+                    "duplicate route for {identity:?} and {requested:?}"
+                );
+            }
+        }
+        assert_eq!(selected.len(), 36);
+    }
+
+    #[test]
+    fn native_service_prevents_identity_service_delimiter_collisions() {
+        for ((left_identity, left_service), (right_identity, right_service)) in [
+            (
+                ("app.hylla.test.slot0", "extra:terax-ai"),
+                ("app.hylla.test.slot0:extra", "terax-ai"),
+            ),
+            (("app.hylla.test.slot0", ":"), ("app.hylla.test.slot0:", "")),
+            (
+                ("app.hylla.test.秘密", "extra:terax-ai"),
+                ("app.hylla.test.秘密:extra", "terax-ai"),
+            ),
+        ] {
+            assert_eq!(
+                format!("{left_identity}:{left_service}"),
+                format!("{right_identity}:{right_service}"),
+                "control must collide without length framing"
+            );
+            assert_ne!(
+                native_service(left_identity, left_service),
+                native_service(right_identity, right_service)
+            );
+        }
+    }
 
     #[test]
     fn stored_password_reads_no_entry_as_absent() {
