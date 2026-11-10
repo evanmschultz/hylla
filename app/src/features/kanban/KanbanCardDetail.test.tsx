@@ -399,17 +399,22 @@ describe("the card's header opens and folds only at the person's press (DL-605, 
         String(next === "shown"),
       );
     }
-    // jsdom does not generate a native button's click from a key either.
-    // Supply that default activation only when both key events allow it.
-    expect(title.tagName).toBe("BUTTON");
+    // Not a <button> (WebKit never selects a button's words): the title
+    // makes its own click from Enter and Space, as a button does.
+    expect(title.tagName).not.toBe("BUTTON");
+    expect(title.getAttribute("role")).toBe("button");
+    expect(title.tabIndex).toBe(0);
     act(() => title.focus());
     for (const [key, next] of [
       ["Enter", "shown"],
       [" ", "hidden"],
     ]) {
-      expect(fireEvent.keyDown(title, { key })).toBe(true);
-      expect(fireEvent.keyUp(title, { key })).toBe(true);
-      fireEvent.click(title, { detail: 0 });
+      const clicks = vi.fn();
+      title.addEventListener("click", clicks);
+      fireEvent.keyDown(title, { key });
+      fireEvent.keyUp(title, { key });
+      title.removeEventListener("click", clicks);
+      expect(clicks).toHaveBeenCalledTimes(1);
       expect(head()).toBe(next);
       expect(title.getAttribute("aria-expanded")).toBe(
         String(next === "shown"),
