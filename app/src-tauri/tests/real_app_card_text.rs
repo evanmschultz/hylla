@@ -72,9 +72,6 @@ try {{ {body} }} catch (e) {{ done({{ ok: false, error: String(e) }}); }}"
     )
 }
 
-// Declared skip in the gate's real-app filter (DL-765): turn back on and fix once the feature is
-// built; card card-title-drag-select-in-button-2026-11-10. WebKit makes no native drag
-// selection inside the title's toggle button.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens the real app: set HYLLA_REALAPP_BIN, run with --run-ignored only"]
 async fn real_app_copies_a_cards_text() {
