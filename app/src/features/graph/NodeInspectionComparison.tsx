@@ -47,9 +47,8 @@ export default function NodeInspectionComparison() {
           Illustrative six-node example. Not corpus or board evidence. No
           recorded times.
         </p>
-        <div
-          className="flex flex-wrap gap-2"
-          role="group"
+        <fieldset
+          className="flex min-w-0 flex-wrap gap-2"
           aria-label="Inspection layout"
         >
           <Button
@@ -66,7 +65,7 @@ export default function NodeInspectionComparison() {
           >
             B · Bottom tray
           </Button>
-        </div>
+        </fieldset>
       </header>
       <div className="relative min-h-0 flex-1">
         {/* A stable full-size canvas keeps its camera when the inspector changes shape. */}
@@ -121,7 +120,7 @@ export default function NodeInspectionComparison() {
                   <li key={item.id}>
                     <Button
                       variant="ghost"
-                      className="h-auto min-h-11 w-full justify-start whitespace-normal text-left"
+                      className="h-auto min-h-(--touch-target) w-full justify-start whitespace-normal text-left"
                       aria-pressed={selection === item.id}
                       onClick={() => select(item.id)}
                     >
@@ -137,7 +136,7 @@ export default function NodeInspectionComparison() {
             <label className="block text-label">
               Direction
               <select
-                className="mt-1 block min-h-11 w-full rounded border border-border bg-background px-2 text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                className="mt-1 block min-h-11 w-full rounded-sm border border-border bg-background px-2 text-foreground focus-visible:outline-2 focus-visible:outline-ring"
                 value={direction}
                 onChange={(event) =>
                   setDirection(event.target.value as Direction)
@@ -148,7 +147,7 @@ export default function NodeInspectionComparison() {
                 <option value="dependants">← Dependants</option>
               </select>
             </label>
-            <div role="group" aria-label="Chain steps" className="flex gap-2">
+            <fieldset aria-label="Chain steps" className="flex min-w-0 gap-2">
               {([1, 2, "all"] as const).map((value) => (
                 <Button
                   key={value}
@@ -159,7 +158,7 @@ export default function NodeInspectionComparison() {
                   {value === "all" ? "All" : value}
                 </Button>
               ))}
-            </div>
+            </fieldset>
             <p className="text-small text-muted-foreground">
               {node ? `From ${node.name}` : "Preview from the goal"}. References
               and waits are separate.
@@ -171,7 +170,7 @@ export default function NodeInspectionComparison() {
                   <li key={id}>
                     <Button
                       variant="ghost"
-                      className="h-auto min-h-11 w-full justify-start whitespace-normal text-left"
+                      className="h-auto min-h-(--touch-target) w-full justify-start whitespace-normal text-left"
                       onClick={() => select(id)}
                     >
                       {distance} · {peer?.kind}: {peer?.name}
@@ -199,7 +198,7 @@ export default function NodeInspectionComparison() {
                   >
                     <Button
                       variant="ghost"
-                      className="h-auto min-h-11 w-full flex-col items-start whitespace-normal text-left"
+                      className="h-auto min-h-(--touch-target) w-full flex-col items-start whitespace-normal text-left"
                       onClick={() => select(id)}
                     >
                       <span className="text-small text-muted-foreground">

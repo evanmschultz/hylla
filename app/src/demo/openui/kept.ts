@@ -4,13 +4,13 @@
  * way in, and a bad one only falls back to where the shot starts.
  */
 
-import { LOCAL_KEYS, removeLocal } from "@/lib/storageNames";
+import { LOCAL_KEYS, readLocal, removeLocal } from "@/lib/storageNames";
 import { DEMO_APPLETS, pathTo, projectOf, STANDALONE_APPLET } from "./fixture";
 import { PANELS, type Panel, type Scene } from "./scene";
 
 const PREFIX = "hylla-demo-";
-const STATE_KEY = `${PREFIX}state`;
-const THEME_KEY = `${PREFIX}theme`;
+const STATE_KEY = LOCAL_KEYS.demoState;
+const THEME_KEY = LOCAL_KEYS.demoTheme;
 
 export type Kept = {
   selection: string;
@@ -60,7 +60,7 @@ function readLinks(value: unknown): Kept["links"] {
 
 function savedState(): unknown {
   try {
-    return JSON.parse(localStorage.getItem(STATE_KEY) ?? "null");
+    return JSON.parse(readLocal(STATE_KEY) ?? "null");
   } catch {
     // Unreadable storage or a value that is not JSON is the same as none.
     return null;
@@ -106,7 +106,7 @@ export function writeKept(kept: Kept): void {
 /** The theme mode the app's settings saved, or null when none or a bad one. */
 export function readThemeMode(): ThemeMode | null {
   try {
-    const saved = localStorage.getItem(THEME_KEY);
+    const saved = readLocal(THEME_KEY);
     return saved === "light" || saved === "dark" || saved === "system"
       ? saved
       : null;
