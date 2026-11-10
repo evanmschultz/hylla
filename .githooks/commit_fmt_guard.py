@@ -7,8 +7,8 @@ WHY: the gate's fmt step runs once, at the end, on the accumulated tree. A build
 fmt-dirty, it is committed, and the miss surfaces hours later attributed to whichever commit happens
 to be under review. Binding the check to the commit puts the failure next to its cause.
 
-WHY a git hook: git runs it for every commit, however the command is spelled and whoever runs it,
-`land.py` included. `git commit --no-verify` is git's own escape and skips it.
+WHY a git hook: git runs it for every commit, however the command is spelled and whoever runs it.
+`git commit --no-verify` is git's own escape and skips it.
 
 TWO ARMS. Rust: `cargo fmt --all -- --check` over the whole tree. Frontend: the same check CI's
 `frontend-static` runs — `biome format`, run from the directory that declares the biome config,

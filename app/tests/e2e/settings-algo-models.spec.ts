@@ -4,6 +4,11 @@ import type { Page, TestInfo } from "@playwright/test";
 import { collectBrowserErrors } from "./console-collectors";
 import { pickOption } from "./select-option";
 import { expect, test } from "./strict-page";
+import {
+  type IpcPage,
+  installSettingsIpc,
+  SETTINGS_WINDOW,
+} from "./tauri-ipc-mock";
 
 /**
  * EB-B1c2 — the algo-models panel must CARRY a declared setting through an
@@ -53,19 +58,23 @@ const DECLARED: Required<AlgoModelSetting> = {
 
 /** Installs the Tauri shell the settings window mounts under, model IPC bridged live. */
 async function installTauriBridge(page: Page): Promise<void> {
+  await installSettingsIpc(page, {
+    origin: ORIGIN,
+    answers: {
+      ...SETTINGS_WINDOW,
+      // The Models page's concept-threshold panel reads this; `null` is the
+      // desktop's answer when no policy is stored.
+      hylla_concept_analogy_policy_get: { value: null },
+      secrets_get: { value: null },
+      "plugin:store|entries": { value: [] },
+      "plugin:store|keys": { value: [] },
+      "plugin:store|values": { value: [] },
+      "plugin:store|get": { value: [null, false] },
+      "plugin:store|length": { value: 0 },
+      "plugin:store|has": { value: false },
+    },
+  });
   await page.addInitScript((origin: string) => {
-    const w = window as unknown as {
-      __TAURI_INTERNALS__?: Record<string, unknown>;
-      __TAURI_EVENT_PLUGIN_INTERNALS__?: Record<string, unknown>;
-    };
-    w.__TAURI_INTERNALS__ = w.__TAURI_INTERNALS__ ?? {};
-    w.__TAURI_EVENT_PLUGIN_INTERNALS__ =
-      w.__TAURI_EVENT_PLUGIN_INTERNALS__ ?? {};
-    w.__TAURI_INTERNALS__.metadata = {
-      currentWindow: { label: "settings" },
-      currentWebview: { windowLabel: "settings", label: "settings" },
-    };
-    const callbacks = new Map<number, (data: unknown) => unknown>();
     // Tauri IPC Err values cross as strings; preserving the live backend detail
     // is what lets a rejected write reach the panel's alert unaltered.
     const checked = async (url: string, init?: RequestInit) => {
@@ -75,77 +84,41 @@ async function installTauriBridge(page: Page): Promise<void> {
       }
       return response;
     };
-    w.__TAURI_INTERNALS__.invoke = async (
-      cmd: string,
-      payload?: Record<string, unknown>,
-    ) => {
-      switch (cmd) {
-        case "hylla_model_settings_list":
-          return (await checked(`${origin}/model_settings`)).json();
-        // The Models page also mounts the embedding route panel, which reads
-        // this list; the default arm's `null` would leave it in its error state.
-        case "hylla_provider_settings_list":
-          return (await checked(`${origin}/provider_settings`)).json();
-        case "hylla_model_settings_upsert": {
-          const createOnly =
-            payload?.createOnly === true ? "?create_only=true" : "";
-          await checked(`${origin}/model_settings${createOnly}`, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify(payload?.setting),
-          });
-          return null;
-        }
-        case "hylla_model_settings_delete": {
-          const algoId = encodeURIComponent(String(payload?.algoId));
-          const response = await fetch(
-            `${origin}/model_settings?algo_id=${algoId}`,
-            {
-              method: "DELETE",
-            },
-          );
-          if (response.status === 404) return false;
-          if (!response.ok)
-            throw new Error(`${response.status} ${await response.text()}`);
-          return true;
-        }
-        case "secrets_get_all":
-          return Array.isArray(payload?.accounts)
-            ? payload.accounts.map(() => null)
-            : [];
-        case "secrets_get":
-          return null;
-        case "plugin:store|entries":
-        case "plugin:store|keys":
-        case "plugin:store|values":
-          return [];
-        case "plugin:store|get":
-          return [null, false];
-        case "plugin:store|length":
-          return 0;
-        case "plugin:store|has":
-          return false;
-        default:
-          return null;
-      }
-    };
-    w.__TAURI_INTERNALS__.transformCallback = (
-      cb?: (data: unknown) => unknown,
-      once = false,
-    ) => {
-      const id = Math.floor(Math.random() * 2 ** 31);
-      callbacks.set(id, (data: unknown) => {
-        if (once) callbacks.delete(id);
-        return cb?.(data);
-      });
-      return id;
-    };
-    w.__TAURI_INTERNALS__.unregisterCallback = (id: number) =>
-      callbacks.delete(id);
-    w.__TAURI_INTERNALS__.runCallback = (id: number, data: unknown) =>
-      callbacks.get(id)?.(data);
-    w.__TAURI_INTERNALS__.callbacks = callbacks;
-    w.__TAURI_EVENT_PLUGIN_INTERNALS__.unregisterListener = () => {};
+    (window as unknown as IpcPage).__e2eIpc.handle({
+      hylla_model_settings_list: async () =>
+        (await checked(`${origin}/model_settings`)).json(),
+      // The Models page also mounts the embedding route panel, which reads
+      // this list; a `null` would leave it in its error state.
+      hylla_provider_settings_list: async () =>
+        (await checked(`${origin}/provider_settings`)).json(),
+      hylla_model_settings_upsert: async (payload) => {
+        const createOnly =
+          payload?.createOnly === true ? "?create_only=true" : "";
+        await checked(`${origin}/model_settings${createOnly}`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(payload?.setting),
+        });
+        return null;
+      },
+      hylla_model_settings_delete: async (payload) => {
+        const algoId = encodeURIComponent(String(payload?.algoId));
+        const response = await fetch(
+          `${origin}/model_settings?algo_id=${algoId}`,
+          {
+            method: "DELETE",
+          },
+        );
+        if (response.status === 404) return false;
+        if (!response.ok)
+          throw new Error(`${response.status} ${await response.text()}`);
+        return true;
+      },
+      secrets_get_all: (payload) =>
+        Array.isArray(payload?.accounts)
+          ? payload.accounts.map(() => null)
+          : [],
+    });
   }, ORIGIN);
 }
 
