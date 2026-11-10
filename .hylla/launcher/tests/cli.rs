@@ -11,6 +11,7 @@ use std::process::{Command, Output, Stdio};
 
 use common::{World, document, script};
 use hylla_agent_launch::agents_md;
+use hylla_agent_launch::render::worktrees_md;
 
 const NOWHERE: &str = "/nonexistent/hylla-test/claude";
 
@@ -63,6 +64,44 @@ fn new(w: &World, name: &str) -> Command {
     cmd
 }
 
+/// A stand-in `wt`, which is outside this crate: `list --format=json` lists every folder named in
+/// `<base>/wt-list.txt`, one per line.
+fn wt(w: &World) -> PathBuf {
+    let program = w.base().join("fake-bin").join("wt");
+    if !program.exists() {
+        let list = w.base().join("wt-list.txt");
+        script(
+            &program,
+            &format!(
+                "[ \"$1 $2\" = \"list --format=json\" ] || exit 9\nprintf '{{\"items\":['\nsep=\n\
+                 [ -f '{list}' ] && while IFS= read -r p; do printf \
+                 '%s{{\"branch\":\"work/x\",\"worktree\":{{\"path\":\"%s\"}}}}' \"$sep\" \"$p\"; \
+                 sep=,; done < '{list}'\nprintf ']}}\\n'",
+                list = list.display()
+            ),
+        );
+    }
+    program
+}
+
+/// Lists `path` as a worktree the stand-in `wt` shows.
+fn list_worktree(w: &World, path: &Path) {
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(w.base().join("wt-list.txt"))
+        .unwrap();
+    writeln!(f, "{}", std::fs::canonicalize(path).unwrap().display()).unwrap();
+}
+
+/// Makes a worktree the stand-in `wt` lists, and records it for `name`.
+fn listed_worktree(w: &World, name: &str) -> PathBuf {
+    let path = w.worktree(name);
+    list_worktree(w, &path);
+    ok(bin(w).args(["worktree", "add", name]).arg(&path));
+    path
+}
+
 fn shown(w: &World, name: &str, extra: &[&str]) -> serde_json::Value {
     let out = ok(bin(w).args(["show", name, "--claude", NOWHERE]).args(extra));
     serde_json::from_str(&out).unwrap()
@@ -76,7 +115,7 @@ fn new_show_and_worktree_through_the_binary() {
     let doc = document();
     assert_eq!(
         std::fs::read_to_string(home.join("AGENTS.md")).unwrap(),
-        agents_md(&doc, "planner")
+        agents_md(&doc, "planner") + &worktrees_md(&[] as &[&str])
     );
     let out = run(&mut new(&w, "o1"));
     assert!(!out.status.success(), "an existing home is refused");
@@ -173,8 +212,10 @@ fn the_compaction_hook_warns_then_alarms_and_never_fails() {
 fn start_fails_loud_when_the_program_cannot_run_and_refuses_the_added_dir_setting() {
     let w = World::new();
     ok(&mut new(&w, "o1"));
+    listed_worktree(&w, "o1");
     let out = run(bin(&w)
-        .args(["start", "o1", "--claude", NOWHERE])
+        .args(["start", "o1", "--claude", NOWHERE, "--wt"])
+        .arg(wt(&w))
         .env("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD", "1"));
     assert!(!out.status.success());
     assert!(
@@ -182,7 +223,9 @@ fn start_fails_loud_when_the_program_cannot_run_and_refuses_the_added_dir_settin
             .contains("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD"),
         "{out:?}"
     );
-    let out = run(bin(&w).args(["start", "o1", "--claude", NOWHERE]));
+    let out = run(bin(&w)
+        .args(["start", "o1", "--no-build-dir", "--claude", NOWHERE, "--wt"])
+        .arg(wt(&w)));
     assert!(!out.status.success());
     assert!(
         String::from_utf8_lossy(&out.stderr).contains(&format!("starting {NOWHERE}")),
@@ -198,6 +241,9 @@ fn start_sets_the_first_worktrees_build_folder_from_claim_and_refuses_bad_claims
     let second = w.base().join("wt-second");
     std::fs::create_dir_all(&first).unwrap();
     std::fs::create_dir_all(&second).unwrap();
+    list_worktree(&w, &first);
+    list_worktree(&w, &second);
+    let wt = wt(&w);
     let bin_dir = w.base().join("bin");
     std::fs::create_dir_all(&bin_dir).unwrap();
     let claimed = w.base().join("claimed.txt");
@@ -229,6 +275,8 @@ fn start_sets_the_first_worktrees_build_folder_from_claim_and_refuses_bad_claims
             .arg(&claude)
             .arg("--build-claim")
             .arg(claim)
+            .arg("--wt")
+            .arg(&wt)
             // A CARGO_TARGET_DIR already in the caller's environment is overridden, not kept.
             .env("CARGO_TARGET_DIR", "/elsewhere");
         run(&mut cmd)
@@ -285,6 +333,8 @@ fn start_sets_the_first_worktrees_build_folder_from_claim_and_refuses_bad_claims
         .arg(&claude)
         .arg("--build-claim")
         .arg(bin_dir.join("claim-fails"))
+        .arg("--wt")
+        .arg(&wt)
         .env_remove("CARGO_TARGET_DIR");
     let out = run(&mut cmd);
     assert!(out.status.success(), "{out:?}");
@@ -709,11 +759,15 @@ fn each_start_mints_the_gated_board_and_removes_only_the_run_dir_it_recorded() {
     let seen = w.base().join("seen.txt");
     let claude = w.base().join("bin").join("claude");
     script(&claude, &format!("echo started > '{}'", seen.display()));
+    listed_worktree(&w, "o1");
+    let wt = wt(&w);
     let start = |env: &[(&str, &str)]| {
         std::fs::remove_file(&seen).ok();
         let mut cmd = bin(&w);
         cmd.args(["start", "o1", "--no-build-dir", "--claude"])
             .arg(&claude)
+            .arg("--wt")
+            .arg(&wt)
             .envs(env.iter().copied());
         run(&mut cmd)
     };
@@ -801,10 +855,15 @@ fn a_start_never_removes_another_agents_run_dir() {
     ok(&mut new(&w, "b1"));
     let claude = w.base().join("bin").join("claude");
     script(&claude, "exit 0");
+    listed_worktree(&w, "a1");
+    listed_worktree(&w, "b1");
+    let wt = wt(&w);
     let start = |name: &str| {
         let mut cmd = bin(&w);
         cmd.args(["start", name, "--no-build-dir", "--claude"])
-            .arg(&claude);
+            .arg(&claude)
+            .arg("--wt")
+            .arg(&wt);
         run(&mut cmd)
     };
     assert!(start("a1").status.success());
@@ -873,13 +932,15 @@ fn an_argument_that_would_let_a_server_past_the_gate_is_refused() {
     }
 
     ok(&mut new(&w, "x1"));
+    listed_worktree(&w, "x1");
     let record_path = w.records("x1").join("agent.json");
     let mut record: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&record_path).unwrap()).unwrap();
     record["args"] = serde_json::json!(["--mcp-config", "/tmp/raw.json"]);
     std::fs::write(&record_path, serde_json::to_vec(&record).unwrap()).unwrap();
     let mut cmd = bin(&w);
-    cmd.args(["start", "x1", "--no-build-dir", "--claude", NOWHERE]);
+    cmd.args(["start", "x1", "--no-build-dir", "--claude", NOWHERE, "--wt"])
+        .arg(wt(&w));
     let out = run(&mut cmd);
     assert!(
         !out.status.success(),
@@ -989,4 +1050,118 @@ fn a_missing_agent_is_named() {
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(said.contains("no agent home at"), "{said}");
     assert!(said.contains(&Path::new("hylla").join("ghost").display().to_string()));
+}
+
+#[test]
+fn a_start_with_no_worktree_is_refused_before_anything_runs() {
+    let w = World::new();
+    ok(&mut new(&w, "o1"));
+    let out = run(bin(&w)
+        .args(["start", "o1", "--no-build-dir", "--claude", NOWHERE, "--wt"])
+        .arg(wt(&w)));
+    assert!(
+        !out.status.success(),
+        "a start with no worktree was accepted"
+    );
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("o1 has no worktree"), "{said}");
+    assert!(w.run_dirs().is_empty(), "the refusal minted first");
+
+    // A worktree wt does not list is refused by name, and is not recorded.
+    let unlisted = w.worktree("unlisted");
+    let out = run(bin(&w)
+        .args([
+            "start",
+            "o1",
+            "--no-build-dir",
+            "--claude",
+            NOWHERE,
+            "--worktree",
+        ])
+        .arg(&unlisted)
+        .arg("--wt")
+        .arg(wt(&w)));
+    assert!(!out.status.success());
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("is not one `wt list` shows"), "{said}");
+    assert!(w.run_dirs().is_empty(), "the refusal minted first");
+    assert_eq!(
+        shown(&w, "o1", &[])["record"]["worktrees"],
+        serde_json::json!([])
+    );
+
+    // The control: once wt lists it, the start reaches claude.
+    list_worktree(&w, &unlisted);
+    let out = run(bin(&w)
+        .args([
+            "start",
+            "o1",
+            "--no-build-dir",
+            "--claude",
+            NOWHERE,
+            "--worktree",
+        ])
+        .arg(&unlisted)
+        .arg("--wt")
+        .arg(wt(&w)));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains(&format!("starting {NOWHERE}")),
+        "{out:?}"
+    );
+}
+
+/// `new` told only a name and a role, run inside the source repo, takes the repo, the role's
+/// settings file, the MCP default and the role's skills, and says loudly what the role lacks.
+#[test]
+fn new_with_a_name_and_a_role_takes_every_default_from_the_repo() {
+    let w = World::new();
+    let mut doc = document();
+    doc.skills
+        .iter_mut()
+        .find(|s| s.name == "test")
+        .unwrap()
+        .roles = vec!["builder".into()];
+    doc.digest = hylla_agent_launch::constitution::content_digest(&doc).unwrap();
+    common::write_document(&w.source, &doc);
+    let launcher = w.source.join(".hylla/launcher");
+    std::fs::create_dir_all(launcher.join("roles")).unwrap();
+    std::fs::copy(&w.settings, launcher.join("roles/builder.settings.json")).unwrap();
+    std::fs::copy(&w.mcp, launcher.join("mcp.json")).unwrap();
+    let inner = w.source.join("crates");
+    std::fs::create_dir_all(&inner).unwrap();
+
+    let out = run(bin(&w)
+        .current_dir(&inner)
+        .args(["new", "b1", "--role", "builder", "--hylla"])
+        .arg(&w.hylla));
+    assert!(out.status.success(), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        said.contains("WARNING: constitutions/hylla.json has no constitution for the role builder"),
+        "{said}"
+    );
+    let v = shown(&w, "b1", &[]);
+    assert_eq!(v["record"]["source"], serde_json::json!(w.source));
+    assert_eq!(v["record"]["skills"], serde_json::json!(["test", "plan"]));
+    assert_eq!(v["record"]["hylla_data_dir"], serde_json::json!(w.data_dir));
+    let mut skills: Vec<String> = std::fs::read_dir(w.home("b1").join(".claude/skills"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    skills.sort();
+    assert_eq!(skills, ["plan", "test"]);
+
+    // A role with no settings file of its own is refused by name, and makes no home.
+    let out = run(bin(&w)
+        .current_dir(&inner)
+        .args(["new", "p1", "--role", "planner", "--hylla"])
+        .arg(&w.hylla));
+    assert!(!out.status.success());
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("no settings for the role planner"), "{said}");
+    assert!(
+        said.contains("WARNING: no skill in constitutions/hylla.json names the role planner"),
+        "{said}"
+    );
+    assert!(!w.home("p1").exists());
 }
