@@ -3434,7 +3434,7 @@ mod tests {
         let p = vitest_pin_problems(d.path());
         assert_eq!(p.len(), 1, "{p:?}");
         assert!(p[0].starts_with("mobile/package.json pins vitest Some(\"4.2.0\")"));
-        let lint = std::fs::read_to_string(root.join("xtask/src/workflow_drift.rs")).unwrap();
+        let lint = std::fs::read_to_string(root.join("xtask/src/ci_job.rs")).unwrap();
         assert!(
             lint.contains("gate_flakes::vitest_pin_problems(root)"),
             "ci-job lint no longer holds the vitest pin"

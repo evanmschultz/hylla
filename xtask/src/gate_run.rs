@@ -187,7 +187,7 @@ pub fn digest(bytes: &[u8]) -> String {
 
 /// The runners whose own selection reaches one exact test, so a failed test can re-run alone.
 /// Any other ecosystem re-runs its whole instance.
-const NARROWABLE: [&str; 4] = ["nextest", "playwright", "vitest", "tool-suite"];
+const NARROWABLE: [&str; 3] = ["nextest", "playwright", "vitest"];
 
 /// A payload read strictly: unknown fields, a wrong schema, a duplicate instance, or a narrowed
 /// selection with no ids all refuse.
@@ -1237,7 +1237,7 @@ fn parts_of(t: Tier) -> Vec<String> {
         | Tier::TauriTest
         | Tier::MobileClippy
         | Tier::MobileTest => RUST,
-        // Lint runs the hook suites' Python too; the app tiers build Rust and serve the front end.
+        // Lint also runs Python guard suites; these tiers read Rust and front-end inputs.
         Tier::Lint | Tier::RealApp | Tier::E2e | Tier::TreeLeaks => ALL_PARTS,
     };
     parts.iter().map(|p| (*p).to_owned()).collect()
@@ -2849,6 +2849,8 @@ mod tests {
         }
         assert!(!parts_of(Tier::Clippy).contains(&"node".to_owned()));
         assert!(!parts_of(Tier::VitestApp).contains(&"rust".to_owned()));
+        assert!(parts_of(Tier::Lint).contains(&"rust".to_owned()));
+        assert!(parts_of(Tier::Lint).contains(&"node".to_owned()));
         assert!(parts_of(Tier::Lint).contains(&"python".to_owned()));
         for t in [
             Tier::VitestApp,
