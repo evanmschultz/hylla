@@ -154,6 +154,8 @@ pub enum Pat {
     UnderExt(&'static str, &'static str),
     /// Under the directory, and NOT with this extension.
     UnderNotExt(&'static str, &'static str),
+    /// Directly in the directory, never in a folder below it, with this extension.
+    InExt(&'static str, &'static str),
     File(&'static str),
 }
 
@@ -161,6 +163,9 @@ impl Pat {
     pub fn matches(&self, path: &str) -> bool {
         match self {
             Pat::Under(d) => path.starts_with(d),
+            Pat::InExt(d, e) => path
+                .strip_prefix(d)
+                .is_some_and(|rest| !rest.contains('/') && rest.ends_with(e)),
             Pat::UnderExt(d, e) => path.starts_with(d) && path.ends_with(e),
             Pat::UnderNotExt(d, e) => path.starts_with(d) && !path.ends_with(e),
             Pat::File(f) => path == *f,
@@ -186,6 +191,8 @@ pub enum Effect {
     /// The root manifest: the members inheriting a changed `[workspace.dependencies]` entry, and
     /// everything for any other change.
     RootManifest,
+    /// This one Playwright spec: the e2e tier runs it with the ledger spec, not the whole folder.
+    E2eSpec,
     Everything,
 }
 
@@ -196,7 +203,7 @@ pub struct Rule {
 }
 
 use Effect::{
-    Everything, Owner, PackageAt, Prose, RootLock, RootManifest, Tier as T, VitestFull,
+    E2eSpec, Everything, Owner, PackageAt, Prose, RootLock, RootManifest, Tier as T, VitestFull,
     VitestRelated,
 };
 
@@ -453,6 +460,14 @@ pub const RULES: &[Rule] = &[
             T(Tier::RealApp),
         ],
         why: "app front-end source, which the desktop app embeds and the browser tier serves",
+    },
+    // No spec imports a top-level spec, so a change to one can break only itself and the ledger
+    // spec that lists it. A file in a folder below is a shared helper or a mount harness,
+    // whatever its name, so it stays with the rule after this one and runs the whole tier.
+    Rule {
+        pat: Pat::InExt("app/tests/e2e/", ".spec.ts"),
+        effects: &[T(Tier::FrontendStatic), E2eSpec],
+        why: "one Playwright spec",
     },
     Rule {
         pat: Pat::Under("app/tests/e2e/"),
@@ -815,6 +830,7 @@ pub fn is_front_end(rule: &Rule) -> bool {
                 Prose
                     | VitestRelated(_)
                     | VitestFull(_)
+                    | E2eSpec
                     | T(Tier::FrontendStatic | Tier::E2e | Tier::RealApp)
             )
         })
@@ -864,6 +880,28 @@ pub enum Vitest {
     Full,
 }
 
+/// Which Playwright specs the e2e tier runs, so a change to specs alone pays for those specs only.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum E2eSpecs {
+    None,
+    /// Repo-relative spec paths, the ledger spec always among them.
+    Specs(BTreeSet<String>),
+    Full,
+}
+
+/// The spec whose ledger names every spec file in the folder. A changed or added spec can leave
+/// it red with no other spec failing, so every narrowed run carries it.
+pub const E2E_LEDGER_SPEC: &str = "app/tests/e2e/settled-summary.spec.ts";
+
+/// Whether `path` is safe as one bare shell word and one Playwright file filter. The map narrows
+/// only such a path; any other runs the whole tier.
+pub fn plain_spec_path(path: &str) -> bool {
+    !path.is_empty()
+        && path
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"./-".contains(&b))
+}
+
 pub struct Plan {
     /// Why every tier runs, when one path forces it.
     pub everything: Option<String>,
@@ -872,6 +910,7 @@ pub struct Plan {
     pub decisions: Vec<(Tier, Result<String, String>)>,
     pub app: Vitest,
     pub mobile: Vitest,
+    pub e2e: E2eSpecs,
     /// Each changed path and what it selected, for the report.
     pub routes: Vec<(String, String)>,
 }
@@ -1313,6 +1352,8 @@ pub fn plan_with(
     let mut mobile = Vitest::None;
     let mut routes = Vec::new();
     let mut not_prose: Option<&str> = None;
+    let mut e2e_specs: BTreeSet<String> = BTreeSet::new();
+    let mut e2e_whole = false;
 
     let related = |v: &mut Vitest, p: String| match v {
         Vitest::Full => {}
@@ -1423,7 +1464,19 @@ pub fn plan_with(
                 T(t) => {
                     hit.entry(*t)
                         .or_insert_with(|| format!("{path}: {}", rule.why));
+                    e2e_whole |= *t == Tier::E2e;
                     said.push(t.name().to_owned());
+                }
+                E2eSpec => {
+                    hit.entry(Tier::E2e)
+                        .or_insert_with(|| format!("{path}: {}", rule.why));
+                    if plain_spec_path(path) {
+                        e2e_specs.insert(path.clone());
+                        said.push("e2e this spec".to_owned());
+                    } else {
+                        e2e_whole = true;
+                        said.push("e2e whole: the path is no plain word".to_owned());
+                    }
                 }
                 VitestRelated(Project::App) => {
                     related(&mut app, path.clone());
@@ -1609,12 +1662,23 @@ pub fn plan_with(
             }
         }
     }
+    let e2e_runs = decisions.iter().any(|(t, r)| *t == Tier::E2e && r.is_ok());
+    // A path every spec shares, the devserver, or an unplaceable path can break any spec.
+    let e2e = if !e2e_runs {
+        E2eSpecs::None
+    } else if everything.is_some() || e2e_whole || has(FE_API) || e2e_specs.is_empty() {
+        E2eSpecs::Full
+    } else {
+        e2e_specs.insert(E2E_LEDGER_SPEC.to_owned());
+        E2eSpecs::Specs(e2e_specs)
+    };
     Plan {
         everything,
         reached,
         decisions,
         app,
         mobile,
+        e2e,
         routes,
     }
 }
@@ -1742,6 +1806,15 @@ pub fn shell(
     };
     out.push(sh_array("GATE_VITEST_APP", &vitest(&p.app)));
     out.push(sh_array("GATE_VITEST_MOBILE", &vitest(&p.mobile)));
+    // Bare words, so the line reads as the paths it names; only a plain path is ever narrowed.
+    let specs: Vec<&str> = match &p.e2e {
+        E2eSpecs::Specs(s) => s.iter().map(String::as_str).collect(),
+        E2eSpecs::None | E2eSpecs::Full => Vec::new(),
+    };
+    if let Some(bad) = specs.iter().find(|s| !plain_spec_path(s)) {
+        panic!("gate-plan: narrowed e2e spec {bad:?} is not a plain path; the map must refuse it");
+    }
+    out.push(format!("GATE_E2E_SPECS=({})", specs.join(" ")));
     out.push("GATE_PLAN_DONE=1".to_owned());
     out
 }
@@ -2162,6 +2235,7 @@ pub(crate) fn stamp_scope(pkgs: &Packages, p: &Plan, merge_base: &str) -> serde_
             line.starts_with("GATE_TEST_SCOPE=")
                 || line.starts_with("GATE_DOC_SCOPE=")
                 || line.starts_with("GATE_VITEST_")
+                || line.starts_with("GATE_E2E_")
                 || line.starts_with("GATE_PARTITIONS=")
         })
         .collect();
@@ -3800,6 +3874,121 @@ mod tests {
         assert_eq!(sel("docs/notes.md"), "false");
         assert_eq!(sel(".claude/hooks/cargo_target_guard.py"), "false");
         assert_eq!(hosted_job(Tier::E2e), Some("e2e"));
+    }
+
+    const LEDGER_SPEC: &str = "app/tests/e2e/settled-summary.spec.ts";
+
+    fn specs(paths: &[&str]) -> E2eSpecs {
+        E2eSpecs::Specs(paths.iter().map(|s| (*s).to_owned()).collect())
+    }
+
+    /// The ledger spec judges the whole folder, so it joins every narrowed run.
+    #[test]
+    fn a_spec_only_change_narrows_e2e_to_that_spec_and_the_ledger() {
+        let pkgs = real();
+        let p = of(&pkgs, &["app/tests/e2e/graph.spec.ts"]);
+        assert!(p.everything.is_none(), "{:?}", p.everything);
+        assert!(run_set(&p).contains("e2e"));
+        assert_eq!(outputs(&pkgs, &p)["e2e"], "true");
+        assert_eq!(p.e2e, specs(&["app/tests/e2e/graph.spec.ts", LEDGER_SPEC]));
+    }
+
+    #[test]
+    fn several_spec_changes_narrow_to_each_of_them() {
+        let pkgs = real();
+        let graph = "app/tests/e2e/graph.spec.ts";
+        let card = "app/tests/e2e/board-card.spec.ts";
+        let p = of(&pkgs, &[graph, card]);
+        assert!(run_set(&p).contains("e2e"));
+        assert_eq!(p.e2e, specs(&[card, graph, LEDGER_SPEC]));
+    }
+
+    #[test]
+    fn the_ledger_spec_alone_narrows_to_itself() {
+        let pkgs = real();
+        let p = of(&pkgs, &[LEDGER_SPEC]);
+        assert!(run_set(&p).contains("e2e"));
+        assert_eq!(p.e2e, specs(&[LEDGER_SPEC]));
+    }
+
+    /// A path every spec shares can break any of them, so it runs the whole tier.
+    #[test]
+    fn a_shared_e2e_path_runs_the_whole_tier() {
+        let pkgs = real();
+        for shared in [
+            "app/tests/e2e/backend.ts",
+            "app/tests/e2e/fixtures/embedding-declaration.json",
+            "app/tests/e2e/mount/compose.tsx",
+            "app/playwright.config.ts",
+            "app/playwright.quiet.config.ts",
+            "app/tests/global-setup.ts",
+            "app/tests/stale-setup.ts",
+            "app/tests/fixture-bound.ts",
+            "app/tests/page-server.mjs",
+            "app/src/app/App.tsx",
+            "app/tests/e2e/mount/x.spec.ts",
+            "crates/hylla-fe-api/src/lib.rs",
+        ] {
+            for files in [&[shared][..], &[shared, "app/tests/e2e/graph.spec.ts"]] {
+                let p = of(&pkgs, files);
+                assert!(run_set(&p).contains("e2e"), "{shared}: {files:?}");
+                assert_eq!(p.e2e, E2eSpecs::Full, "{shared}: {files:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_unplaceable_path_beside_a_spec_runs_the_whole_tier() {
+        let pkgs = real();
+        let p = of(&pkgs, &["some/unknown/path", "app/tests/e2e/graph.spec.ts"]);
+        assert!(p.everything.is_some());
+        assert_eq!(p.e2e, E2eSpecs::Full);
+    }
+
+    #[test]
+    fn a_non_e2e_change_selects_no_specs() {
+        let pkgs = real();
+        let p = of(&pkgs, &["docs/notes.md"]);
+        assert!(!run_set(&p).contains("e2e"));
+        assert_eq!(p.e2e, E2eSpecs::None);
+    }
+
+    /// A narrowed spec run still runs on the base's prebuilt binaries.
+    #[test]
+    fn a_spec_change_stays_front_end_only() {
+        let pkgs = real();
+        let spec = "app/tests/e2e/graph.spec.ts";
+        assert!(
+            prebuilt_backend(&[spec.to_owned()]).is_ok(),
+            "{:?}",
+            prebuilt_backend(&[spec.to_owned()])
+        );
+        let runs = run_set(&of(&pkgs, &[spec]));
+        assert!(!runs.contains("gate-tests"), "{runs:?}");
+    }
+
+    /// The recipe reads the narrowed specs from the plan, and a stamp from a narrow run never
+    /// passes a wider one.
+    #[test]
+    fn the_shell_and_stamp_scope_name_the_narrowed_specs() {
+        let pkgs = real();
+        let line = |p: &Plan| -> Vec<String> {
+            shell(Path::new("/"), &pkgs, p, &p.decisions, &Err(String::new()))
+                .into_iter()
+                .filter(|l| l.starts_with("GATE_E2E_SPECS="))
+                .collect()
+        };
+        let a = of(&pkgs, &["app/tests/e2e/graph.spec.ts"]);
+        let b = of(&pkgs, &["app/tests/e2e/board-card.spec.ts"]);
+        let full = of(&pkgs, &["app/tests/e2e/backend.ts"]);
+        let want = format!("GATE_E2E_SPECS=(app/tests/e2e/graph.spec.ts {LEDGER_SPEC})");
+        assert_eq!(line(&a), vec![want]);
+        assert_eq!(line(&full), vec!["GATE_E2E_SPECS=()".to_owned()]);
+        let scope = |p: &Plan| stamp_scope(&pkgs, p, "base");
+        let wider = "a narrow and a whole run share a stamp scope";
+        assert_ne!(scope(&a), scope(&b), "spec A and B share a stamp scope");
+        assert_ne!(scope(&a), scope(&full), "{wider}");
+        assert_ne!(scope(&b), scope(&full), "{wider}");
     }
 
     fn delta(lock: &[&str], manifest: Result<&[&str], &str>) -> RootDelta {
