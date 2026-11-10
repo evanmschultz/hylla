@@ -17,9 +17,8 @@ import { type PagePoint, WebDriver } from "./webdriver";
  *
  * Opt-in, as every test that opens a window is: it needs a desktop built
  * with the `wdio` feature, running in the background on a data dir of its
- * own (`lanes.py app <job> --wdio`). Without that it reports SKIP. Run it
- * between `lanes.py focus-check <job>` calls: a test build never comes to
- * the front.
+ * own. Without that it reports SKIP. The app must stay parked off the active
+ * workspace: a test build must never take the person's focus.
  *
  *   HYLLA_REALAPP_WEBDRIVER  the app's WebDriver, http://127.0.0.1:<port>
  *   HYLLA_REALAPP_DATA_DIR   the app's HYLLA_DATA_DIR, whose work graph
@@ -715,11 +714,13 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
       wd.find('[data-testid="kanban-card-detail"]'),
     );
     await wd.until(
-      "its thread",
+      "its full thread ready for later arrivals",
       async () =>
-        (await wd.run<number>(
-          `return document.querySelectorAll('[data-testid="kanban-card-detail"] [data-entry-id]').length;`,
-        )) === 2
+        (await wd.run<boolean>(
+          `const card = document.querySelector('[data-testid="kanban-card-detail"]');
+           return card?.getAttribute('data-thread-loaded') === 'true'
+             && card.querySelectorAll('[data-entry-id]').length === 2;`,
+        ))
           ? true
           : null,
       30_000,
