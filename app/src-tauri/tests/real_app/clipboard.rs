@@ -1,7 +1,6 @@
 //! The clipboard for the real-app tests: the app's private pasteboard
 //! (`src/wdio_native.rs`), never the system clipboard. The system clipboard
-//! belongs to whoever uses this Mac; a test only reads its change count, to
-//! prove nothing it did was written there.
+//! belongs to whoever uses this Mac, so no test reads or counts it.
 
 use std::path::Path;
 
@@ -11,7 +10,6 @@ use super::RealApp;
 pub struct Pasteboard {
     pub text: Option<String>,
     pub types: Vec<String>,
-    system_change_count: i64,
 }
 
 fn read(answer: &serde_json::Value) -> Pasteboard {
@@ -30,9 +28,6 @@ fn read(answer: &serde_json::Value) -> Pasteboard {
                     .collect()
             })
             .unwrap_or_default(),
-        system_change_count: answer["system_change_count"]
-            .as_i64()
-            .unwrap_or_else(|| panic!("no system change count in {answer}")),
     }
 }
 
@@ -83,10 +78,20 @@ impl RealApp {
     }
 }
 
-/// The system clipboard's change count when a test began.
-pub struct SystemClipboard(i64);
+/// Proof that the app cannot reach the system clipboard at all.
+///
+/// The app installs a private pasteboard over both names AppKit and WebKit use
+/// for the system clipboard, so every copy and paste it makes lands there. That
+/// is a property of the running process, not of any counter: a test asserts both
+/// names still lead to the private pasteboard after the work under test.
+///
+/// A person copying something on this Mac cannot affect the result. The old
+/// guard compared the system clipboard's change count, which moves for their
+/// copy too, so a gate went red because somebody used their own Mac.
+pub struct SystemClipboardUntouched;
 
-impl SystemClipboard {
+impl SystemClipboardUntouched {
+    /// Reads the wiring and reports the access behavior, once per test.
     pub async fn note(app: &RealApp, report: &Path) -> Self {
         let answer = app
             .native_input(report, serde_json::json!({ "kind": "read_pasteboard" }))
@@ -97,17 +102,25 @@ impl SystemClipboard {
             "system clipboard access behavior: {}",
             answer["system_access_behavior"]
         );
-        Self(read(&answer).system_change_count)
+        Self::check(&answer);
+        Self
     }
 
-    /// Fails when the system clipboard changed since `note`. A person copying
-    /// something meanwhile also fails it: re-run, since a change cannot be told
-    /// apart from one this test made.
+    /// Fails when either name no longer leads to the private pasteboard: a write
+    /// through the other name would reach the person's own clipboard.
     pub async fn assert_untouched(&self, app: &RealApp, report: &Path) {
-        let now = app.pasteboard(report).await.system_change_count;
+        let answer = app
+            .native_input(report, serde_json::json!({ "kind": "read_pasteboard" }))
+            .await;
+        Self::check(&answer);
+    }
+
+    fn check(answer: &serde_json::Value) {
         assert_eq!(
-            now, self.0,
-            "the system clipboard changed during the test; nothing a test does may write there"
+            answer["private"],
+            serde_json::Value::Bool(true),
+            "the system clipboard is no longer redirected to the app's private pasteboard, \
+             so an app write would reach the person's own clipboard: {answer}"
         );
     }
 }

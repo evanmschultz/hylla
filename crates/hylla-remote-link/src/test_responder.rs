@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use futures::{SinkExt, StreamExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
@@ -28,6 +28,10 @@ pub const REJECT_CODE: u16 = 4000;
 pub const REJECT_REASON: &str = "rejected";
 /// Bounds every wait on the responder so a broken client fails the test instead of hanging it.
 const WAIT: Duration = Duration::from_secs(5);
+/// Far above what a kernel queues for one unread socket, so a sample reports the whole queue.
+const UNREAD_SAMPLE: usize = 64 * 1024 * 1024;
+/// A peek on an empty queue waits for data; this is how long it takes to mean "nothing queued".
+const UNREAD_WAIT: Duration = Duration::from_millis(100);
 
 /// One admitted connection, reported once CONFIRM has been verified.
 #[derive(Debug)]
@@ -55,6 +59,19 @@ pub struct DesktopState {
 enum Command {
     Frame(Vec<u8>),
     Close { code: u16, reason: String },
+    StopReading(oneshot::Sender<()>),
+    ReadAgain,
+    UnreadBytes(oneshot::Sender<usize>),
+}
+
+/// What [`DesktopLink::next_within`] saw.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PhoneRecord {
+    Inbound(Inbound),
+    /// The phone's end of the socket is gone.
+    Ended,
+    /// The socket is still up and nothing arrived within the wait.
+    Silent,
 }
 
 /// The desktop end of one admitted link. Dropping it leaves the connection open and serving.
@@ -87,6 +104,49 @@ impl DesktopLink {
         tokio::time::timeout(WAIT, self.inbound.recv())
             .await
             .expect("phone record reached the responder within the bound")
+    }
+
+    /// Leaves the socket open and unread, so what the phone writes piles up in the kernel's
+    /// buffers until its writes can no longer finish, as with a peer that accepted and went quiet.
+    /// Returns only once the connection has taken this, because its select may otherwise read
+    /// what the phone writes next.
+    pub async fn stop_reading(&self) {
+        let (ack, acked) = oneshot::channel();
+        self.commands
+            .send(Command::StopReading(ack))
+            .expect("responder connection alive");
+        tokio::time::timeout(WAIT, acked)
+            .await
+            .expect("responder stopped reading within the bound")
+            .expect("responder connection alive");
+    }
+
+    /// Bytes the kernel holds for this socket, unread. A queue that stops growing while the phone
+    /// keeps writing is what a test can see of the phone's writes running out of room.
+    pub async fn unread_bytes(&self) -> usize {
+        let (reply, sampled) = oneshot::channel();
+        self.commands
+            .send(Command::UnreadBytes(reply))
+            .expect("responder connection alive");
+        tokio::time::timeout(WAIT, sampled)
+            .await
+            .expect("responder sampled its socket within the bound")
+            .expect("responder connection alive")
+    }
+
+    /// Reads the socket again, buffered bytes first. A connection that already ended has nothing
+    /// left to read, so that is not a failure here.
+    pub fn read_again(&self) {
+        let _ = self.commands.send(Command::ReadAgain);
+    }
+
+    /// Like [`Self::next`], for a test that must tell a socket that ended from one still up.
+    pub async fn next_within(&mut self, wait: Duration) -> PhoneRecord {
+        match tokio::time::timeout(wait, self.inbound.recv()).await {
+            Ok(Some(inbound)) => PhoneRecord::Inbound(inbound),
+            Ok(None) => PhoneRecord::Ended,
+            Err(_) => PhoneRecord::Silent,
+        }
     }
 }
 
@@ -266,6 +326,7 @@ async fn serve(
         },
     });
     let mut driven = true;
+    let mut reading = true;
     loop {
         tokio::select! {
             command = commands.recv(), if driven => match command {
@@ -282,9 +343,31 @@ async fn serve(
                     let _ = ws.close(Some(bare_normal_close())).await;
                     return;
                 }
-                None => driven = false,
+                Some(Command::StopReading(ack)) => {
+                    reading = false;
+                    // The test may already have failed and stopped listening.
+                    let _ = ack.send(());
+                }
+                Some(Command::ReadAgain) => reading = true,
+                Some(Command::UnreadBytes(reply)) => {
+                    let mut unread = vec![0u8; UNREAD_SAMPLE];
+                    let peeked =
+                        tokio::time::timeout(UNREAD_WAIT, ws.get_ref().peek(&mut unread)).await;
+                    let bytes = match peeked {
+                        Ok(read) => read.expect("peek at the responder's socket"),
+                        Err(_) => 0,
+                    };
+                    // The test may already have failed and stopped listening.
+                    let _ = reply.send(bytes);
+                }
+                // Nothing can ask to read again once the handle is gone, and a dropped handle
+                // leaves the connection serving.
+                None => {
+                    driven = false;
+                    reading = true;
+                }
             },
-            record = next_binary(&mut ws) => {
+            record = next_binary(&mut ws), if reading => {
                 let Some(record) = record else { return };
                 match codec.open(&record) {
                     Ok(None) => {}

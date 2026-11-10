@@ -18,7 +18,7 @@ const words = {
 type Props = {
   client?: Pick<
     HyllaClient,
-    "boardDeliverySettingsGet" | "boardDeliverySettingsSet" | "kanbanBoard"
+    "boardDeliverySettingsGet" | "boardDeliverySettingsSet" | "boardColumns"
   >;
 };
 
@@ -33,11 +33,16 @@ export function BoardDeliverySetting({ client: injected }: Props = {}) {
   const [saved, setSaved] = useState(false);
   useEffect(() => {
     let live = true;
-    Promise.all([client.boardDeliverySettingsGet(), client.kanbanBoard()]).then(
-      ([settings, board]) => {
+    // Only the column names are needed here, so no card is read: a whole
+    // board read on a large board would make this section slow to open.
+    Promise.all([
+      client.boardDeliverySettingsGet(),
+      client.boardColumns(),
+    ]).then(
+      ([settings, declared]) => {
         if (!live) return;
         setValue(settings);
-        setColumns(board.columns);
+        setColumns(declared);
         setLoaded(true);
       },
       (cause: unknown) => {

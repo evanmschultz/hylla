@@ -23,7 +23,7 @@ mod real_app;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use real_app::clipboard::SystemClipboard;
+use real_app::clipboard::SystemClipboardUntouched;
 use real_app::{RealApp, wdio_bin};
 
 /// Directory the screenshots land in.
@@ -86,7 +86,7 @@ async fn real_app_pastes_the_clipboard_into_a_terminal() {
 
     let app = RealApp::launch(&bin, data.path()).await;
     let report = data.path().join("native-input.json");
-    let system = SystemClipboard::note(&app, &report).await;
+    let system = SystemClipboardUntouched::note(&app, &report).await;
 
     // A fresh data dir opens no terminal: the Terminals panel makes one. Its
     // rail button shows the panel, and a folded sidebar unfolds on a click.
@@ -303,7 +303,7 @@ async fn real_app_pastes_a_copied_file_by_name_and_a_copied_picture_empty() {
 
     let app = RealApp::launch(&bin, data.path()).await;
     let report = work.join("native-input.json");
-    let system = SystemClipboard::note(&app, &report).await;
+    let system = SystemClipboardUntouched::note(&app, &report).await;
     let opened = app
         .until_ok(
             "a terminal",

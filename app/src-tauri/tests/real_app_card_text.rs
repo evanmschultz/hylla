@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
 use hylla_work::{Author, DeclaredColumns, NewCard, WorkGraph, WorkLimits};
-use real_app::clipboard::SystemClipboard;
+use real_app::clipboard::SystemClipboardUntouched;
 use real_app::{RealApp, wdio_bin};
 
 /// Directory the screenshots land in.
@@ -56,7 +56,14 @@ const select = (el) => {{
   const s = getSelection();
   s.removeAllRanges();
   const r = document.createRange();
-  r.selectNodeContents(el);
+  // Text endpoints exclude a block's structural newline, not any of its words.
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  const first = walker.nextNode();
+  if (!first) return '';
+  let last = first;
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) last = node;
+  r.setStart(first, 0);
+  r.setEnd(last, last.length);
   s.addRange(r);
   return s.toString();
 }};
@@ -112,7 +119,7 @@ async fn real_app_copies_a_cards_text() {
 
     let app = RealApp::launch(&bin, data.path()).await;
     let report = data.path().join("native-input.json");
-    let system = SystemClipboard::note(&app, &report).await;
+    let system = SystemClipboardUntouched::note(&app, &report).await;
 
     // The board is a pane of the one window; its rail button shows it. A fresh
     // data dir may start its sidebar folded to an edge, which unfolds on a click.
@@ -131,7 +138,7 @@ async fn real_app_copies_a_cards_text() {
     )
     .await;
 
-    // The body sits under "About this card", closed until asked for.
+    // The body's Details fold must be open before its text can be selected.
     let opened = app
         .until_ok(
             "the card's body in its panel",
@@ -140,34 +147,547 @@ async fn real_app_copies_a_cards_text() {
                 &card,
                 "const p = panel();
                  if (!p) { document.querySelector(sel).click(); done({ ok: false }); return; }
-                 const about = [...p.querySelectorAll('details')]
-                   .find((d) => d.querySelector('summary')?.textContent.trim() === 'About this card');
-                 if (!about) { done({ ok: false, error: 'no About this card' }); return; }
-                 about.open = true;
+                 const details = p.querySelector('[data-testid=\"kanban-card-details\"]');
+                 const press = details?.querySelector('[data-fold-press]');
+                 const text = details?.querySelector('[data-fold-body]');
+                 if (!press || !text) { done({ ok: false, error: 'no Details fold' }); return; }
+                 if (press.getAttribute('aria-expanded') === 'false') {
+                   press.click(); done({ ok: false }); return;
+                 }
                  // Done sliding in: a screenshot mid-fade shows the board through it.
-                 done({ ok: p.getAnimations({ subtree: true })
-                   .every((a) => a.playState === 'finished') });",
+                 done({ ok: press.getAttribute('aria-expanded') === 'true'
+                   && !text.hidden && text.getClientRects().length > 0
+                   && p.getAnimations({ subtree: true })
+                     .every((a) => a.playState === 'finished') });",
             ),
         )
         .await;
     println!("panel: {opened}");
 
+    // A narrow sidebar can clip the title. Use the view's own Expand, not
+    // a test-only width, so the native drag reaches every character.
+    let title_at = app
+        .until_ok(
+            "the whole title in view for a native drag",
+            Duration::from_secs(10),
+            &page(
+                &card,
+                "const p = panel();
+                 const toggle = p?.querySelector('[data-card-head-toggle]');
+                 if (!toggle) { done({ ok: false, error: 'no title toggle' }); return; }
+                 if (toggle.getAttribute('aria-expanded') === 'false') {
+                   toggle.click(); done({ ok: false }); return;
+                 }
+                 const expand = p.querySelector('button[aria-label=\"Expand board\"]');
+                 if (expand) { expand.click(); done({ ok: false }); return; }
+                 if (p.getAnimations({ subtree: true }).some((a) => a.playState !== 'finished')) {
+                   done({ ok: false }); return;
+                 }
+                 const walker = document.createTreeWalker(toggle, NodeFilter.SHOW_TEXT);
+                 const first = walker.nextNode();
+                 if (!first) { done({ ok: false, error: 'title has no text' }); return; }
+                 let last = first;
+                 for (let n = walker.nextNode(); n; n = walker.nextNode()) last = n;
+                 // Ranges measure only; WebKit must create the selection from the mouse.
+                 const start = document.createRange();
+                 start.setStart(first, 0); start.setEnd(first, 1);
+                 const end = document.createRange();
+                 end.setStart(last, last.length - 1); end.setEnd(last, last.length);
+                 const a = start.getBoundingClientRect(), b = end.getBoundingClientRect();
+                 const box = toggle.getBoundingClientRect();
+                 const controls = toggle.getAttribute('aria-controls');
+                 getSelection().removeAllRanges();
+                 done({ ok: a.width > 0 && b.width > 0 && a.left >= box.left
+                     && b.right <= box.right && a.top >= 0 && b.bottom <= innerHeight,
+                   start: { x: a.left, y: a.top + a.height / 2 },
+                   end: { x: b.right, y: b.top + b.height / 2 },
+                   dpr: devicePixelRatio, expanded: toggle.getAttribute('aria-expanded'),
+                   name: toggle.getAttribute('aria-label') ?? toggle.textContent.trim(),
+                   controls, controlled: controls !== null && document.getElementById(controls) !== null });",
+            ),
+        )
+        .await;
+    let body_at = app
+        .run_async(&page(
+            &card,
+            "const text = panel().querySelector('[data-testid=\"kanban-card-details\"] [data-fold-body]');
+             text.scrollIntoView({ block: 'nearest' });
+             const walker = document.createTreeWalker(text, NodeFilter.SHOW_TEXT);
+             const node = walker.nextNode();
+             const start = document.createRange(), end = document.createRange();
+             start.setStart(node, 0); start.setEnd(node, 1);
+             end.setStart(node, node.length - 1); end.setEnd(node, node.length);
+             const a = start.getBoundingClientRect(), b = end.getBoundingClientRect();
+             getSelection().removeAllRanges();
+             const first = { x: a.left, y: a.top + a.height / 2 };
+             const last = { x: b.right, y: b.top + b.height / 2 };
+             done({ start: first, end: last, dpr: devicePixelRatio,
+               hit: text.contains(document.elementFromPoint(first.x, first.y))
+                 && text.contains(document.elementFromPoint(last.x, last.y)) });",
+        ))
+        .await;
+    assert_eq!(body_at["hit"], serde_json::json!(true), "{body_at}");
+    for step in 0..=10 {
+        let fraction = f64::from(step.min(9)) / 9.0;
+        let x = body_at["start"]["x"].as_f64().unwrap()
+            + (body_at["end"]["x"].as_f64().unwrap() - body_at["start"]["x"].as_f64().unwrap())
+                * fraction;
+        let y = body_at["start"]["y"].as_f64().unwrap()
+            + (body_at["end"]["y"].as_f64().unwrap() - body_at["start"]["y"].as_f64().unwrap())
+                * fraction;
+        let phase = if step == 0 {
+            "down"
+        } else if step == 10 {
+            "up"
+        } else {
+            "drag"
+        };
+        let sent = app
+            .native_input(
+                &report,
+                serde_json::json!({
+                    "kind": "left_mouse", "phase": phase, "x": x, "y": y,
+                    "device_pixel_ratio": body_at["dpr"]
+                }),
+            )
+            .await;
+        assert_eq!(sent["app_active"], serde_json::json!(false), "{sent}");
+    }
+    let body_control = app
+        .run_async(&page(
+            &card,
+            "done({ selected: getSelection().toString() });",
+        ))
+        .await;
+    system.assert_untouched(&app, &report).await;
+    assert_eq!(body_control["selected"], serde_json::json!(body),
+        "native body drag positive control failed; title drag is not interpretable: {body_control}; {body_at}");
+
+    let controls_at = app
+        .run_async(&page(
+            &card,
+            "const fixture = document.createElement('div');
+             fixture.id = 'native-selection-controls';
+             fixture.style.cssText = 'all:initial;position:fixed;left:20px;top:80px;z-index:2147483647;background:white;color:black;padding:16px;display:flex;gap:32px';
+             for (const tag of ['span', 'button']) {
+               const el = document.createElement(tag);
+               if (tag === 'button') el.type = 'button';
+               el.textContent = 'Native selection fixture';
+               el.style.cssText = 'all:initial;display:inline-block;font:16px monospace;color:black;user-select:text;-webkit-user-select:text;white-space:nowrap';
+               fixture.append(el);
+             }
+             document.body.append(fixture);
+             const points = (el) => {
+               const node = el.firstChild;
+               const start = document.createRange(), end = document.createRange();
+               start.setStart(node, 0); start.setEnd(node, 1);
+               end.setStart(node, node.length - 1); end.setEnd(node, node.length);
+               const a = start.getBoundingClientRect(), b = end.getBoundingClientRect();
+               const first = { x: a.left + 0.1, y: a.top + a.height / 2 };
+               const last = { x: b.right - 0.1, y: b.top + b.height / 2 };
+               return { start: first, end: last, dpr: devicePixelRatio,
+                 hit: document.elementFromPoint(first.x, first.y) === el
+                   && document.elementFromPoint(last.x, last.y) === el,
+                 user_select: getComputedStyle(el).userSelect,
+                 webkit_user_select: userSelect(el), expected: el.textContent };
+             };
+             done({ plain: points(fixture.children[0]), button: points(fixture.children[1]) });",
+        ))
+        .await;
+    let mut control_results = serde_json::json!({});
+    for kind in ["plain", "button"] {
+        let at = &controls_at[kind];
+        app.run_async(&page(
+            &card,
+            "getSelection().removeAllRanges(); done({ ok: true });",
+        ))
+        .await;
+        let mut inactive = true;
+        if at["hit"] == serde_json::json!(true) {
+            for step in 0..=10 {
+                let fraction = f64::from(step.min(9)) / 9.0;
+                let x = at["start"]["x"].as_f64().unwrap()
+                    + (at["end"]["x"].as_f64().unwrap() - at["start"]["x"].as_f64().unwrap())
+                        * fraction;
+                let y = at["start"]["y"].as_f64().unwrap()
+                    + (at["end"]["y"].as_f64().unwrap() - at["start"]["y"].as_f64().unwrap())
+                        * fraction;
+                let phase = if step == 0 {
+                    "down"
+                } else if step == 10 {
+                    "up"
+                } else {
+                    "drag"
+                };
+                let sent = app
+                    .native_input(
+                        &report,
+                        serde_json::json!({ "kind": "left_mouse", "phase": phase,
+                            "x": x, "y": y, "device_pixel_ratio": at["dpr"] }),
+                    )
+                    .await;
+                inactive &= sent["app_active"] == serde_json::json!(false);
+            }
+        }
+        let result = app
+            .run_async(&page(
+                &card,
+                "done({ selected: getSelection().toString() });",
+            ))
+            .await;
+        control_results[kind] = serde_json::json!({ "geometry": at,
+            "selected": result["selected"], "inactive": inactive,
+            "exact": result["selected"] == at["expected"] });
+    }
+    app.run_async(&page(
+        &card,
+        "getSelection().removeAllRanges();
+         document.getElementById('native-selection-controls').remove(); done({ ok: true });",
+    ))
+    .await;
+    println!("native selection controls: {control_results}");
+    system.assert_untouched(&app, &report).await;
+    for kind in ["plain", "button"] {
+        assert_eq!(
+            controls_at[kind]["hit"],
+            serde_json::json!(true),
+            "{control_results}"
+        );
+        assert_eq!(
+            control_results[kind]["inactive"],
+            serde_json::json!(true),
+            "{control_results}"
+        );
+    }
+    assert_eq!(control_results["plain"]["exact"], serde_json::json!(true),
+        "native plain-text positive control failed; button comparison is not interpretable: {control_results}");
+
+    app.run_async(&page(
+        &card,
+        &format!(
+            "const at = {title_at};
+             getSelection().removeAllRanges();
+             const toggle = panel().querySelector('[data-card-head-toggle]');
+             const name = (el) => el instanceof Element
+               ? {{ tag: el.tagName, id: el.id, testid: el.getAttribute('data-testid'),
+                   slot: el.getAttribute('data-slot'), title: el === toggle,
+                   user_select: userSelect(el) }} : {{ node: el?.nodeName ?? null }};
+             const selection = () => {{
+               const s = getSelection();
+               return {{ text: s.toString(), collapsed: s.isCollapsed,
+                 anchor: name(s.anchorNode), anchor_offset: s.anchorOffset,
+                 focus: name(s.focusNode), focus_offset: s.focusOffset }};
+             }};
+             const hit = (p) => name(document.elementFromPoint(p.x, p.y));
+             const trace = {{ before: selection(), events: [],
+               start_hit: hit(at.start), end_hit: hit(at.end),
+               url: location.href, dpr: devicePixelRatio,
+               viewport: {{ width: innerWidth, height: innerHeight }},
+               ancestors: [] }};
+             for (let el = toggle; el; el = el.parentElement) trace.ancestors.push(name(el));
+             const types = ['pointerdown', 'pointermove', 'pointerup',
+               'mousedown', 'mousemove', 'mouseup', 'click', 'selectstart'];
+             const record = (e) => {{
+               const entry = {{ type: e.type, trusted: e.isTrusted, detail: e.detail,
+                 x: e.clientX, y: e.clientY,
+                 button: e.button, buttons: e.buttons, pointer_type: e.pointerType,
+                 target: e.target?.nodeName,
+                 default_prevented_capture: e.defaultPrevented }};
+               trace.events.push(entry);
+               // Observe cancellation even when an ancestor stops propagation.
+               queueMicrotask(() => {{
+                 entry.default_prevented_after = e.defaultPrevented;
+                 entry.selected = getSelection().toString();
+               }});
+             }};
+             for (const type of types) window.addEventListener(type, record, true);
+             window.__cardTitleDragDiagnostics = {{ trace, selection,
+               finish: () => {{
+                 for (const type of types) window.removeEventListener(type, record, true);
+                 trace.after = selection();
+                 trace.start_hit_after = hit(at.start); trace.end_hit_after = hit(at.end);
+                 return trace;
+               }} }};
+             done({{ ok: true }});"
+        ),
+    ))
+    .await;
+    let start_x = title_at["start"]["x"].as_f64().expect("start x");
+    let start_y = title_at["start"]["y"].as_f64().expect("start y");
+    let end_x = title_at["end"]["x"].as_f64().expect("end x");
+    let end_y = title_at["end"]["y"].as_f64().expect("end y");
+    // Match board-control's working native drag: eight moves, not one jump.
+    // This changes only the test gesture; WebKit still creates the selection.
+    let mut gesture = vec![("down", title_at["start"].clone())];
+    for step in 1..=8 {
+        let fraction = f64::from(step) / 8.0;
+        gesture.push((
+            "drag",
+            serde_json::json!({ "x": start_x + (end_x - start_x) * fraction,
+                "y": start_y + (end_y - start_y) * fraction }),
+        ));
+    }
+    gesture.push(("up", title_at["end"].clone()));
+    let mut native_title = Vec::new();
+    for (phase, at) in gesture {
+        let sent = app
+            .native_input(
+                &report,
+                serde_json::json!({ "kind": "left_mouse", "phase": phase,
+                    "x": at["x"], "y": at["y"], "device_pixel_ratio": title_at["dpr"] }),
+            )
+            .await;
+        native_title.push(serde_json::json!({ "phase": phase, "at": at, "report": sent }));
+    }
+    let title_drag = app
+        .run_async(&page(
+            &card,
+            "const toggle = panel().querySelector('[data-card-head-toggle]');
+             const diagnostics = window.__cardTitleDragDiagnostics.finish();
+             delete window.__cardTitleDragDiagnostics;
+             done({ selected: getSelection().toString(), expanded: toggle.getAttribute('aria-expanded'),
+               user_select: userSelect(toggle), diagnostics });",
+        ))
+        .await;
+    let inactive = native_title
+        .iter()
+        .all(|step| step["report"]["app_active"] == serde_json::json!(false));
+    if title_drag["selected"] != serde_json::json!(title)
+        || title_drag["expanded"] != title_at["expanded"]
+        || !inactive
+    {
+        eprintln!("native title drag failure: {title_drag}; input path {native_title:?}; coordinates {title_at}");
+    }
+    assert!(
+        inactive,
+        "native title gesture activated the app: {native_title:?}"
+    );
+    // Check selection first: the red must name the missing native selection,
+    // not mistake the title's current CSS for a setup requirement.
+    system.assert_untouched(&app, &report).await;
+    assert_eq!(
+        title_drag["selected"],
+        serde_json::json!(title),
+        "native title drag did not select the exact title: {title_drag}; coordinates {title_at}"
+    );
+    assert_eq!(
+        title_drag["expanded"], title_at["expanded"],
+        "selecting the title toggled its header: {title_drag}"
+    );
+    assert_eq!(title_at["name"], serde_json::json!(title), "{title_at}");
+    assert_eq!(
+        title_at["controlled"],
+        serde_json::json!(true),
+        "{title_at}"
+    );
+    app.put_text(&report, &before).await;
+    let title_copy = app
+        .native_input(
+            &report,
+            serde_json::json!({ "kind": "menu_item", "chars": "c" }),
+        )
+        .await;
+    let copied_title = clipboard_text_with(&app, &report, &title).await;
+    system.assert_untouched(&app, &report).await;
+    assert_eq!(
+        (&title_copy["action"], &title_copy["sent"]),
+        (&serde_json::json!("copy:"), &serde_json::json!(true)),
+        "title Copy did not reach the responder: {title_copy}"
+    );
+    assert_eq!(
+        copied_title, title,
+        "native title Copy did not copy the exact title"
+    );
+
+    app.run_async(&page(
+        &card,
+        "const toggle = panel().querySelector('[data-card-head-toggle]');
+         toggle.dataset.testClicks = '0';
+         toggle.addEventListener('click', () => {
+           toggle.dataset.testClicks = String(Number(toggle.dataset.testClicks) + 1);
+         });
+         done({ ok: true });",
+    ))
+    .await;
+    // Each input is sent once. Poll only its observable result, never retry it.
+    for (index, (activation, expanded)) in [
+        ("click", false),
+        ("click", true),
+        ("Enter", false),
+        ("Space", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if activation == "click" {
+            let typing = app
+                .until_ok(
+                    "the reply field focused before an ordinary title click",
+                    Duration::from_secs(10),
+                    &page(
+                        &card,
+                        "const form = panel().querySelector('[data-testid=\"kanban-answer-form\"]');
+                         const press = form?.querySelector('[data-testid=\"composer-fold\"]');
+                         const box = form?.querySelector('textarea');
+                         if (!press || !box) { done({ ok: false, error: 'no reply field' }); return; }
+                         if (press.getAttribute('aria-expanded') === 'false') {
+                           press.click(); done({ ok: false }); return;
+                         }
+                         if (!box.getClientRects().length || form.getAnimations({ subtree: true })
+                           .some((a) => a.playState !== 'finished')) { done({ ok: false }); return; }
+                         box.focus({ preventScroll: true });
+                         done({ ok: document.activeElement === box });",
+                    ),
+                )
+                .await;
+            assert_eq!(typing["ok"], serde_json::json!(true), "{typing}");
+            let at = app
+                .run_async(&page(
+                    &card,
+                    "const r = panel().querySelector('[data-card-head-toggle]').getBoundingClientRect();
+                     done({ x: r.left + r.width / 2, y: r.top + r.height / 2, dpr: devicePixelRatio });",
+                ))
+                .await;
+            for phase in ["down", "up"] {
+                app.native_input(
+                    &report,
+                    serde_json::json!({ "kind": "left_mouse", "phase": phase,
+                        "x": at["x"], "y": at["y"], "device_pixel_ratio": at["dpr"] }),
+                )
+                .await;
+            }
+            let focus = app
+                .run_async(&page(
+                    &card,
+                    "const box = panel().querySelector('[data-testid=\"kanban-answer-form\"] textarea');
+                     done({ focused: box !== null && document.activeElement === box });",
+                ))
+                .await;
+            assert_eq!(
+                focus["focused"],
+                serde_json::json!(true),
+                "ordinary title click took focus from typing: {focus}"
+            );
+        } else {
+            if activation == "Enter" {
+                // Start just before the title in the page's tab order. Only
+                // native Tab decides the focus-visible modality.
+                app.run_async(&page(
+                    &card,
+                    "panel().querySelector('[data-testid=\"kanban-card-back\"]').focus();
+                     done({ ok: true });",
+                ))
+                .await;
+                app.native_input(
+                    &report,
+                    serde_json::json!({ "kind": "key", "chars": "\t", "key_code": 48, "window": "main" }),
+                )
+                .await;
+            }
+            let focus = app
+                .run_async(&page(
+                    &card,
+                    "const toggle = panel().querySelector('[data-card-head-toggle]');
+                     const s = getComputedStyle(toggle);
+                     done({ focused: document.activeElement === toggle,
+                       visible: toggle.matches(':focus-visible'), style: s.outlineStyle,
+                       width: parseFloat(s.outlineWidth), color: s.outlineColor });",
+                ))
+                .await;
+            assert_eq!(focus["focused"], serde_json::json!(true), "{focus}");
+            assert_eq!(focus["visible"], serde_json::json!(true), "{focus}");
+            assert_eq!(focus["style"], serde_json::json!("solid"), "{focus}");
+            assert!(focus["width"].as_f64().is_some_and(|w| w >= 2.0), "{focus}");
+            assert_ne!(
+                focus["color"],
+                serde_json::json!("rgba(0, 0, 0, 0)"),
+                "{focus}"
+            );
+            let (chars, key_code) = if activation == "Enter" {
+                ("\r", 36)
+            } else {
+                (" ", 49)
+            };
+            app.native_input(
+                &report,
+                serde_json::json!({ "kind": "key", "chars": chars, "key_code": key_code, "window": "main" }),
+            )
+            .await;
+        }
+        let toggled = app
+            .until_ok(
+                "the title activation changes its header once",
+                Duration::from_secs(10),
+                &page(
+                    &card,
+                    &format!(
+                        "const toggle = panel().querySelector('[data-card-head-toggle]');
+                         const controls = toggle.getAttribute('aria-controls');
+                         const extra = document.getElementById(controls);
+                         done({{ ok: toggle.getAttribute('aria-expanded') === '{expanded}'
+                             && extra !== null && extra.hidden === {hidden}
+                             && panel().getAnimations({{ subtree: true }})
+                               .every((a) => a.playState === 'finished'),
+                           clicks: Number(toggle.dataset.testClicks),
+                           name: toggle.getAttribute('aria-label') ?? toggle.textContent.trim(), controls }});",
+                        hidden = !expanded,
+                    ),
+                ),
+            )
+            .await;
+        assert_eq!(
+            toggled["clicks"],
+            serde_json::json!(index + 1),
+            "{activation}: {toggled}"
+        );
+        assert_eq!(toggled["name"], title_at["name"], "{activation}: {toggled}");
+        assert_eq!(
+            toggled["controls"], title_at["controls"],
+            "{activation}: {toggled}"
+        );
+    }
+
+    for expanded in [false, true] {
+        let details = app
+            .until_ok(
+                "Details toggled to the requested visible state",
+                Duration::from_secs(10),
+                &page(
+                    &card,
+                    &format!(
+                        "const details = panel().querySelector('[data-testid=\"kanban-card-details\"]');
+                         const press = details.querySelector('[data-fold-press]');
+                         const text = details.querySelector('[data-fold-body]');
+                         if (press.getAttribute('aria-expanded') !== '{expanded}') {{
+                           press.click(); done({{ ok: false }}); return;
+                         }}
+                         done({{ ok: text.hidden === {collapsed}
+                           && (text.getClientRects().length > 0) === {expanded}
+                           && panel().getAnimations({{ subtree: true }})
+                             .every((a) => a.playState === 'finished') }});",
+                        collapsed = !expanded,
+                    ),
+                ),
+            )
+            .await;
+        assert_eq!(details["ok"], serde_json::json!(true), "{details}");
+    }
+
     let selected = app
         .run_async(&page(
             &card,
             "const p = panel();
-             const about = [...p.querySelectorAll('details')]
-               .find((d) => d.querySelector('summary')?.textContent.trim() === 'About this card');
-             const title = p.querySelector('[data-slot=\"sheet-title\"]');
-             const summary = about.querySelector('summary');
-             const text = about.querySelector(':scope > div');
+             const details = p.querySelector('[data-testid=\"kanban-card-details\"]');
+             const title = p.querySelector('[data-slot=\"card-title\"]');
+             const summary = details.querySelector('[data-fold-press]');
+             const text = details.querySelector('[data-fold-body]');
              const out = {
                ok: true,
                title: select(title),
                body: select(text),
                user_select: { title: userSelect(title), body: userSelect(text),
                               summary: userSelect(summary),
-                              close: userSelect(p.querySelector('[data-sheet-close]')) },
+                              close: userSelect(p.querySelector('[data-testid=\"kanban-card-back\"]')) },
              };
              // Left selected for the Cmd+C below.
              select(text);
@@ -242,14 +762,33 @@ async fn real_app_copies_a_cards_text() {
     // Paste from the menu into the card's answer box: `paste:` to the
     // window's first responder, as Edit > Paste and Cmd+V send it.
     let boxed = app
-        .run_async(&page(
-            &card,
-            "const box = panel()?.querySelector('[data-testid=\"kanban-answer-form\"] textarea');
-             if (!box) { done({ ok: false, error: 'the card has no answer box' }); return; }
-             box.focus();
-             box.setSelectionRange(box.value.length, box.value.length);
-             done({ ok: document.activeElement === box, before: box.value });",
-        ))
+        .until_ok(
+            "the visible reply box open and focused for native Paste",
+            Duration::from_secs(10),
+            &page(
+                &card,
+                "const form = panel()?.querySelector('[data-testid=\"kanban-answer-form\"]');
+                 const press = form?.querySelector('[data-testid=\"composer-fold\"]');
+                 const box = form?.querySelector('textarea');
+                 if (!press || !box || !press.getClientRects().length) {
+                   done({ ok: false, error: 'the card has no visible reply toggle' }); return;
+                 }
+                 if (press.getAttribute('aria-expanded') === 'false') {
+                   press.click(); done({ ok: false }); return;
+                 }
+                 const body = form.querySelector('[data-composer-body]');
+                 if (press.getAttribute('aria-expanded') !== 'true' || body.hidden
+                   || !box.getClientRects().length || getComputedStyle(box).visibility !== 'visible'
+                   || form.getAnimations({ subtree: true })
+                     .some((a) => a.playState !== 'finished')) {
+                   done({ ok: false }); return;
+                 }
+                 box.scrollIntoView({ block: 'nearest' });
+                 box.focus();
+                 box.setSelectionRange(box.value.length, box.value.length);
+                 done({ ok: document.activeElement === box, before: box.value });",
+            ),
+        )
         .await;
     assert_eq!(boxed["ok"], serde_json::Value::Bool(true), "{boxed}");
     let pasted_by = app
