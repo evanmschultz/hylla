@@ -6454,6 +6454,7 @@ dependencies = [
  "anyhow",
  "hylla-agent-launch",
  "hylla-runtime",
+ "libc",
  "serde",
  "serde_json",
  "sha2 0.11.0",
