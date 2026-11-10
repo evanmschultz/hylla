@@ -15,11 +15,13 @@
 import { Button } from "@/components/ui/button";
 import { onBoardRead } from "@/lib/boardReader";
 import { warnNotKept } from "@/lib/fieldDraft";
-import type {
-  DraftTarget,
-  HyllaClient,
-  KanbanDraft,
-  LinkRequest,
+import {
+  type DraftTarget,
+  draftRefusalKind,
+  draftRefused,
+  type HyllaClient,
+  type KanbanDraft,
+  type LinkRequest,
 } from "@/lib/hylla";
 import {
   type ReactElement,
@@ -145,6 +147,23 @@ function writeMeta(key: string, meta: Meta): void {
   }
 }
 
+/** A failure's own words, as the person reads them. */
+function said(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+/** A refusal as this device keeps it: `n` tells each one from the last. */
+type HeldRefusal = Omit<DraftRefusal, "held"> & { n: number };
+
+/** Counts refusals, so one in the same words as the last is a new one. */
+let refusalsSaid = 0;
+
+/** The board's refusal `e` of the call at `at`, as the notice says it. */
+function refusalOf(at: DraftRefusedAt, e: unknown): HeldRefusal {
+  refusalsSaid += 1;
+  return { at, reason: said(e), kind: draftRefusalKind(e), n: refusalsSaid };
+}
+
 function signature(c: Content): string {
   return JSON.stringify([c.text, c.to, c.links]);
 }
@@ -170,6 +189,40 @@ export interface DraftClash {
   current: KanbanDraft | null;
 }
 
+/**
+ * Which call the board read and refused. Each leaves this device's box and
+ * the board's copy in a different state, so each is said in its own words.
+ */
+export type DraftRefusedAt =
+  /** A save: the board keeps none of the newest words. */
+  | "save"
+  /** A read: the box shows this device's copy, not the board's. */
+  | "read"
+  /** Removing the draft from an emptied box: the board's copy stays. */
+  | "clear"
+  /**
+   * Removing the copy of words already sent, or the read that looks for that
+   * copy first: the copy, if the board has one, stays.
+   */
+  | "sent";
+
+/** Why the board refused the draft, and at which call. */
+export interface DraftRefusal {
+  at: DraftRefusedAt;
+  /** The board's own words, shown only on request. */
+  reason: string;
+  /**
+   * The refusal the board named (`refusal_kind`), said in plain words;
+   * `null` when it named none.
+   */
+  kind: string | null;
+  /**
+   * Whether this device's box holds words now. A refused read shows the box,
+   * so its notice must not speak of words an empty box does not have.
+   */
+  held: boolean;
+}
+
 /** The board copy's state, and what the person can do about a clash. */
 export interface BoardDraft {
   clash: DraftClash | null;
@@ -186,6 +239,17 @@ export interface BoardDraft {
    * once the card is unarchived.
    */
   archived: string | null;
+  /**
+   * Why the board read the last call and refused it, in its own words. No
+   * retry can change that, so none runs; the text stays in this device's
+   * box, and the next change to it is offered to the board again.
+   */
+  refused: DraftRefusal | null;
+  /**
+   * Changes each time the board refuses a call, the same refusal again
+   * included, so the box brings each one into view; 0 while none shows.
+   */
+  refusals: number;
   /** Saves this device's text over the board's. */
   keepMine: () => void;
   /** Takes the board's text into this device's box. */
@@ -224,6 +288,7 @@ export function useBoardDraft({
   const [unsaved, setUnsaved] = useState<string | null>(null);
   const [gone, setGone] = useState(false);
   const [archived, setArchived] = useState<string | null>(null);
+  const [refused, setRefused] = useState<HeldRefusal | null>(null);
   // Read by the saves themselves, which outlive the render that began them.
   const goneRef = useRef(false);
   const archivedRef = useRef(false);
@@ -393,9 +458,28 @@ export function useBoardDraft({
     const now = content.current;
     const round = sends.current;
     const give = take();
+    // What `pending` held before this save marked its own words there; set
+    // once it does, so a refusal can put it back.
+    let pendingBefore: string | null | undefined;
+    // The call on its way, so a refusal says what the board refused.
+    let at: DraftRefusedAt = "sent";
+    // The board refused to remove the sent copy: it stays, and the new words
+    // are saved over it all the same, so a removal the board keeps refusing
+    // never holds them back.
+    let sentStays = false;
     try {
-      // A copy still to be removed for text sent from here goes first.
-      const removed = await removeSent(on, alive);
+      // A copy still to be removed for text sent from here goes first, tried
+      // once per save.
+      let removed: boolean;
+      try {
+        removed = await removeSent(on, alive);
+      } catch (e) {
+        if (!draftRefused(e)) throw e;
+        if (!alive()) return;
+        setRefused(refusalOf("sent", e));
+        sentStays = true;
+        removed = true;
+      }
       if (!alive()) return;
       if (!removed) {
         setUnsaved(null);
@@ -409,10 +493,18 @@ export function useBoardDraft({
         setUnsaved(null);
         return;
       }
-      const base = meta.base;
+      // Over the sent copy while it stays, so the new words replace it.
+      const base = sentStays ? (meta.base ?? meta.sent) : meta.base;
       if (now.text.trim() === "" && now.links.length === 0) {
+        // Nothing to save, and the sent copy the refusal names is still
+        // there: its notice stays.
+        if (sentStays) {
+          setUnsaved(null);
+          return;
+        }
         // Nothing left to keep: the board's copy goes too.
         if (base !== null) {
+          at = "clear";
           const out = await client.kanbanDraftClear(on, base);
           if (!alive()) return;
           // Text typed and sent meanwhile: the send's own place stays.
@@ -424,9 +516,11 @@ export function useBoardDraft({
           }
         }
         writeMeta(key, NO_META);
-        // No words are left here for an archived card to refuse.
+        // No words are left here for an archived card, or the board, to
+        // refuse.
         archivedRef.current = false;
         setArchived(null);
+        setRefused(null);
         setUnsaved(null);
         return;
       }
@@ -434,7 +528,9 @@ export function useBoardDraft({
       // What an earlier save carried whose answer never came: a refusal
       // that names it is this device's own words, not another device's.
       const lost = meta.pending ?? null;
+      pendingBefore = lost;
       writeMeta(key, { ...meta, pending: mine });
+      at = "save";
       const out = await client.kanbanDraftSave(
         on,
         { text: now.text, to: [...now.to], links: [...now.links] },
@@ -443,6 +539,9 @@ export function useBoardDraft({
       // Closed meanwhile: `pending` stays, so the box opened next knows
       // these words as this device's own if the board took them.
       if (!alive()) return;
+      // Answered, so these words were not refused. A sent copy whose removal
+      // was refused stays on an archived card, where nothing was written.
+      if (!sentStays || out.outcome !== "archived") setRefused(null);
       const after = readMeta(key);
       if (out.outcome === "gone") {
         // Nothing of it is on the board, so nothing is left to remove.
@@ -459,6 +558,7 @@ export function useBoardDraft({
         // The board checks the card before the version, so this refusal
         // never says whether the draft was sent, cleared or written on
         // elsewhere meanwhile; the draft itself does.
+        at = "read";
         const board = await client.kanbanDraftGet(on);
         if (!alive() || sends.current !== round) return;
         const held = readMeta(key);
@@ -533,10 +633,23 @@ export function useBoardDraft({
     } catch (e) {
       // A closed box tries nothing again: the box opened next owns the key.
       if (!alive()) return;
+      if (draftRefused(e)) {
+        // The board read these words and refused them: trying the same
+        // again can never land, so nothing is retried. They stay here, the
+        // refusal is said, and the next change is offered again.
+        // Nothing was written, so the save before this one stays the one
+        // whose answer may be lost.
+        if (pendingBefore !== undefined) {
+          writeMeta(key, { ...readMeta(key), pending: pendingBefore });
+        }
+        setUnsaved(null);
+        setRefused(refusalOf(at, e));
+        return;
+      }
       // Kept here all the same; tried again until the board takes it. A
       // question to the board stays one when tried again, its answer owed.
       if (ask) probe.current = true;
-      setUnsaved(e instanceof Error ? e.message : String(e));
+      setUnsaved(said(e));
       timer.current = setTimeout(() => void save(), RETRY_AFTER_MS);
     } finally {
       give();
@@ -583,6 +696,7 @@ export function useBoardDraft({
     opened.current = false;
     showClash(null);
     setUnsaved(null);
+    setRefused(null);
     goneRef.current = false;
     setGone(false);
     archivedRef.current = false;
@@ -602,8 +716,17 @@ export function useBoardDraft({
         board = await client.kanbanDraftGet(on);
       } catch (e) {
         if (!live) return;
-        // This device's copy is the one shown; the board is asked again.
-        setUnsaved(e instanceof Error ? e.message : String(e));
+        // This device's copy is the one shown. A board that refused the
+        // read is said, never asked again; one not reached is.
+        if (draftRefused(e)) {
+          setRefused(refusalOf("read", e));
+          // Rare edge: returning before `opened.current = true` means this
+          // box offers the board no later save until it opens again, though
+          // the notice says only that the read was refused. Card
+          // draft-open-refusal-stops-later-saves-2026-11-06.
+          return;
+        }
+        setUnsaved(said(e));
         timer.current = setTimeout(() => void open(), RETRY_AFTER_MS);
         return;
       }
@@ -680,11 +803,17 @@ export function useBoardDraft({
       let board: KanbanDraft | null;
       try {
         board = await client.kanbanDraftGet(on);
-      } catch {
+      } catch (e) {
+        if (!live) return;
+        // A refused read answers the same however often it is asked.
+        if (draftRefused(e)) {
+          setRefused(refusalOf("read", e));
+          return;
+        }
         // The mark moves only on a write, so no later board read may come:
         // this read is tried again until it answers, one at a time, and no
         // longer once the box closes.
-        if (live) retry = setTimeout(() => void ask(), RETRY_AFTER_MS);
+        retry = setTimeout(() => void ask(), RETRY_AFTER_MS);
         return;
       }
       // Saved, sent or read again here meanwhile: this answer predates it.
@@ -757,9 +886,18 @@ export function useBoardDraft({
       await removeSent(on, alive);
       if (!alive()) return;
       setUnsaved(null);
+      // The words a refusal named were sent, so it speaks of nothing now.
+      setRefused(null);
     } catch (e) {
       if (!alive()) return;
-      setUnsaved(e instanceof Error ? e.message : String(e));
+      // A removal the board refused answers the same however often it is
+      // tried, so it is said and not tried again.
+      if (draftRefused(e)) {
+        setUnsaved(null);
+        setRefused(refusalOf("sent", e));
+        return;
+      }
+      setUnsaved(said(e));
       timer.current = setTimeout(() => void save(), RETRY_AFTER_MS);
     } finally {
       give();
@@ -767,14 +905,34 @@ export function useBoardDraft({
     }
   }, [key, awake, follow, removeSent, save, showClash, stopTimer, take]);
 
-  return { clash, unsaved, gone, archived, keepMine, takeTheirs, sent };
+  return {
+    clash,
+    unsaved,
+    gone,
+    archived,
+    // Read at each render, not when refused: the box may fill or empty after.
+    refused:
+      refused === null
+        ? null
+        : {
+            at: refused.at,
+            reason: refused.reason,
+            kind: refused.kind,
+            held: text.trim() !== "",
+          },
+    refusals: refused?.n ?? 0,
+    keepMine,
+    takeTheirs,
+    sent,
+  };
 }
 
 /**
  * Says where the board's copy stands when it needs the person, each notice
  * as a card's box says it: another device wrote on since, with its text
  * beside this one's; the board keeps none of the words, as the card is
- * deleted or archived; or the board could not be reached yet.
+ * deleted or archived; the board read a call and refused it; or the board
+ * could not be reached yet.
  */
 export function DraftConflict({ draft }: { draft: BoardDraft }): ReactElement {
   return (
@@ -852,13 +1010,90 @@ export function DraftClashNotice({
   return null;
 }
 
-/** The board keeps none of the box's words: the card is deleted or archived. */
+/**
+ * The board keeps none of the box's words: the card is deleted or archived,
+ * or the board refused them.
+ */
 export function notKept(draft: BoardDraft): boolean {
-  return draft.gone || draft.archived !== null;
+  return draft.gone || draft.archived !== null || draft.refused !== null;
 }
 
 /**
- * The board keeps none of the words: the card was deleted, or is archived.
+ * Why the board refused, in plain words, by the kind it named
+ * (`hylla_fe_api::drafts::DraftRefusalKind`). Each says what the board does,
+ * so "so it did not …" follows it. The board's own words name ids a person
+ * cannot act on, so they wait behind "Show the detail".
+ */
+const REFUSAL_WHY: ReadonlyMap<string, string> = new Map([
+  ["run_card", "The board keeps no draft for a run's step"],
+  ["not_on_board", "The board does not have this card or question now"],
+  [
+    "not_a_card",
+    "The board keeps drafts only for cards, and this is not a card",
+  ],
+  ["bad_id", "The board could not read which card or question this is for"],
+  ["bad_version", "The board could not read which copy of this draft you have"],
+  ["bad_draft", "The board could not tell what this draft is for"],
+  ["too_long", "The board takes no draft this long"],
+  [
+    "bad_recipient",
+    "The board could not tell who one of the names you picked is",
+  ],
+  ["bad_link", "The board could not read one of the links in your words"],
+  ["archived", "The board changes no draft on an archived card"],
+]);
+
+/** What the board did not do, by the call it refused. */
+const REFUSED_CALL: Record<DraftRefusedAt, string> = {
+  save: "save this draft",
+  read: "open its copy of this draft",
+  clear: "remove this draft",
+  sent: "remove the draft of the words you sent",
+};
+
+/** The lead when the board named no kind, or one this app does not know. */
+const REFUSED_PLAIN: Record<DraftRefusedAt, string> = {
+  save: "The board refused to save this draft.",
+  read: "The board refused to open its copy of this draft.",
+  clear: "The board refused to remove this draft.",
+  sent: "Your words were sent, but the board refused to remove their draft.",
+};
+
+/**
+ * Where a refusal leaves the words, by the call the board refused. `held`
+ * says whether this device's box holds words now.
+ */
+const REFUSED_LEFT: Record<DraftRefusedAt, (held: boolean) => string> = {
+  save: () =>
+    "Your words are still here, on this device only. Your other devices do not have them.",
+  read: (held) =>
+    held
+      ? "You see the words saved on this device. Another device may have newer words."
+      : "This device has no saved words for it. Another device may have some.",
+  clear: () => "Your other devices may still show its old words.",
+  // Said the same when the board refused the read that looks for the copy:
+  // either way the words were sent and their draft may stay.
+  sent: () =>
+    "Your other devices may still show it as a draft. Do not send it again.",
+};
+
+/** One sentence: why, in plain words, and which call the board refused. */
+function refusedLead(at: DraftRefusedAt, kind: string | null): string {
+  const why = kind === null ? undefined : REFUSAL_WHY.get(kind);
+  return why === undefined
+    ? REFUSED_PLAIN[at]
+    : `${why}, so it did not ${REFUSED_CALL[at]}.`;
+}
+
+/**
+ * The board keeps none of the words: the card was deleted, or is archived,
+ * or the board refused them. A refusal is said loudly, as an error: the
+ * person was not told by anything else that their other devices lack these
+ * words, and trying again cannot change it.
+ * A deleted card is said alone, a refusal included: no refusal can matter
+ * once the card is gone, the deleted notice already says the words stay
+ * here, and Send's own held reason says nothing can be sent. Two notices
+ * over one box would say the same loss twice, one of them as an error.
  * Said over the box, as a refusal is (`Composer`'s `refused`), and read
  * whole: the words it speaks of then stay in sight beside it, the thread
  * giving way where the card is short. Under Send, a short card would scroll
@@ -892,6 +1127,26 @@ export function DraftNotKeptNotice({
       >
         {draft.archived}
       </p>
+    );
+  }
+  if (draft.refused !== null) {
+    const { at, reason, kind, held } = draft.refused;
+    return (
+      <div
+        role="alert"
+        data-tone="error"
+        data-testid="draft-refused"
+        data-composer-whole=""
+        className="flex flex-col gap-1 rounded-md border border-destructive/50 p-3 text-body"
+      >
+        <p>{refusedLead(at, kind)}</p>
+        <p>{REFUSED_LEFT[at](held)}</p>
+        {/* Shut, so the alert says only what the person can act on. */}
+        <details className="text-small text-muted-foreground">
+          <summary className="cursor-pointer">Show the detail</summary>
+          <span className="select-text [overflow-wrap:anywhere]">{reason}</span>
+        </details>
+      </div>
     );
   }
   return null;

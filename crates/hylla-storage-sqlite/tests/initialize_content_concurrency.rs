@@ -71,6 +71,7 @@ fn create_missing(id: &NodeId) -> CasExpectation {
         expected_version_start: Snapshot::committed(1).expect("c1"),
         intent: CasIntent::InitializeContent {
             expected: InitializeContentExpected::Missing,
+            requires_open: std::collections::BTreeSet::new(),
         },
     }
 }

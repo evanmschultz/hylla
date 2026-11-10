@@ -225,6 +225,39 @@ fn a_card_created_in_the_needs_you_column_pushes_once_and_is_answerable() {
 }
 
 #[test]
+fn an_explicit_question_beside_the_cards_automatic_question_is_two_distinct_open_records() {
+    let env = env();
+    let made = create(&env.data_dir, "two-open", NEEDS_YOU);
+    let automatic = made["needs_you"]["question_id"]
+        .as_str()
+        .expect("automatic question");
+    ok(
+        &env.data_dir,
+        "hylla_question_ask",
+        json!({"card_id": "two-open", "author": ORCH,
+               "title": "Which build?", "body": "Name the build to release."}),
+    );
+    let listed = board_card(&env.data_dir, "two-open");
+    let questions = listed["questions"].as_array().expect("questions");
+    assert_eq!(questions.len(), 2, "{listed}");
+    assert!(
+        questions.iter().all(|q| q["open"] == json!(true)),
+        "{listed}"
+    );
+    assert_ne!(questions[0]["node_id"], questions[1]["node_id"], "{listed}");
+    assert!(
+        questions.iter().any(|q| q["node_id"] == json!(automatic)),
+        "{listed}"
+    );
+    assert!(
+        questions
+            .iter()
+            .any(|q| q["title"] == json!("Which build?")),
+        "{listed}"
+    );
+}
+
+#[test]
 fn moving_in_pushes_and_staying_or_returning_while_open_does_not() {
     let env = env();
     let created = create(&env.data_dir, "mv", "backlog");

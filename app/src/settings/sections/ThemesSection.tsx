@@ -1349,6 +1349,10 @@ export function ThemesSection() {
   return (
     <div className="flex flex-col gap-6">
       <SectionHeader title="Themes" description="Colours and background." />
+      <p className="text-small text-muted-foreground">
+        Board colours derive from the terminal palette unless the theme declares
+        boardColours. Edit the theme to change them.
+      </p>
       {nativeDropAvailabilityError ? (
         <div
           role="status"

@@ -413,7 +413,7 @@ async fn a_bad_row_refuses_the_library_naming_the_row() {
 
     db.composite_delete("alias").await.expect("delete");
     // A body that references a composite — itself included — is refused by the
-    // `Graph` decode: `kind` is the five primitives' tag under
+    // `Graph` decode: `kind` is the six step kinds' tag under
     // `deny_unknown_fields`, so a stored self-reference cannot become a cycle to
     // bound. The row is the ONE a user can edit, so the refusal is observed here
     // rather than argued from the type.

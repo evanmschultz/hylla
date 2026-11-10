@@ -41,11 +41,13 @@ pub async fn kanban_card_pin(
 }
 
 /// Changes the title or text of the card the request names. The earlier text
-/// stays in the card's history.
+/// stays in the card's history. The person's text is never cut, so only the
+/// title is held to `limits`; an agent's edit keeps the body limit on its
+/// own route.
 ///
 /// # Errors
-/// [`CardChangeError`] naming the refusal: a title or text over `limits`, a
-/// title that is not one plain line, or a card changed since it was shown.
+/// [`CardChangeError`] naming the refusal: a title over `limits` or not one
+/// plain line, or a card changed since it was shown.
 pub async fn kanban_card_edit(
     work: &WorkGraph,
     settings: &SettingsDb,
@@ -53,6 +55,7 @@ pub async fn kanban_card_edit(
     request: CardEditRequest,
     by: Author,
 ) -> Result<CardChangeOutcome, CardChangeError> {
+    let limits = &limits.without_body_limit();
     let card = shown_card(work, &request.card_id, &request.card_version).await?;
     if let Some(editors) = request.editors {
         if request.title.is_some()

@@ -691,39 +691,44 @@ pub async fn hylla_card_pin(
 }
 
 /// The Tauri leg of the devserver's `POST /draft_get`: the person's draft of
-/// a comment or an answer, which every device opens (DL-738).
+/// a comment or an answer, which every device opens (DL-738). A failure
+/// crosses as the devserver's body, so a refusal carries the field a device
+/// branches on.
 #[tauri::command]
 pub async fn hylla_draft_get(
     state: State<'_, HyllaState>,
     request: hylla_fe_api::drafts::DraftTargetRequest,
-) -> Result<Option<hylla_fe_api::drafts::KanbanDraft>, String> {
+) -> Result<Option<hylla_fe_api::drafts::KanbanDraft>, serde_json::Value> {
     hylla_fe_api::drafts::kanban_draft_get(state.work(), &request)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.wire_body())
 }
 
-/// The Tauri leg of the devserver's `POST /draft_save`, sized by this host's
-/// declared work limits.
+/// The Tauri leg of the devserver's `POST /draft_save`. A failure crosses as
+/// the devserver's body, so a refusal carries `"draft_refused": true` and
+/// its `"refusal_kind"`.
 #[tauri::command]
 pub async fn hylla_draft_save(
     state: State<'_, HyllaState>,
     request: hylla_fe_api::drafts::DraftSaveRequest,
-) -> Result<hylla_fe_api::drafts::DraftSaveOutcome, String> {
-    let limits = hylla_fe_api::WorkLimits::resolve(state.cascade()).map_err(|e| e.to_string())?;
+) -> Result<hylla_fe_api::drafts::DraftSaveOutcome, serde_json::Value> {
+    let limits = hylla_fe_api::WorkLimits::resolve(state.cascade())
+        .map_err(|e| serde_json::json!({ "error": e.to_string() }))?;
     hylla_fe_api::drafts::kanban_draft_save(state.work(), &limits, request)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.wire_body())
 }
 
-/// The Tauri leg of the devserver's `POST /draft_clear`.
+/// The Tauri leg of the devserver's `POST /draft_clear`. A failure crosses as
+/// the devserver's body, as [`hylla_draft_save`]'s does.
 #[tauri::command]
 pub async fn hylla_draft_clear(
     state: State<'_, HyllaState>,
     request: hylla_fe_api::drafts::DraftClearRequest,
-) -> Result<hylla_fe_api::drafts::DraftClearOutcome, String> {
+) -> Result<hylla_fe_api::drafts::DraftClearOutcome, serde_json::Value> {
     hylla_fe_api::drafts::kanban_draft_clear(state.work(), &request)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.wire_body())
 }
 
 /// The Tauri leg of the devserver's `POST /card_edit`, sized by this host's
@@ -2886,6 +2891,79 @@ mod tests {
                 .is_some_and(|e| e.contains("board.search")),
             "{refused}"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn board_search_ipc_offers_only_resolvable_models_and_keeps_keyword_available() {
+        use tauri::Manager as _;
+
+        for (name, declaration, expected) in [
+            ("missing", "", serde_json::json!(["keyword"])),
+            (
+                "valid",
+                BOARD_MODEL,
+                serde_json::json!(["keyword", "vector", "mixed"]),
+            ),
+            (
+                "incomplete",
+                "[models.embed_board]\nmodel = \"local/nomic-embed-text\"\n",
+                serde_json::json!(["keyword"]),
+            ),
+        ] {
+            let root = tempfile::tempdir().expect("tempdir");
+            let app = tauri::test::mock_builder()
+                .invoke_handler(tauri::generate_handler![hylla_board_search])
+                .build(tauri::test::mock_context(tauri::test::noop_assets()))
+                .expect("app");
+            let (state, _storage) =
+                crate::hylla::test_state_declaring(root.path(), declaration).await;
+            state
+                .settings()
+                .board_search_set(&hylla_settings::BoardSearchSettings {
+                    embeddings: true,
+                    embedding_model: Some("embed_board".to_owned()),
+                    similarity_threshold: Some(0.3),
+                    keyword_weight: 1.0,
+                    vector_weight: 1.0,
+                    search_deadline_ms: Some(30_000),
+                })
+                .await
+                .expect("stored declaration");
+            app.manage(state);
+            let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+                .build()
+                .expect("window");
+            let call = |request: serde_json::Value| {
+                tauri::test::get_ipc_response(
+                    &window,
+                    tauri::webview::InvokeRequest {
+                        cmd: "hylla_board_search".to_owned(),
+                        callback: tauri::ipc::CallbackFn(0),
+                        error: tauri::ipc::CallbackFn(1),
+                        url: "tauri://localhost".parse().expect("origin"),
+                        body: tauri::ipc::InvokeBody::Json(serde_json::json!({"request": request})),
+                        headers: Default::default(),
+                        invoke_key: tauri::test::INVOKE_KEY.to_owned(),
+                    },
+                )
+                .map(|r| r.deserialize::<serde_json::Value>().expect("answer"))
+            };
+            let found = call(serde_json::json!({"limit": 1})).expect("keyword lists");
+            assert_eq!(found["modes"], expected, "{name}: {found}");
+            if name != "valid" {
+                for mode in ["vector", "mixed"] {
+                    let err = call(serde_json::json!({"query": "heron", "mode": mode}))
+                        .expect_err("unusable model");
+                    assert_eq!(err["refusal"], "model", "{name}: {err}");
+                    assert!(
+                        err["error"]
+                            .as_str()
+                            .is_some_and(|e| e.contains("embed_board")),
+                        "{err}"
+                    );
+                }
+            }
+        }
     }
 
     /// Saving the setting is no search: when the app cannot write its

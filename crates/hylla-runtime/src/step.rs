@@ -13,6 +13,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 
 use hylla_agent_skill::{SkillHarness, SkillTool, render_agent_protocol_skill};
@@ -23,8 +24,8 @@ use hylla_harness::{
 };
 use hylla_settings::{AgentRouteRow, ProfileName, ProfileNameError, SettingsDb};
 use hylla_workflow::{
-    AgentOutcome, AgentSpawnError, AgentSpawnRequest, AgentSpawner, CancelToken, ForEach, Graph,
-    Node, PromptKey, WorkflowDefinition,
+    AgentOutcome, AgentSpawnError, AgentSpawnRequest, AgentSpawner, CancelToken, CommandRunner,
+    ForEach, Graph, Node, PromptKey, WorkflowDefinition,
 };
 
 use crate::RuntimeError;
@@ -95,6 +96,7 @@ fn collect<'a>(graph: &'a Graph, out: &mut Vec<(&'a str, &'a str, &'a PromptKey)
                     collect(&arm.body, out);
                 }
             }
+            Node::Command { .. } => {}
         }
     }
 }
@@ -352,6 +354,7 @@ pub struct StepSpawner {
     texts: RenderedPrompts,
     claim_units: u32,
     serve: RunServe,
+    commands: Option<Arc<dyn CommandRunner>>,
 }
 
 impl StepSpawner {
@@ -371,7 +374,20 @@ impl StepSpawner {
             texts,
             claim_units,
             serve,
+            commands: None,
         }
+    }
+
+    /// Attaches the run's resolved command steps, which the engine built over this spawner runs.
+    #[must_use]
+    pub fn with_commands(mut self, commands: crate::command_step::StepCommands) -> Self {
+        self.commands = Some(Arc::new(commands));
+        self
+    }
+
+    /// The runner the run's command steps go through, when the definition has any.
+    pub fn command_runner(&self) -> Option<Arc<dyn CommandRunner>> {
+        self.commands.clone()
     }
 
     /// The drive a step's declared fan-out runs, or the refusal naming what is missing.

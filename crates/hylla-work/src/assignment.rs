@@ -200,7 +200,7 @@ fn assignment_key(card: &NodeId, duty: Option<&str>) -> String {
 
 /// The card and duty the id of an assignment was made from. A row that cannot be read
 /// cannot say them, and a new version of it has to. `None` for an id no such key made.
-fn card_and_duty_of(id: &NodeId) -> Option<(NodeId, Option<String>)> {
+pub(crate) fn card_and_duty_of(id: &NodeId) -> Option<(NodeId, Option<String>)> {
     let key = id.as_str().rsplit('/').next()?;
     let (card, duty) = key.split_once('.')?;
     let part = |raw: &str| {
@@ -243,7 +243,11 @@ fn check_holder_finishes(
 }
 
 impl WorkGraph {
-    fn assignment_id(&self, card: &NodeId, duty: Option<&str>) -> Result<NodeId, WorkError> {
+    pub(crate) fn assignment_id(
+        &self,
+        card: &NodeId,
+        duty: Option<&str>,
+    ) -> Result<NodeId, WorkError> {
         self.id_for(WorkNodeKind::Assignment, &assignment_key(card, duty))
     }
 
@@ -370,12 +374,37 @@ impl WorkGraph {
     /// depend on being able to read them.
     pub(crate) async fn assignment_ids_on(&self, card: &NodeId) -> Result<Vec<NodeId>, WorkError> {
         let first = self.assignment_id(card, None)?;
-        let rows: Vec<Node> = self
-            .storage
-            .open_nodes_with_id_prefix(&self.scope, first.as_str())
-            .try_collect()
-            .await?;
+        let rows = self.assignment_nodes_with_prefix(first.as_str()).await?;
         Ok(rows.into_iter().map(|row| row.core.id).collect())
+    }
+
+    /// The open assignment rows whose ids start with `prefix`, as stored. The id of
+    /// a card's duty with none named is the prefix every duty on that card shares.
+    pub(crate) async fn assignment_nodes_with_prefix(
+        &self,
+        prefix: &str,
+    ) -> Result<Vec<Node>, WorkError> {
+        Ok(self
+            .storage
+            .open_nodes_with_id_prefix(&self.scope, prefix)
+            .try_collect()
+            .await?)
+    }
+
+    /// The assignment rows open at `at` whose ids start with `prefix`, as stored. The
+    /// pinned twin of [`Self::assignment_nodes_with_prefix`]: it seeks the same id
+    /// range, so a read at an older pin costs the rows under the prefix, never every
+    /// assignment on the board.
+    pub(crate) async fn assignment_nodes_with_prefix_at(
+        &self,
+        prefix: &str,
+        at: Snapshot,
+    ) -> Result<Vec<Node>, WorkError> {
+        Ok(self
+            .storage
+            .nodes_with_id_prefix_at(&self.scope, prefix, at)
+            .try_collect()
+            .await?)
     }
 
     /// Writes an assignment over the version `base` the writer read, `None`
