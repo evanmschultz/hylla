@@ -71,6 +71,17 @@
 > board writes in one turn go in one batch too. A session without that tool sends its questions to
 > the orchestrator, who asks them.
 >
+> **⏳ EVERY QUESTION TO HIM EXPLAINS ITSELF IN FULL — NEVER A NAME, AN ID OR A LIST ALONE**
+> (developer, 2026-11-10; stays until each agent's own md in its calling folder carries it). He must
+> be able to answer from the question alone, with no other card open. Each question says, in plain
+> words: **what the thing is** (what it does or was for, who made it, when, how big); **where it
+> stands now** (what is already done elsewhere, what is not, what is broken); **what each answer
+> does** (exactly what happens, what is lost or kept, what can be undone); **your recommendation and
+> why**. One thing per question: never ask about many items in one question; give each its own
+> question, or explain each item on its own lines inside it. A lane, branch, card, file or DL number
+> is never enough on its own: say what it is. A short question is good only when it is still
+> complete.
+>
 > **SEARCH THE BOARD BEFORE YOU ASK OR CREATE.** A top-level session (orchestrator, planner,
 > builders) searches with `hylla_board_search` mode `mixed`, so a card is found by meaning as well as
 > by its words. A subagent searches by keyword only; `.claude/hooks/board_write_guard.py` refuses
