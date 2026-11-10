@@ -72,7 +72,7 @@ use hylla_model::{
     NodeId, NodeIdBuilder, Page, SearchHit, SearchQuery, Snapshot, SnapshotPredicate,
 };
 use rusqlite::types::Value;
-use rusqlite::{Connection, Row, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior};
 
 use crate::{SqliteError, SqliteStorage, scope_columns};
 
@@ -101,15 +101,22 @@ CREATE TRIGGER IF NOT EXISTS nodes_fts_ai AFTER INSERT ON nodes BEGIN
     INSERT INTO nodes_fts(rowid, node_id, name, content) VALUES (new.rowid, new.node_id, new.name, new.content);
 END;
 
-CREATE TRIGGER IF NOT EXISTS nodes_fts_au AFTER UPDATE ON nodes BEGIN
-    INSERT INTO nodes_fts(nodes_fts, rowid, node_id, name, content) VALUES ('delete', old.rowid, old.node_id, old.name, old.content);
-    INSERT INTO nodes_fts(rowid, node_id, name, content) VALUES (new.rowid, new.node_id, new.name, new.content);
-END;
-
 CREATE TRIGGER IF NOT EXISTS nodes_fts_ad AFTER DELETE ON nodes BEGIN
     INSERT INTO nodes_fts(nodes_fts, rowid, node_id, name, content) VALUES ('delete', old.rowid, old.node_id, old.name, old.content);
 END;
 "#;
+
+/// Window metadata does not change indexed terms. `IS NOT` preserves NULL
+/// transitions and compares complete text values, including embedded NULs.
+const SEARCH_UPDATE_TRIGGER_SQL: &str = r#"CREATE TRIGGER nodes_fts_au AFTER UPDATE ON nodes
+WHEN old.rowid IS NOT new.rowid
+  OR old.node_id IS NOT new.node_id
+  OR old.name IS NOT new.name
+  OR old.content IS NOT new.content
+BEGIN
+    INSERT INTO nodes_fts(nodes_fts, rowid, node_id, name, content) VALUES ('delete', old.rowid, old.node_id, old.name, old.content);
+    INSERT INTO nodes_fts(rowid, node_id, name, content) VALUES (new.rowid, new.node_id, new.name, new.content);
+END"#;
 
 /// Retires a self-contained index and its plain-`DELETE` triggers; those
 /// triggers would corrupt an external-content index if left in place.
@@ -189,6 +196,18 @@ impl SqliteStorage {
                 tx.execute_batch(SEARCH_SCHEMA_SQL)?;
                 tx.execute(REBUILD_SEARCH_SQL, ())?;
             }
+        }
+        let update_trigger: Option<String> = tx
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'nodes_fts_au'",
+                (),
+                |row| row.get(0),
+            )
+            .optional()?;
+        // Replace only stale trigger definitions; an intact index needs no rebuild.
+        if update_trigger.as_deref() != Some(SEARCH_UPDATE_TRIGGER_SQL) {
+            tx.execute_batch("DROP TRIGGER IF EXISTS nodes_fts_au")?;
+            tx.execute_batch(SEARCH_UPDATE_TRIGGER_SQL)?;
         }
         tx.commit()?;
         Ok(())
@@ -1627,6 +1646,233 @@ mod tests {
             .into_iter()
             .map(|h| h.id)
             .collect()
+    }
+
+    #[tokio::test]
+    async fn metadata_only_close_does_not_write_keyword_index() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let mut node = make_node(&artifact, "closeprobe", 1);
+        node.core.content = Some("closebodyneedle".into());
+        let id = node.core.id.clone();
+        storage
+            .apply(make_changeset(scope.clone(), vec![node]))
+            .await
+            .expect("seed source");
+        storage
+            .apply(make_changeset(
+                scope.clone(),
+                vec![make_node(&artifact, "snapshotprobe", 2)],
+            ))
+            .await
+            .expect("register close snapshot");
+        storage
+            .conn
+            .with_conn(move |conn| {
+                let before = conn.total_changes();
+                conn.execute(
+                    "UPDATE nodes SET version_end = 2 WHERE node_id = ?1",
+                    [id.as_str()],
+                )?;
+                // Only the node and its locator close; snapshot 2 already exists.
+                assert_eq!(conn.total_changes() - before, 2);
+                let before = conn.total_changes();
+                conn.execute(
+                    "UPDATE nodes SET veracity = 0.5, name = name, content = content WHERE node_id = ?1",
+                    [id.as_str()],
+                )?;
+                assert_eq!(conn.total_changes() - before, 1);
+                Ok(())
+            })
+            .await
+            .expect("close without FTS writes");
+        assert_index_matches_nodes(&storage).await;
+        assert!(
+            content_hits(&storage, &scope, "closebodyneedle")
+                .await
+                .is_empty()
+        );
+        let history = storage
+            .search(SearchQuery {
+                query: "closebodyneedle".into(),
+                scope: Some(scope),
+                snapshot: Some(SnapshotPredicate::At(Snapshot::new(1))),
+                ..Default::default()
+            })
+            .await
+            .expect("historical search");
+        assert_eq!(history.items.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn keyword_update_tracks_each_index_input_and_null_content() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let mut node = make_node(&artifact, "updateprobe", 1);
+        node.core.content = None;
+        storage
+            .apply(make_changeset(scope.clone(), vec![node]))
+            .await
+            .expect("seed NULL content");
+        for (sql, params, present, absent) in [
+            (
+                "UPDATE nodes SET content = ?1",
+                vec![Value::Text("bodyfirstneedle".into())],
+                "bodyfirstneedle",
+                "neverpresentneedle",
+            ),
+            (
+                "UPDATE nodes SET content = ?1",
+                vec![Value::Null],
+                "updateprobe",
+                "bodyfirstneedle",
+            ),
+            (
+                "UPDATE nodes SET name = ?1",
+                vec![Value::Text("renamedneedle".into())],
+                "renamedneedle",
+                "updateprobe",
+            ),
+            (
+                "UPDATE nodes SET node_id = ?1",
+                vec![Value::Text(
+                    NodeIdBuilder::new(&artifact)
+                        .segment("renamed")
+                        .build()
+                        .to_string(),
+                )],
+                "renamedneedle",
+                "updateprobe",
+            ),
+            (
+                "UPDATE nodes SET rowid = rowid + 100",
+                vec![],
+                "renamedneedle",
+                "updateprobe",
+            ),
+            (
+                "UPDATE nodes SET content = ?1",
+                vec![Value::Text("prefix\0nulfirstneedle".into())],
+                "nulfirstneedle",
+                "neverpresentneedle",
+            ),
+            (
+                "UPDATE nodes SET content = ?1",
+                vec![Value::Text("prefix\0nulsecondneedle".into())],
+                "nulsecondneedle",
+                "nulfirstneedle",
+            ),
+        ] {
+            storage
+                .conn
+                .with_conn(move |conn| {
+                    let before = conn.total_changes();
+                    conn.execute(sql, rusqlite::params_from_iter(params.iter()))?;
+                    assert!(
+                        conn.total_changes() - before > 1,
+                        "FTS must synchronize: {sql}"
+                    );
+                    Ok(())
+                })
+                .await
+                .expect("update index input");
+            assert_index_matches_nodes(&storage).await;
+            assert_eq!(content_hits(&storage, &scope, present).await.len(), 1);
+            assert!(content_hits(&storage, &scope, absent).await.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn external_content_update_trigger_is_upgraded_once_without_rebuild() {
+        let dir = tempfile::tempdir().expect("scratch database");
+        let path = dir.path().join("search.sqlite3");
+        let storage = SqliteStorage::open_local(&path).await.expect("open file");
+        storage.ensure_schema().await.expect("schema");
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let mut node = make_node(&artifact, "upgradeprobe", 1);
+        node.core.content = Some("upgradeneedle".into());
+        let id = node.core.id.clone();
+        storage
+            .apply(make_changeset(scope.clone(), vec![node]))
+            .await
+            .expect("seed searchable row");
+        storage
+            .conn
+            .execute_batch(
+                "DROP TRIGGER nodes_fts_au;
+CREATE TRIGGER nodes_fts_au AFTER UPDATE ON nodes BEGIN
+    INSERT INTO nodes_fts(nodes_fts, rowid, node_id, name, content) VALUES ('delete', old.rowid, old.node_id, old.name, old.content);
+    INSERT INTO nodes_fts(rowid, node_id, name, content) VALUES (new.rowid, new.node_id, new.name, new.content);
+END;",
+            )
+            .await
+            .expect("install unconditional external-content trigger");
+        drop(storage);
+        let storage = SqliteStorage::open_local(&path)
+            .await
+            .expect("reopen legacy trigger");
+        storage
+            .conn
+            .with_conn(|conn| {
+                let schema_before: i64 =
+                    conn.query_row("PRAGMA schema_version", (), |row| row.get(0))?;
+                let before = conn.total_changes();
+                SqliteStorage::ensure_search_schema_ungated(conn)?;
+                // Trigger DDL changes the schema, but no table rows or FTS terms.
+                assert_eq!(conn.total_changes(), before);
+                let schema_after: i64 =
+                    conn.query_row("PRAGMA schema_version", (), |row| row.get(0))?;
+                assert_eq!(schema_after, schema_before + 2);
+                SqliteStorage::ensure_search_schema_ungated(conn)?;
+                let schema_again: i64 =
+                    conn.query_row("PRAGMA schema_version", (), |row| row.get(0))?;
+                assert_eq!(
+                    schema_again, schema_after,
+                    "do not rewrite the trigger on reopen"
+                );
+                assert_eq!(conn.total_changes(), before);
+                let trigger: String = conn.query_row(
+                    "SELECT sql FROM sqlite_master WHERE name = 'nodes_fts_au'",
+                    (),
+                    |row| row.get(0),
+                )?;
+                assert_eq!(trigger, SEARCH_UPDATE_TRIGGER_SQL);
+                Ok(())
+            })
+            .await
+            .expect("upgrade once");
+        assert_eq!(
+            content_hits(&storage, &scope, "upgradeneedle").await,
+            vec![id.clone()]
+        );
+        assert_index_matches_nodes(&storage).await;
+        let upgraded_ddl = fts_ddl(&storage).await;
+        drop(storage);
+        let storage = SqliteStorage::open_local(&path)
+            .await
+            .expect("reopen upgraded file");
+        storage
+            .ensure_schema()
+            .await
+            .expect("idempotent persisted schema");
+        assert_eq!(fts_ddl(&storage).await, upgraded_ddl);
+        assert_eq!(
+            content_hits(&storage, &scope, "upgradeneedle").await,
+            vec![id]
+        );
+        assert_index_matches_nodes(&storage).await;
+        drop(storage);
+        let reader = SqliteStorage::open_read_only(&path)
+            .await
+            .expect("read-only reopen");
+        reader
+            .ensure_schema()
+            .await
+            .expect("current trigger needs no write");
+        assert_eq!(fts_ddl(&reader).await, upgraded_ddl);
     }
 
     /// Content lives in `nodes` only: an FTS5 table without `content=` mints a

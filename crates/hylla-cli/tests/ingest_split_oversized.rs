@@ -225,15 +225,26 @@ struct Row {
 /// Every open node of `artifact`, keyed by id.
 fn open_nodes(conn: &rusqlite::Connection, artifact: &str) -> BTreeMap<String, Row> {
     conn.prepare(
-        "SELECT node_id, kind, file_path, \
-           json_extract(locator_json, '$.start_byte'), json_extract(locator_json, '$.end_byte'), \
-           json_extract(locator_json, '$.start_line'), json_extract(locator_json, '$.start_col'), \
-           json_extract(locator_json, '$.end_line'), json_extract(locator_json, '$.end_col'), \
-           content \
-         FROM nodes WHERE artifact_id = ?1 AND version_end IS NULL",
+        "SELECT n.node_id, n.kind, json_extract(l.locator_json, '$.file_path'), \
+           json_extract(l.locator_json, '$.start_byte'), json_extract(l.locator_json, '$.end_byte'), \
+           json_extract(l.locator_json, '$.start_line'), json_extract(l.locator_json, '$.start_col'), \
+           json_extract(l.locator_json, '$.end_line'), json_extract(l.locator_json, '$.end_col'), \
+           n.content, count(l.uuid) OVER (PARTITION BY n.uuid) \
+         FROM nodes n LEFT JOIN node_locators l \
+           ON l.scope_kind = n.scope_kind AND l.artifact_id = n.artifact_id \
+           AND l.branch = n.branch AND l.node_id = n.node_id \
+           AND l.generation_start = n.version_start AND l.generation_uuid = n.uuid \
+           AND l.version_end IS NULL \
+         WHERE n.scope_kind = 'artifact' AND n.artifact_id = ?1 \
+           AND n.branch = 'main' AND n.version_end IS NULL",
     )
     .expect("prepare open nodes")
     .query_map([artifact], |row| {
+        assert_eq!(
+            row.get::<_, i64>(10)?,
+            1,
+            "every open node must have exactly one open locator"
+        );
         Ok((
             row.get::<_, String>(0)?,
             Row {
@@ -252,6 +263,41 @@ fn open_nodes(conn: &rusqlite::Connection, artifact: &str) -> BTreeMap<String, R
     .expect("open nodes")
     .collect::<Result<_, _>>()
     .expect("row")
+}
+
+#[tokio::test]
+async fn open_node_oracle_refuses_missing_or_closed_locator() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let path = dir.path().join("corpus.sqlite3");
+    let storage = hylla_storage_sqlite::SqliteStorage::open_local(&path)
+        .await
+        .expect("open");
+    storage.ensure_schema().await.expect("schema");
+    drop(storage);
+    let conn = rusqlite::Connection::open(path).expect("connection");
+    conn.execute_batch(
+        "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, version_start)
+         VALUES ('artifact', 'oracle', 'main', 'oracle@main/n', 'code.function_item', 'n', 1000000);",
+    ).expect("node and locator");
+    assert_eq!(open_nodes(&conn, "oracle").len(), 1);
+    conn.execute_batch("UPDATE node_locators SET version_end=2000000")
+        .expect("premature locator close");
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            open_nodes(&conn, "oracle")
+        }))
+        .is_err(),
+        "a closed locator must not hide an open node"
+    );
+    conn.execute_batch("DELETE FROM node_locators")
+        .expect("missing locator");
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            open_nodes(&conn, "oracle")
+        }))
+        .is_err(),
+        "a missing locator must not hide an open node"
+    );
 }
 
 /// Ids holding an open content vector.

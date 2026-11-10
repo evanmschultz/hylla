@@ -1,6 +1,6 @@
 //! A summary that survives a re-ingest stays searchable by its summary: a
-//! carried node holds an OPEN summary vector at HEAD, bound to its new
-//! generation, and a kept row keeps the vector it already had. A summary is
+//! refreshed summary holds an OPEN vector at its publication snapshot without
+//! changing content identity, and a kept row keeps the vector it already had. A summary is
 //! always embedded (DL-320 item 3), so a surviving text with no live vector is
 //! a node nobody can find by what it means.
 //!
@@ -51,6 +51,15 @@ impl EnrichmentStore for RealStore {
 
     async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, StorageError> {
         Storage::get_node(&self.0, scope, id).await
+    }
+
+    fn get_node_at<'a>(
+        &'a self,
+        scope: &'a Scope,
+        id: &'a NodeId,
+        at: hylla_model::Snapshot,
+    ) -> Option<futures::future::BoxFuture<'a, Result<Node, Self::Error>>> {
+        Some(Box::pin(Storage::get_node_at(&self.0, scope, id, at)))
     }
 
     fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
@@ -318,12 +327,17 @@ fn summary(node: &Node) -> Option<&str> {
     node.enrichment.as_ref().map(|e| e.summary.as_str())
 }
 
-/// Asserts `node` holds exactly one open summary vector, on its live
-/// generation, and that it embeds `text`.
-fn assert_one_live_summary_vector(world: &World, node: &Node, text: &str, why: &str) {
+/// A refreshed vector must start at its publication, not backdate to its content anchor.
+fn assert_one_live_summary_vector(
+    world: &World,
+    node: &Node,
+    publication: Snapshot,
+    text: &str,
+    why: &str,
+) {
     assert_eq!(
         world.open_summary_vectors(&node.core.id),
-        vec![node.version.version_start.value()],
+        vec![publication.value()],
         "{why}: exactly one open summary vector, on the live generation"
     );
     assert_eq!(
@@ -339,8 +353,8 @@ const OTHER_MODEL: &str = "hylla-enrich-test-other-embedding-model";
 
 /// `beta` changes and `alpha.rs` does not, so `alpha`'s row is kept with the
 /// vector it already holds while `beta.rs` re-summarises. Under another
-/// embedding model no row keeps its vectors, so `alpha` is restated and its
-/// unchanged summary is carried onto a new generation and embedded again.
+/// embedding model no row keeps its vectors, so `alpha` keeps its content
+/// generation while its unchanged summary gets a new vector publication.
 #[tokio::test]
 async fn a_carried_summary_keeps_an_open_summary_vector_and_a_dependant_resummarises() {
     let world = World::new().await;
@@ -353,7 +367,13 @@ async fn a_carried_summary_keeps_an_open_summary_vector_and_a_dependant_resummar
     let alpha_summary = summary(&alpha)
         .expect("precondition: `alpha` was summarised")
         .to_owned();
-    assert_one_live_summary_vector(&world, &alpha, &alpha_summary, "precondition: `alpha`");
+    assert_one_live_summary_vector(
+        &world,
+        &alpha,
+        alpha.version.version_start,
+        &alpha_summary,
+        "precondition: `alpha`",
+    );
     let beta_file = world.file_node("beta.rs").await;
     assert!(
         summary(&beta_file).is_some(),
@@ -373,7 +393,13 @@ async fn a_carried_summary_keeps_an_open_summary_vector_and_a_dependant_resummar
         summary(&alpha),
         "a kept row keeps its summary"
     );
-    assert_one_live_summary_vector(&world, &kept, &alpha_summary, "the kept `alpha`");
+    assert_one_live_summary_vector(
+        &world,
+        &kept,
+        alpha.version.version_start,
+        &alpha_summary,
+        "the kept `alpha`",
+    );
     assert_eq!(
         report.carried_summary_vectors, 0,
         "a kept row's summary vector is already open, so none is embedded again"
@@ -415,7 +441,13 @@ async fn a_carried_summary_keeps_an_open_summary_vector_and_a_dependant_resummar
         carried.version.version_start, alpha.version.version_start,
         "a model refresh preserves the content generation"
     );
-    assert_one_live_summary_vector(&world, &carried, &alpha_summary, "the carried `alpha`");
+    assert_one_live_summary_vector(
+        &world,
+        &carried,
+        Snapshot::committed(3).expect("refresh publication"),
+        &alpha_summary,
+        "the carried `alpha`",
+    );
     let summarised: Vec<Node> = world
         .head()
         .await

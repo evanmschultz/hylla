@@ -8073,6 +8073,7 @@ while True:
                         expected_prior_enrichment: node.enrichment.clone(),
                         children,
                         dependencies,
+                        scc_readiness: None,
                         dependency_kinds: None,
                     },
                 },

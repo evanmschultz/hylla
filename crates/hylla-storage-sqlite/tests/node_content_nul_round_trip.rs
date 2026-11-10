@@ -218,6 +218,7 @@ async fn assert_contained_pair_round_trips(
             expected_prior_enrichment: None,
             children,
             dependencies: BTreeMap::new(),
+            scc_readiness: None,
             dependency_kinds: None,
         },
     };

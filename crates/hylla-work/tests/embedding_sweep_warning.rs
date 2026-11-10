@@ -139,6 +139,13 @@ async fn a_board_write_closing_a_card_with_a_corrupt_vector_refuses_loud() {
     // close becomes -1, and a vector opens at that window's start.
     let live_start: i64 = {
         let conn = rusqlite::Connection::open(path.as_std_path()).expect("plain connection");
+        let (locator_uuid, locator_end): (String, i64) = conn.query_row(
+            "SELECT l.uuid, l.version_end FROM node_locators l JOIN nodes n
+               ON l.generation_uuid=n.uuid
+             WHERE n.node_id=?1 AND n.version_start=(SELECT MIN(version_start) FROM nodes WHERE node_id=?1)",
+            [&id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).expect("save the historical locator's intact close");
         let changed = conn
             .execute(
                 "UPDATE nodes SET version_end = -1
@@ -148,6 +155,41 @@ async fn a_board_write_closing_a_card_with_a_corrupt_vector_refuses_loud() {
             )
             .expect("the corrupt close");
         assert_eq!(changed, 1, "one first window");
+        let placement: (i64, i64) = conn
+            .query_row(
+                "SELECT
+                 (SELECT count(l.uuid) FROM node_locators l WHERE l.generation_uuid=n.uuid),
+                 (SELECT count(l.uuid) FROM node_locators l WHERE l.generation_uuid=n.uuid
+                    AND l.version_start<=n.version_start
+                    AND (l.version_end IS NULL OR l.version_end>n.version_start))
+             FROM nodes n WHERE n.node_id=?1 AND n.version_end=-1",
+                [&id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("inspect the corrupted fixture's placement");
+        assert_eq!(
+            placement,
+            (1, 0),
+            "the close trigger leaves an owner but no visible locator"
+        );
+        // This fixture damages vector retirement, not independent locator history.
+        let restored = conn
+            .execute(
+                "UPDATE node_locators SET version_end=?1 WHERE uuid=?2 AND version_end=-1",
+                rusqlite::params![locator_end, locator_uuid],
+            )
+            .expect("preserve the original locator window");
+        assert_eq!(restored, 1, "restore only the historical locator");
+        let visible: i64 = conn
+            .query_row(
+                "SELECT count(l.uuid) FROM node_locators l JOIN nodes n ON l.generation_uuid=n.uuid
+             WHERE n.node_id=?1 AND n.version_end=-1 AND l.uuid=?2
+               AND l.version_start<=n.version_start AND l.version_end>n.version_start",
+                rusqlite::params![id, locator_uuid],
+                |row| row.get(0),
+            )
+            .expect("the corrupt node retains its original visible locator");
+        assert_eq!(visible, 1);
         conn.execute(
             "INSERT INTO node_embeddings
                 (scope_kind, artifact_id, branch, node_id, facet, embedding,

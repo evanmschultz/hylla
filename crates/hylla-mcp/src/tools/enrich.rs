@@ -229,6 +229,10 @@ pub(crate) struct StorageAdapter<'a>(
 impl hylla_enrich::EnrichmentStore for StorageAdapter<'_> {
     type Error = hylla_storage::StorageError;
 
+    fn node_missing(error: &Self::Error) -> bool {
+        matches!(error, hylla_storage::StorageError::NodeNotFound { .. })
+    }
+
     fn dependency_kinds(
         &self,
     ) -> Option<(
@@ -248,6 +252,15 @@ impl hylla_enrich::EnrichmentStore for StorageAdapter<'_> {
 
     async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, Self::Error> {
         self.0.get_node(scope, id).await
+    }
+
+    fn get_node_at<'a>(
+        &'a self,
+        scope: &'a Scope,
+        id: &'a NodeId,
+        at: hylla_model::Snapshot,
+    ) -> Option<futures::future::BoxFuture<'a, Result<Node, Self::Error>>> {
+        Some(Box::pin(self.0.get_node_at(scope, id, at)))
     }
 
     fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, Self::Error>> {

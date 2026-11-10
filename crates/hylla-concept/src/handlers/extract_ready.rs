@@ -490,6 +490,15 @@ impl EnrichmentStore for EnrichAdapter<'_> {
         self.0.get_node(scope, id).await
     }
 
+    fn get_node_at<'a>(
+        &'a self,
+        scope: &'a Scope,
+        id: &'a NodeId,
+        at: hylla_model::Snapshot,
+    ) -> Option<futures::future::BoxFuture<'a, Result<Node, Self::Error>>> {
+        Some(Box::pin(self.0.get_node_at(scope, id, at)))
+    }
+
     fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
         self.0.nodes(q)
     }

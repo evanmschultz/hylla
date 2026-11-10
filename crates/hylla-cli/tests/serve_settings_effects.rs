@@ -84,14 +84,53 @@ const BOARD_SCOPE: [&str; 3] = ["artifact", "hylla.work", "main"];
 /// A column's node id begins so.
 const COLUMN_NODE_PREFIX: &str = "hylla.work@main/column/";
 
-/// `nodes` cells the column rule reads, by position in the table.
+/// Named projections keep the oracle independent of migration column order.
+const NODE_COLUMNS: &[&str] = &[
+    "scope_kind",
+    "artifact_id",
+    "branch",
+    "node_id",
+    "kind",
+    "name",
+    "file_path",
+    "locator_json",
+    "version_start",
+    "version_end",
+    "enrichment_json",
+    "enrichment_status",
+    "review_due",
+    "review_pass",
+    "content",
+    "content_source_version",
+    "veracity",
+    "embedding_rejected",
+    "external_calls_json",
+    "split_label_json",
+    "structural_only",
+    "uuid",
+];
+const LOCATOR_COLUMNS: &[&str] = &[
+    "scope_kind",
+    "artifact_id",
+    "branch",
+    "node_id",
+    "generation_start",
+    "generation_uuid",
+    "version_start",
+    "version_end",
+    "locator_json",
+    "uuid",
+];
+
+/// `nodes` cells the column rule reads, by position in its named projection.
 const NODE_ID: usize = 3;
 const NODE_KIND: usize = 4;
 const NODE_NAME: usize = 5;
 const VERSION_START: usize = 8;
 const VERSION_END: usize = 9;
 const NODE_CONTENT: usize = 14;
-const ROW_UUID: usize = 20;
+const STRUCTURAL_ONLY: usize = 20;
+const ROW_UUID: usize = 21;
 
 /// The `snapshots` cell holding the snapshot's number.
 const SNAPSHOT: usize = 3;
@@ -188,6 +227,272 @@ fn request_windows(ids: &[String], diffs: &[RowDiff]) -> BTreeSet<i64> {
         })
         .filter_map(|row| row.get(VERSION_START).and_then(Value::as_i64))
         .collect()
+}
+
+/// A request card and column use the same snapshot without sharing ownership.
+fn column_locator_fixture(successor: bool) -> Vec<RowDiff> {
+    let node =
+        |id: &str, kind: &str, name: &str, start: i64, end: Value, uuid: &str, content: Value| {
+            let mut row = vec![Value::Null; NODE_COLUMNS.len()];
+            for (index, part) in BOARD_SCOPE.into_iter().enumerate() {
+                row[index] = json!(part);
+            }
+            row[NODE_ID] = json!(id);
+            row[NODE_KIND] = json!(kind);
+            row[NODE_NAME] = json!(name);
+            row[VERSION_START] = json!(start);
+            row[VERSION_END] = end;
+            row[NODE_CONTENT] = json!(content.to_string());
+            row[STRUCTURAL_ONLY] = json!(0);
+            row[ROW_UUID] = json!(uuid);
+            row
+        };
+    let column_id = format!("{COLUMN_NODE_PREFIX}column-waiting");
+    let column_content = json!({"body": "waiting", "author": "writer", "author_id": "writer-id"});
+    let locator = |start: i64, end: Value, generation: &str, uuid: &str| {
+        json!([
+            "artifact",
+            "hylla.work",
+            "main",
+            column_id,
+            start,
+            generation,
+            start,
+            end,
+            null,
+            uuid
+        ])
+    };
+    let mut diffs = vec![
+        (
+            "nodes".into(),
+            format!(
+                "+{}",
+                Value::Array(node(
+                    "request",
+                    "work.card",
+                    "request",
+                    2,
+                    Value::Null,
+                    "card-uuid",
+                    json!({"column": "waiting", "author": "writer", "author_id": "writer-id"})
+                ))
+            ),
+        ),
+        (
+            "nodes".into(),
+            format!(
+                "+{}",
+                Value::Array(node(
+                    &column_id,
+                    "work.column",
+                    "column-waiting",
+                    2,
+                    Value::Null,
+                    "new-generation",
+                    column_content.clone()
+                ))
+            ),
+        ),
+        (
+            "node_locators".into(),
+            format!(
+                "+{}",
+                locator(2, Value::Null, "new-generation", "new-locator")
+            ),
+        ),
+    ];
+    if successor {
+        for (sign, end) in [('-', Value::Null), ('+', json!(2))] {
+            diffs.push((
+                "nodes".into(),
+                format!(
+                    "{sign}{}",
+                    Value::Array(node(
+                        &column_id,
+                        "work.column",
+                        "column-waiting",
+                        1,
+                        end.clone(),
+                        "old-generation",
+                        column_content.clone()
+                    ))
+                ),
+            ));
+            diffs.push((
+                "node_locators".into(),
+                format!("{sign}{}", locator(1, end, "old-generation", "old-locator")),
+            ));
+        }
+    }
+    diffs
+}
+
+#[test]
+fn column_locator_bookkeeping_requires_owned_births_and_successors() {
+    let ids = vec!["request".to_owned()];
+    for successor in [false, true] {
+        let diffs = column_locator_fixture(successor);
+        let windows = request_windows(&ids, &diffs);
+        for (table, line) in &diffs {
+            if table == "node_locators" || cells(line).get(NODE_KIND) == Some(&json!("work.column"))
+            {
+                assert!(
+                    request_bookkeeping(table, line, &diffs, &windows, &ids),
+                    "{table} {line}"
+                );
+            }
+        }
+        for index in 0..diffs.len() {
+            if diffs[index].0 != "node_locators" {
+                continue;
+            }
+            for (field, bad) in [
+                (0, json!("foreign-scope")),
+                (1, json!("foreign-artifact")),
+                (2, json!("foreign-branch")),
+                (3, json!(format!("{COLUMN_NODE_PREFIX}column-foreign"))),
+                (4, json!(0)),
+                (5, json!("wrong-owner")),
+                (6, json!(99)),
+                (7, json!(99)),
+                (8, json!("{}")),
+            ] {
+                let mut changed = diffs.clone();
+                let mut row = cells(&changed[index].1);
+                row[field] = bad;
+                changed[index].1 = format!("{}{}", &changed[index].1[..1], Value::Array(row));
+                assert!(
+                    !request_bookkeeping(
+                        "node_locators",
+                        &changed[index].1,
+                        &changed,
+                        &windows,
+                        &ids
+                    ),
+                    "accepted locator mutation at {field}: {:?}",
+                    changed[index]
+                );
+            }
+            let orphan = vec![diffs[index].clone()];
+            assert!(!request_bookkeeping(
+                "node_locators",
+                &orphan[0].1,
+                &orphan,
+                &windows,
+                &ids
+            ));
+        }
+    }
+}
+
+#[test]
+fn column_locator_bookkeeping_refuses_rewrites_and_unaccepted_owners() {
+    let ids = vec!["request".to_owned()];
+    let diffs = column_locator_fixture(true);
+    let windows = request_windows(&ids, &diffs);
+    let new_locator = diffs
+        .iter()
+        .position(|(table, line)| {
+            table == "node_locators" && cells(line).get(5) == Some(&json!("new-generation"))
+        })
+        .expect("new locator");
+    let closed_locator = diffs
+        .iter()
+        .position(|(table, line)| {
+            table == "node_locators"
+                && line.starts_with('+')
+                && cells(line).get(7) == Some(&json!(2))
+        })
+        .expect("closed locator");
+    for field in [8, 9] {
+        let mut changed = diffs.clone();
+        let mut row = cells(&changed[closed_locator].1);
+        row[field] = json!("rewritten");
+        changed[closed_locator].1 = format!("+{}", Value::Array(row));
+        for index in [closed_locator, closed_locator - 2] {
+            assert!(!request_bookkeeping(
+                "node_locators",
+                &changed[index].1,
+                &changed,
+                &windows,
+                &ids
+            ));
+        }
+    }
+    let mut same_generation = diffs.clone();
+    let before = same_generation[new_locator].1.replacen('+', "-", 1);
+    same_generation.push(("node_locators".into(), before));
+    assert!(!request_bookkeeping(
+        "node_locators",
+        &same_generation[new_locator].1,
+        &same_generation,
+        &windows,
+        &ids
+    ));
+
+    for field in [NODE_NAME, STRUCTURAL_ONLY, 15] {
+        let mut changed = diffs.clone();
+        let new_node = changed
+            .iter()
+            .position(|(table, line)| {
+                table == "nodes" && cells(line).get(ROW_UUID) == Some(&json!("new-generation"))
+            })
+            .expect("new column");
+        let mut row = cells(&changed[new_node].1);
+        row[field] = if field == NODE_NAME {
+            json!("foreign-column")
+        } else {
+            json!(1)
+        };
+        changed[new_node].1 = format!("+{}", Value::Array(row));
+        assert!(
+            !request_bookkeeping("nodes", &changed[new_node].1, &changed, &windows, &ids),
+            "field {field}"
+        );
+        for (table, line) in &changed {
+            if table == "node_locators" {
+                assert!(
+                    !request_bookkeeping(table, line, &changed, &windows, &ids),
+                    "field {field}: {line}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn node_projection_preserves_every_field_across_physical_column_orders() {
+    let dir = tempfile::tempdir().expect("projection root");
+    let mut snapshots = Vec::new();
+    for appended in [false, true] {
+        let path = dir
+            .path()
+            .join(if appended { "appended.db" } else { "fresh.db" });
+        let conn = rusqlite::Connection::open(&path).expect("projection database");
+        let mut columns = NODE_COLUMNS.to_vec();
+        if appended {
+            columns.retain(|name| *name != "content_source_version");
+            columns.push("content_source_version");
+        }
+        conn.execute(&format!("CREATE TABLE nodes ({})", columns.join(", ")), [])
+            .expect("physical node schema");
+        conn.execute("INSERT INTO nodes (uuid, structural_only, content_source_version) VALUES ('node-uuid', 0, 7)", [])
+            .expect("node row");
+        let before = rows_of(&path);
+        let row: Vec<Value> = serde_json::from_str(before["nodes"].keys().next().expect("node"))
+            .expect("projected cells");
+        assert_eq!(row.len(), NODE_COLUMNS.len());
+        assert_eq!(row[ROW_UUID], json!("node-uuid"));
+        assert_eq!(row[STRUCTURAL_ONLY], json!(0));
+        assert_eq!(row[15], json!(7));
+        conn.execute("UPDATE nodes SET structural_only = 1", [])
+            .expect("structural write");
+        let after = rows_of(&path);
+        assert_eq!(diff_rows(Some(&before), Some(&after)).len(), 2);
+        snapshots.push(before["nodes"].clone());
+    }
+    assert_eq!(snapshots[0], snapshots[1]);
 }
 
 #[test]
@@ -630,6 +935,9 @@ fn request_bookkeeping(
     ) {
         return request_projection_bookkeeping(table, line, diffs, ids);
     }
+    if table == "node_locators" {
+        return request_column_locator(line, diffs, windows, ids);
+    }
     if !on_board(&row) {
         return false;
     }
@@ -714,6 +1022,92 @@ fn request_bookkeeping(
         && node == format!("{COLUMN_NODE_PREFIX}{named}")
         && only_written
         && a_card_lands_there
+}
+
+/// Column locators are allowed only as mirrors of independently accepted node
+/// births and closes, never as independent locator edits.
+fn request_column_locator(
+    line: &str,
+    diffs: &[RowDiff],
+    windows: &BTreeSet<i64>,
+    ids: &[String],
+) -> bool {
+    let row = cells(line);
+    if row.len() != LOCATOR_COLUMNS.len()
+        || !on_board(&row)
+        || row.get(8) != Some(&Value::Null)
+        || row.get(4) != row.get(6)
+        || row.get(9).and_then(Value::as_str).is_none()
+    {
+        return false;
+    }
+    let owners: Vec<_> = diffs
+        .iter()
+        .filter(|(table, node_line)| table == "nodes" && cells(node_line).get(..4) == row.get(..4))
+        .collect();
+    if owners.is_empty()
+        || owners
+            .iter()
+            .any(|(table, node_line)| !request_bookkeeping(table, node_line, diffs, windows, ids))
+    {
+        return false;
+    }
+    let owner = owners.iter().find(|(_, node_line)| {
+        let node = cells(node_line);
+        node_line.starts_with(if line.starts_with('+') { '+' } else { '-' })
+            && node.get(VERSION_START) == row.get(4)
+            && node.get(ROW_UUID) == row.get(5)
+            && node.get(VERSION_END) == row.get(7)
+            && node.get(7) == Some(&Value::Null)
+    });
+    let Some((_, owner_line)) = owner else {
+        return false;
+    };
+    let owner = cells(owner_line);
+    let closes = !line.starts_with('+') || row[7] != Value::Null;
+    if !closes {
+        return !owners.iter().any(|(_, other)| {
+            let node = cells(other);
+            other.starts_with('-') && node.get(VERSION_START) == row.get(4)
+        }) && !diffs.iter().any(|(table, other)| {
+            table == "node_locators"
+                && other.starts_with('-')
+                && cells(other).get(..6) == row.get(..6)
+        });
+    }
+    let counterpart = diffs.iter().find(|(table, other)| {
+        table == "node_locators"
+            && other.starts_with(if line.starts_with('+') { '-' } else { '+' })
+            && same_but(&row, &cells(other), &[7])
+    });
+    let Some((_, counterpart)) = counterpart else {
+        return false;
+    };
+    let other = cells(counterpart);
+    let (before, after) = if line.starts_with('+') {
+        (&other, &row)
+    } else {
+        (&row, &other)
+    };
+    before[7] == Value::Null
+        && owners.iter().any(|(_, node_line)| {
+            let node = cells(node_line);
+            node_line.starts_with(if line.starts_with('+') { '-' } else { '+' })
+                && node.get(VERSION_START) == other.get(4)
+                && node.get(ROW_UUID) == other.get(5)
+                && node.get(VERSION_END) == other.get(7)
+                && node.get(7) == Some(&Value::Null)
+        })
+        && after[7].as_i64().is_some_and(|end| {
+            windows.contains(&end) && row[4].as_i64().is_some_and(|start| end > start)
+        })
+        && owners.iter().any(|(_, successor)| {
+            let node = cells(successor);
+            successor.starts_with('+')
+                && node.get(VERSION_START) == after.get(7)
+                && node.get(VERSION_END) == Some(&Value::Null)
+                && node.get(ROW_UUID) != owner.get(ROW_UUID)
+        })
 }
 
 /// Whether `line` of `table` in `file` is [`BOOKKEEPING`].
@@ -933,7 +1327,28 @@ fn rows_of(path: &Path) -> Rows {
         }
     }
     for table in tables {
-        let sql = format!("SELECT * FROM \"{}\"", table.replace('"', "\"\""));
+        let projection = match table.as_str() {
+            "nodes" => Some(NODE_COLUMNS),
+            "node_locators" => Some(LOCATOR_COLUMNS),
+            _ => None,
+        };
+        let quoted_table = table.replace('"', "\"\"");
+        let columns = projection.map_or_else(
+            || "*".to_owned(),
+            |names| {
+                let metadata = conn
+                    .prepare(&format!("SELECT * FROM \"{quoted_table}\""))
+                    .expect("projection metadata");
+                let actual: BTreeSet<_> = metadata.column_names().into_iter().collect();
+                assert_eq!(
+                    actual,
+                    names.iter().copied().collect(),
+                    "{table} projection must cover every column"
+                );
+                names.join(", ")
+            },
+        );
+        let sql = format!("SELECT {columns} FROM \"{quoted_table}\"");
         let mut select = conn.prepare(&sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
         let width = select.column_count();
         let mut found = select.query([]).expect("rows");

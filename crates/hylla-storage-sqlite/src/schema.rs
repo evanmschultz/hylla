@@ -824,7 +824,15 @@ impl SqliteStorage {
                     "CREATE TRIGGER IF NOT EXISTS node_locator_rewrite AFTER UPDATE OF locator_json ON nodes WHEN NEW.locator_json IS NOT OLD.locator_json BEGIN ",
                     "UPDATE node_locators SET locator_json=NEW.locator_json WHERE generation_uuid=NEW.uuid AND version_end IS NEW.version_end; END;"
                 ))?;
-                conn.execute("INSERT INTO node_locators(scope_kind, artifact_id, branch, node_id, generation_start, generation_uuid, version_start, version_end, locator_json) SELECT scope_kind,artifact_id,branch,node_id,version_start,uuid,version_start,version_end,locator_json FROM nodes WHERE NOT EXISTS(SELECT 1 FROM node_locators WHERE generation_uuid=nodes.uuid)", [])?;
+                let missing_locator_owner: bool = conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM nodes WHERE NOT EXISTS(SELECT 1 FROM node_locators WHERE generation_uuid=nodes.uuid))",
+                    [],
+                    |row| row.get(0),
+                )?;
+                // An intact read-only file needs no backfill write, even an empty one.
+                if missing_locator_owner {
+                    conn.execute("INSERT INTO node_locators(scope_kind, artifact_id, branch, node_id, generation_start, generation_uuid, version_start, version_end, locator_json) SELECT scope_kind,artifact_id,branch,node_id,version_start,uuid,version_start,version_end,locator_json FROM nodes WHERE NOT EXISTS(SELECT 1 FROM node_locators WHERE generation_uuid=nodes.uuid)", [])?;
+                }
                 conn.execute_batch(&snapshot_trigger_sql("node_locators"))?;
                 // A write sweeps only what it closed, so an orphan an older
                 // build left is retired here, once per open. After the stamp,
@@ -1669,6 +1677,131 @@ mod tests {
         storage.ensure_schema().await.expect("first ensure_schema");
         // Calling it again must not error (every statement is IF NOT EXISTS).
         storage.ensure_schema().await.expect("second ensure_schema");
+    }
+
+    #[tokio::test]
+    async fn ensure_schema_reopens_initialized_read_only_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("hylla.db");
+        let storage = SqliteStorage::open_local(&path).await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        storage
+            .conn
+            .execute_batch(
+                "INSERT INTO nodes
+                     (scope_kind, artifact_id, branch, node_id, kind, name, version_start)
+                 VALUES ('artifact', 'history', 'main', 'n', 'code.Function', 'n', 1000000);",
+            )
+            .await
+            .expect("node and locator owner");
+        drop(storage);
+
+        let reopened = SqliteStorage::open_read_only(&path)
+            .await
+            .expect("reopen read-only");
+        reopened
+            .ensure_schema()
+            .await
+            .expect("intact schema needs no write");
+        let error = reopened
+            .conn
+            .execute("DELETE FROM node_locators", [])
+            .await
+            .expect_err("control: the reopened file refuses writes");
+        assert_eq!(error.store_fault(), Some(crate::StoreFault::ReadOnly));
+    }
+
+    #[tokio::test]
+    async fn ensure_schema_backfills_only_missing_locator_owners() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("hylla.db");
+        let storage = SqliteStorage::open_local(&path).await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        storage
+            .conn
+            .execute_batch(
+                "INSERT INTO nodes
+                     (scope_kind, artifact_id, branch, node_id, kind, name, version_start, version_end)
+                 VALUES ('artifact', 'history', 'main', 'n', 'code.Function', 'n', 1000000, 2000000),
+                        ('artifact', 'history', 'main', 'n', 'code.Function', 'n', 2000000, NULL);
+                 DELETE FROM node_locators WHERE generation_start=1000000;",
+            )
+            .await
+            .expect("one missing historical owner and one intact owner");
+        drop(storage);
+
+        let reader = SqliteStorage::open_read_only(&path)
+            .await
+            .expect("read-only");
+        let error = reader
+            .ensure_schema()
+            .await
+            .expect_err("missing owner requires a write");
+        assert_eq!(error.store_fault(), Some(crate::StoreFault::ReadOnly));
+        drop(reader);
+
+        let writer = SqliteStorage::open_local(&path)
+            .await
+            .expect("writable reopen");
+        writer
+            .ensure_schema()
+            .await
+            .expect("backfill missing owner");
+        writer.ensure_schema().await.expect("idempotent backfill");
+        writer
+            .conn
+            .with_read(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT l.generation_start, l.version_start, l.version_end, l.locator_json,
+                            l.generation_uuid = n.uuid
+                     FROM node_locators l JOIN nodes n ON l.generation_uuid = n.uuid
+                     ORDER BY l.generation_start",
+                )?;
+                let rows = stmt
+                    .query_map([], |row| {
+                        Ok((
+                            row.get::<_, i64>(0)?,
+                            row.get::<_, i64>(1)?,
+                            row.get::<_, Option<i64>>(2)?,
+                            row.get::<_, Option<String>>(3)?,
+                            row.get::<_, bool>(4)?,
+                        ))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                assert_eq!(
+                    rows,
+                    vec![
+                        (1000000, 1000000, Some(2000000), None, true),
+                        (2000000, 2000000, None, None, true),
+                    ]
+                );
+                Ok(())
+            })
+            .await
+            .expect("both owner windows survive backfill");
+    }
+
+    #[tokio::test]
+    async fn ensure_schema_refuses_a_read_only_file_missing_the_locator_table() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("hylla.db");
+        let storage = SqliteStorage::open_local(&path).await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        storage
+            .conn
+            .execute_batch("DROP TABLE node_locators")
+            .await
+            .expect("missing locator table");
+        drop(storage);
+
+        let reader = SqliteStorage::open_read_only(&path)
+            .await
+            .expect("read-only");
+        let error = reader
+            .ensure_schema()
+            .await
+            .expect_err("schema repair requires a write");
+        assert_eq!(error.store_fault(), Some(crate::StoreFault::ReadOnly));
     }
 
     async fn assert_high_water_indexes(storage: &SqliteStorage) {

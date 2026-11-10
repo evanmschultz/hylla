@@ -2801,6 +2801,7 @@ mod tests {
                                 expected_prior_enrichment: None,
                                 children: std::collections::BTreeMap::new(),
                                 dependencies: std::collections::BTreeMap::new(),
+                                scc_readiness: None,
                                 dependency_kinds: None,
                             },
                         },

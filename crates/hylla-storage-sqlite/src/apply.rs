@@ -2418,9 +2418,11 @@ pub(crate) fn write_prevalidated_retained_batch(
     let outcome = write_batch_retained(
         tx,
         cs,
-        scope_kind,
-        artifact_id,
-        branch,
+        WriteScope {
+            scope_kind,
+            artifact_id,
+            branch,
+        },
         batch_version,
         true,
         retained,
@@ -2477,25 +2479,37 @@ fn write_batch(
     write_batch_retained(
         tx,
         cs,
-        scope_kind,
-        artifact_id,
-        branch,
+        WriteScope {
+            scope_kind,
+            artifact_id,
+            branch,
+        },
         batch_version,
         enforce_non_overlap,
         &[],
     )
 }
 
+#[derive(Clone, Copy)]
+struct WriteScope<'a> {
+    scope_kind: &'a str,
+    artifact_id: &'a str,
+    branch: &'a str,
+}
+
 fn write_batch_retained(
     tx: &Connection,
     cs: &ChangeSet,
-    scope_kind: &str,
-    artifact_id: &str,
-    branch: &str,
+    scope: WriteScope<'_>,
     batch_version: Option<Snapshot>,
     enforce_non_overlap: bool,
     retained: &[hylla_storage::RetainedNodeObservation],
 ) -> Result<BatchWriteOutcome, SqliteError> {
+    let WriteScope {
+        scope_kind,
+        artifact_id,
+        branch,
+    } = scope;
     let mut outcome = BatchWriteOutcome::default();
     let probes = ProbePlan::for_scope(tx, scope_kind, artifact_id, branch, enforce_non_overlap)?;
 
@@ -2504,16 +2518,7 @@ fn write_batch_retained(
     // to those nodes (WG1 / AF7(a)(b)(e)). Per-row + forward-guarded + re-add-aware
     // — see [`evict_paths`].
     if let Some(version) = batch_version {
-        let eviction = evict_paths(
-            tx,
-            cs,
-            scope_kind,
-            artifact_id,
-            branch,
-            version,
-            probes,
-            retained,
-        )?;
+        let eviction = evict_paths(tx, cs, scope, version, probes, retained)?;
         outcome.windows_closed += eviction.windows_closed;
         outcome.committed_node_closes.extend(
             eviction
@@ -2659,13 +2664,16 @@ pub(crate) const APPLY_STATEMENTS: usize = 30;
 fn evict_paths(
     tx: &Connection,
     cs: &ChangeSet,
-    scope_kind: &str,
-    artifact_id: &str,
-    branch: &str,
+    scope: WriteScope<'_>,
     version: Snapshot,
     probes: ProbePlan,
     retained: &[hylla_storage::RetainedNodeObservation],
 ) -> Result<BatchWriteOutcome, SqliteError> {
+    let WriteScope {
+        scope_kind,
+        artifact_id,
+        branch,
+    } = scope;
     let mut windows_closed = 0u64;
     // Identities the batch RE-OPENS — their prior window is `apply_node`'s to
     // close, at the identity's own new version. OUTCOME-AWARE (F-D1-2 item 2):
@@ -3967,6 +3975,7 @@ fn cas_gate(
             expected_prior_enrichment,
             children,
             dependencies,
+            scc_readiness,
             dependency_kinds,
         } => {
             // (1) TARGET: exactly one committed open row (open_cas_row raises
@@ -4016,6 +4025,161 @@ fn cas_gate(
                     detail: "prior enrichment drifted (a competing summary submit landed first)"
                         .to_string(),
                 });
+            }
+
+            {
+                let mut statement = tx.prepare_cached(
+                    "SELECT version_start FROM edges WHERE scope_kind=?1 AND artifact_id=?2
+                     AND branch=?3 AND from_id=?4 AND version_end IS NULL
+                     AND (edge_family='contains' OR (edge_family='depends_on'
+                     AND relation_kind IN (SELECT value FROM json_each(?5))))",
+                )?;
+                let verbs = serde_json::to_string(&hylla_model::DEPENDENCY_VERBS)?;
+                let mut edges = statement.query((
+                    scope_kind,
+                    artifact_id,
+                    branch,
+                    expect.node_id.as_str(),
+                    &verbs,
+                ))?;
+                while let Some(edge) = edges.next()? {
+                    reject_working_frontier(
+                        expect.node_id.as_str(),
+                        edge.get(0)?,
+                        ClobberRemedy::EnrichmentSubmit,
+                    )?;
+                }
+            }
+            {
+                let drift = || SqliteError::CasDrift {
+                    id: expect.node_id.clone(),
+                    cause: CasDriftCause::AnchorDrift,
+                    detail: "recursive readiness evidence drifted; refresh grounding".into(),
+                };
+                // Identity-only UNION keeps cycles finite; scope predicates apply
+                // to both directions, including peers with accepted prose.
+                let mut statement = tx.prepare_cached(
+                    "WITH RECURSIVE backward(id) AS (SELECT ?4 UNION
+                     SELECT e.from_id FROM edges e JOIN backward b ON e.to_id=b.id
+                     WHERE e.scope_kind=?1 AND e.artifact_id=?2 AND e.branch=?3
+                       AND e.version_end IS NULL AND (e.edge_family='contains' OR
+                       (e.edge_family='depends_on' AND e.relation_kind IN (SELECT value FROM json_each(?5))))),
+                     forward(id) AS (SELECT ?4 UNION
+                     SELECT e.to_id FROM edges e JOIN forward f ON e.from_id=f.id
+                     WHERE e.scope_kind=?1 AND e.artifact_id=?2 AND e.branch=?3
+                       AND e.to_id IN (SELECT id FROM backward)
+                       AND e.version_end IS NULL AND (e.edge_family='contains' OR
+                       (e.edge_family='depends_on' AND e.relation_kind IN (SELECT value FROM json_each(?5)))))
+                     SELECT id FROM forward"
+                )?;
+                let verbs = serde_json::to_string(&hylla_model::DEPENDENCY_VERBS)?;
+                let mut rows = statement.query((
+                    scope_kind,
+                    artifact_id,
+                    branch,
+                    expect.node_id.as_str(),
+                    &verbs,
+                ))?;
+                let mut live_members = BTreeSet::new();
+                while let Some(row) = rows.next()? {
+                    live_members.insert(crate::reads::parse_node_id(&row.get::<_, String>(0)?)?);
+                }
+                let recursive = live_members.len() > 1 || tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM edges WHERE scope_kind=?1 AND artifact_id=?2 AND branch=?3
+                     AND from_id=?4 AND to_id=?4 AND version_end IS NULL AND (edge_family='contains' OR
+                     (edge_family='depends_on' AND relation_kind IN (SELECT value FROM json_each(?5)))))",
+                    (scope_kind, artifact_id, branch, expect.node_id.as_str(), &verbs), |row| row.get::<_, bool>(0)
+                )?;
+                if recursive && scc_readiness.is_none() {
+                    return Err(drift());
+                }
+                if let Some(certificate) = scc_readiness {
+                    if live_members != certificate.members.keys().cloned().collect()
+                        || !recursive
+                        || certificate.ordering.keys().collect::<BTreeSet<_>>()
+                            != certificate.members.keys().collect()
+                    {
+                        return Err(drift());
+                    }
+                    let mut external_ids = BTreeSet::new();
+                    for id in &live_members {
+                        let mut statement = tx.prepare_cached(
+                        "SELECT to_id, version_start, edge_family, relation_kind FROM edges WHERE scope_kind=?1 AND artifact_id=?2
+                         AND branch=?3 AND from_id=?4 AND version_end IS NULL AND
+                         (edge_family='contains' OR (edge_family='depends_on' AND relation_kind IN
+                         (SELECT value FROM json_each(?5))))"
+                    )?;
+                        let mut rows = statement.query((
+                            scope_kind,
+                            artifact_id,
+                            branch,
+                            id.as_str(),
+                            &verbs,
+                        ))?;
+                        let mut exits = BTreeSet::new();
+                        let mut topology = BTreeSet::new();
+                        while let Some(row) = rows.next()? {
+                            let start: i64 = row.get(1)?;
+                            if Snapshot::new(start).is_working() {
+                                return Err(drift());
+                            }
+                            let to = crate::reads::parse_node_id(&row.get::<_, String>(0)?)?;
+                            if !live_members.contains(&to) {
+                                external_ids.insert(to.clone());
+                            }
+                            topology.insert((
+                                to.clone(),
+                                row.get::<_, String>(2)?,
+                                row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                                start,
+                            ));
+                            exits.insert(to);
+                        }
+                        if certificate.ordering.get(id) != Some(&exits)
+                            || certificate.topology.get(id) != Some(&topology)
+                        {
+                            return Err(drift());
+                        }
+                    }
+                    if external_ids != certificate.external.keys().cloned().collect() {
+                        return Err(drift());
+                    }
+                    for (id, evidence) in certificate
+                        .members
+                        .iter()
+                        .chain(certificate.external.iter())
+                    {
+                        let row = open_cas_row(tx, scope_kind, artifact_id, branch, id)?;
+                        let anchor = &evidence.anchor;
+                        if Snapshot::new(row.version_start).is_working()
+                            || row.version_start != anchor.expected_version_start.value()
+                            || row.kind != evidence.kind
+                            || row.content_fingerprint()? != anchor.expected_content_hash
+                            || row.enrichment()? != anchor.expected_prior_enrichment
+                        {
+                            return Err(drift());
+                        }
+                        if certificate.external.contains_key(id) && anchor.requires_summary {
+                            if !anchor.expected_prior_enrichment.as_ref().is_some_and(|e| {
+                                e.status == EnrichmentStatus::Enriched
+                                    && !e.summary.trim().is_empty()
+                            }) {
+                                return Err(drift());
+                            }
+                            let due: bool = tx.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM summary_replacements_due d JOIN nodes n
+                             ON n.scope_kind=d.scope_kind AND n.artifact_id=d.artifact_id AND n.branch=d.branch
+                             AND n.node_id=d.node_id AND n.version_start=d.version_start AND n.uuid=d.generation_uuid
+                             WHERE d.scope_kind=?1 AND d.artifact_id=?2 AND d.branch=?3 AND d.node_id=?4
+                             AND n.version_end IS NULL)",
+                            (scope_kind, artifact_id, branch, id.as_str()), |row| row.get(0)
+                        )?;
+                            if due {
+                                return Err(drift());
+                            }
+                        }
+                    }
+                }
             }
 
             // (2) FRONTIER: the exact live containment children, read in THIS
@@ -4120,7 +4284,7 @@ fn cas_gate(
 
             // (3) Each anchored child still exactly as the summary was grounded.
             for (child_id, anchor) in children.iter().chain(dependencies.iter()) {
-                if dependencies.contains_key(child_id)
+                let missing_dependency_summary = dependencies.contains_key(child_id)
                     && anchor.requires_summary
                     && !anchor
                         .expected_prior_enrichment
@@ -4128,14 +4292,7 @@ fn cas_gate(
                         .is_some_and(|summary| {
                             summary.status == EnrichmentStatus::Enriched
                                 && !summary.summary.trim().is_empty()
-                        })
-                {
-                    return Err(SqliteError::CasDrift {
-                        id: child_id.clone(),
-                        cause: CasDriftCause::AnchorDrift,
-                        detail: "eligible dependency has no accepted summary grounding".into(),
-                    });
-                }
+                        });
                 let child = open_cas_row(tx, scope_kind, artifact_id, branch, child_id)?;
                 reject_working_clobber(
                     child_id.as_str(),
@@ -4201,29 +4358,28 @@ fn cas_gate(
                     ),
                     |row| row.get(0),
                 )?;
-                let accepted_scc_predecessor = if replacement_due
-                    && dependencies.contains_key(child_id)
+                // Fresh SCC peers have no prose yet; their exact anchors still apply.
+                let same_scc = dependencies.contains_key(child_id)
+                    && !children.contains_key(child_id)
+                    && scc_readiness
+                        .as_ref()
+                        .is_some_and(|certificate| certificate.members.contains_key(child_id));
+                if missing_dependency_summary && !same_scc {
+                    return Err(SqliteError::CasDrift {
+                        id: child_id.clone(),
+                        cause: CasDriftCause::AnchorDrift,
+                        detail: "eligible dependency has no accepted summary grounding".into(),
+                    });
+                }
+                let accepted_scc_predecessor = same_scc
                     && anchor
                         .expected_prior_enrichment
                         .as_ref()
-                        .is_some_and(|summary| summary.status == EnrichmentStatus::Enriched)
+                        .is_some_and(|summary| summary.status == EnrichmentStatus::Enriched);
+                if replacement_due
+                    && !accepted_scc_predecessor
+                    && (children.contains_key(child_id) || anchor.requires_summary)
                 {
-                    tx.query_row(
-                        "WITH RECURSIVE reachable(id) AS (SELECT ?4 UNION \
-                         SELECT edge.to_id FROM edges edge JOIN reachable ON edge.from_id=reachable.id \
-                         WHERE edge.scope_kind=?1 AND edge.artifact_id=?2 AND edge.branch=?3 \
-                           AND edge.version_end IS NULL AND (edge.version_start < ?6 OR edge.version_start % ?6=0) \
-                           AND (edge.edge_family='contains' OR (edge.edge_family='depends_on' \
-                             AND edge.relation_kind IN (SELECT value FROM json_each(?7))))) \
-                         SELECT EXISTS(SELECT 1 FROM reachable WHERE id=?5)",
-                        (scope_kind, artifact_id, branch, child_id.as_str(), expect.node_id.as_str(),
-                            Snapshot::SCALE, serde_json::to_string(&hylla_model::DEPENDENCY_VERBS)?),
-                        |row| row.get::<_, bool>(0),
-                    )?
-                } else {
-                    false
-                };
-                if replacement_due && !accepted_scc_predecessor {
                     return Err(SqliteError::CasDrift {
                         id: child_id.clone(),
                         cause: CasDriftCause::AnchorDrift,
@@ -9204,6 +9360,7 @@ mod tests {
                         expected_prior_enrichment: None,
                         children: BTreeMap::new(),
                         dependencies: BTreeMap::new(),
+                        scc_readiness: None,
                         dependency_kinds: None,
                     },
                 },
@@ -10897,6 +11054,7 @@ mod tests {
                 expected_prior_enrichment: prior,
                 children,
                 dependencies: BTreeMap::new(),
+                scc_readiness: None,
                 dependency_kinds: None,
             },
         }

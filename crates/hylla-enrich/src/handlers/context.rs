@@ -59,6 +59,22 @@ pub trait EnrichmentStore: Send + Sync {
     /// Reads one node by id within `scope` at HEAD.
     async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, Self::Error>;
 
+    /// Exact committed point reads must be supplied by the real adapter.
+    fn get_node_at<'a>(
+        &'a self,
+        scope: &'a Scope,
+        id: &'a NodeId,
+        at: Snapshot,
+    ) -> Option<BoxFuture<'a, Result<Node, Self::Error>>> {
+        let _ = (scope, id, at);
+        None
+    }
+
+    /// Distinguishes absence from transport or storage failure without text matching.
+    fn node_missing(_error: &Self::Error) -> bool {
+        false
+    }
+
     /// Streams every node matching `q`, cursor-drained — the default,
     /// unbounded read shape.
     fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, Self::Error>>;
@@ -92,6 +108,9 @@ pub enum HandlerError<E>
 where
     E: std::error::Error + Send + Sync + 'static,
 {
+    /// The adapter cannot provide exact graph-local evidence.
+    #[error("enrichment adapter requires committed point reads")]
+    PointReadUnsupported,
     /// Grounding requires one graph instant, not a range of generations.
     #[error("enrichment requires an exact snapshot pin")]
     ExactSnapshotRequired,
@@ -118,13 +137,8 @@ where
     /// be decided — refused, never defaulted.
     #[error(transparent)]
     Eligibility(#[from] EligibilityError),
-    /// A snapshot-bounded point read ([`read_node_at`]) found no COMMITTED row
-    /// for `id` at the pin. Distinct from [`HandlerError::Store`]'s
-    /// adapter-typed not-found: `read_node_at` drains the port's `nodes` stream
-    /// (which yields nothing rather than erroring on a miss), so a miss must be
-    /// minted here — a node not yet minted at the pin, on another branch, or
-    /// only present as an in-flight working row is correctly invisible
-    /// (pin-N-cannot-see-N+1 / branch isolation), never a zero-value node.
+    /// A pinned point read found no committed row in this scope and branch.
+    /// Missing evidence cannot become an empty grounding success.
     #[error("node `{id}` not found at the pinned snapshot")]
     NotFound {
         /// The id that resolved to nothing at the pin.
@@ -252,66 +266,176 @@ async fn frontier_deps_bounded<S: EnrichmentStore>(
     Ok(deps)
 }
 
-async fn dependency_reaches<S: EnrichmentStore>(
+pub(super) async fn scc_readiness<S: EnrichmentStore>(
     store: &S,
+    policy: &dyn EligibilityPolicy,
     scope: &Scope,
-    from: &NodeId,
-    target: &NodeId,
-    at: SnapshotPredicate,
-) -> Result<bool, HandlerError<S::Error>> {
-    let mut pending = vec![from.clone()];
-    let mut visited = std::collections::HashSet::new();
+    target: &Node,
+    at: Option<SnapshotPredicate>,
+) -> Result<Option<hylla_storage::traits::EnrichmentSccReadiness>, HandlerError<S::Error>> {
+    use hylla_storage::traits::{EnrichmentChildAnchor, EnrichmentSccNode, EnrichmentSccReadiness};
+    use std::collections::{BTreeMap, BTreeSet};
+    let snapshot = match at {
+        Some(SnapshotPredicate::At(snapshot)) => snapshot,
+        None => Snapshot::new(i64::MAX),
+        _ => return Err(HandlerError::ExactSnapshotRequired),
+    };
+    // Reverse reachability is graph-local too: unrelated downstream subgraphs
+    // need neither payload reads nor repeated searches for each direct peer.
+    let mut members = BTreeSet::new();
+    let mut pending = vec![target.core.id.clone()];
     while let Some(id) = pending.pop() {
-        if id == *target {
-            return Ok(true);
+        if !members.insert(id.clone()) {
+            continue;
         }
-        if !visited.insert(id.clone()) {
+        let mut incoming = store.edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            to: Some(id),
+            snapshot: at,
+            ..Default::default()
+        });
+        while let Some(edge) = incoming.next().await {
+            let edge = edge.map_err(HandlerError::Store)?;
+            if is_containment_edge(&edge) || is_dependency_edge(&edge) {
+                pending.push(edge.from);
+            }
+        }
+    }
+    let ancestors = members;
+    let mut members = BTreeSet::new();
+    let mut ordering = BTreeMap::new();
+    let mut topology = BTreeMap::new();
+    let mut pending = vec![target.core.id.clone()];
+    while let Some(id) = pending.pop() {
+        if !members.insert(id.clone()) {
             continue;
         }
         let mut edges = store.edges(EdgeQuery {
             scope: Some(scope.clone()),
-            from: Some(id),
-            snapshot: Some(at),
+            from: Some(id.clone()),
+            snapshot: at,
             ..Default::default()
         });
+        let mut exits = BTreeSet::new();
+        let mut edge_anchors = BTreeSet::new();
         while let Some(edge) = edges.next().await {
             let edge = edge.map_err(HandlerError::Store)?;
             if is_containment_edge(&edge) || is_dependency_edge(&edge) {
-                pending.push(edge.to);
+                let family = if is_containment_edge(&edge) {
+                    "contains"
+                } else {
+                    "depends_on"
+                };
+                edge_anchors.insert((
+                    edge.to.clone(),
+                    family.to_string(),
+                    edge.relation_kind
+                        .as_ref()
+                        .map_or_else(String::new, ToString::to_string),
+                    edge.version.version_start.value(),
+                ));
+                exits.insert(edge.to);
             }
         }
+        pending.extend(exits.iter().filter(|id| ancestors.contains(*id)).cloned());
+        topology.insert(id.clone(), edge_anchors);
+        ordering.insert(id, exits);
     }
-    Ok(false)
+    if members.len() == 1 && !ordering[&target.core.id].contains(&target.core.id) {
+        return Ok(None);
+    }
+    let external_ids: BTreeSet<_> = ordering
+        .values()
+        .flatten()
+        .filter(|id| !members.contains(*id))
+        .cloned()
+        .collect();
+    let mut member_anchors = BTreeMap::new();
+    let mut external = BTreeMap::new();
+    for id in members.iter().chain(external_ids.iter()) {
+        let node = if *id == target.core.id {
+            target.clone()
+        } else if let Some(pin) = at {
+            read_node_at(store, scope, id, pin).await?
+        } else {
+            store
+                .get_node(scope, id)
+                .await
+                .map_err(HandlerError::Store)?
+        };
+        if node.version.version_start.is_working() {
+            return Err(HandlerError::NotFound { id: id.clone() });
+        }
+        let requires_summary = matches!(policy.classify(&node.core)?, Eligibility::Summarizable);
+        if external_ids.contains(id) && requires_summary {
+            if !node.enrichment.as_ref().is_some_and(|e| {
+                e.status == EnrichmentStatus::Enriched && !e.summary.trim().is_empty()
+            }) {
+                return Err(HandlerError::DependencySummaryMissing { id: id.clone() });
+            }
+            if store
+                .summary_replacement_due(scope, id, node.version.version_start, snapshot)
+                .await
+                .map_err(HandlerError::Store)?
+            {
+                return Err(HandlerError::SummaryReplacementPending { id: id.clone() });
+            }
+        }
+        let evidence = EnrichmentSccNode {
+            kind: node.core.kind.to_string(),
+            anchor: EnrichmentChildAnchor {
+                expected_version_start: node.version.version_start,
+                expected_content_hash: node.core.content_fingerprint(),
+                expected_prior_enrichment: node.enrichment,
+                requires_summary,
+            },
+        };
+        if members.contains(id) {
+            member_anchors.insert(id.clone(), evidence);
+        } else {
+            external.insert(id.clone(), evidence);
+        }
+    }
+    Ok(Some(EnrichmentSccReadiness {
+        members: member_anchors,
+        ordering,
+        topology,
+        external,
+    }))
 }
 
-/// Snapshot-bounded point read of ONE node — the `hylla-enrich` analogue of the
-/// MCP `read_node_at` (`hylla_mcp::tools::search::read_node_at`): drains the
-/// port's snapshot-honoring `nodes` stream under `at` + bound `scope`, matches
-/// `id`, and SKIPS working-band rows (`version_start.is_working()`), so a
-/// bounded read never surfaces another session's in-flight keystrokes even
-/// where an open working window straddles the pin. Why a stream+filter, not an
-/// indexed point read: the port exposes NO id filter on the snapshot-honoring
-/// `nodes` stream AND NO snapshot arg on `get_node` (HEAD-only), so this is the
-/// only way to read the row whose window contains a PINNED snapshot.
-/// [`HandlerError::NotFound`] when nothing matches.
+/// A committed point read prevents dependency grounding from scanning unrelated
+/// payloads. An adapter without this capability refuses rather than falling back
+/// to a whole-scope stream.
 pub async fn read_node_at<S: EnrichmentStore>(
     store: &S,
     scope: &Scope,
     id: &NodeId,
     at: SnapshotPredicate,
 ) -> Result<Node, HandlerError<S::Error>> {
-    let mut stream = store.nodes(NodeQuery {
-        scope: Some(scope.clone()),
-        snapshot: Some(at),
-        ..Default::default()
-    });
-    while let Some(node) = stream.next().await {
-        let node = node.map_err(HandlerError::Store)?;
-        if &node.core.id == id && !node.version.version_start.is_working() {
-            return Ok(node);
-        }
+    let SnapshotPredicate::At(snapshot) = at else {
+        return Err(HandlerError::ExactSnapshotRequired);
+    };
+    let node = store
+        .get_node_at(scope, id, snapshot)
+        .ok_or(HandlerError::PointReadUnsupported)?
+        .await
+        .map_err(|error| {
+            if S::node_missing(&error) {
+                HandlerError::NotFound { id: id.clone() }
+            } else {
+                HandlerError::Store(error)
+            }
+        })?;
+    if node.core.id != *id
+        || node.core.scope != *scope
+        || node.version.version_start.is_working()
+        || node.version.version_start > snapshot
+        || node.version.version_end.is_some_and(|end| end <= snapshot)
+    {
+        return Err(HandlerError::NotFound { id: id.clone() });
     }
-    Err(HandlerError::NotFound { id: id.clone() })
+    Ok(node)
 }
 
 /// One containment child's identity, kind, eligibility classification, and
@@ -539,6 +663,8 @@ pub struct EnrichmentContext {
     /// anchor a submit compares against; a container stores none, so its
     /// grounding is reassembled from its own pieces here.
     pub own_content: Option<String>,
+    /// Transactional recursive readiness, never flattened into agent prose.
+    pub scc_readiness: Option<hylla_storage::traits::EnrichmentSccReadiness>,
 }
 
 /// Store-backed logic for `hylla_enrichment_context`: read `node_id` plus its
@@ -622,6 +748,11 @@ pub async fn enrichment_context_from_pinned_target<S: EnrichmentStore>(
     let SnapshotPredicate::At(snapshot) = at else {
         return Err(HandlerError::ExactSnapshotRequired);
     };
+    let scc_readiness = if deps.depends_on.is_empty() && deps.contains.is_empty() {
+        None
+    } else {
+        scc_readiness(store, policy, scope, &node, Some(at)).await?
+    };
     let mut dependencies = Vec::new();
     for id in &deps.depends_on {
         let dependency = read_node_at(store, scope, id, at).await?;
@@ -633,25 +764,33 @@ pub async fn enrichment_context_from_pinned_target<S: EnrichmentStore>(
         {
             continue;
         }
-        if matches!(
+        let missing_summary = matches!(
             policy.classify(&dependency.core)?,
             Eligibility::Summarizable
         ) && !dependency.enrichment.as_ref().is_some_and(|summary| {
             summary.status == hylla_model::EnrichmentStatus::Enriched
                 && !summary.summary.trim().is_empty()
-        }) {
-            return Err(HandlerError::DependencySummaryMissing { id: id.clone() });
-        }
-        let pending = store
+        });
+        let pending = matches!(
+            policy.classify(&dependency.core)?,
+            Eligibility::Summarizable
+        ) && store
             .summary_replacement_due(scope, id, dependency.version.version_start, snapshot)
             .await
             .map_err(HandlerError::Store)?;
+        // An SCC must admit its first summary without inventing peer prose.
+        let same_scc = scc_readiness
+            .as_ref()
+            .is_some_and(|scc| scc.members.contains_key(id));
+        if missing_summary && !same_scc {
+            return Err(HandlerError::DependencySummaryMissing { id: id.clone() });
+        }
         let accepted_predecessor = pending
             && dependency
                 .enrichment
                 .as_ref()
                 .is_some_and(|summary| summary.status == hylla_model::EnrichmentStatus::Enriched)
-            && dependency_reaches(store, scope, id, &node.core.id, at).await?;
+            && same_scc;
         if pending && !accepted_predecessor {
             return Err(HandlerError::SummaryReplacementPending { id: id.clone() });
         }
@@ -665,6 +804,7 @@ pub async fn enrichment_context_from_pinned_target<S: EnrichmentStore>(
         children,
         dependencies,
         own_content,
+        scc_readiness,
     })
 }
 
@@ -691,8 +831,24 @@ mod tests {
     impl EnrichmentStore for SqliteStorage {
         type Error = hylla_storage_sqlite::SqliteError;
 
+        fn node_missing(error: &Self::Error) -> bool {
+            matches!(
+                error,
+                hylla_storage_sqlite::SqliteError::NodeNotFound { .. }
+            )
+        }
+
         async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, Self::Error> {
             SqliteStorage::get_node(self, scope, id).await
+        }
+
+        fn get_node_at<'a>(
+            &'a self,
+            scope: &'a Scope,
+            id: &'a NodeId,
+            at: Snapshot,
+        ) -> Option<BoxFuture<'a, Result<Node, Self::Error>>> {
+            Some(Box::pin(SqliteStorage::get_node_at(self, scope, id, at)))
         }
 
         fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, Self::Error>> {
@@ -759,8 +915,30 @@ mod tests {
     impl EnrichmentStore for ReadRecorder {
         type Error = hylla_storage_sqlite::SqliteError;
 
+        fn node_missing(error: &Self::Error) -> bool {
+            matches!(
+                error,
+                hylla_storage_sqlite::SqliteError::NodeNotFound { .. }
+            )
+        }
+
         async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, Self::Error> {
             SqliteStorage::get_node(&self.inner, scope, id).await
+        }
+
+        fn get_node_at<'a>(
+            &'a self,
+            scope: &'a Scope,
+            id: &'a NodeId,
+            at: Snapshot,
+        ) -> Option<BoxFuture<'a, Result<Node, Self::Error>>> {
+            self.node_queries.fetch_add(1, Ordering::SeqCst);
+            Some(Box::pin(SqliteStorage::get_node_at(
+                &self.inner,
+                scope,
+                id,
+                at,
+            )))
         }
 
         fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, Self::Error>> {
@@ -1061,7 +1239,7 @@ mod tests {
 
         assert_eq!(ctx.node.core.id, parent.core.id);
         assert_eq!(recorder.node_queries.load(Ordering::SeqCst), 1);
-        assert_eq!(recorder.edge_queries.load(Ordering::SeqCst), 1);
+        assert_eq!(recorder.edge_queries.load(Ordering::SeqCst), 3);
     }
 
     /// A bookkeeping target's typed refusal takes precedence over a dangling

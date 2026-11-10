@@ -487,6 +487,8 @@ pub enum CasIntent {
         /// Direct dependency summaries actually supplied as grounding. These
         /// anchors are separate from the containment frontier.
         dependencies: BTreeMap<NodeId, EnrichmentChildAnchor>,
+        /// Recursive readiness evidence, separate from direct agent grounding.
+        scc_readiness: Option<EnrichmentSccReadiness>,
         /// Kind visibility used to select dependency grounding; absent means unrestricted.
         dependency_kinds: Option<(
             Option<std::collections::BTreeSet<String>>,
@@ -536,6 +538,28 @@ pub struct EnrichmentChildAnchor {
     pub expected_prior_enrichment: Option<Enrichment>,
     /// Declared eligibility requires accepted prose when used as dependency grounding.
     pub requires_summary: bool,
+}
+
+/// Policy-classified evidence for recursive readiness, not agent prose.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnrichmentSccReadiness {
+    /// Every member, including enriched and policy-ineligible members.
+    pub members: BTreeMap<NodeId, EnrichmentSccNode>,
+    /// All ordering exits of each member, including internal edges.
+    pub ordering: BTreeMap<NodeId, std::collections::BTreeSet<NodeId>>,
+    /// Exact ordering edge identity and generation for every member.
+    pub topology: BTreeMap<NodeId, std::collections::BTreeSet<(NodeId, String, String, i64)>>,
+    /// Every target outside the component reached by a member's ordering edge.
+    pub external: BTreeMap<NodeId, EnrichmentSccNode>,
+}
+
+/// An exact row plus the policy decision made by the enrichment authority.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnrichmentSccNode {
+    /// Kind identity prevents a policy classification from surviving a kind edit.
+    pub kind: String,
+    /// Exact row and declared summary requirement.
+    pub anchor: EnrichmentChildAnchor,
 }
 
 /// The corpus-scope sense an artifact-scoped [`CasIntent::ConceptMutation`]
@@ -4051,6 +4075,7 @@ mod tests {
                             expected_prior_enrichment: None,
                             children: BTreeMap::new(),
                             dependencies: BTreeMap::new(),
+                            scc_readiness: None,
                             dependency_kinds: None,
                         },
                     },

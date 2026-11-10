@@ -218,6 +218,7 @@ pub async fn submit_summary<S: EnrichmentSubmitStore>(
                     expected_prior_enrichment,
                     children,
                     dependencies,
+                    scc_readiness: context.scc_readiness,
                     dependency_kinds: store.dependency_kinds(),
                 },
             },
@@ -274,6 +275,7 @@ async fn submit_one<S: EnrichmentSubmitStore>(
         &dependency_ids.into_iter().collect::<Vec<_>>(),
     )
     .await?;
+    let scc_readiness = super::context::scc_readiness(store, policy, scope, &node, None).await?;
     submit_summary(
         store,
         embedder,
@@ -286,6 +288,7 @@ async fn submit_one<S: EnrichmentSubmitStore>(
             // Grounding text is for the agent writing a summary; the write
             // path reads none of it.
             own_content: None,
+            scc_readiness,
         },
         item,
     )

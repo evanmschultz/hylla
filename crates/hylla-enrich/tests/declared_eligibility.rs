@@ -65,6 +65,15 @@ impl EnrichmentStore for RealStore {
         Storage::get_node(&self.0, scope, id).await
     }
 
+    fn get_node_at<'a>(
+        &'a self,
+        scope: &'a Scope,
+        id: &'a NodeId,
+        at: hylla_model::Snapshot,
+    ) -> Option<futures::future::BoxFuture<'a, Result<Node, Self::Error>>> {
+        Some(Box::pin(Storage::get_node_at(&self.0, scope, id, at)))
+    }
+
     fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
         Storage::nodes(&self.0, q)
     }

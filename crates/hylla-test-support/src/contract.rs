@@ -1407,6 +1407,7 @@ impl EnrichmentFixture {
                 expected_prior_enrichment: prior,
                 children,
                 dependencies: BTreeMap::new(),
+                scc_readiness: None,
                 dependency_kinds: None,
             },
         }
@@ -1842,6 +1843,7 @@ where
                     expected_prior_enrichment: None,
                     children: BTreeMap::new(),
                     dependencies: BTreeMap::new(),
+                    scc_readiness: None,
                     dependency_kinds: None,
                 },
             },
@@ -2200,6 +2202,7 @@ async fn enrichment_submit_working_stamped_payload_is_a_clobber_casdrift_through
                     expected_prior_enrichment: None,
                     children: BTreeMap::new(),
                     dependencies: BTreeMap::new(),
+                    scc_readiness: None,
                     dependency_kinds: None,
                 },
             },
