@@ -300,9 +300,9 @@ pub struct UnservedLayout {
     /// The markers declared for the language.
     pub root_markers: Vec<String>,
     /// Whether the source is a committed tree, whose UNTRACKED files the
-    /// server never sees. Load-bearing for C and C++: `compile_commands.json`
-    /// is generated into an ignored build directory by convention, so a
-    /// checkout that looks served is not, and only the message can say so.
+    /// server never sees. A marker that is generated or ignored makes a
+    /// checkout look served when the branch is not, and only the message can
+    /// say so.
     pub committed_tree_only: bool,
 }
 
@@ -329,9 +329,8 @@ impl UnservedLayout {
         if self.committed_tree_only {
             f.write_str(
                 ". This ingest reads the declared branch, so an UNCOMMITTED or ignored marker \
-                 does not count — a generated `compile_commands.json` under an ignored build \
-                 directory is the common case. Commit a marker, or ingest the directory instead \
-                 of the branch",
+                 does not count, and neither does one a build generates. Commit a marker, or \
+                 ingest the directory instead of the branch",
             )?;
         }
         if paste {
@@ -846,25 +845,25 @@ mod tests {
     /// its extensions, a file, the declared code languages and the fix.
     #[test]
     fn an_undeclared_language_refuses_naming_the_supported_set() {
-        let found = paths(&["src/b.h", "src/a.c", "App.cs", "lib.rs", "README.md"]);
-        let languages = ["c", "c", "csharp", "rust", "markdown"];
+        let found = paths(&["src/b.pyi", "src/a.py", "app.ts", "lib.rs", "README.md"]);
+        let languages = ["python", "python", "typescript", "rust", "markdown"];
         let refusal = UnsupportedLanguage::from_files(
             languages.iter().copied().zip(found.iter()),
             &declared_languages(),
         )
-        .expect("c and csharp are undeclared");
+        .expect("python and typescript are undeclared");
         assert_eq!(
             refusal.to_string(),
             "Hylla does not ingest 3 files: not a supported code language. Nothing was ingested.\n\
-             - c (.c, .h): 2 files, e.g. src/a.c.\n\
-             - csharp (.cs): 1 file, e.g. App.cs.\n\
+             - python (.py, .pyi): 2 files, e.g. src/a.py.\n\
+             - typescript (.ts): 1 file, e.g. app.ts.\n\
              Supported code languages: go, rust.\n\
-             Add `*.c`, `*.h`, `*.cs` to this call's ignore list, or declare the language's \
+             Add `*.py`, `*.pyi`, `*.ts` to this call's ignore list, or declare the language's \
              unit rules and server.\n\
-             Ready to paste: --ignore '*.c' --ignore '*.h' --ignore '*.cs'"
+             Ready to paste: --ignore '*.py' --ignore '*.pyi' --ignore '*.ts'"
         );
         let json = serde_json::to_value(&refusal).expect("serializes");
-        assert_eq!(json["languages"][0]["files"][1], "src/b.h", "{json}");
+        assert_eq!(json["languages"][0]["files"][1], "src/b.pyi", "{json}");
         assert_eq!(json["supported"][1], "rust", "{json}");
     }
 
@@ -886,8 +885,8 @@ mod tests {
     /// config pass it.
     #[test]
     fn an_empty_declaration_refuses_every_code_file() {
-        let found = paths(&["lib.rs", "a.c", "README.md", "cfg.yaml", "data.json"]);
-        let languages = ["rust", "c", "markdown", "yaml", "json"];
+        let found = paths(&["lib.rs", "a.go", "README.md", "cfg.yaml", "data.json"]);
+        let languages = ["rust", "go", "markdown", "yaml", "json"];
         let refusal = UnsupportedLanguage::from_files(
             languages.iter().copied().zip(found.iter()),
             &crate::lsp::detect::LanguageServers::default(),
@@ -898,7 +897,7 @@ mod tests {
             .iter()
             .map(|l| l.language.as_str())
             .collect();
-        assert_eq!(named, ["c", "rust"]);
+        assert_eq!(named, ["go", "rust"]);
         assert!(refusal.supported.is_empty(), "{refusal:?}");
         let message = refusal.to_string();
         for part in [
@@ -946,8 +945,9 @@ mod tests {
     #[test]
     fn every_refusal_of_a_walk_is_reported_with_one_paste_line() {
         let unparseable = Unparseable::from_files(&paths(&["a.jl", "LICENSE"]), &[]);
-        let c_file = Utf8PathBuf::from("src/a.c");
-        let unsupported = UnsupportedLanguage::from_files([("c", &c_file)], &declared_languages());
+        let py_file = Utf8PathBuf::from("src/a.py");
+        let unsupported =
+            UnsupportedLanguage::from_files([("python", &py_file)], &declared_languages());
         let unserved = vec![UnservedLayout {
             language: "rust".into(),
             files: paths(&["tools/y.rs", "tools/z.rs"]),
@@ -966,7 +966,7 @@ mod tests {
         assert_eq!(text.matches("Ready to paste:").count(), 1, "{text}");
         assert!(
             text.ends_with(
-                "Ready to paste: --ignore '*.jl' --ignore 'LICENSE' --ignore '*.c' --ignore \
+                "Ready to paste: --ignore '*.jl' --ignore 'LICENSE' --ignore '*.py' --ignore \
                  'tools/y.rs' --ignore 'tools/z.rs'"
             ),
             "{text}"

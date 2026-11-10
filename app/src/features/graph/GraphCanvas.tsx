@@ -169,6 +169,8 @@ export interface GraphCanvasProps {
   /** Selected-node fold action; the canvas renders its md+ control only. */
   selectedFold: SelectedFoldControl;
   onReady: () => void;
+  /** The fixture preview keeps ancillary panels closed without changing product defaults. */
+  inspectionComparison?: boolean;
 }
 
 function loadProjection(cosmos: Graph, input: CosmosInput): void {
@@ -268,7 +270,16 @@ export function GraphCanvas({
   fold,
   selectedFold,
   onReady,
+  inspectionComparison = false,
 }: GraphCanvasProps): React.ReactElement {
+  const comparison =
+    inspectionComparison &&
+    import.meta.env.VITE_GRAPH_INSPECTION_COMPARISON === "true";
+  const [comparisonPanels, setComparisonPanels] = useState({
+    search: false,
+    concepts: false,
+    hud: false,
+  });
   const hostRef = useRef<HTMLDivElement>(null);
   const cosmosRef = useRef<Graph | null>(null);
   const inputRef = useRef<CosmosInput | null>(null);
@@ -427,7 +438,8 @@ export function GraphCanvas({
       if (cosmos?.isReady) {
         cosmos.stop();
         cosmos.setConfigPartial({ enableSimulation: false });
-        cosmos.fitView(FIT_DURATION_MS, FIT_PADDING);
+        // Both preview inspectors leave the same central chain visible.
+        cosmos.fitView(FIT_DURATION_MS, comparison ? 0.36 : FIT_PADDING);
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -443,7 +455,7 @@ export function GraphCanvas({
       pendingReadyRef.current = null;
       announce?.();
     }
-  }, []);
+  }, [comparison]);
   settleLayoutRef.current = settleLayout;
 
   /** Reheats the force layout from wherever the points currently sit. */
@@ -877,6 +889,22 @@ export function GraphCanvas({
   }, []);
 
   useEffect(() => {
+    if (import.meta.env.VITE_GRAPH_INSPECTION_COMPARISON !== "true") return;
+    const target = window as Window & {
+      __hyllaInspectionCamera?: () => CameraState | null;
+    };
+    const observe = () =>
+      projectionReadyRef.current && settledRef.current
+        ? { ...cameraRef.current }
+        : null;
+    target.__hyllaInspectionCamera = observe;
+    return () => {
+      if (target.__hyllaInspectionCamera === observe)
+        delete target.__hyllaInspectionCamera;
+    };
+  }, []);
+
+  useEffect(() => {
     if (!import.meta.env.DEV) return;
     const target = window as CosmosWindow;
     const seam: HyllaCosmosSeam = {
@@ -1200,7 +1228,36 @@ export function GraphCanvas({
           </span>
         ))}
       </div>
-      <SearchPane focusNode={focusNode} />
+      {comparison && (
+        <fieldset
+          className="absolute left-3 top-3 z-20 flex min-w-0 gap-2"
+          aria-label="Graph panels"
+        >
+          {(["search", "concepts", "hud"] as const).map((panel) => (
+            <button
+              key={panel}
+              type="button"
+              aria-expanded={comparisonPanels[panel]}
+              className="min-h-11 rounded-sm border border-border bg-background px-3 text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              onClick={() =>
+                setComparisonPanels((current) => ({
+                  ...current,
+                  [panel]: !current[panel],
+                }))
+              }
+            >
+              {panel === "search"
+                ? "Search"
+                : panel === "concepts"
+                  ? "Concepts"
+                  : "HUD"}
+            </button>
+          ))}
+        </fieldset>
+      )}
+      {(!comparison || comparisonPanels.search) && (
+        <SearchPane focusNode={focusNode} />
+      )}
       {/* Below `sm` the concept pane and the HUD column share one width, so
           they share ONE flex column: the HUD keeps its height, the pane gets
           what is left, and the gap between them is layout, not arithmetic.
@@ -1209,171 +1266,185 @@ export function GraphCanvas({
           From `sm` the column dissolves (`contents`) and each child anchors
           on its own, in corners that never meet. */}
       <div className="pointer-events-none absolute inset-x-3 bottom-16 top-28 z-10 flex flex-col gap-2 sm:contents">
-        <ConceptPane focusNode={focusNode} />
+        {(!comparison || comparisonPanels.concepts) && (
+          <ConceptPane focusNode={focusNode} />
+        )}
         {/* Bottom-left: the top-left corner belongs to the artifact picker,
             which is `fixed z-40` and silently covers this whole stack. The
             stack is bottom-anchored and grows UP, so this offset is a HEADROOM
             BUDGET, not a margin: every pixel buys a row before the TOP row
             vanishes behind the picker, and the ingest bar below is its floor.
             At 1280x800 the budget is spent — a new row here costs an old one. */}
-        <div className="pointer-events-none mt-auto flex max-w-[15rem] shrink-0 flex-col gap-1 self-start text-small sm:absolute sm:bottom-16 sm:left-3 sm:z-10">
-          {/* ONE box for status AND its disclosure: a second box in this column
+        {(!comparison || comparisonPanels.hud) && (
+          <div className="pointer-events-none mt-auto flex max-w-[15rem] shrink-0 flex-col gap-1 self-start text-small sm:absolute sm:bottom-16 sm:left-3 sm:z-10">
+            {/* ONE box for status AND its disclosure: a second box in this column
             costs its own border, padding and gap out of the budget above, and
             what it pushes out of sight is `rendered` — the number `not drawn`
             is read against. */}
-          <div
-            className="rounded-md border bg-background/90 px-3 py-2 text-foreground shadow-sm backdrop-blur"
-            data-testid="graph-hud"
-          >
-            {/* `role="status"` carries an implicit `aria-atomic="true"`, so the
+            <div
+              className="rounded-md border bg-background/90 px-3 py-2 text-foreground shadow-sm backdrop-blur"
+              data-testid="graph-hud"
+            >
+              {/* `role="status"` carries an implicit `aria-atomic="true"`, so the
               WHOLE region is re-announced on any change. The disclosure sits
               OUTSIDE it: opening one must not re-read every count. */}
-            <div role="status" aria-label="Graph status">
-              <p data-testid="graph-rendered-count">rendered: {input.total}</p>
-              <p data-testid="graph-visible-count">
-                visible: {input.visibleCount}
-              </p>
-              <p data-testid="graph-folded-count">folded: {fold.foldedCount}</p>
-              <p data-testid="graph-hidden-count">
-                hidden: {input.hiddenCount}
-              </p>
-              {/* NOT the `hidden` line above: that one counts nodes this view HAS
+              <div role="status" aria-label="Graph status">
+                <p data-testid="graph-rendered-count">
+                  rendered: {input.total}
+                </p>
+                <p data-testid="graph-visible-count">
+                  visible: {input.visibleCount}
+                </p>
+                <p data-testid="graph-folded-count">
+                  folded: {fold.foldedCount}
+                </p>
+                <p data-testid="graph-hidden-count">
+                  hidden: {input.hiddenCount}
+                </p>
+                {/* NOT the `hidden` line above: that one counts nodes this view HAS
                 and folded away, and is literally true for what it measures.
                 This counts nodes the view never received at all — merging the
                 two would bury the larger number inside the smaller one's
                 label. */}
-              <p data-testid="graph-not-drawn">
-                not drawn:{" "}
-                <span data-testid="graph-not-drawn-nodes">
-                  {notDrawnNodes} nodes
-                </span>
-                {" · "}
-                <span data-testid="graph-not-drawn-edges">
-                  {notDrawnEdges} edges
-                </span>
-              </p>
-              <p className="truncate" data-testid="graph-selection">
-                selected: {selection ?? "none"}
-              </p>
-              {layingOut && <p data-testid="graph-layout-state">laying out…</p>}
-            </div>
-            {notDrawnByKind.length > 0 && (
-              <Fold
-                title="Why not drawn?"
-                className="pointer-events-auto relative mt-1"
-                labelClassName="text-muted-foreground"
-                testId="graph-not-drawn-detail"
-              >
-                {/* md+ opens SIDEWAYS into empty canvas so the box does not grow:
+                <p data-testid="graph-not-drawn">
+                  not drawn:{" "}
+                  <span data-testid="graph-not-drawn-nodes">
+                    {notDrawnNodes} nodes
+                  </span>
+                  {" · "}
+                  <span data-testid="graph-not-drawn-edges">
+                    {notDrawnEdges} edges
+                  </span>
+                </p>
+                <p className="truncate" data-testid="graph-selection">
+                  selected: {selection ?? "none"}
+                </p>
+                {layingOut && (
+                  <p data-testid="graph-layout-state">laying out…</p>
+                )}
+              </div>
+              {notDrawnByKind.length > 0 && (
+                <Fold
+                  title="Why not drawn?"
+                  className="pointer-events-auto relative mt-1"
+                  labelClassName="text-muted-foreground"
+                  testId="graph-not-drawn-detail"
+                >
+                  {/* md+ opens SIDEWAYS into empty canvas so the box does not grow:
                   growing would push `rendered` — the number this panel exists
                   to explain — behind the picker, hiding the fact at the moment
                   someone asks about it. Below md the picker is a toggle, not a
                   panel, so there is headroom and the body stays in flow. */}
-                <div className="md:absolute md:bottom-0 md:left-full md:ml-2 md:w-56 md:rounded-md md:border md:bg-background/95 md:px-3 md:py-2 md:shadow-sm md:backdrop-blur">
-                  <p>Kinds left out:</p>
-                  <ul className="flex max-h-32 flex-col overflow-y-auto">
-                    {notDrawnByKind.map(([kind, count]) => (
-                      <li key={kind} className="flex items-center gap-1.5">
-                        <span className="truncate">{shortKind(kind)}</span>
-                        <span className="ml-auto text-muted-foreground">
-                          {count}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                  {excluded !== null && (
-                    <>
-                      <p className="mt-1">Edges, by reason:</p>
-                      <p className="flex items-center gap-1.5">
-                        <span className="truncate">
-                          an end was filtered out
-                        </span>
-                        <span className="ml-auto text-muted-foreground">
-                          {excluded.edges_dangling_filtered}
-                        </span>
-                      </p>
-                      <p className="flex items-center gap-1.5">
-                        <span className="truncate">an end was never read</span>
-                        <span className="ml-auto text-muted-foreground">
-                          {excluded.edges_dangling_unresolved}
-                        </span>
-                      </p>
-                    </>
-                  )}
-                  {/* The backend counts open windows only, so "in the corpus"
+                  <div className="md:absolute md:bottom-0 md:left-full md:ml-2 md:w-56 md:rounded-md md:border md:bg-background/95 md:px-3 md:py-2 md:shadow-sm md:backdrop-blur">
+                    <p>Kinds left out:</p>
+                    <ul className="flex max-h-32 flex-col overflow-y-auto">
+                      {notDrawnByKind.map(([kind, count]) => (
+                        <li key={kind} className="flex items-center gap-1.5">
+                          <span className="truncate">{shortKind(kind)}</span>
+                          <span className="ml-auto text-muted-foreground">
+                            {count}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                    {excluded !== null && (
+                      <>
+                        <p className="mt-1">Edges, by reason:</p>
+                        <p className="flex items-center gap-1.5">
+                          <span className="truncate">
+                            an end was filtered out
+                          </span>
+                          <span className="ml-auto text-muted-foreground">
+                            {excluded.edges_dangling_filtered}
+                          </span>
+                        </p>
+                        <p className="flex items-center gap-1.5">
+                          <span className="truncate">
+                            an end was never read
+                          </span>
+                          <span className="ml-auto text-muted-foreground">
+                            {excluded.edges_dangling_unresolved}
+                          </span>
+                        </p>
+                      </>
+                    )}
+                    {/* The backend counts open windows only, so "in the corpus"
                     here would promise a history neither number covers. */}
-                  <p className="mt-1 text-muted-foreground">
-                    Current nodes only.
-                  </p>
-                </div>
-              </Fold>
-            )}
-          </div>
-          <div
-            className="rounded-md border bg-background/90 px-3 py-2 text-foreground shadow-sm backdrop-blur"
-            data-testid="graph-legend"
-          >
-            {/* A real heading, not an aria-label on a div: the name a screen
+                    <p className="mt-1 text-muted-foreground">
+                      Current nodes only.
+                    </p>
+                  </div>
+                </Fold>
+              )}
+            </div>
+            <div
+              className="rounded-md border bg-background/90 px-3 py-2 text-foreground shadow-sm backdrop-blur"
+              data-testid="graph-legend"
+            >
+              {/* A real heading, not an aria-label on a div: the name a screen
               reader gets is then the same words a reader sees. */}
-            <h2 className="font-normal text-muted-foreground">Colour = kind</h2>
-            {legendShown.map((entry) => (
-              <p key={entry.kind} className="flex items-center gap-1.5">
-                <span
-                  aria-hidden="true"
-                  className="inline-block size-2 shrink-0 rounded-full"
-                  style={{ backgroundColor: entry.color }}
-                />
-                <span className="truncate">{shortKind(entry.kind)}</span>
-                <span className="ml-auto text-muted-foreground">
-                  {entry.count}
-                </span>
-              </p>
-            ))}
-            {legendRest > 0 && (
-              // The grey swatch is the point: the remainder is not unlabelled,
-              // it is the one colour on the canvas this row names.
-              <p
-                className="flex items-center gap-1.5 text-muted-foreground"
-                data-testid="graph-legend-rest"
-              >
-                <span
-                  aria-hidden="true"
-                  className="inline-block size-2 shrink-0 rounded-full"
-                  style={{ backgroundColor: OTHER_KIND_COLOR }}
-                />
-                <span className="truncate">{legendRest} more kinds</span>
-                <span className="ml-auto">{legendRestCount}</span>
-              </p>
-            )}
-            <p className="text-muted-foreground">Faded = no summary yet</p>
-          </div>
-          <button
-            type="button"
-            onClick={runLayout}
-            // Never disabled: cosmos.gl documents start() on a running
-            // simulation as a reheat, so a second press is safe — and a control
-            // that goes dead for seconds with no reason given is worse.
-            aria-busy={layingOut}
-            className="pointer-events-auto self-start rounded-md border bg-background/90 px-3 py-1 text-foreground shadow-sm backdrop-blur hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
-            data-testid="graph-refine-layout"
-          >
-            {/* Label is STATE-FREE on purpose: progress belongs in the status
+              <h2 className="font-normal text-muted-foreground">
+                Colour = kind
+              </h2>
+              {legendShown.map((entry) => (
+                <p key={entry.kind} className="flex items-center gap-1.5">
+                  <span
+                    aria-hidden="true"
+                    className="inline-block size-2 shrink-0 rounded-full"
+                    style={{ backgroundColor: entry.color }}
+                  />
+                  <span className="truncate">{shortKind(entry.kind)}</span>
+                  <span className="ml-auto text-muted-foreground">
+                    {entry.count}
+                  </span>
+                </p>
+              ))}
+              {legendRest > 0 && (
+                // The grey swatch is the point: the remainder is not unlabelled,
+                // it is the one colour on the canvas this row names.
+                <p
+                  className="flex items-center gap-1.5 text-muted-foreground"
+                  data-testid="graph-legend-rest"
+                >
+                  <span
+                    aria-hidden="true"
+                    className="inline-block size-2 shrink-0 rounded-full"
+                    style={{ backgroundColor: OTHER_KIND_COLOR }}
+                  />
+                  <span className="truncate">{legendRest} more kinds</span>
+                  <span className="ml-auto">{legendRestCount}</span>
+                </p>
+              )}
+              <p className="text-muted-foreground">Faded = no summary yet</p>
+            </div>
+            <button
+              type="button"
+              onClick={runLayout}
+              // Never disabled: cosmos.gl documents start() on a running
+              // simulation as a reheat, so a second press is safe — and a control
+              // that goes dead for seconds with no reason given is worse.
+              aria-busy={layingOut}
+              className="pointer-events-auto self-start rounded-md border bg-background/90 px-3 py-1 text-foreground shadow-sm backdrop-blur hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
+              data-testid="graph-refine-layout"
+            >
+              {/* Label is STATE-FREE on purpose: progress belongs in the status
               block above, and a label that swaps mid-run re-renders this
               node — which silently undid the a11y control's own mutation. */}
-            Lay out again
-          </button>
-          <button
-            type="button"
-            onClick={selectedFold.toggle}
-            disabled={!selectedFold.canFold}
-            aria-pressed={selectedFold.isFolded}
-            aria-label={selectedFoldLabel(selectedFold.isFolded)}
-            className="pointer-events-auto hidden self-start rounded-md border bg-background/90 px-3 py-1 text-foreground shadow-sm backdrop-blur hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60 md:block"
-            data-testid="graph-fold-selected"
-          >
-            {selectedFoldLabel(selectedFold.isFolded)}
-          </button>
-        </div>
+              Lay out again
+            </button>
+            <button
+              type="button"
+              onClick={selectedFold.toggle}
+              disabled={!selectedFold.canFold}
+              aria-pressed={selectedFold.isFolded}
+              aria-label={selectedFoldLabel(selectedFold.isFolded)}
+              className="pointer-events-auto hidden self-start rounded-md border bg-background/90 px-3 py-1 text-foreground shadow-sm backdrop-blur hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60 md:block"
+              data-testid="graph-fold-selected"
+            >
+              {selectedFoldLabel(selectedFold.isFolded)}
+            </button>
+          </div>
+        )}
       </div>
     </>
   );

@@ -100,6 +100,46 @@ test.describe("a fold bar on the desktop (live devserver)", () => {
     expect(await scrolled()).toEqual(before);
   });
 
+  // The real-app test reaches the title by trusted Tab in a background
+  // window, where no :focus-visible ring can match; the ring is judged here.
+  test("Tab to the card's title draws its ring, and Enter toggles the header", async ({
+    page,
+  }, info) => {
+    desktopOnly(info);
+    const detail = await openCard(page, info);
+    const title = detail.getByTestId("kanban-card-head-toggle");
+    await expect(title).toBeVisible();
+    const opened = await title.getAttribute("aria-expanded");
+    // From Back, the control before the title, as the real-app test starts.
+    await detail.getByTestId("kanban-card-back").focus();
+    let reached = false;
+    for (let i = 0; i < 6 && !reached; i++) {
+      await page.keyboard.press("Tab");
+      reached = await title.evaluate((el) => el === document.activeElement);
+    }
+    expect(reached, "Tab reaches the card's title").toBe(true);
+    const ring = await title.evaluate((el) => {
+      const s = getComputedStyle(el);
+      return {
+        visible: el.matches(":focus-visible"),
+        style: s.outlineStyle,
+        width: Number.parseFloat(s.outlineWidth),
+        color: s.outlineColor,
+      };
+    });
+    expect(ring.visible, JSON.stringify(ring)).toBe(true);
+    expect(ring.style, JSON.stringify(ring)).toBe("solid");
+    expect(ring.width, JSON.stringify(ring)).toBeGreaterThanOrEqual(2);
+    expect(ring.color, JSON.stringify(ring)).not.toBe("rgba(0, 0, 0, 0)");
+    await picture(page, info, "title-ring");
+    await page.keyboard.press("Enter");
+    await expect(title).toHaveAttribute(
+      "aria-expanded",
+      opened === "true" ? "false" : "true",
+    );
+    await expect(title).toBeFocused();
+  });
+
   test("the ring and the tint start left of the bar's words, which stay in line with the text under it", async ({
     page,
   }, info) => {

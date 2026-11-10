@@ -117,10 +117,13 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
   async function showBoard(): Promise<void> {
     if (!(await wd.find("[data-board-page]"))) {
       const tab = await wd.hyllaTab("Board");
-      const back = await wd
-        .until("the board, unfolded", () => wd.find("[data-board-page]"), 2_000)
-        .catch(() => null);
-      if (back === null) await wd.click(tab);
+      // An unfolded Hylla sidebar shows the view last chosen in it, and its
+      // rail says which by aria-pressed; a press on the tab already showing
+      // would fold the sidebar again.
+      const showing = await wd.run<string | null>(
+        `return document.querySelector("[data-realapp-hylla-tab]")?.getAttribute("aria-pressed") ?? null;`,
+      );
+      if (showing !== "true") await wd.click(tab);
       await wd.until("the board in the page", () =>
         wd.find("[data-board-page]"),
       );
@@ -171,6 +174,17 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
     await wd.until("the card open", async () =>
       (await shownCard()) === cardId ? true : null,
     );
+    // The card folds its parts once its thread loads, so a Details read
+    // before that may fold again. Card
+    // card-detail-fold-flash-before-thread-loads-2026-11-09.
+    await wd.until("the card's thread loaded", async () =>
+      (await wd.run<boolean>(
+        `return document.querySelector(arguments[0])?.getAttribute('data-thread-loaded') === 'true';`,
+        DETAIL,
+      ))
+        ? true
+        : null,
+    );
     const state = await wd.until("the details arrow", () =>
       wd.run<string | null>(
         `const b = document.querySelector(arguments[0] + ' button[aria-label="Show details"], ' + arguments[0] + ' button[aria-label="Hide details"]');
@@ -198,21 +212,31 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
 
   it("draws a card link, a file's `./ref/` as words, then the card link again, and Return opens it", async () => {
     const targetKey = `realapp-link-target-${stamp}`;
-    const target = workWrite("hylla_card_create", {
-      card_id: targetKey,
-      author: ORCH,
-      column: "backlog",
-      title: `Real app link target ${stamp}`,
-      body: "Where the link goes.",
-    }) as { node_id: string };
-    const source = workWrite("hylla_card_create", {
-      card_id: `realapp-link-source-${stamp}`,
-      author: ORCH,
-      column: "backlog",
-      title: `Real app link source ${stamp}`,
-      body: "Go to [the target](./ref/c1).",
-      links: [{ key: "c1", target: { kind: "card", card_id: targetKey } }],
-    }) as { node_id: string };
+    // One serve session, in order: the target is on the board before the
+    // card that links it.
+    const [target, source] = workWrites([
+      [
+        "hylla_card_create",
+        {
+          card_id: targetKey,
+          author: ORCH,
+          column: "backlog",
+          title: `Real app link target ${stamp}`,
+          body: "Where the link goes.",
+        },
+      ],
+      [
+        "hylla_card_create",
+        {
+          card_id: `realapp-link-source-${stamp}`,
+          author: ORCH,
+          column: "backlog",
+          title: `Real app link source ${stamp}`,
+          body: "Go to [the target](./ref/c1).",
+          links: [{ key: "c1", target: { kind: "card", card_id: targetKey } }],
+        },
+      ],
+    ]) as [{ node_id: string }, { node_id: string }];
 
     await openCard(source.node_id);
     expect(await wd.until("the card link", cardLink, 30_000)).toEqual({
@@ -376,64 +400,88 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
     });
 
     const targetKey = `realapp-row-target-${stamp}`;
-    workWrite("hylla_card_create", {
-      card_id: targetKey,
-      author: ORCH,
-      column: "backlog",
-      title: "Attachments ride the board",
-      body: "The rule every file follows.",
-    });
-    const rule = workWrite("hylla_card_comment", {
-      card_key: targetKey,
-      author: ORCH,
-      body: "A linked file is a pointer, never a copy.",
-    }) as { node_id: string };
-    const key = `realapp-row-${stamp}`;
-    const card = workWrite("hylla_card_create", {
-      card_id: key,
-      author: ORCH,
-      column: "backlog",
-      title: `Links: the row under each item ${stamp}`,
-      body: "Build the row. See [the rule](./ref/c1).",
-      // On the card from the start, so the comment may tag them.
-      to: [REVIEWER],
-      links: [{ key: "c1", target: { kind: "card", card_id: targetKey } }],
-    }) as { node_id: string };
-    const comment = workWrite("hylla_card_comment", {
-      card_key: key,
-      author: "realapp-builder",
-      // A mention is its person link; the typed `@${ORCH}` is only words.
-      body: `The read refuses a file that changed: see [attachment.rs L540–585](./ref/r1). [@${REVIEWER}](./ref/p1) and @${ORCH}, please check the size limit.`,
-      links: [
+    // Two serve sessions: the rule's comment id, which serve assigns, is in
+    // the links of the second.
+    const [, rule] = workWrites([
+      [
+        "hylla_card_create",
         {
-          key: "r1",
-          target: {
-            kind: "file",
-            path: source,
-            lines: { start: 540, end: 585 },
-          },
+          card_id: targetKey,
+          author: ORCH,
+          column: "backlog",
+          title: "Attachments ride the board",
+          body: "The rule every file follows.",
         },
-        { key: "c1", target: { kind: "card", card_id: targetKey } },
-        { key: "m1", target: { kind: "comment", node_id: rule.node_id } },
-        { key: "p1", target: { kind: "person", name: REVIEWER } },
       ],
-    }) as { node_id: string };
-    workWrite("hylla_question_ask", {
-      card_id: key,
-      author: ORCH,
-      title: "Same rule as [the other card](./ref/c1)?",
-      body: "As [their comment](./ref/m1) says.",
-      links: [
-        { key: "c1", target: { kind: "card", card_id: targetKey } },
-        { key: "m1", target: { kind: "comment", node_id: rule.node_id } },
+      [
+        "hylla_card_comment",
+        {
+          card_key: targetKey,
+          author: ORCH,
+          body: "A linked file is a pointer, never a copy.",
+        },
       ],
-    });
-    workWrite("hylla_card_outcome", {
-      card_key: key,
-      author: ORCH,
-      body: "Done: [attachment.rs](./ref/f1) holds it.",
-      links: [{ key: "f1", target: { kind: "file", path: source } }],
-    });
+    ]) as [unknown, { node_id: string }];
+    const key = `realapp-row-${stamp}`;
+    const [card, comment] = workWrites([
+      [
+        "hylla_card_create",
+        {
+          card_id: key,
+          author: ORCH,
+          column: "backlog",
+          title: `Links: the row under each item ${stamp}`,
+          body: "Build the row. See [the rule](./ref/c1).",
+          // On the card from the start, so the comment may tag them.
+          to: [REVIEWER],
+          links: [{ key: "c1", target: { kind: "card", card_id: targetKey } }],
+        },
+      ],
+      [
+        "hylla_card_comment",
+        {
+          card_key: key,
+          author: "realapp-builder",
+          // A mention is its person link; the typed `@${ORCH}` is only words.
+          body: `The read refuses a file that changed: see [attachment.rs L540–585](./ref/r1). [@${REVIEWER}](./ref/p1) and @${ORCH}, please check the size limit.`,
+          links: [
+            {
+              key: "r1",
+              target: {
+                kind: "file",
+                path: source,
+                lines: { start: 540, end: 585 },
+              },
+            },
+            { key: "c1", target: { kind: "card", card_id: targetKey } },
+            { key: "m1", target: { kind: "comment", node_id: rule.node_id } },
+            { key: "p1", target: { kind: "person", name: REVIEWER } },
+          ],
+        },
+      ],
+      [
+        "hylla_question_ask",
+        {
+          card_id: key,
+          author: ORCH,
+          title: "Same rule as [the other card](./ref/c1)?",
+          body: "As [their comment](./ref/m1) says.",
+          links: [
+            { key: "c1", target: { kind: "card", card_id: targetKey } },
+            { key: "m1", target: { kind: "comment", node_id: rule.node_id } },
+          ],
+        },
+      ],
+      [
+        "hylla_card_outcome",
+        {
+          card_key: key,
+          author: ORCH,
+          body: "Done: [attachment.rs](./ref/f1) holds it.",
+          links: [{ key: "f1", target: { kind: "file", path: source } }],
+        },
+      ],
+    ]) as [{ node_id: string }, { node_id: string }];
 
     // The person trusts the file, as its open would ask them to; then the
     // file changes on its branch after the link was made.
@@ -586,32 +634,45 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
     git(project, "commit", "-q", "-m", "first");
 
     const targetKey = `realapp-gone-target-${stamp}`;
-    const target = workWrite("hylla_card_create", {
-      card_id: targetKey,
-      author: ORCH,
-      column: "backlog",
-      title: `Gone target ${stamp}`,
-      body: "Archived soon.",
-    }) as { node_id: string };
     const sourceKey = `realapp-gone-source-${stamp}`;
-    const source = workWrite("hylla_card_create", {
-      card_id: sourceKey,
-      author: ORCH,
-      column: "backlog",
-      title: `Gone source ${stamp}`,
-      body: "Go to [the target](./ref/c1) or read [the notes](./ref/f1).",
-      links: [
-        { key: "c1", target: { kind: "card", card_id: targetKey } },
-        { key: "f1", target: { kind: "file", path: notes } },
+    // One serve session, in order: the target is on the board before what
+    // links it.
+    const [target, source] = workWrites([
+      [
+        "hylla_card_create",
+        {
+          card_id: targetKey,
+          author: ORCH,
+          column: "backlog",
+          title: `Gone target ${stamp}`,
+          body: "Archived soon.",
+        },
       ],
-    }) as { node_id: string };
-    workWrite("hylla_question_ask", {
-      card_id: sourceKey,
-      author: ORCH,
-      title: "Same rule as [the target](./ref/c1)?",
-      body: "Asked once.",
-      links: [{ key: "c1", target: { kind: "card", card_id: targetKey } }],
-    });
+      [
+        "hylla_card_create",
+        {
+          card_id: sourceKey,
+          author: ORCH,
+          column: "backlog",
+          title: `Gone source ${stamp}`,
+          body: "Go to [the target](./ref/c1) or read [the notes](./ref/f1).",
+          links: [
+            { key: "c1", target: { kind: "card", card_id: targetKey } },
+            { key: "f1", target: { kind: "file", path: notes } },
+          ],
+        },
+      ],
+      [
+        "hylla_question_ask",
+        {
+          card_id: sourceKey,
+          author: ORCH,
+          title: "Same rule as [the target](./ref/c1)?",
+          body: "Asked once.",
+          links: [{ key: "c1", target: { kind: "card", card_id: targetKey } }],
+        },
+      ],
+    ]) as [{ node_id: string }, { node_id: string }];
 
     // (1) The question's details are named by the link's label.
     await openCard(source.node_id);
@@ -876,29 +937,143 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
     return read.ok as Awaited<ReturnType<typeof board>>;
   }
 
+  it("a column change note links to the approving answer", async () => {
+    const key = `realapp-approval-${stamp}`;
+    const host = workWrite("hylla_card_create", {
+      card_id: key,
+      author: ORCH,
+      column: "backlog",
+      title: "Approve a column label",
+      body: "The answer stays linked to the change it approves.",
+    }) as { node_id: string };
+    const question = workWrite("hylla_question_ask", {
+      card_id: key,
+      author: ORCH,
+      title: "May I rename the column backlog to Later?",
+      body: "A shorter label.",
+    }) as { node_id: string };
+    await openCard(host.node_id);
+    const form = '[data-testid="kanban-answer-form"]';
+    const fold = await wd.until("the reply fold", () =>
+      wd.find(`${form} [data-testid="composer-fold"]`),
+    );
+    if (
+      await wd.run<boolean>(
+        "return document.querySelector(arguments[0]).hidden;",
+        `${form} [data-composer-body]`,
+      )
+    )
+      await wd.click(fold);
+    const box = await wd.until("the reply box", () =>
+      wd.find(`${form} textarea`),
+    );
+    await wd.type(box, "Yes");
+    await wd.click(
+      await pick(
+        "Send reply",
+        `return [...document.querySelectorAll(arguments[0] + ' button')].find((b) => b.textContent.trim() === "Send reply" || b.getAttribute("aria-label") === "Send reply") ?? null;`,
+        form,
+      ),
+    );
+    const answer = await wd
+      .until("the person's saved answer", async () => {
+        const card = workWrite("hylla_card_get", { card_id: key }) as {
+          questions: {
+            node_id: string;
+            answers: { node_id: string; body: string }[];
+          }[];
+        };
+        return (
+          card.questions
+            .find((q) => q.node_id === question.node_id)
+            ?.answers.find((a) => a.body === "Yes")?.node_id ?? null
+        );
+      })
+      .catch(async (e: unknown) => {
+        const state = await wd.run<unknown>(
+          `const form = document.querySelector(arguments[0]);
+         return { box: form?.querySelector('textarea')?.value ?? null, alerts: [...document.querySelectorAll('[role="alert"],[data-tone="error"]')].map((a) => a.textContent), active: document.activeElement?.tagName, forms: document.querySelectorAll(arguments[0]).length };`,
+          form,
+        );
+        throw new Error(
+          `${String(e)}: ${JSON.stringify(state)}; card ${JSON.stringify(workWrite("hylla_card_get", { card_id: key }))}`,
+        );
+      });
+    workWrite("hylla_board_column_change", {
+      change: { action: "rename", name: "backlog", label: "Later" },
+      approved_by: answer,
+      author: ORCH,
+    });
+    await openCard(host.node_id);
+    const link = await wd.until("the approval answer link", () =>
+      wd.find(`${DETAIL} a[data-hylla-ref="comment"]`),
+    );
+    expect(
+      await wd.run<string>(
+        "return document.querySelector(arguments[0]).textContent;",
+        DETAIL,
+      ),
+    ).not.toContain("hylla.work@");
+    const focusedAnswer = () =>
+      wd.run<boolean>(
+        `return document.activeElement?.getAttribute("data-entry-id") === arguments[0];`,
+        answer,
+      );
+    expect(await focusedAnswer()).toBe(false);
+    await shot("column-approval-answer-link");
+    await wd.click(link);
+    await wd
+      .until("focus on the approving answer", async () =>
+        (await focusedAnswer()) ? true : null,
+      )
+      .catch(async () => {
+        const state = await wd.run<unknown>(
+          `const entry = [...document.querySelectorAll('[data-entry-id]')].find((e) => e.getAttribute('data-entry-id') === arguments[0]);
+         return { active: { tag: document.activeElement?.tagName, entry: document.activeElement?.getAttribute('data-entry-id'), name: document.activeElement?.getAttribute('aria-label') }, hidden: entry?.closest('[hidden]') !== null, linked: [...document.querySelectorAll('[data-question-linked]')].map((e) => e.getAttribute('data-question-id')), entries: [...document.querySelectorAll('[data-entry-id]')].map((e) => e.getAttribute('data-entry-id')) };`,
+          answer,
+        );
+        throw new Error(
+          `answer link did not focus its target: ${JSON.stringify(state)}`,
+        );
+      });
+    await shot("column-approval-answer-reached");
+  }, 60_000);
+
   it("a reply and a new card each send the card link they picked", async () => {
     const targetKey = `realapp-sent-target-${stamp}`;
-    const target = workWrite("hylla_card_create", {
-      card_id: targetKey,
-      author: ORCH,
-      column: "backlog",
-      title: `Sent target ${stamp}`,
-      body: "Linked from a reply and a new card.",
-    }) as { node_id: string };
     const hostKey = `realapp-sent-host-${stamp}`;
-    const host = workWrite("hylla_card_create", {
-      card_id: hostKey,
-      author: ORCH,
-      column: "backlog",
-      title: `Sent host ${stamp}`,
-      body: "Asks a question.",
-    }) as { node_id: string };
-    workWrite("hylla_question_ask", {
-      card_id: hostKey,
-      author: ORCH,
-      title: "Which card?",
-      body: "Link it.",
-    });
+    // One serve session: the app is first asked once all three are in.
+    const [target, host] = workWrites([
+      [
+        "hylla_card_create",
+        {
+          card_id: targetKey,
+          author: ORCH,
+          column: "backlog",
+          title: `Sent target ${stamp}`,
+          body: "Linked from a reply and a new card.",
+        },
+      ],
+      [
+        "hylla_card_create",
+        {
+          card_id: hostKey,
+          author: ORCH,
+          column: "backlog",
+          title: `Sent host ${stamp}`,
+          body: "Asks a question.",
+        },
+      ],
+      [
+        "hylla_question_ask",
+        {
+          card_id: hostKey,
+          author: ORCH,
+          title: "Which card?",
+          body: "Link it.",
+        },
+      ],
+    ]) as [{ node_id: string }, { node_id: string }];
     const card = [{ key: "r1", target: { kind: "card", id: target.node_id } }];
 
     await openCard(host.node_id);
@@ -1000,20 +1175,28 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
     });
     if (!("ok" in opened)) throw new Error(`open project: ${opened.err}`);
 
-    workWrite("hylla_card_create", {
-      card_id: `realapp-pick-target-${stamp}`,
-      author: ORCH,
-      column: "backlog",
-      title: `Attachments ride the board ${stamp}`,
-      body: "The rule every file follows.",
-    });
-    const card = workWrite("hylla_card_create", {
-      card_id: `realapp-pick-${stamp}`,
-      author: ORCH,
-      column: "backlog",
-      title: `Links: the picker ${stamp}`,
-      body: "Link the lines that refuse a changed file.",
-    }) as { node_id: string };
+    const [, card] = workWrites([
+      [
+        "hylla_card_create",
+        {
+          card_id: `realapp-pick-target-${stamp}`,
+          author: ORCH,
+          column: "backlog",
+          title: `Attachments ride the board ${stamp}`,
+          body: "The rule every file follows.",
+        },
+      ],
+      [
+        "hylla_card_create",
+        {
+          card_id: `realapp-pick-${stamp}`,
+          author: ORCH,
+          column: "backlog",
+          title: `Links: the picker ${stamp}`,
+          body: "Link the lines that refuse a changed file.",
+        },
+      ],
+    ]) as [unknown, { node_id: string }];
 
     const form = '[data-testid="kanban-comment-form"]';
     const box = `${form} textarea`;
@@ -1310,8 +1493,9 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
 
   it("Show N more loads the next rows and adds them under the first", async () => {
     const words = `Paged ${stamp}`;
-    workWrites(
-      Array.from(
+    // The host last in the same serve session as the 55 it links from.
+    const host = workWrites([
+      ...Array.from(
         { length: 55 },
         (_, i) =>
           [
@@ -1325,14 +1509,17 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
             },
           ] as const,
       ),
-    );
-    const host = workWrite("hylla_card_create", {
-      card_id: `realapp-paged-host-${stamp}`,
-      author: ORCH,
-      column: "backlog",
-      title: `Host of a long list ${stamp}`,
-      body: "Links from a long list.",
-    }) as { node_id: string };
+      [
+        "hylla_card_create",
+        {
+          card_id: `realapp-paged-host-${stamp}`,
+          author: ORCH,
+          column: "backlog",
+          title: `Host of a long list ${stamp}`,
+          body: "Links from a long list.",
+        },
+      ],
+    ]).at(-1) as { node_id: string };
     await openComment(host.node_id);
     await askPicker("See ", words);
     const first = await wd.until(
@@ -1384,20 +1571,28 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
   it("refuses a card archived while the picker is open, in plain words, and takes it off the list", async () => {
     const title = `Archived meanwhile ${stamp}`;
     const targetKey = `realapp-archived-${stamp}`;
-    workWrite("hylla_card_create", {
-      card_id: targetKey,
-      author: ORCH,
-      column: "backlog",
-      title,
-      body: "Archived while someone links it.",
-    });
-    const host = workWrite("hylla_card_create", {
-      card_id: `realapp-archived-host-${stamp}`,
-      author: ORCH,
-      column: "backlog",
-      title: `Host of an archived link ${stamp}`,
-      body: "Links a card that leaves.",
-    }) as { node_id: string };
+    const [, host] = workWrites([
+      [
+        "hylla_card_create",
+        {
+          card_id: targetKey,
+          author: ORCH,
+          column: "backlog",
+          title,
+          body: "Archived while someone links it.",
+        },
+      ],
+      [
+        "hylla_card_create",
+        {
+          card_id: `realapp-archived-host-${stamp}`,
+          author: ORCH,
+          column: "backlog",
+          title: `Host of an archived link ${stamp}`,
+          body: "Links a card that leaves.",
+        },
+      ],
+    ]) as [unknown, { node_id: string }];
     await openComment(host.node_id);
     await askPicker("See ", title);
     workWrite("hylla_card_archive", { card_key: targetKey, author: ORCH });
@@ -1440,20 +1635,28 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
 
   it("puts a space before a link picked after a paste replaced the text", async () => {
     const title = `After a paste ${stamp}`;
-    workWrite("hylla_card_create", {
-      card_id: `realapp-paste-target-${stamp}`,
-      author: ORCH,
-      column: "backlog",
-      title,
-      body: "Linked after a paste.",
-    });
-    const host = workWrite("hylla_card_create", {
-      card_id: `realapp-paste-host-${stamp}`,
-      author: ORCH,
-      column: "backlog",
-      title: `Host of a paste ${stamp}`,
-      body: "Text pasted over all.",
-    }) as { node_id: string };
+    const [, host] = workWrites([
+      [
+        "hylla_card_create",
+        {
+          card_id: `realapp-paste-target-${stamp}`,
+          author: ORCH,
+          column: "backlog",
+          title,
+          body: "Linked after a paste.",
+        },
+      ],
+      [
+        "hylla_card_create",
+        {
+          card_id: `realapp-paste-host-${stamp}`,
+          author: ORCH,
+          column: "backlog",
+          title: `Host of a paste ${stamp}`,
+          body: "Text pasted over all.",
+        },
+      ],
+    ]) as [unknown, { node_id: string }];
     await openComment(host.node_id);
     await askPicker("See ", title);
     // A paste over all the text, as the editor puts one in: one insert over
@@ -1508,20 +1711,28 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
 
   it("Return typed before the query's own list lands links no card of the old list", async () => {
     const title = `Asked for at once ${stamp}`;
-    workWrite("hylla_card_create", {
-      card_id: `realapp-quick-target-${stamp}`,
-      author: ORCH,
-      column: "backlog",
-      title,
-      body: "Asked for by a quick typist.",
-    });
-    const host = workWrite("hylla_card_create", {
-      card_id: `realapp-quick-host-${stamp}`,
-      author: ORCH,
-      column: "backlog",
-      title: `Host of a quick Return ${stamp}`,
-      body: "Return lands before the list does.",
-    }) as { node_id: string };
+    const [, host] = workWrites([
+      [
+        "hylla_card_create",
+        {
+          card_id: `realapp-quick-target-${stamp}`,
+          author: ORCH,
+          column: "backlog",
+          title,
+          body: "Asked for by a quick typist.",
+        },
+      ],
+      [
+        "hylla_card_create",
+        {
+          card_id: `realapp-quick-host-${stamp}`,
+          author: ORCH,
+          column: "backlog",
+          title: `Host of a quick Return ${stamp}`,
+          body: "Return lands before the list does.",
+        },
+      ],
+    ]) as [unknown, { node_id: string }];
     await openComment(host.node_id);
     await wd.type(await wd.until("the box", () => wd.find(COMMENT_BOX)), "Q ");
     await typeBrackets();
@@ -1685,29 +1896,37 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
     });
     if (!("ok" in opened)) throw new Error(`open project: ${opened.err}`);
     const cardKey = `realapp-preview-${stamp}`;
-    const card = workWrite("hylla_card_create", {
-      card_id: cardKey,
-      author: ORCH,
-      column: "backlog",
-      title: `Links: Space preview ${stamp}`,
-      body: "Preview the lines.",
-    }) as { node_id: string };
-    // Linked by an agent: not trusted until the person says so (DL-420).
-    workWrite("hylla_card_comment", {
-      card_key: cardKey,
-      author: ORCH,
-      body: "See [attachment.rs L540–585](./ref/r1) here.",
-      links: [
+    const [card] = workWrites([
+      [
+        "hylla_card_create",
         {
-          key: "r1",
-          target: {
-            kind: "file",
-            path: source,
-            lines: { start: 540, end: 585 },
-          },
+          card_id: cardKey,
+          author: ORCH,
+          column: "backlog",
+          title: `Links: Space preview ${stamp}`,
+          body: "Preview the lines.",
         },
       ],
-    });
+      // Linked by an agent: not trusted until the person says so (DL-420).
+      [
+        "hylla_card_comment",
+        {
+          card_key: cardKey,
+          author: ORCH,
+          body: "See [attachment.rs L540–585](./ref/r1) here.",
+          links: [
+            {
+              key: "r1",
+              target: {
+                kind: "file",
+                path: source,
+                lines: { start: 540, end: 585 },
+              },
+            },
+          ],
+        },
+      ],
+    ]) as [{ node_id: string }];
     const LINK = `${DETAIL} [data-entry-id] a[data-hylla-ref="file"]`;
     /** Terminals this test opened: ended when it ends. */
     const terminals: number[] = [];
@@ -1985,23 +2204,47 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
           throw new Error(`no focus under hover: ${JSON.stringify(got)}`);
         return got;
       };
-      /** What Space did there, once the page has had time to answer it. */
+      /**
+       * What Space did there, once the page has answered it. Every answer to
+       * Space here, a preview included, is made in the page's handling of
+       * its key-down and key-up, and drawn in the frame after: so the page is
+       * read two frames after it has seen the key let go, which a listener
+       * ahead of every other handler records.
+       */
       const afterSpace = async () => {
+        await wd.run(
+          `window.__realappSpaceUp = false;
+           window.__realappSpaceSeen = null;
+           const up = (e) => {
+             if (e.key !== " ") return;
+             window.removeEventListener("keyup", up, true);
+             window.__realappSpaceUp = true;
+             window.__realappSpaceSeen?.();
+           };
+           window.addEventListener("keyup", up, true);
+           return true;`,
+        );
         await key(" ", KVK_SPACE);
-        await new Promise((r) => setTimeout(r, 500));
-        return wd.run<{
+        return wd.runAsync<{
           previews: number;
           text: string;
           expanded: string | null;
           kept: boolean;
         }>(
-          `const el = document.querySelector(arguments[1]);
-           return {
-             previews: document.querySelectorAll(arguments[0]).length,
-             text: el?.value ?? el?.textContent ?? "",
-             expanded: el?.getAttribute("aria-expanded") ?? null,
-             kept: !!el && (document.activeElement === el || el.contains(document.activeElement)),
-           };`,
+          `const done = arguments[arguments.length - 1];
+           const read = () => {
+             const el = document.querySelector(arguments[1]);
+             return {
+               previews: document.querySelectorAll(arguments[0]).length,
+               text: el?.value ?? el?.textContent ?? "",
+               expanded: el?.getAttribute("aria-expanded") ?? null,
+               kept: !!el && (document.activeElement === el || el.contains(document.activeElement)),
+             };
+           };
+           const settle = () =>
+             requestAnimationFrame(() => requestAnimationFrame(() => done(read())));
+           if (window.__realappSpaceUp) settle();
+           else window.__realappSpaceSeen = settle;`,
           PREVIEW,
           SPACED,
         );

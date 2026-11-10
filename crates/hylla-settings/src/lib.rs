@@ -115,7 +115,8 @@ pub use board_control::{
     BoardTags, ESCALATION_ENTRY_LABEL, SubCards, shown_column,
 };
 pub use board_delivery::{
-    BOARD_DELIVERY_KEY, BoardDeliverySettings, BoardDeliveryState, shipped_board_delivery,
+    BOARD_DELIVERY_KEY, BoardDeliverySettings, BoardDeliveryState, BoardDeliveryToken,
+    shipped_board_delivery,
 };
 pub use board_names::{
     BOARD_ALIASES_KEY, BOARD_AUTHOR_KEY_PREFIX, BOARD_IDENTITY_KEY_PREFIX, BoardAliases,
@@ -157,6 +158,7 @@ pub use harness::{
     SEED_HARNESS_PROFILES, shipped_harness_profiles,
 };
 pub use hylla_sqlite::LockPolicy;
+pub use hylla_sqlite::admission::AdmissionError;
 use hylla_sqlite::contention::RetryCounters;
 pub use hylla_sqlite::contention::RetrySnapshot;
 pub use labels::{
@@ -302,7 +304,7 @@ use crate::db::Connection;
 /// inside one operation, so two callers of one handle never meet inside one.
 #[derive(Clone)]
 pub struct SettingsDb {
-    conn: Connection,
+    conn: Box<Connection>,
     /// The declared `storage.write.*` budget this handle was opened under, for
     /// a read that must outlast a rival's lock rather than report it as a
     /// fault. `None` for a handle opened without a declaration.
@@ -376,7 +378,7 @@ impl SettingsDb {
         migrate::migrate(&conn).await?;
         conn.with_conn(migrate::enable_wal).await?;
         Ok(Self {
-            conn,
+            conn: Box::new(conn),
             lock_budget: None,
             enrichment_claim_retry_counters: RetryCounters::default(),
         })
@@ -417,7 +419,7 @@ impl SettingsDb {
         .await?;
         conn.busy_timeout(budget.busy_timeout()).await.seal()?;
         Ok(Self {
-            conn,
+            conn: Box::new(conn),
             lock_budget: Some(budget),
             enrichment_claim_retry_counters: RetryCounters::default(),
         })
@@ -459,9 +461,73 @@ impl SettingsDb {
             .await?;
         assert_eq!(mode, "delete", "a rollback-journal test file is in {mode}");
         Ok(Self {
-            conn,
+            conn: Box::new(conn),
             lock_budget: Some(budget),
             enrichment_claim_retry_counters: RetryCounters::default(),
+        })
+    }
+
+    /// Opens and migrates under an explicit data-root authority, then puts the
+    /// file in WAL, as [`Self::open_with_lock_budget`] does.
+    ///
+    /// One accepted operation covers every SQL retry and setup turn. The idle
+    /// handle keeps only the root binding; later calls acquire their own permits.
+    ///
+    /// # Errors
+    /// [`SettingsError::Admission`] before opening when the root refuses work
+    /// or a supplied token belongs to another root. SQL failures follow
+    /// [`Self::open_with_lock_budget`], without retrying admission failures.
+    pub async fn open_admitted(
+        path: impl AsRef<Utf8Path>,
+        budget: OpenLockBudget,
+        root: hylla_sqlite::admission::RootAdmission,
+        wait: std::time::Duration,
+        retry: std::time::Duration,
+        permit: Option<&hylla_sqlite::admission::OperationPermit>,
+    ) -> Result<Self, SettingsError> {
+        let accepted = match permit {
+            Some(permit) => root.nested(permit)?,
+            None => root.operation(wait, retry).await?,
+        };
+        let path = path.as_ref().as_std_path();
+        let mut conn = retry::open_with_lock_budget(&budget, |pause| {
+            let root = root.clone();
+            let accepted = accepted.clone();
+            async move {
+                let conn = Connection::open_admitted(path, root, wait, retry, &accepted)
+                    .await
+                    .seal()?;
+                conn.busy_timeout(pause).await.seal()?;
+                migrate::migrate(&conn).await?;
+                // Inside the attempt and under the accepted permit: the switch
+                // needs the file alone, so a rival's lock spends the declared
+                // budget like the rest of the open.
+                conn.with_conn(migrate::enable_wal).await?;
+                Ok(conn)
+            }
+        })
+        .await?;
+        conn.busy_timeout(budget.busy_timeout()).await.seal()?;
+        conn.finish_open();
+        Ok(Self {
+            conn: Box::new(conn),
+            lock_budget: Some(budget),
+            enrichment_claim_retry_counters: RetryCounters::default(),
+        })
+    }
+
+    fn scoped_admission(
+        &self,
+        permit: &hylla_sqlite::admission::OperationPermit,
+    ) -> Result<Self, SettingsError> {
+        Ok(Self {
+            conn: Box::new(
+                self.conn
+                    .scoped_admission(permit)
+                    .map_err(SettingsError::from_fault)?,
+            ),
+            lock_budget: self.lock_budget,
+            enrichment_claim_retry_counters: self.enrichment_claim_retry_counters.clone(),
         })
     }
 
@@ -474,7 +540,7 @@ impl SettingsDb {
         let conn = Connection::open_in_memory().await.seal()?;
         migrate::migrate(&conn).await?;
         Ok(Self {
-            conn,
+            conn: Box::new(conn),
             lock_budget: None,
             enrichment_claim_retry_counters: RetryCounters::default(),
         })
@@ -498,7 +564,7 @@ impl SettingsDb {
     /// A handle over `conn`, which is already at [`SCHEMA_VERSION`].
     pub(crate) fn over(conn: Connection) -> Self {
         Self {
-            conn,
+            conn: Box::new(conn),
             lock_budget: None,
             enrichment_claim_retry_counters: RetryCounters::default(),
         }

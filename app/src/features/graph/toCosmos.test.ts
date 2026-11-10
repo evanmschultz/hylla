@@ -653,25 +653,25 @@ describe("what a label reads", () => {
 
   it("reads a declared name holding '/' as written, never as a path", () => {
     for (const name of [
-      "operator/",
-      "operator/=",
+      "a/b",
+      "a/b=",
       "Box<4 / 2>",
       "'/'",
       "'//'",
       "['a/b']",
       '"pkg/sub"',
     ]) {
-      expect(labelText(...decl("frac.cpp/num/Frac", name))).toBe(name);
+      expect(labelText(...decl("src/frac.ts/num/Frac", name))).toBe(name);
     }
   });
 
   it("projects a slash-holding name onto the canvas unchanged", () => {
-    const names = ["operator/", "'//'", '"pkg/sub"'];
+    const names = ["a/b", "'//'", '"pkg/sub"'];
     const input = toCosmos(
       toGraphology(
         view(
           names.map((name) => {
-            const [label, id] = decl("frac.cpp/num", name);
+            const [label, id] = decl("src/frac.ts/num", name);
             return { ...node(id), name: label };
           }),
           [],

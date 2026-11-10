@@ -1,11 +1,13 @@
 //! Integration test: the L2 LSP gate over `hylla_graph_edit` is REFUSING a
-//! Java write only because the registry declares no Java server, and `hylla
-//! lsp add` — the shipped operator door — is what LIFTS it. Java ships no
-//! declaration, so a fresh settings.db is the undeclared half.
+//! Go write only because the registry declares no Go server, and `hylla lsp
+//! add` — the shipped operator door — is what LIFTS it. Go ships a server
+//! row, so the test removes it first with `hylla lsp remove`; a removal
+//! survives the seed every startup runs, so that is the undeclared half.
 //!
-//! IT ALSO LOCKS THE BAR: the server it declares is `jdtls`, which need not be
-//! installed for this test to pass. The gate reads the registry ROW, never a
-//! spawn — unlike ingest's detect, which proves runnability by spawning.
+//! IT ALSO LOCKS THE BAR: the server it declares is an executable that does
+//! not exist on any machine, and the write still lands. The gate reads the
+//! registry ROW, never a spawn — unlike ingest's detect, which proves
+//! runnability by spawning.
 //!
 //! In-process assertion is impossible: the GDD tool surface is `pub(crate)` to
 //! `hylla-mcp`, and rmcp's `RequestContext`/`Peer<RoleServer>` cannot be
@@ -13,7 +15,7 @@
 //! through the real binary over MCP stdio, the harness shape
 //! `serve_settings_wired.rs` establishes.
 //!
-//! Two serve sessions differ in EXACTLY one fact — whether `hylla lsp add java`
+//! Two serve sessions differ in EXACTLY one fact — whether `hylla lsp add go`
 //! has run against the shared `settings.db`. Trust is granted before either, so
 //! the post-trust gate is the only thing left that can move.
 
@@ -137,9 +139,9 @@ fn graph_edit_create(config: &str, artifact: &str, path: &str, content: &str) ->
         .unwrap_or_else(|| panic!("no id=2 response; stdout={stdout:?} stderr={stderr:?}"))
 }
 
-/// Both directions of the gate, over real serve sessions: a `.java`
-/// create_file refuses with the typed `lsp-unavailable` tag while no Java
-/// server is declared, and the SAME call succeeds once `hylla lsp add java`
+/// Both directions of the gate, over real serve sessions: a `.go`
+/// create_file refuses with the typed `lsp-unavailable` tag while no Go
+/// server is declared, and the SAME call succeeds once `hylla lsp add go`
 /// has registered one. Nothing else about the two calls differs.
 #[test]
 fn hylla_lsp_add_lifts_the_code_language_gdd_gate() {
@@ -148,10 +150,10 @@ fn hylla_lsp_add_lifts_the_code_language_gdd_gate() {
     let repo = tmp.path().join("repo");
     std::fs::create_dir_all(&repo).expect("create repo dir");
     let repo_str = repo.to_str().expect("utf8 repo").to_string();
-    let target = repo.join("GateProbe.java");
-    let target_str = "GateProbe.java";
+    let target = repo.join("gate_probe.go");
+    let target_str = "gate_probe.go";
     let artifact = "github.com/hylla/lsp-gate-probe";
-    let content = "class GateProbe {}\n";
+    let content = "package gateprobe\n";
 
     // The gate under test sits AFTER the trust gate, so trust must already pass
     // in BOTH sessions or the refusal would be the wrong one.
@@ -159,6 +161,8 @@ fn hylla_lsp_add_lifts_the_code_language_gdd_gate() {
     // File legs take root-relative paths and resolve them against the checkout
     // ingest records; this test runs no ingest, so it writes that one row.
     record_artifact_root(&tmp.path().join("state/settings.db"), artifact, &repo);
+    // Go ships a server row; without it gone, the first call would pass.
+    run_cli(&config, &["lsp", "remove", "go"]);
 
     let refused = graph_edit_create(&config, artifact, target_str, content);
     let tag = refused
@@ -179,19 +183,19 @@ fn hylla_lsp_add_lifts_the_code_language_gdd_gate() {
         &[
             "lsp",
             "add",
-            "java",
+            "go",
             "--command",
-            "jdtls",
-            "--arg=-data",
+            "hylla-test-absent-go-server",
+            "--arg=serve",
             "--root-marker",
-            "pom.xml",
+            "go.mod",
         ],
     );
 
     let landed = graph_edit_create(&config, artifact, target_str, content);
     assert!(
         landed.get("error").is_none(),
-        "gate did not lift after `hylla lsp add java`: {landed}"
+        "gate did not lift after `hylla lsp add go`: {landed}"
     );
     let result = landed
         .get("result")

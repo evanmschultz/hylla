@@ -24,8 +24,10 @@ playwright-report/
 /.playwright-mcp/
 
 # --- Local runtime state (Hylla) ---
-# All .hylla/ contents are local-only state.
+# All .hylla/ contents are local-only state, except the project tools contributors share.
 /.hylla/*
+!/.hylla/launcher/
+!/.hylla/build-clean/
 **/.hylla/runtime/
 **/.hylla/blobs/
 

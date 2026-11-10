@@ -911,16 +911,11 @@ mod tests {
         );
         assert!(!shipped_calls.is_empty() && shipped_re_exports.is_some());
 
-        for retired in ["c", "java", "ruby"] {
-            let err = db
-                .reset_to_shipped(&format!("unit_language_rules/{retired}"))
-                .await
-                .expect_err("not shipped");
-            assert!(
-                matches!(err, SettingsError::NotShipped { .. }),
-                "{retired}: {err:?}"
-            );
-        }
+        let err = db
+            .reset_to_shipped("unit_language_rules/zig")
+            .await
+            .expect_err("not shipped");
+        assert!(matches!(err, SettingsError::NotShipped { .. }), "{err:?}");
     }
 
     /// Every language whose units live inside the file ships both a unit and a

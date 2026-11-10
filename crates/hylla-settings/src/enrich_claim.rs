@@ -503,6 +503,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn at_expiry_the_holder_is_none() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let expires_at_ms = db
+            .enrichment_claim_unit(ART, BR, &caller("a"), &ids(&["n1"]), 1_000, lease(100))
+            .await
+            .expect("claim")
+            .expect("a free node is claimed");
+        assert_eq!(expires_at_ms, 1_100);
+        assert_eq!(
+            db.enrichment_claim_holder(ART, BR, "n1", expires_at_ms - 1)
+                .await
+                .expect("read just before expiry")
+                .map(|claim| claim.caller),
+            Some("a".to_owned()),
+            "the claim is still live just before expiry"
+        );
+        assert_eq!(
+            db.enrichment_claim_holder(ART, BR, "n1", expires_at_ms)
+                .await
+                .expect("read at expiry"),
+            None,
+            "a claim is no longer held at its expiry instant"
+        );
+    }
+
+    #[tokio::test]
     async fn the_holder_renews_its_own_claim() {
         let db = SettingsDb::open_in_memory().await.expect("open");
         let a = caller("a");
