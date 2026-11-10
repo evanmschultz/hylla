@@ -876,6 +876,108 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
     return read.ok as Awaited<ReturnType<typeof board>>;
   }
 
+  it("a column change note links to the approving answer", async () => {
+    const key = `realapp-approval-${stamp}`;
+    const host = workWrite("hylla_card_create", {
+      card_id: key,
+      author: ORCH,
+      column: "backlog",
+      title: "Approve a column label",
+      body: "The answer stays linked to the change it approves.",
+    }) as { node_id: string };
+    const question = workWrite("hylla_question_ask", {
+      card_id: key,
+      author: ORCH,
+      title: "May I rename the column backlog to Later?",
+      body: "A shorter label.",
+    }) as { node_id: string };
+    await openCard(host.node_id);
+    const form = '[data-testid="kanban-answer-form"]';
+    const fold = await wd.until("the reply fold", () =>
+      wd.find(`${form} [data-testid="composer-fold"]`),
+    );
+    if (
+      await wd.run<boolean>(
+        "return document.querySelector(arguments[0]).hidden;",
+        `${form} [data-composer-body]`,
+      )
+    )
+      await wd.click(fold);
+    const box = await wd.until("the reply box", () =>
+      wd.find(`${form} textarea`),
+    );
+    await wd.type(box, "Yes");
+    await wd.click(
+      await pick(
+        "Send reply",
+        `return [...document.querySelectorAll(arguments[0] + ' button')].find((b) => b.textContent.trim() === "Send reply" || b.getAttribute("aria-label") === "Send reply") ?? null;`,
+        form,
+      ),
+    );
+    const answer = await wd
+      .until("the person's saved answer", async () => {
+        const card = workWrite("hylla_card_get", { card_id: key }) as {
+          questions: {
+            node_id: string;
+            answers: { node_id: string; body: string }[];
+          }[];
+        };
+        return (
+          card.questions
+            .find((q) => q.node_id === question.node_id)
+            ?.answers.find((a) => a.body === "Yes")?.node_id ?? null
+        );
+      })
+      .catch(async (e: unknown) => {
+        const state = await wd.run<unknown>(
+          `const form = document.querySelector(arguments[0]);
+         return { box: form?.querySelector('textarea')?.value ?? null, alerts: [...document.querySelectorAll('[role="alert"],[data-tone="error"]')].map((a) => a.textContent), active: document.activeElement?.tagName, forms: document.querySelectorAll(arguments[0]).length };`,
+          form,
+        );
+        throw new Error(
+          `${String(e)}: ${JSON.stringify(state)}; card ${JSON.stringify(workWrite("hylla_card_get", { card_id: key }))}`,
+        );
+      });
+    workWrite("hylla_board_column_change", {
+      change: { action: "rename", name: "backlog", label: "Later" },
+      approved_by: answer,
+      author: ORCH,
+    });
+    await openCard(host.node_id);
+    const link = await wd.until("the approval answer link", () =>
+      wd.find(`${DETAIL} a[data-hylla-ref="comment"]`),
+    );
+    expect(
+      await wd.run<string>(
+        "return document.querySelector(arguments[0]).textContent;",
+        DETAIL,
+      ),
+    ).not.toContain("hylla.work@");
+    const focusedAnswer = () =>
+      wd.run<boolean>(
+        `return document.activeElement?.getAttribute("data-entry-id") === arguments[0];`,
+        answer,
+      );
+    expect(await focusedAnswer()).toBe(false);
+    await shot("column-approval-answer-link");
+    await wd.click(link);
+    await wd
+      .until("focus on the approving answer", async () =>
+        (await focusedAnswer()) ? true : null,
+      )
+      .catch(async () => {
+        const state = await wd.run<unknown>(
+          `const entry = [...document.querySelectorAll('[data-entry-id]')].find((e) => e.getAttribute('data-entry-id') === arguments[0]);
+         return { active: { tag: document.activeElement?.tagName, entry: document.activeElement?.getAttribute('data-entry-id'), name: document.activeElement?.getAttribute('aria-label') }, hidden: entry?.closest('[hidden]') !== null, linked: [...document.querySelectorAll('[data-question-linked]')].map((e) => e.getAttribute('data-question-id')), entries: [...document.querySelectorAll('[data-entry-id]')].map((e) => e.getAttribute('data-entry-id')) };`,
+          answer,
+        );
+        throw new Error(
+          `answer link did not focus its target: ${JSON.stringify(state)}`,
+        );
+      });
+    await shot("column-approval-answer-reached");
+  }, 60_000);
+
   it("a reply and a new card each send the card link they picked", async () => {
     const targetKey = `realapp-sent-target-${stamp}`;
     const target = workWrite("hylla_card_create", {
