@@ -14,7 +14,15 @@
 
 import { Button } from "@/components/ui/button";
 import { onBoardRead } from "@/lib/boardReader";
-import { placeOf, readPart, warnNotKept, writeParts } from "@/lib/fieldDraft";
+import {
+  type FieldSet,
+  fieldPaused,
+  placeOf,
+  readPart,
+  useBoxChanges,
+  warnNotKept,
+  writeParts,
+} from "@/lib/fieldDraft";
 import type {
   DraftTarget,
   HyllaClient,
@@ -239,7 +247,8 @@ export function useBoardDraft({
   /** The box, as a quit names it: "Your comment on “Plan”". */
   label?: string;
   text: string;
-  setText: (text: string) => void;
+  /** Sets the box's text; the board's copy is set as not typed. */
+  setText: (text: string, how?: FieldSet) => void;
   to: readonly string[];
   setTo: (to: string[]) => void;
   links: readonly LinkRequest[];
@@ -292,6 +301,20 @@ export function useBoardDraft({
   // The newest save, for a save of an earlier target to hand its owed
   // follow-up on to.
   const latestSave = useRef<() => Promise<void>>(async () => {});
+  // Set when the box was opened, or a save asked for, while this device's
+  // copy could not be read: its words and place with the board read as none
+  // then, so the choice between the two copies was made without them. Once
+  // the copy can be read the box is opened again, and chooses with it.
+  const blind = useRef(false);
+  // Whether the board held a copy at the last open; unknown counts as held,
+  // so a save never goes out unversioned over a copy not yet read.
+  const boardHeld = useRef(true);
+  const [sighted, setSighted] = useState(0);
+  useBoxChanges(key, () => {
+    if (!blind.current || fieldPaused(key)) return;
+    blind.current = false;
+    setSighted((n) => n + 1);
+  });
 
   const stopTimer = useCallback((): void => {
     if (timer.current !== undefined) clearTimeout(timer.current);
@@ -311,7 +334,7 @@ export function useBoardDraft({
         links: draft?.links ?? [],
       };
       content.current = taken;
-      setters.current.setText(taken.text);
+      setters.current.setText(taken.text, { typed: false });
       if (draft !== null) setters.current.setTo([...draft.to]);
       setters.current.setLinks([...taken.links]);
       writeMeta(key, {
@@ -418,6 +441,14 @@ export function useBoardDraft({
     if (on === null || clashing.current || goneRef.current) return;
     if (busy.current) {
       again.current = true;
+      return;
+    }
+    // Over a board copy, a save now would name no version and could carry
+    // words older than the ones this device keeps, so the box waits and opens
+    // again once it can read. With no board copy, the save is the only place
+    // the words are kept, and another device's copy makes the board refuse it.
+    if (fieldPaused(key) && boardHeld.current) {
+      blind.current = true;
       return;
     }
     const ask = probe.current;
@@ -659,9 +690,12 @@ export function useBoardDraft({
   }, [targetKey]);
 
   // Opening the box: the board's copy, or this device's where it is newer.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: opened once per target; `targetKey` names it
+  // Opened again once a choice made without this device's copy can see it.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: opened once per target and per `sighted`; `targetKey` names the target
   useEffect(() => {
     opened.current = false;
+    blind.current = false;
+    boardHeld.current = true;
     showClash(null);
     setUnsaved(null);
     goneRef.current = false;
@@ -690,6 +724,9 @@ export function useBoardDraft({
       }
       if (!live) return;
       setUnsaved(null);
+      boardHeld.current = board !== null;
+      // The board's copy is shown meanwhile, never saved over this device's.
+      if (fieldPaused(key)) blind.current = true;
       const now = content.current;
       const meta = readMeta(key);
       if (meta.sent !== null || meta.posted === true) {
@@ -733,7 +770,7 @@ export function useBoardDraft({
       live = false;
       close();
     };
-  }, [targetKey, client, key]);
+  }, [targetKey, client, key, sighted]);
 
   // Typing: the board's copy follows once typing rests.
   // biome-ignore lint/correctness/useExhaustiveDependencies: what is typed is read through `content`

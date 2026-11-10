@@ -141,6 +141,9 @@ describe("mobile invoke routing", () => {
       "markup_pending",
       "markup_read",
       "markup_discard",
+      "hylla_recovery_load",
+      "hylla_recovery_write",
+      "hylla_recovery_delete",
     ]) {
       expect(isPhoneLocal(cmd), cmd).toBe(true);
     }

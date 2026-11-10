@@ -6,6 +6,7 @@ import {
   CAPTURE_FILE,
   installProtocolCapture,
 } from "../e2e-failure-evidence";
+import { isolateRecovery } from "./recovery-session";
 
 /**
  * The Playwright `test` every e2e spec uses: in a run that declares
@@ -77,9 +78,17 @@ if (capture !== undefined) {
 export * from "@playwright/test";
 
 export const test = base.extend<
-  { protocolCapture: undefined },
+  { protocolCapture: undefined; recoverySession: string },
   { protocolCaptureHooks: undefined }
 >({
+  // Every spec's `test` comes from here, so every context it opens keeps its
+  // unsent words apart from every other spec's (`recovery-session.ts`).
+  recoverySession: [
+    async ({ context }, use) => {
+      await use(await isolateRecovery(context));
+    },
+    { auto: true },
+  ],
   protocolCapture: [
     // biome-ignore lint/correctness/noEmptyPattern: Playwright requires destructuring; the capture needs no fixtures.
     async ({}, use, testInfo) => {

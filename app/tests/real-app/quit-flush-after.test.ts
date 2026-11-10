@@ -59,6 +59,30 @@ describe.skipIf(!declaredFor("after"))("after the app relaunched", () => {
       expect(kept).toEqual({ found: made.count, last: [2] });
       return;
     }
+    if (made.mode === "device") {
+      // Read from the store before the box opens: the board holds these
+      // words too, and an open box would show the board's.
+      const device = await deviceDraft(wd, made.host);
+      console.log(
+        `QUIT_FLUSH_RESULT mode=device device=${JSON.stringify(device)} last=${JSON.stringify(made.last)} middle=${JSON.stringify(made.middle)}`,
+      );
+      expect(device).toBe(made.last);
+      await openComment(wd, made.host);
+      const shown = await wd.until(
+        "the box shows its kept words",
+        async () => {
+          const text = await wd.run<string>(
+            "return document.querySelector(arguments[0])?.value ?? '';",
+            BOX,
+          );
+          return text === "" ? null : text;
+        },
+        30_000,
+      );
+      await quitShot(wd, "reopened");
+      expect(shown).toBe(made.last);
+      return;
+    }
     if ("boxes" in made) {
       // The board never took these words, so only this device's copy can
       // bring them back: checked before any box opens and saves its own.

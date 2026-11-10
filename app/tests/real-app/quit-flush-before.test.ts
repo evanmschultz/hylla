@@ -12,16 +12,18 @@ import {
 } from "./links-relaunch";
 import {
   answerQuit,
-  DRAFT_MODES,
-  type DraftMode,
   answerQuitAfterAnotherDevice,
   appendToBox,
   askToQuit,
   boardDraft,
   breakDraftSaves,
+  DEVICE_HOLD_MS,
+  DRAFT_MODES,
+  type DraftMode,
   declaredFor,
   deviceDraft,
   FILE,
+  holdRecoveryWrites,
   type Made,
   MODE,
   notSavedSaid,
@@ -113,6 +115,10 @@ describe.skipIf(!declaredFor("before"))("before an answered quit", () => {
     }
     if ((DRAFT_MODES as readonly string[]).includes(MODE ?? "")) {
       await draftBoxes(MODE as DraftMode, stamp);
+      return;
+    }
+    if (MODE === "device") {
+      await heldDeviceBox(stamp);
       return;
     }
     const mode = MODE as "board" | Refused;
@@ -341,6 +347,61 @@ describe.skipIf(!declaredFor("before"))("before an answered quit", () => {
     }
     // The kill's gap is counted from the last write, not from the boxes.
     if (!quits) report(Date.now());
+  }
+
+  /**
+   * Types into a comment box with every recovery-store write held at the
+   * page's IPC (`holdRecoveryWrites`), proves the hold delays a real write,
+   * then types the last words and presses "Quit Hylla?"'s Quit in one
+   * script. Only a quit that waits for the store's answer keeps them.
+   */
+  async function heldDeviceBox(stamp: string): Promise<void> {
+    const host = workWrite("hylla_card_create", {
+      card_id: `realapp-quit-device-${stamp}`,
+      author: ORCH,
+      column: "backlog",
+      title: `Host of a draft kept on this device ${stamp}`,
+      body: "Its comment draft is typed into just before the app quits.",
+    }) as { node_id: string };
+    const first = `First words ${stamp}`;
+    const middle = `${first} and the middle ones`;
+    const last = `${middle} and the last ones`;
+    await openComment(wd, host.node_id);
+    await wd.type(await wd.until("the box", () => wd.find(BOX)), first);
+    await wd.until(
+      "the first words on this device",
+      async () =>
+        (await deviceDraft(wd, host.node_id)) === first ? true : null,
+      30_000,
+    );
+    await holdRecoveryWrites(wd, DEVICE_HOLD_MS);
+    // The hold must delay a real write, or the quit below proves nothing.
+    await wd.run(`${appendToBox(BOX, " and the middle ones")} return true;`);
+    await new Promise((r) => setTimeout(r, DEVICE_HOLD_MS / 3));
+    expect(
+      await wd.run<number>("return window.__quitFlushHold.held;"),
+    ).toBeGreaterThan(0);
+    expect(await deviceDraft(wd, host.node_id)).toBe(first);
+    await wd.until(
+      "the middle words on this device once the hold lets them go",
+      async () =>
+        (await deviceDraft(wd, host.node_id)) === middle ? true : null,
+      30_000,
+    );
+    await askToQuit(wd);
+    const made: Made = {
+      mode: "device",
+      host: host.node_id,
+      middle,
+      last,
+      quitAt: Date.now(),
+    };
+    writeFileSync(FILE as string, JSON.stringify(made));
+    console.log(
+      `QUIT_FLUSH_DEVICE hold_ms=${DEVICE_HOLD_MS} host=${host.node_id}`,
+    );
+    // The last words and Quit in one script, nothing of the test's between.
+    await answerQuit(wd, 0, appendToBox(BOX, " and the last ones"));
   }
 
   /** What "Quit Hylla?" says it did not save, checked against `mode`. */

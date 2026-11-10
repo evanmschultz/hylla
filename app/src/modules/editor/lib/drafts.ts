@@ -1,12 +1,29 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  deviceDrafts,
+  EDITOR_BOX_PREFIX,
+  EDITOR_DRAFT_PART,
+  installedDeviceDrafts,
+} from "@/lib/fieldDraft";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { toast } from "sonner";
 
 /**
  * iOS can kill a backgrounded app without any unload prompt, so a warning
  * cannot guard a dirty buffer on the phone. The buffer itself is kept on the
  * device until it is saved, reverted or explicitly discarded.
+ *
+ * Kept in Hylla's recovery store (`lib/deviceDrafts.ts`), one box per file,
+ * like every other unsent text on this device: a write there is on disk once
+ * the store answers, and a quit waits for it. Edits an older build kept in the
+ * web view's storage are moved into the same boxes as the store opens
+ * (`olderDrafts` in `lib/fieldDraft.ts`).
  */
-const PREFIX = "hylla:editor-draft:";
 
 /** Coalesces keystrokes; background/pagehide flushes immediately. */
 export const DRAFT_FLUSH_MS = 400;
@@ -16,14 +33,14 @@ const NOTICE_ID = "editor-drafts";
 const NOTICE_MS = 15_000;
 /**
  * Each draft the person closed the boot notice over, as path → savedAt, so a
- * closed notice stays closed until that file keeps a newer edit. Outside
- * `PREFIX`, so it is never listed as a draft.
+ * closed notice stays closed until that file keeps a newer edit. It holds no
+ * typed words, so it stays in the web view's storage.
  */
 const CLOSED_KEY = "hylla:editor-draft-notice-closed";
 
 export type Draft = { content: string; savedAt: number };
 
-function defaultStorage(): Storage | null {
+function webStorage(): Storage | null {
   try {
     return typeof localStorage === "undefined" ? null : localStorage;
   } catch {
@@ -31,12 +48,15 @@ function defaultStorage(): Storage | null {
   }
 }
 
-export function readDraft(
-  path: string,
-  storage: Storage | null = defaultStorage(),
-): Draft | null {
-  const raw = storage?.getItem(PREFIX + path);
-  if (!raw) return null;
+/** The box that keeps the edits to `path`. */
+function boxOf(path: string): string {
+  return EDITOR_BOX_PREFIX + path;
+}
+
+/** The kept edits to `path`, or `null` when none are kept or can be read yet. */
+export function readDraft(path: string): Draft | null {
+  const raw = installedDeviceDrafts()?.read(boxOf(path))?.[EDITOR_DRAFT_PART];
+  if (typeof raw !== "string" || raw === "") return null;
   try {
     const parsed: unknown = JSON.parse(raw);
     if (
@@ -53,34 +73,60 @@ export function readDraft(
   return null;
 }
 
-/** Throws on quota exhaustion so the caller can surface it, never swallow it. */
-export function writeDraft(
-  path: string,
-  content: string,
-  storage: Storage | null = defaultStorage(),
-): void {
-  if (!storage) throw new Error("no local storage for editor drafts");
+/**
+ * Keeps `content` as the edits to `path`. Throws when the store is not
+ * installed or the box is paused, so the caller can say the edits are not
+ * being kept; a write the store later refuses is said by the box's state.
+ */
+export function writeDraft(path: string, content: string): void {
   const draft: Draft = { content, savedAt: Date.now() };
-  storage.setItem(PREFIX + path, JSON.stringify(draft));
+  deviceDrafts().update(boxOf(path), () => ({
+    [EDITOR_DRAFT_PART]: JSON.stringify(draft),
+  }));
 }
 
-export function clearDraft(
-  path: string,
-  storage: Storage | null = defaultStorage(),
-): void {
-  storage?.removeItem(PREFIX + path);
-}
-
-export function listDraftPaths(
-  storage: Storage | null = defaultStorage(),
-): string[] {
-  if (!storage) return [];
-  const out: string[] = [];
-  for (let i = 0; i < storage.length; i++) {
-    const key = storage.key(i);
-    if (key?.startsWith(PREFIX)) out.push(key.slice(PREFIX.length));
+/** Drops the kept edits to `path`; a file with none kept writes nothing. */
+export function clearDraft(path: string): void {
+  const drafts = installedDeviceDrafts();
+  if (drafts === null || drafts.read(boxOf(path)) === undefined) return;
+  try {
+    drafts.update(boxOf(path), () => undefined);
+  } catch (e) {
+    // A paused box keeps its edits; they are offered again on the next launch.
+    console.error("draft not cleared:", e);
   }
-  return out.sort();
+}
+
+/**
+ * Every file with kept edits, or `null` while the store cannot say: still
+ * opening, or holding a box it cannot read.
+ */
+export function listDraftPaths(): string[] | null {
+  const boxes = installedDeviceDrafts()?.under(EDITOR_BOX_PREFIX);
+  if (boxes === null || boxes === undefined) return null;
+  return boxes.map((b) => b.key.slice(EDITOR_BOX_PREFIX.length)).sort();
+}
+
+/**
+ * Whether the store has opened, so a kept draft can be offered; re-rendered
+ * when its load ends, since the phone asks before the store has opened.
+ */
+function useDraftsOpen(enabled: boolean): boolean {
+  const subscribe = useCallback(
+    (onChange: () => void) => {
+      const drafts = enabled ? installedDeviceDrafts() : null;
+      if (drafts === null) return () => {};
+      const off = drafts.subscribeAll(onChange);
+      return () => {
+        off();
+      };
+    },
+    [enabled],
+  );
+  return useSyncExternalStore(
+    subscribe,
+    () => enabled && installedDeviceDrafts()?.loadStatus() === "loaded",
+  );
 }
 
 type DraftOptions = {
@@ -98,7 +144,6 @@ type DraftOptions = {
   dirty: boolean;
   /** Replaces the whole buffer; must route through the editor's change path. */
   apply: (content: string) => void;
-  storage?: Storage | null;
 };
 
 export type EditorDraft = {
@@ -109,17 +154,6 @@ export type EditorDraft = {
   discard: () => void;
 };
 
-/**
- * Why the browser's storage refused a draft, in words a reader can act on, or
- * "" when its error names no cause they could change.
- */
-function notKeptReason(e: unknown): string {
-  const name = e instanceof Error || e instanceof DOMException ? e.name : "";
-  if (name === "QuotaExceededError") return "Storage is full.";
-  if (name === "SecurityError") return "Storage is off.";
-  return "";
-}
-
 export function useEditorDraft({
   enabled,
   path,
@@ -128,9 +162,8 @@ export function useEditorDraft({
   diskContent,
   dirty,
   apply,
-  storage,
 }: DraftOptions): EditorDraft {
-  const store = storage === undefined ? defaultStorage() : storage;
+  const open = useDraftsOpen(enabled);
   const [offer, setOffer] = useState<Draft | null>(null);
   const offerRef = useRef<Draft | null>(null);
   offerRef.current = offer;
@@ -146,6 +179,14 @@ export function useEditorDraft({
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const warnedRef = useRef(false);
 
+  const warnNotKept = useCallback((e: unknown) => {
+    // The raw error is for a bug report; the notice says what to do.
+    console.error("draft not kept:", e);
+    if (warnedRef.current) return;
+    warnedRef.current = true;
+    toast.error("Edits not kept", { description: "Save before leaving." });
+  }, []);
+
   const cancelTimer = useCallback(() => {
     if (timerRef.current !== null) {
       clearTimeout(timerRef.current);
@@ -160,38 +201,47 @@ export function useEditorDraft({
     const buffer = bufferRef.current;
     if (buffer === null) return;
     if (!dirtyRef.current) {
-      clearDraft(pathRef.current, store);
+      clearDraft(pathRef.current);
       return;
     }
     try {
-      writeDraft(pathRef.current, buffer, store);
+      writeDraft(pathRef.current, buffer);
     } catch (e) {
-      // The raw error is for a bug report; the notice says it in words.
-      console.error("draft not kept:", e);
-      if (!warnedRef.current) {
-        warnedRef.current = true;
-        const why = notKeptReason(e);
-        toast.error("Edits not kept", {
-          description: why
-            ? `Save before leaving. ${why}`
-            : "Save before leaving.",
-        });
-      }
+      warnNotKept(e);
     }
-  }, [cancelTimer, enabled, store]);
+  }, [cancelTimer, enabled, warnNotKept]);
+
+  // A write the store refused or could not make is said, as a refused one is.
+  // A store that never opened is said once for the whole page, with its way
+  // to try again (`lib/fieldDraft.ts`), so it is not said here too.
+  useEffect(() => {
+    const drafts = enabled ? installedDeviceDrafts() : null;
+    if (drafts === null) return;
+    const box = boxOf(path);
+    const off = drafts.subscribe(box, () => {
+      if (drafts.loadFailure() !== null) return;
+      const state = drafts.state(box);
+      if (state.kind === "not-kept" || state.kind === "unreadable") {
+        warnNotKept(new Error(state.why));
+      }
+    });
+    return () => {
+      off();
+    };
+  }, [enabled, path, warnNotKept]);
 
   useEffect(() => {
-    if (!enabled || !(ready || failed)) return;
-    const draft = readDraft(path, store);
+    if (!enabled || !open || !(ready || failed)) return;
+    const draft = readDraft(path);
     // An offer made while the file could not be read ends once it reads
     // back as the draft's own text.
     if (draft && ready && draft.content === diskRef.current) {
-      clearDraft(path, store);
+      clearDraft(path);
       setOffer(null);
       return;
     }
     setOffer(draft);
-  }, [enabled, ready, failed, path, store]);
+  }, [enabled, open, ready, failed, path]);
 
   // Only after an edit this session: on load `dirty` is false before the
   // kept draft has been offered, and clearing then would lose it.
@@ -200,8 +250,8 @@ export function useEditorDraft({
       return;
     }
     cancelTimer();
-    clearDraft(pathRef.current, store);
-  }, [enabled, dirty, cancelTimer, store]);
+    clearDraft(pathRef.current);
+  }, [enabled, dirty, cancelTimer]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -240,8 +290,8 @@ export function useEditorDraft({
     offerRef.current = null;
     setOffer(null);
     retireNotice();
-    clearDraft(pathRef.current, store);
-  }, [store]);
+    clearDraft(pathRef.current);
+  }, []);
 
   return { offer, note, restore, discard };
 }
@@ -290,22 +340,23 @@ function writeClosed(
 
 /**
  * A draft whose tab was not reopened after relaunch would otherwise sit
- * unseen; one notice at boot names every file still holding kept changes.
- * Closing it is remembered per draft, so it stays closed until that file
- * keeps a newer edit, and the edits themselves stay kept.
+ * unseen; one notice at boot, once the store has opened, names every file
+ * still holding kept changes. Closing it is remembered per draft, so it stays
+ * closed until that file keeps a newer edit, and the edits themselves stay
+ * kept.
  */
 export function useDraftNotice(
   enabled: boolean,
   openFile: (path: string) => void,
-  storage?: Storage | null,
 ): void {
   const openRef = useRef(openFile);
   openRef.current = openFile;
+  const open = useDraftsOpen(enabled);
   useEffect(() => {
-    if (!enabled) return;
-    const store = storage === undefined ? defaultStorage() : storage;
-    const kept = listDraftPaths(store).flatMap((path) => {
-      const draft = readDraft(path, store);
+    if (!enabled || !open) return;
+    const store = webStorage();
+    const kept = (listDraftPaths() ?? []).flatMap((path) => {
+      const draft = readDraft(path);
       return draft ? [{ path, savedAt: draft.savedAt }] : [];
     });
     const closed = readClosed(store);
@@ -340,5 +391,5 @@ export function useDraftNotice(
         writeClosed(store, now);
       },
     });
-  }, [enabled, storage]);
+  }, [enabled, open]);
 }

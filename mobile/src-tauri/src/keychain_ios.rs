@@ -7,8 +7,8 @@ use super::{AccessPolicy, IdentityError, SERVICE};
 use security_framework::access_control::{ProtectionMode, SecAccessControl};
 use security_framework::item::{ItemClass, ItemSearchOptions, SearchResult};
 use security_framework::passwords::{
-    delete_generic_password_options, generic_password, set_generic_password_options,
-    AccessControlOptions, PasswordOptions,
+    AccessControlOptions, PasswordOptions, delete_generic_password_options, generic_password,
+    set_generic_password_options,
 };
 
 /// Security.framework's `errSecItemNotFound`; restated because security-framework-sys is not a

@@ -253,8 +253,10 @@ describe("DeviceDrafts", () => {
     const now = drafts.generationOf("comment/c1") as Generation;
     expect(drafts.sent("comment/c1", now)).toBe(true);
     expect(drafts.read("comment/c1")).toBeUndefined();
+    // The delete names the words the store holds, which it removes only if
+    // they are still what it holds.
     expect(store.deletes).toEqual([
-      { key: "comment/c1", sent: { epoch: 7, seq: 3 } },
+      { key: "comment/c1", sent: { epoch: 7, seq: 2 } },
     ]);
     await store.release();
     expect(drafts.state("comment/c1").kind).toBe("empty");

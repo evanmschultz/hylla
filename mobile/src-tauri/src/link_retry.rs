@@ -86,9 +86,11 @@ mod tests {
         assert_eq!(seeded, shipped);
 
         let partial = HashMap::from([(KEY_RETRY_ATTEMPTS.to_owned(), json!(3))]);
-        assert!(seed(|k| partial.get(k).cloned())
-            .expect("the shipped default seeds")
-            .is_empty());
+        assert!(
+            seed(|k| partial.get(k).cloned())
+                .expect("the shipped default seeds")
+                .is_empty()
+        );
     }
 
     #[test]
@@ -125,9 +127,11 @@ mod tests {
             );
         }
         let empty = HashMap::<String, Value>::new();
-        assert!(lift(|k| empty.get(k).cloned())
-            .expect("the shipped default parses")
-            .is_empty());
+        assert!(
+            lift(|k| empty.get(k).cloned())
+                .expect("the shipped default parses")
+                .is_empty()
+        );
     }
 
     /// A broken shipped default is a broken build. Lifting nothing would leave a paired phone on

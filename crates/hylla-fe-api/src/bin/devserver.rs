@@ -826,6 +826,10 @@ async fn main() -> Result<(), BoxError> {
                 dirs.root.path.as_std_path().join("drafts"),
                 hylla_recovery::unprotected,
             )?;
+            // Each browser context of an e2e run names its own session
+            // (`app/tests/e2e/recovery-session.ts`), so specs running at once
+            // never share a box such as `new-card`.
+            let recovery_sessions = dirs.root.path.as_std_path().join("drafts-sessions");
             let runner = CardAnswerRunner::open(
                 settings,
                 audit,
@@ -840,6 +844,7 @@ async fn main() -> Result<(), BoxError> {
                 .with_workflow_start(starter)
                 .with_board_sessions(sessions)
                 .with_recovery(recovery)
+                .with_recovery_sessions(recovery_sessions)
         }
         None => {
             let why = format!(

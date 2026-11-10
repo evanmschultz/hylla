@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { type BoxBody, DeviceDrafts, type RecoveryStore } from "./deviceDrafts";
+import {
+  type BoxBody,
+  DeviceDrafts,
+  type MoveProblem,
+  type OlderBox,
+  pausedWhy,
+  type RecoveryStore,
+} from "./deviceDrafts";
 
 /**
  * Text typed into a field is kept until it is sent or the user deletes it
@@ -25,13 +32,169 @@ export function installDeviceDrafts(drafts: DeviceDrafts | null): void {
 
 /**
  * Installs the page's recovery store over `store` and starts its one load.
- * The page renders at once: each box waits for the load on its own.
+ * The page renders at once: each box waits for the load on its own. Every
+ * draft an older build kept in the web view's storage is moved in with that
+ * load; one left behind is said, since its words are still there.
  */
-export function startDeviceDrafts(store: RecoveryStore): DeviceDrafts {
-  const drafts = new DeviceDrafts(store);
+export function startDeviceDrafts(
+  store: RecoveryStore,
+  older: () => Storage | null = webStorage,
+): DeviceDrafts {
+  const drafts = new DeviceDrafts(store, () => olderDrafts(older()));
   installDeviceDrafts(drafts);
-  void drafts.load();
+  void drafts.load().then(() => {
+    if (drafts.loadFailure() !== null) sayNotOpened(drafts);
+  });
+  void drafts.moved().then(sayNotMoved);
   return drafts;
+}
+
+const NOT_OPENED_ID = "field-draft-not-opened";
+/** What the page says while the store has not opened. */
+export const NOT_OPENED_TITLE = "Your saved drafts could not be opened";
+
+/**
+ * Says the store did not open, and offers to try again: until it opens every
+ * box is paused and shows nothing kept. A phone asks before its store has
+ * opened (`mobile/src-tauri/src/recovery.rs`), so a second try often opens it.
+ * A try that opens it shows every box's kept words; one that fails says so
+ * again, with why.
+ */
+function sayNotOpened(drafts: DeviceDrafts): void {
+  const why = drafts.loadFailure();
+  if (why === null) return;
+  console.error(`[hylla] the recovery store did not open: ${why}`);
+  toast.error(NOT_OPENED_TITLE, {
+    id: NOT_OPENED_ID,
+    duration: Number.POSITIVE_INFINITY,
+    description: `What you type is not kept until they open. ${why}`,
+    action: {
+      label: "Try again",
+      onClick: (event) => {
+        // Kept up while it tries, so focus stays on it and a failed try is
+        // said in the same place.
+        event.preventDefault();
+        void drafts.retry().then(() => {
+          if (drafts.loadFailure() === null) toast.dismiss(NOT_OPENED_ID);
+          else sayNotOpened(drafts);
+        });
+      },
+    },
+  });
+}
+
+/** Where an older build kept each field's typed text. */
+export const OLDER_FIELD_PREFIX = "hylla:field-draft:";
+/** Where an older build kept a box's place with the board. */
+export const OLDER_PLACE_PREFIX = "hylla:board-draft:";
+/** Where an older build kept the phone editor's unsaved edits, per file path. */
+export const OLDER_EDITOR_PREFIX = "hylla:editor-draft:";
+/**
+ * The box of the phone editor's unsaved edits to one file is this, then the
+ * file's path. Its one part, `draft`, holds the edits as the older build kept
+ * them (`modules/editor/lib/drafts.ts`), so a moved copy reads as a new one.
+ */
+export const EDITOR_BOX_PREFIX = "editor/";
+export const EDITOR_DRAFT_PART = "draft";
+
+function webStorage(): Storage | null {
+  try {
+    return typeof localStorage === "undefined" ? null : localStorage;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Every box an older build kept in `storage`, each part where the store keeps
+ * it now: its text, recipients and links under their field names, its place
+ * with the board under the text's name, and the phone editor's unsaved edits
+ * to each file in that file's own box. `forget` removes only what still
+ * holds what was moved, so words written there since are never removed.
+ *
+ * @throws when the storage cannot be read; nothing is moved then.
+ */
+export async function olderDrafts(
+  storage: Storage | null,
+): Promise<OlderBox[]> {
+  if (storage === null) return [];
+  const boxes = new Map<string, { body: BoxBody; held: [string, string][] }>();
+  for (let i = 0; i < storage.length; i++) {
+    const name = storage.key(i);
+    if (name === null) continue;
+    const place = name.startsWith(OLDER_FIELD_PREFIX)
+      ? fieldPlace(name.slice(OLDER_FIELD_PREFIX.length))
+      : name.startsWith(OLDER_PLACE_PREFIX)
+        ? placeOf(name.slice(OLDER_PLACE_PREFIX.length))
+        : name.startsWith(OLDER_EDITOR_PREFIX)
+          ? {
+              box: EDITOR_BOX_PREFIX + name.slice(OLDER_EDITOR_PREFIX.length),
+              part: EDITOR_DRAFT_PART,
+            }
+          : null;
+    if (place === null) continue;
+    const value = storage.getItem(name);
+    if (value === null || value === "") continue;
+    const box = boxes.get(place.box) ?? { body: {}, held: [] };
+    box.body[place.part] = value;
+    box.held.push([name, value]);
+    boxes.set(place.box, box);
+  }
+  const out: OlderBox[] = [];
+  for (const [key, { body, held }] of boxes) {
+    held.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    out.push({
+      key,
+      body,
+      movedFrom: copyName(JSON.stringify(held)),
+      forget: () => {
+        for (const [name, value] of held) {
+          if (storage.getItem(name) === value) storage.removeItem(name);
+        }
+      },
+    });
+  }
+  return out;
+}
+
+const FNV_OFFSET = 0xcbf29ce484222325n;
+const FNV_PRIME = 0x100000001b3n;
+const U64 = (1n << 64n) - 1n;
+
+/**
+ * Names an older copy by FNV-1a 64 over its UTF-8, as 16 hex digits: enough
+ * to tell the copy a launch moved from one written since, and synchronous, so
+ * no web view without `crypto.subtle` is left unable to move.
+ */
+function copyName(text: string): string {
+  let hash = FNV_OFFSET;
+  for (const b of new TextEncoder().encode(text)) {
+    hash ^= BigInt(b);
+    hash = (hash * FNV_PRIME) & U64;
+  }
+  return hash.toString(16).padStart(16, "0");
+}
+
+const NOT_MOVED_ID = "field-draft-not-moved";
+
+/** Says every older draft left where it was, and why, so none is lost quietly. */
+function sayNotMoved(problems: MoveProblem[]): void {
+  if (problems.length === 0) return;
+  for (const p of problems) {
+    console.error(`[hylla] older draft ${p.key} not moved: ${p.why}`);
+  }
+  toast.error("Some drafts from an older version were not moved", {
+    id: NOT_MOVED_ID,
+    duration: Number.POSITIVE_INFINITY,
+    description: `Their words are still on this device. ${problems
+      .map((p) => p.why)
+      .join(" ")}`,
+  });
+}
+
+/** The installed store, or `null` on a page that installed none. */
+export function installedDeviceDrafts(): DeviceDrafts | null {
+  return installed;
 }
 
 /** The installed store; a field used before it is installed is a defect. */
@@ -191,6 +354,11 @@ const NOT_KEPT_ID = "field-draft-not-kept";
  * kept, so the person sends it before leaving rather than lose it quietly.
  */
 export function warnNotKept(e: unknown): void {
+  // A store that never opened is said once, with its way to try again.
+  if (installed !== null && installed.loadFailure() !== null) {
+    sayNotOpened(installed);
+    return;
+  }
   toast.error("What you type here is not being kept", {
     id: NOT_KEPT_ID,
     description: `Send it before you leave this screen. ${e instanceof Error ? e.message : String(e)}`,
@@ -211,6 +379,25 @@ export function useBoxChanges(key: string, onChange: () => void): void {
 }
 
 /**
+ * Whether the box of the field named `key` cannot be read or changed now:
+ * its store is still opening, or did not open. What it reads then is not
+ * what it keeps, so nothing may be decided from it.
+ */
+export function fieldPaused(key: string): boolean {
+  if (installed === null) return false;
+  return pausedWhy(installed.state(fieldPlace(key).box)) !== null;
+}
+
+/**
+ * How a field's text was set. `typed: false` is text the page put there,
+ * such as the board's copy taken into the box: it is not the person's, so it
+ * never goes into the store over what the store keeps once it opens.
+ */
+export interface FieldSet {
+  typed: boolean;
+}
+
+/**
  * A field's text, kept under `key` on every change.
  *
  * @returns the text, its setter, and `sent`, called once the text has been
@@ -218,21 +405,52 @@ export function useBoxChanges(key: string, onChange: () => void): void {
  */
 export function useFieldDraft(
   key: string,
-): [string, (text: string) => void, () => void] {
+): [string, (text: string, how?: FieldSet) => void, () => void] {
   const [text, setText] = useState(() => readFieldDraft(key));
   const warned = useRef(false);
+  // What the person typed while the box was paused (still opening, or its
+  // store not opened), which the store has not taken. It is the newest text
+  // of this box: a page writes nothing until its load answers, so whatever
+  // the store held was written before these words were typed. Text the page
+  // put in is never this: the store's kept words may be newer than it.
+  const unkept = useRef<string | null>(null);
   // A field re-used for another key shows that key's text, never the last one's.
   const shownKey = useRef(key);
   useEffect(() => {
     if (shownKey.current === key) return;
     shownKey.current = key;
+    unkept.current = null;
     setText(readFieldDraft(key));
   }, [key]);
   // A field shown before the store answered shows what it then holds; a
   // write the store refused or failed is said, once, as a refused write is.
   useBoxChanges(key, () => {
+    const box = fieldPlace(key).box;
+    const typed = unkept.current;
+    if (typed !== null && typed !== "") {
+      // Still paused: the store shows nothing for the box yet, and what is
+      // on screen is the only copy of the words, so it stays.
+      if (installed === null || fieldPaused(key)) return;
+      // Open now: the typed words go into the store over what it held, and
+      // stay on screen.
+      try {
+        if (readFieldDraft(key) !== typed) writeFieldDraft(key, typed);
+        unkept.current = null;
+        warned.current = false;
+      } catch (e) {
+        if (!warned.current) {
+          warned.current = true;
+          warnNotKept(e);
+        }
+      }
+      setText(typed);
+      return;
+    }
+    // Nothing typed while paused, or typed and wiped again: nothing of the
+    // person's is lost by showing what the store keeps.
+    unkept.current = null;
     setText(readFieldDraft(key));
-    const state = installed?.state(fieldPlace(key).box);
+    const state = installed?.state(box);
     if (state?.kind === "not-kept" && !warned.current) {
       warned.current = true;
       warnNotKept(new Error(state.why));
@@ -240,11 +458,19 @@ export function useFieldDraft(
   });
 
   const set = useCallback(
-    (next: string) => {
+    (next: string, how?: FieldSet) => {
+      // Only an explicit `typed: false` is the page's: a handler that passes
+      // something else along is still the person typing.
+      const typed = how?.typed !== false;
       setText(next);
       try {
         writeFieldDraft(key, next);
+        unkept.current = null;
       } catch (e) {
+        // Put in by the page, the words on screen are no longer the person's:
+        // once the store opens it shows what it keeps.
+        unkept.current = typed ? next : null;
+        if (!typed) return;
         if (warned.current) return;
         warned.current = true;
         warnNotKept(e);

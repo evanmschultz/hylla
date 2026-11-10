@@ -1,6 +1,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
+import { installPageRecovery, RECOVERY_HANDLER } from "./recovery-store";
 
 /** One entry of `pty_list_shells`, as the desktop serialises it. */
 interface ShellInfo {
@@ -200,7 +201,9 @@ export async function windowRequests(page: Page): Promise<WindowRequest[]> {
  * A TRANSPORT shim for `hylla_*` commands: every byte of a mapped one comes
  * from the live backend, and an unmapped `hylla_*` command REJECTS, so the
  * bridge never silently answers `null` for a `hylla_*` call it does not
- * implement. The desktop-only commands below it answer in the desktop's own
+ * implement. The recovery store's `hylla_recovery_*` commands are answered by
+ * this context's own store, so no two specs share a box. The desktop-only
+ * commands below it answer in the desktop's own
  * shape for a page that starts no shell and opens no project. Any OTHER
  * command it does not name still answers `null`, which a real desktop never
  * sends for most of them.
@@ -216,13 +219,14 @@ export async function installTauriShellBridge(
   store: SeededStore | null = null,
 ): Promise<void> {
   await page.addInitScript(
-    ([base, table, layoutKey, seeded, shells, notices]: [
+    ([base, table, layoutKey, seeded, shells, notices, recoveryHandler]: [
       string,
       Record<string, string>,
       string,
       SeededStore | null,
       ShellInfo[] | null,
       ReturnType<typeof noticesUndeclared>,
+      string,
     ]) => {
       const w = window as unknown as {
         __TAURI_INTERNALS__?: Record<string, unknown>;
@@ -347,6 +351,20 @@ export async function installTauriShellBridge(
         }
       };
 
+      // This context's own recovery store (`recovery-store.ts`), shared with
+      // the plain stub so both answer the store's commands alike.
+      const recovery = (cmd: string, args: Record<string, unknown>) => {
+        if (!cmd.startsWith("hylla_recovery_")) return undefined;
+        const handler = (w as unknown as Record<string, unknown>)[
+          recoveryHandler
+        ] as
+          | ((cmd: string, args: Record<string, unknown>) => unknown)
+          | undefined;
+        if (handler === undefined)
+          throw new Error("e2e bridge: the recovery store is not installed");
+        return handler(cmd, args);
+      };
+
       const callbacks = new Map<number, (data: unknown) => unknown>();
       const bellKept = new Map<string, Record<string, unknown>>();
       w.__TAURI_INTERNALS__.invoke = async (
@@ -383,6 +401,8 @@ export async function installTauriShellBridge(
         if (spec !== undefined) return call(spec, args ?? {});
         const fromStore = appStore(cmd, args ?? {});
         if (fromStore !== undefined) return fromStore;
+        const fromRecovery = recovery(cmd, args ?? {});
+        if (fromRecovery !== undefined) return fromRecovery;
         // The desktop serves none of the in-app AI chat's commands, so the
         // bridge refuses them in the desktop's own words.
         if (
@@ -547,6 +567,7 @@ export async function installTauriShellBridge(
       store,
       hostShells(),
       noticesUndeclared(),
+      RECOVERY_HANDLER,
     ] as [
       string,
       Record<string, string>,
@@ -554,8 +575,10 @@ export async function installTauriShellBridge(
       SeededStore | null,
       ShellInfo[] | null,
       ReturnType<typeof noticesUndeclared>,
+      string,
     ],
   );
+  await installPageRecovery(page);
   await carryOriginlessFromAnotherPage(page, backend);
 }
 

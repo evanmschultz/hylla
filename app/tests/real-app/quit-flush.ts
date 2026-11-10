@@ -27,6 +27,12 @@ import type { WebDriver } from "./webdriver";
  *             "Quit Hylla?" as a person answers it; read back from the board
  *             before the box opens, so the relaunched box's own save cannot
  *             hide a loss
+ *   device    words typed into a comment box, each write to this device's
+ *             recovery store held at the page's IPC for `DEVICE_HOLD_MS`,
+ *             then "Quit Hylla?" answered Quit in the same script as the last
+ *             words: the app ends only once the store has the last words, so
+ *             a quit that did not wait for the store loses them. Read from the
+ *             store before the box opens, then seen in the reopened box
  *
  * and, as `board` but with the board unable to take the last words, so
  * "Quit Hylla?" must say what it did not save, then quit on "Quit anyway":
@@ -82,7 +88,21 @@ export const DRAFT_MODES = [
   "drafts-last-kill",
 ] as const;
 export type DraftMode = (typeof DRAFT_MODES)[number];
-const MODES = ["storage", "burst", "board", ...REFUSED, ...DRAFT_MODES];
+const MODES = [
+  "storage",
+  "burst",
+  "board",
+  "device",
+  ...REFUSED,
+  ...DRAFT_MODES,
+];
+
+/**
+ * How long `device` holds each recovery-store write: long enough that a quit
+ * which did not wait for it ends the app first, and well inside the quit's
+ * own bound (`SAVE_WITHIN_MS`, 5 s), so a quit that waits is not cut short.
+ */
+export const DEVICE_HOLD_MS = 1500;
 
 export function declaredFor(phase: "before" | "after"): boolean {
   return (
@@ -99,6 +119,14 @@ export function declaredFor(phase: "before" | "after"): boolean {
 export type Made =
   | { mode: "storage"; key: string; value: string; quitAt: number }
   | { mode: "burst"; prefix: string; count: number; quitAt: number }
+  | {
+      mode: "device";
+      host: string;
+      /** What the store held, as proven, before the last words. */
+      middle: string;
+      last: string;
+      quitAt: number;
+    }
   | {
       mode: DraftMode;
       /** Independent durable Markdown, projected words and keyed link identity. */
@@ -270,6 +298,33 @@ export async function breakDraftSaves(
     mode,
   );
   if (ok !== true) throw new Error("the draft-save fault was not installed");
+}
+
+/**
+ * Holds every recovery-store write the page sends for `ms` at the page's own
+ * IPC, then sends it on as it was; `window.__quitFlushHold.held` counts them.
+ * Every other command goes through at once.
+ */
+export async function holdRecoveryWrites(
+  wd: WebDriver,
+  ms: number,
+): Promise<void> {
+  const ok = await wd.runAsync<boolean>(
+    `const done = arguments[arguments.length - 1];
+     const ms = arguments[0];
+     const internals = window.__TAURI_INTERNALS__;
+     const original = window.fetch.bind(window);
+     const write = internals.convertFileSrc("hylla_recovery_write", "ipc");
+     window.__quitFlushHold = { held: 0 };
+     window.fetch = (input, options) => {
+       if (input !== write) return original(input, options);
+       window.__quitFlushHold.held++;
+       return new Promise((r) => setTimeout(r, ms)).then(() => original(input, options));
+     };
+     done(true);`,
+    ms,
+  );
+  if (ok !== true) throw new Error("the recovery-write hold was not installed");
 }
 
 /**

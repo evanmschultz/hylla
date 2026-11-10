@@ -1,4 +1,5 @@
 import type { Page } from "@playwright/test";
+import { installPageRecovery, RECOVERY_HANDLER } from "./recovery-store";
 import { noticesUndeclared } from "./tauri-shell-bridge";
 
 /**
@@ -19,7 +20,12 @@ import { noticesUndeclared } from "./tauri-shell-bridge";
  * recommend (`@tauri-apps/api/mocks`).
  */
 export async function installTauriStub(page: Page): Promise<void> {
-  await page.addInitScript((notices) => {
+  await installPageRecovery(page);
+  const given: [ReturnType<typeof noticesUndeclared>, string] = [
+    noticesUndeclared(),
+    RECOVERY_HANDLER,
+  ];
+  await page.addInitScript(([notices, recoveryHandler]) => {
     const w = window as unknown as {
       __TAURI_INTERNALS__?: Record<string, unknown>;
       __TAURI_EVENT_PLUGIN_INTERNALS__?: Record<string, unknown>;
@@ -62,6 +68,19 @@ export async function installTauriStub(page: Page): Promise<void> {
       args?: Record<string, unknown>,
     ) => {
       if (cmd.startsWith("hylla_app_store_")) return appStore(cmd, args ?? {});
+      // The page starts the recovery store on mount; a `null` load reads as a
+      // store that never opened. This context's own store answers instead
+      // (`recovery-store.ts`), as the bridge's does.
+      if (cmd.startsWith("hylla_recovery_")) {
+        const handler = (w as unknown as Record<string, unknown>)[
+          recoveryHandler
+        ] as
+          | ((cmd: string, args: Record<string, unknown>) => unknown)
+          | undefined;
+        if (handler === undefined)
+          throw new Error("e2e stub: the recovery store is not installed");
+        return handler(cmd, args ?? {});
+      }
       switch (cmd) {
         case "plugin:store|entries":
         case "plugin:store|keys":
@@ -148,5 +167,5 @@ export async function installTauriStub(page: Page): Promise<void> {
       callbacks.get(id)?.(data);
     w.__TAURI_INTERNALS__.callbacks = callbacks;
     w.__TAURI_EVENT_PLUGIN_INTERNALS__.unregisterListener = () => {};
-  }, noticesUndeclared());
+  }, given);
 }

@@ -21,9 +21,9 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
-use serde_json::{json, Value};
-use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime};
+use serde_json::{Value, json};
 use tauri::Manager;
+use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
 
 use crate::markup::{HostViewer, MarkupStore};
 use crate::tests::ScratchHome;

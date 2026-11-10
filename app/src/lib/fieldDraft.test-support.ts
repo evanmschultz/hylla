@@ -9,6 +9,7 @@ import {
   type WriteAnswer,
 } from "./deviceDrafts";
 import {
+  deviceDrafts,
   type FieldPlace,
   fieldPlace,
   installDeviceDrafts,
@@ -19,21 +20,39 @@ import {
 
 /**
  * The recovery store as a test sees it: every write answered at once, its
- * records readable here. The store's own rules (order, protection, what is on
- * disk) are proven against the real store in `crates/hylla-recovery` and on
- * the real app; a page test needs only an answer.
+ * records readable here, under the real store's order rules
+ * (`crates/hylla-recovery`, `Store::load` and `Store::write`): each load hands
+ * out an epoch higher than every one before it and every kept record's, and a
+ * write older than the record kept for its box is refused as stale. What is
+ * on disk, and its protection, are proven against the real store there and
+ * on the real app.
  */
 export class MemoryRecoveryStore implements RecoveryStore {
   readonly records = new Map<string, StoreRecord>();
+  /** The highest epoch handed out, as the real store keeps in its `epoch` file. */
+  epoch = 0;
   /** When set, every write and delete fails with it, as a full disk does. */
   failWith: Error | null = null;
 
   async recoveryLoad(): Promise<RecoveryLoaded> {
-    return { epoch: 1, records: [...this.records.values()], unreadable: [] };
+    const records = [...this.records.values()].sort((a, b) =>
+      a.key < b.key ? -1 : a.key > b.key ? 1 : 0,
+    );
+    this.epoch =
+      Math.max(this.epoch, ...records.map((r) => r.generation.epoch)) + 1;
+    return {
+      epoch: this.epoch,
+      records: structuredClone(records),
+      unreadable: [],
+    };
   }
 
   async recoveryWrite(record: StoreRecord): Promise<WriteAnswer> {
     if (this.failWith) throw this.failWith;
+    const kept = this.records.get(record.key);
+    if (kept !== undefined && newer(kept.generation, record.generation)) {
+      return { kind: "stale", kept: kept.generation };
+    }
     this.records.set(record.key, structuredClone(record));
     return { kind: "written" };
   }
@@ -56,6 +75,11 @@ export class MemoryRecoveryStore implements RecoveryStore {
   body(key: string): Record<string, unknown> | undefined {
     return this.records.get(key)?.body;
   }
+}
+
+/** Whether `a` is a later write than `b`: by epoch, then by sequence. */
+function newer(a: Generation, b: Generation): boolean {
+  return a.epoch > b.epoch || (a.epoch === b.epoch && a.seq > b.seq);
 }
 
 const FIELD = "hylla:field-draft:";
@@ -128,6 +152,37 @@ class DraftStorageView implements Storage {
 }
 
 /**
+ * How many typed texts the page keeps now, by part of each box: a box's place
+ * with the board is no typed text. Read from the page's own copy, which a
+ * change reaches at once; what is on disk is read from `recovery`.
+ */
+export function keptTypedTexts(): number {
+  const boxes = deviceDrafts().under("");
+  if (boxes === null) throw new Error("the recovery store cannot be read");
+  let n = 0;
+  for (const { body } of boxes) {
+    n += Object.keys(body).filter((part) => part !== "place").length;
+  }
+  return n;
+}
+
+/**
+ * Installs a recovery store that did not open, failing with `why`, as one
+ * that cannot be read does: every box is paused, and nothing kept can be
+ * listed.
+ */
+export async function installUnopenedDrafts(why: string): Promise<void> {
+  const fail = () => Promise.reject(new Error(why));
+  const drafts = new DeviceDrafts({
+    recoveryLoad: fail,
+    recoveryWrite: fail,
+    recoveryDelete: fail,
+  });
+  installDeviceDrafts(drafts);
+  await drafts.load();
+}
+
+/**
  * Installs a loaded recovery store for the page's kept fields; call from
  * `beforeEach`, and `vi.unstubAllGlobals()` after. Returns the old names'
  * view over it (`DraftStorageView`), also stubbed as `localStorage`; its
@@ -135,6 +190,7 @@ class DraftStorageView implements Storage {
  */
 export function stubDraftStorage(): DraftStorageView {
   const recovery = new MemoryRecoveryStore();
+  recovery.epoch = 1;
   installDeviceDrafts(DeviceDrafts.loaded(recovery, 1));
   const view = new DraftStorageView(recovery);
   vi.stubGlobal("localStorage", view);

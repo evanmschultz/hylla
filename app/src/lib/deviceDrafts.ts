@@ -69,9 +69,37 @@ interface Box {
   state: BoxState;
   /** The generation of the body now in the mirror. */
   generation: Generation | null;
+  /**
+   * The generation the store last said it holds for this box, from this
+   * page's load or its own answered writes. A delete names it: the store
+   * removes a record only if it still holds the generation named, so naming
+   * the delete's own newer generation would leave cleared words on disk.
+   */
+  onDisk: Generation | null;
   inFlight: Promise<void> | null;
   /** A newer body waits for the write on its way to answer. */
   queued: boolean;
+  /** The older copy this box was moved from, carried on every write of it. */
+  movedFrom: string | null;
+}
+
+/**
+ * A box an older build kept in the web view's own storage, to be moved into
+ * the store once. `forget` removes that older copy; it is called only once the
+ * store has said the box is on disk.
+ */
+export interface OlderBox {
+  key: string;
+  body: BoxBody;
+  /** Names the older copy, so a later launch can tell it was moved. */
+  movedFrom: string;
+  forget(): void;
+}
+
+/** A box whose older copy stays where it was, and why. */
+export interface MoveProblem {
+  key: string;
+  why: string;
 }
 
 type Listener = () => void;
@@ -92,8 +120,20 @@ export class DeviceDrafts {
   private loadState: "loading" | "loaded" | { failed: string } = "loading";
   private loading: Promise<void> | null = null;
   private unnamedUnreadable = false;
+  private settleMoves!: (problems: MoveProblem[]) => void;
+  private readonly movesDone = new Promise<MoveProblem[]>((resolve) => {
+    this.settleMoves = resolve;
+  });
 
-  constructor(private readonly store: RecoveryStore) {}
+  /**
+   * @param older the boxes an older build kept in the web view's storage;
+   *   read once, after the store's load and before any box opens, so no box
+   *   writes ahead of its older copy.
+   */
+  constructor(
+    private readonly store: RecoveryStore,
+    private readonly older: () => Promise<OlderBox[]> = async () => [],
+  ) {}
 
   /**
    * A store already loaded with `records` under `epoch`, for a page whose
@@ -109,16 +149,18 @@ export class DeviceDrafts {
     drafts.epoch = epoch;
     drafts.loadState = "loaded";
     drafts.loading = Promise.resolve();
-    for (const r of records) {
-      drafts.boxes.set(r.key, {
-        body: r.body,
-        state: { kind: "kept", generation: r.generation },
-        generation: r.generation,
-        inFlight: null,
-        queued: false,
-      });
-    }
+    for (const r of records) drafts.boxes.set(r.key, keptBox(r));
+    drafts.settleMoves([]);
     return drafts;
+  }
+
+  /**
+   * Once every older box has been moved, or left where it was: the boxes left
+   * there, each with why. Each one's words are still on this device, in the
+   * web view's storage, and the caller says so.
+   */
+  moved(): Promise<MoveProblem[]> {
+    return this.movesDone;
   }
 
   /** Loads every kept box once; every box is told when it ends. */
@@ -127,7 +169,17 @@ export class DeviceDrafts {
     return this.loading;
   }
 
-  /** After a failed load: tries again, as the box's "Try again" asks. */
+  /** Where the first load stands: still opening, opened, or failed. */
+  loadStatus(): "loading" | "loaded" | "failed" {
+    return typeof this.loadState === "object" ? "failed" : this.loadState;
+  }
+
+  /** Why the last load failed, or `null` when it has not failed. */
+  loadFailure(): string | null {
+    return typeof this.loadState === "object" ? this.loadState.failed : null;
+  }
+
+  /** After a failed load: tries again, as the "Try again" it shows asks. */
   retry(): Promise<void> {
     if (typeof this.loadState !== "object") return this.load();
     this.loadState = "loading";
@@ -137,18 +189,21 @@ export class DeviceDrafts {
   }
 
   private async loadOnce(): Promise<void> {
+    const problems: MoveProblem[] = [];
+    let moves: Move[] = [];
     try {
       const loaded = await this.store.recoveryLoad();
-      this.epoch = loaded.epoch;
-      for (const r of loaded.records) {
-        this.boxes.set(r.key, {
-          body: r.body,
-          state: { kind: "kept", generation: r.generation },
-          generation: r.generation,
-          inFlight: null,
-          queued: false,
+      let older: OlderBox[] = [];
+      try {
+        older = await this.older();
+      } catch (e) {
+        problems.push({
+          key: "(older drafts)",
+          why: `the drafts an older version kept could not be read, so they stay where they were: ${message(e)}`,
         });
       }
+      this.epoch = loaded.epoch;
+      for (const r of loaded.records) this.boxes.set(r.key, keptBox(r));
       this.unnamedUnreadable = loaded.unreadable.some((u) => u.key === null);
       for (const u of loaded.unreadable) {
         // A file whose box cannot be named is said by the page's notice, by file.
@@ -157,15 +212,107 @@ export class DeviceDrafts {
           body: undefined,
           state: { kind: "unreadable", why: u.why },
           generation: null,
+          onDisk: null,
           inFlight: null,
           queued: false,
+          movedFrom: null,
         });
       }
+      moves = this.placeOlder(older, problems);
       this.loadState = "loaded";
     } catch (e) {
-      this.loadState = { failed: e instanceof Error ? e.message : String(e) };
+      this.loadState = { failed: message(e) };
     }
     this.notifyAll();
+    // A failed load moved nothing; the load that works is the one that moves.
+    if (this.loadState === "loaded") void this.finishMoves(moves, problems);
+  }
+
+  /**
+   * Puts each older box into the mirror and starts its one write, or forgets
+   * an older copy an earlier launch already moved. A box the store already
+   * holds other words for keeps them, and its older copy stays where it was.
+   */
+  private placeOlder(older: OlderBox[], problems: MoveProblem[]): Move[] {
+    const moves: Move[] = [];
+    for (const old of older) {
+      const kept = this.boxes.get(old.key);
+      if (kept?.movedFrom === old.movedFrom && kept.state.kind === "kept") {
+        // Moved on an earlier launch that ended before it removed the copy.
+        forgetOlder(old, problems);
+        continue;
+      }
+      if (kept !== undefined) {
+        problems.push({
+          key: old.key,
+          why:
+            kept.state.kind === "unreadable"
+              ? `its record here cannot be read, so the older copy was not moved over it: ${kept.state.why}`
+              : "newer words are already kept for it, so the older copy was not moved over them",
+        });
+        continue;
+      }
+      const box: Box = {
+        body: old.body,
+        state: { kind: "saving" },
+        generation: this.next(),
+        onDisk: null,
+        inFlight: null,
+        queued: false,
+        movedFrom: old.movedFrom,
+      };
+      this.boxes.set(old.key, box);
+      box.inFlight = this.send(old.key, box);
+      moves.push({ old, box, generation: box.generation as Generation });
+    }
+    return moves;
+  }
+
+  /** Forgets each older copy the store has answered for; says every other. */
+  private async finishMoves(
+    moves: Move[],
+    problems: MoveProblem[],
+  ): Promise<void> {
+    // Every moved box writes at once, so they are waited for together; a box
+    // typed into meanwhile is waited for again, so each is judged at rest.
+    for (;;) {
+      const waiting = moves
+        .map(({ box }) => box.inFlight)
+        .filter((p): p is Promise<void> => p !== null);
+      if (waiting.length === 0) break;
+      await Promise.all(waiting);
+    }
+    for (const { old, box, generation } of moves) {
+      const state = box.state;
+      // Typed into since, its newer words were written over the moved ones;
+      // emptied since, the person sent or cleared them. Either way the store
+      // answered for this box after the move, so the older copy is done with.
+      const answered =
+        state.kind === "empty" ||
+        (state.kind === "kept" &&
+          state.generation.epoch === generation.epoch &&
+          state.generation.seq >= generation.seq);
+      if (answered) forgetOlder(old, problems);
+      else {
+        problems.push({
+          key: old.key,
+          why: `it was not saved here, so its older copy stays: ${
+            state.kind === "not-kept" || state.kind === "unreadable"
+              ? state.why
+              : state.kind
+          }`,
+        });
+      }
+    }
+    this.settleMoves(problems);
+  }
+
+  /** The next generation of this page. */
+  private next(): Generation {
+    if (this.epoch === null)
+      throw new Error("the recovery store gave no epoch");
+    this.seq += 1;
+    return { epoch: this.epoch, seq: this.seq };
   }
 
   /** What is kept for `key`; `undefined` while loading, or when nothing is. */
@@ -212,18 +359,18 @@ export class DeviceDrafts {
   ): void {
     const why = pausedWhy(this.state(key));
     if (why !== null) throw new Error(why);
-    if (this.epoch === null)
-      throw new Error("the recovery store gave no epoch");
+    const generation = this.next();
     const box: Box = this.boxes.get(key) ?? {
       body: undefined,
       state: { kind: "empty" },
       generation: null,
+      onDisk: null,
       inFlight: null,
       queued: false,
+      movedFrom: null,
     };
     box.body = change(box.body);
-    this.seq += 1;
-    box.generation = { epoch: this.epoch, seq: this.seq };
+    box.generation = generation;
     box.state = { kind: "saving" };
     this.boxes.set(key, box);
     if (box.inFlight) box.queued = true;
@@ -258,14 +405,24 @@ export class DeviceDrafts {
       const body = box.body;
       try {
         if (body === undefined) {
-          const answer = await this.store.recoveryDelete(key, generation);
+          const answer = await this.store.recoveryDelete(
+            key,
+            box.onDisk ?? generation,
+          );
+          // A record held for another window stays named as it was, so a
+          // later clear from here never removes words this page never showed.
+          if (answer.kind === "removed" || answer.kind === "absent") {
+            box.onDisk = null;
+          }
           if (!box.queued) box.state = removed(answer);
         } else {
           const answer = await this.store.recoveryWrite({
             key,
             generation,
+            ...(box.movedFrom === null ? {} : { moved_from: box.movedFrom }),
             body,
           });
+          if (answer.kind === "written") box.onDisk = generation;
           if (!box.queued) box.state = written(answer, generation);
         }
       } catch (e) {
@@ -330,6 +487,41 @@ export class DeviceDrafts {
   private notifyAll(): void {
     for (const set of this.listeners.values()) for (const l of set) l();
     for (const l of this.everyBox) l();
+  }
+}
+
+/** An older box on its way into the store, and the generation that moves it. */
+interface Move {
+  old: OlderBox;
+  box: Box;
+  generation: Generation;
+}
+
+function message(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+function keptBox(r: StoreRecord): Box {
+  return {
+    body: r.body,
+    state: { kind: "kept", generation: r.generation },
+    generation: r.generation,
+    onDisk: r.generation,
+    inFlight: null,
+    queued: false,
+    movedFrom: r.moved_from ?? null,
+  };
+}
+
+/** Removes an older copy the store holds; a removal that fails is said. */
+function forgetOlder(old: OlderBox, problems: MoveProblem[]): void {
+  try {
+    old.forget();
+  } catch (e) {
+    problems.push({
+      key: old.key,
+      why: `it is saved here, but its older copy could not be removed: ${message(e)}`,
+    });
   }
 }
 

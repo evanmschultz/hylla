@@ -4,6 +4,8 @@ import "../styles/globals.css";
 import "./phoneInputs.css";
 import "./phoneSelect.css";
 
+import { startDeviceDrafts } from "@/lib/fieldDraft";
+import { createHyllaClient } from "@/lib/hylla";
 import * as React from "react";
 import ReactDOM from "react-dom/client";
 import { MobileApp } from "./MobileApp";
@@ -17,6 +19,10 @@ applyMobileTheme(document.documentElement);
 // App lifetime: the page never unmounts, so the listeners are never released.
 trackVisualViewport(document.documentElement);
 keepSelectionDrag(window);
+// The desktop's App mounts here over the link, and every box in it keeps its
+// words in this phone's own recovery store (`hylla_recovery_*` stay on the
+// phone): installed before anything mounts, so no box finds it missing.
+startDeviceDrafts(createHyllaClient());
 
 // Named throw instead of a source-less TypeError from createRoot(null).
 const mobileRoot = document.getElementById("mobile-root");

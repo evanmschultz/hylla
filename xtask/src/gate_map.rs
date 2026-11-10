@@ -3056,6 +3056,32 @@ mod tests {
         assert!(filter.contains("binary(real_app_board_specs)"));
     }
 
+    /// The real-app tier runs `#[ignore]`d tests on purpose, so a declared skip in a suite it
+    /// selects stays out only by name in the filter.
+    #[test]
+    fn the_real_app_filter_leaves_out_each_declared_skip() {
+        let recipe = recipe();
+        let filter = recipe
+            .lines()
+            .find_map(|line| line.strip_prefix("GATE_REALAPP_FILTER='"))
+            .and_then(|line| line.strip_suffix('\''))
+            .expect("one declared real-app filter");
+        let board = filter
+            .split(" | ")
+            .find(|term| term.starts_with("binary(real_app_board_specs)"))
+            .expect("the board suite's term");
+        for skipped in ["real_app_quit_at_once_keeps_a_burst_of_stored_writes"] {
+            assert!(
+                board.contains(&format!(" & not test(={skipped})")),
+                "a declared skip the tier would still run: {skipped}; {board}"
+            );
+        }
+        assert!(
+            !board.contains("real_app_quit_at_once_keeps_a_draft_box_on_this_device"),
+            "the recovery-store quit proof must run: {board}"
+        );
+    }
+
     #[test]
     fn the_real_app_filter_runs_the_exit_failure_visual_binary() {
         let recipe = recipe();

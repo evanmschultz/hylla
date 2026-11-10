@@ -8,13 +8,13 @@ use std::task::Poll;
 use std::time::Duration;
 
 use hylla_remote_link::client::{ClientError, PinnedDesktop, SealedClient};
-use hylla_remote_link::handshake::{fingerprint, match_code, LinkError, StaticKeypair, KEY_LEN};
-use hylla_remote_link::link::{is_unspecified_host, LinkFormatError, PairingLink};
+use hylla_remote_link::handshake::{KEY_LEN, LinkError, StaticKeypair, fingerprint, match_code};
+use hylla_remote_link::link::{LinkFormatError, PairingLink, is_unspecified_host};
 use hylla_remote_link::pacing::PacingError;
 use hylla_remote_link::record::Inbound;
+use tauri::State;
 use tauri::async_runtime::{self, Mutex, Receiver, Sender};
 use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, IpcResponse, Request};
-use tauri::State;
 
 use crate::link_identity::{self, AccessPolicy, IdentityError, SecretStore, Secrets};
 use crate::phone_lock::{PhoneLock, Refusal};
@@ -672,19 +672,19 @@ fn end(channel: &Channel<InvokeResponseBody>, last: LinkEnd) {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{mpsc, Arc};
+    use std::sync::{Arc, mpsc};
 
-    use hylla_remote_link::handshake::{fingerprint, Mode, PSK_LEN};
+    use hylla_remote_link::handshake::{Mode, PSK_LEN, fingerprint};
     use hylla_remote_link::pacing::KeystrokePolicy;
     use hylla_remote_link::record::{
-        Inbound, LinkBounds, RecordBuckets, RecordError, PAIRING_APPROVED, PAIRING_DECLINED,
+        Inbound, LinkBounds, PAIRING_APPROVED, PAIRING_DECLINED, RecordBuckets, RecordError,
     };
     use hylla_remote_link::test_responder::{Admitted, InProcessDesktop};
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
     use tauri::async_runtime::block_on;
     use tauri::ipc::{CallbackFn, InvokeBody, InvokeResponseBody};
     use tauri::test::{
-        get_ipc_response, mock_builder, mock_context, noop_assets, MockRuntime, INVOKE_KEY,
+        INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder, mock_context, noop_assets,
     };
     use tauri::webview::InvokeRequest;
     use tauri::{WebviewWindow, WebviewWindowBuilder};
@@ -1450,8 +1450,8 @@ mod tests {
     /// Reads the length `serialize_struct` declares and the fields actually emitted. serde_json
     /// discards the length, so no JSON assertion can see the two disagree.
     mod counted {
-        use serde::ser::{Impossible, SerializeStruct, Serializer};
         use serde::Serialize;
+        use serde::ser::{Impossible, SerializeStruct, Serializer};
 
         #[derive(Debug)]
         pub struct Unused;

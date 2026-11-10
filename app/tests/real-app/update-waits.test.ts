@@ -273,13 +273,25 @@ describe.skipIf(!declared)("an update with a file unsaved", () => {
   }
 
   it("holds a socket request while the file is unsaved, refuses it on Not now, and quits once saved", async () => {
+    // Sent where the board's own composer sends a new card: its declared
+    // default recipients, never the person writing, who is refused as a
+    // recipient of their own card.
+    const board = (await wd.invoke("hylla_kanban_board")) as {
+      ok?: { columns: { name: string }[]; recipients_default?: string[] };
+    };
+    expect(board, `board read: ${JSON.stringify(board)}`).toHaveProperty("ok");
+    const to = board.ok?.recipients_default ?? [];
+    expect(to, "the board declares whom a new card goes to").not.toEqual([]);
+    expect(to, "the writer is never their own recipient").not.toContain(
+      "developer",
+    );
     const made = await wd.invoke("hylla_card_create", {
       request: {
         key: `update-recovery-${randomUUID()}`,
         title: "Update recovery refusal",
         body: "A comment whose device copy cannot be kept.",
-        column: "backlog",
-        to: ["orchestrator"],
+        column: board.ok?.columns[0]?.name,
+        to,
       },
     });
     expect(

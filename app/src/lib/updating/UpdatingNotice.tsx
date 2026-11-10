@@ -289,8 +289,8 @@ export function UpdatingNotice({
       data-testid="updating-notice"
       className="fixed inset-0 z-[1000] flex items-center justify-center bg-background/90"
     >
-      <div className="max-w-sm rounded-md border border-border bg-card px-6 py-5 text-card-foreground shadow-lg">
-        <div role="status" aria-live="assertive">
+      <div className="flex max-h-[calc(100dvh-2rem)] w-[min(24rem,calc(100%-2rem))] min-w-0 flex-col rounded-md border border-border bg-card px-6 py-5 text-card-foreground shadow-lg">
+        <div role="status" aria-live="assertive" className="shrink-0">
           <p className="text-section font-bold">Updating Hylla…</p>
           <p className="mt-2 text-body text-muted-foreground">{askedBy}</p>
           <p className="text-body text-muted-foreground">
@@ -301,16 +301,23 @@ export function UpdatingNotice({
           </p>
         </div>
         {notSaved.length > 0 && (
+          // A why can carry a file path with no space in it: it breaks
+          // anywhere, so it never runs under the buttons. A long list scrolls
+          // in its own box, so Continue and Not now stay on screen; the box
+          // takes focus, so a keyboard can scroll it too.
+          // biome-ignore lint/a11y/noNoninteractiveTabindex: a scrolling region must take keyboard focus to scroll
           <div
             role="alert"
             data-testid="update-drafts-not-saved"
-            className="mt-3 flex flex-col gap-1 break-words text-body"
+            tabIndex={0}
+            className="mt-3 flex min-h-0 min-w-0 flex-col gap-2 overflow-y-auto rounded-md text-body outline-none [overflow-wrap:anywhere] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
           >
             <p>Not saved:</p>
-            <ul className="list-disc pl-5">
+            <ul className="flex list-disc flex-col gap-2 pl-5">
               {notSaved.map((d) => (
                 <li key={d.id}>
-                  <span className="font-bold">{d.what}.</span> {d.why}
+                  <span className="block font-bold">{d.what}.</span>{" "}
+                  <span className="block">{d.why}</span>
                 </li>
               ))}
             </ul>
@@ -323,7 +330,7 @@ export function UpdatingNotice({
             )}
           </div>
         )}
-        <div className="mt-3 flex justify-end gap-2">
+        <div className="mt-3 flex shrink-0 flex-wrap justify-end gap-2">
           {update.phase === "confirming" && (
             <Button
               type="button"
