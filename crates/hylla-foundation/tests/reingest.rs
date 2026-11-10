@@ -445,7 +445,7 @@ fn alias_windows(world: &Foundation, from: &NodeId, to: &NodeId) -> Vec<RowWindo
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn full_reingest_reversions_rename_alias_source_window() {
+async fn full_reingest_rename_closes_old_path_and_reversions_new_path() {
     require_server("rust");
     let files = fixture_files()
         .into_iter()
@@ -464,14 +464,23 @@ async fn full_reingest_reversions_rename_alias_source_window() {
         1,
         "one original declaration generation"
     );
+    // DL-762: declaration paths define identity; a rename closes the old ID without an alias.
+    assert_eq!(
+        original.core.id,
+        NodeIdBuilder::new(&artifact())
+            .segment("src/lib.rs")
+            .segment("trimmed_len")
+            .build()
+    );
     let target = NodeIdBuilder::new(&artifact())
         .segment("src/lib.rs")
         .segment("trimmed_size")
         .build();
+    assert_ne!(original.core.id, target);
+    assert!(node_windows(&world, &target).is_empty());
     assert!(alias_windows(&world, &original.core.id, &target).is_empty());
     let mut declarations = vec![original.clone()];
     let mut snapshots = vec![s1];
-    let mut alias_uuids = Vec::new();
     let mut declaration_uuids = vec![original_rows[0].0.clone()];
     for (old, new) in [
         ("trimmed_len", "trimmed_size"),
@@ -491,9 +500,14 @@ async fn full_reingest_reversions_rename_alias_source_window() {
         world.ingest_ok().await;
         let current = unit(&world.nodes().await, "src/lib.rs", "trimmed_size").clone();
         let snapshot = world.head().await;
-        assert_eq!(
-            current.core.id, original.core.id,
-            "observed producer retains slot identity"
+        assert_eq!(current.core.id, target, "current name defines the path ID");
+        assert!(
+            !world
+                .nodes()
+                .await
+                .iter()
+                .any(|node| node.core.id == original.core.id),
+            "the original path is no longer live"
         );
         assert_eq!(current.version.version_start, snapshot);
         assert!(
@@ -512,15 +526,14 @@ async fn full_reingest_reversions_rename_alias_source_window() {
                 .core
                 .content
         );
-        let aliases = alias_windows(&world, &original.core.id, &target);
-        assert_eq!(
-            aliases.len(),
-            snapshots.len(),
-            "exact alias history cardinality"
+        assert!(
+            alias_windows(&world, &original.core.id, &target).is_empty(),
+            "rename and body edit create no alias history"
         );
-        let (uuid, start, end) = aliases.last().expect("exact alias exists");
-        assert_eq!((*start, *end), (snapshot.value(), None));
-        alias_uuids.push(uuid.clone());
+        assert!(
+            open_edges_on_closed_versions(&world).is_empty(),
+            "each edit preserves live endpoint generations"
+        );
         let declaration_rows = node_windows(&world, &current.core.id);
         declaration_uuids.push(declaration_rows.last().expect("current UUID row").0.clone());
         declarations.push(current);
@@ -529,30 +542,32 @@ async fn full_reingest_reversions_rename_alias_source_window() {
     let [s1, s2, s3] = snapshots.as_slice() else {
         panic!("three ingest snapshots")
     };
-    let rows = node_windows(&world, &original.core.id);
-    assert_eq!(rows.len(), 3, "exact declaration generation inventory");
+    let original_rows = node_windows(&world, &original.core.id);
     assert_eq!(
-        rows,
+        original_rows,
+        vec![(declaration_uuids[0].clone(), s1.value(), Some(s2.value()))],
+        "the original path has exactly one closed generation"
+    );
+    let renamed_rows = node_windows(&world, &target);
+    assert_eq!(
+        renamed_rows,
         vec![
-            (declaration_uuids[0].clone(), s1.value(), Some(s2.value())),
             (declaration_uuids[1].clone(), s2.value(), Some(s3.value())),
             (declaration_uuids[2].clone(), s3.value(), None),
-        ]
+        ],
+        "the new path opens at rename and re-versions at body edit"
     );
-    let uuids: std::collections::BTreeSet<_> = rows.iter().map(|row| &row.0).collect();
+    let uuids: std::collections::BTreeSet<_> = original_rows
+        .iter()
+        .chain(&renamed_rows)
+        .map(|row| &row.0)
+        .collect();
     assert_eq!(
         uuids.len(),
         3,
         "each declaration window has a distinct UUID"
     );
-    assert_ne!(alias_uuids[0], alias_uuids[1]);
-    assert_eq!(
-        alias_windows(&world, &original.core.id, &target),
-        vec![
-            (alias_uuids[0].clone(), s2.value(), Some(s3.value())),
-            (alias_uuids[1].clone(), s3.value(), None),
-        ]
-    );
+    assert!(alias_windows(&world, &original.core.id, &target).is_empty());
     let storage = world.storage().await;
     for (index, snapshot) in snapshots.iter().enumerate() {
         let nodes = collect(Storage::nodes(
@@ -567,8 +582,17 @@ async fn full_reingest_reversions_rename_alias_source_window() {
         let saved = &declarations[index];
         let actual = nodes
             .iter()
-            .find(|node| node.core.id == original.core.id)
+            .find(|node| node.core.id == saved.core.id)
             .expect("historical declaration remains readable");
+        let absent_id = if index == 0 {
+            &target
+        } else {
+            &original.core.id
+        };
+        assert!(
+            !nodes.iter().any(|node| &node.core.id == absent_id),
+            "only the snapshot's declaration path is visible"
+        );
         assert_eq!(actual.core, saved.core);
         assert_eq!(actual.version.version_start, saved.version.version_start);
         assert_eq!(
@@ -586,20 +610,10 @@ async fn full_reingest_reversions_rename_alias_source_window() {
             },
         ))
         .await;
-        if index == 0 {
-            assert!(aliases.is_empty(), "no alias before rename");
-        } else {
-            assert_eq!(aliases.len(), 1, "one exact alias at snapshot {snapshot:?}");
-            let alias = &aliases[0];
-            assert_eq!(alias.edge_family, EdgeFamily::DependsOn);
-            assert_eq!(alias.relation_kind.as_deref(), Some("renamed-to"));
-            assert_eq!(alias.version.version_start, *snapshot);
-            assert_eq!(alias.version.version_end, snapshots.get(index + 1).copied());
-            assert_eq!(
-                alias.version.version_start, actual.version.version_start,
-                "alias opens on the corresponding source generation"
-            );
-        }
+        assert!(
+            aliases.is_empty(),
+            "no rename alias at snapshot {snapshot:?}"
+        );
     }
     let offenders = open_edges_on_closed_versions(&world);
     assert!(
