@@ -7,12 +7,14 @@
 //! `atpicker.test.ts` ("@" picks who a text goes to, `[[` one kind at a time,
 //! a card's own recipients changed after it is made), `board-control.test.ts`
 //! (moves by key and by AppKit's mouse, pins, archives, the card's menu opened
-//! on the press), `narrow-board.test.ts` (a window narrowed just after a
-//! wider one gave a sidebar back keeps the board open) and
-//! `draft-refused.test.ts` (what a comment box says when the board will not
-//! keep its draft), on a board seeded with a run's card. An orchestrator
-//! changes the board beside the person through `hylla serve` on the app's own
-//! data dir, with the app binary as the CLI.
+//! on the press), `drafts.test.ts` (a draft for no one, written on with the
+//! card's text editor, then sent), `card-edited-question.test.ts`,
+//! `board-nesting.test.ts`, `notice-read-sync.test.ts` and
+//! `narrow-board.test.ts` (a window narrowed just after a wider one gave a
+//! sidebar back keeps the board open). `draft-refused.test.ts` checks what a
+//! comment box says when the board will not keep its draft, on a board seeded
+//! with a run's card. An orchestrator changes the board beside the person
+//! through `hylla serve` on the app's own data dir, with the app binary as the CLI.
 //!
 //! WHY one app per spec, one after another: vitest runs spec files in
 //! parallel, and two specs driving one app's board and windows at once leave
@@ -32,13 +34,14 @@ use real_app::Writer;
 use run_card::seed_run_card;
 
 /// Each spec, and who besides the person writes on the board it reads.
-const SPECS: [(&str, Writer); 10] = [
+const SPECS: [(&str, Writer); 11] = [
     ("tests/real-app/board.test.ts", Writer::Orchestrator),
     ("tests/real-app/board-send.test.ts", Writer::Orchestrator),
     ("tests/real-app/compose.test.ts", Writer::None),
     ("tests/real-app/links.test.ts", Writer::Orchestrator),
     ("tests/real-app/atpicker.test.ts", Writer::Orchestrator),
     ("tests/real-app/board-control.test.ts", Writer::Orchestrator),
+    ("tests/real-app/drafts.test.ts", Writer::Orchestrator),
     ("tests/real-app/board-nesting.test.ts", Writer::Orchestrator),
     ("tests/real-app/narrow-board.test.ts", Writer::None),
     (

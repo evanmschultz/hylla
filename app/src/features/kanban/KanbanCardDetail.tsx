@@ -3554,6 +3554,9 @@ interface Turn {
  *   card's scrolling part; null where the read is fine or where the link's
  *   own band already says so
  * @param feedFailed the same for the workflow runs feed
+ * @param threadFailed why the thread of a card kept open off the board could
+ *   not be read, and whether it is read again; null while no read failed.
+ *   Sending waits on that read, so the wait is said with its reason.
  * @param focusQuestionId the question or comment a tapped push opened; focus
  *   lands on it
  */
@@ -3575,6 +3578,7 @@ export function KanbanCardDetail({
   boardError = null,
   loadFailed = null,
   feedFailed = null,
+  threadFailed = null,
   writesOff = null,
   focusQuestionId = null,
   columns = NO_COLUMNS,
@@ -3628,32 +3632,13 @@ export function KanbanCardDetail({
   boardError?: string | null;
   loadFailed?: string | null;
   feedFailed?: string | null;
+  threadFailed?: string | null;
   focusQuestionId?: string | null;
 }): ReactElement | null {
   // The pinned box's text box, whichever question or comment it is on.
   const dockBox = useRef<HTMLTextAreaElement | null>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
   const recipientsTrigger = useRef<HTMLButtonElement>(null);
-  const recipientsFocus = useRef<{ cardId: string; version: string } | null>(
-    null,
-  );
-  const recipientsVersion =
-    card !== null && isBoardCard(card) ? card.version : null;
-  useLayoutEffect(() => {
-    const pending = recipientsFocus.current;
-    if (pending === null) return;
-    if (pending.cardId !== card?.id) {
-      recipientsFocus.current = null;
-      return;
-    }
-    if (pending.version !== recipientsVersion) return;
-    recipientsFocus.current = null;
-    // The saved version replaces the dialog's old return target. A poll
-    // must not take focus from another control the reader has since chosen.
-    if (document.activeElement === document.body) {
-      recipientsTrigger.current?.focus({ preventScroll: true });
-    }
-  }, [card?.id, recipientsVersion]);
   const titleId = useId();
   const titleTypingField = useRef<HTMLElement | null>(null);
   const detailsId = useId();
@@ -3980,6 +3965,7 @@ export function KanbanCardDetail({
     /** The card it went under, `null` for none; absent when unchanged. */
     parent?: string | null;
     pinned?: boolean;
+    edit?: Partial<Pick<KanbanFreeCard, "title" | "body" | "to">>;
   } | null>(null);
   const keeps =
     card !== null &&
@@ -3994,6 +3980,7 @@ export function KanbanCardDetail({
     keeps && card !== null && isBoardCard(card) && moved !== null
       ? {
           ...card,
+          ...moved.edit,
           version: moved.outcome.version,
           column: moved.outcome.column,
           pinned: moved.pinned ?? card.pinned,
@@ -4007,6 +3994,7 @@ export function KanbanCardDetail({
     outcome: CardChangeOutcome,
     words?: string,
     parent?: string | null,
+    edit?: Partial<Pick<KanbanFreeCard, "title" | "body" | "to">>,
   ): void => {
     if (card === null || !isBoardCard(card)) return;
     setActionFailure(null);
@@ -4021,6 +4009,7 @@ export function KanbanCardDetail({
       outcome,
       parent: parent !== undefined ? parent : before?.parent,
       pinned: outcome.pinned ?? before?.pinned,
+      edit: { ...before?.edit, ...edit },
     });
     setSaved({
       cardId: card.id,
@@ -4145,7 +4134,9 @@ export function KanbanCardDetail({
     const tall = el !== null && el.offsetHeight > cardBody.clientHeight;
     revealInCard(el, { block: tall ? "start" : "nearest" });
   });
-  const replyQuestionId = replyTo?.id ?? null;
+  // Only which question is answered moves the heading kept in view; a new
+  // object for the same question must not restart the observer.
+  const replyId = replyTo?.id ?? null;
   useEffect(() => {
     const dock = panel?.querySelector<HTMLElement>("[data-card-dock]");
     if (
@@ -4155,10 +4146,10 @@ export function KanbanCardDetail({
     )
       return;
     const heading =
-      replyQuestionId === null
+      replyId === null
         ? null
         : ([...cardBody.querySelectorAll<HTMLElement>("[data-question-id]")]
-            .find((el) => el.dataset.questionId === replyQuestionId)
+            .find((el) => el.dataset.questionId === replyId)
             ?.querySelector("h3") ?? null);
     const measure = () => {
       const body = cardBody.getBoundingClientRect();
@@ -4223,7 +4214,7 @@ export function KanbanCardDetail({
       observer.disconnect();
       cardBody.removeEventListener("scroll", onScroll);
     };
-  }, [panel, cardBody, replyQuestionId]);
+  }, [panel, cardBody, replyId]);
   const head = useCardHeader(panel, cardId);
   useTouchOutsidePutsKeyboardAway(panel);
   useLayoutEffect(() => {
@@ -4287,7 +4278,12 @@ export function KanbanCardDetail({
   }, [panel, cardId, threadHeld, threadLoaded]);
 
   if (card === null) return null;
-  const title = isBoardCard(card) ? card.title : card.step_key;
+  const title =
+    shownCard !== null && isBoardCard(shownCard)
+      ? shownCard.title
+      : isBoardCard(card)
+        ? card.title
+        : card.step_key;
   // Folded, the bar is ONE line (DL-607 item 1: it never wraps before it is
   // pressed). On a narrow bar the title takes whatever the controls leave,
   // cut short, and a press shows it whole; on a wide one it keeps at least
@@ -4350,7 +4346,10 @@ export function KanbanCardDetail({
       </button>
     </h2>
   );
-  const cardWords = { title, body: isBoardCard(card) ? card.body : null };
+  const cardWords = {
+    title,
+    body: shownCard !== null && isBoardCard(shownCard) ? shownCard.body : null,
+  };
   const replyName =
     replyTo === null
       ? null
@@ -4674,35 +4673,34 @@ export function KanbanCardDetail({
             >
               {/* Only who made a card changes its words (the desktop checks
                   it too); a reader no board names cannot be told apart. */}
-              {isBoardCard(card) &&
+              {shownCard !== null &&
+                isBoardCard(shownCard) &&
                 !removed &&
                 person !== null &&
-                currentName(card.author, { aliases }) ===
+                currentName(shownCard.author, { aliases }) ===
                   currentName(person, { aliases }) && (
                   <CardEditText
-                    key={card.id}
-                    card={card}
+                    key={`${shownCard.id}\ntext`}
+                    card={shownCard}
                     client={client}
                     phone={isPhoneBuild()}
-                    onChanged={afterMove}
+                    onChanged={(outcome, words, edit) =>
+                      afterMove(outcome, words, undefined, edit)
+                    }
                   />
                 )}
-              {isBoardCard(card) && !removed && (
+              {shownCard !== null && isBoardCard(shownCard) && !removed && (
                 <CardRecipients
-                  key={`${card.id}\n${card.version}`}
-                  card={card}
+                  key={`${shownCard.id}\nrecipients`}
+                  card={shownCard}
                   choices={choices}
                   aliases={aliases}
                   client={client}
                   phone={isPhoneBuild()}
                   triggerRef={recipientsTrigger}
-                  onChanged={(outcome, words) => {
-                    recipientsFocus.current = {
-                      cardId: card.id,
-                      version: outcome.version,
-                    };
-                    afterMove(outcome, words);
-                  }}
+                  onChanged={(outcome, words, edit) =>
+                    afterMove(outcome, words, undefined, edit)
+                  }
                 />
               )}
             </div>
@@ -4762,14 +4760,16 @@ export function KanbanCardDetail({
             // and Send then all need the room.
             className="relative flex min-h-[min(6rem,25%)] flex-[1_1_6rem] flex-col gap-4 overflow-y-auto px-4 [&>:first-child:not([data-testid=kanban-card-details])]:mt-3 [[data-card-panel]:has([data-composer-squeezed])_&]:min-h-0 [[data-card-panel]:has([data-composer-squeezed])_&]:basis-0 [[data-card-panel]:has([data-composer-line][data-composer-writing])_&]:min-h-0 [[data-card-panel]:has([data-composer-line][data-composer-writing])_&]:basis-0 [[data-card-panel]:has([data-composer-line]_[aria-haspopup=menu][aria-expanded=true])_&]:min-h-0 [[data-card-panel]:has([data-composer-line]_[aria-haspopup=menu][aria-expanded=true])_&]:basis-0"
           >
-            {isBoardCard(card) && card.body.trim() !== "" && (
-              <CardDetails
-                key={`${card.id}\ndetails`}
-                startsFolded={startsFolded(openOn, "details")}
-                text={card.body}
-                links={card.links}
-              />
-            )}
+            {shownCard !== null &&
+              isBoardCard(shownCard) &&
+              shownCard.body.trim() !== "" && (
+                <CardDetails
+                  key={`${card.id}\ndetails`}
+                  startsFolded={startsFolded(openOn, "details")}
+                  text={shownCard.body}
+                  links={shownCard.links}
+                />
+              )}
             {shownCard !== null && isBoardCard(shownCard) && (
               <SubCardTree
                 card={shownCard}
@@ -4803,6 +4803,16 @@ export function KanbanCardDetail({
               title={FEED_DOWN}
               error={feedFailed}
             />
+            {threadFailed !== null && (
+              <Alert
+                variant="destructive"
+                data-tone="error"
+                data-testid="kanban-card-thread-failed"
+              >
+                <AlertTitle>This card's thread could not be read.</AlertTitle>
+                <AlertDescription>{threadFailed}</AlertDescription>
+              </Alert>
+            )}
             {left && (
               // A notice, not an error: nothing here failed. An archived
               // card's questions still take an answer and a deleted card's

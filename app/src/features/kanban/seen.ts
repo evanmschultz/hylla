@@ -170,6 +170,17 @@ function counted(): boolean {
   }
 }
 
+/**
+ * Forgets what this session holds beside the store: another session, or a
+ * test case, follows, and must read only what its own store says.
+ */
+export function forgetSessionSeen(): void {
+  last = null;
+  held = null;
+  countedHere = false;
+  for (const l of listeners) l();
+}
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);

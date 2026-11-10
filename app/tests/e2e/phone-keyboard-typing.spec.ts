@@ -1,9 +1,8 @@
-import { BACKEND_URL } from "./backend";
-import { ownedLongCard } from "./owned-long-card";
-import { clearCardDrafts } from "./board-drafts";
+import { measureCard } from "./board-own-card";
 import { openCardHeader, openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import { framePhoneShell } from "./fake-keyboard";
+import { ownedLongCard } from "./owned-long-card";
 import { expect, type Page, type TestInfo, test } from "./protocol-capture";
 
 /**
@@ -21,7 +20,8 @@ import { expect, type Page, type TestInfo, test } from "./protocol-capture";
  * the layout viewport keeps its height and only the visual one shortens.
  *
  * Each long-question case owns its card so parallel drafts cannot collide.
- * The separate short-question case uses its declared seed card.
+ * The short-question case types on a card seeded for each phone project
+ * (`measureCard`).
  */
 
 const KANBAN_URL = "/kanban.html";
@@ -406,16 +406,7 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
       "sets its own phone size; one project per engine runs it",
     );
     const errors = collectBrowserErrors(page);
-    const res = await page.request.get(`${BACKEND_URL}/kanban_board`);
-    expect(res.ok(), `GET /kanban_board → ${res.status()}`).toBe(true);
-    const card = (
-      (await res.json()) as { free_cards: FreeCard[] }
-    ).free_cards.find((c) => c.id.endsWith("/e2e-shorttall-mobile-375x667"));
-    if (card === undefined)
-      throw new Error("no short-question card seeded; run with --seed-board");
-    expect(card.questions[0].answers, "the spec never answers it").toEqual([]);
-    // Each engine's phone project types on this one card.
-    await clearCardDrafts(page.request, card.id);
+    const card = await measureCard(page, testInfo, "wrap");
     await page.setViewportSize({
       width: Math.round(402 / 1.5),
       height: Math.round(874 / 1.5),

@@ -685,6 +685,88 @@ describe("BoardReader", () => {
     w.stop();
   });
 
+  // The light list leaves an outcome's entry with no body, as it does a
+  // comment's, so the card held open has only the earlier read's words.
+  it("keeps an outcome's words while the thread is being read again", async () => {
+    const b = backend();
+    const entry = { id: `${ID("k")}/o`, author: "orchestrator" };
+    const withheld = { ...entry, body: "" };
+    const words = { ...entry, body: "the outcome's words" };
+    b.world.cards.set(ID("k"), {
+      ...light("k", "First", 1),
+      outcomes: [withheld],
+    });
+    b.nextAnswer("hylla_kanban_card", () => ({
+      card: null,
+      free_card: {
+        ...b.world.cards.get(ID("k")),
+        thread_held: true,
+        outcomes: [words],
+      },
+    }));
+    const reader = new BoardReader(b.client);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    const release = reader.hold(ID("k"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.last().board?.free_cards[0].outcomes).toEqual([words]);
+
+    // The next whole read stays on its way.
+    b.nextAnswer("hylla_kanban_card", () => new Promise(() => {}));
+    b.write("k", "After a new comment");
+    const changed = b.world.cards.get(ID("k"));
+    if (!changed) throw new Error("missing changed fixture card");
+    b.world.cards.set(ID("k"), { ...changed, outcomes: [withheld] });
+    await vi.advanceTimersByTimeAsync(POLL);
+
+    expect(w.last().board?.free_cards[0].thread_stale).toBe(true);
+    expect(w.last().board?.free_cards[0].outcomes).toEqual([words]);
+    release();
+    w.stop();
+  });
+
+  // A run's card says "No outcome yet." on an empty list, so an outcome the
+  // earlier read never saw has to stay in the list while the next read is due.
+  it("keeps an outcome the earlier read never saw in the list", async () => {
+    const b = backend();
+    const earlier = { id: `${ID("k")}/o`, author: "orchestrator" };
+    const later = { id: `${ID("k")}/o2`, author: "orchestrator" };
+    const words = { ...earlier, body: "the outcome's words" };
+    b.world.cards.set(ID("k"), {
+      ...light("k", "First", 1),
+      outcomes: [{ ...earlier, body: "" }],
+    });
+    b.nextAnswer("hylla_kanban_card", () => ({
+      card: null,
+      free_card: {
+        ...b.world.cards.get(ID("k")),
+        thread_held: true,
+        outcomes: [words],
+      },
+    }));
+    const reader = new BoardReader(b.client);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    const release = reader.hold(ID("k"));
+    await vi.advanceTimersByTimeAsync(0);
+
+    b.nextAnswer("hylla_kanban_card", () => new Promise(() => {}));
+    b.write("k", "After a new outcome");
+    const changed = b.world.cards.get(ID("k"));
+    if (!changed) throw new Error("missing changed fixture card");
+    const blank = { ...later, body: "" };
+    b.world.cards.set(ID("k"), {
+      ...changed,
+      outcomes: [{ ...earlier, body: "" }, blank],
+    });
+    await vi.advanceTimersByTimeAsync(POLL);
+
+    expect(w.last().board?.free_cards[0].thread_stale).toBe(true);
+    expect(w.last().board?.free_cards[0].outcomes).toEqual([words, blank]);
+    release();
+    w.stop();
+  });
+
   it.each([
     "whole",
     "light",
