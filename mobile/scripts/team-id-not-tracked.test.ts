@@ -169,7 +169,7 @@ describe("no tracked file holds an Apple team id", () => {
     for (const line of [
       "DEVELOPMENT_TEAM = ZZ9TESTTEA;",
       "DEVELOPMENT_TEAM = ABCDE12345;",
-      "APPLE_DEVELOPMENT_TEAM=XXXXXXXXXX self-pair.sh",
+      "APPLE_DEVELOPMENT_TEAM=XXXXXXXXXX pnpm ios:build",
       'APPLE_DEVELOPMENT_TEAM="$team"',
       "DEVELOPMENT_TEAM = %s;",
     ])
