@@ -1,5 +1,6 @@
-"""subagent_gate: a subagent's git and gh write verbs are denied; reads, every other command and
-the main session pass; unreadable input and a crash deny.
+"""subagent_gate: subagents must use dedicated file tools and read-only git/gh verbs.
+
+The main session passes; unreadable input and a crash deny.
 
 The verdict table runs in-process; the hook itself runs as a real process for the input cases.
 """
@@ -326,7 +327,6 @@ ALLOWED = [
     "echo bash",
     "which bash",
     "python3 -B x.py < input.json",
-    "cat x | python3 -B y.py",
     "rg -l x | xargs rg -n y",
     "env -i PATH=/usr/bin ls",
     "env -u FOO ls -S",
@@ -378,7 +378,120 @@ def event(command, agent=True, tool="Bash"):
     return json.dumps(e)
 
 
+FILE_IO_DENIED = [
+    ("cat HYLLA.md", ("Read",)),
+    ("cat x | python3 -B y.py", ("Read",)),
+    ("/bin/cat -n HYLLA.md", ("Read",)),
+    ("env LC_ALL=C /bin/head -n 20 HYLLA.md", ("Read",)),
+    ("head -n 20 HYLLA.md", ("Read",)),
+    ("tail -n 20 HYLLA.md", ("Read",)),
+    ("sed -n '1,20p' HYLLA.md", ("Read",)),
+    ("awk 'NR <= 20 {print}' HYLLA.md", ("Read",)),
+    ("less HYLLA.md", ("Read",)),
+    ("more HYLLA.md", ("Read",)),
+    ("nl HYLLA.md", ("Read",)),
+    ("rg -n guard .claude/hooks | head -n 20", ("Read",)),
+    ("git show HEAD:HYLLA.md | tail -n 20", ("Read",)),
+    ("cat > output.txt <<'EOF'\ntext\nEOF", ("Read", "Edit", "Write")),
+    ("cat <<'EOF' > output.txt\ntext\nEOF", ("Read", "Edit", "Write")),
+    ("python3 - <<'PY' > output.txt\nprint('x')\nPY", ("Read", "Edit", "Write")),
+]
+
+FILE_IO_ALLOWED = [
+    "rg -n guard .claude/hooks",
+    "rg -n 'cat|head|tail|sed|awk' HYLLA.md",
+    "git show HEAD:HYLLA.md",
+    "ls -la .claude/hooks",
+    "cargo build --locked",
+    "pnpm build",
+    "python3 -B .claude/hooks/subagent_gate_test.py",
+    "python3 -c 'print(1)'",
+    "echo cat head tail sed awk",
+    "command -v cat",
+    "command -v cat head",
+    "command -V cat head",
+    "command -pv cat head",
+    "env LC_ALL=C command -v cat head",
+    "python3 -c 'print(1)' <<< data > output.txt",
+    "python3 -c 'print(1)' <<<data >output.txt",
+    "python3 -c 'print(1)' > output.txt <<< data",
+    "python3 -c 'print(1)' <<< '<<EOF' > output.txt",
+    "rg -n '<<EOF|write_text' HYLLA.md",
+    "git show HEAD:cat",
+    "python3 -c \"print('open write_text write_bytes')\"",
+    "python3 -c \"open('input.txt', 'r').read()\"",
+    "python3 script.py -c \"open('output.txt', 'w')\"",
+    "python3 -W ignore -c 'print(1)'",
+    "python3 -X dev -c 'print(1)'",
+    "(python3 -c 'print(1)')",
+    "python3 -c \"import gzip; gzip.open('data.gz', 'rb')\"",
+    "bash script.sh -c 'cat example'",
+    "bash -o posix script.sh -c 'cat example'",
+    "bash -- script.sh -c 'cat example'",
+    "sh -c 'tail -n 20 HYLLA.md'",
+    "bash -o posix -c 'cat HYLLA.md'",
+    "echo $(cat HYLLA.md)",
+    "(cat HYLLA.md)",
+    "< HYLLA.md cat",
+    "python3 -c \"open('output.txt', 'w').write('x')\"",
+    "python3 -Bc \"open('output.txt', mode='a').write('x')\"",
+    "python3 -c \"from pathlib import Path; Path('output.txt').write_text('x')\"",
+    "python3 - <<'PY'\nfrom pathlib import Path\nPath('output.txt').write_text('x')\nPY",
+    "cat",
+    "cat -",
+    "head -n 20",
+    "sed -n '1,20p'",
+    "awk '{print}'",
+    "printf '%s' '(' cat HYLLA.md",
+    "printf '%s' '{' cat HYLLA.md",
+    "printf '%s' '>' '<<EOF'",
+    "printf '%s' 'cat HYLLA.md'",
+    "rg -n '<<EOF' HYLLA.md > output.txt",
+    "python3 - <<'PY'\nprint('cat HYLLA.md')\nPY",
+    "printf '%s' 'unterminated",
+]
+
+
+def file_io_process_cases():
+    # These commands are hook data, never programs the test launches.
+    identities = (("agent_id", {"agent_id": "a1"}),
+                  ("agent_type", {"agent_type": "general-purpose"}),
+                  ("main", {}))
+    for command, tools in FILE_IO_DENIED:
+        for identity, fields in identities:
+            payload = json.loads(event(command, agent=False))
+            payload.update(fields)
+            result = subprocess.run(
+                [sys.executable, "-B", str(HERE / "subagent_gate.py")],
+                input=json.dumps(payload), capture_output=True, text=True, timeout=60)
+            label = f"file I/O {identity}: {command!r}"
+            check(result.returncode == 0, f"{label}: hook exits 0, got {result.returncode}")
+            if not fields:
+                check(not result.stdout.strip(), f"{label}: main session is not judged")
+                continue
+            try:
+                decision = json.loads(result.stdout).get("hookSpecificOutput", {})
+            except (ValueError, AttributeError):
+                decision = {}
+            check(decision.get("hookEventName") == "PreToolUse"
+                  and decision.get("permissionDecision") == "deny",
+                  f"{label}: expected structured PreToolUse deny, got {result.stdout!r}")
+            reason = decision.get("permissionDecisionReason", "")
+            check(isinstance(reason, str) and all(tool in reason for tool in tools),
+                  f"{label}: refusal must name {tools!r}, got {reason!r}")
+    for command in FILE_IO_ALLOWED:
+        for identity, fields in identities:
+            payload = json.loads(event(command, agent=False))
+            payload.update(fields)
+            check(run_hook(json.dumps(payload)) == (0, False),
+                  f"file I/O allowed control {identity}: {command!r}")
+    for command, _ in FILE_IO_DENIED:
+        check(run_hook(event(command, tool="Read")) == (0, False),
+              f"file I/O non-Bash control: {command!r}")
+
+
 def main() -> int:
+    file_io_process_cases()
     for command in DENIED:
         check(subagent_gate.verdict(command) is not None, f"should DENY: {command!r}")
     for command in ALLOWED:

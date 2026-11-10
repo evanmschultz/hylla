@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "19b54a914992711c1a92501753f7060f8fdd6a0cdff72377b81ea6dcb0e122cc",
+  "digest": "6756385d0210e0fa87e5c8439d2f8d1eabb3448d6b9791e4f80a75c9fa1e9f88",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -21,7 +21,7 @@
       "title": "shared contributor rules",
       "shared": true,
       "roles": [],
-      "index": "Owner: planner; orch presents. Type: constitution.\n\nShared contributor authority, safety and communication. Read its required atomic children before action; this index does not copy their bodies. Task procedures belong in plan/build/review/test/FE/research-and-debate; Orch authority belongs in its constitution.\n\nUse the nested code almanac to locate related domains, then current bytes and graph. Product requirements have their own reviewed homes.\n\nSources: approved map on 9aba3981; developer decisions on 31106d4e; DL-679/729/731. Cutover controls are in the maintenance child.",
+      "index": "Owner: planner; orch presents. Type: constitution.\n\nShared contributor authority, safety and communication. Read its required atomic children before action; this index does not copy their bodies. Task procedures belong in plan/build/review/test/FE/research-and-debate; Orch authority belongs in its constitution.\n\nUse graphify to locate related domains, then current bytes. Product requirements have their own reviewed homes.\n\nSources: approved map on 9aba3981; developer decisions on 31106d4e; DL-679/729/731. Cutover controls are in the maintenance child.",
       "rules": [
         {
           "id": "shared-preserve-authority-and-ruled-scope",
@@ -32,7 +32,7 @@
         {
           "id": "shared-load-required-rules-before-dependent-work",
           "title": "shared: load required rules before dependent work",
-          "body": "Load shared rules, applicable role limits and task dependencies before their dependent action. A required-read failure blocks that action. Similarity search never makes a mandatory rule optional.\n\nUse brief indexes and fetch atomic cards/entries. Use the almanac to locate related domains, then current bytes/graph. Cold start stays under 70k tokens AND under 15% of the compact window, never by dropping rules. Prove both cold and resume loading.\n\nSource: DL-679/729/731. Canonical-home/removal controls live in the maintenance child.",
+          "body": "Load shared rules, applicable role limits and task dependencies before their dependent action. A required-read failure blocks that action. Similarity search never makes a mandatory rule optional.\n\nUse brief indexes and fetch atomic cards/entries. Use graphify to locate related domains, then current bytes. Cold start stays under 70k tokens AND under 15% of the compact window, never by dropping rules. Prove both cold and resume loading.\n\nSource: DL-679/729/731. Canonical-home/removal controls live in the maintenance child.",
           "source": "card constitution-shared-loading-draft; DL-679, DL-729, DL-731"
         },
         {
@@ -164,8 +164,26 @@
         {
           "id": "shared-read-only-work-never-waits-for-load",
           "title": "shared: read-only work never waits for load",
-          "body": "Only builds, test suites, apps and simulators wait in the load queue. Read-only research, audits, reviews, board triage and almanac maintenance start at once and run in parallel; do not queue them behind independent work or heavy runs.\n\nA real evidence, authority or safety dependency still applies. Name it and block only the dependent part. A read-only task that needs a build, suite, app or simulator queues that heavy action, not its independent reading. Read-only permission never authorizes cleanup, private-state probes or other effects.\n\nSource: developer on ALMANAC, 2026-10-24 (\"What the fuck else are we stupidly queueing when load doesn't affect them?\").",
+          "body": "Only builds, test suites, apps and simulators are heavy runs, and only they wait (one at a time per agent, and for disk). Read-only research, audits, reviews and board triage start at once and run in parallel; never hold them behind independent work or heavy runs.\n\nA real evidence, authority or safety dependency still applies. Name it and block only the dependent part. A read-only task that needs a build, suite, app or simulator waits only for that heavy action, not for its independent reading. Read-only permission never authorizes cleanup, private-state probes or other effects.\n\nSource: developer on ALMANAC, 2026-10-24 (\"What the fuck else are we stupidly queueing when load doesn't affect them?\").",
           "source": "card constitution-librarian-role-2026-10-23 (planner draft 520a7a16)"
+        },
+        {
+          "id": "shared-the-almanac-is-not-used",
+          "title": "shared: the almanac is not used",
+          "body": "The almanac is not used. Do not read, search, update or cite it: neither the nested code almanac nor the Almanac column cards. To locate code, use graphify, then read the current bytes. A loaded rule or file that still says to use it is overruled until it is fixed. Do not delete almanac cards: removal waits on the developer's word.\n\nSource: developer, 2026-11-03, relayed on order-stop-using-almanac-2026-11-04: \"tell ALL agents to stop using alamanac and make sure their handoffs make that clear, and fix the constitutions and everything mentioning it!\"",
+          "source": "card constitution-shared-almanac-edits-draft; order-stop-using-almanac-2026-11-04"
+        },
+        {
+          "id": "shared-everything-works-under-load",
+          "title": "shared: a failing test means we built something wrong",
+          "body": "Test only what changed. A failing test means we built something wrong, even under load; look for that first (for example, a call that reads the whole board). Rerun a test only if it timed out, once, alone, and still suspect the code. Never raise a timeout or wait for a quiet machine.",
+          "source": "developer, 2026-11-08 08:33 and 08:58, recorded on ruling-chat-0833-0858-tooling-load-worktrunk-2026-11-08; replaces test-retry-only-a-measured-load-timeout"
+        },
+        {
+          "id": "shared-build-what-a-good-engineer-would",
+          "title": "shared: build what a good engineer would",
+          "body": "Use Rust best practice and Matt Pocock's skills; never build what a good engineer would not.",
+          "source": "developer, 2026-11-08 08:58, recorded on ruling-chat-0833-0858-tooling-load-worktrunk-2026-11-08"
         }
       ]
     },
@@ -176,7 +194,7 @@
       "roles": [
         "orch"
       ],
-      "index": "Owner: planner; orch presents. Type tag: constitution.\n\nRequired dependency: shared constitution, constitution-shared-draft-2026-10-21 and its required children. This index does not grant tools or override user permissions.\n\nChild rules cover role limits, dispatch, git authority, checks/landing and release duties. Task methods are plan/build/review/test/FE/research-and-debate skills. Use the nested code almanac when ready, then current bytes/graph; current orders own staffing and sequence.\n\nSources: approved rule map 9aba3981; direct developer 1C/2B/3A on 31106d4e; HYLLA process; DL-690/697/702/704/707/725/728/729. No loaded source is removed by this constitution.",
+      "index": "Owner: planner; orch presents. Type tag: constitution.\n\nRequired dependency: shared constitution, constitution-shared-draft-2026-10-21 and its required children. This index does not grant tools or override user permissions.\n\nChild rules cover role limits, dispatch, git authority, checks/landing and release duties. Task methods are plan/build/review/test/FE/research-and-debate skills. Use graphify, then current bytes; current orders own staffing and sequence.\n\nSources: approved rule map 9aba3981; direct developer 1C/2B/3A on 31106d4e; HYLLA process; DL-690/697/702/704/707/725/728/729. No loaded source is removed by this constitution.",
       "rules": [
         {
           "id": "orch-manage-do-not-build-product-code",
@@ -187,13 +205,13 @@
         {
           "id": "orch-dispatch-with-current-premises-and-explicit-limits",
           "title": "Orch: dispatch with current premises and explicit limits",
-          "body": "Derive dispatch premises from the current checkout, available dependencies, accepted rules and board. Name owner, write scope, task dependencies, model/effort, impact and checks. Isolate mutation; require independent verification for costly mistakes and entropy for surfaces.\n\nDo not leave an agent idle behind a block. Require it to name the exact block at once. Read the ledger and board to identify the blocking work and its current owner, then dispatch it to that agent or another builder. Keep the blocked card and the blocking work in their true states. Existing role, scope, approval and load-queue limits still apply.\n\nRequired related children: model routing and effect comparison. Current staffing and work order live on order cards.\n\nSource: process §6/§7; preamble §4; DL-702/705; developer ruling “Agents don’t stay idle from blocks”.",
+          "body": "Derive dispatch premises from the current checkout, available dependencies, accepted rules and board. Name owner, write scope, task dependencies, model/effort, impact and checks. Isolate mutation; require independent verification for costly mistakes and entropy for surfaces.\n\nDo not leave an agent idle behind a block. Require it to name the exact block at once. Read the ledger and board to identify the blocking work and its current owner, then dispatch it to that agent or another builder. Keep the blocked card and the blocking work in their true states. Existing role, scope, approval and heavy-run limits still apply.\n\nRequired related children: model routing and effect comparison. Current staffing and work order live on order cards.\n\nSource: process §6/§7; preamble §4; DL-702/705; developer ruling “Agents don’t stay idle from blocks”.",
           "source": "card constitution-orch-dispatch-draft; DL-702, DL-705"
         },
         {
           "id": "orch-pool-lanes-and-queue-heavy-work",
-          "title": "Orch: pool lanes and queue heavy work",
-          "body": "Pool independent work in separate owned lanes. Heavy runs use the declared machine-wide load-aware queue. Waiting agents stay alive for terminal results.\n\nOrch tunes the declared queue threshold to keep useful capacity below the flake line. Admission and budgets are component data, not lane-count caps. Preserve warm caches. Honest-work budgets are not a hostile-shell security boundary.\n\nWhen the developer's window manager stops parking test apps (this host's manager and the no-park mode are in its local machine file), switch every launch to the agreed no-park mode at once: background, never focus. Do not wait for an answer. Tell the developer on the board to restart the manager. After he says it is restarted, run one parked control launch, then restore parking for every lane. Never restart or change his window manager yourself.\n\nSource: DL-704 items 2–5; DL-715/723; developer on the 2026-10-25 window-manager restart question (\"make a standing constitutional rule\").",
+          "title": "Orch: pool lanes and limit heavy runs",
+          "body": "Pool independent work in separate owned lanes. Each agent runs at most one heavy run (build or test suite) at a time; waiting agents stay alive for terminal results. The land order decides who runs when disk is short.\n\nNo new heavy run below 20 GiB free on the build volume. No cold builds: before a proof in a lane with an empty or cleaned build dir, copy main's ignored files into the lane with worktrunk and give it an APFS clone of an idle warm build dir. Preserve warm caches. A run that ends with `No space left on device` or a link failure is void, not a test failure.\n\nWhen the developer's window manager stops parking test apps (this host's manager and the no-park mode are in its local machine file), switch every launch to the agreed no-park mode at once: background, never focus. Do not wait for an answer. Tell the developer on the board to restart the manager. After he says it is restarted, run one parked control launch, then restore parking for every lane. Never restart or change his window manager yourself.\n\nSource: DL-704 items 2–5; DL-715/723; developer on the 2026-10-25 window-manager restart question (\"make a standing constitutional rule\").",
           "source": "card constitution-orch-capacity-draft; DL-704 items 2-5, DL-715, DL-723"
         },
         {
@@ -205,7 +223,7 @@
         {
           "id": "orch-land-the-proven-batch-through-a-green-pr",
           "title": "Orch: land the proven batch through a green PR",
-          "body": "Use the approved batch flow: exact quiet-tree gate PASS with exit 0, full local e2e preflight on the batch, PR, exact-SHA hosted CI watch, green merge. Name skipped coverage and load-flake reruns; read each red log before assigning cause. Each required checkpoint still runs.\n\nNo stale stamp reuse, red/pending merge or direct-main fallback. Verify merged state and remove merged branch/worktree through approved lifecycle. Preserve cached outputs under reuse policy. Record proof and true board state in the same turn.\n\nAfter every merge to main, hand librarian the verified merge SHA and changed paths at once, in the same turn; never batch or queue these handovers behind later landings or heavy runs. Check librarian's update report; keep any unchecked almanac entry visible with an owner. A sent handover is not proof the almanac is current.\n\nUntil MVP (card order-mvp-edge-cases-never-block-2026-11-04): land each ready piece through its own small PR at once; a PR holds what is ready, never a big batch. After green CI, do the whole stable duty. A rare-edge finding is a card under 7a432ca1 and never holds a merge; slow, unsafe or core-breaking work does. Put this order in every handoff.\n\nSource: gate PR/verdict/stamps/full-e2e; DL-675/683/714/715/719; process §6; developer on ALMANAC 2026-10-24 (\"Make it so!\").",
+          "body": "Use the approved batch flow: exact quiet-tree gate PASS with exit 0, full local e2e preflight on the batch, PR, exact-SHA hosted CI watch, green merge. Name skipped coverage and load-flake reruns; read each red log before assigning cause. Each required checkpoint still runs.\n\nNo stale stamp reuse, red/pending merge or direct-main fallback. Verify merged state and remove merged branch/worktree through approved lifecycle. Preserve cached outputs under reuse policy. Record proof and true board state in the same turn.\n\nUntil MVP (card order-mvp-edge-cases-never-block-2026-11-04): land each ready piece through its own small PR at once; a PR holds what is ready, never a big batch. After green CI, do the whole stable duty. A rare-edge finding is a card under 7a432ca1 and never holds a merge; slow, unsafe or core-breaking work does. Put this order in every handoff.\n\nSource: gate PR/verdict/stamps/full-e2e; DL-675/683/714/715/719; process §6.",
           "source": "card constitution-orch-land-draft; DL-675, DL-683, DL-714, DL-715, DL-719"
         },
         {
@@ -229,7 +247,7 @@
         {
           "id": "orch-compare-dispatch-effects-against-declared-scope",
           "title": "Orch: compare dispatch effects against declared scope",
-          "body": "Record pre-dispatch status/HEAD and checkout graph freshness. Compare actual returned effects with declared scope and report, including index/history changes. Unexplained mutation is a stop/security finding. Convenience hooks and self-reports are not the boundary; independent check re-derives evidence.\n\nSource: process §6/§7; DL-541/543.",
+          "body": "Record pre-dispatch status/HEAD. Compare actual returned effects with declared scope and report, including index/history changes. Unexplained mutation is a stop/security finding. Convenience hooks and self-reports are not the boundary; independent check re-derives evidence.\n\nSource: process §6/§7; DL-541/543.",
           "source": "card constitution-orch-effects-draft; DL-541, DL-543"
         }
       ]
@@ -240,7 +258,7 @@
       "name": "plan",
       "title": "plan",
       "trigger": "Before designing work or acceptance.",
-      "index": "Owner: planner. Type: skill. Trigger: before designing work or acceptance.\n\nRequired: shared constitution and applicable role limits. Read the children for this task; no skill grants authority. Use the nested code almanac when available, then graph/current bytes to locate consumers. Executable commands belong in declared components.\n\nChildren: establish premises; compare choices; define proof and handoff. Source: approved map 9aba3981; developer 1C/2B/3A on 31106d4e. PLANNING remains a developer/planner prototype; SPEC audit is separate owed work. No loaded source is removed.",
+      "index": "Owner: planner. Type: skill. Trigger: before designing work or acceptance.\n\nRequired: shared constitution and applicable role limits. Read the children for this task; no skill grants authority. Use graphify, then current bytes, to locate consumers. Executable commands belong in declared components.\n\nChildren: establish premises; compare choices; define proof and handoff. Source: approved map 9aba3981; developer 1C/2B/3A on 31106d4e. PLANNING remains a developer/planner prototype; SPEC audit is separate owed work. No loaded source is removed.",
       "requires": [
         "shared"
       ],
@@ -248,7 +266,7 @@
         {
           "id": "plan-establish-current-premises",
           "title": "plan: establish current premises",
-          "body": "Read the newest board order and applicable rulings before planning. Derive current base, available dependencies and implementation premises from bytes/git; label unverified reports. Use the almanac to find related domain layers, graphify to locate unknown code, then real source and LSP. Known file/exact text permits direct reads.\n\nKeep intent, shipped state and proposed mechanism separate. Preserve ruled-but-unbuilt work. Do not move PLANNING or execute an old DEFERRED disposition map.\n\nSource: process §7/§12; DL-705/728; approved current-premise memory clauses.",
+          "body": "Read the newest board order and applicable rulings before planning. Derive current base, available dependencies and implementation premises from bytes/git; label unverified reports. Use graphify to locate unknown code, then real source and LSP. Known file/exact text permits direct reads.\n\nKeep intent, shipped state and proposed mechanism separate. Preserve ruled-but-unbuilt work. Do not move PLANNING or execute an old DEFERRED disposition map.\n\nSource: process §7/§12; DL-705/728; approved current-premise memory clauses.",
           "source": "card skill-plan-premises-draft; DL-705, DL-728"
         },
         {
@@ -269,7 +287,7 @@
       "name": "build",
       "title": "build",
       "trigger": "Implementation, dependency or build-resource work.",
-      "index": "Owner: planner. Type: skill. Trigger: implementation, dependency or build-resource work.\n\nRequired: shared constitution, role limits and test skill; add FE for surfaces. Use nested almanac→graph→current bytes for consumers, never as implementation proof. Children cover isolate/map, implementation, dependencies, resources and handoff. Source: approved map; process/quality/dependencies; DL-704/715/725/726. No git authority granted; orch owns mutations.",
+      "index": "Owner: planner. Type: skill. Trigger: implementation, dependency or build-resource work.\n\nRequired: shared constitution, role limits and test skill; add FE for surfaces. Use graphify, then current bytes, for consumers, never as implementation proof. Children cover isolate/map, implementation, dependencies, resources and handoff. Source: approved map; process/quality/dependencies; DL-704/715/725/726. No git authority granted; orch owns mutations.",
       "requires": [
         "shared",
         "test"
@@ -278,7 +296,7 @@
         {
           "id": "build-isolate-work-and-map-consumers",
           "title": "build: isolate work and map consumers",
-          "body": "Each builder works its whole independent queue as a pool, one owned lane per card. Light work runs freely; heavy work waits in the declared queue. Never edit main or another lane's mutable tree. Confirm mint success and actual base before dispatch.\n\nMap consumers through almanac/graph/current bytes before implementation and again in check. Include desktop/phone and realistic transport sizes. Check concurrent script executors before edits; reuse suitable components without merging unrelated concerns.\n\nSource: DL-704 item 1; preamble §4; DL-628/705; gotchas collision.",
+          "body": "Each builder works its whole independent queue as a pool, one owned lane per card. Light work runs freely; run at most one heavy run at a time. Never edit main or another lane's mutable tree. Confirm mint success and actual base before dispatch.\n\nMap consumers through graphify and current bytes before implementation and again in check. When you need the graph, run `graphify update` on your own worktree, on demand, never on every HEAD move. Include desktop/phone and realistic transport sizes. Check concurrent script executors before edits; reuse suitable components without merging unrelated concerns.\n\nSource: DL-704 item 1; preamble §4; DL-628/705; gotchas collision.",
           "source": "card skill-build-scope-draft; DL-704 item 1, DL-628, DL-705"
         },
         {
@@ -296,7 +314,7 @@
         {
           "id": "build-preserve-declared-scratch-warm-caches-and-ownership",
           "title": "build: preserve declared scratch, warm caches and ownership",
-          "body": "Use marker-verified declared scratch and matched toolchain; undeclared scratch fails loud, never system temp. Isolate lane targets and owned mutable test copies. Keep caches warm; do not clean/rebuild merely for safety. Targeted clean of surprising artifacts obeys active-holder checks.\n\nHeavy runs use declared queue/budgets; light work pools freely. Wait for terminal result, never bypass admission. Use approved resource mint/release and fresh exact PID/UDID/lock checks. Preserve live/dirty/unstamped worktrees, held locks, running containers/attached volumes and live-linked evidence. No broad volume prune or `simctl delete unavailable`. Standing cargo-clean/sweep permission stays within owned scope; never routes around denial.\n\nSource: DL-704/715/723; MACHINE portable safety; hygiene 622d66df. Paths/slots/admission algorithms remain components/local data.",
+          "body": "Use marker-verified declared scratch and matched toolchain; undeclared scratch fails loud, never system temp. Isolate lane targets and owned mutable test copies. Keep caches warm; do not clean/rebuild merely for safety. Targeted clean of surprising artifacts obeys active-holder checks.\n\nRun at most one heavy run at a time, and none below 20 GiB free; light work pools freely. Never cold-build: ask orch for a warm clone. After a clone, `cargo clean -p` every crate the donor lane changes and every crate whose tests bake a `CARGO_BIN_EXE_*` path, or the tests run the donor's code. Wait for terminal result. When your run ends and the lane is not next to land, `cargo clean` its own build dirs. Use approved resource mint/release and fresh exact PID/UDID/lock checks. Preserve live/dirty/unstamped worktrees, held locks, running containers/attached volumes and live-linked evidence. No broad volume prune or `simctl delete unavailable`. Standing cargo-clean/sweep permission stays within owned scope; never routes around denial.\n\nSource: DL-704/715/723; MACHINE portable safety; hygiene 622d66df. Paths/slots/admission algorithms remain components/local data.",
           "source": "card skill-build-resources-draft; DL-704, DL-715, DL-723"
         },
         {
@@ -329,7 +347,7 @@
       "name": "review",
       "title": "review",
       "trigger": "Independent verification or review.",
-      "index": "Owner: planner. Type: skill. Trigger: independent verification or review.\n\nRequired: shared constitution, role limits, test skill; FE where reached. Use almanac/graph to locate related routes, then verify real bytes. Children: independently rederive, fault proof, conduct and coverage verdict. Source: approved map; DL-702. No git authority or user-state probe permission.",
+      "index": "Owner: planner. Type: skill. Trigger: independent verification or review.\n\nRequired: shared constitution, role limits, test skill; FE where reached. Use graphify to locate related routes, then verify real bytes. Children: independently rederive, fault proof, conduct and coverage verdict. Source: approved map; DL-702. No git authority or user-state probe permission.",
       "requires": [
         "shared",
         "test"
@@ -359,7 +377,7 @@
       "name": "test",
       "title": "test",
       "trigger": "Test design, execution, acceptance or test-resource cleanup.",
-      "index": "Owner: planner. Type: skill. Trigger: test design, execution, acceptance or test-resource cleanup.\n\nRequired: shared constitution and role limits; build for resources/dependencies, FE for surfaces. Children cover real boundaries, oracles, reached gates, flakes, G12 and cleanup. Use almanac to locate cross-surface consumers, then actual executable tier definitions. Source: approved map; quality/gate; DL-702/726. Special acceptance specs remain required references, not copied wholesale.",
+      "index": "Owner: planner. Type: skill. Trigger: test design, execution, acceptance or test-resource cleanup.\n\nRequired: shared constitution and role limits; build for resources/dependencies, FE for surfaces. Children cover real boundaries, oracles, reached gates, flakes, G12 and cleanup. Use graphify to locate cross-surface consumers, then actual executable tier definitions. Source: approved map; quality/gate; DL-702/726. Special acceptance specs remain required references, not copied wholesale.",
       "requires": [
         "shared"
       ],
@@ -383,12 +401,6 @@
           "source": "card skill-test-gates-draft; DL-715, DL-719"
         },
         {
-          "id": "test-retry-only-a-measured-load-timeout",
-          "title": "test: retry only a measured load timeout",
-          "body": "Only a load timeout may rerun by exact test id, alone, twice. Both reruns must pass; keep the original failure and name reruns in the verdict. Wrong values are failures, not retry candidates. Every flake becomes owned work and is fixed; never raise timeout to erase it.\n\nRe-measure shared load causes before claiming an individual product fault cleared. Waiting for admitted heavy work is not success or permission to abandon the agent.\n\nSource: DL-600/602; gate “A LOAD FLAKE”; DL-704; current flow owner decisions.",
-          "source": "card skill-test-flakes-draft; DL-600, DL-602, DL-704"
-        },
-        {
           "id": "test-preserve-fresh-g12-identity-and-audit-proof",
           "title": "test: preserve fresh G12 identity and audit proof",
           "body": "Use new empty dedicated current-schema state, blob/WAL/settings roots with resolved provenance, not reused/migrated dogfood state. Use deterministic hashed real fixtures and prove current prompt bodies are consumed in production. Required durable native call/result audit, tool inventory, denials/canaries and zero forbidden successful mutation remain prerequisites even if unbuilt.\n\nLegacy deletion is a separate governed operation: read its exact identity manifest, quiesce and verify paths/type/device/inode/links/size/hash and sidecars before authorized action. A previous yes never waives preflight. The governance manifest is not downloadable deletion authority.\n\nRead quality “G12 fresh-dogfood acceptance” and its live prerequisite records before running; this summary is not the full preflight.\n\nSource: quality G12; approved map; docs governance manifests; fixture review.",
@@ -403,7 +415,7 @@
         {
           "id": "test-run-builder-mutation-tools-and-explain-survivors",
           "title": "test: run builder mutation tools and explain survivors",
-          "body": "Before handback, the builder runs cargo-mutants for changed Rust code or StrykerJS for changed TypeScript code. Mark every surviving mutant “test added” or “equivalent, because …”, with its reason. Use the isolated lane and restore mutated state.\n\nThe review skill owns the independent rerun and judgement. Tool limits do not become proof; report unexercised coverage. Mutation score is not a gate veto.\n\nSource: DL-702 item 1; gate “Mutation testing”.",
+          "body": "Before handback, the builder runs cargo-mutants for changed Rust code or StrykerJS for changed TypeScript code. Mark every surviving mutant “test added”, “equivalent, because …” or “no test, because …”, with its reason. Write only tests that guard behaviour a person or caller relies on; never add a test just because a mutant survived, unless it is clear, obvious and not an anti-pattern. Use the isolated lane and restore mutated state.\n\nThe review skill owns the independent rerun and judgement. Tool limits do not become proof; report unexercised coverage. Mutation score is not a gate veto.\n\nSource: DL-702 item 1; gate “Mutation testing”.",
           "source": "card skill-test-mutation-draft; DL-702 item 1"
         },
         {
@@ -427,7 +439,7 @@
         {
           "id": "test-preserve-exact-tree-preflight-and-verdict",
           "title": "test: preserve exact-tree preflight and verdict",
-          "body": "Reuse a stamp only for its exact clean tree and resolved inputs. Only GATE_RESULT: PASS plus exit 0 passes; no pipeline/trailing-command laundering. Own the foreground run through terminal result and queue wait.\n\nLight local gate, full local batch e2e before PR and heavy hosted checks are distinct required checkpoints.\n\nSource: gate verdict/stamps; DL-683/704/715.",
+          "body": "Reuse a stamp only for its exact clean tree and resolved inputs. Only GATE_RESULT: PASS plus exit 0 passes; no pipeline/trailing-command laundering. Own the run through its terminal result.\n\nLight local gate, full local batch e2e before PR and heavy hosted checks are distinct required checkpoints.\n\nSource: gate verdict/stamps; DL-683/704/715.",
           "source": "card skill-test-preflight-draft; DL-683, DL-704, DL-715"
         },
         {
@@ -442,7 +454,7 @@
       "name": "fe",
       "title": "FE",
       "trigger": "User-surface or frontend work.",
-      "index": "Owner: planner. Type: skill. Trigger: user-surface or frontend work.\n\nRequired: shared constitution, build/test and applicable role limits. Use the nested almanac to find related MCP/CLI/FE/DB layers, then current bytes/graph. Children cover real instrumentation, visual acceptance and entropy. Product rendering/trust/model-row contracts remain required technical references, not copied role law. Source: approved map; fe.md; Rule Zero.",
+      "index": "Owner: planner. Type: skill. Trigger: user-surface or frontend work.\n\nRequired: shared constitution, build/test and applicable role limits. Use graphify to find related MCP/CLI/FE/DB layers, then current bytes. Children cover real instrumentation, visual acceptance and entropy. Product rendering/trust/model-row contracts remain required technical references, not copied role law. Source: approved map; fe.md; Rule Zero.",
       "requires": [
         "shared",
         "build",
@@ -473,7 +485,7 @@
       "name": "research-and-debate",
       "title": "research and debate",
       "trigger": "Before research/debate workflow design or investigation.",
-      "index": "Owner: planner. Type: skill. Trigger: before research/debate workflow design or investigation.\n\nRequired: shared constitution and role limits; plan/test where applicable. Use the nested almanac for related domains and graph/current bytes for source location. Children: bound the question, compare independent evidence, synthesize/refute. This is contributor method, not a Hylla product primitive or permission to launch a costly team without the applicable authorization.\n\nSource: approved research-and-debate addition on 31106d4e; DL-707; evidence/coverage map.",
+      "index": "Owner: planner. Type: skill. Trigger: before research/debate workflow design or investigation.\n\nRequired: shared constitution and role limits; plan/test where applicable. Use graphify and current bytes for source location. Children: bound the question, compare independent evidence, synthesize/refute. This is contributor method, not a Hylla product primitive or permission to launch a costly team without the applicable authorization.\n\nSource: approved research-and-debate addition on 31106d4e; DL-707; evidence/coverage map.",
       "requires": [
         "shared"
       ],
