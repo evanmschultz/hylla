@@ -109,6 +109,8 @@ it("says close ends programs running in this terminal", async () => {
       onConfirmDeleteClose={vi.fn()}
       pendingAppClose={null}
       appCloseError={null}
+      appCloseSaving={false}
+      appCloseNotSaved={null}
       onCancelAppClose={vi.fn()}
       onConfirmAppClose={vi.fn()}
     />,
