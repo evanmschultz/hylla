@@ -131,7 +131,7 @@ tauri = { version = "=2.12.5", features = ["test"] }
 hylla-remote-link = { path = "../../crates/hylla-remote-link", features = ["client"] }
 # WHY: the lock tests hold a database file from a second, raw connection, as a rival process
 # would. Same pin and features as the workspace's, so this graph compiles one SQLite.
-rusqlite = { version = "=0.40.2", features = ["bundled", "functions"] }
+rusqlite = { version = "=0.41.1", features = ["bundled", "functions"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.186"

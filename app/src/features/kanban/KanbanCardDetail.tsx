@@ -122,6 +122,7 @@ import {
   type ReactElement,
   type ReactNode,
   type Ref,
+  type RefObject,
   useEffect,
   useId,
   useLayoutEffect,
@@ -250,7 +251,72 @@ const NO_COLUMNS: readonly KanbanColumn[] = [];
 const NO_CARDS: readonly DetailCard[] = [];
 const NO_NAMES: readonly string[] = [];
 const NO_ALIASES: Aliases = {};
-const NONE_SENT: Readonly<Record<string, KanbanEntry>> = {};
+type SentReply = KanbanEntry & { intent: number };
+const NONE_SENT: Readonly<Record<string, SentReply>> = {};
+
+// Scroll events can arrive after the reveal returns, or after layout clamps it.
+const cardScrolls = new WeakMap<
+  HTMLElement,
+  { active: boolean; top: number }
+>();
+function revealInCard(
+  entry: HTMLElement | null | undefined,
+  options: ScrollIntoViewOptions,
+): void {
+  const body = entry?.closest<HTMLElement>('[data-testid="kanban-card-body"]');
+  if (body == null) return;
+  scrollInCard(body, () => entry?.scrollIntoView?.(options));
+}
+
+function scrollInCard(body: HTMLElement, change: () => void): void {
+  const previous = cardScrolls.get(body);
+  const before = body.scrollTop;
+  const own = { active: true, top: before };
+  cardScrolls.set(body, own);
+  try {
+    change();
+  } finally {
+    own.top = body.scrollTop;
+    own.active = false;
+    // A no-op must not claim a reader's queued scroll, or erase a real reveal.
+    if (own.top === before && cardScrolls.get(body) === own) {
+      if (previous === undefined) cardScrolls.delete(body);
+      else cardScrolls.set(body, previous);
+    }
+  }
+}
+
+// Readiness supplies the baseline; only an explicit fold overrides it.
+function useBaselineFold(
+  baseline: boolean,
+): [boolean, (folded: boolean) => void] {
+  const [chosen, setChosen] = useState<boolean | null>(null);
+  return [chosen ?? baseline, setChosen];
+}
+
+function CardDetails({
+  text,
+  links,
+  startsFolded,
+}: {
+  text: string;
+  links: KanbanLink[] | undefined;
+  startsFolded: boolean;
+}): ReactElement {
+  const [folded, setFolded] = useBaselineFold(startsFolded);
+  return (
+    <Fold
+      title="Details"
+      testId="kanban-card-details"
+      folded={folded}
+      onFoldedChange={setFolded}
+      labelClassName="text-label"
+      bodyClassName="mt-1 wrap-anywhere whitespace-break-spaces"
+    >
+      <CardBody text={text} links={links} />
+    </Fold>
+  );
+}
 
 /**
  * Makes the phone's back gesture go back to the board. Mounted only while a
@@ -401,7 +467,7 @@ function Entry({
   respond?: Respond;
 }): ReactElement {
   const [shownAs, setShownAs] = useState<ShownAs>("rendered");
-  const [folded, setFolded] = useState(startsFolded);
+  const [folded, setFolded] = useBaselineFold(startsFolded);
   const bodyId = useId();
   const what = `${kind} by ${entry.author}`;
   return (
@@ -416,7 +482,7 @@ function Entry({
     >
       <EntryHead
         folded={folded}
-        onToggle={() => setFolded((was) => !was)}
+        onToggle={() => setFolded(!folded)}
         what={what}
         bodyId={bodyId}
         controls={
@@ -581,12 +647,14 @@ function Section({
   children: ReactNode;
 }): ReactElement {
   const id = useId();
+  const [folded, setFolded] = useBaselineFold(startsFolded);
   return (
     <section aria-labelledby={id}>
       <Fold
         title={title}
         what={what}
-        defaultFolded={startsFolded}
+        folded={folded}
+        onFoldedChange={setFolded}
         label={
           <h3 id={id} className="text-section">
             {title}
@@ -742,6 +810,7 @@ function AnswerForm({
   threadStale,
   headingId,
   client,
+  onSending,
   onAnswered,
   onStale,
   reads,
@@ -781,8 +850,10 @@ function AnswerForm({
     outcome: CardAnswerOutcome,
     text: string,
     to: string[],
+    intent: number,
     said?: string,
   ) => void;
+  onSending: () => number;
   onStale?: () => void;
   reads: number;
   misses: number;
@@ -882,6 +953,7 @@ function AnswerForm({
     // A settings request is answered by a decision, never by words alone.
     if (asks !== (decision !== undefined)) return;
     inFlight.current = true;
+    const intent = onSending();
     setDeciding(decision ?? null);
     setState({ kind: "sending" });
     try {
@@ -919,9 +991,10 @@ function AnswerForm({
           outcome,
           decisionBody(decision, text, shown),
           to,
+          intent,
           decidedMessage(decision, shown),
         );
-      } else onAnswered(outcome, text, to);
+      } else onAnswered(outcome, text, to, intent);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       const dropped = droppedUnderway(err);
@@ -948,6 +1021,7 @@ function AnswerForm({
           },
           decided.answer.body,
           decided.answer.to ?? [],
+          intent,
           decidedAs(decision, decided.approved, shown),
         );
         onStale?.();
@@ -1228,7 +1302,7 @@ function focusLinkedQuestion(
   const open = item.dataset.questionOpen === "true";
   if (box === null || !open || !focusesBoxUnasked()) item.focus();
   else focusComposerBox(box);
-  item.scrollIntoView?.({ block: "center" });
+  revealInCard(item, { block: "center" });
   return true;
 }
 
@@ -1494,8 +1568,10 @@ function QuestionItem({
   replying,
   onReply,
   respond,
+  bodyIntent,
 }: {
   cardId: string;
+  bodyIntent: RefObject<number>;
   /** Respond and Respond all for a reply, absent on the reader's own. */
   respond: (entry: KanbanEntry) => Respond | undefined;
   /** The card's title and body, which a question never repeats. */
@@ -1512,7 +1588,7 @@ function QuestionItem({
    * it. A card that left the board is not read again, and its question must
    * not go on saying Open over a reply that was saved.
    */
-  sent: KanbanEntry | null;
+  sent: SentReply | null;
   /** The pinned box is replying to it. */
   replying: boolean;
   onReply: () => void;
@@ -1564,12 +1640,14 @@ function QuestionItem({
   useEffect(() => {
     const landed = sent !== null && !wasSent.current;
     wasSent.current = sent !== null;
-    if (!landed) return;
-    const frame = requestAnimationFrame(() =>
-      sentLine.current?.scrollIntoView?.({ block: "nearest" }),
-    );
+    if (!landed || sent === null) return;
+    const intent = sent.intent;
+    const frame = requestAnimationFrame(() => {
+      if (intent === bodyIntent.current)
+        revealInCard(sentLine.current, { block: "nearest" });
+    });
     return () => cancelAnimationFrame(frame);
-  }, [sent]);
+  }, [sent, bodyIntent]);
   const priorIndex =
     question.caused_by === null
       ? -1
@@ -1836,13 +1914,14 @@ function CommentForm({
   onSaved: (
     nodeId: string,
     sentTo: readonly string[],
+    intent: number,
     keepEditor?: boolean,
   ) => void;
   /**
    * A send started: what was said about the last one no longer holds, and
    * "Comment saved." above a refusal would say the opposite of what happened.
    */
-  onSending: () => void;
+  onSending: () => number;
   boxRef?: Ref<HTMLTextAreaElement>;
   dock: DockShape;
   /**
@@ -1876,6 +1955,7 @@ function CommentForm({
     {
       key: string;
       content: SendContent;
+      intent: number;
       reads: number;
       misses: number;
     }[]
@@ -1969,7 +2049,12 @@ function CommentForm({
           setFailure(null);
         }
         for (const match of confirmed) {
-          onSaved(match.nodeId, match.attempt.content.to, match !== cleared);
+          onSaved(
+            match.nodeId,
+            match.attempt.content.to,
+            match.attempt.intent,
+            match !== cleared,
+          );
         }
       },
       (error: unknown) => {
@@ -1991,7 +2076,7 @@ function CommentForm({
     inFlight.current = true;
     setSending(true);
     setFailure(null);
-    onSending();
+    const intent = onSending();
     const sentTo = [...to];
     const paths = files.map((f) => f.path);
     const sentLinks = linksInText(text, links);
@@ -2025,7 +2110,7 @@ function CommentForm({
       setText("");
       setFiles([]);
       setLinks([]);
-      onSaved(nodeId, sentTo);
+      onSaved(nodeId, sentTo, intent);
     } catch (err) {
       const failed = sendFailure(err);
       const stillUncertain =
@@ -2043,7 +2128,12 @@ function CommentForm({
       failureAttempt.current = attemptedKey;
       const key = attemptedKey;
       if (key !== null) {
-        const attempt = previousAttempt ?? { key, content, ...startedCounts };
+        const attempt = previousAttempt ?? {
+          key,
+          content,
+          intent,
+          ...startedCounts,
+        };
         setUncertain((held) => [
           ...held.filter((previous) => previous.key !== key),
           ...(failed.unsure || stillUncertain ? [attempt] : []),
@@ -2166,6 +2256,8 @@ type Arrivals = {
 function useArrivingComments(
   card: DetailCard | null,
   scroller: HTMLElement | null,
+  threadLoaded: boolean,
+  bodyIntent: RefObject<number>,
   say: (cardId: string, text: string) => void,
 ): {
   fresh: ReadonlySet<string>;
@@ -2183,11 +2275,14 @@ function useArrivingComments(
   const othersKey = othersIds.join("\n");
   // biome-ignore lint/correctness/useExhaustiveDependencies: `othersKey` stands for the ids; a re-read with the same comments changes nothing.
   useLayoutEffect(() => {
-    if (cardId === null) {
-      known.current = null;
-      return;
-    }
     if (known.current?.cardId !== cardId) {
+      known.current = null;
+      setArrivals(null);
+      atEnd.current = true;
+    }
+    if (cardId === null || !threadLoaded) return;
+    // A light card has no history yet. Only its first full thread is a baseline.
+    if (known.current === null) {
       known.current = { cardId, ids: new Set(othersIds) };
       return;
     }
@@ -2208,9 +2303,8 @@ function useArrivingComments(
       };
     });
     say(cardId, `New comment from ${author}.`);
-    if (follow)
-      entryIn(scroller, newest)?.scrollIntoView?.({ block: "nearest" });
-  }, [cardId, othersKey, scroller]);
+    if (follow) revealInCard(entryIn(scroller, newest), { block: "nearest" });
+  }, [cardId, othersKey, scroller, threadLoaded, bodyIntent]);
   useLayoutEffect(() => {
     // A held thread's temporary notice adds room, not a reader scroll.
     if (scroller !== null && card?.thread_stale !== true)
@@ -2232,7 +2326,7 @@ function useArrivingComments(
       el != null &&
       scroller !== null &&
       el.offsetHeight > scroller.clientHeight;
-    el?.scrollIntoView?.({ block: tall ? "start" : "center" });
+    revealInCard(el, { block: tall ? "start" : "center" });
     el?.focus({ preventScroll: true });
     setLanding(null);
   }, [landing, scroller]);
@@ -2264,16 +2358,39 @@ function useArrivingComments(
  */
 function useOwnCommentInView(
   scroller: HTMLElement | null,
+  cardId: string | null,
+  bodyIntent: RefObject<number>,
 ): (nodeId: string) => void {
-  const [waiting, setWaiting] = useState<string | null>(null);
+  const waiting = useRef<{
+    nodeId: string;
+    cardId: string | null;
+    intent: number;
+  } | null>(null);
+  const frame = useRef<number | null>(null);
   useLayoutEffect(() => {
-    if (waiting === null) return;
-    const el = entryIn(scroller, waiting);
+    const pending = waiting.current;
+    if (pending === null) return;
+    if (pending.cardId !== cardId || pending.intent !== bodyIntent.current) {
+      waiting.current = null;
+      return;
+    }
+    const el = entryIn(scroller, pending.nodeId);
     if (el === null) return;
-    setWaiting(null);
-    requestAnimationFrame(() => el.scrollIntoView?.({ block: "nearest" }));
+    waiting.current = null;
+    frame.current = requestAnimationFrame(() => {
+      frame.current = null;
+      if (pending.intent === bodyIntent.current && el.isConnected)
+        revealInCard(el, { block: "nearest" });
+    });
   });
-  return setWaiting;
+  useLayoutEffect(() => {
+    return () => {
+      if (frame.current !== null) cancelAnimationFrame(frame.current);
+    };
+  }, [cardId]);
+  return (nodeId) => {
+    waiting.current = { nodeId, cardId, intent: bodyIntent.current };
+  };
 }
 
 /**
@@ -3412,6 +3529,7 @@ interface Turn {
  */
 export function KanbanCardDetail({
   card,
+  threadLoaded = true,
   gone = false,
   client,
   onClose,
@@ -3446,6 +3564,8 @@ export function KanbanCardDetail({
    */
   writesOff?: string | null;
   card: DetailCard | null;
+  /** True once the full thread, not just the board's light card, is held. */
+  threadLoaded?: boolean;
   gone?: boolean;
   /** What the view offers, at the end of the card's one bar (DL-607). */
   barEnd?: ReactNode;
@@ -3577,7 +3697,7 @@ export function KanbanCardDetail({
   // card, as the message above is.
   const [sentFrom, setSentFrom] = useState<{
     cardId: string;
-    by: Record<string, KanbanEntry>;
+    by: Record<string, SentReply>;
   } | null>(null);
   const sent =
     sentFrom !== null && sentFrom.cardId === card?.id ? sentFrom.by : NONE_SENT;
@@ -3693,7 +3813,7 @@ export function KanbanCardDetail({
     const answer = (to: string[]) => {
       if (unavailable) return;
       pick(null, to);
-      entryIn(cardBody, entry.id)?.scrollIntoView?.({ block: "nearest" });
+      revealInCard(entryIn(cardBody, entry.id), { block: "nearest" });
     };
     return {
       unavailable,
@@ -3723,7 +3843,7 @@ export function KanbanCardDetail({
   // fires, so focus moves here. The box already replies to it.
   const cardOpen = card !== null;
   useEffect(() => {
-    if (cardOpen && focusQuestionId !== null)
+    if (cardOpen && threadLoaded && focusQuestionId !== null)
       focusLinkedQuestion(focusQuestionId, dockBox.current);
   }, [cardOpen, focusQuestionId]);
   const answered = (
@@ -3732,6 +3852,7 @@ export function KanbanCardDetail({
     outcome: CardAnswerOutcome,
     text: string,
     to: string[],
+    intent: number,
     said?: string,
   ): void => {
     setSaved({ cardId, text: said ?? answeredMessage(outcome) });
@@ -3741,6 +3862,7 @@ export function KanbanCardDetail({
         ...(was?.cardId === cardId ? was.by : NONE_SENT),
         [questionId]: {
           id: outcome.answer_id,
+          intent,
           // As the board will name it. A desktop too old to say who that
           // is names no one, and the reply is still the reader's own.
           author: person ?? "You",
@@ -3751,7 +3873,7 @@ export function KanbanCardDetail({
       },
     }));
     // The reply box just left the page; keep focus where the result is said.
-    statusRef.current?.focus();
+    statusRef.current?.focus({ preventScroll: bodyIntent.current !== 0 });
     onAnswered();
   };
 
@@ -3903,16 +4025,70 @@ export function KanbanCardDetail({
     }
   });
   const [cardBody, setCardBody] = useState<HTMLDivElement | null>(null);
+  // Native capture runs before a fold or selection handler, without a render
+  // that could disturb the browser's own text selection.
+  const bodyIntent = useRef(0);
+  useLayoutEffect(() => {
+    bodyIntent.current = 0;
+    if (cardBody === null) return;
+    const intend = () => {
+      cardScrolls.delete(cardBody);
+      bodyIntent.current += 1;
+    };
+    const measure = () => ({
+      top: cardBody.scrollTop,
+      height: cardBody.clientHeight,
+      total: cardBody.scrollHeight,
+    });
+    let before = measure();
+    const onScroll = () => {
+      const now = measure();
+      const own = cardScrolls.get(cardBody);
+      const clamped = Math.max(0, Math.min(before.top, now.total - now.height));
+      const mechanical =
+        (now.height !== before.height || now.total !== before.total) &&
+        now.top === clamped;
+      if (
+        now.top !== before.top &&
+        !mechanical &&
+        own?.active !== true &&
+        now.top !== own?.top
+      )
+        intend();
+      before = now;
+    };
+    cardBody.addEventListener("scroll", onScroll, { capture: true });
+    const events = ["pointerdown", "wheel", "touchstart", "keydown"] as const;
+    for (const event of events)
+      cardBody.addEventListener(event, intend, {
+        capture: true,
+        passive: true,
+      });
+    return () => {
+      cardBody.removeEventListener("scroll", onScroll, { capture: true });
+      cardScrolls.delete(cardBody);
+      for (const event of events)
+        cardBody.removeEventListener(event, intend, { capture: true });
+    };
+  }, [cardBody, cardId]);
   // Said on the card's status line, as its other news is.
-  const arriving = useArrivingComments(card, cardBody, (cardId, text) =>
-    setSaved({ cardId, text }),
+  const arriving = useArrivingComments(
+    card,
+    cardBody,
+    threadLoaded,
+    bodyIntent,
+    (cardId, text) => setSaved({ cardId, text }),
   );
-  const keepInView = useOwnCommentInView(cardBody);
+  const keepInView = useOwnCommentInView(cardBody, cardId, bodyIntent);
   // Decided once per card shown; closed and opened again, decided afresh.
   const [openedAs, setOpenedAs] = useState<CardOpening | null>(null);
   let openOn = openedAs;
-  if (card === null ? openedAs !== null : openedAs?.cardId !== card.id) {
-    openOn = card === null ? null : cardOpening(card);
+  if (openedAs !== null && openedAs.cardId !== cardId) {
+    openOn = null;
+    setOpenedAs(null);
+  }
+  if (card !== null && threadLoaded && openOn === null) {
+    openOn = cardOpening(card);
     setOpenedAs(openOn);
   }
   // The card opens with its last comment in sight, unless a push named a
@@ -3923,13 +4099,18 @@ export function KanbanCardDetail({
       broughtFor.current = null;
       return;
     }
-    if (broughtFor.current === openOn.cardId) return;
+    if (!threadLoaded || broughtFor.current === openOn.cardId) return;
     broughtFor.current = openOn.cardId;
-    if (focusQuestionId !== null || openOn.lastComment === null) return;
+    if (
+      bodyIntent.current !== 0 ||
+      focusQuestionId !== null ||
+      openOn.lastComment === null
+    )
+      return;
     const el = entryIn(cardBody, openOn.lastComment);
     // Taller than the thread's room, from its start, so its first line shows.
     const tall = el !== null && el.offsetHeight > cardBody.clientHeight;
-    el?.scrollIntoView?.({ block: tall ? "start" : "nearest" });
+    revealInCard(el, { block: tall ? "start" : "nearest" });
   });
   useEffect(() => {
     const dock = panel?.querySelector<HTMLElement>("[data-card-dock]");
@@ -3986,11 +4167,17 @@ export function KanbanCardDetail({
           const question = heading.getBoundingClientRect();
           // Keep the question, not the end of its long thread, under the eye.
           if (question.bottom > body.bottom)
-            cardBody.scrollTop += question.bottom - body.bottom;
+            scrollInCard(cardBody, () => {
+              cardBody.scrollTop += question.bottom - body.bottom;
+            });
           else if (question.top < body.top)
-            cardBody.scrollTop += question.top - body.top;
+            scrollInCard(cardBody, () => {
+              cardBody.scrollTop += question.top - body.top;
+            });
         } else if (heading === null && before.atEnd) {
-          cardBody.scrollTop = cardBody.scrollHeight - cardBody.clientHeight;
+          scrollInCard(cardBody, () => {
+            cardBody.scrollTop = cardBody.scrollHeight - cardBody.clientHeight;
+          });
         }
       }
       before = measure();
@@ -4038,7 +4225,7 @@ export function KanbanCardDetail({
       return;
     }
     if (focusedFor.current === cardId) return;
-    if (focusQuestionId !== null && !threadHeld) {
+    if (focusQuestionId !== null && (!threadHeld || !threadLoaded)) {
       // On the card meanwhile; on the question once its thread is here.
       if (heldOnCard.current !== cardId) panel.focus({ preventScroll: true });
       heldOnCard.current = cardId;
@@ -4048,10 +4235,11 @@ export function KanbanCardDetail({
     // Keys or a press moved focus while the thread loaded: it stays there.
     const now = panel.ownerDocument.activeElement;
     if (
-      heldOnCard.current === cardId &&
-      now !== panel &&
-      now !== null &&
-      now !== panel.ownerDocument.body
+      bodyIntent.current !== 0 ||
+      (heldOnCard.current === cardId &&
+        now !== panel &&
+        now !== null &&
+        now !== panel.ownerDocument.body)
     ) {
       return;
     }
@@ -4062,7 +4250,7 @@ export function KanbanCardDetail({
       return;
     }
     panel.focus({ preventScroll: true });
-  }, [panel, cardId, threadHeld]);
+  }, [panel, cardId, threadHeld, threadLoaded]);
 
   if (card === null) return null;
   const title = isBoardCard(card) ? card.title : card.step_key;
@@ -4221,6 +4409,7 @@ export function KanbanCardDetail({
           aria-labelledby={titleId}
           data-testid="kanban-card-detail"
           data-card-id={card.id}
+          data-thread-loaded={threadLoaded}
           data-card-kind={board ? "board" : "step"}
           // Gives way to the thread and its box where the keyboard leaves too
           // little room for all of it (`phoneInputs.css`).
@@ -4454,14 +4643,12 @@ export function KanbanCardDetail({
             className="relative flex min-h-[min(6rem,25%)] flex-[1_1_6rem] flex-col gap-4 overflow-y-auto px-4 [&>:first-child:not([data-testid=kanban-card-details])]:mt-3 [[data-card-panel]:has([data-composer-squeezed])_&]:min-h-0 [[data-card-panel]:has([data-composer-squeezed])_&]:basis-0 [[data-card-panel]:has([data-composer-line][data-composer-writing])_&]:min-h-0 [[data-card-panel]:has([data-composer-line][data-composer-writing])_&]:basis-0 [[data-card-panel]:has([data-composer-line]_[aria-haspopup=menu][aria-expanded=true])_&]:min-h-0 [[data-card-panel]:has([data-composer-line]_[aria-haspopup=menu][aria-expanded=true])_&]:basis-0"
           >
             {isBoardCard(card) && card.body.trim() !== "" && (
-              <More
+              <CardDetails
                 key={`${card.id}\ndetails`}
-                title="Details"
-                testId="kanban-card-details"
-                startsOpen={!startsFolded(openOn, "details")}
-              >
-                <CardBody text={card.body} links={card.links} />
-              </More>
+                startsFolded={startsFolded(openOn, "details")}
+                text={card.body}
+                links={card.links}
+              />
             )}
             {shownCard !== null && isBoardCard(shownCard) && (
               <SubCardTree
@@ -4578,6 +4765,7 @@ export function KanbanCardDetail({
                       <QuestionItem
                         key={q.id}
                         cardId={card.id}
+                        bodyIntent={bodyIntent}
                         cardWords={cardWords}
                         cardTitleId={titleId}
                         question={q}
@@ -4722,8 +4910,17 @@ export function KanbanCardDetail({
                   threadStale={card.thread_stale === true}
                   headingId={replyName?.id ?? titleId}
                   client={client}
-                  onAnswered={(outcome, text, to, said) =>
-                    answered(card.id, replyTo.id, outcome, text, to, said)
+                  onSending={() => bodyIntent.current}
+                  onAnswered={(outcome, text, to, intent, said) =>
+                    answered(
+                      card.id,
+                      replyTo.id,
+                      outcome,
+                      text,
+                      to,
+                      intent,
+                      said,
+                    )
                   }
                   onStale={onStale}
                   reads={reads}
@@ -4755,8 +4952,11 @@ export function KanbanCardDetail({
                   to={commentRecipients}
                   setTo={(names) => setCommentTo(card, names)}
                   choices={choices}
-                  onSending={() => setSaved(null)}
-                  onSaved={(nodeId, sentTo, keepEditor) => {
+                  onSending={() => {
+                    setSaved(null);
+                    return bodyIntent.current;
+                  }}
+                  onSaved={(nodeId, sentTo, intent, keepEditor) => {
                     // A late confirmation must not change the newer editor's recipients.
                     if (!keepEditor)
                       setCommentTo(card, nextAfterSend(startTo, sentTo));
@@ -4764,7 +4964,11 @@ export function KanbanCardDetail({
                     // Said in the header, which a short window folded for the
                     // writing.
                     head.sent();
-                    keepInView(nodeId);
+                    if (
+                      intent === bodyIntent.current &&
+                      (!keepEditor || bodyIntent.current === 0)
+                    )
+                      keepInView(nodeId);
                     onAnswered();
                   }}
                 />
