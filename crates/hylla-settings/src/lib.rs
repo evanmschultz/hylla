@@ -49,6 +49,10 @@ mod board_sessions;
 mod board_sync;
 mod change_set;
 mod command;
+mod command_def;
+pub use command_def::{
+    COMMAND_POLICY_KEY, CommandDefinition, CommandPolicy, shipped_command_policy,
+};
 mod composite;
 mod concept_analogy;
 mod db;
@@ -557,7 +561,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 65);
+        assert_eq!(v, 66);
 
         for table in [
             "settings",

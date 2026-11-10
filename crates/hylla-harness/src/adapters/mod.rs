@@ -822,6 +822,7 @@ pub(crate) mod support {
             cwd,
             timeout_ms: profile.timeout_ms,
             transcript: run.transcript(),
+            stderr_file: None,
         }
     }
 
