@@ -8,6 +8,10 @@ This product includes software developed as part of Terax
 Apache License, Version 2.0. The desktop application in `app/` is a hard fork of
 Terax v0.8.5; its license text is retained at `app/LICENSE`.
 
+Markdown math uses @streamdown/math by Vercel
+(https://github.com/vercel/streamdown), licensed under Apache-2.0.
+Math layout uses KaTeX (https://katex.org), licensed under MIT.
+
 Hylla is not affiliated with or endorsed by Crynta, and Hylla ships no update
 channel to or from Terax. Terax's own look ships as the "Terax" theme.
 

@@ -32,10 +32,12 @@ async function installTauriMock(page: Page): Promise<void> {
     origin: `http://${BACKEND}`,
     answers: {
       ...SETTINGS_WINDOW,
+      // The delivery row's column picker reads only the declared columns,
+      // never the whole board, so the devserver's narrow route answers it.
       ...reads(
         "hylla_board_delivery_settings_get",
-        "hylla_kanban_board",
         "hylla_board_search_settings_get",
+        "hylla_board_columns",
         "hylla_model_settings_list",
         "hylla_attachment_limits_get",
       ),

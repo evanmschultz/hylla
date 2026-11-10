@@ -43,6 +43,15 @@ export interface BoardReadState {
    */
   reads: number;
   /**
+   * Receipts for accepted whole-card reads laid into the shown board, by id.
+   * A view records threadReadSequence before hold() and waits for a greater receipt:
+   * another view's earlier read cannot make a new open ready. Empty threads
+   * count; light lists and stale thread overlays do not.
+   */
+  threadReads: ReadonlyMap<string, number>;
+  /** Monotonic whole-read sequence, including reads not yet laid into the board. */
+  threadReadSequence: number;
+  /**
    * Reads that failed with the link up. That is the board failing, so a
    * caller waiting on the next read gives up on it. A read that failed on a
    * link that is down is in neither count: the next link decides.
@@ -66,6 +75,8 @@ const NO_BOARD_READ: BoardReadState = {
   board: null,
   error: null,
   reads: 0,
+  threadReads: new Map(),
+  threadReadSequence: 0,
   misses: 0,
   stale: false,
   savedAt: null,
@@ -181,6 +192,8 @@ export class BoardReader {
   private readonly whole = new Map<string, WholeCard>();
   /** How many whole reads of each held card were asked for. */
   private readonly wholeAsked = new Map<string, number>();
+  private readonly wholeReceipts = new Map<string, number>();
+  private nextThreadReceipt = 0;
   private readonly wholeFailed = new Set<string>();
   private unlink: (() => void) | null = null;
 
@@ -257,7 +270,12 @@ export class BoardReader {
       else {
         this.held.delete(id);
         this.whole.delete(id);
+        this.wholeReceipts.delete(id);
         this.wholeFailed.delete(id);
+        this.publish({
+          ...this.state,
+          board: this.copy === null ? null : this.shown(this.copy),
+        });
       }
     };
   }
@@ -295,8 +313,25 @@ export class BoardReader {
   }
 
   private publish(next: BoardReadState): void {
-    this.state = next;
-    for (const w of this.watchers.values()) w.onState(next);
+    const threadReads = new Map<string, number>();
+    for (const card of [
+      ...(next.board?.cards ?? []),
+      ...(next.board?.free_cards ?? []),
+    ]) {
+      const receipt = this.wholeReceipts.get(card.id);
+      if (
+        receipt !== undefined &&
+        this.whole.has(card.id) &&
+        card.thread_stale !== true
+      )
+        threadReads.set(card.id, receipt);
+    }
+    this.state = {
+      ...next,
+      threadReads,
+      threadReadSequence: this.nextThreadReceipt,
+    };
+    for (const w of this.watchers.values()) w.onState(this.state);
   }
 
   /**
@@ -349,8 +384,13 @@ export class BoardReader {
       const read = await this.client.kanbanCard(id);
       const card = read.free_card ?? read.card;
       if (!this.held.has(id) || this.wholeAsked.get(id) !== asked) return;
-      if (card === null) this.whole.delete(id);
-      else this.whole.set(id, card);
+      if (card === null) {
+        this.whole.delete(id);
+        this.wholeReceipts.delete(id);
+      } else {
+        this.whole.set(id, card);
+        this.wholeReceipts.set(id, ++this.nextThreadReceipt);
+      }
       if (this.copy !== null) {
         this.publish({ ...this.state, board: this.shown(this.copy) });
       }

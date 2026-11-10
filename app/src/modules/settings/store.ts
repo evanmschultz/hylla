@@ -195,6 +195,7 @@ export type Preferences = {
   customInstructions: string;
   autostart: boolean;
   restoreWindowState: boolean;
+  clockFormat: "24" | "12";
   autocompleteEnabled: boolean;
   autocompleteTrigger: AutocompleteTrigger;
   autocompleteProvider: AutocompleteProviderId;
@@ -315,6 +316,7 @@ const KEY_FONT_SETTINGS_VERSION = "fontSettingsVersion";
 const KEY_CUSTOM_INSTRUCTIONS = "customInstructions";
 const KEY_AUTOSTART = "autostart";
 const KEY_RESTORE_WINDOW = "restoreWindowState";
+const KEY_CLOCK_FORMAT = "clockFormat";
 export type AutocompleteTrigger = "auto" | "manual";
 
 const KEY_AUTOCOMPLETE_ENABLED = "autocompleteEnabled";
@@ -423,6 +425,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   customInstructions: "",
   autostart: false,
   restoreWindowState: true,
+  clockFormat: "24",
   autocompleteEnabled: false,
   autocompleteTrigger: "auto",
   autocompleteProvider: "cerebras",
@@ -580,6 +583,7 @@ function readPreferences(
       get<string>(KEY_CUSTOM_INSTRUCTIONS) ??
       DEFAULT_PREFERENCES.customInstructions,
     autostart: get<boolean>(KEY_AUTOSTART) ?? DEFAULT_PREFERENCES.autostart,
+    clockFormat: get(KEY_CLOCK_FORMAT) === "12" ? "12" : "24",
     restoreWindowState:
       get<boolean>(KEY_RESTORE_WINDOW) ??
       DEFAULT_PREFERENCES.restoreWindowState,
@@ -907,6 +911,12 @@ export async function setCustomInstructions(value: string): Promise<void> {
 
 export async function setAutostart(value: boolean): Promise<void> {
   await writePref(KEY_AUTOSTART, value);
+}
+
+export async function setClockFormat(
+  value: Preferences["clockFormat"],
+): Promise<void> {
+  await writePref(KEY_CLOCK_FORMAT, value);
 }
 
 export async function setRestoreWindowState(value: boolean): Promise<void> {
@@ -1320,6 +1330,7 @@ export const PREF_KEYS: Readonly<Record<string, PrefKey>> = {
   [KEY_CUSTOM_INSTRUCTIONS]: "customInstructions",
   [KEY_AUTOSTART]: "autostart",
   [KEY_RESTORE_WINDOW]: "restoreWindowState",
+  [KEY_CLOCK_FORMAT]: "clockFormat",
   [KEY_AUTOCOMPLETE_ENABLED]: "autocompleteEnabled",
   [KEY_AUTOCOMPLETE_TRIGGER]: "autocompleteTrigger",
   [KEY_AUTOCOMPLETE_PROVIDER]: "autocompleteProvider",

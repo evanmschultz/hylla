@@ -134,7 +134,8 @@ fn admit_body_len(buckets: usize) -> usize {
 pub struct LinkBounds {
     /// Largest reassembled app frame in either direction.
     pub max_frame: usize,
-    /// Bounds connect, both handshake messages, CONFIRM and ADMIT, and the closing handshake.
+    /// Bounds connect, both handshake messages, CONFIRM and ADMIT, and on its own budget the whole
+    /// of a client's close: its drain, sealed CLOSE, bare close and closing handshake.
     pub handshake_timeout: Duration,
     /// Plaintext sizes both directions pad every record to.
     pub buckets: RecordBuckets,
