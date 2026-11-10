@@ -189,11 +189,11 @@ mod final_anchor_controls {
         (dir, graph)
     }
 
-    async fn comment(graph: &WorkGraph, key: &str) -> String {
+    async fn create(graph: &WorkGraph, kind: WorkNodeKind, key: &str) -> String {
         graph
             .create(
                 NewWorkNode {
-                    kind: WorkNodeKind::Comment,
+                    kind,
                     key: key.to_owned(),
                     author: Author::new("observer-fixture").expect("author"),
                     body: key.to_owned(),
@@ -202,10 +202,14 @@ mod final_anchor_controls {
                 &[],
             )
             .await
-            .expect("committed comment")
+            .expect("committed fixture node")
             .id
             .as_str()
             .to_owned()
+    }
+
+    async fn comment(graph: &WorkGraph, key: &str) -> String {
+        create(graph, WorkNodeKind::Comment, key).await
     }
 
     async fn band(graph: &WorkGraph) -> i64 {
@@ -371,6 +375,52 @@ mod final_anchor_controls {
         check_recovery(
             &graph,
             &json!({ "failure": first, "recovery": last, "comments": [own] }),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn final_anchor_accepts_an_unmoved_mark_despite_a_later_write() {
+        let (_dir, graph) = graph().await;
+        let own = comment(&graph, "fixture-comment").await;
+        let first = band(&graph).await;
+        let evidence = json!({ "failure": first, "recovery": first, "comments": [own] });
+        check_recovery(&graph, &evidence).await;
+        // A write after the recorded mark is outside the window and must not be charged to it.
+        create(&graph, WorkNodeKind::Card, "card-after-recovery").await;
+        let later = band(&graph).await;
+        assert!(first < later, "the later write must commit a new band");
+        check_recovery(&graph, &evidence).await;
+    }
+
+    #[tokio::test]
+    async fn final_anchor_rejects_a_card_inside_the_window() {
+        let (_dir, graph) = graph().await;
+        let own = comment(&graph, "fixture-comment").await;
+        let first = band(&graph).await;
+        let card = create(&graph, WorkNodeKind::Card, "card-inside-window").await;
+        let last = band(&graph).await;
+        assert!(
+            first < last,
+            "the offender must commit inside a nonempty interval"
+        );
+        let card_id = graph
+            .id_for(WorkNodeKind::Card, "card-inside-window")
+            .expect("card id");
+        let at_first = graph
+            .head_at(hylla_model::Snapshot::committed(first).expect("first"))
+            .await
+            .expect("baseline snapshot");
+        assert!(!at_first.ids_of(WorkNodeKind::Card).contains(&card_id));
+        let at_last = graph.head().await.expect("final snapshot");
+        assert_eq!(
+            at_last.node(&card_id).expect("card retained").id.as_str(),
+            card
+        );
+        rejects(
+            graph,
+            json!({ "failure": first, "recovery": last, "comments": [own] }),
+            "non-Notice added during recovery",
         )
         .await;
     }

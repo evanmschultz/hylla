@@ -492,7 +492,7 @@ export function BoardFinder({
           </Button>
         )}
       </div>
-      {(line || news.searchError !== null) && (
+      {(line || news.searchError !== null || news.embeddingNotice != null) && (
         <SearchLine news={news} searchBox={searchBox} />
       )}
     </section>
@@ -562,6 +562,8 @@ export interface SearchNews {
   gettingReady: string | null;
   /** Search by meaning could not get ready: what to say, and why. */
   meaningFailed: PlainWords | null;
+  /** Meaning-search preparation and items it could not reach. */
+  embeddingNotice?: PlainWords | null;
   /** Asks the host to try again to get search by meaning ready. */
   onRetryMeaning?: () => void;
 }
@@ -654,7 +656,20 @@ function SearchLine({
           words: { said: off, detail: null },
           retry: undefined,
         });
-  const said: PlainWords | null = told?.words ?? null;
+  const embedding =
+    failure === null && ready === null && off === null
+      ? (news.embeddingNotice ?? null)
+      : null;
+  const explained =
+    told ??
+    (embedding === null
+      ? null
+      : {
+          title: "Meaning search coverage",
+          words: embedding,
+          retry: undefined,
+        });
+  const said: PlainWords | null = explained?.words ?? null;
   const detailsButton = (
     <Button
       ref={details}
@@ -671,7 +686,7 @@ function SearchLine({
   return (
     <div
       data-testid="kanban-search-line"
-      data-news={told !== null || ready !== null ? "" : undefined}
+      data-news={explained !== null || ready !== null ? "" : undefined}
       // Every form in one cell: the line is as tall as the tallest, whatever
       // it says or not, at any font and width.
       className="relative grid min-w-0 grid-cols-1 text-body"
@@ -704,7 +719,7 @@ function SearchLine({
             ? LINE_WORDS.gettingReady
             : off !== null
               ? LINE_WORDS.meaningOff
-              : ""}
+              : (embedding?.said ?? "")}
         </p>
         {failure !== null && (
           // Inserted with its words, so a new failure is announced, once.
@@ -718,9 +733,9 @@ function SearchLine({
             {failure.line}
           </p>
         )}
-        {told !== null && detailsButton}
+        {explained !== null && detailsButton}
       </div>
-      <Dialog open={open && told !== null} onOpenChange={setOpen}>
+      <Dialog open={open && explained !== null} onOpenChange={setOpen}>
         <DialogContent
           data-testid="kanban-search-details"
           onCloseAutoFocus={(e) => {
@@ -731,10 +746,10 @@ function SearchLine({
             )?.focus();
           }}
         >
-          {told !== null && said !== null && (
+          {explained !== null && said !== null && (
             <>
               <DialogHeader>
-                <DialogTitle>{told.title}</DialogTitle>
+                <DialogTitle>{explained.title}</DialogTitle>
                 <DialogDescription className="text-foreground">
                   {said.said}
                 </DialogDescription>
@@ -748,7 +763,7 @@ function SearchLine({
                   <More title="More">{said.detail}</More>
                 </div>
               )}
-              {told.retry !== undefined && (
+              {explained.retry !== undefined && (
                 <Button
                   variant="outline"
                   size="touch"
@@ -756,7 +771,7 @@ function SearchLine({
                   className={`${WRAPS} justify-self-start`}
                   onClick={() => {
                     setOpen(false);
-                    told.retry?.();
+                    explained.retry?.();
                   }}
                 >
                   Try again

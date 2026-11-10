@@ -15,7 +15,7 @@ use hylla_storage::StorageError;
 use crate::board::BoardColumns;
 use crate::head::WorkHead;
 use crate::settings_request::DecisionsAhead;
-use crate::{WorkEdgeKind, WorkError, WorkGraph, WorkNodeKind};
+use crate::{WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind};
 
 /// Who reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -178,6 +178,101 @@ impl Sight {
         }))
     }
 
+    /// [`Self::sees`], read from `work` at the pin `at` rather than from a
+    /// whole head: only the target's edges to its card and that card's own row
+    /// are read, so a check costs the same however large the board is. One
+    /// caller passes one `at` for every check it makes, so they all see one
+    /// board.
+    ///
+    /// # Errors
+    /// A malformed row, or storage failure.
+    pub async fn sees_at(
+        &self,
+        work: &WorkGraph,
+        at: Snapshot,
+        ahead: Option<&DecisionsAhead>,
+        subject: Subject<'_>,
+    ) -> Result<bool, WorkError> {
+        let card = match subject {
+            Subject::Person => return Ok(self.sees_place(Place::Person)),
+            Subject::ProjectFile => return Ok(self.sees_place(Place::ProjectFile)),
+            Subject::Card(id) => Some(id.clone()),
+            Subject::Entry(id) => work.entry_card_at(id, at).await?,
+            Subject::Attachment(id) => match attachment_target_at(work, id, at).await? {
+                Some(on) if WorkNodeKind::of_id(&on) == Some(WorkNodeKind::Card) => Some(on),
+                Some(on) => work.entry_card_at(&on, at).await?,
+                None => None,
+            },
+        };
+        let Some(card) = card else {
+            return Ok(self.sees_place(Place::Card { column: None }));
+        };
+        // No card row at the pin, or a row that is not a card, holds nothing
+        // private: the same answer `sees` gives a card no longer on the board.
+        let column = work.card_at(&card, at).await?.and_then(|held| held.column);
+        let column = match ahead {
+            Some(ahead) => ahead.column_of(&card, column.as_deref()).map(str::to_owned),
+            None => column,
+        };
+        Ok(self.sees_place(Place::Card {
+            column: column.as_deref(),
+        }))
+    }
+
+    /// The open cards in `columns` at the pin `at` that the reader sees,
+    /// each standing in a column of its own: the run steps and archived cards
+    /// a column's facts also name are left out. Which columns the reader sees
+    /// is asked first, so no row of a card it may not see is read; the rest
+    /// cost one compact facts read and one row each, and no thread.
+    ///
+    /// # Errors
+    /// A malformed row or facts row, or storage failure.
+    pub async fn open_cards_at(
+        &self,
+        work: &WorkGraph,
+        columns: &[String],
+        at: Snapshot,
+    ) -> Result<Vec<WorkNode>, WorkError> {
+        use futures::TryStreamExt;
+
+        let sees_column = |column: &str| {
+            self.sees_place(Place::Card {
+                column: Some(column),
+            })
+        };
+        let seen: Vec<String> = columns
+            .iter()
+            .filter(|column| sees_column(column.as_str()))
+            .cloned()
+            .collect();
+        if seen.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<NodeId> = work
+            .card_facts_in_columns_at(&seen, at)
+            .await?
+            .into_iter()
+            .filter(|fact| !fact.archived && fact.column.as_deref().is_some_and(sees_column))
+            .map(|fact| fact.id)
+            .collect();
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows: Vec<hylla_model::Node> = work
+            .storage
+            .nodes_by_ids_at(&work.scope, &ids, at)
+            .try_collect()
+            .await?;
+        let mut cards = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let card = crate::decode(row)?;
+            if card.kind == WorkNodeKind::Card && !card.archived && card.column.is_some() {
+                cards.push(card);
+            }
+        }
+        Ok(cards)
+    }
+
     /// Whether the reader sees the stored node `id` at the pin `at`, its card's
     /// column as `ahead`'s pending decisions leave it. This asks the store for
     /// the one card that matters, so a write route checks an id it was given
@@ -219,6 +314,28 @@ impl Sight {
             column: ahead.column_of(&card, column.as_deref()),
         }))
     }
+}
+
+/// What the attachment `id` is attached to at `at`, from its edge alone.
+async fn attachment_target_at(
+    work: &WorkGraph,
+    id: &NodeId,
+    at: Snapshot,
+) -> Result<Option<NodeId>, WorkError> {
+    use futures::TryStreamExt;
+
+    let edges: Vec<hylla_model::Edge> = work
+        .storage
+        .edges_by_ids_at(
+            &work.scope,
+            std::slice::from_ref(id),
+            false,
+            &[WorkEdgeKind::AttachedTo.as_str().to_owned()],
+            at,
+        )
+        .try_collect()
+        .await?;
+    Ok(edges.into_iter().next().map(|edge| edge.to))
 }
 
 /// The node `id` points at through its edge of `kind`, if it has one.

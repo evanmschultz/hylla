@@ -677,6 +677,15 @@ impl Storage for Faulty {
         self.inner.get_node_at(scope, id, at).await
     }
 
+    async fn first_opened_node_at(
+        &self,
+        scope: &Scope,
+        kind: &str,
+        at: Snapshot,
+    ) -> Result<Option<Node>, StorageError> {
+        self.inner.first_opened_node_at(scope, kind, at).await
+    }
+
     async fn get_node_pairs(
         &self,
         scope: &Scope,
@@ -703,6 +712,24 @@ impl Storage for Faulty {
         let facts = self.inner.work_card_facts_of(scope, cards, at).await;
         run_one_shot(&self.after_card_facts).await;
         facts
+    }
+
+    async fn work_card_places_of(
+        &self,
+        scope: &Scope,
+        cards: &hylla_storage::WorkCardSelection,
+        at: Snapshot,
+    ) -> Result<Vec<hylla_storage::WorkCardPlace>, StorageError> {
+        self.inner.work_card_places_of(scope, cards, at).await
+    }
+
+    async fn work_cards_files_latest(
+        &self,
+        scope: &Scope,
+        cards: &[NodeId],
+        at: Snapshot,
+    ) -> Result<Vec<(NodeId, Option<Snapshot>)>, StorageError> {
+        self.inner.work_cards_files_latest(scope, cards, at).await
     }
 
     fn work_addressed_ids(
@@ -917,6 +944,18 @@ impl Storage for Faulty {
             .await
     }
 
+    async fn apply_work_embedding_forward(
+        &self,
+        cs: ChangeSet,
+        expect: hylla_storage::CasExpectation,
+        routes: &[hylla_storage::WorkAddressedRoute],
+        declaration: &hylla_storage::WorkEmbeddingDeclarationId,
+    ) -> Result<hylla_model::ApplyReport, StorageError> {
+        self.inner
+            .apply_work_embedding_forward(cs, expect, routes, declaration)
+            .await
+    }
+
     async fn publish_work_receipt_routes(
         &self,
         scope: &Scope,
@@ -1044,16 +1083,36 @@ pub(crate) async fn assert_work_embedding_job_round_trip(store: &dyn Storage) {
         version: hylla_model::SnapshotWindow::open(Snapshot::committed(1).unwrap()),
         enrichment: None,
     };
-    store
-        .apply(ChangeSet {
-            scope: Scope::Artifact(artifact.clone()),
-            nodes: vec![node.clone()],
-            edges: vec![],
-            evict_file_paths: vec![],
-        })
-        .await
-        .expect("real Work row");
     let declaration = hylla_storage::WorkEmbeddingDeclarationId::parse("b".repeat(64)).unwrap();
+    store
+        .apply_work_embedding_forward(
+            ChangeSet {
+                scope: Scope::Artifact(artifact.clone()),
+                nodes: vec![node.clone()],
+                edges: vec![],
+                evict_file_paths: vec![],
+            },
+            hylla_storage::CasExpectation {
+                node_id: node.core.id.clone(),
+                expected_version_start: node.version.version_start,
+                intent: hylla_storage::CasIntent::InitializeContent {
+                    expected: hylla_storage::traits::InitializeContentExpected::Missing,
+                },
+            },
+            &[],
+            &declaration,
+        )
+        .await
+        .expect("atomic Work row and embedding intent");
+    assert_eq!(
+        store
+            .get_node(&Scope::Artifact(artifact.clone()), &node.core.id)
+            .await
+            .expect("saved row")
+            .core
+            .content,
+        node.core.content,
+    );
     let job = store
         .admit_work_embedding_job(&artifact, &declaration)
         .await

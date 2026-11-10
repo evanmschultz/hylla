@@ -692,6 +692,15 @@ impl Storage for StorageAdapter {
         self.0.get_node_at(scope, id, at).await
     }
 
+    async fn first_opened_node_at(
+        &self,
+        scope: &Scope,
+        kind: &str,
+        at: hylla_model::Snapshot,
+    ) -> Result<Option<Node>, StorageError> {
+        self.0.first_opened_node_at(scope, kind, at).await
+    }
+
     async fn get_node_pairs(
         &self,
         scope: &Scope,
@@ -716,6 +725,24 @@ impl Storage for StorageAdapter {
         at: hylla_model::Snapshot,
     ) -> Result<Vec<hylla_storage::WorkCardFacts>, StorageError> {
         self.0.work_card_facts_of(scope, cards, at).await
+    }
+
+    async fn work_card_places_of(
+        &self,
+        scope: &Scope,
+        cards: &hylla_storage::WorkCardSelection,
+        at: hylla_model::Snapshot,
+    ) -> Result<Vec<hylla_storage::WorkCardPlace>, StorageError> {
+        self.0.work_card_places_of(scope, cards, at).await
+    }
+
+    async fn work_cards_files_latest(
+        &self,
+        scope: &Scope,
+        cards: &[NodeId],
+        at: hylla_model::Snapshot,
+    ) -> Result<Vec<(NodeId, Option<hylla_model::Snapshot>)>, StorageError> {
+        self.0.work_cards_files_latest(scope, cards, at).await
     }
 
     fn work_addressed_ids(
@@ -886,6 +913,18 @@ impl Storage for StorageAdapter {
     ) -> Result<hylla_model::ApplyReport, StorageError> {
         self.0
             .apply_work_addressed_forward(cs, expect, routes)
+            .await
+    }
+
+    async fn apply_work_embedding_forward(
+        &self,
+        cs: ChangeSet,
+        expect: hylla_storage::CasExpectation,
+        routes: &[hylla_storage::WorkAddressedRoute],
+        declaration: &hylla_storage::WorkEmbeddingDeclarationId,
+    ) -> Result<hylla_model::ApplyReport, StorageError> {
+        self.0
+            .apply_work_embedding_forward(cs, expect, routes, declaration)
             .await
     }
 

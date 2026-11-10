@@ -51,6 +51,22 @@ pub struct WorkCardFacts {
     pub thread_latest: Snapshot,
 }
 
+/// Where one card sits at a pin and nothing of its thread, so a read that must place
+/// every card pays nothing for what any thread holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkCardPlace {
+    /// Stable card identity.
+    pub id: NodeId,
+    /// Caller-facing key.
+    pub key: String,
+    /// Explicit board column.
+    pub column: Option<String>,
+    /// Run-card column, only when a step edge supplies its meaning.
+    pub step_column: Option<String>,
+    /// Whether the card is archived.
+    pub archived: bool,
+}
+
 /// The cards one compact facts read covers, so its cost follows those cards and
 /// a bad row anywhere else neither costs it nor fails it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2807,6 +2823,38 @@ pub trait Storage: Send + Sync {
         Err(StorageError::WorkBoardReadUnsupported)
     }
 
+    /// Reads where the selected cards sit at one pin: the cards
+    /// [`work_card_facts_of`](Self::work_card_facts_of) selects, with no thread read.
+    ///
+    /// # Errors
+    /// A selected row that cannot be read, storage failure or an adapter without
+    /// the compact projection.
+    async fn work_card_places_of(
+        &self,
+        _scope: &Scope,
+        _cards: &WorkCardSelection,
+        _at: Snapshot,
+    ) -> Result<Vec<WorkCardPlace>, StorageError> {
+        Err(StorageError::WorkBoardReadUnsupported)
+    }
+
+    /// The newest opening, at one pin, of a file edge hung on each card, on an entry of
+    /// its thread or on an answer to one of its questions: one number per card, so a
+    /// poll learns what changed without mapping any edge. `None` when none hangs there.
+    /// One entry per requested card, in request order. A read receipt is not counted: it
+    /// records who read, not a change to the card.
+    ///
+    /// # Errors
+    /// Storage failure or an adapter without the work board read.
+    async fn work_cards_files_latest(
+        &self,
+        _scope: &Scope,
+        _cards: &[NodeId],
+        _at: Snapshot,
+    ) -> Result<Vec<(NodeId, Option<Snapshot>)>, StorageError> {
+        Err(StorageError::WorkBoardReadUnsupported)
+    }
+
     /// Reads one identity at a temporal pin without hydrating unrelated payloads.
     ///
     /// # Errors
@@ -2827,6 +2875,22 @@ pub trait Storage: Send + Sync {
         _scope: &Scope,
         _pairs: &[(NodeId, Snapshot)],
     ) -> Result<Vec<Result<Node, StorageError>>, StorageError> {
+        Err(StorageError::NodeIdentityReadUnsupported)
+    }
+
+    /// The committed row of `kind` opened earliest at or before `at`, closed rows
+    /// included, ties broken by id; `None` when there is none. It is the first
+    /// version of its node, and no later write can open an earlier one, so it
+    /// names what a scope held first without reading any node's history.
+    ///
+    /// # Errors
+    /// A malformed row, storage failure, or an unsupported adapter.
+    async fn first_opened_node_at(
+        &self,
+        _scope: &Scope,
+        _kind: &str,
+        _at: Snapshot,
+    ) -> Result<Option<Node>, StorageError> {
         Err(StorageError::NodeIdentityReadUnsupported)
     }
 
@@ -3005,6 +3069,18 @@ pub trait Storage: Send + Sync {
         _routes: &[WorkAddressedRoute],
     ) -> Result<ApplyReport, StorageError> {
         Err(StorageError::WorkReceiptProjectionUnsupported)
+    }
+
+    /// Commits a Work forward CAS, addressed metadata and embedding intent atomically.
+    /// An adapter without durable admission must refuse before writing the item.
+    async fn apply_work_embedding_forward(
+        &self,
+        _cs: ChangeSet,
+        _expect: CasExpectation,
+        _routes: &[WorkAddressedRoute],
+        _declaration: &crate::WorkEmbeddingDeclarationId,
+    ) -> Result<ApplyReport, StorageError> {
+        Err(StorageError::WorkEmbeddingJobUnsupported)
     }
 
     /// Reads the addressed-metadata source generation and readiness.
@@ -3699,6 +3775,23 @@ mod tests {
             store.doi_bindings("10.1/a").await,
             Err(StorageError::ExternalFactsUnsupported)
         ));
+    }
+
+    /// An adapter without the place list says so: an empty list would read as an empty
+    /// board.
+    #[tokio::test]
+    async fn the_place_list_refuses_on_an_adapter_without_it() {
+        let refused = DefaultOnlyStore
+            .work_card_places_of(
+                &Scope::Corpus,
+                &WorkCardSelection::Ids(Vec::new()),
+                Snapshot::new(1),
+            )
+            .await;
+        assert!(
+            matches!(refused, Err(StorageError::WorkBoardReadUnsupported)),
+            "{refused:?}"
+        );
     }
 
     /// A partial adapter must never silently opt into only one checkpoint leg:

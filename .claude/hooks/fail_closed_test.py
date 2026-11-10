@@ -29,7 +29,8 @@ SETTINGS = REPO / ".claude" / "settings.json"
 RUNNER = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else HERE / "fail_closed.py"
 
 BASH_GUARDS = ["secret_guard.py", "tcc_guard.py", "subagent_gate.py",
-               "rg_replace_guard.py", "interpreter_heredoc_guard.py", "cargo_target_guard.py",
+               "rg_replace_guard.py", "interpreter_heredoc_guard.py",
+               "pipe_head_tail_guard.py", "cargo_target_guard.py",
                "app_control_guard.py", "signal_guard.py"]
 BOARD_GUARDS = ["board_write_guard.py"]
 # The file tools reach the app's update token as surely as a shell does.

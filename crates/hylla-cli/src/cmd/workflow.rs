@@ -302,7 +302,9 @@ pub async fn run(env: &common::HostEnv, args: WorkflowArgs) -> anyhow::Result<Wo
     }
     let work = WorkGraph::open(&dirs, &cascade)
         .await
-        .with_context(|| format!("open work db at {work_path}"))?;
+        .with_context(|| format!("open work db at {work_path}"))?
+        .with_board_write_embeddings(db.clone(), cascade.clone())?;
+    let embedding_owner = work.clone();
     let projection = WorkProjection::new(
         work,
         db.clone(),
@@ -333,6 +335,13 @@ pub async fn run(env: &common::HostEnv, args: WorkflowArgs) -> anyhow::Result<Wo
         CancelToken::new(),
     )
     .await;
+    let stopped = embedding_owner
+        .stop_board_write_embeddings()
+        .await
+        .context("stop the completed workflow's board embedding consumer");
+    if let Err(error) = &stopped {
+        tracing::error!(%error, "workflow board embedding shutdown failed");
+    }
     let audited = match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
         Ok(now) => {
             let now_ms = i64::try_from(now.as_millis()).unwrap_or(i64::MAX);
@@ -361,6 +370,7 @@ pub async fn run(env: &common::HostEnv, args: WorkflowArgs) -> anyhow::Result<Wo
         }
     };
 
+    stopped?;
     Ok(WorkflowRunReport {
         workflow_id: id,
         name,

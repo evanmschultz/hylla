@@ -72,7 +72,7 @@ run-control = [
 card-answer = ["run-control"]
 # Enables the axum `devserver` bin (binds a concrete `SqliteStorage` core).
 # Kept off the default set so `cargo check -p hylla-fe-api` links no adapter.
-devserver = ["router", "dep:hylla-storage-sqlite"]
+devserver = ["router", "dep:hylla-storage-sqlite", "tokio/signal"]
 # Re-exports `hylla_ingest::testing` so a consumer's OWN test build can mint
 # an in-process embedding runtime without taking a private `hylla-ingest`
 # dependency. Consumers enable it as a DEV-dependency feature; a shipped

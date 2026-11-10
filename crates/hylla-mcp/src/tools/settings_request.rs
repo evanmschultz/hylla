@@ -342,7 +342,7 @@ impl HyllaServer {
             }
             let tcc =
                 rmcp::handler::server::tool::ToolCallContext::new(&trial, request, context.clone());
-            let tried = Self::combined_tool_router().call(tcc).await?;
+            let tried = Self::route_call(tcc).await?;
             if tried.is_error == Some(true) {
                 return Ok(tried);
             }

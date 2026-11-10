@@ -19,6 +19,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { desktop } from "./desktop.test-support";
 import { KanbanCardDetail } from "./KanbanCardDetail";
+import { waitForTypedList } from "./linkPicker.test-support";
 import { NewCardPanel } from "./NewCard";
 import { openPinnedBox } from "./pinnedBox.test-support";
 
@@ -177,12 +178,7 @@ async function link(form: HTMLElement, title: string): Promise<void> {
     name: "Link to",
   })) as HTMLInputElement;
   fireEvent.change(input, { target: { value: title } });
-  await waitFor(() =>
-    expect(
-      document.getElementById(input.getAttribute("aria-activedescendant") ?? "")
-        ?.textContent,
-    ).toContain(title),
-  );
+  await waitForTypedList(input, title);
   fireEvent.keyDown(input, { key: "Enter" });
   // The box shows the link as its words; the text sent keeps the link.
   await waitFor(() => expect(shownLinks(form)).toContain(title));

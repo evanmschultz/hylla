@@ -356,6 +356,15 @@ impl Storage for StaleOnce {
         self.inner.get_node_at(scope, id, at).await
     }
 
+    async fn first_opened_node_at(
+        &self,
+        scope: &Scope,
+        kind: &str,
+        at: Snapshot,
+    ) -> Result<Option<Node>, StorageError> {
+        self.inner.first_opened_node_at(scope, kind, at).await
+    }
+
     async fn work_recipient_removals(
         &self,
         scope: &Scope,
@@ -372,6 +381,24 @@ impl Storage for StaleOnce {
         at: Snapshot,
     ) -> Result<Vec<hylla_storage::WorkCardFacts>, StorageError> {
         self.inner.work_card_facts_of(scope, cards, at).await
+    }
+
+    async fn work_card_places_of(
+        &self,
+        scope: &Scope,
+        cards: &hylla_storage::WorkCardSelection,
+        at: Snapshot,
+    ) -> Result<Vec<hylla_storage::WorkCardPlace>, StorageError> {
+        self.inner.work_card_places_of(scope, cards, at).await
+    }
+
+    async fn work_cards_files_latest(
+        &self,
+        scope: &Scope,
+        cards: &[NodeId],
+        at: Snapshot,
+    ) -> Result<Vec<(NodeId, Option<Snapshot>)>, StorageError> {
+        self.inner.work_cards_files_latest(scope, cards, at).await
     }
 
     fn work_pending_request_ids(

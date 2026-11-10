@@ -248,6 +248,23 @@ sparse_row! {
     }
 }
 
+/// The `settings.db` row key holding board write-embedding bounds.
+pub const BOARD_WRITE_EMBEDDINGS_ROW: &str = "board.write_embeddings";
+
+sparse_row! {
+    /// Resource bounds shared by a host's board writers.
+    BoardWriteEmbeddingsRow {
+        /// Concurrent embedding attempts.
+        concurrency: i64,
+        /// Whole-attempt deadline in milliseconds.
+        timeout_ms: i64,
+        /// Items processed before renewing durable ownership.
+        batch_items: i64,
+        /// Delay between durable retry turns in milliseconds.
+        retry_interval_ms: i64,
+    }
+}
+
 /// The `settings.db` row key holding the workflow runner's bounds.
 pub const WORKFLOW_RUN_ROW: &str = "workflow.run";
 
@@ -295,6 +312,22 @@ sparse_row! {
         base_backoff_ms: i64,
         /// Ceiling on any single sleep.
         max_backoff_ms: i64,
+    }
+}
+
+/// The `settings.db` row key holding root-admission policy for later operations.
+pub const STORAGE_ADMISSION_ROW: &str = "storage.admission";
+
+/// Bootstrap admission uses shipped layers because this row is inside the root.
+pub const STORAGE_ADMISSION_SHIPPED_JSON: &str = r#"{"wait_ms":5000,"retry_ms":50}"#;
+
+sparse_row! {
+    /// Root-admission policy for operations after bootstrap.
+    StorageAdmissionRow {
+        /// Total wait for root admission.
+        wait_ms: i64,
+        /// Delay between admission attempts.
+        retry_ms: i64,
     }
 }
 
@@ -497,6 +530,29 @@ const EMBED_BATCH: Component = Component {
     validate: crate::batch_budget::validate_batch_definition,
 };
 
+const BOARD_WRITE_EMBEDDINGS: Component = Component {
+    key: BOARD_WRITE_EMBEDDINGS_ROW,
+    fields: BoardWriteEmbeddingsRow::FIELDS,
+    shipped: Some(
+        r#"{"concurrency":4,"timeout_ms":30000,"batch_items":64,"retry_interval_ms":1000}"#,
+    ),
+    owner: ComponentOwner::Host,
+    children: &[],
+    canonical: canonical::<BoardWriteEmbeddingsRow>,
+    project: project_row::<BoardWriteEmbeddingsRow>,
+    validate: |cascade| {
+        let _: crate::Resolved<std::num::NonZeroUsize> =
+            cascade.resolve("board.write_embeddings.concurrency")?;
+        let _: crate::Resolved<std::num::NonZeroU64> =
+            cascade.resolve("board.write_embeddings.timeout_ms")?;
+        let _: crate::Resolved<std::num::NonZeroUsize> =
+            cascade.resolve("board.write_embeddings.batch_items")?;
+        let _: crate::Resolved<std::num::NonZeroU64> =
+            cascade.resolve("board.write_embeddings.retry_interval_ms")?;
+        Ok(())
+    },
+};
+
 const WORKFLOW_RUN: Component = Component {
     key: WORKFLOW_RUN_ROW,
     fields: WorkflowRunRow::FIELDS,
@@ -517,6 +573,17 @@ const STORAGE_WRITE: Component = Component {
     canonical: canonical::<StorageWriteRow>,
     project: project_row::<StorageWriteRow>,
     validate: |cascade| crate::resolve_storage_write_contention(cascade).map(drop),
+};
+
+const STORAGE_ADMISSION: Component = Component {
+    key: STORAGE_ADMISSION_ROW,
+    fields: StorageAdmissionRow::FIELDS,
+    shipped: Some(STORAGE_ADMISSION_SHIPPED_JSON),
+    owner: ComponentOwner::Host,
+    children: &[],
+    canonical: canonical::<StorageAdmissionRow>,
+    project: project_row::<StorageAdmissionRow>,
+    validate: |cascade| crate::resolve_root_admission(cascade).map(drop),
 };
 
 const SPLIT: Component = Component {
@@ -596,8 +663,10 @@ pub const COMPONENTS: &[Component] = &[
     INGEST_WAIT,
     WEIGHTS,
     EMBED_BATCH,
+    BOARD_WRITE_EMBEDDINGS,
     WORKFLOW_RUN,
     STORAGE_WRITE,
+    STORAGE_ADMISSION,
     SPLIT,
     WORK_LIMITS,
     VECTOR_SEARCH,
@@ -844,7 +913,7 @@ mod tests {
             compared += 1;
         }
         assert_eq!(
-            compared, 10,
+            compared, 11,
             "a component gained or lost its shipped definition"
         );
     }
@@ -1117,6 +1186,33 @@ mod tests {
             assert!(
                 matches!(&err, ConfigError::InvalidCap { key, value: 0 } if *key == want),
                 "{field}: {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn board_write_embedding_bounds_are_editable_and_refuse_zero() {
+        let key = "board.write_embeddings";
+        let component = component(key).expect("board write bounds must be editable");
+        let cascade = over_every_shipped(&[(key, json!({"concurrency": 2, "timeout_ms": 750}))]);
+        component.validate(&cascade).expect("positive bounds");
+        let concurrency: crate::Resolved<std::num::NonZeroUsize> = cascade
+            .resolve("board.write_embeddings.concurrency")
+            .expect("bound");
+        assert_eq!(concurrency.value.get(), 2);
+        assert_eq!(concurrency.provenance, Provenance::Settings(key.into()));
+        for field in [
+            "concurrency",
+            "timeout_ms",
+            "batch_items",
+            "retry_interval_ms",
+        ] {
+            let row = Json::Object([(field.to_owned(), json!(0))].into_iter().collect());
+            assert!(
+                component
+                    .validate(&over_every_shipped(&[(key, row)]))
+                    .is_err(),
+                "{field}"
             );
         }
     }

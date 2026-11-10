@@ -1,4 +1,4 @@
-//! MCP tool surface for Hylla — rmcp 2.1 server over stdio, mandatory
+//! MCP tool surface for Hylla — rmcp 3.9 server over stdio, mandatory
 //! scope gate, generated tool docs.
 //!
 //! [`HyllaServer`] wires rmcp's `#[tool_router]`/`#[tool_handler]` macros, the
@@ -1152,6 +1152,19 @@ impl HyllaServer {
         self.work.as_deref()
     }
 
+    /// Joins board embedding work when the owning host stops, not when a transport clone closes.
+    ///
+    /// # Errors
+    /// Returns a worker, publication or ownership-release failure.
+    pub async fn stop_board_write_embeddings(
+        &self,
+    ) -> Result<(), hylla_work::BoardWriteEmbedFailure> {
+        if let Some(work) = &self.work {
+            work.stop_board_write_embeddings().await?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn card_pin(&self) -> Option<&tools::card::CardPin> {
         self.card_pin.as_ref()
     }
@@ -1417,7 +1430,16 @@ impl HyllaServer {
                 .await;
         }
         let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
-        Self::combined_tool_router().call(tcc).await
+        Self::route_call(tcc).await
+    }
+
+    /// Runs one call through the router and takes its finished result
+    /// ([`finished_answer`]).
+    pub(crate) async fn route_call(
+        tcc: rmcp::handler::server::tool::ToolCallContext<'_, Self>,
+    ) -> Result<rmcp::model::CallToolResult, rmcp::ErrorData> {
+        let name = tcc.name().to_string();
+        finished_answer(&name, Self::combined_tool_router().call(tcc).await?)
     }
 
     /// This server's live run id, starting the run on first use. The run is
@@ -1470,6 +1492,25 @@ fn epoch_ms() -> Result<i64, rmcp::ErrorData> {
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|err| audit_write_failed(&err.to_string()))?;
     i64::try_from(elapsed.as_millis()).map_err(|err| audit_write_failed(&err.to_string()))
+}
+
+/// The `hylla_error` code of a tool that answered in more than one step.
+pub const MULTI_STEP_ANSWER: &str = "tool-multi-step-answer";
+
+/// A tool's finished result. Every Hylla tool answers in one step, so an answer that asks the
+/// client for input or opens a task is a broken tool: it is refused under
+/// [`MULTI_STEP_ANSWER`], never passed on as if it were the answer.
+fn finished_answer(
+    name: &str,
+    response: rmcp::model::CallToolResponse,
+) -> Result<rmcp::model::CallToolResult, rmcp::ErrorData> {
+    match response {
+        rmcp::model::CallToolResponse::Complete(result) => Ok(result),
+        _ => Err(rmcp::ErrorData::internal_error(
+            format!("`{name}` answered with a multi-step result; Hylla tools answer in one step"),
+            Some(serde_json::json!({ "hylla_error": MULTI_STEP_ANSWER })),
+        )),
+    }
 }
 
 /// A call whose audit row cannot be written is refused rather than served
@@ -1531,12 +1572,12 @@ impl rmcp::ServerHandler for HyllaServer {
     /// Claude Code channel capability and what its events mean. A client that
     /// never opted in would drop the events anyway; declaring it unasked is
     /// noise in every session.
-    fn get_info(&self) -> rmcp::model::ServerInfo {
+    fn get_info(&self) -> rmcp::model::ServerConfig {
         let mut capabilities = rmcp::model::ServerCapabilities::builder()
             .enable_tools()
             .build();
         let info = |capabilities| {
-            rmcp::model::ServerInfo::new(capabilities).with_server_info(
+            rmcp::model::ServerConfig::new(capabilities).with_server_info(
                 rmcp::model::Implementation::new("hylla", env!("CARGO_PKG_VERSION")),
             )
         };
@@ -1554,6 +1595,18 @@ impl rmcp::ServerHandler for HyllaServer {
         )]));
         info(capabilities)
             .with_instructions(channel.instructions(self.scope().allows_tool("hylla_board_next")))
+    }
+
+    /// Only the revisions that start a session with `initialize`. The board name is recorded in
+    /// that handshake and the audit run is keyed to the client it names, so a client on a later
+    /// revision that skips it is refused (rmcp answers `unsupported protocol version`) instead of
+    /// served unnamed.
+    fn supported_protocol_versions(
+        &self,
+    ) -> std::borrow::Cow<'static, [rmcp::model::ProtocolVersion]> {
+        std::borrow::Cow::Borrowed(rmcp::model::ProtocolVersion::known_up_to(
+            &rmcp::model::ProtocolVersion::LATEST_WITH_INITIALIZE,
+        ))
     }
 
     /// rmcp's own handshake, after recording this session's board name: only
@@ -1605,9 +1658,12 @@ impl rmcp::ServerHandler for HyllaServer {
         &self,
         request: rmcp::model::CallToolRequestParams,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
-    ) -> Result<rmcp::model::CallToolResult, rmcp::ErrorData> {
+    ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
         let Some(audit) = self.audit.as_ref() else {
-            return self.gate_and_dispatch(request, context).await;
+            return self
+                .gate_and_dispatch(request, context)
+                .await
+                .map(Into::into);
         };
         let run_id = self.live_run_id(audit, &context).await?;
         let args_json = serde_json::to_string(&audited_arguments(request.arguments.as_ref()))
@@ -1645,7 +1701,7 @@ impl rmcp::ServerHandler for HyllaServer {
             )
             .await
             .map_err(|err| audit_write_failed(&err.to_string()))?;
-        outcome
+        outcome.map(Into::into)
     }
 
     /// Filters the router's full tool set down to the ones this server's
@@ -1671,11 +1727,7 @@ impl rmcp::ServerHandler for HyllaServer {
             })?;
             board_columns::advertise(&mut tools, columns.list());
         }
-        Ok(rmcp::model::ListToolsResult {
-            tools,
-            next_cursor: None,
-            meta: None,
-        })
+        Ok(rmcp::model::ListToolsResult::with_all_items(tools))
     }
 }
 
@@ -1787,7 +1839,7 @@ fn plain_start(error: &rmcp::service::ServerInitializeError) -> String {
             board_channel::write_cause(&*error.error)
         ),
         Start::Cancelled => "the start was cancelled".to_owned(),
-        // Only variants rmcp marks deprecated and never constructs reach this arm.
+        // rmcp marks the error non-exhaustive: a cause it adds later keeps its own words.
         other => board_channel::one_line(other),
     }
 }
@@ -2025,6 +2077,29 @@ mod tests {
         let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         Arc::new(storage)
+    }
+
+    /// The serve offers only revisions that start with `initialize`: the newest such one is
+    /// offered, and no revision that skips the handshake is.
+    #[tokio::test]
+    async fn every_offered_protocol_revision_starts_with_initialize() {
+        use rmcp::ServerHandler as _;
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), test_storage().await);
+        let offered = server.supported_protocol_versions();
+        assert!(
+            offered.contains(&rmcp::model::ProtocolVersion::LATEST_WITH_INITIALIZE),
+            "{offered:?}"
+        );
+        assert!(
+            offered
+                .iter()
+                .all(rmcp::model::ProtocolVersion::has_initialize),
+            "{offered:?}"
+        );
+        assert!(
+            !offered.contains(&rmcp::model::ProtocolVersion::NO_INITIALIZE),
+            "{offered:?}"
+        );
     }
 
     #[tokio::test]
@@ -5276,10 +5351,37 @@ mod tests_session_end {
         said.join(": ")
     }
 
+    /// A finished answer passes through as it is. One that asks the client for input is refused
+    /// under its own `hylla_error` code, naming the tool, so a caller can tell it from any other
+    /// internal error.
+    #[test]
+    fn only_a_finished_tool_answer_is_passed_on() {
+        let done =
+            rmcp::model::CallToolResult::success(vec![rmcp::model::ContentBlock::text("ok")]);
+        assert_eq!(
+            super::finished_answer("hylla_query", done.clone().into()).expect("finished"),
+            done
+        );
+
+        let asks = rmcp::model::CallToolResponse::InputRequired(
+            rmcp::model::InputRequiredResult::from_request_state("state"),
+        );
+        let refused = super::finished_answer("hylla_query", asks).expect_err("refused");
+        assert_eq!(refused.code, rmcp::model::ErrorCode::INTERNAL_ERROR);
+        assert_eq!(
+            refused.data,
+            Some(serde_json::json!({ "hylla_error": super::MULTI_STEP_ANSWER }))
+        );
+        assert!(
+            refused.message.contains("`hylla_query`"),
+            "{}",
+            refused.message
+        );
+    }
+
     /// Each way the pinned rmcp fails a start, and a cancelled session task, leaves its own plain
     /// words, once, on one line, nothing chained after them, and the way back at the end.
     #[tokio::test(flavor = "multi_thread")]
-    #[allow(deprecated, reason = "builds a variant the pin never constructs")]
     async fn a_failed_start_or_task_says_its_cause_once_in_plain_words() {
         use rmcp::service::ServerInitializeError as Start;
         let wire = |error: Box<dyn std::error::Error + Send + Sync>| Start::TransportError {
@@ -5324,11 +5426,6 @@ mod tests_session_end {
                  the write",
             ),
             (Start::Cancelled, "the start was cancelled"),
-            // Never constructed by rmcp 2.1.0; built here so the arm that keeps its words is seen.
-            (
-                Start::UnsupportedProtocolVersion(rmcp::model::ProtocolVersion::V_2024_11_05),
-                "unsupported protocol version: 2024-11-05",
-            ),
         ];
         for (start, cause) in cases {
             let err = ServeStdioError::Initialize(Box::new(start));

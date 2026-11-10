@@ -21,6 +21,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DraftBoard } from "./boardDraft.test-support";
 import { type Answer, desktop } from "./desktop.test-support";
 import { KanbanCardDetail } from "./KanbanCardDetail";
+import { waitForTypedList } from "./linkPicker.test-support";
 import { openPinnedBox } from "./pinnedBox.test-support";
 
 // The card and Hylla's own client run for real; only the desktop answers,
@@ -265,12 +266,7 @@ async function link(form: HTMLElement, title: string): Promise<void> {
     name: "Link to",
   })) as HTMLInputElement;
   fireEvent.change(input, { target: { value: title } });
-  await waitFor(() =>
-    expect(
-      document.getElementById(input.getAttribute("aria-activedescendant") ?? "")
-        ?.textContent,
-    ).toContain(title),
-  );
+  await waitForTypedList(input, title);
   fireEvent.keyDown(input, { key: "Enter" });
   await waitFor(() =>
     expect(

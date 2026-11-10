@@ -113,6 +113,7 @@ impl Sandbox {
             hylla_config::WEIGHTS_DEFAULTS_TOML,
             hylla_config::EMBED_BATCH_DEFAULTS_TOML,
             hylla_config::STORAGE_WRITE_DEFAULTS_TOML,
+            hylla_config::shipped::BOARD_WRITE_EMBEDDINGS_DEFAULTS_TOML,
             hylla_config::WORKFLOW_RUN_DEFAULTS_TOML,
             hylla_config::SPLIT_DEFAULTS_TOML,
         ] {

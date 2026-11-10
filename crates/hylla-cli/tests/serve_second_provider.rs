@@ -61,13 +61,13 @@ fn a_second_openai_compatible_provider_carries_every_embedding_surface() {
         json!({"card_id": "heron", "author": ORCH, "column": "backlog",
             "title": "heron", "body": "count the herons"}),
     );
-    let board = serve_embed::ok(
+    let board = serve_embed::wait_for_vector(
         dir,
         Some(DUMMY_TOKEN),
-        "hylla_board_search",
         // In the backlog: the person's yes to turning it on is a card too,
         // and the fixture model scores every text alike.
         json!({"query": "birds", "mode": "vector", "columns": ["backlog"]}),
+        "heron",
     );
     assert_eq!(board["cards"][0]["card_id"], json!("heron"), "{board}");
 

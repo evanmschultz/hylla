@@ -568,6 +568,7 @@ impl SearchRequest {
             imports: self.imports.map(Into::into),
             language: self.language.map(Into::into),
             kind: self.kind.map(Into::into),
+            kinds: Vec::new(),
             scope: self.scope,
             snapshot: self.snapshot,
             after: self.after,
@@ -1098,9 +1099,10 @@ pub struct KanbanFreeCard {
     /// Off the board, in the Archived lane.
     #[serde(default)]
     pub archived: bool,
-    /// The latest `work.db` write to anything this card shows, files and
-    /// receipts included: a reader holding the card as of a write has missed
-    /// a change to it exactly when this is later.
+    /// The latest `work.db` write that changed this card, its files included:
+    /// a reader holding the card as of a write has missed a change to it
+    /// exactly when this is later. A read receipt is not a change, so it never
+    /// moves this; receipts reach a reader by their own route.
     #[serde(default)]
     pub touched_seq: i64,
     /// `false` when this read left the texts of the thread out: every entry
@@ -1509,6 +1511,9 @@ impl CardAnswerRequest {
 /// an answer on a board card, which resumes nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardAnswerOutcome {
+    /// Meaning-search preparation is separate from the saved answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding: Option<BoardWriteEmbedding>,
     /// Work-graph node id of the answer.
     pub answer_id: String,
     /// The run the answer resumed.
@@ -1545,6 +1550,9 @@ pub struct CardDeleteRequest {
 /// Opaque: a reader compares it and never takes it apart.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KanbanBoardMark {
+    /// Revision of persisted board meaning-search outcomes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding_revision: Option<String>,
     /// The latest `work.db` write and the declared columns, as one token.
     pub mark: String,
 }
@@ -1554,6 +1562,9 @@ pub struct KanbanBoardMark {
 /// flagged `archived`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KanbanCardRead {
+    /// Saved item versions on this card whose meaning search is not ready.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub embedding_warnings: Vec<BoardWriteEmbedding>,
     /// The card, when it is a run's step.
     pub card: Option<KanbanCard>,
     /// The card, when it is tied to no run.
@@ -1645,7 +1656,8 @@ pub struct KanbanBoardChanges {
     /// from: the reader then drops what it holds and keeps this instead.
     pub since: i64,
     /// Which `work.db` this is: the first version id of the first card it
-    /// ever held, empty while it has held none. Kept with the reader's copy.
+    /// ever held, deleted or not, empty while it has held none. Deleting a
+    /// card never changes it. Kept with the reader's copy.
     pub store_id: String,
     /// The fingerprint of every card on the board at `at`, by id and
     /// `touched_seq` (`board_sync::board_digest`). A
@@ -1993,6 +2005,9 @@ pub struct CardArchiveRequest {
 /// change left it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardChangeOutcome {
+    /// Meaning-search preparation is separate from the saved change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding: Option<BoardWriteEmbedding>,
     /// Work-graph node id of the card.
     pub card_id: String,
     /// The card's version now, as [`KanbanFreeCard::version`].
@@ -2303,9 +2318,41 @@ pub enum MarkupOriginal {
     },
 }
 
+/// Meaning-search preparation for one saved item version.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardWriteEmbedding {
+    /// The saved item.
+    pub node_id: String,
+    /// The version the attempt read.
+    pub version: Option<i64>,
+    /// Why meaning search is not ready.
+    pub failure: Option<BoardWriteEmbedFailure>,
+}
+
+/// A pending or failed meaning-search attempt does not undo the saved item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BoardWriteEmbedFailure {
+    /// The saved item is waiting for meaning-search preparation.
+    Pending,
+    /// The model declaration could not be used.
+    Declaration { reason: String },
+    /// The declared deadline expired.
+    Timeout { timeout_ms: u64 },
+    /// The provider or vector store refused the attempt.
+    Failed { reason: String },
+    /// The model refused the input size.
+    OverCap,
+    /// The outcome could not be recorded.
+    Status { reason: String },
+}
+
 /// What a card or a comment the person wrote became.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardWriteOutcome {
+    /// Meaning-search preparation is separate from the successful item write.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding: Option<BoardWriteEmbedding>,
     /// Work-graph node id of the card or the comment written.
     pub node_id: String,
     /// Work-graph node id of the card it is, or is on.

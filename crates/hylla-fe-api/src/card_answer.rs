@@ -231,6 +231,8 @@ struct SingleFlight {
 
 #[derive(Default)]
 struct Flight {
+    /// The owning host has drained requests and accepts no more catch-up work.
+    closing: bool,
     /// A run is under way, or about to check for another.
     running: bool,
     /// Asked for while running: one more run follows.
@@ -252,6 +254,9 @@ impl SingleFlight {
     {
         {
             let mut flight = Self::flight(&self.state);
+            if flight.closing {
+                return;
+            }
             if flight.running {
                 flight.again = true;
                 return;
@@ -437,6 +442,19 @@ fn panic_words(panic: &(dyn std::any::Any + Send)) -> &str {
 }
 
 impl CardAnswerRunner {
+    /// Joins this runner's independent board consumer at its owning host's shutdown boundary.
+    /// A request or a cloned runner ending must not call this while the host still serves writes.
+    ///
+    /// # Errors
+    /// Returns a worker, publication or ownership-release failure.
+    pub async fn stop_board_write_embeddings(
+        &self,
+    ) -> Result<(), hylla_work::BoardWriteEmbedFailure> {
+        SingleFlight::flight(&self.catching_up.state).closing = true;
+        self.caught_up().await;
+        self.work.stop_board_write_embeddings().await
+    }
+
     /// Opens `work.db` where `dirs` puts it, the file the resumed run's projection opens, so the
     /// answer and the run's board rows share one graph. `developer` authors every answer and the
     /// rows the resumed run projects; `gate` is the host's own binary, which every spawned agent's
@@ -459,7 +477,8 @@ impl CardAnswerRunner {
     ) -> Result<Self, WorkError> {
         let work = WorkGraph::open(&dirs, &cascade)
             .await?
-            .with_author_ids(settings.clone());
+            .with_author_ids(settings.clone())
+            .with_board_write_embeddings(settings.clone(), cascade.clone())?;
         // Not a refusal to open: a host that is never answered needs neither declaration.
         let undeclared = hylla_config::resolve_workflow_run_bounds(&cascade)
             .err()
@@ -798,6 +817,7 @@ impl CardAnswerRunner {
         // after this call returns, so this reply can only say what an earlier
         // decision's push did.
         Ok(CardAnswerOutcome {
+            embedding: None,
             answer_id: recorded.answer_id.as_str().to_owned(),
             run_id: None,
             step_key: None,
@@ -876,7 +896,12 @@ impl CardAnswerRunner {
         else {
             return Ok(());
         };
-        hylla_work::check_board_search(&self.work, Some(&self.cascade), &board)
+        let current = self
+            .settings
+            .current_cascade(&self.cascade)
+            .await
+            .map_err(|e| not_ready(e.to_string()))?;
+        hylla_work::check_board_search(&self.work, Some(&current), &board)
             .await
             .map_err(|e| not_ready(e.to_string()))
     }
@@ -1008,6 +1033,7 @@ impl CardAnswerRunner {
             self.attach_all(&answer, files).await?;
             let queue_push_failed = self.push_answered(&question.id).await;
             return Ok(CardAnswerOutcome {
+                embedding: crate::card_write::write_embedding_status(&self.work, &answer).await,
                 answer_id: answer.id.as_str().to_owned(),
                 run_id: None,
                 step_key: None,
@@ -1060,6 +1086,7 @@ impl CardAnswerRunner {
         .await
         .map_err(|e| CardAnswerError::Resume(Box::new(e)))?;
         Ok(CardAnswerOutcome {
+            embedding: crate::card_write::write_embedding_status(&self.work, &answer).await,
             answer_id: answer.id.as_str().to_owned(),
             run_id: Some(run_id),
             step_key: Some(step_key),
@@ -1222,6 +1249,44 @@ mod tests {
             "an ask after the runs end starts one"
         );
         assert_eq!(runs.most.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn closing_catch_up_finishes_the_owed_pass_before_consumer_shutdown() {
+        let flight = SingleFlight::default();
+        let release = Arc::new(tokio::sync::Semaphore::new(0));
+        let completed = Arc::new(AtomicUsize::new(0));
+        let job = || {
+            let release = release.clone();
+            let completed = completed.clone();
+            move || {
+                let release = release.clone();
+                let completed = completed.clone();
+                async move {
+                    release.acquire().await.expect("release pass").forget();
+                    completed.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        };
+        flight.request(job());
+        flight.request(job());
+        SingleFlight::flight(&flight.state).closing = true;
+        flight.request(job());
+        let joined = flight.idle();
+        tokio::pin!(joined);
+        assert!(futures::poll!(&mut joined).is_pending());
+        release.add_permits(2);
+        joined.await;
+        assert_eq!(
+            completed.load(Ordering::SeqCst),
+            2,
+            "both admitted passes finish"
+        );
+        flight.request(job());
+        assert!(
+            !flight.running(),
+            "closed admission never restarts the producer"
+        );
     }
 
     /// A run that panics still ends the flight, so the next ask runs.

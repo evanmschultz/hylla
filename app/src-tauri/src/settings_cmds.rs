@@ -239,6 +239,7 @@ pub async fn hylla_harness_upsert(
     state: State<'_, HyllaState>,
     profile: HarnessProfileWire,
 ) -> Result<(), String> {
+    let _request = state.board_request()?;
     harness_upsert_impl(state.settings(), state.harness_ts_donor(), profile).await
 }
 
@@ -257,6 +258,7 @@ pub async fn hylla_harness_delete(
     state: State<'_, HyllaState>,
     name: String,
 ) -> Result<bool, String> {
+    let _request = state.board_request()?;
     harness_delete_impl(state.settings(), &name).await
 }
 
@@ -513,6 +515,32 @@ pub async fn hylla_board_sync_settings(
         .map_err(|e| e.to_string())
 }
 
+fn board_search_request(
+    state: &HyllaState,
+) -> Result<hylla_fe_api::host_requests::HostRequest, BoardSearchRefusalWire> {
+    state
+        .board_request()
+        .map_err(|error| BoardSearchRefusalWire {
+            error,
+            refusal: hylla_fe_api::board_search::BoardSearchRefusalKind::Other,
+            field: None,
+            reason: None,
+            cause: None,
+        })
+}
+
+/// The Tauri leg of the devserver's `GET /board_columns`: the declared columns
+/// in declared order, read from settings.db alone, so a surface that needs only
+/// the columns never reads the whole board.
+#[tauri::command]
+pub async fn hylla_board_columns(
+    state: State<'_, HyllaState>,
+) -> Result<Vec<hylla_fe_api::KanbanColumn>, String> {
+    hylla_fe_api::board_delivery::board_columns(state.settings())
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// The Tauri leg of the devserver's `POST /board_search`: the one board search
 /// the MCP and the devserver run too, under the declared `board.search`
 /// setting. The phone reaches it through the same command. A refusal carries
@@ -522,6 +550,7 @@ pub async fn hylla_board_search(
     state: State<'_, HyllaState>,
     request: hylla_fe_api::board_search::BoardSearchRequest,
 ) -> Result<hylla_fe_api::board_search::BoardSearchAnswer, BoardSearchRefusalWire> {
+    let _request = board_search_request(&state)?;
     Ok(hylla_fe_api::board_search::board_search_hosted(
         state.work(),
         state.settings(),
@@ -532,11 +561,25 @@ pub async fn hylla_board_search(
     .await?)
 }
 
+/// The Tauri leg of the devserver's `GET /board_search_offer`: the modes a
+/// search would offer now, read from settings.db alone, so the finder can ask
+/// on every window focus without reading the board.
+#[tauri::command]
+pub async fn hylla_board_search_offer(
+    state: State<'_, HyllaState>,
+) -> Result<hylla_fe_api::board_search::BoardSearchOffer, BoardSearchRefusalWire> {
+    Ok(
+        hylla_fe_api::board_search::board_search_offer(state.settings(), Some(state.cascade()))
+            .await?,
+    )
+}
+
 /// The Tauri leg of the devserver's `POST /board_search_retry`: the person's
 /// "Try again" after meaning search failed to get ready. Returns at once; the
 /// index is tried in the background, and the next search says how it went.
 #[tauri::command]
 pub async fn hylla_board_search_retry(state: State<'_, HyllaState>) -> Result<(), String> {
+    let _request = state.board_request()?;
     state.card_answer().retry_meaning_index();
     Ok(())
 }
@@ -559,6 +602,7 @@ pub async fn hylla_board_search_settings_set(
     state: State<'_, HyllaState>,
     settings: hylla_settings::BoardSearchSettings,
 ) -> Result<hylla_settings::BoardSearchSettings, BoardSearchRefusalWire> {
+    let _request = board_search_request(&state)?;
     Ok(hylla_fe_api::board_search::board_search_settings_set(
         state.work(),
         state.settings(),
@@ -593,6 +637,7 @@ pub async fn hylla_card_delete(
     state: State<'_, HyllaState>,
     request: CardDeleteRequest,
 ) -> Result<CardDeleteOutcome, String> {
+    let _request = state.board_request()?;
     kanban_card_delete_settled(
         state.work(),
         state.settings(),
@@ -616,6 +661,7 @@ pub async fn hylla_card_move(
     state: State<'_, HyllaState>,
     request: CardMoveRequest,
 ) -> Result<CardMoveOutcome, String> {
+    let _request = state.board_request()?;
     kanban_card_move(
         state.work(),
         state.settings(),
@@ -636,6 +682,7 @@ pub async fn hylla_card_archive(
     state: State<'_, HyllaState>,
     request: CardArchiveRequest,
 ) -> Result<CardChangeOutcome, String> {
+    let _request = state.board_request()?;
     kanban_card_archive(
         state.work(),
         state.settings(),
@@ -655,6 +702,7 @@ pub async fn hylla_card_restore(
     state: State<'_, HyllaState>,
     request: CardArchiveRequest,
 ) -> Result<CardChangeOutcome, String> {
+    let _request = state.board_request()?;
     kanban_card_archive(
         state.work(),
         state.settings(),
@@ -673,6 +721,7 @@ pub async fn hylla_card_pin(
     state: State<'_, HyllaState>,
     request: CardPinRequest,
 ) -> Result<CardChangeOutcome, String> {
+    let _request = state.board_request()?;
     board_control::kanban_card_pin(state.work(), state.settings(), &request, board_person()?)
         .await
         .map_err(|e| e.to_string())
@@ -697,6 +746,7 @@ pub async fn hylla_draft_save(
     state: State<'_, HyllaState>,
     request: hylla_fe_api::drafts::DraftSaveRequest,
 ) -> Result<hylla_fe_api::drafts::DraftSaveOutcome, String> {
+    let _request = state.board_request()?;
     let limits = hylla_fe_api::WorkLimits::resolve(state.cascade()).map_err(|e| e.to_string())?;
     hylla_fe_api::drafts::kanban_draft_save(state.work(), &limits, request)
         .await
@@ -709,6 +759,7 @@ pub async fn hylla_draft_clear(
     state: State<'_, HyllaState>,
     request: hylla_fe_api::drafts::DraftClearRequest,
 ) -> Result<hylla_fe_api::drafts::DraftClearOutcome, String> {
+    let _request = state.board_request()?;
     hylla_fe_api::drafts::kanban_draft_clear(state.work(), &request)
         .await
         .map_err(|e| e.to_string())
@@ -733,6 +784,7 @@ pub(crate) async fn card_edit_impl(
     registry: &crate::modules::workspace::WorkspaceRegistry,
     request: CardEditRequest,
 ) -> Result<CardChangeOutcome, String> {
+    let _request = state.board_request()?;
     crate::attachments::files_authorized(registry, &request.sent_paths()).map_err(|r| r.error)?;
     let limits = hylla_fe_api::WorkLimits::resolve(state.cascade()).map_err(|e| e.to_string())?;
     board_control::kanban_card_edit(
@@ -762,6 +814,7 @@ pub async fn hylla_card_style(
     state: State<'_, HyllaState>,
     request: CardStyleRequest,
 ) -> Result<CardChangeOutcome, String> {
+    let _request = state.board_request()?;
     board_control::kanban_card_style(state.work(), state.settings(), request, board_person()?)
         .await
         .map_err(|e| e.to_string())
@@ -807,6 +860,7 @@ pub async fn hylla_card_reparent(
     state: State<'_, HyllaState>,
     request: hylla_fe_api::CardReparentRequest,
 ) -> Result<CardChangeOutcome, String> {
+    let _request = state.board_request()?;
     board_control::kanban_card_reparent(state.work(), state.settings(), request, board_person()?)
         .await
         .map_err(|e| e.to_string())

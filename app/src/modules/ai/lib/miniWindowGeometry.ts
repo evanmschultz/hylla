@@ -5,25 +5,35 @@ export type ResizeDir = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
 export const MIN_W = 400;
 export const MIN_H = 280;
 
-const MARGIN_X = 16;
-const BOTTOM_GAP = 96;
-const TOP_GAP = 16;
+const EDGE_GAP = 16;
 
 const clamp = (v: number, lo: number, hi: number) =>
   v < lo ? lo : v > hi ? hi : v;
 
-export function defaultGeom(vp: Viewport): Geom {
-  const w = Math.max(MIN_W, Math.min(500, vp.vw - MARGIN_X * 2));
-  const h = Math.max(MIN_H, Math.min(600, vp.vh - BOTTOM_GAP - TOP_GAP));
-  return clampGeom(
-    { x: vp.vw - w - MARGIN_X, y: vp.vh - h - BOTTOM_GAP, w, h },
-    vp,
+export function defaultGeom(
+  vp: Viewport,
+  region: Geom = { x: 0, y: 0, w: vp.vw, h: vp.vh },
+  gap = EDGE_GAP,
+): Geom {
+  const w = Math.min(
+    region.w,
+    Math.max(MIN_W, Math.min(500, region.w - gap * 2)),
   );
+  const h = Math.min(
+    region.h,
+    Math.max(MIN_H, Math.min(600, region.h - gap * 2)),
+  );
+  return {
+    x: region.x + Math.max(0, region.w - w - gap),
+    y: region.y + Math.max(0, region.h - h - gap),
+    w,
+    h,
+  };
 }
 
 export function clampGeom(g: Geom, vp: Viewport): Geom {
-  const w = clamp(g.w, MIN_W, Math.max(MIN_W, vp.vw));
-  const h = clamp(g.h, MIN_H, Math.max(MIN_H, vp.vh));
+  const w = clamp(g.w, Math.min(MIN_W, vp.vw), vp.vw);
+  const h = clamp(g.h, Math.min(MIN_H, vp.vh), vp.vh);
   return {
     w,
     h,

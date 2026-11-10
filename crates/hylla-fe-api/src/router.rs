@@ -141,6 +141,29 @@ pub enum RouterStateError {
 }
 
 impl RouterState {
+    /// Joins host-owned consumers after the HTTP listener has drained its requests.
+    ///
+    /// # Errors
+    /// Returns both independent consumer outcomes without skipping the second join.
+    pub async fn stop_board_write_embeddings(
+        &self,
+    ) -> Result<(), Vec<hylla_work::BoardWriteEmbedFailure>> {
+        let mut failures = Vec::new();
+        if let CardAnswerHost::Hosted(runner) = &self.card_answer
+            && let Err(error) = runner.stop_board_write_embeddings().await
+        {
+            failures.push(error);
+        }
+        if let Err(error) = self.work.stop_board_write_embeddings().await {
+            failures.push(error);
+        }
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(failures)
+        }
+    }
+
     /// Binds `api`, `settings` and the `work` graph the board reads, capturing
     /// the `updated_at` donor from the first harness row. An empty harness table
     /// is a typed refusal.
@@ -316,7 +339,9 @@ pub fn router(state: RouterState) -> Router {
         .route("/kanban_board_since", post(kanban_board_since_route))
         .route("/kanban_archived", post(kanban_archived_route))
         .route("/board_sync_settings", get(board_sync_settings_route))
+        .route("/board_columns", get(board_columns_route))
         .route("/board_search", post(board_search_route))
+        .route("/board_search_offer", get(board_search_offer_route))
         .route("/board_search_retry", post(board_search_retry_route))
         .route(
             "/board_delivery_settings",
@@ -686,6 +711,16 @@ async fn board_sync_settings_route(
     ))
 }
 
+/// `GET /board_columns`: the declared columns in declared order, read from
+/// settings.db alone, for a surface that needs no card.
+async fn board_columns_route(
+    State(state): State<RouterState>,
+) -> Result<Json<Vec<crate::dto::KanbanColumn>>, SettingsHttpError> {
+    Ok(Json(
+        crate::board_delivery::board_columns(&state.settings).await?,
+    ))
+}
+
 #[derive(Deserialize)]
 struct AttachmentQuery {
     id: String,
@@ -897,6 +932,17 @@ async fn board_search_route(
             crate::board_search::board_search(&state.work, &state.settings, cascade, req).await?
         }
     }))
+}
+
+/// `GET /board_search_offer`: `{ "modes": [ … ] }`, the modes a search would
+/// offer now, read from settings.db alone.
+async fn board_search_offer_route(
+    State(state): State<RouterState>,
+) -> Result<Json<crate::board_search::BoardSearchOffer>, BoardSearchHttpError> {
+    Ok(Json(
+        crate::board_search::board_search_offer(&state.settings, state.board_cascade.as_deref())
+            .await?,
+    ))
 }
 
 /// `POST /board_search_retry`: the person's "Try again" after meaning search
@@ -1973,29 +2019,43 @@ impl From<WorkflowStartError> for SettingsHttpError {
         match &e {
             WorkflowStartError::BlankField { .. } => SettingsHttpError::Bad(e.to_string()),
             WorkflowStartError::Config(_) => SettingsHttpError::Internal(e.to_string()),
-            WorkflowStartError::Run(inner) => match **inner {
-                // Admission runs before the definition is read, so a refused caller learns
-                // nothing about what is declared; keeping this off 404 preserves that.
-                DeclaredRunError::Admission(_) | DeclaredRunError::RunNotAdmitted { .. } => {
-                    SettingsHttpError::Forbidden(e.to_string())
+            WorkflowStartError::Run(inner) => {
+                let mut primary = inner.as_ref();
+                while let DeclaredRunError::DriveAndShutdown {
+                    primary: nested, ..
+                } = primary
+                {
+                    primary = nested;
                 }
-                DeclaredRunError::UnknownDefinition { .. } => {
-                    SettingsHttpError::NotFound(e.to_string())
+                match *primary {
+                    // Admission runs before the definition is read, so a refused caller learns
+                    // nothing about what is declared; keeping this off 404 preserves that.
+                    DeclaredRunError::Admission(_) | DeclaredRunError::RunNotAdmitted { .. } => {
+                        SettingsHttpError::Forbidden(e.to_string())
+                    }
+                    DeclaredRunError::UnknownDefinition { .. } => {
+                        SettingsHttpError::NotFound(e.to_string())
+                    }
+                    // The same declaration refuses with the same status on the run path as on
+                    // `GET /workflow_def`: one classification, never two that drift.
+                    DeclaredRunError::Definition(ref def) if is_author_error(def) => {
+                        SettingsHttpError::Bad(e.to_string())
+                    }
+                    DeclaredRunError::Definition(_)
+                    | DeclaredRunError::Config(_)
+                    | DeclaredRunError::BoundOverflow { .. }
+                    | DeclaredRunError::Work(_)
+                    | DeclaredRunError::BoardEmbeddingShutdown(_)
+                    | DeclaredRunError::ReportShutdown { .. }
+                    | DeclaredRunError::DriveAndShutdown { .. }
+                    | DeclaredRunError::Runtime(_)
+                    | DeclaredRunError::Unaudited { .. }
+                    | DeclaredRunError::FailedUnaudited { .. }
+                    | DeclaredRunError::Unprojected(_) => {
+                        SettingsHttpError::Internal(e.to_string())
+                    }
                 }
-                // The same declaration refuses with the same status on the run path as on
-                // `GET /workflow_def`: one classification, never two that drift.
-                DeclaredRunError::Definition(ref def) if is_author_error(def) => {
-                    SettingsHttpError::Bad(e.to_string())
-                }
-                DeclaredRunError::Definition(_)
-                | DeclaredRunError::Config(_)
-                | DeclaredRunError::BoundOverflow { .. }
-                | DeclaredRunError::Work(_)
-                | DeclaredRunError::Runtime(_)
-                | DeclaredRunError::Unaudited { .. }
-                | DeclaredRunError::FailedUnaudited { .. }
-                | DeclaredRunError::Unprojected(_) => SettingsHttpError::Internal(e.to_string()),
-            },
+            }
         }
     }
 }
@@ -2019,6 +2079,14 @@ impl IntoResponse for SettingsHttpError {
             SettingsHttpError::Forbidden(m) => (StatusCode::FORBIDDEN, m),
             SettingsHttpError::Settings(e) => {
                 let status = match &e {
+                    SettingsError::Admission(source) => match source {
+                        hylla_settings::AdmissionError::Busy => StatusCode::SERVICE_UNAVAILABLE,
+                        hylla_settings::AdmissionError::WrongRoot
+                        | hylla_settings::AdmissionError::Io(_)
+                        | hylla_settings::AdmissionError::Join(_) => {
+                            StatusCode::INTERNAL_SERVER_ERROR
+                        }
+                    },
                     SettingsError::RelativeTrustPath { .. }
                     // Same class as the sibling above: a caller-supplied path
                     // that cannot anchor anything. The variant carries only the
@@ -4508,6 +4576,9 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{found}");
         assert_eq!(found["cards"][0]["key"], "h");
         assert_eq!(found["modes"], serde_json::json!(["keyword"]));
+        let (status, offer) = call("GET", "/board_search_offer", "").await;
+        assert_eq!(status, StatusCode::OK, "{offer}");
+        assert_eq!(offer, serde_json::json!({ "modes": found["modes"] }));
 
         let (status, refused) = call(
             "POST",
@@ -4685,6 +4756,58 @@ mod tests {
         let board: KanbanBoard = serde_json::from_slice(&bytes).expect("board json");
         let names: Vec<&str> = board.columns.iter().map(|c| c.name.as_str()).collect();
         assert!(names.contains(&"triage"), "{names:?}");
+    }
+
+    /// `GET /board_columns` serves the board's own declared columns, in the
+    /// board's order, with no card order.
+    #[tokio::test]
+    async fn board_columns_route_serves_the_boards_declared_columns() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        settings
+            .vocab_column_declare("triage", 1)
+            .await
+            .expect("col");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            SqliteStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let app = router(
+            RouterState::new(api, settings, empty_work().await)
+                .await
+                .expect("state"),
+        );
+        let read = |path: &'static str| {
+            let app = app.clone();
+            async move {
+                let request = axum::http::Request::get(path)
+                    .body(Body::empty())
+                    .expect("request");
+                let response = oneshot(app, request).await.expect("infallible");
+                assert_eq!(response.status(), StatusCode::OK, "{path}");
+                axum::body::to_bytes(response.into_body(), 64 * 1024)
+                    .await
+                    .expect("body")
+            }
+        };
+        let board: KanbanBoard =
+            serde_json::from_slice(&read("/kanban_board").await).expect("board json");
+        let columns: Vec<crate::dto::KanbanColumn> =
+            serde_json::from_slice(&read("/board_columns").await).expect("columns json");
+        let names: Vec<&str> = columns.iter().map(|c| c.name.as_str()).collect();
+        assert!(names.contains(&"triage"), "{names:?}");
+        assert!(columns.iter().all(|c| c.order.is_empty()), "{columns:?}");
+        let unordered: Vec<_> = board
+            .columns
+            .into_iter()
+            .map(|c| crate::dto::KanbanColumn {
+                order: Vec::new(),
+                ..c
+            })
+            .collect();
+        assert_eq!(columns, unordered);
     }
 
     /// `GET /kanban_board_mark` moves when a card is written and holds still
@@ -6876,6 +6999,63 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn admission_errors_preserve_their_source_and_retry_only_busy() {
+        use hylla_settings::AdmissionError;
+
+        let task = tokio::spawn(std::future::pending::<()>());
+        task.abort();
+        let join = task.await.expect_err("aborted admission task");
+        let cases = [
+            (
+                AdmissionError::Busy,
+                StatusCode::SERVICE_UNAVAILABLE,
+                Some("1"),
+            ),
+            (
+                AdmissionError::WrongRoot,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                None,
+            ),
+            (
+                AdmissionError::Io(std::io::Error::other("admission I/O sentinel")),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                None,
+            ),
+            (
+                AdmissionError::Join(join),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                None,
+            ),
+        ];
+        for (source, status, retry_after) in cases {
+            let source_message = source.to_string();
+            let error = SettingsError::from(source);
+            assert_eq!(
+                std::error::Error::source(&error)
+                    .expect("admission source is retained")
+                    .to_string(),
+                source_message
+            );
+            let message = error.to_string();
+            let response = SettingsHttpError::Settings(error).into_response();
+            assert_eq!(response.status(), status, "{message}");
+            assert_eq!(
+                response
+                    .headers()
+                    .get(header::RETRY_AFTER)
+                    .map(|value| value.to_str().expect("Retry-After is ASCII")),
+                retry_after,
+                "{message}"
+            );
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("error body");
+            let body: serde_json::Value = serde_json::from_slice(&body).expect("error JSON");
+            assert_eq!(body, serde_json::json!({ "error": message }));
+        }
+    }
+
     /// An exhausted delete-race budget answers 503 with `Retry-After`
     /// (RFC 9110 15.6.4, 10.2.3). Driven through the real `IntoResponse` — the
     /// mapping the FE actually sees — because a `SettingsError`-level check
@@ -8297,6 +8477,90 @@ mod tests {
             source: decode,
         };
         assert_eq!(status(corrupt), StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    #[test]
+    fn workflow_run_unprojected_and_report_shutdown_are_internal_with_or_without_cleanup() {
+        use hylla_runtime::run::UnprojectedRun;
+        let report = || hylla_workflow::RunReport {
+            run_id: "finished-run".to_owned(),
+            status: hylla_workflow::RunStatus::Completed,
+            output: serde_json::json!({}),
+            content_hash: "0123456789abcdef".to_owned(),
+            error: None,
+            suspended: None,
+        };
+        let shutdown = || hylla_work::BoardWriteEmbedFailure::Failed {
+            reason: "shutdown-http-sentinel".to_owned(),
+        };
+        for wrapped in [false, true] {
+            for primary in [
+                DeclaredRunError::Unprojected(Box::new(UnprojectedRun {
+                    report: report(),
+                    error: hylla_runtime::RuntimeError::Engine(
+                        hylla_workflow::EngineError::EmptyRunField { field: "branch" },
+                    ),
+                })),
+                DeclaredRunError::ReportShutdown {
+                    report: Box::new(report()),
+                    shutdown: shutdown(),
+                },
+            ] {
+                let error = if wrapped {
+                    DeclaredRunError::DriveAndShutdown {
+                        primary: Box::new(primary),
+                        shutdown: shutdown(),
+                    }
+                } else {
+                    primary
+                };
+                let response = SettingsHttpError::from(WorkflowStartError::Run(Box::new(error)))
+                    .into_response();
+                assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn workflow_run_shutdown_preserves_primary_http_refusals() {
+        use hylla_runtime::admission::AdmissionError;
+        let cases = [
+            (
+                DeclaredRunError::Admission(AdmissionError::NotAdmitted),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                DeclaredRunError::UnknownDefinition {
+                    workflow_id: "missing".to_owned(),
+                },
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                DeclaredRunError::from(unknown_composite()),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                DeclaredRunError::from(composite_read_failure()),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+        ];
+        for (primary, expected) in cases {
+            let primary_message = primary.to_string();
+            let wrapped = DeclaredRunError::DriveAndShutdown {
+                primary: Box::new(primary),
+                shutdown: hylla_work::BoardWriteEmbedFailure::Failed {
+                    reason: "shutdown-http-sentinel".to_owned(),
+                },
+            };
+            let response =
+                SettingsHttpError::from(WorkflowStartError::Run(Box::new(wrapped))).into_response();
+            assert_eq!(response.status(), expected);
+            let body: serde_json::Value =
+                serde_json::from_str(&body_text(response).await).expect("HTTP refusal JSON");
+            let message = body["error"].as_str().expect("error message");
+            assert!(message.contains(&primary_message));
+            assert!(message.contains("shutdown-http-sentinel"));
+        }
     }
 
     /// `POST /workflow_run` classifies a definition refusal exactly as `GET /workflow_def` does:

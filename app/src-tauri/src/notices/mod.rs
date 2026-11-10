@@ -899,6 +899,7 @@ pub async fn hylla_notice_post(
     state: State<'_, HyllaState>,
     request: NoticeRequest,
 ) -> Result<NoticeOutcome, String> {
+    let _request = state.board_request()?;
     deliver(
         state.settings(),
         state.work(),

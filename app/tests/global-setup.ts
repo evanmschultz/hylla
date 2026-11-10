@@ -133,6 +133,43 @@ async function warmBoardRead(): Promise<void> {
     );
 }
 
+/** Setup's own bound on each lazy page module's first compile. */
+const PAGE_MODULE_BOUND_MS = 30_000;
+
+/** Modules Vite compiles only when a page first asks for them. */
+const LAZY_PAGE_MODULES = [
+  "/settings.html",
+  "/src/settings/SettingsApp.tsx",
+  "/src/features/kanban/KanbanPage.tsx",
+] as const;
+
+/**
+ * Requests the settings page and the lazy board once per desktop origin, so
+ * their first compile is paid here and not inside the first test's time.
+ * Runs only after the warm entry has the shell ready: a server-start warmup
+ * competes with the cold dependency scan and the first page load, and pushes
+ * that load past its bound. A refusal or a timeout fails setup by name.
+ */
+async function warmLazyPageModules(origin: string): Promise<void> {
+  for (const modulePath of LAZY_PAGE_MODULES) {
+    const url = new URL(modulePath, origin).href;
+    let res: Response;
+    try {
+      res = await fetch(url, {
+        signal: AbortSignal.timeout(PAGE_MODULE_BOUND_MS),
+      });
+    } catch (cause) {
+      throw new Error(`setup page module warm: GET ${url} failed`, { cause });
+    }
+    // Drained, so the connection is released before the workers start.
+    const body = await res.text();
+    if (!res.ok)
+      throw new Error(
+        `setup page module warm: GET ${url} → ${res.status}: ${body.slice(0, 2000)}`,
+      );
+  }
+}
+
 /**
  * Playwright globalSetup — seeds the kanban corpus EXACTLY ONCE, before any
  * project spawns. WHY here and not per-test: `kanban_demo`
@@ -186,11 +223,16 @@ export default async function globalSetup(
     const warmup = new ViteWarmupOwner();
     let failure: unknown;
     try {
+      const ready: string[] = [];
       for (const origin of origins) {
         if (!origin)
           throw new Error("Vite warm-entry needs the project's baseURL");
         await warmup.warm(origin);
+        ready.push(origin);
       }
+      // Every project shares the desktop server's baseURL; the phone server
+      // is per worker and serves neither module, so it is never warmed here.
+      for (const origin of ready) await warmLazyPageModules(origin);
     } catch (error) {
       failure = error;
     }

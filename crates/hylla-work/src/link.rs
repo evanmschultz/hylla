@@ -127,12 +127,64 @@ impl ItemLinks {
     }
 }
 
-/// The board identity a mention of `name` links by: the id the name writes
-/// under now, through its alias. The person, and a declared default
-/// recipient, that has never bound a session or written has none yet; one is
-/// made and kept for them now, the one their first write would keep, so a
-/// mention can name them by id. `None` for any other name with no id: it
+/// Who a mention of a name points at, found with nothing written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mention {
+    /// The id the name writes under now, through its alias.
+    Known(Uuid),
+    /// The person, or a declared default recipient, that has never bound a
+    /// session or written. [`keep_mention_id`] makes their id, under this name.
+    Owed(String),
+    /// No one this board can mention.
+    NoOne,
+}
+
+/// Who a mention of `name` points at. It writes nothing, so a call that goes on to
+/// refuse leaves no id behind.
+///
+/// # Errors
+/// A `settings.db` read failure.
+pub async fn mention_of(
+    settings: &SettingsDb,
+    names: &BoardNames,
+    name: &str,
+) -> Result<Mention, hylla_settings::SettingsError> {
+    let current = names.current(name);
+    if let Some(id) = names.id_of(current) {
+        return Ok(Uuid::parse_str(id).map_or(Mention::NoOne, Mention::Known));
+    }
+    let defaults = settings
+        .board_recipients()
+        .await?
+        .map(|r| r.default)
+        .unwrap_or_default();
+    let may_mint =
+        current == crate::DEVELOPER || defaults.iter().any(|d| names.current(d) == current);
+    Ok(if may_mint {
+        Mention::Owed(current.to_owned())
+    } else {
+        Mention::NoOne
+    })
+}
+
+/// Makes and keeps the id a [`Mention::Owed`] person will write under, the one
+/// their first write would keep. `None` when the id they hold is not a UUID: it
 /// names no one this board can mention.
+///
+/// # Errors
+/// A `settings.db` read or write failure.
+pub async fn keep_mention_id(
+    settings: &SettingsDb,
+    current: &str,
+) -> Result<Option<Uuid>, hylla_settings::SettingsError> {
+    let id = settings
+        .board_author_id(current, &Uuid::new_v4().to_string())
+        .await?;
+    Ok(Uuid::parse_str(&id).ok())
+}
+
+/// The board identity a mention of `name` links by, made now when it is owed.
+/// `None` for a name that names no one this board can mention.
 ///
 /// # Errors
 /// A `settings.db` read or write failure.
@@ -141,29 +193,11 @@ pub async fn mention_id(
     names: &BoardNames,
     name: &str,
 ) -> Result<Option<Uuid>, hylla_settings::SettingsError> {
-    let current = names.current(name);
-    let id = match names.id_of(current) {
-        Some(id) => Some(id.to_owned()),
-        None => {
-            let defaults = settings
-                .board_recipients()
-                .await?
-                .map(|r| r.default)
-                .unwrap_or_default();
-            let may_mint =
-                current == crate::DEVELOPER || defaults.iter().any(|d| names.current(d) == current);
-            if may_mint {
-                Some(
-                    settings
-                        .board_author_id(current, &Uuid::new_v4().to_string())
-                        .await?,
-                )
-            } else {
-                None
-            }
-        }
-    };
-    Ok(id.and_then(|id| Uuid::parse_str(&id).ok()))
+    match mention_of(settings, names, name).await? {
+        Mention::Known(id) => Ok(Some(id)),
+        Mention::Owed(current) => keep_mention_id(settings, &current).await,
+        Mention::NoOne => Ok(None),
+    }
 }
 
 /// The longest key a link may have.
@@ -310,6 +344,20 @@ pub fn carries_links(kind: WorkNodeKind) -> bool {
 #[must_use]
 pub fn people_on(thread: &[WorkNode], names: &BoardNames) -> BTreeSet<Uuid> {
     ids_on(thread, names).map(|(_, id, _)| id).collect()
+}
+
+/// The current name of everyone on a card whose whole thread is `thread`, whether or
+/// not they hold an id yet. One with no id joins [`people_on`] once a mention makes
+/// it, so this answers whether that mention would be accepted before any id is kept.
+#[must_use]
+pub fn names_on(thread: &[WorkNode], names: &BoardNames) -> BTreeSet<String> {
+    thread
+        .iter()
+        .flat_map(|node| {
+            std::iter::once(node.author.as_str()).chain(node.to.iter().map(String::as_str))
+        })
+        .map(|name| names.current(name).to_owned())
+        .collect()
 }
 
 /// The id to link each person on a card whose whole thread is `thread` by,
