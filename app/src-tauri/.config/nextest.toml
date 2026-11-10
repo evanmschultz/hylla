@@ -8,12 +8,23 @@
 # by design, so it fills that one line for about 30 s, and any app another
 # test launches meanwhile waits behind all nine.
 [[profile.default.overrides]]
-filter = 'binary(background_exit) & test(=launches_that_start_together_outlive_siblings_that_end_early)'
+filter = 'binary(=background_exit) & test(=launches_that_start_together_outlive_siblings_that_end_early)'
 threads-required = "num-test-threads"
+success-output = "immediate"
 
 [[profile.ci.overrides]]
-filter = 'binary(background_exit) & test(=launches_that_start_together_outlive_siblings_that_end_early)'
+filter = 'binary(=background_exit) & test(=launches_that_start_together_outlive_siblings_that_end_early)'
 threads-required = "num-test-threads"
+success-output = "immediate"
+
+# Successful launches still carry the child's native-policy evidence.
+[[profile.default.overrides]]
+filter = 'binary(=background_exit) & test(=the_same_test_from_two_build_dirs_takes_turns)'
+success-output = "immediate"
+
+[[profile.ci.overrides]]
+filter = 'binary(=background_exit) & test(=the_same_test_from_two_build_dirs_takes_turns)'
+success-output = "immediate"
 
 # One painting real-app test at a time. Test apps share one parked place on
 # screen, out of the person's way, so two at once can stack: a window under

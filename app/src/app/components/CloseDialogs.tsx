@@ -163,7 +163,8 @@ export function CloseDialogs({
           <AlertDialogHeader>
             <AlertDialogTitle>Close Terminal?</AlertDialogTitle>
             <AlertDialogDescription>
-              A process is running. Closing this tab will terminate it.
+              A program is running. Closing this tab ends programs running in
+              this terminal.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
