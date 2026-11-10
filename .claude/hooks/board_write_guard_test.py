@@ -94,7 +94,7 @@ def main() -> int:
     for tool in ["hylla_card_get", "hylla_board_get", "hylla_board_search",
                  "hylla_board_entry_get", "hylla_card_children", "hylla_board_columns",
                  "hylla_card_history", "hylla_board_pending",
-                 "hylla_board_holes", "hylla_board_queue"]:
+                 "hylla_board_holes", "hylla_board_queue", "hylla_card_assignments"]:
         if decide("mcp__hylla_board__" + tool) != "allow":
             failures.append(f"agent should be ALLOWED: {tool}")
     search = "mcp__hylla_board__hylla_board_search"

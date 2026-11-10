@@ -751,68 +751,107 @@ async fn vector_and_mixed_search_without_embeddings_are_refused() {
     }
 }
 
-/// Text written by any path, before or after embeddings were turned on, is
-/// embedded by the next vector search, once.
+/// A search never embeds card text: it embeds the query alone, and names
+/// every piece a background worker still owes a first vector. A pure vector
+/// query cannot return their cards yet, and that is reported, never filled
+/// by an embed inside the search.
 #[tokio::test]
-async fn vector_search_embeds_what_is_missing_once_and_ranks_by_nearest_piece() {
+async fn vector_search_uses_only_published_vectors_and_names_what_a_worker_owes() {
     let dir = tempfile::tempdir().expect("tempdir");
     let work = open(&dir).await;
     let a = card(&work, "a", "backlog", "release checklist", "ship the build").await;
-    card(&work, "b", "backlog", "garden notes", "water the tomatoes").await;
-    note(&work, WorkNodeKind::Comment, "a-c", &a, "tag the release").await;
+    let b = card(&work, "b", "backlog", "garden notes", "water the tomatoes").await;
+    let comment = note(&work, WorkNodeKind::Comment, "a-c", &a, "tag the release").await;
     let f = fixture();
     let vectors = vectors(&work, f.clone(), 8192).await;
+    let calls = f.calls.load(Ordering::SeqCst);
+    let embedded = f.embedded.load(Ordering::SeqCst);
 
     let page = work
         .search_board(&search(vector("water tomatoes garden")), Some(&vectors))
         .await
         .expect("search");
-    assert_eq!(page.report.embedded_now, 3, "two cards and one comment");
     assert_eq!(
-        f.embedded.load(Ordering::SeqCst),
-        4,
-        "three pieces and the query"
+        page.report.embedded_now, 0,
+        "a search never embeds card text"
     );
-    assert_eq!(keys(&page)[0], "b", "{:?}", page.cards);
-    let reason = &page.cards[0].reasons[0];
     assert_eq!(
-        (reason.via, reason.field),
-        (MatchVia::Vector, MatchField::Body)
+        (
+            f.calls.load(Ordering::SeqCst) - calls,
+            f.embedded.load(Ordering::SeqCst) - embedded,
+        ),
+        (1, 1),
+        "one request, and the query alone"
     );
-    assert!(page.report.not_embedded.is_empty());
+    let mut pending = vec![a.id.to_string(), b.id.to_string(), comment.id.to_string()];
+    pending.sort();
+    assert_eq!(
+        page.report
+            .pending_embedding
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        pending,
+        "a worker owes every piece its first vector"
+    );
+    assert!(page.report.not_embedded.is_empty(), "nothing was over cap");
+    assert!(keys(&page).is_empty(), "{:?}", page.cards);
+    assert_eq!(page.matched, 0);
+}
 
-    let again = work
-        .search_board(&search(vector("tag release")), Some(&vectors))
-        .await
-        .expect("search");
-    assert_eq!(again.report.embedded_now, 0, "nothing new to embed");
-    assert_eq!(keys(&again)[0], "a");
-    assert_eq!(again.cards[0].reasons[0].field, MatchField::Comment);
+/// A mixed search embeds the query alone, still finds a card by its words, and
+/// names every piece the vector leg could not see yet.
+#[tokio::test]
+async fn a_search_embeds_only_the_query_and_leaves_card_text_to_the_worker() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let a = card(&work, "a", "backlog", "release checklist", "ship the build").await;
+    let b = card(&work, "b", "backlog", "garden notes", "water the tomatoes").await;
+    let comment = note(&work, WorkNodeKind::Comment, "a-c", &a, "tag the release").await;
+    let f = fixture();
+    let vectors = vectors(&work, f.clone(), 8192).await;
+    let calls = f.calls.load(Ordering::SeqCst);
+    let embedded = f.embedded.load(Ordering::SeqCst);
 
-    // Written through the plain handle, as any other process would.
-    card(&work, "c", "done", "tomatoes again", "water").await;
-    let later = work
-        .search_board(&search(vector("tomatoes")), Some(&vectors))
-        .await
-        .expect("search");
-    assert_eq!(later.report.embedded_now, 1);
-    assert!(keys(&later).contains(&"c"));
-
-    let filtered = BoardSearch {
-        columns: Some(BTreeSet::from(["done".to_owned()])),
-        query: vector("tomatoes"),
-        ..BoardSearch::default()
-    };
     let page = work
-        .search_board(&filtered, Some(&vectors))
+        .search_board(
+            &search(Some(BoardQuery::Mixed {
+                text: "water tomatoes garden".to_owned(),
+                weights: mixed_weights(1.0, 1.0),
+            })),
+            Some(&vectors),
+        )
         .await
         .expect("search");
+
     assert_eq!(
-        keys(&page),
-        vec!["c"],
-        "a vector search honours its filters"
+        page.report.embedded_now, 0,
+        "a search never embeds card text"
     );
-    assert_eq!(page.report.not_in_columns, 2);
+    assert_eq!(
+        (
+            f.calls.load(Ordering::SeqCst) - calls,
+            f.embedded.load(Ordering::SeqCst) - embedded,
+        ),
+        (1, 1),
+        "one request, and the query alone"
+    );
+    let mut pending = vec![a.id.to_string(), b.id.to_string(), comment.id.to_string()];
+    pending.sort();
+    assert_eq!(
+        page.report
+            .pending_embedding
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        pending,
+        "a worker owes every piece its first vector"
+    );
+    assert!(
+        keys(&page).contains(&"b"),
+        "the keyword leg still finds the card its words match: {:?}",
+        page.cards
+    );
 }
 
 #[tokio::test]

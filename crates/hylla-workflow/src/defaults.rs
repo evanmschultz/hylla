@@ -516,6 +516,7 @@ fn prompt_keys(graph: &Graph, out: &mut BTreeSet<PromptKey>) {
                     prompt_keys(&arm.body, out);
                 }
             }
+            Node::Command { .. } => {}
         }
     }
 }

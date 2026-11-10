@@ -20,6 +20,8 @@ mod real_app;
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_files_local_pdf_draws_in_the_embedded_desktop() {
+    let _workspace =
+        real_app::WorkspaceGuard::begin("real_app_files_local_pdf_draws_in_the_embedded_desktop");
     real_app::run_specs(
         "real_app_files_local_pdf_draws_in_the_embedded_desktop",
         &["tests/real-app/local-pdf.test.ts"],
@@ -39,6 +41,8 @@ const SPECS: [&str; 3] = [
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_files_specs_pass_against_the_real_desktop() {
+    let _workspace =
+        real_app::WorkspaceGuard::begin("real_app_files_specs_pass_against_the_real_desktop");
     // The specs are told the app's data folder: a dropped file the desktop
     // holds is copied into its `drops` folder there, and the attachment specs
     // hold the fake's held-copy branch to the real one.

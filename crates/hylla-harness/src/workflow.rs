@@ -906,7 +906,7 @@ fn harness_label(kind: HarnessKind) -> &'static str {
 }
 
 /// Audit `outcome` label for a terminal [`OutcomeStatus`].
-fn outcome_label(status: OutcomeStatus) -> &'static str {
+pub(crate) fn outcome_label(status: OutcomeStatus) -> &'static str {
     match status {
         OutcomeStatus::Success => "ok",
         OutcomeStatus::Failed => "error",

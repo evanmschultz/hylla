@@ -92,6 +92,15 @@ impl Storage for SharedSqlite {
         <SqliteStorage as Storage>::snapshot_versions(&self.0, r).await
     }
 
+    async fn persisted_node_rows(
+        &self,
+        scope: &hylla_model::Scope,
+        id: &hylla_model::NodeId,
+        at: Option<hylla_model::SnapshotPredicate>,
+    ) -> Result<Vec<hylla_storage::PersistedNode>, hylla_storage::StorageError> {
+        <SqliteStorage as Storage>::persisted_node_rows(&self.0, scope, id, at).await
+    }
+
     async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, hylla_storage::StorageError> {
         <SqliteStorage as Storage>::apply(&self.0, cs).await
     }

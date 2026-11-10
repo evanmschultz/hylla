@@ -75,6 +75,7 @@ max_backoff_ms = 400
 title_max_chars = 180
 body_max_chars = 16000
 key_max_chars = 160
+assignment_read_max_cards = 150
 
 [search.vector]
 mode = "approximate"

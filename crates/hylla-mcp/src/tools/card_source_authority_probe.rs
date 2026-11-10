@@ -985,9 +985,9 @@ async fn history_reply_holds_nothing_of_a_withheld_version() {
     assert!(!json.contains("drafts"), "{json}");
 }
 
-/// With no settings.db no column reads as private, so answering would show every
-/// version and say none was withheld. Only this route refuses: the card read
-/// on the same serve still answers, and a serve with settings reads the history.
+/// With no settings.db the serve cannot say which columns are the person's, so
+/// the history refuses rather than show every version, as the card read on the
+/// same serve does, and a serve with settings reads the history.
 #[tokio::test]
 async fn history_with_no_settings_db_refuses_and_returns_no_version() {
     let mut rig = Rig::new().await;
@@ -1004,7 +1004,19 @@ async fn history_with_no_settings_db_refuses_and_returns_no_version() {
         ),
         "{read:?}"
     );
-    assert_eq!(card_read(&server, KEY).await.card_id, KEY);
+    let card = server
+        .run_card_get(CardGetParams {
+            card_id: KEY.into(),
+            include_threads: None,
+        })
+        .await;
+    assert!(
+        matches!(
+            &card,
+            Err(CardToolError::SettingsNotConfigured { tool }) if *tool == "hylla_card_get"
+        ),
+        "{card:?}"
+    );
     let wired = read_history(&rig.rival().await, KEY).await;
     assert_eq!(wired.versions.len(), 1);
     assert_eq!(wired.withheld, 0);
@@ -1067,10 +1079,10 @@ async fn history_limit_public_column_made_private_after_the_card_left_hides_its_
     assert_eq!(reply.withheld, 2);
 }
 
-/// Limit: removing a private column leaves no flag to read, so its old versions pass
-/// and the reply says none was withheld, with no re-add needed.
+/// A removed column reads as private to an agent, because it may have been
+/// private, so its old versions stay withheld once the column is gone.
 #[tokio::test]
-async fn history_limit_awaiting_answer_removed_private_column_shows_its_old_versions() {
+async fn history_removed_private_column_keeps_its_old_versions_withheld() {
     let mut rig = Rig::new().await;
     let server = rig.server(None).await;
     sent_from_private_secret(&rig, "removed").await;
@@ -1089,15 +1101,8 @@ async fn history_limit_awaiting_answer_removed_private_column_shows_its_old_vers
         .expect("columns");
     assert!(columns.get("secret").is_err(), "no re-add: it is gone");
     let reply = read_history(&server, "removed").await;
-    assert_eq!(
-        columns_and_bodies(&reply),
-        [
-            in_column("secret", "text A"),
-            in_column("secret", "text B"),
-            in_column("ready", "text B")
-        ]
-    );
-    assert_eq!(reply.withheld, 0);
+    assert_eq!(columns_and_bodies(&reply), [in_column("ready", "text B")]);
+    assert_eq!(reply.withheld, 2);
 }
 
 /// The control beside the filter: a card private now reads as no card at all,
@@ -1355,14 +1360,19 @@ async fn search(server: &HyllaServer, word: &str) -> crate::tools::board_search:
         .expect("an agent searches")
 }
 
-/// What the search report says of `word` with `withheld` columns unread. The person's
-/// read leaves out no column, and an agent's reply does not carry the metadata count.
-async fn report_of(rig: &Rig, word: &str, withheld: &[&str]) -> hylla_work::BoardSearchReport {
+/// What the search report says of `word`, reading only the `open` columns when set.
+/// The person's read leaves out no column, and an agent's reply does not carry the
+/// metadata count.
+async fn report_of(
+    rig: &Rig,
+    word: &str,
+    open: Option<BTreeSet<String>>,
+) -> hylla_work::BoardSearchReport {
     rig.witness
         .search_board(
             &hylla_work::BoardSearch {
                 query: Some(hylla_work::BoardQuery::Keyword(word.into())),
-                withheld: withheld.iter().map(|column| (*column).to_owned()).collect(),
+                open,
                 ..Default::default()
             },
             None,
@@ -1824,10 +1834,18 @@ async fn private_era_search_for_hidden_text_replies_as_for_a_word_never_used() {
     );
 
     // The word truly reaches the line's index row, so an equal reply below is not a
-    // word the index never held. Drafts is withheld as for an agent, which leaves the
-    // parent's own row out, and this line is what remains.
+    // word the index never held. Every column but drafts is read, as for an agent,
+    // which leaves the parent's own row out, and this line is what remains.
+    let but_drafts = hylla_work::board_columns(&rig.witness_settings)
+        .await
+        .expect("columns")
+        .list()
+        .iter()
+        .map(|column| column.name.clone())
+        .filter(|name| name != "drafts")
+        .collect();
     assert_eq!(
-        report_of(&rig, HIDDEN_PARENT_WORD, &["drafts"])
+        report_of(&rig, HIDDEN_PARENT_WORD, Some(but_drafts))
             .await
             .metadata_only_hits,
         1,
@@ -1909,7 +1927,7 @@ async fn private_era_search_person_report_counts_a_marked_line_and_an_agents_rep
         CHANGED_WHO
     );
 
-    assert_eq!(report_of(&rig, DROPPED, &[]).await.metadata_only_hits, 1);
+    assert_eq!(report_of(&rig, DROPPED, None).await.metadata_only_hits, 1);
     let reply = serde_json::to_value(search(&server, DROPPED).await).expect("json");
     assert_eq!(reply["matched"], 0, "{reply}");
     assert!(
@@ -1960,7 +1978,7 @@ async fn private_era_search_control_plain_comment_in_the_fixed_words_keeps_score
     // The name is in the comment's stored `to` and not in its words.
     let counted = search(&server, ADDRESSEE).await;
     assert_eq!(counted.matched, 0, "{counted:?}");
-    assert_eq!(report_of(&rig, ADDRESSEE, &[]).await.metadata_only_hits, 1);
+    assert_eq!(report_of(&rig, ADDRESSEE, None).await.metadata_only_hits, 1);
 }
 
 /// Limit: bm25 reads the whole index, so hidden rows holding a word move the score of
@@ -3344,13 +3362,17 @@ const NO_LINE_ROUTES: [&str; 22] = [
 /// deleted rows carry only a close handle, kind and observation time.
 /// `BoardQueueOutput` carries assignment fields and a card's key/version, not
 /// its title, body or thread. Its note is the assignment's, not a comment.
-/// `queue_tools_hide_private_assignments_beside_visible_controls` exercises all
-/// four handlers on real files; the thread-line walk is not their output oracle.
-const QUEUE_NO_LINE_ROUTES: [&str; 4] = [
+/// `CardAssignmentsOutput` carries the same assignment fields per named card, by
+/// the key the caller gave, and never the card's title, body or thread.
+/// `queue_tools_hide_private_assignments_beside_visible_controls` exercises the
+/// first four handlers on real files, and the `card_queue_tests` assignment-read
+/// tests the fifth; the thread-line walk is not their output oracle.
+const QUEUE_NO_LINE_ROUTES: [&str; 5] = [
     "hylla_board_available",
     "hylla_board_holes",
     "hylla_board_next",
     "hylla_board_queue",
+    "hylla_card_assignments",
 ];
 
 /// A board tool nobody has sorted is a route the walk below may be missing.

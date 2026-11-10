@@ -104,11 +104,12 @@ async fn an_agent_reads_a_marked_copy_as_a_copy_of_its_original() {
                     key: CARD.to_owned(),
                     author: Author::new("orchestrator").expect("author"),
                     title: "The title is cut off".to_owned(),
-                    column: "todo".to_owned(),
+                    // A shipped column: an undeclared one reads as private to an agent.
+                    column: "backlog".to_owned(),
                     body: "see the screenshot".to_owned(),
                     to: Vec::new(),
                 },
-                &DeclaredColumns::new(["todo"]).expect("columns"),
+                &DeclaredColumns::new(["backlog"]).expect("columns"),
             )
             .await
             .expect("card");

@@ -3987,6 +3987,7 @@ dependencies = [
  "hylla-skill",
  "hylla-storage",
  "hylla-work",
+ "hylla-workflow",
  "reqwest 0.13.4",
  "ring",
  "rmcp",

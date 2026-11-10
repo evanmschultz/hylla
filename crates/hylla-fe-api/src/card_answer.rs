@@ -689,27 +689,9 @@ impl CardAnswerRunner {
         if question.settings_approval.is_none() {
             return Err(CardAnswerError::NotASettingsRequest);
         }
-        let to = match to {
-            Some(to) => to,
-            None => {
-                unpicked_recipients(
-                    &self.work,
-                    &self.settings,
-                    &self.developer,
-                    Some(question.author.as_str()),
-                    Some(&card),
-                )
-                .await?
-            }
-        };
-        let to = addressed::<CardAnswerError>(
-            &self.work,
-            &self.settings,
-            &self.developer,
-            Some(card_id),
-            &to,
-        )
-        .await?;
+        let to = self
+            .answer_recipients(card_id, &card, &question, to)
+            .await?;
         if decision == CardDecision::Approve {
             self.ready_for_approval(&question).await?;
         }
@@ -827,6 +809,50 @@ impl CardAnswerRunner {
             .map_err(|e| not_ready(e.to_string()))
     }
 
+    /// Whom an answer or a decision on `question` goes to: `to` as picked, or
+    /// the asker and the default recipients when `None`.
+    async fn answer_recipients(
+        &self,
+        card_id: &str,
+        card: &WorkNode,
+        question: &WorkNode,
+        to: Option<Vec<String>>,
+    ) -> Result<Vec<String>, CardAnswerError> {
+        // On a card in a column that is the person's alone, an entry reaches
+        // no one until the card leaves it (DL-574 item 3, DL-738 item 4).
+        let private = match card.column.as_deref() {
+            Some(column) => hylla_work::board_columns(&self.settings)
+                .await?
+                .is_private(column),
+            None => false,
+        };
+        let picked = match to {
+            Some(to) => to,
+            None if private => Vec::new(),
+            None => {
+                unpicked_recipients(
+                    &self.work,
+                    &self.settings,
+                    &self.developer,
+                    Some(question.author.as_str()),
+                    Some(card),
+                )
+                .await?
+            }
+        };
+        if private && picked.is_empty() {
+            return Ok(Vec::new());
+        }
+        addressed::<CardAnswerError>(
+            &self.work,
+            &self.settings,
+            &self.developer,
+            Some(card_id),
+            &picked,
+        )
+        .await
+    }
+
     /// The card and the question on it the ids name.
     async fn question_on(
         &self,
@@ -896,27 +922,9 @@ impl CardAnswerRunner {
         if question.settings_approval.is_some() {
             return Err(CardAnswerError::NeedsDecision);
         }
-        let picked = match to {
-            Some(to) => to,
-            None => {
-                unpicked_recipients(
-                    &self.work,
-                    &self.settings,
-                    &self.developer,
-                    Some(question.author.as_str()),
-                    Some(&card),
-                )
-                .await?
-            }
-        };
-        let to = addressed::<CardAnswerError>(
-            &self.work,
-            &self.settings,
-            &self.developer,
-            Some(card_id),
-            &picked,
-        )
-        .await?;
+        let to = self
+            .answer_recipients(card_id, &card, &question, to)
+            .await?;
         let files = attachment_save::probe(&self.work, &self.settings, attachments).await?;
         if card.column.is_none() && !links.is_empty() {
             return Err(CardAnswerError::LinksOnRunCard);

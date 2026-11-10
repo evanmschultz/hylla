@@ -127,6 +127,190 @@ impl World {
     }
 }
 
+/// Purge can leave stored link text after its reference edge and target are gone.
+async fn retire_linked_fixture_card(work: &WorkGraph, target: &WorkNode) {
+    use futures::TryStreamExt;
+    use hylla_model::{ArtifactRef, ChangeSet, EdgeQuery, Scope, Snapshot};
+
+    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
+    let storage = work.storage();
+    let mark = storage.high_water(&scope).await.expect("mark");
+    let at = Snapshot::committed(mark.value() / Snapshot::SCALE + 1).expect("next");
+    let mut edges: Vec<hylla_model::Edge> = storage
+        .edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            to: Some(target.id.clone()),
+            kinds: vec![WorkEdgeKind::RefersTo.as_str().into()],
+            ..EdgeQuery::default()
+        })
+        .try_collect()
+        .await
+        .expect("fixture reference edges");
+    assert_eq!(edges.len(), 1, "the fixture has one incoming link");
+    for edge in &mut edges {
+        edge.version = edge.version.close(at).expect("close reference");
+    }
+    storage
+        .apply(ChangeSet {
+            scope,
+            nodes: vec![],
+            edges,
+            evict_file_paths: vec![],
+        })
+        .await
+        .expect("retire fixture references");
+    work.delete_card(target)
+        .await
+        .expect("delete fixture target");
+    assert!(matches!(
+        work.node(&target.id).await,
+        Err(WorkError::Storage(
+            hylla_storage::StorageError::NodeNotFound { .. }
+        ))
+    ));
+}
+
+#[tokio::test]
+async fn a_deleted_card_link_is_visible_missing_and_keeps_existing_links() {
+    let w = World::new().await;
+    let orch = w.orch().await;
+    let work = WorkGraph::open_at(&w.work_db, &cascade(STORAGE_WRITE_DEFAULTS_TOML))
+        .await
+        .expect("work.db");
+    let target = work
+        .create_card(
+            NewCard {
+                key: "doomed-link-target".into(),
+                author: Author::new("orchestrator").expect("author"),
+                title: "Target".into(),
+                column: "backlog".into(),
+                body: String::new(),
+                to: Vec::new(),
+            },
+            &hylla_work::DeclaredColumns::new(["backlog"]).expect("columns"),
+        )
+        .await
+        .expect("target");
+    orch.run_card_comment(comment(
+        "[target](./ref/gone) and [here](./ref/here)",
+        vec![
+            link(
+                "gone",
+                LinkTargetWire::Card {
+                    card_id: "doomed-link-target".into(),
+                },
+            ),
+            link(
+                "here",
+                LinkTargetWire::Card {
+                    card_id: CARD.into(),
+                },
+            ),
+        ],
+    ))
+    .await
+    .expect("links accepted while both targets exist");
+    let before = orch
+        .run_card_get(CardGetParams {
+            card_id: CARD.into(),
+            include_threads: None,
+        })
+        .await
+        .expect("existing-target control: the card reads before deletion");
+    let before_links = &before.comments[0].links;
+    assert_eq!(before_links.len(), 2);
+    assert!(
+        matches!(&before_links[0].target, LinkTargetDto::Card { card_id, node_id }
+        if card_id == "doomed-link-target" && node_id == target.id.as_str())
+    );
+    let existing = before_links[1].clone();
+
+    retire_linked_fixture_card(&work, &target).await;
+
+    let after = orch
+        .run_card_get(CardGetParams {
+            card_id: CARD.into(),
+            include_threads: None,
+        })
+        .await
+        .expect("after confirmed deletion: a missing link target must not fail the card read");
+    let links = &after.comments[0].links;
+    assert_eq!(links.len(), 2, "a missing target must not drop its link");
+    assert_eq!(links[0].key, "gone");
+    let missing = serde_json::to_value(&links[0].target).expect("target json");
+    assert_eq!(
+        missing["kind"], "missing",
+        "missing is typed, not unseen or a live card"
+    );
+    assert_eq!(missing["node_id"], target.id.as_str());
+    assert_eq!(
+        links[1], existing,
+        "the accepted live-card control survives unchanged"
+    );
+    let head = work.head().await.expect("head after deletion");
+    let hidden = link_dtos(
+        &head,
+        None,
+        &[hylla_work::Link {
+            key: "gone".into(),
+            target: hylla_work::LinkTarget::Card {
+                id: target.id.clone(),
+            },
+        }],
+        &|_| Ok(false),
+    )
+    .expect("hidden deleted target");
+    assert_eq!(hidden[0].target, LinkTargetDto::Unseen);
+    assert!(
+        !serde_json::to_string(&hidden)
+            .expect("json")
+            .contains(target.id.as_str())
+    );
+}
+
+#[tokio::test]
+async fn link_visibility_read_errors_are_not_missing_targets() {
+    let w = World::new().await;
+    let work = WorkGraph::open_at(&w.work_db, &cascade(STORAGE_WRITE_DEFAULTS_TOML))
+        .await
+        .expect("work.db");
+    let id = work.id_for(WorkNodeKind::Card, CARD).expect("card");
+    let stored = [hylla_work::Link {
+        key: "here".into(),
+        target: hylla_work::LinkTarget::Card { id: id.clone() },
+    }];
+    let head = work.head().await.expect("real head");
+    let corrupt = link_dtos(&head, None, &stored, &|_| {
+        Err(WorkError::Corrupt {
+            id: id.clone(),
+            reason: "fixture visibility failure".into(),
+        })
+    });
+    assert!(matches!(corrupt, Err(WorkError::Corrupt { id: failed, .. }) if failed == id));
+    let failed = link_dtos(&head, None, &stored, &|_| {
+        Err(WorkError::Storage(hylla_storage::StorageError::Backend(
+            Box::new(std::io::Error::other("fixture read failure")),
+        )))
+    });
+    assert!(matches!(
+        failed,
+        Err(WorkError::Storage(hylla_storage::StorageError::Backend(_)))
+    ));
+    let hidden = link_dtos(&head, None, &stored, &|_| Ok(false)).expect("hidden link");
+    assert_eq!(
+        hidden,
+        vec![LinkDto {
+            key: "here".into(),
+            target: LinkTargetDto::Unseen
+        }]
+    );
+    assert!(
+        !serde_json::to_string(&hidden)
+            .expect("json")
+            .contains(id.as_str())
+    );
+}
+
 fn link(key: &str, target: LinkTargetWire) -> LinkWire {
     LinkWire {
         key: key.into(),

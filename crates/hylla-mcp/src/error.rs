@@ -76,6 +76,13 @@ pub enum McpError {
         detail: String,
     },
 
+    /// A complete history cannot be answered at one bound snapshot.
+    #[error("tool `{wire_name}` cannot list history from a bound serve with a version pin")]
+    HistoryRequiresUnbound {
+        /// The history tool that was refused before reading storage.
+        wire_name: String,
+    },
+
     /// A bound spawn targeted an artifact outside its pinned
     /// `scope_binding.artifact_allow` — the read/write must never leak another
     /// artifact's subtree (SPEC §3.1.3, HYLLA.md §14.1).
@@ -242,6 +249,7 @@ impl From<McpError> for rmcp::ErrorData {
             // Authority-gate refusals are all caller-fault input violations →
             // `invalid_params`, carrying the stable machine tag in `data`.
             McpError::AuthorityMissing { .. }
+            | McpError::HistoryRequiresUnbound { .. }
             | McpError::ArtifactOutOfScope { .. }
             | McpError::BranchMismatch { .. }
             | McpError::SnapshotBoundExceeded { .. }
@@ -267,6 +275,7 @@ fn variant_tag(err: &McpError) -> &'static str {
         McpError::ToolNotEnabled { .. } => "tool-not-enabled",
         McpError::FilteredCycleDetected { .. } => "filtered-cycle-detected",
         McpError::AuthorityMissing { .. } => "authority-missing",
+        McpError::HistoryRequiresUnbound { .. } => "history-requires-unbound",
         McpError::ArtifactOutOfScope { .. } => "artifact-out-of-scope",
         McpError::BranchMismatch { .. } => "branch-mismatch",
         McpError::SnapshotBoundExceeded { .. } => "snapshot-bound-exceeded",
@@ -343,7 +352,13 @@ mod tests {
     /// Locks the wire contract G14-B/C enforcing handlers + bound clients key on.
     #[test]
     fn authority_variants_carry_their_stable_tags_and_invalid_params() {
-        let cases: [(McpError, &str); 8] = [
+        let cases: [(McpError, &str); 9] = [
+            (
+                McpError::HistoryRequiresUnbound {
+                    wire_name: "hylla_snapshot_list".into(),
+                },
+                "history-requires-unbound",
+            ),
             (
                 McpError::AuthorityMissing { detail: "x".into() },
                 "authority-missing",

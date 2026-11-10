@@ -1101,26 +1101,28 @@ describe("KanbanPage finding cards", () => {
     await waitFor(() => expect(shown.textContent).toBe("2 of 3 cards"));
     expect(order()).toEqual(["a", "b"]);
 
-    // The filters open on request, from the one fold that says whether it is
-    // open (DL-557).
-    const toggle = screen.getByRole("button", { name: "Show sort and filter" });
+    const toggle = screen.getByRole("button", { name: "Sort and filter" });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(
-      screen.getByTestId("kanban-filters").closest("[hidden]"),
-    ).not.toBeNull();
+    expect(screen.queryByTestId("kanban-filters")).toBeNull();
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
-    const group = screen.getByRole("group", { name: "Filters" });
-    const body = document.getElementById(
-      toggle.getAttribute("aria-controls") ?? "",
-    );
-    expect(body?.contains(group)).toBe(true);
+    const dialog = await screen.findByRole("dialog", {
+      name: "Sort and filter",
+    });
+    const group = within(dialog).getByRole("group", { name: "Filters" });
+    expect(toggle.getAttribute("aria-controls")).toBe(dialog.id);
     fireEvent.click(
       within(group).getByRole("button", { name: "Waiting on you" }),
     );
     expect(order()).toEqual(["b"]);
     expect(shown.textContent).toBe("1 of 3 cards");
-    expect(toggle.closest("[data-fold-bar]")?.textContent).toContain("1");
+    expect(within(toggle).getByLabelText("1 on")).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.getByRole("list", { name: "Filters on" }).textContent).toBe(
+      "Waiting on you",
+    );
 
     fireEvent.change(search, { target: { value: "phone" } });
     await waitFor(() =>
@@ -1132,8 +1134,13 @@ describe("KanbanPage finding cards", () => {
     expect((search as HTMLInputElement).value).toBe("");
     expect(order()).toEqual(["a", "c", "b"]);
     expect(shown.textContent).toBe("3 of 3 cards");
+    expect(screen.queryByRole("list", { name: "Filters on" })).toBeNull();
+    fireEvent.click(toggle);
+    const cleared = await screen.findByRole("dialog", {
+      name: "Sort and filter",
+    });
     expect(
-      within(group)
+      within(cleared)
         .getByRole("button", { name: "Waiting on you" })
         .getAttribute("aria-pressed"),
     ).toBe("false");
@@ -1204,8 +1211,10 @@ describe("KanbanPage finding cards", () => {
     expect(
       within(header).queryByRole("button", { name: "New card" }),
     ).toBeNull();
-    // Sort and filters open with it, in the row too.
-    expect(within(header).getByTestId("kanban-sort")).toBeTruthy();
+    expect(
+      within(header).getByRole("button", { name: "Sort and filter" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
     // One search on the board.
     expect(screen.getAllByRole("searchbox")).toHaveLength(1);
   });

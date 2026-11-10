@@ -17,6 +17,7 @@
 //! ultimately becomes one `rmcp::ErrorData`" conversion in exactly one
 //! place.
 
+#[cfg(test)]
 use futures::StreamExt;
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{tool, tool_router};
@@ -277,15 +278,10 @@ impl HyllaServer {
     }
 }
 
-/// Reads the single node `id` AS OF `at` within `scope` — the snapshot-bounded
-/// replacement for [`hylla_storage::Storage::get_node`] (HEAD-only) every
-/// authority-gated read uses so the pin actually bounds the row returned (AC3).
+/// Test oracle for the node stream's scoped temporal projection.
 ///
-/// Why a stream+filter, not an indexed point read: the storage trait exposes NO
-/// id filter on the snapshot-honoring `nodes` stream AND NO snapshot arg on
-/// `get_node`, so the only way to read the row whose window contains a PINNED
-/// snapshot (incl. a historical row a later edit closed) is to drain `nodes`
-/// under the `At` predicate + bound scope and match the id.
+/// This deliberately uses `nodes`, independently of the persisted-row read
+/// used by `node_full`, so tests can detect disagreement between the two.
 ///
 /// STORAGE owns the band rule; this helper carries no band test of its own and
 /// answers exactly what the node read yields for `at`. A committed `At`
@@ -296,6 +292,7 @@ impl HyllaServer {
 /// legacy raw rows storage keeps where it does not. `NodeNotFound` when nothing
 /// matches — a node that does not YET exist at the pin is correctly invisible
 /// (pin-N-cannot-see-N+1).
+#[cfg(test)]
 pub(crate) async fn read_node_at(
     storage: &dyn hylla_storage::Storage,
     scope: &hylla_model::Scope,

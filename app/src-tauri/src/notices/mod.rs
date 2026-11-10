@@ -871,6 +871,47 @@ pub async fn hylla_notices_get(state: State<'_, HyllaState>) -> Result<NoticesVi
     })
 }
 
+#[derive(Debug, Serialize)]
+pub struct NoticeReadSyncView {
+    pub preference: Option<hylla_settings::NoticeReadSync>,
+}
+
+#[tauri::command]
+pub async fn hylla_notice_read_sync_get(
+    state: State<'_, HyllaState>,
+) -> Result<NoticeReadSyncView, String> {
+    Ok(NoticeReadSyncView {
+        preference: state
+            .settings()
+            .notice_read_sync()
+            .await
+            .map_err(|e| e.to_string())?,
+    })
+}
+
+#[tauri::command]
+pub async fn hylla_notice_read_sync_set(
+    app: tauri::AppHandle,
+    state: State<'_, HyllaState>,
+    preference: hylla_settings::NoticeReadSync,
+) -> Result<(), String> {
+    notice_read_sync_set_told(&app, state.settings(), &preference).await
+}
+
+pub(crate) async fn notice_read_sync_set_told<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    settings: &hylla_settings::SettingsDb,
+    preference: &hylla_settings::NoticeReadSync,
+) -> Result<(), String> {
+    settings
+        .notice_read_sync_set(preference)
+        .await
+        .map_err(|e| e.to_string())?;
+    use tauri::Emitter;
+    app.emit(NOTICES_CHANGED_EVENT, ())
+        .map_err(|e| format!("Read sync was saved, but the windows were not told: {e}"))
+}
+
 /// The event every window hears after the choices change, so the main window
 /// re-reads them without a reload.
 pub const NOTICES_CHANGED_EVENT: &str = "hylla:notices-changed";

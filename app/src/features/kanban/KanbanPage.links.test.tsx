@@ -351,6 +351,33 @@ describe("a link in card text", () => {
     ).toHaveLength(0);
   });
 
+  it("keeps a deleted card visible without an action, beside a working live link", async () => {
+    const shown = board();
+    shown.free_cards[0].body += " Read [the deleted card](./ref/deleted).";
+    shown.free_cards[0].links?.push({
+      key: "deleted",
+      target: { kind: "missing", id: GONE("card") },
+    });
+    const here = await openCard("Here", () => shown);
+    unfoldAll(here);
+    const row = within(here).getByRole("list", { name: "Links in this card" });
+    const missing = within(row).getByText("A deleted card").closest("li");
+    if (missing === null) throw new Error("missing card has no row");
+    expect(
+      missing.querySelectorAll("a, button, [role=link], [tabindex]"),
+    ).toHaveLength(0);
+    expect(
+      within(here).queryByRole("link", { name: "the deleted card" }),
+    ).toBeNull();
+    fireEvent.click(within(here).getByText("the deleted card"));
+    fireEvent.click(missing);
+    expect(pendingQuestion()).toBeNull();
+    expect(screen.queryByTestId("kanban-link-missed")).toBeNull();
+    expect(within(row).getByRole("link", { name: "There" })).toBeTruthy();
+    fireEvent.click(within(row).getByRole("link", { name: "There" }));
+    await screen.findByRole("region", { name: "There" });
+  });
+
   it("to a card that comes back to the board drops its notice", async () => {
     let shown = board();
     const asks = await openCard("Asks", () => shown);
