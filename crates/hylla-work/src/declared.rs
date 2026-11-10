@@ -18,7 +18,8 @@ use hylla_ingest::ContentRuntimeError;
 
 use crate::embed::{BoardEmbedder, BoardVectors};
 use crate::search::{
-    BoardQuery, BoardSearch, BoardSearchReport, CardHit, CardState, MixedWeights, SearchMode,
+    BoardListing, BoardQuery, BoardSearch, BoardSearchCounts, BoardSearchReport, CardHit,
+    CardState, MixedWeights, SearchMode,
 };
 use crate::{WorkError, WorkGraph};
 
@@ -50,6 +51,16 @@ pub struct BoardSearchRequest {
     /// The `next_cursor` of the page before.
     #[serde(default)]
     pub cursor: Option<String>,
+    /// The `listing.token` of a queryless answer: reads that listing, at the
+    /// write it pins, whatever was written since.
+    #[serde(default)]
+    pub listing: Option<String>,
+    /// Where in `listing` a range starts.
+    #[serde(default)]
+    pub offset: Option<usize>,
+    /// Totals per column and per state, with no rows.
+    #[serde(default)]
+    pub count_only: bool,
 }
 
 /// One page of a board search, with what this host offers.
@@ -70,6 +81,12 @@ pub struct BoardSearchAnswer {
     /// The modes this host offers now; `keyword` alone while board
     /// embeddings are off.
     pub modes: Vec<SearchMode>,
+    /// The listing a queryless answer belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listing: Option<BoardListing>,
+    /// Totals, for a `count_only` request alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counts: Option<BoardSearchCounts>,
 }
 
 /// Why a board search or a change to its setting was refused.
@@ -235,6 +252,8 @@ impl BoardSearchRefusal {
                 WorkError::EmptyQuery
                     | WorkError::BadSearchCursor { .. }
                     | WorkError::SearchCursorStale { .. }
+                    | WorkError::BoardListingRequest { .. }
+                    | WorkError::ListingPrivacyChanged
                     | WorkError::QueryTooLong { .. }
             ),
             // An unreadable stored setting is the declaration's to fix, as an
@@ -509,6 +528,9 @@ async fn search_board_reading(
             every_word: req.every_word,
             limit,
             after: req.cursor,
+            listing: req.listing,
+            offset: req.offset,
+            count_only: req.count_only,
             withheld,
             agent,
         };
@@ -529,6 +551,8 @@ async fn search_board_reading(
         next_cursor: page.next_cursor,
         filtered: page.report,
         modes,
+        listing: page.listing,
+        counts: page.counts,
     })
 }
 

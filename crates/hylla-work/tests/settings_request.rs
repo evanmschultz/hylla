@@ -836,6 +836,375 @@ async fn board_search_finds_a_decision_ahead_of_the_board_as_decided() {
     );
 }
 
+/// A paged listing reads the stored rows at its pin, so a decision recorded
+/// between two pages cannot move a card across them. It says how many cards
+/// have a decision the rows do not hold yet. A read with no paging still shows
+/// the decision, as every board read does.
+#[tokio::test]
+async fn a_paged_listing_keeps_its_rows_and_counts_decisions_ahead() {
+    let w = world().await;
+    let (card, question) = ask_on_the_board(&w, "paged").await;
+    let asked_in = card.column.clone().expect("on the board");
+    let done = hylla_work::settings_request::decided_column(&w.settings)
+        .await
+        .expect("declared");
+    let read = |asked: serde_json::Value| {
+        let settings = &w.settings;
+        let work = &w.work;
+        async move {
+            let request = serde_json::from_value(asked).expect("request");
+            let answer = hylla_work::search_board_as_declared(work, Some(settings), None, request)
+                .await
+                .expect("search");
+            serde_json::to_value(answer).expect("wire")
+        }
+    };
+    let first = read(serde_json::json!({"limit": 1})).await;
+    assert_eq!(first["filtered"]["decisions_ahead"], 0);
+    let listing = first["listing"]["token"].clone();
+
+    let changes = match &question.settings_approval {
+        Some(SettingsApproval::Request { changes, .. }) => changes.clone(),
+        other => panic!("not a request: {other:?}"),
+    };
+    w.settings
+        .settings_request_decide(question.id.as_str(), SettingsDecision::Approve, &changes)
+        .await
+        .expect("record only");
+
+    for paged in [
+        serde_json::json!({"limit": 1}),
+        serde_json::json!({"listing": listing, "offset": 0, "limit": 1}),
+    ] {
+        let page = read(paged).await;
+        assert_eq!(page["cards"][0]["column"], asked_in.as_str());
+        assert_eq!(page["filtered"]["decisions_ahead"], 1);
+    }
+
+    let unpaged = read(serde_json::json!({})).await;
+    assert_eq!(unpaged["cards"][0]["column"], done.as_str());
+    assert_eq!(unpaged["filtered"]["decisions_ahead"], 0);
+
+    // These answers show a decision a listing's stored rows do not hold, so
+    // neither names one; a limit starts one that counts the decision instead.
+    assert!(unpaged["listing"].is_null(), "{unpaged}");
+    let counted = read(serde_json::json!({"count_only": true})).await;
+    assert!(counted["listing"].is_null(), "{counted}");
+    let started = read(serde_json::json!({"limit": 1})).await;
+    assert!(started["listing"]["token"].is_string(), "{started}");
+}
+
+/// A decided request moves to the decided column. Where that column is private
+/// to the reader, a paged read hides the card as every other read does, though
+/// its stored row is elsewhere: it keeps its position and counts as withheld.
+#[tokio::test]
+async fn a_decision_into_a_private_column_hides_the_card_on_a_paged_read() {
+    let w = world().await;
+    let (card, question) = ask_on_the_board(&w, "private").await;
+    let done = hylla_work::settings_request::decided_column(&w.settings)
+        .await
+        .expect("declared");
+    let private: std::collections::BTreeSet<String> = [done].into_iter().collect();
+    let read = |asked: serde_json::Value| {
+        let (settings, work, private) = (&w.settings, &w.work, private.clone());
+        async move {
+            let request = serde_json::from_value(asked).expect("request");
+            let answer =
+                hylla_work::search_board_withholding(work, Some(settings), None, request, private)
+                    .await
+                    .expect("search");
+            serde_json::to_value(answer).expect("wire")
+        }
+    };
+    let shown = |answer: &serde_json::Value| {
+        answer["cards"]
+            .as_array()
+            .expect("cards")
+            .iter()
+            .any(|row| row["id"] == card.id.as_str())
+    };
+    let first = read(serde_json::json!({"limit": 50})).await;
+    assert!(shown(&first), "before the decision: {first}");
+    let listing = first["listing"]["token"].clone();
+    let positions = first["listing"]["positions"].clone();
+    let matched = first["matched"].as_u64().expect("matched");
+
+    let changes = match &question.settings_approval {
+        Some(SettingsApproval::Request { changes, .. }) => changes.clone(),
+        other => panic!("not a request: {other:?}"),
+    };
+    w.settings
+        .settings_request_decide(question.id.as_str(), SettingsDecision::Approve, &changes)
+        .await
+        .expect("record only");
+
+    for paged in [
+        serde_json::json!({"limit": 50}),
+        serde_json::json!({"listing": listing}),
+    ] {
+        let page = read(paged.clone()).await;
+        assert!(!shown(&page), "{paged}: {page}");
+        assert_eq!(page["filtered"]["withheld"], 1, "{paged}: {page}");
+        assert_eq!(page["matched"], matched - 1, "{paged}: {page}");
+        assert_eq!(page["listing"]["positions"], positions, "{paged}: {page}");
+    }
+    let unpaged = read(serde_json::json!({})).await;
+    assert!(!shown(&unpaged), "{unpaged}");
+}
+
+/// A card a recorded decision takes private and that is then deleted, before its answer
+/// lands, stays withheld from a listing pinned before: the delete closes the request, and
+/// gives the reader back nothing the decision took. A request made after the pin counts,
+/// and so does one with a later version of the card between it and the delete. A card with
+/// no decision ahead when it went keeps its old row.
+#[tokio::test]
+async fn a_decided_card_deleted_before_its_answer_lands_stays_withheld() {
+    let w = world().await;
+    let done = hylla_work::settings_request::decided_column(&w.settings)
+        .await
+        .expect("declared");
+    let private: std::collections::BTreeSet<String> = [done].into_iter().collect();
+    let read = |asked: serde_json::Value| {
+        let (settings, work, private) = (&w.settings, &w.work, private.clone());
+        async move {
+            let request = serde_json::from_value(asked).expect("request");
+            let answer =
+                hylla_work::search_board_withholding(work, Some(settings), None, request, private)
+                    .await
+                    .expect("search");
+            serde_json::to_value(answer).expect("wire")
+        }
+    };
+    let held = &w.settings;
+    let record = |question: WorkNode| async move {
+        let changes = match &question.settings_approval {
+            Some(SettingsApproval::Request { changes, .. }) => changes.clone(),
+            other => panic!("not a request: {other:?}"),
+        };
+        held.settings_request_decide(question.id.as_str(), SettingsDecision::Approve, &changes)
+            .await
+            .expect("record only");
+    };
+    let board = hylla_work::Board::new(&w.work, &w.settings);
+    let developer = who("developer");
+
+    let (moved, moved_ask) = ask_on_the_board(&w, "moved").await;
+    let (landed, landed_ask) = ask_on_the_board(&w, "landed").await;
+    let (undecided, _) = ask_on_the_board(&w, "undecided").await;
+    let columns = hylla_work::board_columns(&w.settings)
+        .await
+        .expect("columns");
+    let later = w
+        .work
+        .create_card(
+            NewCard {
+                key: "card-later".to_owned(),
+                author: who("orch"),
+                title: "Asked after the pin".to_owned(),
+                column: "ready".to_owned(),
+                body: "b".to_owned(),
+                to: Vec::new(),
+            },
+            &columns.declared().expect("declared"),
+        )
+        .await
+        .expect("card");
+
+    let first = read(serde_json::json!({"limit": 50})).await;
+    let listing = first["listing"]["token"].clone();
+    let shown = |page: &serde_json::Value, card: &WorkNode| {
+        page["cards"]
+            .as_array()
+            .expect("cards")
+            .iter()
+            .any(|row| row["id"] == card.id.as_str())
+    };
+    for card in [&moved, &landed, &undecided, &later] {
+        assert!(shown(&first, card), "at the pin: {first}");
+    }
+
+    // Decided, then a later version of the card, then gone.
+    record(moved_ask).await;
+    let moved = board
+        .place(&moved, &developer, "ready", None)
+        .await
+        .expect("a later version");
+    w.work.delete_card(&moved).await.expect("delete");
+
+    // Asked and decided after the pin, with the delete in the very next write.
+    let changes = asked_change(&w.settings, "probe.later", serde_json::json!(true)).await;
+    let later_ask = w
+        .work
+        .ask_settings(
+            &later.id,
+            NewQuestion {
+                key: "later".to_owned(),
+                author: who("orch"),
+                title: "Approve changing Probe?".to_owned(),
+                body: "One setting.".to_owned(),
+                refs: Vec::new(),
+                to: Vec::new(),
+                terminal: None,
+            },
+            AskedChange {
+                reason: None,
+                calls: Vec::new(),
+                changes,
+            },
+            &w.limits,
+        )
+        .await
+        .expect("ask");
+    record(later_ask).await;
+    let later_now = w.work.node(&later.id).await.expect("card");
+    w.work.delete_card(&later_now).await.expect("delete");
+
+    // Its answer landed and the person took it back out: nothing is ahead when it goes,
+    // so that decision's row revives no request.
+    decide(
+        &w.work,
+        &w.settings,
+        &landed_ask.id,
+        &developer,
+        SettingsDecision::Approve,
+        vec!["orchestrator".to_owned()],
+    )
+    .await
+    .expect("approve");
+    let landed_now = w.work.node(&landed.id).await.expect("card");
+    let landed_back = board
+        .place(&landed_now, &developer, "ready", None)
+        .await
+        .expect("back out");
+    w.work.delete_card(&landed_back).await.expect("delete");
+
+    // No decision at all.
+    let undecided_now = w.work.node(&undecided.id).await.expect("card");
+    w.work.delete_card(&undecided_now).await.expect("delete");
+
+    let page = read(serde_json::json!({"listing": listing})).await;
+    assert!(!shown(&page, &moved), "a later version between: {page}");
+    assert!(!shown(&page, &later), "asked after the pin: {page}");
+    assert!(shown(&page, &landed), "nothing was ahead: {page}");
+    assert!(shown(&page, &undecided), "the control: {page}");
+    assert_eq!(page["filtered"]["withheld"], 2, "{page}");
+    assert_eq!(
+        page["listing"]["positions"], first["listing"]["positions"],
+        "{page}"
+    );
+
+    let fresh = read(serde_json::json!({"limit": 50})).await;
+    for card in [&moved, &later, &landed, &undecided] {
+        assert!(
+            !shown(&fresh, card),
+            "a new read shows no deleted card: {fresh}"
+        );
+    }
+}
+
+/// `decisions_ahead` says how many of this listing's cards hold a decision. A count
+/// of cards the filters left out misleads, and one of a card in a private column
+/// tells a reader that card holds a decision at all.
+#[tokio::test]
+async fn decisions_ahead_counts_only_cards_this_listing_holds() {
+    let w = world().await;
+    let (card, question) = ask_on_the_board(&w, "counted").await;
+    let asked_in = card.column.clone().expect("on the board");
+    let done = hylla_work::settings_request::decided_column(&w.settings)
+        .await
+        .expect("declared");
+    let read = |asked: serde_json::Value, private: &[&str]| {
+        let (settings, work) = (&w.settings, &w.work);
+        let private: std::collections::BTreeSet<String> =
+            private.iter().map(|c| (*c).to_owned()).collect();
+        async move {
+            let request = serde_json::from_value(asked).expect("request");
+            let answer =
+                hylla_work::search_board_withholding(work, Some(settings), None, request, private)
+                    .await
+                    .expect("search");
+            serde_json::to_value(answer).expect("wire")
+        }
+    };
+    let changes = match &question.settings_approval {
+        Some(SettingsApproval::Request { changes, .. }) => changes.clone(),
+        other => panic!("not a request: {other:?}"),
+    };
+    w.settings
+        .settings_request_decide(question.id.as_str(), SettingsDecision::Approve, &changes)
+        .await
+        .expect("record only");
+
+    let holds = read(serde_json::json!({"limit": 50}), &[]).await;
+    assert_eq!(holds["filtered"]["decisions_ahead"], 1, "{holds}");
+
+    let other_column = read(
+        serde_json::json!({"limit": 50, "columns": ["no-such-column"]}),
+        &[],
+    )
+    .await;
+    assert_eq!(
+        other_column["filtered"]["decisions_ahead"], 0,
+        "left out by columns: {other_column}"
+    );
+    let other_state = read(
+        serde_json::json!({"limit": 50, "states": ["archived"]}),
+        &[],
+    )
+    .await;
+    assert_eq!(
+        other_state["filtered"]["decisions_ahead"], 0,
+        "left out by states: {other_state}"
+    );
+    let private_at_the_pin = read(serde_json::json!({"limit": 50}), &[asked_in.as_str()]).await;
+    assert_eq!(
+        private_at_the_pin["filtered"]["decisions_ahead"], 0,
+        "in a private column: {private_at_the_pin}"
+    );
+    let goes_private = read(serde_json::json!({"limit": 50}), &[done.as_str()]).await;
+    assert_eq!(
+        goes_private["filtered"]["decisions_ahead"], 0,
+        "the decision takes it private: {goes_private}"
+    );
+    assert_eq!(goes_private["filtered"]["withheld"], 1, "{goes_private}");
+}
+
+/// A decision whose answer has landed since the pin is not ahead of anything:
+/// the count reads the board as it is, though the rows stay the pin's.
+#[tokio::test]
+async fn a_landed_answer_is_not_counted_as_a_decision_ahead() {
+    let w = world().await;
+    let (_card, question) = ask_on_the_board(&w, "landed").await;
+    let read = |asked: serde_json::Value| {
+        let (settings, work) = (&w.settings, &w.work);
+        async move {
+            let request = serde_json::from_value(asked).expect("request");
+            let answer = hylla_work::search_board_as_declared(work, Some(settings), None, request)
+                .await
+                .expect("search");
+            serde_json::to_value(answer).expect("wire")
+        }
+    };
+    let first = read(serde_json::json!({"limit": 1})).await;
+    let listing = first["listing"]["token"].clone();
+
+    decide(
+        &w.work,
+        &w.settings,
+        &question.id,
+        &who("developer"),
+        SettingsDecision::Approve,
+        vec!["orchestrator".to_owned()],
+    )
+    .await
+    .expect("approve");
+
+    let page = read(serde_json::json!({"listing": listing, "limit": 1})).await;
+    assert_eq!(page["at_seq"], first["at_seq"]);
+    assert_eq!(page["cards"], first["cards"], "the pin's rows");
+    assert_eq!(page["filtered"]["decisions_ahead"], 0);
+}
+
 /// A request's card as the MCP gate puts it: in the board's first column
 /// that asks the person, placed in that column's order.
 async fn ask_on_the_board(w: &World, key: &str) -> (WorkNode, WorkNode) {
@@ -1957,6 +2326,86 @@ async fn decision_ahead_reports_corrupt_recipient_removal_history() {
             .to,
         vec!["orch".to_owned(), "planner".to_owned()]
     );
+}
+
+/// Asked about one card, the read opens no decision on another, so damage there stops
+/// nothing. Asked about the damaged card it fails loud, and so does the whole read.
+#[tokio::test]
+async fn a_read_on_one_card_opens_no_decision_on_another() {
+    use hylla_work::settings_request::{DECIDED_EVENT, DecisionsAhead, record};
+    use std::collections::BTreeSet;
+
+    let w = world().await;
+    let (healthy, healthy_question) = ask_on_the_board(&w, "healthy").await;
+    let (damaged, damaged_question) = ask_on_the_board(&w, "damaged").await;
+    let (undecided, _) = ask_on_the_board(&w, "undecided").await;
+    for question in [&healthy_question, &damaged_question] {
+        record(
+            &w.work,
+            &w.settings,
+            &question.id,
+            &who("developer"),
+            SettingsDecision::Deny { comment: None },
+            None,
+        )
+        .await
+        .expect("recorded");
+    }
+    let head = w.work.head().await.expect("head");
+    let on = |card: &WorkNode| BTreeSet::from([card.id.clone()]);
+
+    let only_healthy = DecisionsAhead::read_on_cards(&w.work, &head, &w.settings, &on(&healthy))
+        .await
+        .expect("a healthy decision");
+    assert!(only_healthy.on_question(&healthy_question.id).is_some());
+    assert!(only_healthy.on_question(&damaged_question.id).is_none());
+    assert!(only_healthy.column.is_some(), "a decision is ahead");
+
+    assert_eq!(
+        hylla_test_support::sqlite_fault::damage_with(
+            &w._dir.path().join("settings.db"),
+            &format!(
+                "UPDATE settings_decisions SET recipients = '[1]' WHERE request = '{}'",
+                damaged_question.id
+            ),
+        ),
+        1,
+        "one decision to damage"
+    );
+    DecisionsAhead::read_on_cards(&w.work, &head, &w.settings, &on(&healthy))
+        .await
+        .expect("the damage is on another card");
+    let refused = DecisionsAhead::read_on_cards(&w.work, &head, &w.settings, &on(&damaged)).await;
+    assert!(
+        matches!(&refused, Err(WorkError::SettingsDecision(_))),
+        "{refused:?}"
+    );
+    let whole = DecisionsAhead::read(&w.work, &head, &w.settings).await;
+    assert!(
+        matches!(&whole, Err(WorkError::SettingsDecision(_))),
+        "the control: the whole read opens it: {whole:?}"
+    );
+
+    let event = w
+        .settings
+        .vocab_event_get(DECIDED_EVENT)
+        .await
+        .expect("read")
+        .expect("seeded");
+    w.settings
+        .vocab_event_declare(&event.name, &event.scope, None)
+        .await
+        .expect("undeclare its column");
+    let nowhere = DecisionsAhead::read_on_cards(&w.work, &head, &w.settings, &on(&healthy)).await;
+    assert!(
+        matches!(&nowhere, Err(WorkError::NoDecidedColumn { .. })),
+        "{nowhere:?}"
+    );
+    let no_decision = DecisionsAhead::read_on_cards(&w.work, &head, &w.settings, &on(&undecided))
+        .await
+        .expect("a card with no decision needs no column");
+    assert!(no_decision.is_empty());
+    assert!(no_decision.column.is_none());
 }
 
 /// A default removed from the card must not receive the decision's answer.

@@ -7,7 +7,7 @@
 //! Nextest runs each test in a process of its own, which is what makes the count this
 //! tool's. Under `cargo test` the test refuses, because the count would be every test's.
 
-use super::big_board;
+pub(in crate::tools) use super::big_board;
 
 use std::sync::Arc;
 

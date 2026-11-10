@@ -2,7 +2,9 @@
 //! of them match words, meaning, or both, answered by one call.
 //!
 //! The board is read at one pinned write, so every filter, every match and
-//! every page sees the same board. A search with no query, or with whole
+//! every page sees the same board. A queryless search with a page size or a
+//! listing token reads a range of a listing: one place row per card, then
+//! only the rows of the cards that range returns. A search with whole
 //! keywords alone, and no filter on Waiting, reads every card's compact facts
 //! and then only the threads of the cards it matches or returns: its cost
 //! follows its answer, not the board. Every other search reads the whole board
@@ -43,6 +45,7 @@ use hylla_model::{
 };
 use hylla_search::Normalized;
 use hylla_settings::SettingsDb;
+use hylla_storage::WorkCardPlace;
 use serde::{Deserialize, Serialize};
 
 use crate::settings_request::DecisionsAhead;
@@ -170,6 +173,12 @@ pub struct BoardSearch {
     pub limit: Option<NonZeroUsize>,
     /// The `next_cursor` of the page before.
     pub after: Option<String>,
+    /// The token of a queryless listing to read, at the write it pins.
+    pub listing: Option<String>,
+    /// Where in `listing` a range starts, so agents can split one listing.
+    pub offset: Option<usize>,
+    /// Totals per column and per state, with no rows.
+    pub count_only: bool,
     /// Columns whose cards this search never reads: the person's own, when an
     /// agent searches (DL-574 item 3). Their cards are neither returned nor
     /// counted.
@@ -260,6 +269,9 @@ pub struct CardHit {
     pub score: Option<f64>,
     /// Why it matched, best first.
     pub reasons: Vec<MatchReason>,
+    /// The latest write to the card or its thread, as a write count.
+    #[serde(default)]
+    pub updated_seq: i64,
 }
 
 /// What the search left out, and why, so nothing is cut silently.
@@ -314,10 +326,44 @@ pub struct BoardSearchReport {
     /// Keyword index hits read, across every page drained.
     #[serde(default)]
     pub keyword_hits_read: usize,
+    /// Node payloads decoded at the pinned write: the search's own cost,
+    /// beside `board_rows_read`.
+    #[serde(default)]
+    pub board_nodes_decoded: usize,
+    /// Cards in a private column now, or once a decision lands, that were not
+    /// at the listing's pin: on this page, or in all of a `count_only` listing.
+    /// Each keeps its position.
+    #[serde(default)]
+    pub withheld: usize,
+    /// Cards this listing holds, and this reader sees, with a settings decision
+    /// `work.db` does not hold yet, which a paged read does not lay over its rows.
+    /// A card outside the filters or gone private is not counted here.
+    #[serde(default)]
+    pub decisions_ahead: usize,
     /// Commit completed after admission within the budget. The committed
     /// result remains authoritative; this is the overrun in milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub publication_overrun_ms: Option<u128>,
+}
+
+/// Totals after the filters and any query, before paging.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardSearchCounts {
+    /// Cards per column; a card on no column is under the empty name.
+    pub columns: BTreeMap<String, usize>,
+    /// Cards per state. A card is in every state that holds for it, so these
+    /// overlap and need not add up to `matched`.
+    pub states: BTreeMap<CardState, usize>,
+}
+
+/// A queryless listing, which others can read by range while the board changes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardListing {
+    /// Names this listing: its write, its filters and the private columns it
+    /// was made under.
+    pub token: String,
+    /// The positions a range can read, withheld cards included.
+    pub positions: usize,
 }
 
 /// One page of a board search.
@@ -335,6 +381,12 @@ pub struct BoardSearchPage {
     pub next_cursor: Option<String>,
     /// What was left out and why.
     pub report: BoardSearchReport,
+    /// The listing this page belongs to; `None` for a ranked query, and for
+    /// a page showing a decision `work.db` does not hold yet, whose rows no
+    /// listing could read again.
+    pub listing: Option<BoardListing>,
+    /// Totals, for a `count_only` search alone.
+    pub counts: Option<BoardSearchCounts>,
 }
 
 /// One absolute budget shared by setup, ranking and publication admission.
@@ -404,6 +456,7 @@ fn within(deadline: Option<SearchDeadline>) -> Result<(), WorkError> {
 }
 
 const CURSOR_PREFIX: &str = "board-search";
+const LISTING_PREFIX: &str = "board-listing";
 
 /// The kinds of row that hold card text: the only rows a keyword hit can be a
 /// piece of. The index also holds receipts and every other work row, and its
@@ -665,12 +718,14 @@ fn page_end(limit: Option<NonZeroUsize>, offset: usize, matched: usize) -> usize
     limit.map_or(matched, |l| offset.saturating_add(l.get()).min(matched))
 }
 
-/// One page of `matched` cards, `cards` its cards, ending at `end`.
+/// One page of `matched` cards, `cards` its cards, ending at `end`. A ranked
+/// page belongs to no listing and carries no totals.
 fn page_of(
     at: Snapshot,
     cards: Vec<CardHit>,
     matched: usize,
     end: usize,
+    binding: &Binding,
     report: BoardSearchReport,
 ) -> BoardSearchPage {
     let truncated = end < matched;
@@ -679,29 +734,148 @@ fn page_of(
         cards,
         matched,
         truncated,
-        next_cursor: truncated.then(|| cursor(at, end)),
+        next_cursor: truncated.then(|| cursor(at, end, binding)),
         report,
+        listing: None,
+        counts: None,
     }
 }
 
-fn cursor(at: Snapshot, offset: usize) -> String {
-    format!("{CURSOR_PREFIX}:{}:{offset}", at.value())
+/// What a cursor or listing token must match to be read: the request it came
+/// from and the private columns it was made under, held apart so a change to
+/// those columns can be refused as what it is. Digests, so a token carries no
+/// query text and no path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Binding {
+    request: String,
+    private: String,
 }
 
-fn parse_cursor(raw: &str) -> Result<(i64, usize), WorkError> {
+fn digest(parts: &[&str]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for part in parts {
+        hash.update(part.len().to_be_bytes());
+        hash.update(part.as_bytes());
+    }
+    hash.finalize()
+        .iter()
+        .take(16)
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+impl Binding {
+    fn of(req: &BoardSearch, artifact: &ArtifactRef, path: Option<&camino::Utf8Path>) -> Self {
+        let mode = req.query.as_ref().map(|query| match query {
+            BoardQuery::Keyword(_) => SearchMode::Keyword,
+            BoardQuery::Vector(_) => SearchMode::Vector,
+            BoardQuery::Mixed { .. } => SearchMode::Mixed,
+        });
+        Self {
+            request: digest(&[
+                &artifact.to_string(),
+                path.map_or("", camino::Utf8Path::as_str),
+                &format!("{:?}", req.columns),
+                &format!("{:?}", req.states),
+                mode.map_or("", SearchMode::as_str),
+                req.query.as_ref().map_or("", BoardQuery::text),
+                if req.every_word { "every" } else { "any" },
+            ]),
+            private: digest(&[&format!("{:?}", req.withheld)]),
+        }
+    }
+}
+
+fn cursor(at: Snapshot, offset: usize, binding: &Binding) -> String {
+    format!(
+        "{CURSOR_PREFIX}:{}:{offset}:{}:{}",
+        at.value(),
+        binding.request,
+        binding.private
+    )
+}
+
+fn listing_token(at: Snapshot, binding: &Binding) -> String {
+    format!(
+        "{LISTING_PREFIX}:{}:{}:{}",
+        at.value(),
+        binding.request,
+        binding.private
+    )
+}
+
+/// A write a cursor or listing token pins, and where in it to read.
+#[derive(Debug, PartialEq, Eq)]
+struct Pin {
+    at: Snapshot,
+    offset: usize,
+    binding: Binding,
+}
+
+fn pinned_at(raw: &str, at: &str) -> Result<Snapshot, WorkError> {
     let bad = || WorkError::BadSearchCursor {
         cursor: raw.to_owned(),
     };
-    let mut parts = raw.split(':');
-    let (Some(CURSOR_PREFIX), Some(at), Some(offset), None) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
-    else {
+    let at: i64 = at.parse().map_err(|_| bad())?;
+    if at < 0 || at % Snapshot::SCALE != 0 {
         return Err(bad());
+    }
+    Ok(Snapshot::new(at))
+}
+
+fn parse_cursor(raw: &str) -> Result<Pin, WorkError> {
+    let parts: Vec<&str> = raw.split(':').collect();
+    let [CURSOR_PREFIX, at, offset, request, private] = parts[..] else {
+        return Err(WorkError::BadSearchCursor {
+            cursor: raw.to_owned(),
+        });
     };
-    Ok((
-        at.parse().map_err(|_| bad())?,
-        offset.parse().map_err(|_| bad())?,
-    ))
+    Ok(Pin {
+        at: pinned_at(raw, at)?,
+        offset: offset.parse().map_err(|_| WorkError::BadSearchCursor {
+            cursor: raw.to_owned(),
+        })?,
+        binding: Binding {
+            request: request.to_owned(),
+            private: private.to_owned(),
+        },
+    })
+}
+
+fn parse_listing(raw: &str, offset: Option<usize>) -> Result<Pin, WorkError> {
+    let parts: Vec<&str> = raw.split(':').collect();
+    let [LISTING_PREFIX, at, request, private] = parts[..] else {
+        return Err(WorkError::BadSearchCursor {
+            cursor: raw.to_owned(),
+        });
+    };
+    Ok(Pin {
+        at: pinned_at(raw, at)?,
+        offset: offset.unwrap_or(0),
+        binding: Binding {
+            request: request.to_owned(),
+            private: private.to_owned(),
+        },
+    })
+}
+
+/// Refuses paging parts that cannot mean anything together.
+fn check_paging(req: &BoardSearch) -> Result<(), WorkError> {
+    let refuse = |reason| Err(WorkError::BoardListingRequest { reason });
+    if req.offset.is_some() && req.listing.is_none() {
+        return refuse("offset reads a range of a listing, so it needs listing");
+    }
+    if req.listing.is_some() && req.query.is_some() {
+        return refuse("a listing holds no query; a ranked search pages by cursor");
+    }
+    if req.listing.is_some() && req.after.is_some() {
+        return refuse("give listing or cursor, not both");
+    }
+    if req.count_only && (req.limit.is_some() || req.offset.is_some() || req.after.is_some()) {
+        return refuse("count_only returns no rows, so it takes no limit, offset or cursor");
+    }
+    Ok(())
 }
 
 /// Fails on a hit from outside `artifact`: every leg reads this board's scope
@@ -855,6 +1029,7 @@ struct Card {
     title: Option<String>,
     column: Option<String>,
     states: Vec<CardState>,
+    updated_seq: i64,
     kept: bool,
 }
 
@@ -928,94 +1103,89 @@ impl Board {
             }
             let idx = board.cards.len();
             let key = head.key(&id)?.to_owned();
-            let own = match kind {
-                CardKind::Board => Piece {
-                    card: idx,
-                    fields: vec![
-                        (MatchField::Title, node.title.clone().unwrap_or_default()),
-                        (MatchField::Body, node.body.clone()),
-                    ],
-                    embed: Some(joined(node.title.as_deref(), &node.body)),
-                    vector_field: MatchField::Body,
-                    hides_names: false,
-                },
-                CardKind::RunStep => Piece {
-                    card: idx,
-                    fields: vec![(MatchField::StepKey, key.clone())],
-                    embed: None,
-                    vector_field: MatchField::StepKey,
-                    hides_names: false,
-                },
-            };
-            let mut waiting = false;
-            let mut thread = vec![(id.clone(), own)];
-            let mut holders = vec![id.clone()];
-            for from in head.sources_into(&id, WorkEdgeKind::On) {
-                // One card's thread can hold most of the board.
-                within(deadline)?;
-                let on = head.node(&from)?;
-                let field = match on.kind {
-                    WorkNodeKind::Comment => MatchField::Comment,
-                    WorkNodeKind::Outcome => MatchField::Outcome,
-                    WorkNodeKind::Question => MatchField::Question,
-                    other => {
-                        return Err(WorkError::Corrupt {
-                            id: on.id,
-                            reason: format!("{other:?} node is `on` a card"),
-                        });
-                    }
-                };
-                if on.kind == WorkNodeKind::Question {
-                    let answers = head.sources_into(&from, WorkEdgeKind::Answers);
-                    waiting |= answers.is_empty() && ahead.on_question(&from).is_none();
-                    for answer in answers {
-                        let node = head.node(&answer)?;
-                        holders.push(answer.clone());
-                        thread.push((answer, text_piece(idx, MatchField::Answer, &node)));
-                    }
-                    // Card search-question-text-from-private-ask-2026-11-06:
-                    // the stored words may be from the card's private era,
-                    // and the card's current words are its own piece already.
-                    if req.agent && head.is_automatic_question(&from, &id)? {
-                        holders.push(from.clone());
-                        board.hidden.insert(from);
-                        continue;
-                    }
-                }
-                holders.push(from.clone());
-                thread.push((from, text_piece(idx, field, &on)));
-            }
-            for holder in holders {
-                within(deadline)?;
-                for file in head.attachments_of(&holder)? {
-                    thread.push((
-                        file.id.clone(),
-                        Piece {
-                            card: idx,
-                            fields: vec![(MatchField::Attachment, file.body.clone())],
-                            embed: None,
-                            vector_field: MatchField::Attachment,
-                            hides_names: false,
-                        },
-                    ));
-                }
-            }
-            board.pieces.extend(thread);
-
-            let mut states = vec![if node.archived {
-                CardState::Archived
+            // A listing matches no text, so its cost stays with its cards,
+            // whatever threads hang under them.
+            let waiting = if req.query.is_none() {
+                waiting_without_text(head, &id, ahead)?
             } else {
-                CardState::Active
-            }];
-            if waiting {
-                states.push(CardState::Waiting);
-            }
-            states.sort();
-            let kept = if req
-                .columns
-                .as_ref()
-                .is_some_and(|keep| !column.as_ref().is_some_and(|c| keep.contains(c)))
-            {
+                let own = match kind {
+                    CardKind::Board => Piece {
+                        card: idx,
+                        fields: vec![
+                            (MatchField::Title, node.title.clone().unwrap_or_default()),
+                            (MatchField::Body, node.body.clone()),
+                        ],
+                        embed: Some(joined(node.title.as_deref(), &node.body)),
+                        vector_field: MatchField::Body,
+                        hides_names: false,
+                    },
+                    CardKind::RunStep => Piece {
+                        card: idx,
+                        fields: vec![(MatchField::StepKey, key.clone())],
+                        embed: None,
+                        vector_field: MatchField::StepKey,
+                        hides_names: false,
+                    },
+                };
+                let mut waiting = false;
+                let mut thread = vec![(id.clone(), own)];
+                let mut holders = vec![id.clone()];
+                for from in head.sources_into(&id, WorkEdgeKind::On) {
+                    // One card's thread can hold most of the board.
+                    within(deadline)?;
+                    let on = head.node(&from)?;
+                    let field = match on.kind {
+                        WorkNodeKind::Comment => MatchField::Comment,
+                        WorkNodeKind::Outcome => MatchField::Outcome,
+                        WorkNodeKind::Question => MatchField::Question,
+                        other => {
+                            return Err(WorkError::Corrupt {
+                                id: on.id,
+                                reason: format!("{other:?} node is `on` a card"),
+                            });
+                        }
+                    };
+                    if on.kind == WorkNodeKind::Question {
+                        let answers = head.sources_into(&from, WorkEdgeKind::Answers);
+                        waiting |= answers.is_empty() && ahead.on_question(&from).is_none();
+                        for answer in answers {
+                            let node = head.node(&answer)?;
+                            holders.push(answer.clone());
+                            thread.push((answer, text_piece(idx, MatchField::Answer, &node)));
+                        }
+                        // Card search-question-text-from-private-ask-2026-11-06:
+                        // the stored words may be from the card's private era,
+                        // and the card's current words are its own piece already.
+                        if req.agent && head.is_automatic_question(&from, &id)? {
+                            holders.push(from.clone());
+                            board.hidden.insert(from);
+                            continue;
+                        }
+                    }
+                    holders.push(from.clone());
+                    thread.push((from, text_piece(idx, field, &on)));
+                }
+                for holder in holders {
+                    within(deadline)?;
+                    for file in head.attachments_of(&holder)? {
+                        thread.push((
+                            file.id.clone(),
+                            Piece {
+                                card: idx,
+                                fields: vec![(MatchField::Attachment, file.body.clone())],
+                                embed: None,
+                                vector_field: MatchField::Attachment,
+                                hides_names: false,
+                            },
+                        ));
+                    }
+                }
+                board.pieces.extend(thread);
+                waiting
+            };
+
+            let states = card_states(node.archived, waiting);
+            let kept = if left_by_columns(req, column.as_ref()) {
                 report.not_in_columns += 1;
                 false
             } else if req
@@ -1028,6 +1198,7 @@ impl Board {
             } else {
                 true
             };
+            let updated_seq = head.thread_latest(&id)?.value() / Snapshot::SCALE;
             board.cards.push(Card {
                 id,
                 key,
@@ -1035,6 +1206,7 @@ impl Board {
                 title: node.title,
                 column,
                 states,
+                updated_seq,
                 kept,
             });
         }
@@ -1067,6 +1239,72 @@ impl Board {
         }
         Ok(())
     }
+}
+
+/// Whether `req`'s `columns` filter leaves out a card in `column`.
+fn left_by_columns(req: &BoardSearch, column: Option<&String>) -> bool {
+    req.columns
+        .as_ref()
+        .is_some_and(|keep| !column.is_some_and(|c| keep.contains(c)))
+}
+
+/// The column a card's place holds it in: its own, or a run's card's.
+fn listed_column(place: &WorkCardPlace) -> Option<&String> {
+    place.column.as_ref().or(place.step_column.as_ref())
+}
+
+/// Every state a card is in, in order.
+fn card_states(archived: bool, waiting: bool) -> Vec<CardState> {
+    let mut states = vec![if archived {
+        CardState::Archived
+    } else {
+        CardState::Active
+    }];
+    if waiting {
+        states.push(CardState::Waiting);
+    }
+    states.sort();
+    states
+}
+
+/// Totals per column and per state. A card on no column is under the empty name.
+fn count_rows<'a>(
+    rows: impl Iterator<Item = (Option<&'a String>, &'a Vec<CardState>)>,
+) -> BoardSearchCounts {
+    let mut counts = BoardSearchCounts::default();
+    for (column, states) in rows {
+        *counts
+            .columns
+            .entry(column.cloned().unwrap_or_default())
+            .or_default() += 1;
+        for state in states {
+            *counts.states.entry(*state).or_default() += 1;
+        }
+    }
+    counts
+}
+
+/// Whether card `id` carries a question nobody has answered, read from row
+/// kinds and edges alone.
+fn waiting_without_text(
+    head: &WorkHead,
+    id: &NodeId,
+    ahead: &DecisionsAhead,
+) -> Result<bool, WorkError> {
+    let mut waiting = false;
+    for from in head.sources_into(id, WorkEdgeKind::On) {
+        let kind = head.row_of(&from)?.core.kind.as_str();
+        if kind == WorkNodeKind::Question.as_str() {
+            waiting |= head.sources_into(&from, WorkEdgeKind::Answers).is_empty()
+                && ahead.on_question(&from).is_none();
+        } else if kind != WorkNodeKind::Comment.as_str() && kind != WorkNodeKind::Outcome.as_str() {
+            return Err(WorkError::Corrupt {
+                id: from,
+                reason: format!("{kind} node is `on` a card"),
+            });
+        }
+    }
+    Ok(waiting)
 }
 
 fn text_piece(card: usize, field: MatchField, node: &WorkNode) -> Piece {
@@ -1173,10 +1411,23 @@ impl WorkGraph {
         settings: Option<&SettingsDb>,
         deadline: Option<SearchDeadline>,
     ) -> Result<BoardSearchPage, WorkError> {
-        let offset = match &req.after {
-            Some(raw) => Some(parse_cursor(raw)?),
-            None => None,
+        check_paging(req)?;
+        let binding = Binding::of(req, &self.artifact, self.path.as_deref());
+        let (given, pin) = match (&req.after, &req.listing) {
+            (Some(raw), _) => (Some(raw), Some(parse_cursor(raw)?)),
+            (None, Some(raw)) => (Some(raw), Some(parse_listing(raw, req.offset)?)),
+            (None, None) => (None, None),
         };
+        if let (Some(raw), Some(pin)) = (given, &pin) {
+            if pin.binding.request != binding.request {
+                return Err(WorkError::BadSearchCursor {
+                    cursor: raw.clone(),
+                });
+            }
+            if pin.binding.private != binding.private {
+                return Err(WorkError::ListingPrivacyChanged);
+            }
+        }
         if let Some(query) = &req.query {
             if words(query.text()).is_empty() {
                 return Err(WorkError::EmptyQuery);
@@ -1185,10 +1436,34 @@ impl WorkGraph {
                 return Err(WorkError::VectorSearchUnavailable);
             }
         }
+        let high = self.high_water().await?;
+        if let (Some(raw), Some(pin)) = (given, &pin) {
+            if req.query.is_some() && pin.at != high {
+                return Err(WorkError::SearchCursorStale {
+                    cursor_at: pin.at.value(),
+                    board_at: high.value(),
+                });
+            }
+            if pin.at > high {
+                return Err(WorkError::BadSearchCursor {
+                    cursor: raw.clone(),
+                });
+            }
+        }
+        let offset = pin.as_ref().map_or(0, |pin| pin.offset);
+        let at = pin.as_ref().map_or(high, |pin| pin.at);
+        if req.query.is_none() && (req.limit.is_some() || pin.is_some()) {
+            let page = self
+                .listing_range(req, settings, &binding, at, offset, high)
+                .await?;
+            return Ok(for_reader(req, page));
+        }
+        // Past a listing, `at` is the newest write, so the compact read and
+        // any whole read it hands on to pin the same write.
         let mut handed = None;
         if let Some(text) = compact_query(req) {
             match self
-                .stage_compact(req, text, settings, offset, deadline)
+                .stage_compact(req, text, settings, at, offset, &binding, deadline)
                 .await?
             {
                 Compact::Page(page) => return Ok(for_reader(req, page)),
@@ -1197,20 +1472,10 @@ impl WorkGraph {
         }
         let head = match &handed {
             Some(read) => self.head_at(read.at).await?,
-            None => self.head().await?,
+            None => self.head_at(at).await?,
         };
         // The head build has no clock check inside; a deadline it ran past stops the search here.
         within(deadline)?;
-        let offset = match offset {
-            Some((at, _)) if at != head.at().value() => {
-                return Err(WorkError::SearchCursorStale {
-                    cursor_at: at,
-                    board_at: head.at().value(),
-                });
-            }
-            Some((_, offset)) => offset,
-            None => 0,
-        };
         let mut report = BoardSearchReport {
             board_rows_read: head.row_count() + head.edge_count(),
             ..BoardSearchReport::default()
@@ -1324,18 +1589,438 @@ impl WorkGraph {
             }
         };
         report.not_matched = not_matched;
+        report.board_nodes_decoded = usize::try_from(head.decode_count()).unwrap_or(usize::MAX);
 
-        let matched = hits.len();
-        let end = page_end(req.limit, offset, matched);
+        let positions = hits.len();
+        // A token reads stored rows, so an answer showing a decision they do
+        // not hold yet could only name a listing other than the one it shows.
+        let listing = (req.query.is_none() && ahead.is_empty()).then(|| BoardListing {
+            token: listing_token(head.at(), &binding),
+            positions,
+        });
+        if req.count_only {
+            let counts = count_rows(hits.iter().map(|hit| (hit.column.as_ref(), &hit.states)));
+            return Ok(for_reader(
+                req,
+                BoardSearchPage {
+                    at: head.at(),
+                    cards: Vec::new(),
+                    matched: positions,
+                    truncated: false,
+                    next_cursor: None,
+                    report,
+                    listing,
+                    counts: Some(counts),
+                },
+            ));
+        }
+        let end = page_end(req.limit, offset, positions);
         let cards: Vec<CardHit> = hits
             .into_iter()
             .skip(offset)
             .take(end.saturating_sub(offset))
             .collect();
-        Ok(for_reader(
-            req,
-            page_of(head.at(), cards, matched, end, report),
-        ))
+        let mut page = page_of(head.at(), cards, positions, end, &binding, report);
+        page.listing = listing;
+        Ok(for_reader(req, page))
+    }
+
+    /// One range of a queryless listing at `at`, or its totals. A position depends on
+    /// every card before it, so each read takes one place row per card id the board has
+    /// ever held: its cost grows with the cards, on every page. It does not grow with
+    /// their threads: only the range's own cards have a title, an activity and a
+    /// `waiting` read. Two more reads follow what else changed: a filter or a count on
+    /// `waiting` reads the `on` edges of every card the columns keep, and a page behind
+    /// the board reads the card rows closed since its pin.
+    ///
+    /// A decision is read from `settings.db` as it is now, so laying it over the
+    /// rows could move a card between two pages: it is only counted, and hides a
+    /// card it takes into a private column.
+    async fn listing_range(
+        &self,
+        req: &BoardSearch,
+        settings: Option<&SettingsDb>,
+        binding: &Binding,
+        at: Snapshot,
+        offset: usize,
+        high: Snapshot,
+    ) -> Result<BoardSearchPage, WorkError> {
+        let places = self.card_places_starting_at("", at).await?;
+        let mut report = BoardSearchReport {
+            board_rows_read: places.len(),
+            ..BoardSearchReport::default()
+        };
+        let places: Vec<WorkCardPlace> = places
+            .into_iter()
+            .filter(|place| !listed_column(place).is_some_and(|c| req.withheld.contains(c)))
+            .collect();
+        report.on_board = places.len();
+
+        // A filter or a count on `waiting` asks it of every card the columns keep.
+        // Anything else asks it only of the cards a range returns.
+        let every_waiting = req.count_only
+            || req
+                .states
+                .as_ref()
+                .is_some_and(|keep| keep.contains(&CardState::Waiting));
+        let waiting = if every_waiting {
+            let ids: Vec<NodeId> = places
+                .iter()
+                .filter(|place| !left_by_columns(req, listed_column(place)))
+                .map(|place| place.id.clone())
+                .collect();
+            self.waiting_at(&ids, at).await?
+        } else {
+            HashSet::new()
+        };
+
+        let mut listed = Vec::new();
+        let mut kept_ids = HashSet::new();
+        for place in &places {
+            let states = card_states(place.archived, waiting.contains(&place.id));
+            if left_by_columns(req, listed_column(place)) {
+                report.not_in_columns += 1;
+            } else if req
+                .states
+                .as_ref()
+                .is_some_and(|keep| !states.iter().any(|s| keep.contains(s)))
+            {
+                report.not_in_states += 1;
+            } else {
+                kept_ids.insert(&place.id);
+                listed.push((place, states));
+            }
+        }
+
+        let decided = match settings {
+            Some(settings) => {
+                let pin = self.recipient_items_head_at(Vec::new(), high).await?;
+                DecisionsAhead::read(self, &pin, settings).await?
+            }
+            None => DecisionsAhead::default(),
+        };
+        let gone = if req.withheld.is_empty() {
+            HashSet::new()
+        } else {
+            self.gone_private(
+                &places,
+                &kept_ids,
+                (at, high),
+                (&decided, settings),
+                req,
+                &mut report,
+            )
+            .await?
+        };
+        report.on_board -= gone.len();
+        report.decisions_ahead = decided
+            .cards()
+            .iter()
+            .filter(|card| kept_ids.contains(*card) && !gone.contains(*card))
+            .count();
+
+        let positions = listed.len();
+        let hidden = listed
+            .iter()
+            .filter(|(place, _)| gone.contains(&place.id))
+            .count();
+        let matched = positions - hidden;
+        let listing = Some(BoardListing {
+            token: listing_token(at, binding),
+            positions,
+        });
+        if req.count_only {
+            report.withheld = hidden;
+            let counts = count_rows(
+                listed
+                    .iter()
+                    .filter(|(place, _)| !gone.contains(&place.id))
+                    .map(|(place, states)| (listed_column(place), states)),
+            );
+            return Ok(BoardSearchPage {
+                at,
+                cards: Vec::new(),
+                matched,
+                truncated: false,
+                next_cursor: None,
+                report,
+                listing,
+                counts: Some(counts),
+            });
+        }
+
+        let end = req
+            .limit
+            .map_or(positions, |l| offset.saturating_add(l.get()).min(positions));
+        let mut shown = Vec::new();
+        for (place, states) in listed
+            .into_iter()
+            .skip(offset)
+            .take(end.saturating_sub(offset))
+        {
+            if gone.contains(&place.id) {
+                report.withheld += 1;
+            } else {
+                shown.push((place, states));
+            }
+        }
+        let cards = self
+            .listed_hits(shown, every_waiting, at, &mut report)
+            .await?;
+        let truncated = end < positions;
+        Ok(BoardSearchPage {
+            at,
+            cards,
+            matched,
+            truncated,
+            next_cursor: truncated.then(|| cursor(at, end, binding)),
+            report,
+            listing,
+            counts: None,
+        })
+    }
+
+    /// The rows of one range: each card's title from its own stored row at the
+    /// pin, when it last moved from its thread, its other fields from its place, and
+    /// whether it waits from its thread's edges, unless the filter already asked.
+    async fn listed_hits(
+        &self,
+        shown: Vec<(&WorkCardPlace, Vec<CardState>)>,
+        waiting_known: bool,
+        at: Snapshot,
+        report: &mut BoardSearchReport,
+    ) -> Result<Vec<CardHit>, WorkError> {
+        use futures::TryStreamExt;
+
+        let ids: Vec<NodeId> = shown.iter().map(|(place, _)| place.id.clone()).collect();
+        let rows: Vec<hylla_model::Node> = self
+            .storage
+            .nodes_by_ids_at(&self.scope, &ids, at)
+            .try_collect()
+            .await?;
+        report.board_rows_read += rows.len();
+        let mut titles = HashMap::with_capacity(rows.len());
+        for row in &rows {
+            titles.insert(row.core.id.clone(), crate::decode(row)?.title);
+        }
+        report.board_nodes_decoded += rows.len();
+        let latest: HashMap<NodeId, Snapshot> = self
+            .card_facts_of_at(&ids, at)
+            .await?
+            .into_iter()
+            .map(|fact| (fact.id, fact.thread_latest))
+            .collect();
+        report.board_rows_read += latest.len();
+        let waiting = if waiting_known {
+            HashSet::new()
+        } else {
+            self.waiting_at(&ids, at).await?
+        };
+        shown
+            .into_iter()
+            .map(|(place, states)| {
+                let (Some(title), Some(latest)) = (titles.remove(&place.id), latest.get(&place.id))
+                else {
+                    return Err(WorkError::Corrupt {
+                        id: place.id.clone(),
+                        reason: "a card's place has no stored row at the same pin".to_owned(),
+                    });
+                };
+                Ok(CardHit {
+                    id: place.id.clone(),
+                    key: place.key.clone(),
+                    kind: if place.column.is_some() {
+                        CardKind::Board
+                    } else {
+                        CardKind::RunStep
+                    },
+                    title,
+                    column: listed_column(place).cloned(),
+                    states: if waiting.contains(&place.id) {
+                        card_states(place.archived, true)
+                    } else {
+                        states
+                    },
+                    score: None,
+                    reasons: Vec::new(),
+                    updated_seq: latest.value() / Snapshot::SCALE,
+                })
+            })
+            .collect()
+    }
+
+    /// Which of `cards` carry a question nobody has answered at `at`, read from
+    /// edges alone, so no thread text is read to say so.
+    async fn waiting_at(
+        &self,
+        cards: &[NodeId],
+        at: Snapshot,
+    ) -> Result<HashSet<NodeId>, WorkError> {
+        use futures::TryStreamExt;
+
+        let on: Vec<hylla_model::Edge> = self
+            .storage
+            .edges_by_ids_at(
+                &self.scope,
+                cards,
+                true,
+                &[WorkEdgeKind::On.as_str().to_owned()],
+                at,
+            )
+            .try_collect()
+            .await?;
+        let mut open = HashMap::new();
+        for edge in on {
+            match self.kind_in_id(&edge.from) {
+                Some(WorkNodeKind::Question) => {
+                    open.insert(edge.from, edge.to);
+                }
+                Some(WorkNodeKind::Comment | WorkNodeKind::Outcome) => {}
+                other => {
+                    return Err(WorkError::Corrupt {
+                        id: edge.from,
+                        reason: format!("{other:?} node is `on` a card"),
+                    });
+                }
+            }
+        }
+        let questions: Vec<NodeId> = open.keys().cloned().collect();
+        let answers: Vec<hylla_model::Edge> = self
+            .storage
+            .edges_by_ids_at(
+                &self.scope,
+                &questions,
+                true,
+                &[WorkEdgeKind::Answers.as_str().to_owned()],
+                at,
+            )
+            .try_collect()
+            .await?;
+        for answer in answers {
+            open.remove(&answer.to);
+        }
+        Ok(open.into_values().collect())
+    }
+
+    /// The kind `id` names under this graph's own artifact.
+    /// [`WorkNodeKind::of_id`] reads only the shipped artifact's ids.
+    fn kind_in_id(&self, id: &NodeId) -> Option<WorkNodeKind> {
+        let rest = id.as_str().strip_prefix(&format!("{}/", self.artifact))?;
+        let (segment, _) = rest.split_once('/')?;
+        WorkNodeKind::ALL
+            .into_iter()
+            .find(|kind| kind.segment() == segment)
+    }
+
+    /// The cards of `places`, read at the pin, that are in a private column now,
+    /// or will be once a decision lands. Only a card whose row closed since the
+    /// pin can have moved, and only a card with a decision ahead will, so no other
+    /// card is read. One the filters left out stops counting as left out: to this
+    /// reader it is not there.
+    async fn gone_private(
+        &self,
+        places: &[WorkCardPlace],
+        kept: &HashSet<&NodeId>,
+        (at, high): (Snapshot, Snapshot),
+        (decided, settings): (&DecisionsAhead, Option<&SettingsDb>),
+        req: &BoardSearch,
+        report: &mut BoardSearchReport,
+    ) -> Result<HashSet<NodeId>, WorkError> {
+        let mut changed = decided.cards();
+        if at < high {
+            let closed = self.closed_since(WorkNodeKind::Card, at, high).await?;
+            report.board_rows_read += closed.len();
+            changed.extend(closed);
+        }
+        let listed: HashMap<&NodeId, &WorkCardPlace> =
+            places.iter().map(|place| (&place.id, place)).collect();
+        let changed: Vec<NodeId> = changed
+            .into_iter()
+            .filter(|id| listed.contains_key(id))
+            .collect();
+        let now: HashMap<NodeId, WorkCardPlace> = self
+            .card_places_of_at(&changed, high)
+            .await?
+            .into_iter()
+            .map(|place| (place.id.clone(), place))
+            .collect();
+        report.board_rows_read += now.len();
+
+        let mut gone = HashSet::new();
+        for id in changed {
+            let column = match now.get(&id) {
+                Some(place) => listed_column(place).cloned(),
+                None => {
+                    let row = self.storage.get_node_at(&self.scope, &id, at).await?;
+                    let (last, reads) = self.last_version(&row).await?;
+                    report.board_rows_read += 1 + reads;
+                    self.column_when_deleted(&id, &last, settings).await?
+                }
+            };
+            if decided
+                .column_of(&id, column.as_deref())
+                .is_some_and(|column| req.withheld.contains(column))
+            {
+                if !kept.contains(&id) {
+                    if left_by_columns(req, listed_column(listed[&id])) {
+                        report.not_in_columns -= 1;
+                    } else {
+                        report.not_in_states -= 1;
+                    }
+                }
+                gone.insert(id);
+            }
+        }
+        Ok(gone)
+    }
+
+    /// The column deleted card `id` was in when it went, `last` being its last version.
+    /// A move into a private column revoked its content, and the delete after it gives
+    /// that back to no one. A decision recorded and not yet landed does the same, and the
+    /// delete closes its request, so the decisions are read as they stood before it. Work
+    /// writes land on committed bands, so that is the band below the close.
+    ///
+    /// # Errors
+    /// A damaged decision on this card; a `settings.db` or work read failure.
+    async fn column_when_deleted(
+        &self,
+        id: &NodeId,
+        last: &hylla_model::Node,
+        settings: Option<&SettingsDb>,
+    ) -> Result<Option<String>, WorkError> {
+        let column = crate::decode(last)?.column;
+        let (Some(settings), Some(closed)) = (settings, last.version.version_end) else {
+            return Ok(column);
+        };
+        let before = Snapshot::committed(closed.value() / Snapshot::SCALE - 1)?;
+        let pin = self.recipient_items_head_at(Vec::new(), before).await?;
+        let cards = BTreeSet::from([id.clone()]);
+        let ahead = DecisionsAhead::read_on_cards(self, &pin, settings, &cards).await?;
+        Ok(ahead.column_of(id, column.as_deref()).map(str::to_owned))
+    }
+
+    /// The last version of a card deleted since `row`, following its versions from
+    /// `row` one at a time, with the rows that read. A run step's column never
+    /// changes, so a step private now was private at the pin and is not asked about.
+    async fn last_version(
+        &self,
+        row: &hylla_model::Node,
+    ) -> Result<(hylla_model::Node, usize), WorkError> {
+        let mut last = row.clone();
+        let mut reads = 0;
+        while let Some(closed) = last.version.version_end {
+            reads += 1;
+            match self
+                .storage
+                .get_node_at(&self.scope, &last.core.id, closed)
+                .await
+            {
+                Ok(next) if next.version.version_start > last.version.version_start => last = next,
+                Ok(_) | Err(hylla_storage::StorageError::NodeNotFound { .. }) => break,
+                Err(other) => return Err(other.into()),
+            }
+        }
+        Ok((last, reads))
     }
 
     /// A search [`compact_query`] admits, answered without the whole board.
@@ -1347,27 +2032,23 @@ impl WorkGraph {
     /// read ([`whole_read_is_cheaper`]), or, before the facts are read, when
     /// the keyword hits pass [`WHOLE_READ_FROM_HITS`]: the caller takes that
     /// read instead, with what this one already read.
+    ///
+    /// `at` is the one pin for every read below, so no filter, hit or thread
+    /// sees a write another did not; the caller has checked any cursor
+    /// against it, and `offset` is where that cursor's page starts.
+    // Each argument is a distinct part of one search's state; bundling them
+    // would only rename the list.
+    #[allow(clippy::too_many_arguments)]
     async fn stage_compact(
         &self,
         req: &BoardSearch,
         text: Option<&str>,
         settings: Option<&SettingsDb>,
-        after: Option<(i64, usize)>,
+        at: Snapshot,
+        offset: usize,
+        binding: &Binding,
         deadline: Option<SearchDeadline>,
     ) -> Result<Compact, WorkError> {
-        // One pin for every read below, so no filter, hit or thread sees a
-        // write another did not.
-        let at = self.high_water().await?;
-        let offset = match after {
-            Some((cursor_at, _)) if cursor_at != at.value() => {
-                return Err(WorkError::SearchCursorStale {
-                    cursor_at,
-                    board_at: at.value(),
-                });
-            }
-            Some((_, offset)) => offset,
-            None => 0,
-        };
         // The keyword drain comes first: with enough hits the whole read is
         // taken, and nothing read below would serve it.
         let drained = match text {
@@ -1481,7 +2162,9 @@ impl WorkGraph {
                 .filter(|c| c.kept)
                 .map(|c| hit(c, None, Vec::new()))
                 .collect();
-            return Ok(Compact::Page(page_of(at, cards, matched, end, report)));
+            return Ok(Compact::Page(page_of(
+                at, cards, matched, end, binding, report,
+            )));
         };
 
         let sought = asked.whole.clone();
@@ -1564,13 +2247,28 @@ impl WorkGraph {
         report.not_matched = kept.len() - order.len();
         let hits = ranked_hits(&board, ranked, order, deadline)?;
         let matched = hits.len();
+        if req.count_only {
+            let counts = count_rows(hits.iter().map(|hit| (hit.column.as_ref(), &hit.states)));
+            return Ok(Compact::Page(BoardSearchPage {
+                at,
+                cards: Vec::new(),
+                matched,
+                truncated: false,
+                next_cursor: None,
+                report,
+                listing: None,
+                counts: Some(counts),
+            }));
+        }
         let end = page_end(req.limit, offset, matched);
         let cards: Vec<CardHit> = hits
             .into_iter()
             .skip(offset)
             .take(end.saturating_sub(offset))
             .collect();
-        Ok(Compact::Page(page_of(at, cards, matched, end, report)))
+        Ok(Compact::Page(page_of(
+            at, cards, matched, end, binding, report,
+        )))
     }
 
     /// `cards` read from their own threads at `at`, and the rows and edges
@@ -2017,6 +2715,7 @@ fn hit(card: &Card, score: Option<f64>, reasons: Vec<MatchReason>) -> CardHit {
         states: card.states.clone(),
         score,
         reasons,
+        updated_seq: card.updated_seq,
     }
 }
 
@@ -2203,9 +2902,25 @@ mod tests {
     #[test]
     fn a_cursor_round_trips_and_a_foreign_one_is_refused() {
         let at = Snapshot::committed(7).expect("snapshot");
+        let binding = Binding {
+            request: "r".to_owned(),
+            private: "p".to_owned(),
+        };
         assert_eq!(
-            parse_cursor(&cursor(at, 40)).expect("parses"),
-            (at.value(), 40)
+            parse_cursor(&cursor(at, 40, &binding)).expect("parses"),
+            Pin {
+                at,
+                offset: 40,
+                binding: binding.clone()
+            }
+        );
+        assert_eq!(
+            parse_listing(&listing_token(at, &binding), Some(3)).expect("parses"),
+            Pin {
+                at,
+                offset: 3,
+                binding
+            }
         );
         for bad in [
             "",
@@ -2213,11 +2928,91 @@ mod tests {
             "board-search:x:1",
             "other:1:2",
             "board-search:1:2:3",
+            "board-search:x:1:r:p",
+            "board-search:7000000:x:r:p",
+            "board-search:-1000000:1:r:p",
+            "board-search:7000001:1:r:p",
+            "board-search:7000000:1:r:p:more",
         ] {
             assert!(
                 matches!(parse_cursor(bad), Err(WorkError::BadSearchCursor { .. })),
                 "{bad:?}"
             );
         }
+        for bad in [
+            "",
+            "board-listing:1",
+            "board-listing:x:r:p",
+            "board-listing:7000001:r:p",
+            "board-search:7000000:1:r:p",
+        ] {
+            assert!(
+                matches!(
+                    parse_listing(bad, None),
+                    Err(WorkError::BadSearchCursor { .. })
+                ),
+                "{bad:?}"
+            );
+        }
+    }
+
+    /// Filters, query text, mode and the private columns all bind a token, and
+    /// no token shows the query or the path.
+    #[test]
+    fn a_binding_covers_the_request_and_shows_nothing_of_it() {
+        let artifact = ArtifactRef::new("hylla.work", "main").expect("artifact");
+        let base = BoardSearch::default();
+        let of = |req: &BoardSearch| Binding::of(req, &artifact, None);
+        let was = of(&base);
+        for changed in [
+            BoardSearch {
+                columns: Some(BTreeSet::from(["a".to_owned()])),
+                ..base.clone()
+            },
+            BoardSearch {
+                states: Some(BTreeSet::from([CardState::Active])),
+                ..base.clone()
+            },
+            BoardSearch {
+                query: Some(BoardQuery::Keyword("heron".to_owned())),
+                ..base.clone()
+            },
+            BoardSearch {
+                query: Some(BoardQuery::Vector("heron".to_owned())),
+                ..base.clone()
+            },
+            BoardSearch {
+                every_word: true,
+                ..base.clone()
+            },
+        ] {
+            assert_ne!(of(&changed).request, was.request, "{changed:?}");
+            assert_eq!(of(&changed).private, was.private);
+        }
+        let private = BoardSearch {
+            withheld: BTreeSet::from(["drafts".to_owned()]),
+            ..base.clone()
+        };
+        assert_eq!(of(&private).request, was.request);
+        assert_ne!(of(&private).private, was.private);
+        assert_ne!(
+            Binding::of(&base, &artifact, Some(camino::Utf8Path::new("/a/work.db"))).request,
+            was.request
+        );
+        let token = listing_token(
+            Snapshot::committed(7).expect("snapshot"),
+            &Binding::of(
+                &BoardSearch {
+                    query: Some(BoardQuery::Keyword("heron".to_owned())),
+                    ..base
+                },
+                &artifact,
+                Some(camino::Utf8Path::new("/a/work.db")),
+            ),
+        );
+        assert!(
+            !token.contains("heron") && !token.contains("work.db"),
+            "{token}"
+        );
     }
 }

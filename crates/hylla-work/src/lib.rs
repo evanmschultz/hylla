@@ -51,12 +51,13 @@ pub use draft::{
     DraftVersion, draft_version,
 };
 pub use embed::{BoardEmbedder, BoardVectors};
-pub use head::{BoardOrder, CardAt, WorkHead, added_order};
+pub use head::{BoardOrder, CardAt, WorkHead, added_order, check_stored_card_key};
 pub use link::{
     Changed, FilePlace, ItemLinks, LINK_KEY_MAX_CHARS, LineRange, Link, LinkError, LinkPin,
-    LinkTarget, NewLink, NewLinkTarget, PinnedFile, PinnedRead, RevisionReason, UnknownReason,
-    carries_links, changes_since, check_link_keys, line_count, mention_id, people_on,
-    person_ids_on, pin_file, pin_file_reusing, plain_words, probe_link,
+    LinkTarget, Mention, NewLink, NewLinkTarget, PinnedFile, PinnedRead, RevisionReason,
+    UnknownReason, carries_links, changes_since, check_link_keys, keep_mention_id, line_count,
+    mention_id, mention_of, names_on, people_on, person_ids_on, pin_file, pin_file_reusing,
+    plain_words, probe_link,
 };
 pub use notice::{NewNotice, Notice, NoticeKind, NoticeRecord, NoticeSource};
 pub use queue::{
@@ -69,8 +70,8 @@ pub use queue_holes::{
 };
 pub use queue_rows::{QueueCursor, QueueRow, QueueRows};
 pub use search::{
-    BoardQuery, BoardSearch, BoardSearchPage, BoardSearchReport, CardHit, CardKind, CardState,
-    MatchField, MatchReason, MatchVia, MixedWeights, SearchMode,
+    BoardListing, BoardQuery, BoardSearch, BoardSearchCounts, BoardSearchPage, BoardSearchReport,
+    CardHit, CardKind, CardState, MatchField, MatchReason, MatchVia, MixedWeights, SearchMode,
 };
 pub use settings_request::{AskedChange, SettingsApproval, SettingsCall};
 pub use sight::{Place, Reader, Sight, Subject};
@@ -2043,6 +2044,18 @@ pub enum WorkError {
         /// The write the board is at now.
         board_at: i64,
     },
+    /// Paging parts of a board search that cannot mean anything together.
+    #[error("{reason}")]
+    BoardListingRequest {
+        /// What is wrong, and what to give instead.
+        reason: &'static str,
+    },
+    /// The board's private columns changed since a listing began, which would
+    /// move its positions.
+    #[error(
+        "the board's private columns changed since this listing began, which would move its positions; list again from the start"
+    )]
+    ListingPrivacyChanged,
     /// The keyword index answered a page with no rows and a cursor saying
     /// more follow. Asking again from that cursor would get the same answer
     /// forever, and stopping quietly could leave matches out, so the search
@@ -6976,6 +6989,27 @@ impl WorkGraph {
         names: &hylla_settings::BoardNames,
     ) -> Result<std::collections::BTreeSet<Uuid>, WorkError> {
         Ok(people_on(&self.card_thread(card).await?, names))
+    }
+
+    /// [`people_on_card`](Self::people_on_card) and the current name of everyone on
+    /// `card` (see [`names_on`]), from one read of its thread: what a link is checked
+    /// against before the id of a person who has none is made.
+    ///
+    /// # Errors
+    /// Malformed row or storage failure.
+    pub async fn people_and_names_on_card(
+        &self,
+        card: &NodeId,
+        names: &hylla_settings::BoardNames,
+    ) -> Result<
+        (
+            std::collections::BTreeSet<Uuid>,
+            std::collections::BTreeSet<String>,
+        ),
+        WorkError,
+    > {
+        let thread = self.card_thread(card).await?;
+        Ok((people_on(&thread, names), names_on(&thread, names)))
     }
 
     /// The declared defaults `card` took off and does not go to now, by

@@ -2008,6 +2008,17 @@ impl Storage for SqliteStorage {
             .map_err(StorageError::from)
     }
 
+    async fn work_card_places_of(
+        &self,
+        scope: &Scope,
+        cards: &hylla_storage::WorkCardSelection,
+        at: Snapshot,
+    ) -> Result<Vec<hylla_storage::WorkCardPlace>, StorageError> {
+        SqliteStorage::work_card_places_of(self, scope, cards, at)
+            .await
+            .map_err(StorageError::from)
+    }
+
     async fn work_cards_files_latest(
         &self,
         scope: &Scope,

@@ -745,7 +745,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     // agent for its own card and the orchestrator for any card it reaches.
     ToolSpec {
         wire_name: "hylla_board_entry_get",
-        summary: "Reads one comment, question, answer or outcome: give its id as entry_id (the node_id a board search reason or a card read names, or a channel event's item_id). Returns its kind, author, text, when it was sent, and the key of the card it is on. Related entries (a question's answers, an answer's question, follow-ups) come as node ids only, never their text. An entry on a card you cannot read is refused exactly as an id that names nothing; a card-pinned agent reads only entries on its own card.",
+        summary: "Reads one comment, question, answer or outcome: give its id as entry_id (the node_id a board search reason or a card read names, a channel event's item_id, or the bare key a write returns; an answer shares its question's key, so a bare key names the question; a key other kinds share is refused, naming them). Returns its kind, author, text, when it was sent, and the key of the card it is on. Related entries (a question's answers, an answer's question, follow-ups) come as node ids only, never their text. An entry on a card you cannot read is refused exactly as an id that names nothing; a card-pinned agent reads only entries on its own card.",
         category: ToolCategory::Work,
         mutating: false,
         authority: AuthorityClass::O,
@@ -830,10 +830,20 @@ pub const REGISTRY: &[ToolSpec] = &[
                   relevance; the last word, with nothing after it, also matches words it \
                   begins), vector (nearest meaning, only cards at or above the model's declared \
                   similarity threshold) or mixed (both, fused by the declared keyword and vector \
-                  weights). Each card says why it matched. Every match is returned unless limit \
-                  pages them; filtered counts what was left out, except a keyword hit only on a \
-                  row's stored metadata (such as its author, recipients or ids), which is neither returned nor \
-                  counted.",
+                  weights). Each card returns card_id, title, column and updated_seq, and score \
+                  with a query, unless fields names others; reasons says why it matched, only \
+                  when named. Every match is returned unless limit pages them, and a whole board \
+                  is pages: pass limit and read on with next_cursor, or with listing and offset. \
+                  A page's size follows its titles: 200 default rows with 90-character titles \
+                  are about 38,000 characters, longer titles need a smaller limit, and 500 \
+                  default rows are about 95,000, which a client may refuse. filtered counts what \
+                  was left out, except metadata-only keyword hits, which are neither returned \
+                  nor counted. count_only returns counts per column and per state and no \
+                  cards; state counts overlap. An answer with no query carries listing, unless \
+                  it shows a settings decision not yet written (limit starts one then): pass its \
+                  token with offset and limit to read the same cards by id at the same write, \
+                  however the board changes, so several agents can split one listing; a cursor \
+                  from a query is refused once the board changes.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,

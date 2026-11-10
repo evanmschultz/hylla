@@ -98,6 +98,9 @@ One `kind` per item:
   `hylla_board_get` with `card_ids`.
 - A comment, question or answer alone again: `hylla_board_entry_get` with the
   event's `item_id` as `entry_id`. A card item reads with `hylla_card_get`.
+- A bare key also works as `entry_id`, unless entries of two kinds hold it:
+  `entry-key-ambiguous` names them. A question's key names the question, not
+  its answer.
 
 ## Say you read it: `hylla_card_ack`
 

@@ -37,6 +37,22 @@ impl WorkGraph {
     }
 }
 
+/// Refuses a card row whose stored `key` is not the key its `id` was made from. The id
+/// decides which card a row is. A name saying another key, printed, would send the
+/// reader's next write by it to that other card.
+///
+/// # Errors
+/// [`WorkError::Corrupt`] naming `id`, a row failure.
+pub fn check_stored_card_key(id: &NodeId, key: &str) -> Result<(), WorkError> {
+    if id.as_str().rsplit_once('/').map(|(_, own)| own) == Some(key) {
+        return Ok(());
+    }
+    Err(WorkError::Corrupt {
+        id: id.clone(),
+        reason: "the stored card key is not the key its id was made from".to_owned(),
+    })
+}
+
 type QuestionWordResult = Result<(Option<String>, String), Arc<WorkError>>;
 
 /// Item lookups share the capture's order without converting unrelated receipts.
@@ -350,6 +366,16 @@ impl WorkHead {
     /// [`StorageError::NodeNotFound`] for an id with no row open here.
     pub fn key(&self, id: &NodeId) -> Result<&str, WorkError> {
         Ok(self.row(id)?.core.name.as_str())
+    }
+
+    /// The key to print for card `id`: as stored, once its own id agrees.
+    ///
+    /// # Errors
+    /// As [`key`](Self::key) and [`check_stored_card_key`].
+    pub fn card_key(&self, id: &NodeId) -> Result<&str, WorkError> {
+        let key = self.key(id)?;
+        check_stored_card_key(id, key)?;
+        Ok(key)
     }
 
     /// `id`'s outgoing edges.
@@ -1230,6 +1256,48 @@ impl WorkGraph {
             at,
         )
         .await
+    }
+
+    /// Where every card with a key starting with `start` sits at the caller's pin, with
+    /// nothing read of any card's thread.
+    ///
+    /// # Errors
+    /// Invalid stored fields of one of them or storage failure.
+    pub(crate) async fn card_places_starting_at(
+        &self,
+        start: &str,
+        at: Snapshot,
+    ) -> Result<Vec<hylla_storage::WorkCardPlace>, WorkError> {
+        self.selected_card_places(
+            WorkCardSelection::IdsStarting(self.card_id_named(start).to_string()),
+            at,
+        )
+        .await
+    }
+
+    /// Where the cards with these ids sit at the caller's pin, in id order; an id with
+    /// no card there is left out.
+    ///
+    /// # Errors
+    /// Invalid stored fields of one of them or storage failure.
+    pub(crate) async fn card_places_of_at(
+        &self,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> Result<Vec<hylla_storage::WorkCardPlace>, WorkError> {
+        self.selected_card_places(WorkCardSelection::Ids(ids.to_vec()), at)
+            .await
+    }
+
+    async fn selected_card_places(
+        &self,
+        cards: WorkCardSelection,
+        at: Snapshot,
+    ) -> Result<Vec<hylla_storage::WorkCardPlace>, WorkError> {
+        self.storage
+            .work_card_places_of(&self.scope, &cards, at)
+            .await
+            .map_err(facts_error)
     }
 
     /// Facts of the open cards these columns hold at the caller's pin: every card a

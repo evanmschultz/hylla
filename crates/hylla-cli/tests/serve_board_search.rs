@@ -234,7 +234,13 @@ fn with_embeddings_off_the_live_list_offers_keyword_alone_and_vector_is_refused(
     assert_eq!(found["filtered"]["not_matched"], json!(1));
 
     // Typed a letter at a time: the last word begins "herons".
-    let typing = ok(dir, ("hylla_board_search", json!({"query": "hero"})));
+    let typing = ok(
+        dir,
+        (
+            "hylla_board_search",
+            json!({"query": "hero", "fields": ["card_id", "reasons"]}),
+        ),
+    );
     let typing = &typing["result"]["structuredContent"];
     assert_eq!(typing["cards"][0]["card_id"], json!("heron"), "{typing}");
     let mut terms: Vec<&str> = typing["cards"][0]["reasons"]
@@ -413,7 +419,8 @@ fn turning_embeddings_on_offers_and_serves_vector_and_mixed() {
         dir,
         (
             "hylla_board_search",
-            json!({"query": "herons", "mode": "mixed", "columns": ["backlog"]}),
+            json!({"query": "herons", "mode": "mixed", "columns": ["backlog"],
+                "fields": ["card_id", "reasons"]}),
         ),
     );
     let mixed = &mixed["result"]["structuredContent"];

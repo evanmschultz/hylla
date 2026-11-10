@@ -1889,6 +1889,14 @@ mod tests {
         ) -> Result<Vec<hylla_storage::WorkCardFacts>, StorageError> {
             self.inner.work_card_facts_of(scope, cards, at).await
         }
+        async fn work_card_places_of(
+            &self,
+            scope: &Scope,
+            cards: &hylla_storage::WorkCardSelection,
+            at: Snapshot,
+        ) -> Result<Vec<hylla_storage::WorkCardPlace>, StorageError> {
+            self.inner.work_card_places_of(scope, cards, at).await
+        }
         async fn work_cards_files_latest(
             &self,
             scope: &Scope,
