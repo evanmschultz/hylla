@@ -243,6 +243,7 @@ import { othersCommentsOn } from "./seen";
 import { type SendContent, sameSendContent, useSendKeys } from "./sendKeys";
 import { leavesTooLittleRoom, useCardHeader } from "./useCardHeader";
 import { WritesOffNote } from "./WritesOff";
+import { WrittenTime } from "./WrittenTime";
 
 /** Either card the board shows. */
 export type DetailCard = KanbanCard | KanbanFreeCard;
@@ -497,6 +498,7 @@ function Entry({
                 of={what}
               />
             )}
+            <WrittenTime at={entry.sent_at} />
             <EntryDetails item={entry} what={detailsWhat(entry, kind)} />
           </>
         }
@@ -1606,6 +1608,14 @@ function QuestionItem({
   // An open question is what the card waits on, so it shows with its Reply;
   // an answered one folds to its line, unless a push named it (DL-613).
   const [folded, setFolded] = useState(!open && !linked);
+  // Unfolded in the same render that names it: the card moves focus to a
+  // linked answer as that render lands, and a browser focuses nothing a
+  // hidden fold holds.
+  const [wasLinked, setWasLinked] = useState(linked);
+  if (linked !== wasLinked) {
+    setWasLinked(linked);
+    if (linked) setFolded(false);
+  }
   const bodyId = useId();
   // Only where its Markdown shows differently is there anything to switch.
   const switchToRaw = rendersDifferently(
@@ -1709,6 +1719,7 @@ function QuestionItem({
         controls={
           <>
             {!folded && detail === null && headline !== null && switchToRaw}
+            <WrittenTime at={question.sent_at} />
             <EntryDetails
               item={question}
               what={detailsWhat({ ...question, kind: "question" })}
@@ -4731,6 +4742,7 @@ export function KanbanCardDetail({
                 >
                   Made by {card.author}
                 </p>
+                <WrittenTime at={isBoardCard(card) ? card.sent_at : null} />
                 <EntryDetails
                   item={card}
                   what={detailsWhat({ ...card, kind: "card" })}
@@ -4795,7 +4807,10 @@ export function KanbanCardDetail({
                         question={q}
                         index={i}
                         questions={card.questions}
-                        linked={q.id === focusQuestionId}
+                        linked={
+                          q.id === focusQuestionId ||
+                          q.answers.some((a) => a.id === focusQuestionId)
+                        }
                         sent={sent[q.id] ?? null}
                         replying={q.id === replyTo?.id}
                         onReply={() => pick(q.id)}

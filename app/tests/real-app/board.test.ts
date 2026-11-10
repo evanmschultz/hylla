@@ -151,6 +151,129 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
     return rows;
   }
 
+  it("shows a card's recorded written time and persists the clock preference", async () => {
+    const key = `timestamp-${Date.now()}`;
+    expect(
+      await wd.invoke("hylla_card_create", {
+        request: {
+          key,
+          title: "Written times on the board",
+          body: "A recorded time, in your own time zone.",
+          column: "backlog",
+          to: ["orch"],
+        },
+      }),
+    ).toHaveProperty("ok");
+    await showBoard();
+    await wd.until("the timestamp card", () =>
+      wd.run(
+        `return [...document.querySelectorAll('[data-board-card-id]')].some((e) => e.textContent.includes('Written times on the board')) ? true : null;`,
+      ),
+    );
+    const times = await wd.run<string[]>(
+      `return [...document.querySelectorAll('[data-board-card-id] time')].map((e) => e.getAttribute('datetime'));`,
+    );
+    expect(times.length).toBeGreaterThan(0);
+    expect(times.every((at) => Number.isFinite(Date.parse(at)))).toBe(true);
+    await shot("timestamps-desktop");
+    const cardId = await wd.run<string>(
+      `return [...document.querySelectorAll('[data-board-card-id]')].find((e) => e.textContent.includes('Written times on the board')).getAttribute('data-board-card-id');`,
+    );
+    expect(
+      await wd.invoke("hylla_card_comment", {
+        request: {
+          card_id: cardId,
+          key: `comment-${key}`,
+          text: "A comment with its recorded written time.",
+          to: ["orch"],
+        },
+      }),
+    ).toHaveProperty("ok");
+    await wd.run(
+      `document.querySelector('[data-board-card-id="' + arguments[0] + '"]')?.click();`,
+      cardId,
+    );
+    await wd.until("the timestamp comment", () =>
+      wd.run(
+        `return [...document.querySelectorAll('[data-entry-id]')].some((e) => e.textContent.includes('A comment with its recorded written time.') && e.querySelector('time')) ? true : null;`,
+      ),
+    );
+    await shot("timestamps-comment-desktop");
+    const before = await wd.invoke("hylla_app_store_get", {
+      store: "settings",
+      key: "clockFormat",
+    });
+    try {
+      expect(
+        await wd.invoke("open_settings_window", { tab: "general" }),
+      ).toHaveProperty("ok");
+      const settings = await wd.windowShowing(/settings\.html$/);
+      const main = await wd.windowShowing(/^\/(index\.html)?$/);
+      await wd.switchTo(settings);
+      const clock = await wd.until("the Clock control", () =>
+        wd.find('select[aria-label="Clock"]'),
+      );
+      await wd.run(
+        `document.querySelector('select[aria-label="Clock"]').focus(); return true;`,
+      );
+      expect(clock).toBeTruthy();
+      const report = path.join(DATA as string, "timestamp-clock-key.json");
+      await wd.nativeInput(report, {
+        kind: "key",
+        window: "settings",
+        chars: "",
+        key_code: 125,
+      });
+      await wd.until("12-hour selected", async () =>
+        (await wd.run<string>(
+          "return document.querySelector('select[aria-label=\"Clock\"]').value;",
+        )) === "12"
+          ? true
+          : null,
+      );
+      await shot("timestamps-clock-settings");
+      expect(
+        await axe('select[aria-label="Clock"]', {
+          runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21aa"] },
+        }),
+      ).toEqual([]);
+      await wd.switchTo(main);
+      await wd.until("the comment reformatted live", () =>
+        wd.run(
+          `const entry = [...document.querySelectorAll('[data-entry-id]')].find((e) => e.textContent.includes('A comment with its recorded written time.')); return /[AP]M/.test(entry?.querySelector('time [aria-hidden="true"]')?.textContent ?? '') ? true : null;`,
+        ),
+      );
+      await shot("timestamps-comment-12-hour");
+      await reloadToTheBridge();
+      await showBoard();
+      await wd.until("12-hour card times after reload", () =>
+        wd.run(
+          `return [...document.querySelectorAll('[data-board-card-id] time [aria-hidden="true"]')].some((e) => /[AP]M/.test(e.textContent)) ? true : null;`,
+        ),
+      );
+      expect(
+        await wd.invoke("hylla_app_store_get", {
+          store: "settings",
+          key: "clockFormat",
+        }),
+      ).toEqual({ ok: "12" });
+    } finally {
+      if ("ok" in before) {
+        if (before.ok === null)
+          await wd.invoke("hylla_app_store_delete", {
+            store: "settings",
+            key: "clockFormat",
+          });
+        else
+          await wd.invoke("hylla_app_store_set", {
+            store: "settings",
+            key: "clockFormat",
+            value: before.ok,
+          });
+      }
+    }
+  }, 60_000);
+
   beforeAll(async () => {
     // `workWrite` serves the work graph the app reads.
     process.env.HYLLA_WORK_DB = path.join(DATA as string, "work.db");

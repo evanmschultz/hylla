@@ -46,6 +46,9 @@ recordTerminals();
 const session = await import("./useTerminalSession");
 const pool = await import("./rendererPool");
 const { usePreferencesStore } = await import("@/modules/settings/preferences");
+// Loaded up top: its barrel is huge, and importing it inside a test can blow
+// the per-test timeout under load.
+const { useTabCloseGuards } = await import("@/app/hooks/useTabCloseGuards");
 
 /** Every command the page sent, events excluded. */
 const calls = ipc.calls;
@@ -1429,7 +1432,6 @@ describe("useTerminalSession desktop leaf", () => {
   it("keeps a terminal on check failure until its close is confirmed", async () => {
     const { leafId } = await mount();
     await waitFor(() => expect(session.leafIdForPty(41)).toBe(leafId));
-    const { useTabCloseGuards } = await import("@/app/hooks/useTabCloseGuards");
     stillItsTest();
     const disposeTab = vi.fn();
     const tabs = [leafId, leafId + 1].map((id) => ({
@@ -1478,10 +1480,14 @@ describe("useTerminalSession desktop leaf", () => {
     calls.length = 0;
     await paneResizedTo(leafId, box, 90, 20);
     mod.disposeSession(leafId);
+    // Every command but one: the block overlay reads the home folder once at
+    // load, and that read can land at any moment.
+    const sent = () =>
+      calls.filter((c) => c.cmd !== "plugin:path|resolve_directory");
     await waitFor(() =>
-      expect(ipc.commands()).toEqual(["pty_resize", "pty_close"]),
+      expect(sent().map((c) => c.cmd)).toEqual(["pty_resize", "pty_close"]),
     );
-    expect(calls[0].args).toEqual({ id: 41, cols: 90, rows: 20 });
+    expect(sent()[0].args).toEqual({ id: 41, cols: 90, rows: 20 });
   });
 
   /**
