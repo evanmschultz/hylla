@@ -4758,7 +4758,7 @@ export function KanbanCardDetail({
             // whose "To" row is folded into its label line is written in or
             // its list is open (DL-641): who it goes to, the line being typed
             // and Send then all need the room.
-            className="relative flex min-h-[min(6rem,25%)] flex-[1_1_6rem] flex-col gap-4 overflow-y-auto px-4 [&>:first-child:not([data-testid=kanban-card-details])]:mt-3 [[data-card-panel]:has([data-composer-squeezed])_&]:min-h-0 [[data-card-panel]:has([data-composer-squeezed])_&]:basis-0 [[data-card-panel]:has([data-composer-line][data-composer-writing])_&]:min-h-0 [[data-card-panel]:has([data-composer-line][data-composer-writing])_&]:basis-0 [[data-card-panel]:has([data-composer-line]_[aria-haspopup=menu][aria-expanded=true])_&]:min-h-0 [[data-card-panel]:has([data-composer-line]_[aria-haspopup=menu][aria-expanded=true])_&]:basis-0"
+            className="relative flex min-h-[min(6rem,25%)] flex-[1_1_6rem] flex-col gap-4 overflow-y-auto px-4 [&>:first-child:not([data-testid=kanban-card-details])]:mt-3 [[data-card-panel]:has([data-composer-squeezed])_&]:min-h-0 [[data-card-panel]:has([data-composer-squeezed])_&]:basis-0 [[data-card-panel]:has([data-composer-recipient-squeezed])_&]:min-h-0 [[data-card-panel]:has([data-composer-recipient-squeezed])_&]:basis-0 [[data-card-panel]:has([data-composer-line][data-composer-writing])_&]:min-h-0 [[data-card-panel]:has([data-composer-line][data-composer-writing])_&]:basis-0 [[data-card-panel]:has([data-composer-line]_[aria-haspopup=menu][aria-expanded=true])_&]:min-h-0 [[data-card-panel]:has([data-composer-line]_[aria-haspopup=menu][aria-expanded=true])_&]:basis-0"
           >
             {shownCard !== null &&
               isBoardCard(shownCard) &&
@@ -5025,7 +5025,7 @@ export function KanbanCardDetail({
           >
             <div
               data-card-dock=""
-              className="min-h-0 overflow-y-auto border-t px-4 pt-1 pb-3"
+              className="min-h-0 overflow-y-auto border-t px-4 pt-1 pb-3 has-[[data-composer-recipient-capped]]:pt-0 has-[[data-composer-recipient-capped]]:pb-0"
             >
               {/* Said where the reply box is, and named as the switched-off
                 box's description. What was typed stays in the box, kept on

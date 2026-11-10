@@ -349,6 +349,9 @@ export async function installTauriShellBridge(
 
       const callbacks = new Map<number, (data: unknown) => unknown>();
       const bellKept = new Map<string, Record<string, unknown>>();
+      const earlyDraftCalls: string[] = [];
+      (w as unknown as Record<string, unknown>).__earlyDraftCalls =
+        earlyDraftCalls;
       w.__TAURI_INTERNALS__.invoke = async (
         cmd: string,
         payload:
@@ -357,6 +360,7 @@ export async function installTauriShellBridge(
           | ArrayBuffer = {},
         options?: { headers?: HeadersInit },
       ) => {
+        if (cmd.startsWith("hylla_draft_")) earlyDraftCalls.push(cmd);
         if (cmd === "hylla_attachment_save" && table[cmd] !== undefined) {
           if (
             !(payload instanceof Uint8Array || payload instanceof ArrayBuffer)
@@ -517,8 +521,24 @@ export async function installTauriShellBridge(
               `e2e bridge serves no font file (asked for ${String(args.family)})`,
             );
           default:
-            if (cmd.startsWith("hylla_"))
+            if (cmd.startsWith("hylla_")) {
+              if (cmd.startsWith("hylla_draft_")) {
+                (
+                  w as unknown as Record<string, unknown>
+                ).__earlyDraftRejection = {
+                  command: cmd,
+                  error: `e2e bridge has no route for ${cmd}`,
+                };
+                console.log(
+                  "draft-command-rejected",
+                  JSON.stringify({
+                    command: cmd,
+                    error: `e2e bridge has no route for ${cmd}`,
+                  }),
+                );
+              }
               throw new Error(`e2e bridge has no route for ${cmd}`);
+            }
             return null;
         }
       };

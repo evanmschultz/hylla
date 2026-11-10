@@ -178,6 +178,18 @@ async fn real_app_board_specs_pass_against_the_real_desktop() {
     }
 }
 
+/// The composer needs its fixture-making cases without unrelated board specs.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_compose_passes_against_the_real_desktop() {
+    real_app::run_specs_as(
+        "real_app_compose_passes_against_the_real_desktop",
+        &["tests/real-app/compose.test.ts"],
+        Writer::None,
+    )
+    .await;
+}
+
 /// How often these specs' board asks whether it moved, in milliseconds.
 const QUICK_MARK_POLL_MS: u64 = 100;
 

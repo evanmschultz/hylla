@@ -449,7 +449,7 @@ describe.skipIf(WEBDRIVER === undefined)(
            const lh = Number.parseFloat(style.lineHeight);
            const lineTop = box.getBoundingClientRect().bottom - Number.parseFloat(style.paddingBottom) - lh;
            const heldFoot = Math.max(top, ...[...form.querySelectorAll("[data-composer-held]")].filter(drawn).map((e) => e.getBoundingClientRect().bottom));
-           const typedSeen = document.activeElement === box && drawn(box)
+           const typedSeen = drawn(box)
              ? Math.max(0, Math.min(lineTop + lh, bottom) - Math.max(lineTop, heldFoot))
              : 0;
            const title = form.querySelector('[data-composer-alerts] [data-slot="alert-title"]');
@@ -515,14 +515,14 @@ describe.skipIf(WEBDRIVER === undefined)(
          const fragments = [...range.getClientRects()].map(f => ({ left: f.left, right: f.right, top: f.top, bottom: f.bottom }));
          const left = Math.max(r.left, a.left + area.clientLeft);
          const right = Math.min(r.right, a.left + area.clientLeft + area.clientWidth);
-         const top = Math.max(r.top, a.top + area.clientTop);
-         const bottom = Math.min(r.bottom, a.top + area.clientTop + area.clientHeight);
+         const region = b.closest('[data-composer-recipient-scroll]');
+         const viewport = region.getBoundingClientRect();
          return {
            text: b.textContent,
            words: words.textContent,
            fragments,
-           clipped: fragments.filter(f => f.left < left - 0.5 || f.right > right + 0.5 || f.top < top - 0.5 || f.bottom > bottom + 0.5).length,
-           inside: r.left >= a.left - 0.5 && r.right <= a.right + 0.5 && r.top >= a.top - 0.5 && r.bottom <= a.bottom + 0.5,
+           clipped: fragments.filter(f => f.left < left - 0.5 || f.right > right + 0.5).length,
+           inside: viewport.left >= a.left - 0.5 && viewport.right <= a.right + 0.5 && viewport.top >= a.top - 0.5 && viewport.bottom <= a.bottom + 0.5,
          };`,
       );
     }
@@ -1427,6 +1427,192 @@ describe.skipIf(WEBDRIVER === undefined)(
     // box keeps on the device for this card's comment, as a person's earlier
     // picks are: no window of the app adds a name to the board's own list,
     // which only a session connecting or the CLI's settings do.
+    it("records the background-window harness limit: activeElement has no CSS focus or native key scrolling", async () => {
+      await wd.run(`const control = document.createElement('div');
+        control.id = 'realapp-scroll-control'; control.tabIndex = 0;
+        control.setAttribute('role', 'group'); control.setAttribute('aria-label', 'Scroll control');
+        control.style.cssText = 'position:fixed;top:80px;left:10px;width:160px;height:44px;overflow:auto;background:white;color:black;z-index:9999';
+        const text = document.createElement('div'); text.style.height = '400px';
+        text.textContent = 'Keyboard scrolling control'; control.append(text);
+        document.body.append(control); return true;`);
+      const observe = () =>
+        wd.run<{
+          active: boolean;
+          top: number;
+          focus: boolean;
+          hasFocus: boolean;
+        }>(`const c = document.getElementById('realapp-scroll-control');
+        return { active: document.activeElement === c, top: c.scrollTop,
+          focus: c.matches(':focus'), focusVisible: c.matches(':focus-visible'), hasFocus: document.hasFocus(),
+          clientHeight: c.clientHeight, scrollHeight: c.scrollHeight,
+          shadow: getComputedStyle(c).boxShadow, outline: getComputedStyle(c).outline };`);
+      try {
+        let at = await observe();
+        for (let i = 0; i < 80 && !at.active; i += 1) {
+          await tab();
+          at = await observe();
+        }
+        note("native-scroll-control-before", at);
+        expect(at.active).toBe(true);
+        await wd.nativeInput(NATIVE_REPORT, {
+          kind: "key",
+          chars: "",
+          key_code: 125,
+          window: "main",
+        });
+        await new Promise((resolve) => setTimeout(resolve, 750));
+        const after = await observe();
+        note("native-scroll-control-after", after);
+        await shot("native-scroll-control-focused");
+        expect(after.active).toBe(true);
+        expect(
+          after.focus,
+          "harness limit changed: reevaluate the native keyboard tier",
+        ).toBe(false);
+        expect(after.hasFocus).toBe(false);
+        expect(after.top).toBe(at.top);
+      } finally {
+        await wd.run(
+          "document.getElementById('realapp-scroll-control')?.remove(); return true;",
+        );
+      }
+    });
+
+    it("at 420x280, four long recipients scroll on their own while a typed line, Send and the switch stay visible", async () => {
+      const form = '[data-testid="kanban-comment-form"]';
+      const was = await wd.size();
+      const board = await wd.invoke("hylla_kanban_board");
+      if (!("ok" in board)) throw new Error(JSON.stringify(board));
+      const card = (
+        board.ok as {
+          free_cards: { id: string; title: string }[];
+        }
+      ).free_cards.find((c) => c.title === `Made in the real app ${stamp}`);
+      if (!card) throw new Error("the fixture card is missing");
+      const names = [
+        ...LONG_NAMES,
+        "reviewer-with-a-long-name-for-the-recipient-region",
+        "researcher-with-another-long-recipient-name",
+      ];
+      try {
+        recipientKeyToRemove = keptToKey(card.id);
+        await wd.run(
+          "window.localStorage.setItem(arguments[0], arguments[1]); return true;",
+          recipientKeyToRemove,
+          JSON.stringify(names),
+        );
+        await wd.setSize(420, 280);
+        await openMadeCard();
+        await leaveBox(form);
+        await wd.click(
+          await wd.until("the comment box", () => wd.find(`${form} textarea`)),
+        );
+        await wd.run(
+          "document.execCommand('insertText', false, arguments[0]); return true;",
+          "A line that must stay visible.",
+        );
+        const sight = await pinnedSight(form);
+        const recipients = await wd.run<{
+          text: string;
+          overflow: boolean;
+          focusable: boolean;
+          named: boolean;
+          cue: boolean;
+          wraps: boolean;
+          sendHit: boolean;
+          switchHit: boolean;
+          editorHit: boolean;
+        }>(
+          `const form = document.querySelector(arguments[0]);
+           const who = [...form.querySelectorAll('[data-composer-to], [data-testid="composer-to-line"]')]
+             .find(e => e.getBoundingClientRect().height > 0);
+           const summary = form.querySelector('[data-composer-to-summary]');
+           const candidates = summary && summary.getBoundingClientRect().height > 0
+             ? [summary, ...summary.querySelectorAll('*')]
+             : who ? [who, ...who.querySelectorAll('*')] : [];
+           const region = candidates.find(e => /auto|scroll/.test(getComputedStyle(e).overflowY) && e.scrollHeight > e.clientHeight);
+           document.querySelectorAll('[data-realapp-recipient-scroll]').forEach(e => e.removeAttribute('data-realapp-recipient-scroll'));
+           region?.setAttribute('data-realapp-recipient-scroll', '');
+           const style = region && getComputedStyle(region);
+           const hit = el => {
+             if (!el) return false;
+             const r = el.getBoundingClientRect();
+             if (r.width <= 0 || r.height <= 0) return false;
+             return [0.2, 0.5, 0.8].every(x => [0.2, 0.5, 0.8].every(y => {
+               const target = document.elementFromPoint(r.left + r.width * x, r.top + r.height * y);
+               return target !== null && (target === el || el.contains(target));
+             }));
+           };
+           const switches = [...form.querySelectorAll('fieldset[data-markdown-view] button, fieldset[data-markdown-view] input')]
+             .filter(e => e.getBoundingClientRect().height > 0);
+           return {
+             text: who?.textContent ?? '',
+             overflow: !!region,
+             focusable: !!region && region.tabIndex >= 0,
+             named: !!region && !!(region.getAttribute('aria-label') || region.getAttribute('aria-labelledby')),
+             cue: !!style && (style.overflowY === 'scroll' || style.scrollbarWidth !== 'none'),
+             wraps: !!region && region.scrollWidth <= region.clientWidth + 1,
+             sendHit: hit(form.querySelector('[data-composer-send-row] button[type="submit"]')),
+             switchHit: switches.length > 0 && switches.every(hit),
+             editorHit: hit(form.querySelector('textarea')),
+           };`,
+          form,
+        );
+        note("compose-four-long-recipients-joint-420x280", {
+          sight,
+          recipients,
+        });
+        await shot("compose-four-long-recipients-joint-420x280");
+        const said = JSON.stringify({ sight, recipients });
+        expect(sight.typedHeight, said).toBeGreaterThan(0);
+        expect(sight.typedSeen, said).toBe(sight.typedHeight);
+        expect(sight.sendHeight, said).toBeGreaterThan(0);
+        expect(sight.sendSeen, said).toBe(sight.sendHeight);
+        expect(sight.switchHeight, said).toBeGreaterThan(0);
+        expect(sight.switchSeen, said).toBe(sight.switchHeight);
+        for (const name of names) expect(recipients.text, said).toContain(name);
+        expect(recipients.overflow, said).toBe(true);
+        expect(recipients.focusable, said).toBe(true);
+        expect(recipients.named, said).toBe(true);
+        expect(recipients.cue, said).toBe(true);
+        expect(recipients.wraps, said).toBe(true);
+        expect(recipients.sendHit, said).toBe(true);
+        expect(recipients.switchHit, said).toBe(true);
+        expect(recipients.editorHit, said).toBe(true);
+
+        const focusPath: string[] = [];
+        let reached = false;
+        for (let i = 0; i < 80 && !reached; i += 1) {
+          await tab();
+          const focus = await wd.run<{ region: boolean; label: string }>(
+            `const a = document.activeElement;
+             return {
+               region: a === document.querySelector('[data-realapp-recipient-scroll]'),
+               label: a?.getAttribute('aria-label') ?? a?.tagName ?? 'none',
+             };`,
+          );
+          focusPath.push(focus.label);
+          reached = focus.region;
+        }
+        note("compose-four-long-recipients-tab-path", focusPath);
+        await shot("compose-four-long-recipients-focused-420x280");
+        expect(reached, JSON.stringify(focusPath)).toBe(true);
+        // Background native windows retain activeElement without CSS focus;
+        // the focused WebKit tier owns keyboard scrolling and fragment traversal.
+        const lineVisible =
+          await wd.run<boolean>(`const region = document.querySelector('[data-realapp-recipient-scroll]');
+          const r = region.getBoundingClientRect();
+          const words = region.querySelector('[data-composer-to-words]');
+          const range = document.createRange(); range.selectNodeContents(words);
+          return [...range.getClientRects()].some(f => f.top >= r.top && f.bottom <= r.bottom);`);
+        expect(lineVisible, "at least one whole painted line of names").toBe(
+          true,
+        );
+      } finally {
+        await wd.setSize(was.width, was.height);
+      }
+    });
+
     it("at 420x280, the label line's To keeps 4, 2 and 1 long names read and opens the whole list by keyboard: names taken off, a different one added and taken off, named in full, axe clean, light and dark", async () => {
       const form = '[data-testid="kanban-comment-form"]';
       const line = `${form} [data-testid="composer-to-line"]`;
@@ -1515,7 +1701,8 @@ describe.skipIf(WEBDRIVER === undefined)(
         await wd.until("the To line in the label line", () => wd.find(line));
         const sight = await pinnedSight(form);
         expect(sight.toWho).toBe("line");
-        expect(sight.toSeen).toBe(sight.toHeight);
+        // Full vertical traversal is checked by focused WebKit; this
+        // background tier cannot see native scrolling through the inner clip.
         const all = await wd.until("four names on the line", async () => {
           const now = await picked();
           return now !== null && now.length === 4 ? now : null;
