@@ -822,6 +822,16 @@ export interface ComposerRecipients {
   /** Everyone who may be picked, in the order offered. */
   choices: readonly string[];
   onChange: (picked: string[]) => void;
+  /**
+   * Send does not wait for a pick: a private draft is the author's own and
+   * may be made or continued addressed to no one (DL-738 item 4).
+   */
+  optional?: boolean;
+  /**
+   * Said under the "To" row: where what is picked does not decide who gets
+   * it, as in a private column, whose card reaches no one until moved out.
+   */
+  note?: string;
 }
 
 /** A composer with no "To" row still calls the picker's hooks. */
@@ -1307,7 +1317,8 @@ function ToRow({
   oneLine: boolean;
 }): ReactElement {
   const toId = useId();
-  const { picked, onChange } = recipients;
+  const noteId = useId();
+  const { picked, onChange, note } = recipients;
   const { menu } = picker;
 
   // Folded for this set of names only: a new set is tried in full first.
@@ -1366,6 +1377,7 @@ function ToRow({
       <fieldset
         ref={row}
         aria-labelledby={toId}
+        aria-describedby={note === undefined ? undefined : noteId}
         data-composer-to=""
         data-composer-to-folded={folded ? "" : undefined}
         data-recipients={JSON.stringify(picked)}
@@ -1441,6 +1453,15 @@ function ToRow({
           </div>
         )}
       </fieldset>
+      {note !== undefined && (
+        <p
+          id={noteId}
+          data-testid="composer-to-note"
+          className="text-small text-muted-foreground"
+        >
+          {note}
+        </p>
+      )}
       {picker.said}
     </>
   );
@@ -1701,7 +1722,7 @@ export interface ComposerProps {
   fields?: ReactNode;
   /**
    * Who it goes to, as a "To" row above the box. Send waits while no one is
-   * picked: an item addressed to no one reaches no one.
+   * picked, unless `optional`: an item addressed to no one reaches no one.
    */
   recipients?: ComposerRecipients;
   text: string;
@@ -1724,6 +1745,11 @@ export interface ComposerProps {
    */
   sendLabelShort?: string;
   onSend: () => void;
+  /**
+   * Send was pressed while it cannot send, nothing being on its way: the
+   * caller may say why, so the press is never met by silence.
+   */
+  onHeldSend?: () => void;
   /** Send's look; the default is the page's main action. */
   sendVariant?: "default" | "outline";
   /**
@@ -1808,6 +1834,7 @@ export function Composer({
   sendLabel,
   sendLabelShort,
   onSend,
+  onHeldSend,
   sendVariant = "default",
   beforeSend,
   withoutFiles = false,
@@ -1836,7 +1863,9 @@ export function Composer({
     callerSendable &&
     heldWhy === undefined &&
     !sending &&
-    (recipients === undefined || recipients.picked.length > 0);
+    (recipients === undefined ||
+      recipients.optional === true ||
+      recipients.picked.length > 0);
   const workingFolder = useWorkingFolder((s) => s.folder);
   const box = useRef<HTMLTextAreaElement | null>(null);
   const phone = isPhoneBuild();
@@ -1858,17 +1887,20 @@ export function Composer({
     [formRef],
   );
 
+  const press = (): void => {
+    if (closed) return;
+    if (sendable) onSend();
+    else if (!sending) onHeldSend?.();
+  };
   const onSubmit = (e: FormEvent): void => {
     e.preventDefault();
-    if (sendable && !closed) onSend();
+    press();
   };
   // On a finger's lift, not on the click after it: iOS WebKit can hold that
   // click back or never send it, and by then the press has moved focus off
   // the box, which takes the keyboard and the bar above it away under the
   // finger. A mouse, a key or a screen reader still sends with the click.
-  const tap = useTap(() => {
-    if (sendable && !closed) onSend();
-  });
+  const tap = useTap(press);
   const onSendClick = (e: MouseEvent<HTMLButtonElement>): void => {
     // The submit the click would also start is this same send.
     e.preventDefault();
@@ -1878,7 +1910,7 @@ export function Composer({
     if (mentionKey(e)) return;
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
-      if (sendable && !closed) onSend();
+      press();
     }
   };
 

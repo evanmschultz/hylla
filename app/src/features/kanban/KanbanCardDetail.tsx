@@ -826,11 +826,17 @@ function AnswerForm({
   keptTo,
   seen,
   choices,
+  toOptional = false,
 }: {
   cardId: string;
   /** The card's title, as a link to one of its own comments names it. */
   cardTitle: string;
   question: KanbanQuestion;
+  /**
+   * The card sits in a column that is the person's alone: a reply on a draft
+   * may go to no one, and notifies no one (DL-738 item 4).
+   */
+  toOptional?: boolean;
   threadHeld: boolean;
   threadStale: boolean;
   /** Who the reply goes to unless the person picks otherwise. */
@@ -953,7 +959,7 @@ function AnswerForm({
   const inFlight = useRef(false);
   const submit = async (decision?: CardDecision): Promise<void> => {
     if (inFlight.current || !sendable || closed || board.gone) return;
-    if (to.length === 0) return;
+    if (to.length === 0 && !toOptional) return;
     // A settings request is answered by a decision, never by words alone.
     if (asks !== (decision !== undefined)) return;
     inFlight.current = true;
@@ -1155,7 +1161,12 @@ function AnswerForm({
       }}
       fold={dock.fold}
       dropRegion={dock.dropRegion}
-      recipients={{ picked: to, choices, onChange: setTo }}
+      recipients={{
+        picked: to,
+        choices,
+        onChange: setTo,
+        optional: toOptional,
+      }}
       text={text}
       setText={setText}
       files={files}
@@ -1916,6 +1927,7 @@ function CommentForm({
   to,
   setTo,
   choices,
+  toOptional = false,
 }: {
   cardId: string;
   /** The card's title, as a link to one of its own comments names it. */
@@ -1946,6 +1958,11 @@ function CommentForm({
   setTo: (to: string[]) => void;
   /** Everyone the person may pick. */
   choices: readonly string[];
+  /**
+   * The card sits in a column that is the person's alone: a comment on a
+   * draft may go to no one, and notifies no one (DL-738 item 4).
+   */
+  toOptional?: boolean;
 }): ReactElement {
   const [text, setText, draftSent] = useFieldDraft(commentDraftKey(cardId));
   const [files, setFiles] = useState<SavedAttachment[]>([]);
@@ -2085,7 +2102,7 @@ function CommentForm({
   }, [uncertain, reads, misses, sending, client, cardId]);
   const send = async (): Promise<void> => {
     if (inFlight.current || !sendable || board.gone) return;
-    if (to.length === 0) return;
+    if (to.length === 0 && !toOptional) return;
     inFlight.current = true;
     setSending(true);
     setFailure(null);
@@ -2165,7 +2182,12 @@ function CommentForm({
       label="Comment"
       fold={dock.fold}
       dropRegion={dock.dropRegion}
-      recipients={{ picked: to, choices, onChange: setTo }}
+      recipients={{
+        picked: to,
+        choices,
+        onChange: setTo,
+        optional: toOptional,
+      }}
       boxRef={boxRef}
       text={text}
       setText={setText}
@@ -5051,6 +5073,9 @@ export function KanbanCardDetail({
                   keptTo={(k) => keptOnCard(k, names, card)}
                   seen={lastRecipientsChange(card)}
                   choices={choices}
+                  toOptional={columns.some(
+                    (c) => c.name === card.column && c.private === true,
+                  )}
                 />
               ) : (
                 <CommentForm
@@ -5066,6 +5091,9 @@ export function KanbanCardDetail({
                   to={commentRecipients}
                   setTo={(names) => setCommentTo(card, names)}
                   choices={choices}
+                  toOptional={columns.some(
+                    (c) => c.name === card.column && c.private === true,
+                  )}
                   onSending={() => {
                     setSaved(null);
                     return bodyIntent.current;
