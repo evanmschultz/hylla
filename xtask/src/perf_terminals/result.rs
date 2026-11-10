@@ -97,7 +97,7 @@ pub struct AppInfo {
     pub pid: u32,
     pub executable: String,
     pub webdriver: String,
-    /// What `lanes.py app` said, line by line: the backend, the build, the launch, the focus watch.
+    /// The external launcher's output, for checking which backend and app were measured.
     pub launch_output: Vec<String>,
     pub launch_elapsed_ms: u64,
     /// Terminals the app already had before the run opened any; never closed by the run.

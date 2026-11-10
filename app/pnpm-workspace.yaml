@@ -75,6 +75,24 @@ overrides:
   # @modelcontextprotocol/sdk <- shadcn, dev) resolved 4.13.8. 4.13.13 is the
   # newest, past minimumReleaseAge and inside its ^4 range.
   "hono@^4": 4.13.13
+  # WHY: GHSA-rmxm-3fg6-px4f is fixed in 2.1.3; @hono/node-server (via
+  # @modelcontextprotocol/sdk <- shadcn, dev) resolved 1.19.17. The SDK declares
+  # ^1.19.9 || ^2.0.5, so 2.1.3 is inside its own range; the lock simply kept the
+  # 1.x branch. Dev only: nothing the app ships serves with it.
+  "@hono/node-server": 2.1.3
+  # WHY: GHSA-g3hv-75wg-m249 is fixed in 11.0.1; eslint, @eslint/config-array,
+  # @ts-morph/common (shadcn), @stryker-mutator/core and deslop-js all stop at
+  # 10.x, so no in-range release is fixed. 11.0.1 is a major OUTSIDE every
+  # dependent's range and dev-only tooling; nothing the app ships loads it.
+  minimatch: 11.0.1
+  # No zod override. GHSA-mrhx-c7xc-m3w5 is fixed only in 4.6.6 and no 3.x
+  # release carries it, but forcing 4.x onto shadcn (which declares ^3.24.1)
+  # breaks its CLI outright: `shadcn --version` exits 1 with
+  # `TypeError: s.deepPartial is not a function`, because zod 4 dropped the
+  # zod-3 idioms shadcn's dist is built on. Shadcn is a dev-only CLI the app
+  # never ships and never imports as JavaScript (globals.css takes only its
+  # Tailwind CSS), so the advisory stays ignored in osv-scanner.toml until a
+  # zod 3.x backport or a shadcn release on zod 4 exists.
   react-grab: 0.1.48
   react-doctor: 0.8.1
   deslop-js: 0.8.1
