@@ -7,7 +7,8 @@
 //! `hylla_assignment_set`, `hylla_board_holes`, `hylla_board_queue` and
 //! `hylla_board_batch` for the orchestrator;
 //! `hylla_card_{get,comment,outcome}`, `hylla_board_entry_get` and
-//! `hylla_card_children` for both;
+//! `hylla_card_children` for both; `hylla_card_assignments` for any serve, a
+//! pinned one reading only its own card;
 //! `hylla_board_pending`, `hylla_card_ack_batch` and `hylla_card_ack` for any serve started with `--board-channel`, which records
 //! that its author read an item a channel event brought; and `hylla_board_next`,
 //! `hylla_board_available` and `hylla_assignment_report` for such a serve when
@@ -443,6 +444,19 @@ pub(crate) enum CardToolError {
     /// A page of no items could never move a cursor forward.
     #[error("`{tool}` refused: limit must be at least 1; omit it for every child")]
     ZeroLimit { tool: &'static str },
+    /// An assignment read naming no card has nothing to answer.
+    #[error("`{tool}` refused: card_keys names no card; name at least one")]
+    CardKeysEmpty { tool: &'static str },
+    /// An assignment read naming more cards than the board declares one read may.
+    #[error(
+        "`{tool}` refused: card_keys names {named} cards and `{}` allows at most {max}; read them in shorter lists",
+        hylla_config::WORK_ASSIGNMENT_READ_MAX_CARDS_KEY
+    )]
+    CardKeysTooMany {
+        tool: &'static str,
+        named: usize,
+        max: usize,
+    },
     /// The id is not a question in work.db.
     #[error("`{tool}` refused: question `{question_id}` does not exist in work.db")]
     QuestionNotFound {
@@ -1147,6 +1161,8 @@ impl CardToolError {
             Self::ChildCursorStale { .. } => "cursor-stale",
             Self::NamedCardArchived { .. } => "card-archived",
             Self::ZeroLimit { .. } => "limit-invalid",
+            Self::CardKeysEmpty { .. } => "card-keys-empty",
+            Self::CardKeysTooMany { .. } => "card-keys-too-many",
             Self::SettingsNotConfigured { .. } => "settings-not-configured",
             Self::Settings { .. } => "settings-failed",
             Self::LimitsNotConfigured { .. } => "limits-not-configured",
@@ -2464,6 +2480,252 @@ pub struct BoardQueueOutput {
     /// Pass as `cursor` for the next page; present only when `truncated`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
+}
+
+/// `hylla_card_assignments` input.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CardAssignmentsParams {
+    /// The cards to read, each by its key, as `card_id` in `hylla_board_get`.
+    /// The answer keeps this order. At most `work.limits.assignment_read_max_cards`
+    /// keys. A serve pinned to a card names only that card.
+    pub card_keys: Vec<String>,
+    /// How many cards a page answers. Omitted: every card named. A cut is
+    /// reported as `truncated` with a `next_cursor`.
+    #[serde(default)]
+    pub limit: Option<u32>,
+    /// The `next_cursor` of the page before, given with the same `card_keys`.
+    #[serde(default)]
+    pub cursor: Option<String>,
+}
+
+/// A field a row that cannot be read cannot say.
+#[derive(Debug, Clone, Copy, Serialize, JsonSchema)]
+pub enum UnknownField {
+    /// The row could not be read.
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+
+/// A field a row may leave empty: `{"value": null}` when it does, so an empty
+/// field never reads as one the reply left out.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct StoredField<T> {
+    /// The stored value, or null for none.
+    pub value: Option<T>,
+}
+
+/// A field as its row holds it, or `unknown` when the row cannot be read.
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum ReadField<T> {
+    /// As stored.
+    Known(T),
+    /// The row could not be read.
+    Unknown(UnknownField),
+}
+
+impl<T> ReadField<T> {
+    fn unknown() -> Self {
+        Self::Unknown(UnknownField::Unknown)
+    }
+}
+
+impl<T> ReadField<StoredField<T>> {
+    fn stored(value: Option<T>) -> Self {
+        Self::Known(StoredField { value })
+    }
+}
+
+/// One duty on a named card.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct CardDutyDto {
+    /// Its own id, which a blocker names and a repair takes.
+    pub assignment_id: String,
+    /// This version: name it to write over it.
+    pub version: ReadField<String>,
+    /// Which duty, where one card holds several.
+    pub duty: ReadField<StoredField<String>>,
+    /// Who answers for it, by current name.
+    pub owner: ReadField<StoredField<String>>,
+    /// Who does it, by current name.
+    pub assignee: ReadField<StoredField<String>>,
+    /// Its declared state, as stored.
+    pub state: ReadField<String>,
+    /// Its place in the queue, lowest first.
+    pub rank: ReadField<StoredField<u32>>,
+    /// The version of the row its last handover spoke of.
+    pub handover_generation: ReadField<StoredField<String>>,
+    /// What must finish first, by node id: those you can see, finished or not.
+    pub blocked_by: ReadField<Vec<String>>,
+    /// How many others are named that you cannot see.
+    pub blocked_out_of_sight: ReadField<usize>,
+    /// Who stopped it, by current name, while its state says stop.
+    pub held_by: ReadField<StoredField<String>>,
+    /// Who started it by their own report, by current name.
+    pub started_by: ReadField<StoredField<String>>,
+    /// Why its assignee stopped it, as they said.
+    pub note: ReadField<StoredField<String>>,
+}
+
+/// What a named card's duties are.
+#[derive(Debug, Clone, Copy, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CardAssignmentStatus {
+    /// It holds at least one duty, every one read.
+    Assigned,
+    /// It holds none.
+    NoAssignment,
+    /// No card by this key you may see: one that does not exist and one in a
+    /// column you may not see answer alike.
+    NotFound,
+    /// A duty on it cannot be read; that duty is named and the rest still read.
+    Unreadable,
+}
+
+/// One named card's answer.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct CardAssignmentsCardDto {
+    /// The key as named.
+    pub card_id: String,
+    /// What its duties are.
+    pub status: CardAssignmentStatus,
+    /// Each duty on it, in assignment id order; empty unless `status` is
+    /// `assigned` or `unreadable`.
+    pub duties: Vec<CardDutyDto>,
+}
+
+/// `hylla_card_assignments` output.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct CardAssignmentsOutput {
+    /// The write this page was read at, the same on every page of one read. It is
+    /// the board's own write number, so it moves with every write, seen or not.
+    pub snapshot: i64,
+    /// Always `bounded_by_sight`: a card you may not see answers as `not_found`.
+    pub coverage: String,
+    /// One answer per card this page covers, in the order named.
+    pub cards: Vec<CardAssignmentsCardDto>,
+    /// Whether named cards remain after this page.
+    pub truncated: bool,
+    /// Pass as `cursor`, with the same `card_keys`, for the next page; present
+    /// only when `truncated`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+/// What ties a cursor to the one `card_keys` list it pages: a cursor read with
+/// another list would resume at a place that list never had, and skip or repeat a
+/// card without saying so. Not a secret: the cursor only says where in the caller's
+/// own list to go on.
+fn card_keys_binding(keys: &[String]) -> String {
+    use std::fmt::Write as _;
+    // Each key behind its length, so no two lists hash the same bytes.
+    let mut named = Vec::new();
+    for key in keys {
+        named.extend_from_slice(&key.len().to_le_bytes());
+        named.extend_from_slice(key.as_bytes());
+    }
+    let digest = ring::digest::digest(&ring::digest::SHA256, &named);
+    digest
+        .as_ref()
+        .iter()
+        .take(16)
+        .fold(String::new(), |mut out, byte| {
+            // Writing to a String cannot fail.
+            let _ = write!(out, "{byte:02x}");
+            out
+        })
+}
+
+/// Where a drain of named cards stands: the first page's pin, the next card's
+/// place in the list, and the list it belongs to.
+fn card_assignments_cursor(at: Snapshot, next: usize, keys: &[String]) -> String {
+    format!("{}:{next}:{}", at.value(), card_keys_binding(keys))
+}
+
+/// The pin and place a cursor carries, or `None` for malformed text or a list it
+/// was not made for. Only text in the exact form a page writes is taken, so no
+/// cursor is read two ways. The binding is a plain digest, not a keyed MAC, so it
+/// checks the list and cannot prove a page gave the cursor; whether the pin is a
+/// committed write is the read's to refuse.
+fn parse_card_assignments_cursor(raw: &str, keys: &[String]) -> Option<(Snapshot, usize)> {
+    let mut parts = raw.split(':');
+    let at: i64 = parts.next()?.parse().ok()?;
+    let next: usize = parts.next()?.parse().ok()?;
+    parts.next()?;
+    if parts.next().is_some() || at < 0 || next == 0 || next >= keys.len() {
+        return None;
+    }
+    let at = Snapshot::new(at);
+    (card_assignments_cursor(at, next, keys) == raw).then_some((at, next))
+}
+
+/// What a reply says for one duty, every name as the current name it means.
+fn card_duty_dto(
+    duty: hylla_work::CardDuty,
+    current: &impl Fn(Option<String>) -> Option<String>,
+) -> CardDutyDto {
+    match duty {
+        hylla_work::CardDuty::Read {
+            assignment,
+            blocked_by,
+            blocked_out_of_sight,
+            blockers_unreadable,
+        } => {
+            // The caller is told only a count, so the log is where a blocker that could
+            // not be judged is found and repaired.
+            for (blocker, reason) in &blockers_unreadable {
+                tracing::warn!(
+                    tool = "hylla_card_assignments",
+                    assignment = %assignment.id,
+                    blocker = %blocker,
+                    error = %reason,
+                    "a blocker could not be judged, so it is counted out of sight"
+                );
+            }
+            let assignment = *assignment;
+            let record = assignment.record;
+            CardDutyDto {
+                assignment_id: assignment.id.to_string(),
+                version: ReadField::Known(assignment.version.to_string()),
+                duty: ReadField::stored(record.duty),
+                owner: ReadField::stored(current(record.owner)),
+                assignee: ReadField::stored(current(record.assignee)),
+                state: ReadField::Known(record.state),
+                rank: ReadField::stored(record.rank),
+                handover_generation: ReadField::stored(
+                    record.offer.map(|offer| offer.generation.to_string()),
+                ),
+                blocked_by: ReadField::Known(blocked_by.iter().map(ToString::to_string).collect()),
+                blocked_out_of_sight: ReadField::Known(blocked_out_of_sight),
+                held_by: ReadField::stored(current(record.held_by)),
+                started_by: ReadField::stored(current(record.started_by)),
+                note: ReadField::stored(record.note),
+            }
+        }
+        hylla_work::CardDuty::Unreadable { id, reason } => {
+            tracing::error!(
+                tool = "hylla_card_assignments",
+                error = %reason,
+                "{BOARD_DATA_FAILED}"
+            );
+            CardDutyDto {
+                assignment_id: id.to_string(),
+                version: ReadField::unknown(),
+                duty: ReadField::unknown(),
+                owner: ReadField::unknown(),
+                assignee: ReadField::unknown(),
+                state: ReadField::unknown(),
+                rank: ReadField::unknown(),
+                handover_generation: ReadField::unknown(),
+                blocked_by: ReadField::unknown(),
+                blocked_out_of_sight: ReadField::unknown(),
+                held_by: ReadField::unknown(),
+                started_by: ReadField::unknown(),
+                note: ReadField::unknown(),
+            }
+        }
+    }
 }
 
 /// What this read can observe of one session: a lock state, unread items and a
@@ -7020,6 +7282,121 @@ impl HyllaServer {
         })
     }
 
+    /// Who holds each named card's duties, as this serve's caller may see them.
+    /// Writes nothing to the board or its settings.
+    ///
+    /// A serve pinned to a card names only that card. Any other serve names any
+    /// card, an authority-bound spawn with no card included: this read writes
+    /// nothing, says only what sight allows, and answers a card it may not see as
+    /// one that does not exist, so it gives that spawn no reach a write would need.
+    pub(crate) async fn run_card_assignments(
+        &self,
+        params: CardAssignmentsParams,
+    ) -> Result<CardAssignmentsOutput, CardToolError> {
+        const TOOL: &str = "hylla_card_assignments";
+        if params.limit == Some(0) {
+            return Err(CardToolError::ZeroLimit { tool: TOOL });
+        }
+        let keys = params.card_keys;
+        if keys.is_empty() {
+            return Err(CardToolError::CardKeysEmpty { tool: TOOL });
+        }
+        let max = self.limits_for(TOOL)?.assignment_read_max_cards();
+        if keys.len() > max {
+            return Err(CardToolError::CardKeysTooMany {
+                tool: TOOL,
+                named: keys.len(),
+                max,
+            });
+        }
+        let caller = self
+            .card_pin()
+            .map_or(BoardCaller::Orchestrator, BoardCaller::Agent);
+        for key in &keys {
+            reach(TOOL, caller, Some(key.as_str()))?;
+        }
+        let (at, start) = match params.cursor.as_deref() {
+            None => (None, 0),
+            Some(raw) => {
+                let (at, next) = parse_card_assignments_cursor(raw, &keys).ok_or_else(|| {
+                    CardToolError::queue_read(TOOL, hylla_work::QueueHolesError::CursorInvalid)
+                })?;
+                (Some(at), next)
+            }
+        };
+        let end = params.limit.map_or(keys.len(), |limit| {
+            start.saturating_add(limit as usize).min(keys.len())
+        });
+        let page = &keys[start..end];
+        let work = self.work_for(TOOL)?;
+        // A key no card id can be made from names no card, as one never written does.
+        let ids: Vec<Option<NodeId>> = page
+            .iter()
+            .map(|key| work.id_for(WorkNodeKind::Card, key).ok())
+            .collect();
+        let named: Vec<NodeId> = ids.iter().flatten().cloned().collect();
+        let sight = self.sight(TOOL).await?;
+        // No settings.db declares no alias, so every stored name is current.
+        let names = match self.settings_db() {
+            Ok(db) => Some(
+                db.board_names()
+                    .await
+                    .map_err(|source| CardToolError::settings(TOOL, READING_NAMES, source))?,
+            ),
+            Err(_) => None,
+        };
+        let current = |name: Option<String>| {
+            name.map(|name| match &names {
+                Some(names) => names.current(&name).to_owned(),
+                None => name,
+            })
+        };
+        let read = work
+            .card_assignments(&sight, &named, at)
+            .await
+            .map_err(|source| CardToolError::queue_read(TOOL, source))?;
+        let mut found = read.cards.into_iter();
+        let mut cards = Vec::with_capacity(page.len());
+        for (key, id) in page.iter().zip(&ids) {
+            let answer = if id.is_some() { found.next() } else { None };
+            let (status, duties) = match answer {
+                None | Some(hylla_work::CardAssignments::NotFound) => {
+                    (CardAssignmentStatus::NotFound, Vec::new())
+                }
+                Some(hylla_work::CardAssignments::Found(duties)) => {
+                    let status = if duties
+                        .iter()
+                        .any(|duty| matches!(duty, hylla_work::CardDuty::Unreadable { .. }))
+                    {
+                        CardAssignmentStatus::Unreadable
+                    } else if duties.is_empty() {
+                        CardAssignmentStatus::NoAssignment
+                    } else {
+                        CardAssignmentStatus::Assigned
+                    };
+                    let duties = duties
+                        .into_iter()
+                        .map(|duty| card_duty_dto(duty, &current))
+                        .collect();
+                    (status, duties)
+                }
+            };
+            cards.push(CardAssignmentsCardDto {
+                card_id: key.clone(),
+                status,
+                duties,
+            });
+        }
+        let truncated = end < keys.len();
+        Ok(CardAssignmentsOutput {
+            snapshot: write_number(read.snapshot),
+            coverage: "bounded_by_sight".to_owned(),
+            cards,
+            truncated,
+            next_cursor: truncated.then(|| card_assignments_cursor(read.snapshot, end, &keys)),
+        })
+    }
+
     /// This serve's agent says it is free: what it does next, handed over.
     pub(crate) async fn run_board_available(&self) -> Result<BoardNextOutput, CardToolError> {
         const TOOL: &str = "hylla_board_available";
@@ -9867,6 +10244,21 @@ impl HyllaServer {
         Parameters(params): Parameters<BoardQueueParams>,
     ) -> Result<Json<BoardQueueOutput>, rmcp::ErrorData> {
         self.run_board_queue(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Who holds each named card's duties.
+    #[tool(
+        name = "hylla_card_assignments",
+        description = "Reads who holds each named card's duties, and writes nothing to the board. card_keys names the cards by key, at most work.limits.assignment_read_max_cards of them, and the answer keeps their order. Each card says assigned, no_assignment, not_found or unreadable: a card that does not exist and one you may not see both read as not_found. Each duty carries its assignment_id and version, duty, owner, assignee, state, rank, handover_generation, the blockers you can see with a count of those you cannot or that cannot be read, held_by, started_by and note; a field that may be empty is {\"value\": ...}, and {\"value\": null} when it is. A row that cannot be read names its assignment_id and says unknown for everything else, and the other cards still read. limit pages the cards: a cut is reported as truncated with next_cursor, which cursor takes with the same card_keys. Every page of one read sees the board as the first page did, with the same snapshot, but a card you can no longer see, or one deleted since, reads as not_found, and a blocker you can no longer see is counted, not named; a cursor that is malformed, or one from another card_keys list, is refused. A serve pinned to a card reads only that card."
+    )]
+    async fn hylla_card_assignments_tool(
+        &self,
+        Parameters(params): Parameters<CardAssignmentsParams>,
+    ) -> Result<Json<CardAssignmentsOutput>, rmcp::ErrorData> {
+        self.run_card_assignments(params)
             .await
             .map(Json)
             .map_err(rmcp::ErrorData::from)

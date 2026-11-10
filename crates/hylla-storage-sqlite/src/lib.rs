@@ -2306,6 +2306,19 @@ impl Storage for SqliteStorage {
         ))
     }
 
+    // The same id range as the open read, filtered to the windows holding `at`.
+    fn nodes_with_id_prefix_at(
+        &self,
+        scope: &Scope,
+        prefix: &str,
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        Box::pin(futures::StreamExt::map(
+            SqliteStorage::nodes_with_id_prefix_at(self, scope, prefix, at),
+            |r| r.map_err(StorageError::from),
+        ))
+    }
+
     async fn nodes_page(
         &self,
         q: NodeQuery,

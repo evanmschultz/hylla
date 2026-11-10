@@ -3362,13 +3362,17 @@ const NO_LINE_ROUTES: [&str; 22] = [
 /// deleted rows carry only a close handle, kind and observation time.
 /// `BoardQueueOutput` carries assignment fields and a card's key/version, not
 /// its title, body or thread. Its note is the assignment's, not a comment.
-/// `queue_tools_hide_private_assignments_beside_visible_controls` exercises all
-/// four handlers on real files; the thread-line walk is not their output oracle.
-const QUEUE_NO_LINE_ROUTES: [&str; 4] = [
+/// `CardAssignmentsOutput` carries the same assignment fields per named card, by
+/// the key the caller gave, and never the card's title, body or thread.
+/// `queue_tools_hide_private_assignments_beside_visible_controls` exercises the
+/// first four handlers on real files, and the `card_queue_tests` assignment-read
+/// tests the fifth; the thread-line walk is not their output oracle.
+const QUEUE_NO_LINE_ROUTES: [&str; 5] = [
     "hylla_board_available",
     "hylla_board_holes",
     "hylla_board_next",
     "hylla_board_queue",
+    "hylla_card_assignments",
 ];
 
 /// A board tool nobody has sorted is a route the walk below may be missing.

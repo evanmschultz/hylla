@@ -1083,6 +1083,14 @@ pub const REGISTRY: &[ToolSpec] = &[
         planned: false,
     },
     ToolSpec {
+        wire_name: "hylla_card_assignments",
+        summary: "Reads who holds each named card's duties, and writes nothing to the board. card_keys names the cards by key, at most work.limits.assignment_read_max_cards of them, and the answer keeps their order. Each card says assigned, no_assignment, not_found or unreadable: a card that does not exist and one you may not see both read as not_found. Each duty carries its assignment_id and version, duty, owner, assignee, state, rank, handover_generation, the blockers you can see with a count of those you cannot or that cannot be read, held_by, started_by and note; a field that may be empty is {\"value\": ...}, and {\"value\": null} when it is. A row that cannot be read names its assignment_id and says unknown for everything else, and the other cards still read. limit pages the cards: a cut is reported as truncated with next_cursor, which cursor takes with the same card_keys. Every page of one read sees the board as the first page did, with the same snapshot, but a card you can no longer see, or one deleted since, reads as not_found, and a blocker you can no longer see is counted, not named; a cursor that is malformed, or one from another card_keys list, is refused. A serve pinned to a card reads only that card.",
+        category: ToolCategory::Work,
+        mutating: false,
+        authority: AuthorityClass::O,
+        planned: false,
+    },
+    ToolSpec {
         wire_name: "hylla_question_ask",
         summary: "Orch-only: asks a question on a card, with a one-line title for notifications, a full explanation, and optional refs to corpus nodes and work nodes. Title and explanation are Markdown, shown rendered. Omitted to asks the developer and pushes to his phone; to, e.g. [\"planner\"], asks each named session over its board channel instead, pushing to his phone only when it names developer too. links ties the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends); a card may link itself, by the card_id hylla_card_get returns.",
         category: ToolCategory::Work,
@@ -1903,6 +1911,7 @@ mod tests {
             ("hylla_card_ack_batch", Wc),
             ("hylla_board_pending", O),
             ("hylla_board_next", O),
+            ("hylla_card_assignments", O),
             ("hylla_board_available", Wc),
             ("hylla_assignment_report", Wc),
             ("hylla_board_get", Sm),

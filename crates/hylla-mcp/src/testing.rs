@@ -978,6 +978,15 @@ impl Storage for Faulty {
         self.inner.open_nodes_with_id_prefix(scope, prefix)
     }
 
+    fn nodes_with_id_prefix_at(
+        &self,
+        scope: &Scope,
+        prefix: &str,
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        self.inner.nodes_with_id_prefix_at(scope, prefix, at)
+    }
+
     async fn nodes_page(
         &self,
         q: NodeQuery,

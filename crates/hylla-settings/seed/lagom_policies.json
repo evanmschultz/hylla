@@ -17,6 +17,7 @@
         "hylla_card_ack_batch": { "presence": "keep" },
         "hylla_card_ack": { "presence": "keep" },
         "hylla_card_archive": { "presence": "keep", "args": { "archive_reach": { "pin": "own" } } },
+        "hylla_card_assignments": { "presence": "keep" },
         "hylla_card_attach": { "presence": "keep" },
         "hylla_card_children": { "presence": "keep" },
         "hylla_card_comment": { "presence": "keep", "args": { "escalate": "forbid" } },
@@ -47,6 +48,7 @@
         "hylla_card_ack_batch": { "presence": "keep" },
         "hylla_card_ack": { "presence": "keep" },
         "hylla_card_archive": { "presence": "keep", "args": { "archive_reach": { "pin": "own" } } },
+        "hylla_card_assignments": { "presence": "keep" },
         "hylla_card_attach": { "presence": "keep" },
         "hylla_card_children": { "presence": "keep" },
         "hylla_card_comment": { "presence": "keep", "args": { "escalate": "forbid" } },
@@ -222,6 +224,7 @@
             "override": "Archives a board card: hidden from the board, never deleted."
           }
         },
+        "hylla_card_assignments": { "presence": "keep" },
         "hylla_card_attach": {
           "presence": "keep",
           "description": {
@@ -419,6 +422,7 @@
         "hylla_card_ack_batch": { "presence": "keep" },
         "hylla_card_ack": { "presence": "keep" },
         "hylla_card_archive": { "presence": "keep", "args": { "archive_reach": { "pin": "own" } } },
+        "hylla_card_assignments": { "presence": "keep" },
         "hylla_card_attach": { "presence": "keep" },
         "hylla_card_children": { "presence": "keep" },
         "hylla_card_comment": { "presence": "keep", "args": { "escalate": "forbid" } },
@@ -439,6 +443,7 @@
       "lagom_policy": 1,
       "default_presence": "drop",
       "tools": {
+        "hylla_card_assignments": { "presence": "keep" },
         "hylla_concept_group": {
           "presence": "keep",
           "description": {

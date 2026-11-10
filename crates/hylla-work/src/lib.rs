@@ -65,7 +65,9 @@ pub use queue_holes::{
     LastCardPlacement, MissingObservation, Observed, QueueHole, QueueHoles, QueueHolesError,
     UnknownEvidence, UnreceivedItem,
 };
-pub use queue_rows::{QueueCursor, QueueRow, QueueRows};
+pub use queue_rows::{
+    CardAssignments, CardAssignmentsRead, CardDuty, QueueCursor, QueueRow, QueueRows,
+};
 pub use search::{
     BoardQuery, BoardSearch, BoardSearchPage, BoardSearchReport, CardHit, CardKind, CardState,
     MatchField, MatchReason, MatchVia, MixedWeights, SearchMode,
@@ -1347,12 +1349,14 @@ pub struct NewQuestion {
     pub terminal: Option<String>,
 }
 
-/// Declared size limits, in characters, on what a board write carries.
+/// Declared limits on the board: in characters, what a write carries; in cards,
+/// how many one assignment read may name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkLimits {
     title_max_chars: usize,
     body_max_chars: usize,
     key_max_chars: usize,
+    assignment_read_max_cards: usize,
 }
 
 impl WorkLimits {
@@ -1366,7 +1370,14 @@ impl WorkLimits {
             title_max_chars: d.title_max_chars.value.get(),
             body_max_chars: d.body_max_chars.value.get(),
             key_max_chars: d.key_max_chars.value.get(),
+            assignment_read_max_cards: d.assignment_read_max_cards.value.get(),
         })
+    }
+
+    /// The most cards one assignment read may name.
+    #[must_use]
+    pub fn assignment_read_max_cards(&self) -> usize {
+        self.assignment_read_max_cards
     }
 
     fn within(field: &'static str, text: &str, max: usize) -> Result<(), WorkError> {
@@ -8127,6 +8138,7 @@ mod tests {
             title_max_chars: 10,
             body_max_chars: 20,
             key_max_chars: 5,
+            assignment_read_max_cards: 5,
         }
     }
 
