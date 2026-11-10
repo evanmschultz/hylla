@@ -59,6 +59,7 @@ export type TerminalPalette = Partial<{
 }>;
 
 export type ThemeVariant = {
+  boardColours?: Record<string, string>;
   colors?: ThemeColors;
   terminal?: TerminalPalette;
 };

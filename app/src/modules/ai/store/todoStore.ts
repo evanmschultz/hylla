@@ -37,6 +37,7 @@ export const useTodosStore = create<TodosState>((set, get) => ({
     set((s) => ({
       bySession: { ...s.bySession, [sessionId]: todos },
     }));
+    // Not awaited, so todo_write reports ok even when the save fails; fix before AI chat is enabled; card a36-todo-write-ack-before-chat-2026-11-07.
     void persistSave(sessionId, todos);
   },
 

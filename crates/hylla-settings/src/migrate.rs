@@ -106,7 +106,10 @@
 //! [`TERMINAL_LIVENESS_STEP`] the shipped `liveness_check_ms` into a
 //! `terminal.sessions` row that predates it), then
 //! [`BOARD_SEARCH_DEADLINE_STEP`] the shipped `search_deadline_ms` into a
-//! `board.search` row that lacks it, with a durable migration record. Each
+//! `board.search` row that lacks it, with a durable migration record, then
+//! [`BOARD_COMMENT_TIMEOUT_STEP`] the shipped `comment_timeout_ms` into a
+//! `board.sync` row that lacks it, then [`COMMAND_DEFINITIONS_STEP`] the
+//! `command_definitions` table of saved workflow commands. Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -121,7 +124,26 @@ use crate::db::{Connection, Query, Transaction, TransactionBehavior, Value};
 use crate::{SealDriverError, SettingsError, retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = BOARD_COMMENT_TIMEOUT_STEP;
+pub const SCHEMA_VERSION: i64 = COMMAND_DEFINITIONS_STEP;
+
+/// Saved workflow commands, the argv a `command` step names by id.
+pub(crate) const COMMAND_DEFINITIONS_STEP: i64 = BOARD_COMMENT_TIMEOUT_STEP + 1;
+
+/// `argv` and `env_names` are JSON string arrays, stored verbatim; no column can
+/// hold an env value.
+fn command_definitions_ddl() -> String {
+    let uuid = command_uuid_sql();
+    format!(
+        "CREATE TABLE command_definitions (
+        id TEXT PRIMARY KEY NOT NULL CHECK(length(trim(id)) > 0),
+        argv TEXT NOT NULL CHECK(json_valid(argv) AND json_type(argv) = 'array'),
+        cwd TEXT NOT NULL,
+        env_names TEXT NOT NULL CHECK(json_valid(env_names) AND json_type(env_names) = 'array'),
+        updated_at TEXT NOT NULL,
+        uuid TEXT NOT NULL UNIQUE DEFAULT {uuid}
+    );"
+    )
+}
 
 /// Existing board sync declarations need an editable comment confirmation wait.
 pub(crate) const BOARD_COMMENT_TIMEOUT_STEP: i64 = BOARD_SEARCH_DEADLINE_STEP + 1;
@@ -862,7 +884,7 @@ ALTER TABLE agent_routes ADD COLUMN deny_set_ref TEXT;
 ///
 /// `body` is `CHECK(json_valid(...))`-gated like [`DDL_V1`]'s workflow
 /// `definition`: this layer guarantees well-formed bytes only. Whether the body
-/// expands to the five primitives is a semantic gate one layer up, where the DAG
+/// expands to the six step kinds is a semantic gate one layer up, where the DAG
 /// shape is visible.
 ///
 /// Additive `CREATE TABLE IF NOT EXISTS` — self-idempotent, so unlike v5/v6/v8
@@ -2992,6 +3014,9 @@ fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), Setting
                 .seal()?;
             }
         }
+        from if from == COMMAND_DEFINITIONS_STEP - 1 => {
+            tx.execute_batch(&command_definitions_ddl()).seal()?;
+        }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
@@ -3009,7 +3034,8 @@ pub(crate) async fn before_command_step(conn: &Connection) -> Result<(), Setting
     conn.with_conn(|conn| {
         let tx = begin_migration_tx(conn)?;
         tx.execute_batch(
-            "DROP TABLE command_reattach_operations;
+            "DROP TABLE command_definitions;
+             DROP TABLE command_reattach_operations;
              DROP TABLE command_outbox;
              DROP TABLE command_continuations;",
         )
@@ -6947,13 +6973,40 @@ mod tests {
                 COMMAND_CONTINUATION_STEP,
                 BOARD_SEARCH_DEADLINE_STEP,
                 BOARD_COMMENT_TIMEOUT_STEP,
+                COMMAND_DEFINITIONS_STEP,
             ],
             [
                 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
-                56, 57, 58, 59, 60, 61, 62, 63, 64, 65
+                56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66
             ],
             "a shipped step number never moves; a new step appends"
         );
+    }
+
+    /// The saved-command table arrives in its own step, carries a uuid per row,
+    /// and a second open changes nothing.
+    #[tokio::test]
+    async fn command_definitions_step_adds_the_table_with_a_uuid() {
+        let conn = Connection::open_in_memory().await.expect("open");
+        for from in 0..COMMAND_DEFINITIONS_STEP - 1 {
+            advance(&conn, from).await.expect("earlier step");
+        }
+        migrate(&conn).await.expect("upgrade");
+        migrate(&conn).await.expect("reopen");
+        assert_eq!(user_version(&conn).await.expect("version"), SCHEMA_VERSION);
+        conn.execute(
+            "INSERT INTO command_definitions (id, argv, cwd, env_names, updated_at)
+             VALUES ('a', '[\"/bin/echo\"]', '/', '[]', 'then')",
+            (),
+        )
+        .await
+        .expect("insert");
+        let mut rows = conn
+            .query("SELECT uuid FROM command_definitions WHERE id = 'a'", ())
+            .await
+            .expect("read");
+        let uuid: String = rows.next().expect("row").get(0).expect("uuid");
+        assert_eq!(uuid.len(), 36, "{uuid}");
     }
 
     /// A file an earlier build seeded with C, C++, C#, Java and Ruby loses
@@ -7194,7 +7247,7 @@ mod tests {
     /// A newer build's schema must not be opened with incomplete readers.
     #[tokio::test]
     async fn the_last_step_and_a_later_version_are_refused() {
-        assert_eq!(SCHEMA_VERSION, BOARD_COMMENT_TIMEOUT_STEP);
+        assert_eq!(SCHEMA_VERSION, COMMAND_DEFINITIONS_STEP);
         let conn = Connection::open_in_memory().await.expect("open");
         let past_last = run_step(&conn, SCHEMA_VERSION)
             .await

@@ -1797,6 +1797,14 @@ mod tests {
         ) -> Result<Option<hylla_storage::RowWindowTimes>, StorageError> {
             self.inner.row_window_times(uuid).await
         }
+        async fn persisted_node_rows(
+            &self,
+            scope: &Scope,
+            id: &NodeId,
+            at: Option<hylla_model::SnapshotPredicate>,
+        ) -> Result<Vec<hylla_storage::PersistedNode>, StorageError> {
+            self.inner.persisted_node_rows(scope, id, at).await
+        }
         async fn node_windows(
             &self,
             scope: &Scope,

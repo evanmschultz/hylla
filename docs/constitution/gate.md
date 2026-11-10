@@ -591,7 +591,7 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # `real_app_card_drop_entropy` drops on a card the careless ways (forty at once, a folder, 100 MB,
 # one file five times, a drag whose card closes under it), then relaunches on the same data and
 # home and checks the project, the thread and a new drop are all still there.
-# `real_app_board_specs` runs `app/tests/real-app/{board,board-send,compose,links,atpicker,board-control}.test.ts`, each on an
+# `real_app_board_specs` runs `app/tests/real-app/{board,board-send,compose,links,atpicker,board-control,draft-refused}.test.ts`, each on an
 # app of its own, one after another, then `links-relaunch-{before,after}.test.ts` on one app that
 # quits and relaunches under the same identity and data, then `quit-flush-{before,after}.test.ts`
 # the same way, four times: a localStorage key and a comment draft's board copy written just before
@@ -840,6 +840,9 @@ What the code cannot say for itself:
   names match it, so a rename changes what runs with no error. `ci-job lint` holds the name to a
   WebKit project of
   `app/playwright.config.ts`.
+  That project also runs the settled-summary ledger spec (`settled-summary.spec.ts`), because the
+  ledger fails a spec file with no disposition and this is the only hosted browser run a lane's change
+  reaches before main. `ci-job lint` refuses a WebKit `testMatch` that does not name it.
   - Under `ci-job changed` with narrowed specs, the main line runs on two desktop-width
     projects: `webkit-1280x800` and `desktop-1280x800` (Chromium). It adds one file filter per
     listed spec, the settled-summary ledger spec included. Each project runs only the listed

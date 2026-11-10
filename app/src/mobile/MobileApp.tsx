@@ -82,23 +82,21 @@ type State =
   /** `removed`: this computer told the phone it was removed, on an earlier launch. */
   | { kind: "paired"; desktop: Paired; removed: boolean }
   /** `stuck`: the forget offered as the way out did not land either. */
-  | { kind: "failed"; stuck: boolean };
+  | { kind: "failed"; stuck: boolean; cause: string; corrupt: boolean };
 
 /** The pairing Pair again left in place, and whether a board of it is saved here. */
 type Back = { desktop: Paired; saved: boolean };
 
-/**
- * The stored pairing itself is what failed, so the fault text names internals
- * — byte counts of an unreadable pin — that no user can act on, and the only
- * act that clears it is forgetting the link. It goes to the console, where a
- * developer reads it, and never onto the screen.
- */
+/** A failed read does not establish that a saved pairing exists or is damaged. */
 function failed(e: unknown, stuck = false): State {
-  console.error(
-    "hylla: this device's stored pairing is unreadable:",
-    message(e),
-  );
-  return { kind: "failed", stuck };
+  const cause = message(e);
+  const corrupt =
+    typeof e === "object" &&
+    e !== null &&
+    "kind" in e &&
+    e.kind === "corrupt-pin";
+  console.error("hylla: opening this device's pairing failed:", cause);
+  return { kind: "failed", stuck, cause, corrupt };
 }
 
 /** Also reads a native `{kind, message}` rejection, as `phone_unlock` sends. */
@@ -489,7 +487,14 @@ export function MobileApp(): React.ReactElement {
     case "loading":
       return <BootWait words="Opening Hylla…" />;
     case "failed":
-      return <UnreadablePairing stuck={state.stuck} onForget={forget} />;
+      return (
+        <UnreadablePairing
+          stuck={state.stuck}
+          cause={state.cause}
+          corrupt={state.corrupt}
+          onForget={forget}
+        />
+      );
     case "unpaired":
       return (
         <PairScreen
@@ -539,16 +544,18 @@ function BootWait({ words }: { words: string }): React.ReactElement {
 }
 
 /**
- * The saved pin is what failed, so nothing else here can succeed until it is
- * cleared: the screen carries the one act that clears it, and says so when even
- * that did not land — a tap that repaints an identical screen is
- * indistinguishable from a tap the phone never received.
+ * Keep the native cause visible so a storage failure is not mistaken for damage.
+ * A failed reset must also stay visible rather than repainting the same screen.
  */
 function UnreadablePairing({
   stuck,
+  cause,
+  corrupt,
   onForget,
 }: {
   stuck: boolean;
+  cause: string;
+  corrupt: boolean;
   onForget: () => Promise<void>;
 }): React.ReactElement {
   const [busy, setBusy] = React.useState(false);
@@ -558,8 +565,12 @@ function UnreadablePairing({
       <Alert variant="destructive" data-tone="error">
         <AlertTitle>Hylla can't read this device's pairing</AlertTitle>
         <AlertDescription>
-          The saved link to your computer is damaged. Forget it and pair again
-          from the computer's pairing panel.
+          <p>
+            {corrupt
+              ? "The saved link to your computer is damaged. Forget it and pair again from the computer's pairing panel."
+              : "Hylla could not open pairing on this device. The cause is shown below."}
+          </p>
+          <p className="break-words">Cause: {cause}</p>
         </AlertDescription>
       </Alert>
       {stuck ? (

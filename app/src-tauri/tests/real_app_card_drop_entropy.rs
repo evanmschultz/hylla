@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
 use hylla_work::{Author, DeclaredColumns, NewCard, WorkGraph};
-use real_app::{wdio_bin, RealApp};
+use real_app::{RealApp, wdio_bin};
 
 const SHOT_DIR_ENV: &str = "HYLLA_REALAPP_SHOT_DIR";
 
@@ -208,6 +208,7 @@ async fn shot(app: &RealApp, name: &str) {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens the real app: set HYLLA_REALAPP_BIN, run with --run-ignored only"]
 async fn real_app_card_drop_entropy() {
+    let _workspace = real_app::WorkspaceGuard::begin("real_app_card_drop_entropy");
     let bin = wdio_bin("real_app_card_drop_entropy");
     let data = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("data dir");
     let person = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("person's dir");

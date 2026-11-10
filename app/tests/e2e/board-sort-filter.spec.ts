@@ -1,5 +1,6 @@
 import { assertClean, scanWithTargets } from "./a11y-scan";
 import { BACKEND_URL } from "./backend";
+import { assertOptionsDialogContrast } from "./options-dialog-contrast";
 import { collectBrowserErrors } from "./console-collectors";
 import { expect, type Page, test } from "./protocol-capture";
 
@@ -173,6 +174,10 @@ test.describe("board sort and filter (live devserver)", () => {
     );
     await pickSort(page, "Newest first");
 
+    await page.keyboard.press("Escape");
+    await expect(
+      page.getByRole("dialog", { name: "Sort and filter" }),
+    ).toBeHidden();
     // Search: every card left names the words; the count says how many.
     const search = page.getByRole("searchbox", { name: "Search cards" });
     await search.fill("linked files");
@@ -188,15 +193,16 @@ test.describe("board sort and filter (live devserver)", () => {
     const n = await titles.count();
     await expect(shown).toHaveText(new RegExp(`^${n} of \\d+ cards$`));
 
-    // A filter, reached and pressed from the keyboard, in the options' one
-    // fold, folded and opened again by its keys.
     const toggle = page.getByTestId("kanban-filters-toggle");
-    await expect(toggle).toHaveAccessibleName("Hide sort and filter");
+    await expect(toggle).toHaveAccessibleName("Sort and filter");
+    await expect(toggle).toHaveAttribute("aria-haspopup", "dialog");
     await toggle.focus();
     await page.keyboard.press("Enter");
-    await expect(toggle).toHaveAttribute("aria-expanded", "false");
-    await page.keyboard.press("Enter");
-    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    const dialog = page.getByRole("dialog", { name: "Sort and filter" });
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toHaveAccessibleDescription(
+      "Choose how to search, order and narrow the cards. Changes apply as you choose.",
+    );
     const waiting = page
       .getByRole("group", { name: "Filters" })
       .getByRole("button", { name: "Waiting on you" });
@@ -208,28 +214,63 @@ test.describe("board sort and filter (live devserver)", () => {
     await expect(shown).toHaveText(/^No cards match\. 0 of \d+ cards$/);
     // The fold says how many are on.
     await expect(toggle.locator("xpath=..").getByLabel("1 on")).toHaveText("1");
-    // Folded again, the filter that is on stays in view as a chip.
-    await toggle.click();
-    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expect(toggle).toBeFocused();
     const chip = page
       .getByRole("list", { name: "Filters on" })
       .getByRole("button", { name: "Remove filter Waiting on you" });
     await expect(chip).toBeVisible();
     await toggle.click();
+    await expect(dialog).toHaveCSS("opacity", "1");
+    await expect(dialog).toHaveCSS("transform", "none");
+    // An opaque modal must own the painted space under its description.
+    // Scanning only the dialog must not conceal a stacking defect.
+    expect(
+      await dialog.evaluate((el) => {
+        const description = el.querySelector(
+          '[data-slot="dialog-description"]',
+        );
+        if (description === null) throw new Error("dialog has no description");
+        const box = description.getBoundingClientRect();
+        const top = document.elementFromPoint(
+          box.x + box.width / 2,
+          box.y + box.height / 2,
+        );
+        return top !== null && el.contains(top);
+      }),
+      "dialog paints above the board",
+    ).toBe(true);
     await page.screenshot({
       path: testInfo.outputPath(`board-sort-empty-${project}.png`),
     });
 
-    const scanned = await scanWithTargets(
+    await page.locator('[data-slot="dialog-overlay"]').evaluate(async (el) => {
+      const animations = el.getAnimations();
+      await Promise.all(animations.map((animation) => animation.finished));
+    });
+    await assertOptionsDialogContrast(page);
+
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    expect(
+      await page
+        .locator('[data-slot="dialog-overlay"][data-state="closed"]')
+        .count(),
+      "a closed options dialog leaves no scrim above the board",
+    ).toBe(0);
+    const resting = await scanWithTargets(
       page,
       '[data-testid="kanban-finder"]',
     );
-    assertClean(scanned.violations, `finder ${project}`);
-    expect(scanned.unjudged, "finder contrast undecided").toEqual([]);
-
+    assertClean(resting.violations, `resting finder ${project}`);
+    expect(resting.unjudged, "resting finder contrast undecided").toEqual([]);
     await page.getByRole("button", { name: "Clear filters" }).click();
     await expect(search).toHaveValue("");
+    await openOptions(page);
     await expect(waiting).toHaveAttribute("aria-pressed", "false");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
     await expect(page.getByRole("list", { name: "Filters on" })).toHaveCount(0);
     await expect(shown).toHaveText(/^(\d+) of \1 cards$/);
     await expect(
@@ -368,7 +409,7 @@ test.describe("board sort and filter (live devserver)", () => {
     expect(errors, "browser errors").toEqual([]);
   });
 
-  test("a finder taller than half the view scrolls away rather than cover the board (Filters open at 200% zoom)", async ({
+  test("options stay reachable in a short view at 200% zoom without enlarging the finder", async ({
     page,
   }, testInfo) => {
     const project = testInfo.project.name;
@@ -384,32 +425,36 @@ test.describe("board sort and filter (live devserver)", () => {
     await page.evaluate(() =>
       document.documentElement.style.setProperty("--app-zoom", "2"),
     );
-    await openOptions(page);
-    await expect(page.getByTestId("kanban-filters")).toBeVisible();
     const height = (await bar.boundingBox())?.height ?? 0;
-    expect(height, "Filters open makes the finder tall").toBeGreaterThan(
-      341 / 2,
-    );
-    await expect(bar).not.toHaveAttribute("data-sticky");
-
-    // Scrolled to the columns, the finder goes with the page and covers no
-    // card: a stuck one would sit over the top of the column.
-    await page.evaluate(() => {
-      const strip = document.querySelector("[data-column-strip]");
-      if (strip === null) throw new Error("no column strip");
-      window.scrollTo(0, strip.getBoundingClientRect().top + window.scrollY);
+    await openOptions(page);
+    const dialog = page.getByRole("dialog", { name: "Sort and filter" });
+    await expect(dialog).toBeInViewport();
+    expect((await bar.boundingBox())?.height).toBe(height);
+    const ids = [
+      "kanban-sort",
+      "kanban-filter-column",
+      "kanban-filter-author",
+      "kanban-filter-waiting",
+      "kanban-filter-files",
+      "kanban-filter-unreceived",
+    ];
+    await expect(dialog.getByTestId(ids[0])).toBeFocused();
+    for (const id of ids.slice(1)) {
+      await page.keyboard.press("Tab");
+      await expect(dialog.getByTestId(id)).toBeFocused();
+      await expect(dialog.getByTestId(id)).toBeInViewport();
+    }
+    await page.screenshot({
+      path: testInfo.outputPath(`board-options-zoom-${project}.png`),
     });
-    await expect
-      .poll(async () => (await bar.boundingBox())?.y ?? 0)
-      .toBeLessThan(0);
-    const firstCard = page
-      .locator("[data-column] [data-board-card-id]")
-      .first();
-    await expect(firstCard).toBeInViewport();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expect(page.getByTestId("kanban-filters-toggle")).toBeFocused();
+
     const barBox = await bar.boundingBox();
-    const cardBox = await firstCard.boundingBox();
-    if (barBox === null || cardBox === null) throw new Error("no box");
-    expect(barBox.y + barBox.height).toBeLessThanOrEqual(cardBox.y);
+    const stripBox = await page.locator("[data-column-strip]").boundingBox();
+    if (barBox === null || stripBox === null) throw new Error("no box");
+    expect(barBox.y + barBox.height).toBeLessThanOrEqual(stripBox.y + 1);
     await page.screenshot({
       path: testInfo.outputPath(`board-finder-tall-scrolled-${project}.png`),
     });
@@ -417,7 +462,6 @@ test.describe("board sort and filter (live devserver)", () => {
     // Control: closed again in a wider view, it is short and sticks.
     await page.evaluate(() => window.scrollTo(0, 0));
     await page.setViewportSize({ width: 900, height: 341 });
-    await page.getByTestId("kanban-filters-toggle").click();
     await expect(page.getByTestId("kanban-filters")).toBeHidden();
     await expect(bar).toHaveAttribute("data-sticky", "");
     await page.evaluate(() =>
@@ -439,19 +483,30 @@ test.describe("board sort and filter (live devserver)", () => {
     await page.goto(KANBAN_URL);
     await openFinder(page);
     const toggle = page.getByTestId("kanban-filters-toggle");
-    await openOptions(page);
     const width = page.viewportSize()?.width ?? 0;
-    // "Board" stays in view beside the open search (DL-578 item 1).
     await expect(page.getByRole("heading", { name: "Board" })).toBeInViewport();
     for (const target of [
       page.getByRole("searchbox", { name: "Search cards" }),
       page.getByRole("button", { name: "Close search" }),
-      page.getByTestId("kanban-sort"),
       toggle,
+    ]) {
+      const box = await target.boundingBox();
+      if (box === null) throw new Error("finder target has no box");
+      expect(box.height).toBeGreaterThanOrEqual(44);
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(width);
+    }
+    await openOptions(page);
+    for (const target of [
+      page.getByTestId("kanban-sort"),
       page.getByTestId("kanban-filter-column"),
       page.getByTestId("kanban-filter-author"),
       page.getByTestId("kanban-filter-waiting"),
       page.getByTestId("kanban-filter-files"),
+      page.getByTestId("kanban-filter-unreceived"),
+      page
+        .getByRole("dialog", { name: "Sort and filter" })
+        .getByRole("button", { name: "Close" }),
     ]) {
       const box = await target.boundingBox();
       expect(box, String(target)).not.toBeNull();

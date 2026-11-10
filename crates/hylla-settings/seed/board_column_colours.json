@@ -1,0 +1,11 @@
+{
+  "backlog": "grey",
+  "ready": "blue",
+  "running": "orange",
+  "blocked": "red",
+  "waiting_on_human": "purple",
+  "done": "green",
+  "failed": "red",
+  "cancelled": "grey",
+  "drafts": "grey"
+}

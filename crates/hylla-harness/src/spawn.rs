@@ -38,7 +38,7 @@
 
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use camino::Utf8PathBuf;
@@ -139,6 +139,81 @@ pub trait LineParser: Send {
     fn finish(&mut self) -> Vec<RunEvent> {
         Vec::new()
     }
+
+    /// Whether the drain assembles lines for [`Self::parse_line`]. A parser
+    /// that reads no line returns `false`, so a long line with no newline is
+    /// never held whole in memory.
+    fn wants_lines(&self) -> bool {
+        true
+    }
+
+    /// Sees every raw stdout chunk, in order, before any line split. Default:
+    /// nothing.
+    fn observe_chunk(&mut self, _chunk: &[u8]) {}
+}
+
+/// Live counts of the stdout a [`CountingLineParser`] saw. Shared with the
+/// parser, which the spawn engine owns while the process runs.
+#[derive(Debug, Clone, Default)]
+pub struct StreamCounts {
+    bytes: Arc<AtomicU64>,
+    lines: Arc<AtomicU64>,
+}
+
+impl StreamCounts {
+    /// Bytes seen.
+    #[must_use]
+    pub fn bytes(&self) -> u64 {
+        self.bytes.load(Ordering::SeqCst)
+    }
+
+    /// Newline bytes seen.
+    #[must_use]
+    pub fn lines(&self) -> u64 {
+        self.lines.load(Ordering::SeqCst)
+    }
+}
+
+/// A parser that keeps NO event and assembles no line: it counts bytes and
+/// newlines. For a process whose stdout is data to store, not a stream to
+/// interpret, so memory stays flat however much it prints.
+#[derive(Debug)]
+pub struct CountingLineParser {
+    counts: StreamCounts,
+}
+
+impl CountingLineParser {
+    /// The parser and a handle on its counts.
+    #[must_use]
+    pub fn with_counts() -> (Self, StreamCounts) {
+        let counts = StreamCounts::default();
+        (
+            Self {
+                counts: counts.clone(),
+            },
+            counts,
+        )
+    }
+}
+
+impl LineParser for CountingLineParser {
+    fn parse_line(&mut self, _line: &str) -> Vec<RunEvent> {
+        Vec::new()
+    }
+
+    fn wants_lines(&self) -> bool {
+        false
+    }
+
+    fn observe_chunk(&mut self, chunk: &[u8]) {
+        self.counts
+            .bytes
+            .fetch_add(chunk.len() as u64, Ordering::SeqCst);
+        let newlines = chunk.iter().filter(|&&b| b == b'\n').count();
+        self.counts
+            .lines
+            .fetch_add(newlines as u64, Ordering::SeqCst);
+    }
 }
 
 /// Default parser: every non-empty line becomes a [`RunEvent::Raw`] carrying
@@ -191,6 +266,9 @@ pub struct SpawnRequest {
     /// Transcript sink — child stdout is appended here verbatim. Normally the
     /// seeded run dir's [`SeededRunDir::transcript`] (exists + fsynced).
     pub transcript: Utf8PathBuf,
+    /// Where EVERY byte of child stderr is appended, beside the bounded tail
+    /// the outcome carries; `None` keeps the tail only. The file must exist.
+    pub stderr_file: Option<Utf8PathBuf>,
 }
 
 impl std::fmt::Debug for SpawnRequest {
@@ -207,6 +285,7 @@ impl std::fmt::Debug for SpawnRequest {
             .field("cwd", &self.cwd)
             .field("timeout_ms", &self.timeout_ms)
             .field("transcript", &self.transcript)
+            .field("stderr_file", &self.stderr_file)
             .finish()
     }
 }
@@ -236,6 +315,7 @@ impl SpawnRequest {
             cwd: profile.cwd.clone().unwrap_or_else(|| dir.workspace()),
             timeout_ms: profile.timeout_ms,
             transcript: dir.transcript(),
+            stderr_file: None,
         }
     }
 }
@@ -412,6 +492,17 @@ impl SpawnEngine {
             .open(req.transcript.as_std_path())
             .await
             .map_err(|source| SpawnError::Io { source })?;
+        let stderr_sink = match &req.stderr_file {
+            Some(path) => Some(
+                tokio::fs::OpenOptions::new()
+                    .write(true)
+                    .append(true)
+                    .open(path.as_std_path())
+                    .await
+                    .map_err(|source| SpawnError::Io { source })?,
+            ),
+            None => None,
+        };
 
         let mut child = build_command(&req)
             .spawn()
@@ -445,7 +536,7 @@ impl SpawnEngine {
         // Same reason stdout is drained concurrently: a child that fills the
         // stderr pipe while we wait on exit would deadlock. Separate task, and
         // its bytes never touch the transcript.
-        let mut errdrain = AbortOnDropJoinHandle(tokio::spawn(drain_stderr(stderr)));
+        let mut errdrain = AbortOnDropJoinHandle(tokio::spawn(drain_stderr(stderr, stderr_sink)));
 
         let reason = {
             let deadline = tokio::time::sleep(Duration::from_millis(req.timeout_ms));
@@ -657,6 +748,7 @@ async fn drain_stdout(
     let mut events = Vec::new();
     let mut line: Vec<u8> = Vec::new();
     let mut buf = vec![0u8; READ_CHUNK];
+    let wants_lines = parser.wants_lines();
 
     let io_err = loop {
         let n = match stdout.read(&mut buf).await {
@@ -667,6 +759,10 @@ async fn drain_stdout(
         let chunk = &buf[..n];
         if let Err(e) = transcript.write_all(chunk).await {
             break Some(e);
+        }
+        parser.observe_chunk(chunk);
+        if !wants_lines {
+            continue;
         }
         for &b in chunk {
             line.push(b);
@@ -688,23 +784,30 @@ async fn drain_stdout(
     (events, io_err.or(flush_err))
 }
 
-/// Drain child stderr into a BOUNDED tail, counting whatever the bound drops.
-/// Returns the capture plus any I/O error alongside (not via `Result`) so a
-/// mid-stream failure still yields the bytes read so far. Never touches the
-/// transcript: stdout is the audit stream, stderr is the diagnostic.
+/// Drain child stderr into a BOUNDED tail, counting whatever the bound drops,
+/// and append every byte to `sink` when one is given. Returns the capture plus
+/// any I/O error alongside (not via `Result`) so a mid-stream failure still
+/// yields the bytes read so far. Never touches the transcript: stdout is the
+/// audit stream, stderr is the diagnostic.
 async fn drain_stderr(
     mut stderr: tokio::process::ChildStderr,
+    mut sink: Option<tokio::fs::File>,
 ) -> (CapturedStderr, Option<std::io::Error>) {
     let mut tail: Vec<u8> = Vec::new();
     let mut truncated_bytes: u64 = 0;
     let mut buf = vec![0u8; READ_CHUNK];
 
-    let io_err = loop {
+    let read_err = loop {
         let n = match stderr.read(&mut buf).await {
             Ok(0) => break None,
             Ok(n) => n,
             Err(e) => break Some(e),
         };
+        if let Some(file) = sink.as_mut()
+            && let Err(e) = file.write_all(&buf[..n]).await
+        {
+            break Some(e);
+        }
         tail.extend_from_slice(&buf[..n]);
         if tail.len() > STDERR_TAIL_LIMIT {
             let drop_n = tail.len() - STDERR_TAIL_LIMIT;
@@ -712,6 +815,11 @@ async fn drain_stderr(
             truncated_bytes += drop_n as u64;
         }
     };
+    let flush_err = match sink.as_mut() {
+        Some(file) => file.flush().await.err(),
+        None => None,
+    };
+    let io_err = read_err.or(flush_err);
 
     (
         CapturedStderr {
@@ -946,6 +1054,7 @@ mod tests {
             cwd: dir.workspace(),
             timeout_ms,
             transcript: dir.transcript(),
+            stderr_file: None,
         }
     }
 
@@ -966,6 +1075,7 @@ mod tests {
             cwd: Utf8PathBuf::from("/work/run"),
             timeout_ms: 120_000,
             transcript: Utf8PathBuf::from("/work/run/transcript.jsonl"),
+            stderr_file: None,
         };
 
         for rendered in [format!("{r:?}"), format!("{r:#?}")] {
@@ -1772,6 +1882,10 @@ mod tests {
         assert_eq!(out.status, OutcomeStatus::Failed);
         assert_eq!(out.exit_code, Some(4));
         assert!(
+            !dir.workspace().join("stderr.log").exists(),
+            "no stderr file is written unless one is declared"
+        );
+        assert!(
             out.stderr.text.ends_with(&format!("{tail_marker}\n")),
             "tail retained, not head: {:?}",
             out.stderr.text
@@ -1787,6 +1901,58 @@ mod tests {
             emitted - out.stderr.text.len() as u64,
             "dropped count must reconcile with what the child emitted"
         );
+    }
+
+    /// A declared stderr file receives EVERY byte the child wrote to stderr,
+    /// past the in-memory tail bound, while the returned tail stays bounded.
+    #[tokio::test]
+    async fn a_stderr_file_keeps_every_byte_and_the_tail_stays_bounded() {
+        let (_tmp, dir) = seeded("h3-stderr-file").await;
+        let filler = 200_000usize;
+        let script = format!("yes x | head -c {filler} >&2; printf 'end\\n' >&2");
+        let stderr_file = dir.workspace().join("stderr.log");
+        std::fs::File::create(stderr_file.as_std_path()).expect("create stderr file");
+        let mut r = req(&dir, vec!["sh", "-c", &script], 10_000);
+        r.stderr_file = Some(stderr_file.clone());
+        let out = SpawnEngine::new(1)
+            .run(r, Box::new(RawLineParser), CancellationToken::new())
+            .await
+            .expect("run");
+
+        assert_eq!(out.status, OutcomeStatus::Success);
+        let written = std::fs::read(stderr_file.as_std_path()).expect("read stderr file");
+        assert_eq!(written.len(), filler + 4, "the file holds every byte");
+        assert!(written.ends_with(b"end\n"));
+        assert!(out.stderr.text.len() <= STDERR_TAIL_LIMIT);
+        assert_eq!(
+            out.stderr.truncated_bytes,
+            (filler + 4 - out.stderr.text.len()) as u64
+        );
+        let transcript = std::fs::read(dir.transcript().as_std_path()).expect("transcript");
+        assert!(transcript.is_empty(), "stderr never reaches stdout's file");
+    }
+
+    /// The counting parser keeps no event, so a chatty child costs no memory
+    /// per line, and its counts match what the child wrote.
+    #[tokio::test]
+    async fn the_counting_parser_keeps_no_events_and_counts_the_stream() {
+        let (_tmp, dir) = seeded("h3-counting").await;
+        let r = req(
+            &dir,
+            vec!["sh", "-c", "yes line | head -n 5000; printf 'tail'"],
+            10_000,
+        );
+        let (parser, counts) = CountingLineParser::with_counts();
+        let out = SpawnEngine::new(1)
+            .run(r, Box::new(parser), CancellationToken::new())
+            .await
+            .expect("run");
+        assert_eq!(out.status, OutcomeStatus::Success);
+        assert!(out.events.is_empty(), "{} events kept", out.events.len());
+        assert_eq!(counts.bytes(), 5000 * 5 + 4);
+        assert_eq!(counts.lines(), 5000);
+        let transcript = std::fs::read(dir.transcript().as_std_path()).expect("transcript");
+        assert_eq!(transcript.len() as u64, counts.bytes());
     }
 
     #[tokio::test]

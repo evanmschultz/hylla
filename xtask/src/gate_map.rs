@@ -3878,6 +3878,23 @@ GATE_FAILURES=''
         }
     }
 
+    /// The settled-summary ledger must judge every spec file, so a lane that adds one has to reach
+    /// a run of the ledger before main. A spec path selects the e2e job and includes the ledger in
+    /// its narrowed plan.
+    #[test]
+    fn a_new_e2e_spec_selects_the_hosted_e2e_job_and_a_rust_only_change_does_not() {
+        let pkgs = real();
+        let added = of(&pkgs, &["app/tests/e2e/new-thing.spec.ts"]);
+        assert!(added.everything.is_none(), "{:?}", added.everything);
+        assert!(run_set(&added).contains("e2e"), "{:?}", run_set(&added));
+        assert_eq!(outputs(&pkgs, &added)["e2e"], "true");
+
+        let rust = of(&pkgs, &["app/src-tauri/src/lib.rs"]);
+        assert!(rust.everything.is_none(), "{:?}", rust.everything);
+        assert!(!run_set(&rust).contains("e2e"), "{:?}", run_set(&rust));
+        assert_eq!(outputs(&pkgs, &rust)["e2e"], "false");
+    }
+
     /// A constitution edit is data only lint's `constitution check` reads. As an unknown path it
     /// would run every tier, so a red anywhere in main's code or locks would block a JSON-only lane.
     #[test]

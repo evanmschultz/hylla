@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
-import type { KanbanFreeCard } from "@/lib/hylla";
+import type { KanbanColumn, KanbanFreeCard } from "@/lib/hylla";
 import { loadAppDesign } from "@/styles/tailwindDesign";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import {
@@ -126,11 +126,13 @@ function panel(
     participants?: readonly string[];
     aliases?: Record<string, string>;
     defaults?: readonly string[];
+    columns?: KanbanColumn[];
   } = {},
 ) {
   render(
     <KanbanCardDetail
       card={card}
+      columns={known.columns}
       person={ME}
       recipientsDefault={known.defaults ?? DEFAULT_TO}
       participants={known.participants}
@@ -439,6 +441,37 @@ describe("the comment box's recipients", () => {
     expect(chips()).toEqual([]);
     await sendComment("@planner can you look?");
     expect(c.comment).not.toHaveBeenCalled();
+  });
+
+  it("send a comment on a draft with no one picked: a draft is the person's alone (DL-738 item 4)", async () => {
+    const columns: KanbanColumn[] = [
+      { name: "todo", label: "To do", position: 10 },
+      { name: "drafts", label: "Drafts", position: 40, private: true },
+    ];
+    const c = panel(boardCard({ column: "drafts", author: ME }), client(), {
+      columns,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Remove lead" }));
+    expect(chips()).toEqual([]);
+    const send = within(screen.getByTestId("kanban-comment-form")).getByRole(
+      "button",
+      { name: "Send comment" },
+    );
+    fireEvent.change(
+      within(screen.getByTestId("kanban-comment-form")).getByRole("textbox"),
+      { target: { value: "A note to myself." } },
+    );
+    expect(send.hasAttribute("aria-disabled")).toBe(false);
+    await sendComment("A note to myself.");
+    await waitFor(() =>
+      expect(c.comment).toHaveBeenCalledWith(
+        CARD,
+        expect.any(String),
+        "A note to myself.",
+        [],
+        [],
+      ),
+    );
   });
 
   // A kept pick the board no longer offers, as a session gone quiet, is
@@ -1273,7 +1306,8 @@ describe("the pinned box's To row on a narrow screen", () => {
   }
 
   it("holds the To row alone where the area is too short for it and the label's line both", () => {
-    const restore = pinnedAreaOf(120);
+    // Row, editor and Send need 132 px; adding the label needs 176 px.
+    const restore = pinnedAreaOf(160);
     try {
       panel(boardCard());
       opened();
@@ -1765,7 +1799,9 @@ describe("the pinned box's To row on a narrow screen", () => {
   it("gives the To row's room back while the phone's keyboard hides it, so nothing is held for a row not drawn", () => {
     // Too short for the label line, the row and the box: the row alone is
     // held, 44 px of it.
-    const area = { room: 200, head: 30, rowShown: true };
+    // The 134 px editor and 44 px Send row fit with either held row,
+    // but not with the 30 px label and 44 px To row together.
+    const area = { room: 240, head: 30, rowShown: true };
     const restore = smallestWindow(area);
     try {
       panel(boardCard());
@@ -1921,9 +1957,9 @@ describe("the pinned box's To row on a narrow screen", () => {
   });
 
   it("counts the pinned area's top padding as room it does not have", () => {
-    // 134 px: the label line, the row and the box at one line, 44 px each,
-    // fit in it whole, but not in the 130 px its 4 px top padding leaves.
-    const restore = pinnedAreaOf(134);
+    // Label, To row, one-line editor and Send need 176 px, 44 px each.
+    // They fit in 178 px, but not in the 174 px its top padding leaves.
+    const restore = pinnedAreaOf(178);
     try {
       panel(boardCard());
       const form = screen.getByTestId("kanban-comment-form");
@@ -2488,6 +2524,68 @@ describe("a reply's recipients", () => {
       "builder",
       "lead",
     ]);
+  });
+
+  // A reply with everyone taken off, on a card in a private column or not.
+  function replyToNoOne(column: string) {
+    const columns: KanbanColumn[] = [
+      { name: "todo", label: "To do", position: 10 },
+      { name: "drafts", label: "Drafts", position: 40, private: true },
+    ];
+    const c = panel(
+      boardCard({
+        column,
+        author: ME,
+        comments: [],
+        questions: [
+          {
+            id: "q-open",
+            author: "builder",
+            title: "Ready?",
+            body: "",
+            caused_by: null,
+            answers: [],
+          },
+        ],
+      }),
+      client(),
+      { columns },
+    );
+    const form = screen.getByTestId("kanban-answer-form");
+    const to = within(form).getByRole("group", { name: "To" });
+    for (const chip of [...to.querySelectorAll("[data-recipient]")]) {
+      const name = chip.getAttribute("data-recipient") ?? "";
+      fireEvent.click(
+        within(form).getByRole("button", { name: `Remove ${name}` }),
+      );
+    }
+    expect(to.querySelectorAll("[data-recipient]")).toHaveLength(0);
+    fireEvent.change(within(form).getByRole("textbox"), {
+      target: { value: "Yes." },
+    });
+    const send = within(form).getByRole("button", { name: "Send reply" });
+    return { c, send };
+  }
+
+  it("send a reply on a draft with no one picked: a draft is the person's alone (DL-738 item 4)", async () => {
+    const { c, send } = replyToNoOne("drafts");
+    expect(send.hasAttribute("aria-disabled")).toBe(false);
+    await act(async () => {
+      fireEvent.click(send);
+    });
+    await waitFor(() =>
+      expect(c.answer).toHaveBeenCalledWith(CARD, "q-open", "Yes.", []),
+    );
+  });
+
+  it("hold a reply with no one picked on a card that is not a draft", async () => {
+    const { c, send } = replyToNoOne("todo");
+    expect(send.hasAttribute("aria-disabled")).toBe(true);
+    await act(async () => {
+      fireEvent.click(send);
+    });
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    expect(c.answer).not.toHaveBeenCalled();
   });
 });
 

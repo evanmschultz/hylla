@@ -410,3 +410,104 @@ async fn workflow_suspends_at_its_gate_and_a_second_serve_resumes_it_from_disk()
         );
     }
 }
+
+/// Each serve process reads a run another process drove, through the settings.db `hylla serve`
+/// wires, so a caller can poll a run it did not start. An id the log never saw is the typed
+/// refusal, never an empty page that reads as a run not yet started.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_separate_serve_reads_a_runs_state_and_refuses_an_unknown_run() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let data_dir = tmp.path().join("data");
+    let cascade = cascade(&data_dir);
+    let dirs = resolve_data_dirs(&cascade, None).expect("data dirs resolve");
+    declare(tmp.path(), &dirs).await;
+
+    let audit = AuditDb::open(
+        &dirs.audit_db().path,
+        hylla_test_support::shipped_lock_policy(),
+    )
+    .await
+    .expect("open audit.db");
+    let minted = mint_and_record_root(&audit, RUN_ID, WF_ID, ARTIFACT, BRANCH, SNAPSHOT, 1)
+        .await
+        .expect("mint the grant");
+    drop(audit);
+    settings_rows::declare_embedding(&data_dir);
+
+    let ran = one_call(
+        &data_dir,
+        "hylla_workflow_run",
+        json!({
+            "workflow_id": WF_ID,
+            "artifact_id": ARTIFACT,
+            "branch": BRANCH,
+            "snapshot": SNAPSHOT,
+            "capability": minted.token,
+            "hook_seed": HOOK_SEED,
+        }),
+    );
+    assert_eq!(structured(&ran)["status"], "suspended", "{ran}");
+
+    let status = |run_id: &str| {
+        one_call(
+            &data_dir,
+            "hylla_workflow_status",
+            json!({ "run_id": run_id }),
+        )
+    };
+    let names = |page: &Value| -> Vec<String> {
+        page["events"]
+            .as_array()
+            .unwrap_or_else(|| panic!("events is an array: {page}"))
+            .iter()
+            .map(|e| e["name"].as_str().expect("event name").to_owned())
+            .collect()
+    };
+
+    let suspended = status(RUN_ID);
+    let suspended = structured(&suspended);
+    assert_eq!(suspended["run_id"], RUN_ID, "{suspended}");
+    assert_eq!(suspended["state"], "suspended", "{suspended}");
+    assert_eq!(suspended["truncated"], false, "{suspended}");
+    let logged = names(suspended);
+    assert!(logged.iter().any(|n| n == "run_started"), "{logged:?}");
+    assert!(
+        logged.iter().any(|n| n == "human_gate_waiting"),
+        "{logged:?}"
+    );
+
+    let resumed = one_call(
+        &data_dir,
+        "hylla_workflow_resume",
+        json!({
+            "run_id": RUN_ID,
+            "gate": GATED,
+            "answer": ANSWER,
+            "capability": minted.token,
+            "hook_seed": HOOK_SEED,
+        }),
+    );
+    assert_eq!(structured(&resumed)["status"], "completed", "{resumed}");
+
+    // Polled from the suspended page's cursor: the resume's events follow it, and the state is
+    // folded from the whole log, so the run reads completed.
+    let completed = one_call(
+        &data_dir,
+        "hylla_workflow_status",
+        json!({ "run_id": RUN_ID, "after": suspended["next_after"] }),
+    );
+    let completed = structured(&completed);
+    assert_eq!(completed["state"], "completed", "{completed}");
+    let after = names(completed);
+    assert!(
+        !after.iter().any(|n| n == "human_gate_waiting"),
+        "{after:?}"
+    );
+    assert!(after.iter().any(|n| n == "workflow_completed"), "{after:?}");
+
+    let unknown = status("run-never-started-9d41");
+    assert_eq!(
+        unknown["error"]["data"]["hylla_error"], "workflow-unknown-run",
+        "{unknown}"
+    );
+}

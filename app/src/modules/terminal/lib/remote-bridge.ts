@@ -15,8 +15,9 @@ export type RemoteTarget = {
   connection: RemoteConnection;
   sessionId: number;
   /**
-   * The desktop shell behind `sessionId` when attached. The desktop numbers
-   * sessions afresh each launch, so this tells its shell from a stranger's.
+   * The desktop shell behind `sessionId` when attached. A saved tab can
+   * outlive its shell, and another data directory can hand out the same id,
+   * so this tells this tab's shell from whatever now holds the id.
    */
   shellPid?: number;
 };
