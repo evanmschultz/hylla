@@ -42,6 +42,10 @@ hylla-work = { path = "../hylla-work" }
 # hylla_terminal_{list,close}: the desktop's terminals, through the daemon that
 # holds them.
 hylla-sessions = { path = "../hylla-sessions" }
+# hylla_workflow_status: the seeded event names a run's state is folded from, so the poll reads
+# the names the engine writes. Acyclic: hylla-workflow carries no hylla-mcp or hylla-runtime
+# edge.
+hylla-workflow = { path = "../hylla-workflow" }
 # GDD commit leg (D5b hylla_gdd_commit): commit_as w/ explicit SignatureRef — never commit()
 gix = { workspace = true, features = ["revision", "status", "sha1", "tree-editor", "index"] }
 rmcp = { workspace = true }
@@ -67,10 +71,6 @@ tracing = { workspace = true }
 hylla-test-support = { path = "../hylla-test-support", features = ["apns"] }
 # the real adapter every tool suite runs against; no production edge needs it.
 hylla-storage-sqlite = { path = "../hylla-storage-sqlite" }
-# A prompt test renders the body a fresh install HAS, seeded through the
-# production pass, never one the test wrote for itself. Dev-dep only; acyclic —
-# hylla-workflow carries no hylla-mcp edge.
-hylla-workflow = { path = "../hylla-workflow" }
 # Dev-only gate on `hylla_ingest::testing`: the link suite commits real git
 # repositories through its `GitRepo`, so a link's pinned commit is checked.
 hylla-ingest = { path = "../hylla-ingest", features = ["test-doubles"] }

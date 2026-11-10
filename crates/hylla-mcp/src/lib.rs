@@ -68,8 +68,9 @@ pub mod tools {
     /// Graphify-parity analytics tools: `hylla_god_nodes`,
     /// `hylla_shortest_path`, `hylla_graph_stats`, `hylla_concept_group`.
     pub mod analytics;
-    /// `hylla_audit_query_{workflow,agent,run}` — read-only projections over
-    /// the `audit.db` promoted tool-call stream.
+    /// `hylla_audit_query_{workflow,agent,run,workflow_run}` — read-only
+    /// projections over the `audit.db` promoted tool-call stream and the
+    /// recorded workflow-run reports.
     pub mod audit;
     /// Editable board catch-up bounds, behind the settings approval gate.
     pub mod board_catchup;
@@ -137,6 +138,9 @@ pub mod tools {
     /// `hylla_workflow_run` / `hylla_workflow_resume` — orch-only drive and resume of a
     /// declared workflow over `hylla-runtime`.
     pub mod workflow_run;
+    /// `hylla_workflow_status` — the orch-only, read-only poll of a workflow run's event log
+    /// and state.
+    pub mod workflow_status;
 }
 
 pub use authority::{
@@ -1312,7 +1316,8 @@ impl HyllaServer {
             + Self::board_search_tool_router()
             + Self::board_catchup_tool_router()
             + Self::board_delivery_tool_router()
-            + Self::workflow_run_tool_router();
+            + Self::workflow_run_tool_router()
+            + Self::workflow_status_tool_router();
         for route in router.map.values_mut() {
             let schema = input_schema::inline(&route.attr.input_schema).unwrap_or_else(|error| {
                 panic!("invalid input schema for tool {}: {error}", route.attr.name)
@@ -2744,6 +2749,7 @@ mod tests {
             "hylla_audit_query_workflow",
             "hylla_audit_query_agent",
             "hylla_audit_query_run",
+            "hylla_audit_query_workflow_run",
         ] {
             assert!(
                 router_names.contains(wire_name),
@@ -4660,6 +4666,10 @@ mod tests {
             (
                 "tools/workflow_run.rs",
                 include_str!("tools/workflow_run.rs"),
+            ),
+            (
+                "tools/workflow_status.rs",
+                include_str!("tools/workflow_status.rs"),
             ),
         ];
 
