@@ -495,8 +495,13 @@ pub async fn hylla_kanban_board_headers(
     request: hylla_fe_api::KanbanBoardHeadersRequest,
 ) -> Result<hylla_fe_api::KanbanBoardHeaders, String> {
     hylla_fe_api::board_sync::kanban_board_headers(
-        state.work(), state.settings(), Some(state.card_answer().developer()), &request,
-    ).await.map_err(|e| e.to_string())
+        state.work(),
+        state.settings(),
+        Some(state.card_answer().developer()),
+        &request,
+    )
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// The Tauri leg of the devserver's `POST /kanban_archived`: one page of the
@@ -630,7 +635,8 @@ pub async fn hylla_kanban_card_detail(
     request: hylla_fe_api::KanbanCardDetailRequest,
 ) -> Result<hylla_fe_api::KanbanCardDetailResponse, String> {
     hylla_fe_api::kanban_card_detail(state.work(), state.settings(), &request)
-        .await.map_err(|e| e.to_string())
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// The Tauri leg of the devserver's `GET /kanban_card`: one card as the board

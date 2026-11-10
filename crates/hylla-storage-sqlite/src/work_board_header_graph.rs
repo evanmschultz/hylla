@@ -605,10 +605,10 @@ fn reconstruct_with_aliases(
         }
     };
     let parent_id = inputs.one_target(card, "child_of")?;
-    if let Some(parent) = &parent_id {
-        if inputs.required(parent)?.kind != "work.card" {
-            return Err(corrupt(card, "child_of target is not a card"));
-        }
+    if let Some(parent) = &parent_id
+        && inputs.required(parent)?.kind != "work.card"
+    {
+        return Err(corrupt(card, "child_of target is not a card"));
     }
     unreceived_count += outstanding(inputs, current, aliases)?;
     let mut latest = current.start;

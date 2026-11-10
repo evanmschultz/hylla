@@ -2135,7 +2135,8 @@ impl IntoResponse for SettingsHttpError {
                             StatusCode::INTERNAL_SERVER_ERROR
                         }
                     },
-                    SettingsError::RelativeTrustPath { .. }
+                    SettingsError::CoordinatedBoardAliasesRequired { .. }
+                    | SettingsError::RelativeTrustPath { .. }
                     // Same class as the sibling above: a caller-supplied path
                     // that cannot anchor anything. The variant carries only the
                     // path the caller itself sent.

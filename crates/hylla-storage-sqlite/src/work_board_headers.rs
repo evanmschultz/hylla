@@ -617,6 +617,36 @@ pub(crate) fn feed_with_runs(
     Ok(result)
 }
 
+impl SqliteStorage {
+    pub async fn work_board_header_capture(
+        &self,
+        scope: &Scope,
+        card: &NodeId,
+    ) -> Result<hylla_storage::WorkBoardHeaderCapture, SqliteError> {
+        let participant = self
+            .board_header_settings
+            .get()
+            .ok_or(SqliteError::BoardHeaderFenceRequired)?;
+        participant
+            .header_capture(self.conn.publication_seam(), scope.clone(), card.clone())
+            .await
+    }
+
+    pub async fn work_board_header_feed(
+        &self,
+        scope: &Scope,
+        after_revision: Option<i64>,
+    ) -> Result<WorkBoardHeaderFeed, SqliteError> {
+        let participant = self
+            .board_header_settings
+            .get()
+            .ok_or(SqliteError::BoardHeaderFenceRequired)?;
+        participant
+            .header_feed(self.conn.publication_seam(), scope.clone(), after_revision)
+            .await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1076,35 +1106,5 @@ mod tests {
             })
             .await
             .unwrap();
-    }
-}
-
-impl SqliteStorage {
-    pub async fn work_board_header_capture(
-        &self,
-        scope: &Scope,
-        card: &NodeId,
-    ) -> Result<hylla_storage::WorkBoardHeaderCapture, SqliteError> {
-        let participant = self
-            .board_header_settings
-            .get()
-            .ok_or(SqliteError::BoardHeaderFenceRequired)?;
-        participant
-            .header_capture(self.conn.publication_seam(), scope.clone(), card.clone())
-            .await
-    }
-
-    pub async fn work_board_header_feed(
-        &self,
-        scope: &Scope,
-        after_revision: Option<i64>,
-    ) -> Result<WorkBoardHeaderFeed, SqliteError> {
-        let participant = self
-            .board_header_settings
-            .get()
-            .ok_or(SqliteError::BoardHeaderFenceRequired)?;
-        participant
-            .header_feed(self.conn.publication_seam(), scope.clone(), after_revision)
-            .await
     }
 }

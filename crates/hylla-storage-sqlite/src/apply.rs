@@ -1163,9 +1163,7 @@ impl SqliteStorage {
         let write_outcome = write_batch_with_aliases(
             &tx,
             &cs_attempt,
-            scope_kind,
-            artifact_id,
-            branch,
+            (scope_kind, artifact_id, branch),
             batch_version,
             true,
             header_aliases,
@@ -2400,9 +2398,7 @@ fn write_prevalidated_batch_with_aliases(
     let outcome = write_batch_with_aliases(
         tx,
         cs,
-        scope_kind,
-        artifact_id,
-        branch,
+        (scope_kind, artifact_id, branch),
         batch_version,
         true,
         aliases,
@@ -2460,9 +2456,7 @@ fn write_batch(
     write_batch_with_aliases(
         tx,
         cs,
-        scope_kind,
-        artifact_id,
-        branch,
+        (scope_kind, artifact_id, branch),
         batch_version,
         enforce_non_overlap,
         None,
@@ -2473,14 +2467,13 @@ fn write_batch(
 fn write_batch_with_aliases(
     tx: &Connection,
     cs: &ChangeSet,
-    scope_kind: &str,
-    artifact_id: &str,
-    branch: &str,
+    scope: (&str, &str, &str),
     batch_version: Option<Snapshot>,
     enforce_non_overlap: bool,
     aliases: Option<&crate::board_header_settings::Aliases>,
     publication: Option<i64>,
 ) -> Result<BatchWriteOutcome, SqliteError> {
+    let (scope_kind, artifact_id, branch) = scope;
     let headers = enforce_non_overlap && crate::work_board_header_graph::installed(tx, &cs.scope)?;
     if scope_kind == "artifact"
         && artifact_id == "hylla.work"

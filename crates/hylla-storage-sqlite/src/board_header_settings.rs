@@ -147,10 +147,9 @@ impl BoardHeaderSettings {
             .lock()
             .expect("alias observation lock")
             .as_ref()
+            && *previous == token
         {
-            if *previous == token {
-                return Ok((token, aliases.clone()));
-            }
+            return Ok((token, aliases.clone()));
         }
         let aliases = Aliases::read(settings)?;
         #[cfg(test)]
