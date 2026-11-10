@@ -316,6 +316,7 @@ pub fn router(state: RouterState) -> Router {
         .route("/kanban_board_since", post(kanban_board_since_route))
         .route("/kanban_archived", post(kanban_archived_route))
         .route("/board_sync_settings", get(board_sync_settings_route))
+        .route("/board_columns", get(board_columns_route))
         .route("/board_search", post(board_search_route))
         .route("/board_search_retry", post(board_search_retry_route))
         .route(
@@ -683,6 +684,16 @@ async fn board_sync_settings_route(
 ) -> Result<Json<crate::dto::BoardSyncDecl>, SettingsHttpError> {
     Ok(Json(
         crate::board_sync::board_sync_decl(&state.settings).await?,
+    ))
+}
+
+/// `GET /board_columns`: the declared columns in declared order, read from
+/// settings.db alone, for a surface that needs no card.
+async fn board_columns_route(
+    State(state): State<RouterState>,
+) -> Result<Json<Vec<crate::dto::KanbanColumn>>, SettingsHttpError> {
+    Ok(Json(
+        crate::board_delivery::board_columns(&state.settings).await?,
     ))
 }
 
@@ -4686,6 +4697,58 @@ mod tests {
         let board: KanbanBoard = serde_json::from_slice(&bytes).expect("board json");
         let names: Vec<&str> = board.columns.iter().map(|c| c.name.as_str()).collect();
         assert!(names.contains(&"triage"), "{names:?}");
+    }
+
+    /// `GET /board_columns` serves the board's own declared columns, in the
+    /// board's order, with no card order.
+    #[tokio::test]
+    async fn board_columns_route_serves_the_boards_declared_columns() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        settings
+            .vocab_column_declare("triage", 1)
+            .await
+            .expect("col");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            SqliteStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let app = router(
+            RouterState::new(api, settings, empty_work().await)
+                .await
+                .expect("state"),
+        );
+        let read = |path: &'static str| {
+            let app = app.clone();
+            async move {
+                let request = axum::http::Request::get(path)
+                    .body(Body::empty())
+                    .expect("request");
+                let response = oneshot(app, request).await.expect("infallible");
+                assert_eq!(response.status(), StatusCode::OK, "{path}");
+                axum::body::to_bytes(response.into_body(), 64 * 1024)
+                    .await
+                    .expect("body")
+            }
+        };
+        let board: KanbanBoard =
+            serde_json::from_slice(&read("/kanban_board").await).expect("board json");
+        let columns: Vec<crate::dto::KanbanColumn> =
+            serde_json::from_slice(&read("/board_columns").await).expect("columns json");
+        let names: Vec<&str> = columns.iter().map(|c| c.name.as_str()).collect();
+        assert!(names.contains(&"triage"), "{names:?}");
+        assert!(columns.iter().all(|c| c.order.is_empty()), "{columns:?}");
+        let unordered: Vec<_> = board
+            .columns
+            .into_iter()
+            .map(|c| crate::dto::KanbanColumn {
+                order: Vec::new(),
+                ..c
+            })
+            .collect();
+        assert_eq!(columns, unordered);
     }
 
     /// `GET /kanban_board_mark` moves when a card is written and holds still
