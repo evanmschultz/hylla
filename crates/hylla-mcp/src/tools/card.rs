@@ -1,13 +1,14 @@
 //! Kanban card tools over the work graph: `hylla_card_ask` and
 //! `hylla_card_batch` for a card-pinned agent; `hylla_board_get`,
 //! `hylla_board_columns`, `hylla_board_column_change`, `hylla_card_create`,
-//! `hylla_card_move`, `hylla_card_pin`, `hylla_card_edit`, `hylla_card_style`,
+//! `hylla_card_move`, `hylla_card_pin`, `hylla_card_edit`, `hylla_card_patch`,
+//! `hylla_card_style`,
 //! `hylla_card_reparent`, `hylla_card_history`, `hylla_card_{archive,unarchive}`,
 //! `hylla_card_delete`, `hylla_card_attach`, `hylla_question_{ask,answer}` and
 //! `hylla_assignment_set`, `hylla_board_holes`, `hylla_board_queue` and
 //! `hylla_board_batch` for the orchestrator;
-//! `hylla_card_{get,comment,outcome}`, `hylla_board_entry_get` and
-//! `hylla_card_children` for both;
+//! `hylla_card_{get,comment,outcome}`, `hylla_board_entry_get`,
+//! `hylla_card_children` and `hylla_card_outline` for both;
 //! `hylla_board_pending`, `hylla_card_ack_batch` and `hylla_card_ack` for any serve started with `--board-channel`, which records
 //! that its author read an item a channel event brought; and `hylla_board_next`,
 //! `hylla_board_available` and `hylla_assignment_report` for such a serve when
@@ -73,6 +74,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::HyllaServer;
+
+#[path = "card_units.rs"]
+mod units;
 
 /// The card and agent one serve is pinned to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -623,6 +627,14 @@ pub(crate) enum CardToolError {
         #[source]
         source: Box<BoardControlError>,
     },
+    /// A patch op that names no one unit of the card's text as read, or the text could not be
+    /// read as units at all.
+    #[error("`{tool}` refused: {source}")]
+    Unit {
+        tool: &'static str,
+        #[source]
+        source: Box<units::UnitError>,
+    },
     /// Stored facts could not support a read of the queue, so it answers nothing
     /// rather than a partial list that reads as complete.
     #[error("`{tool}` failed: {source}")]
@@ -1078,13 +1090,14 @@ pub(crate) const BOARD_WRITE_FORBIDDEN: &str = "board-write-forbidden";
 pub(crate) const HOLDER_NOT_BOUND: &str = "holder-not-bound";
 
 /// Board-state writes: no agent reaches one, its own card included.
-const BOARD_STATE_WRITES: [&str; 11] = [
+const BOARD_STATE_WRITES: [&str; 12] = [
     "hylla_card_move",
     "hylla_card_archive",
     "hylla_card_unarchive",
     "hylla_card_delete",
     "hylla_card_pin",
     "hylla_card_edit",
+    "hylla_card_patch",
     "hylla_card_style",
     "hylla_assignment_set",
     "hylla_card_reparent",
@@ -1175,6 +1188,7 @@ impl CardToolError {
                 BoardControlError::EditorsRefused { .. } => "editors-refused",
                 _ => "not-the-author",
             },
+            Self::Unit { source, .. } => source.code(),
             Self::QueueRead { source, .. } => match **source {
                 hylla_work::QueueHolesError::QueueAbsent => "queue-absent",
                 hylla_work::QueueHolesError::LastPlacementUnknown => "queue-placement-unknown",
@@ -1221,6 +1235,7 @@ impl CardToolError {
             | Self::BatchIncomplete { .. }
             | Self::AuditWrite { .. } => true,
             Self::BatchItem { source, .. } => source.is_internal(),
+            Self::Unit { source, .. } => source.is_internal(),
             _ => false,
         }
     }
@@ -1285,6 +1300,7 @@ impl CardToolError {
                 Some(("item_id", item_id.clone()))
             }
             Self::PrivateColumn { column, .. } => Some(("column", column.clone())),
+            Self::Unit { source, .. } => source.hash().map(|hash| ("region_hash", hash.to_owned())),
             Self::Declaration { source, .. } => match source.as_ref() {
                 hylla_settings::SettingsError::UnknownBoardDeclaration { what, name, .. }
                 | hylla_settings::SettingsError::InvalidBoardDeclaration { what, name, .. }
@@ -1615,6 +1631,118 @@ pub struct CardEditParams {
     /// line in the thread says who changed what.
     #[serde(default)]
     pub editors: Option<Vec<String>>,
+}
+
+/// `hylla_card_outline` input.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CardOutlineParams {
+    /// The card's key, as `card_id` in `hylla_board_get`.
+    pub card_key: String,
+}
+
+/// `hylla_card_patch` input.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CardPatchParams {
+    /// The card's key, as `card_id` in `hylla_board_get`.
+    pub card_key: String,
+    /// Who edits it.
+    pub author: String,
+    /// The card's `version` as last read, from `hylla_card_outline` or `hylla_card_get`. A
+    /// card changed since, even only moved, is refused as `drift`. Required: a patch never
+    /// splices into text its caller did not read.
+    pub version: String,
+    /// The new title, one line. Omitted: unchanged.
+    #[serde(default)]
+    pub title: Option<String>,
+    /// Changes to the text, each naming one unit `hylla_card_outline` gave.
+    #[serde(default)]
+    #[schemars(description = PATCH_OPS_DOC)]
+    pub ops: Vec<PatchOpWire>,
+}
+
+/// One change to a card's text, by the unit it names.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PatchOpWire {
+    /// What it does to the unit.
+    pub op: PatchOpKind,
+    /// The unit, as `hylla_card_outline` gave it.
+    pub unit: PatchUnitWire,
+    /// The new text: in place of the unit's bytes for `replace`, beside them for an insert.
+    /// Refused on `remove`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+/// What one patch op does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PatchOpKind {
+    /// The unit's bytes become `text`, ending on a line break when the unit's did.
+    Replace,
+    /// `text` goes at the unit's end byte, on a line of its own.
+    InsertAfter,
+    /// `text` goes at the unit's start byte, on a line of its own.
+    InsertBefore,
+    /// The unit's bytes go.
+    Remove,
+}
+
+/// A unit's address.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PatchUnitWire {
+    /// Its `region_hash`.
+    pub region_hash: String,
+    /// Its lines, as `start_line` and `end_line` in the outline: needed when two units hold
+    /// the same text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines: Option<PatchLines>,
+}
+
+/// A unit's first and last line, 1-based.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PatchLines {
+    /// First line.
+    pub start: usize,
+    /// Last line.
+    pub end: usize,
+}
+
+/// What `ops` means on `hylla_card_patch`.
+const PATCH_OPS_DOC: &str = "Changes to the text, applied together against the text as read, so line numbers never shift between ops. Each names a unit from hylla_card_outline by unit.region_hash, and unit.lines {start, end} when two units hold the same text. A unit is exactly its start_byte..end_byte, so a paragraph inside a list item is not the item. op replace puts text in place of those bytes; a unit that ends on its line break, as a paragraph or heading does, keeps one, added when the text lacks it, and a table row takes the text as given; insert_after and insert_before put text at the unit's end or start byte, on a line of its own; remove takes those bytes out, and a table row's line break with it, and takes no text. A hash no unit holds (its text changed) is refused as unit-conflict, one several units hold without lines as unit-ambiguous, and two ops on the same bytes as unit-overlap; any refusal writes nothing.";
+
+/// `hylla_card_outline` output.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct CardOutlineOutput {
+    /// The card's key.
+    pub card_id: String,
+    /// The card's version these units are of: pass it to `hylla_card_patch`.
+    pub version: String,
+    /// Every unit of the card's text, in order; a unit inside another, as a paragraph in a
+    /// list item, comes after it.
+    pub units: Vec<CardUnitDto>,
+}
+
+/// One unit of a card's text.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct CardUnitDto {
+    /// What it is, such as `paragraph`, `list_item` or `pipe_table_row`.
+    pub kind: String,
+    /// 1-based line of its first byte.
+    pub start_line: usize,
+    /// 1-based line of its last byte, so a unit ending on its line break ends on that line.
+    pub end_line: usize,
+    /// First byte.
+    pub start_byte: usize,
+    /// The byte after its last one; a paragraph or heading's line break is its own, a
+    /// table row's is its table's.
+    pub end_byte: usize,
+    /// What a patch names it by: bage's hash of exactly its bytes.
+    pub region_hash: String,
 }
 
 /// What `links` means on `hylla_card_edit`.
@@ -7339,6 +7467,88 @@ impl HyllaServer {
         Ok(card_state(key, edited, None))
     }
 
+    /// One card's text as the units a patch names, read from that card's row alone.
+    pub(crate) async fn run_card_outline(
+        &self,
+        params: CardOutlineParams,
+    ) -> Result<CardOutlineOutput, CardToolError> {
+        const TOOL: &str = "hylla_card_outline";
+        let work = self.work_for(TOOL)?;
+        let key = self.reached(TOOL, Some(&params.card_key))?.to_owned();
+        let card = self.existing_card(work, TOOL, &key).await?;
+        let units = units::units(&card.body).map_err(|source| CardToolError::Unit {
+            tool: TOOL,
+            source: Box::new(source),
+        })?;
+        Ok(CardOutlineOutput {
+            card_id: key,
+            version: card.uuid.to_string(),
+            units: units
+                .into_iter()
+                .map(|u| CardUnitDto {
+                    kind: u.kind,
+                    start_line: u.start_line,
+                    end_line: u.end_line,
+                    start_byte: u.start_byte,
+                    end_byte: u.end_byte,
+                    region_hash: u.region_hash,
+                })
+                .collect(),
+        })
+    }
+
+    /// Changes a card's title and its text by unit, as one card write. Every op resolves
+    /// against the text at the version read before anything is written, and the card's links
+    /// are never resent, so each stays exactly as stored.
+    pub(crate) async fn run_card_patch(
+        &self,
+        params: CardPatchParams,
+    ) -> Result<CardStateOutput, CardToolError> {
+        const TOOL: &str = "hylla_card_patch";
+        let (key, card, author) = self
+            .board_card(TOOL, &params.card_key, &params.author)
+            .await?;
+        let work = self.work_for(TOOL)?;
+        // Anchored on the version the caller read, so a patch of a card changed since drifts
+        // instead of splicing into text it never saw.
+        let card = work
+            .as_shown(&card.id, &params.version)
+            .await
+            .map_err(|source| CardToolError::refused_or_work(TOOL, source))?;
+        let ops: Vec<units::Op<'_>> = params
+            .ops
+            .iter()
+            .map(|op| units::Op {
+                kind: match op.op {
+                    PatchOpKind::Replace => units::OpKind::Replace,
+                    PatchOpKind::InsertAfter => units::OpKind::InsertAfter,
+                    PatchOpKind::InsertBefore => units::OpKind::InsertBefore,
+                    PatchOpKind::Remove => units::OpKind::Remove,
+                },
+                hash: &op.unit.region_hash,
+                lines: op.unit.lines.map(|l| (l.start, l.end)),
+                text: op.text.as_deref(),
+            })
+            .collect();
+        let body = if ops.is_empty() {
+            None
+        } else {
+            Some(
+                units::patched(&card.body, &ops).map_err(|source| CardToolError::Unit {
+                    tool: TOOL,
+                    source: Box::new(source),
+                })?,
+            )
+        };
+        let limits = self.limits_for(TOOL)?;
+        let edited = self
+            .board_for(TOOL)?
+            .edit_with_links(&card, &author, params.title, body, None, limits)
+            .await
+            .map_err(|source| CardToolError::board(TOOL, source))?;
+        Ok(card_state(work, key, edited, None).await)
+    }
+
     pub(crate) async fn run_card_style(
         &self,
         params: CardStyleParams,
@@ -9754,6 +9964,36 @@ impl HyllaServer {
             .map_err(rmcp::ErrorData::from)
     }
 
+    /// One board card's text as the units a patch names.
+    #[tool(
+        name = "hylla_card_outline",
+        description = "Reads one board card's Markdown text as the units hylla_card_patch changes: each unit's kind (heading, paragraph, list_item, pipe_table_row and so on), its first and last line, its bytes and its region_hash, with the card's version. Read this instead of the whole text, then change one unit with hylla_card_patch, passing that version. A unit inside another, as a paragraph in a list item, comes after it. The orchestrator names any card with card_key; a card-pinned agent reads only its own card."
+    )]
+    async fn hylla_card_outline_tool(
+        &self,
+        Parameters(params): Parameters<CardOutlineParams>,
+    ) -> Result<Json<CardOutlineOutput>, rmcp::ErrorData> {
+        self.run_card_outline(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Changes a board card's text by unit.
+    #[tool(
+        name = "hylla_card_patch",
+        description = "Orch-only: changes a board card's Markdown text by unit in one write, so the whole text need not be sent again. version, from hylla_card_outline or hylla_card_get, is required: a card changed since, even only moved, is refused as drift. Each op names a unit hylla_card_outline gave by unit.region_hash, with unit.lines when two units hold the same text: replace puts text in place of its bytes, insert_after and insert_before put text on new lines beside it, remove takes it out. All ops apply to the text as read. A unit whose text changed is refused as unit-conflict, a hash several units hold without lines as unit-ambiguous. The card's links are not touched: each stays exactly as stored. title, given, renames the card. Only the card's author, or an editor the card names, changes its title and text. Any refusal writes nothing."
+    )]
+    async fn hylla_card_patch_tool(
+        &self,
+        Parameters(params): Parameters<CardPatchParams>,
+    ) -> Result<Json<CardStateOutput>, rmcp::ErrorData> {
+        self.run_card_patch(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
     /// Sets a board card's kind or colour.
     #[tool(
         name = "hylla_card_style",
@@ -10034,6 +10274,10 @@ mod bulk_read_tests;
 #[cfg(test)]
 #[path = "card_queue_tests.rs"]
 mod queue_tests;
+
+#[cfg(test)]
+#[path = "card_patch_tests.rs"]
+mod patch_tests;
 
 #[cfg(test)]
 mod tests {
