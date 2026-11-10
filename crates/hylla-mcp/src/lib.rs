@@ -22,6 +22,7 @@ pub mod notify;
 /// The ingest profile resolution, which lives BELOW this crate: three ingest
 /// hosts run it and only one of them is here.
 pub use hylla_prompt as prompt_profile;
+mod board_reply;
 pub mod query_settings;
 pub mod registry;
 pub mod scope;
@@ -67,8 +68,9 @@ pub mod tools {
     /// Graphify-parity analytics tools: `hylla_god_nodes`,
     /// `hylla_shortest_path`, `hylla_graph_stats`, `hylla_concept_group`.
     pub mod analytics;
-    /// `hylla_audit_query_{workflow,agent,run}` — read-only projections over
-    /// the `audit.db` promoted tool-call stream.
+    /// `hylla_audit_query_{workflow,agent,run,workflow_run}` — read-only
+    /// projections over the `audit.db` promoted tool-call stream and the
+    /// recorded workflow-run reports.
     pub mod audit;
     /// Editable board catch-up bounds, behind the settings approval gate.
     pub mod board_catchup;
@@ -106,7 +108,8 @@ pub mod tools {
     /// declared weights — plus the orch-only `hylla_settings_query_get` /
     /// `hylla_settings_query_set` that declare its defaults.
     pub mod query;
-    /// `hylla_node_full` — full detail for a single node.
+    /// `hylla_node_full` — selected persisted node detail;
+    /// `hylla_node_history` and `hylla_snapshot_list` — complete committed histories.
     pub mod read;
     /// Version/git-hash RANGE → snapshot-bound resolution (F12): the MCP-layer
     /// join turning release/commit ranges into storage `SnapshotPredicate`s.
@@ -135,6 +138,9 @@ pub mod tools {
     /// `hylla_workflow_run` / `hylla_workflow_resume` — orch-only drive and resume of a
     /// declared workflow over `hylla-runtime`.
     pub mod workflow_run;
+    /// `hylla_workflow_status` — the orch-only, read-only poll of a workflow run's event log
+    /// and state.
+    pub mod workflow_status;
 }
 
 pub use authority::{
@@ -1310,7 +1316,8 @@ impl HyllaServer {
             + Self::board_search_tool_router()
             + Self::board_catchup_tool_router()
             + Self::board_delivery_tool_router()
-            + Self::workflow_run_tool_router();
+            + Self::workflow_run_tool_router()
+            + Self::workflow_status_tool_router();
         for route in router.map.values_mut() {
             let schema = input_schema::inline(&route.attr.input_schema).unwrap_or_else(|error| {
                 panic!("invalid input schema for tool {}: {error}", route.attr.name)
@@ -1345,6 +1352,12 @@ impl HyllaServer {
                         || tools::card::is_queue_tool(tool.name.as_ref())))
             })
             .map(|mut tool| {
+                if let Some(opened) = tools::card::opened_with_link_rule(
+                    tool.name.as_ref(),
+                    tool.description.as_deref().unwrap_or_default(),
+                ) {
+                    tool.description = Some(opened.into());
+                }
                 if tools::settings_request::needs_approval(tool.name.as_ref()) {
                     let said = tool.description.as_deref().unwrap_or_default();
                     tool.description = Some(
@@ -1365,6 +1378,15 @@ impl HyllaServer {
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::CallToolResult, rmcp::ErrorData> {
         self.scope().check_tool(request.name.as_ref())?;
+        if registry::find(request.name.as_ref())
+            .is_some_and(|spec| spec.authority == AuthorityClass::RHistory)
+            && self.scope().authority.is_some()
+        {
+            return Err(McpError::HistoryRequiresUnbound {
+                wire_name: request.name.to_string(),
+            }
+            .into());
+        }
         if registry::find(request.name.as_ref())
             .is_some_and(|spec| spec.authority == AuthorityClass::Sm)
         {
@@ -1580,8 +1602,7 @@ impl rmcp::ServerHandler for HyllaServer {
             board_channel::CHANNEL_CAPABILITY.to_owned(),
             rmcp::model::JsonObject::new(),
         )]));
-        info(capabilities)
-            .with_instructions(channel.instructions(self.scope().allows_tool("hylla_board_next")))
+        info(capabilities).with_instructions(channel.instructions(&self.visible_router_tools()))
     }
 
     /// Only the revisions that start a session with `initialize`. The board name is recorded in
@@ -2628,6 +2649,60 @@ mod tests {
         assert!(names.contains(&String::from("hylla_search")));
     }
 
+    #[tokio::test]
+    async fn channel_info_names_only_the_servers_exposed_tools() {
+        use rmcp::ServerHandler;
+
+        for (pin, denied) in [
+            (None, Vec::new()),
+            (Some("guard-card"), Vec::new()),
+            (None, vec!["hylla_card_ack_batch"]),
+            (None, vec!["hylla_card_ack_batch", "hylla_card_ack"]),
+        ] {
+            let mut binding = ScopeBinding::unrestricted();
+            binding.tools_deny = denied.iter().map(|name| (*name).to_owned()).collect();
+            let server = HyllaServer::new(binding, test_storage().await).with_board_channel(
+                board_channel::BoardChannel::new(
+                    std::time::Duration::from_millis(1),
+                    hylla_work::Author::new("reader").expect("author"),
+                    pin.map(str::to_owned),
+                ),
+            );
+            let visible = server.visible_router_tools();
+            let text = server
+                .get_info()
+                .instructions
+                .expect("channel instructions");
+            for name in [
+                "hylla_card_get",
+                "hylla_board_get",
+                "hylla_board_entry_get",
+                "hylla_card_ack_batch",
+                "hylla_card_ack",
+            ] {
+                if text
+                    .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+                    .any(|word| word == name)
+                {
+                    assert!(
+                        visible.iter().any(|tool| tool.name.as_ref() == name),
+                        "{name}: {text}"
+                    );
+                }
+            }
+            assert_eq!(
+                text.contains("one hylla_card_ack_batch call"),
+                !denied.contains(&"hylla_card_ack_batch"),
+                "{text}"
+            );
+            if denied.contains(&"hylla_card_ack") {
+                assert!(text.contains("Receipt tools are unavailable"), "{text}");
+            } else if denied.contains(&"hylla_card_ack_batch") {
+                assert!(text.contains("with hylla_card_ack:"), "{text}");
+            }
+        }
+    }
+
     /// Every tool that asks before it writes says so in the list an agent
     /// reads, and the generated docs say the same; no other tool does.
     #[tokio::test]
@@ -2648,6 +2723,40 @@ mod tests {
             gated += usize::from(asks);
         }
         assert!(gated >= 20, "{gated}");
+    }
+
+    /// The developer's linking line opens each board write that names cards, comments and
+    /// files, word for word, in the list an agent reads and in the generated docs. The line is
+    /// written out here, not taken from the const, so a change to the const reds this test.
+    #[tokio::test]
+    async fn every_board_text_write_opens_with_the_link_line() {
+        const LINE: &str = "Link every card, comment and file you name: `[label](./ref/<key>)`. To point at one comment, link that comment, not its card.";
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), test_storage().await);
+        let served = server.visible_router_tools();
+        let docs = view::generate_docs();
+        let mut checked = 0;
+        for name in [
+            "hylla_card_create",
+            "hylla_card_comment",
+            "hylla_question_ask",
+            "hylla_card_edit",
+            "hylla_card_outcome",
+            "hylla_board_batch",
+        ] {
+            let tool = served
+                .iter()
+                .find(|t| t.name == name)
+                .unwrap_or_else(|| panic!("{name} is served"));
+            let said = tool.description.as_deref().unwrap_or_default();
+            assert!(said.starts_with(LINE), "{name}: {said}");
+            let row = docs
+                .lines()
+                .find(|l| l.starts_with(&format!("| `{name}` |")))
+                .unwrap_or_else(|| panic!("{name} has no docs row"));
+            assert!(row.contains(&format!("| {LINE}")), "{row}");
+            checked += 1;
+        }
+        assert_eq!(checked, 6);
     }
 
     /// The `hylla_ingest` counterpart to the analytics/enrich-concept-skill
@@ -2693,6 +2802,7 @@ mod tests {
             "hylla_audit_query_workflow",
             "hylla_audit_query_agent",
             "hylla_audit_query_run",
+            "hylla_audit_query_workflow_run",
         ] {
             assert!(
                 router_names.contains(wire_name),
@@ -4609,6 +4719,10 @@ mod tests {
             (
                 "tools/workflow_run.rs",
                 include_str!("tools/workflow_run.rs"),
+            ),
+            (
+                "tools/workflow_status.rs",
+                include_str!("tools/workflow_status.rs"),
             ),
         ];
 

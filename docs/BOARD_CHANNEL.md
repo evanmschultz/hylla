@@ -248,6 +248,8 @@ and another session's push and look go on past it, and name it. A push says so i
 `queue_push_failed`, and the serve's log says so on a look. `hylla_assignment_report`,
 `hylla_assignment_set`, `hylla_board_next`, `hylla_board_available`, `hylla_board_queue` and
 `hylla_board_holes` refuse while it stands, and their refusal keeps the id for the log.
+`hylla_card_assignments` does not refuse: it names the row on its card, says `unknown` for
+every field the row would hold, and still answers every other card named.
 
 The queue's holder repairs it:
 

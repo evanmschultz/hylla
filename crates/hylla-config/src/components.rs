@@ -328,16 +328,15 @@ sparse_row! {
     }
 }
 
-/// The `settings.db` row key holding the board's text limits.
+/// The `settings.db` row key holding the board's text and read limits.
 pub const WORK_LIMITS_ROW: &str = "work.limits";
 
-/// The board's text limits as shipped. Locked equal to
+/// The board's limits as shipped. Locked equal to
 /// [`crate::WORK_LIMITS_DEFAULTS_TOML`] by test.
-pub const WORK_LIMITS_SHIPPED_JSON: &str =
-    r#"{"title_max_chars":200,"body_max_chars":20000,"key_max_chars":200}"#;
+pub const WORK_LIMITS_SHIPPED_JSON: &str = r#"{"title_max_chars":200,"body_max_chars":20000,"key_max_chars":200,"assignment_read_max_cards":200}"#;
 
 sparse_row! {
-    /// The board's text limits row.
+    /// The board's limits row.
     WorkLimitsRow {
         /// Characters in a title.
         title_max_chars: i64,
@@ -345,6 +344,8 @@ sparse_row! {
         body_max_chars: i64,
         /// Characters in a caller-chosen key.
         key_max_chars: i64,
+        /// Cards one assignment read may name.
+        assignment_read_max_cards: i64,
     }
 }
 

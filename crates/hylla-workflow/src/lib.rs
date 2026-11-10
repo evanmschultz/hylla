@@ -76,10 +76,10 @@ pub use board_decl::{
     BoardPredicate, BoardTransition, CommandUnavailable,
 };
 pub use def::{
-    Arm, COMPOSITE_KIND, CompositeDef, CompositeError, CompositeLibrary, DEFINITION_SCHEMA_VERSION,
-    Edge, ForEach, Gate, GateExpiry, Graph, Inputs, ItemExhausted, ItemRetry, Node, PromptKey,
-    SchemaShapeError, Subscription, WorkflowDefinition, canonical_json, conditional_input_hash,
-    definition_json_schema, executable_node_kinds, input_hash,
+    Arm, COMMAND_RESULT_FIELDS, COMPOSITE_KIND, CompositeDef, CompositeError, CompositeLibrary,
+    DEFINITION_SCHEMA_VERSION, Edge, ForEach, Gate, GateExpiry, Graph, Inputs, ItemExhausted,
+    ItemRetry, Node, PromptKey, SchemaShapeError, Subscription, WorkflowDefinition, canonical_json,
+    conditional_input_hash, definition_json_schema, executable_node_kinds, input_hash,
 };
 pub use defaults::{
     ResetError, SeedError, SeedReport, ShippedComponent, ShippedProfile, ShippedPrompt,
@@ -88,9 +88,10 @@ pub use defaults::{
     shipped_prompt_seeds, shipped_prompts, shipped_rendered_prompts,
 };
 pub use engine::{
-    AgentOutcome, AgentSpawnError, AgentSpawnRequest, AgentSpawner, CancelToken, Driven, Engine,
-    EngineError, RetryPolicy, RunReport, RunSpec, RunStart, RunStatus, SpawnAuthority, StepCache,
-    StepResult, SuspendedGate,
+    AgentOutcome, AgentSpawnError, AgentSpawnRequest, AgentSpawner, CancelToken, CommandAttempt,
+    CommandFuture, CommandOutcome, CommandRunError, CommandRunRequest, CommandRunner,
+    CommandStream, Driven, Engine, EngineError, RetryPolicy, RunReport, RunSpec, RunStart,
+    RunStatus, SpawnAuthority, StepCache, StepResult, SuspendedGate,
 };
 pub use event::{
     Event, EventEmitter, EventError, EventId, EventIdGen, EventListing, EventName, EventScope,
@@ -164,7 +165,7 @@ pub enum WorkflowPersistError {
         definition: String,
     },
     /// A stored DECLARATION referenced a composite that could not be resolved
-    /// into the five executable primitives (unknown name, unbound parameter,
+    /// into the six executable step kinds (unknown name, unbound parameter,
     /// malformed reference, unusable stored row). Nothing runs — the refusal
     /// names the composite. Transparent: the composite's own text is already the
     /// headline, and a prefix would only push it further from the reader.

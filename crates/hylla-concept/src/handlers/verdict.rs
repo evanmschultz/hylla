@@ -977,6 +977,7 @@ pub async fn record_verdict(
                 expected_version_start: ANALOGY_VERSION,
                 intent: CasIntent::InitializeContent {
                     expected: InitializeContentExpected::Missing,
+                    requires_open: std::collections::BTreeSet::new(),
                 },
             },
         )

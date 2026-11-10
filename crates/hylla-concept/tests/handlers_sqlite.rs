@@ -561,6 +561,18 @@ impl Storage for SqliteAdapter {
         self.storage.snapshot_versions(r).await.map_err(Into::into)
     }
 
+    async fn persisted_node_rows(
+        &self,
+        scope: &hylla_model::Scope,
+        id: &hylla_model::NodeId,
+        at: Option<hylla_model::SnapshotPredicate>,
+    ) -> Result<Vec<hylla_storage::PersistedNode>, StorageError> {
+        self.storage
+            .persisted_node_rows(scope, id, at)
+            .await
+            .map_err(Into::into)
+    }
+
     async fn apply(&self, cs: ChangeSet) -> Result<hylla_model::ApplyReport, StorageError> {
         self.storage.apply(cs).await.map_err(Into::into)
     }

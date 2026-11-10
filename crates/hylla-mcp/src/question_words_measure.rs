@@ -63,8 +63,8 @@ async fn question_words_tick_samples(rounds: usize, refresh: bool) {
     }
     for round in 0..rounds {
         for offset in 0..3 {
-            let (_, work, _, samples) = &mut fixtures[(round + offset) % 3];
-            let mut watcher = Watcher::start(channel(None), Arc::clone(work), None);
+            let (dir, work, _, samples) = &mut fixtures[(round + offset) % 3];
+            let mut watcher = watching(dir, work).await;
             if refresh {
                 let first = watcher.poll().await.unwrap();
                 assert_eq!(

@@ -24,7 +24,7 @@ use std::time::Duration;
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
 use hylla_work::{Author, DeclaredColumns, NewCard, WorkGraph};
-use real_app::{wdio_bin, RealApp};
+use real_app::{RealApp, wdio_bin};
 
 /// Directory the screenshots land in.
 const SHOT_DIR_ENV: &str = "HYLLA_REALAPP_SHOT_DIR";
@@ -77,6 +77,7 @@ try {{ {body} }} catch (e) {{ done({{ ok: false, error: String(e) }}); }}"
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens the real app: set HYLLA_REALAPP_BIN, run with --run-ignored only"]
 async fn real_app_adds_files_dropped_on_a_card() {
+    let _workspace = real_app::WorkspaceGuard::begin("real_app_adds_files_dropped_on_a_card");
     let bin = wdio_bin("real_app_adds_files_dropped_on_a_card");
     let shots = std::env::var(SHOT_DIR_ENV)
         .ok()
@@ -235,6 +236,8 @@ async fn real_app_adds_files_dropped_on_a_card() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens the real app: set HYLLA_REALAPP_BIN, run with --run-ignored only"]
 async fn real_app_keeps_a_file_dropped_while_a_comment_sends() {
+    let _workspace =
+        real_app::WorkspaceGuard::begin("real_app_keeps_a_file_dropped_while_a_comment_sends");
     let bin = wdio_bin("real_app_keeps_a_file_dropped_while_a_comment_sends");
     let shots = std::env::var(SHOT_DIR_ENV)
         .ok()

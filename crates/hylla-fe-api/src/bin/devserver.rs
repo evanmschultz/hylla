@@ -655,6 +655,12 @@ async fn seed_shipped(settings: &SettingsDb) -> Result<(), BoxError> {
     settings.seed_default_board_recipients().await?;
     // Insert-if-absent: a board view refuses to keep up without it.
     settings.seed_default_board_sync().await?;
+    let colours = settings.seed_default_board_column_colours().await?;
+    for (column, reason) in colours.skipped {
+        tracing::warn!(
+            "board column colour {column} not seeded: {reason}; offer the colour again or set the column colour by hand"
+        );
+    }
     // Insert-if-absent: how long a session stays in the recipient picker.
     settings.seed_default_board_sessions().await?;
     // Insert-if-absent: without it a person's move hands no agent its work.

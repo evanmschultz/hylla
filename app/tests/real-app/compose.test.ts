@@ -849,7 +849,7 @@ describe.skipIf(WEBDRIVER === undefined)(
         const expanded = await wd.run<string | null>(
           `return document.querySelector('[data-testid="kanban-filters-toggle"]')?.getAttribute("aria-expanded") ?? null;`,
         );
-        expect(expanded, "the search has a filter disclosure").toMatch(
+        expect(expanded, "the search has an options dialog trigger").toMatch(
           /^(true|false)$/,
         );
         if (expanded === "false")
@@ -874,6 +874,15 @@ describe.skipIf(WEBDRIVER === undefined)(
         await press(label, "[data-realapp-column-option]");
         await wd.until("the column picker closed", async () =>
           (await wd.find('[role="listbox"]')) === null ? true : null,
+        );
+        await press(
+          "Close options",
+          '[data-testid="kanban-options-dialog"] [data-slot="dialog-close"]',
+        );
+        await wd.until("the options dialog closed", async () =>
+          (await wd.find('[data-testid="kanban-options-dialog"]')) === null
+            ? true
+            : null,
         );
       };
       try {
