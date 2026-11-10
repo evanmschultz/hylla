@@ -243,6 +243,7 @@ import { othersCommentsOn } from "./seen";
 import { type SendContent, sameSendContent, useSendKeys } from "./sendKeys";
 import { leavesTooLittleRoom, useCardHeader } from "./useCardHeader";
 import { WritesOffNote } from "./WritesOff";
+import { WrittenTime } from "./WrittenTime";
 
 /** Either card the board shows. */
 export type DetailCard = KanbanCard | KanbanFreeCard;
@@ -497,6 +498,7 @@ function Entry({
                 of={what}
               />
             )}
+            <WrittenTime at={entry.sent_at} />
             <EntryDetails item={entry} what={detailsWhat(entry, kind)} />
           </>
         }
@@ -1709,6 +1711,7 @@ function QuestionItem({
         controls={
           <>
             {!folded && detail === null && headline !== null && switchToRaw}
+            <WrittenTime at={question.sent_at} />
             <EntryDetails
               item={question}
               what={detailsWhat({ ...question, kind: "question" })}
@@ -4705,6 +4708,7 @@ export function KanbanCardDetail({
                 >
                   Made by {card.author}
                 </p>
+                <WrittenTime at={isBoardCard(card) ? card.sent_at : null} />
                 <EntryDetails
                   item={card}
                   what={detailsWhat({ ...card, kind: "card" })}
