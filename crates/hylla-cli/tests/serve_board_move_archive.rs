@@ -1247,6 +1247,85 @@ fn a_draft_saved_for_no_one_reaches_no_agent() {
     assert_eq!(calls[2]["error"]["data"]["card_id"], json!("idea"));
 }
 
+/// A data dir holding a work.db and no settings.db, as one carried over from
+/// another machine is: a real serve opens or makes settings.db before any
+/// board read, and a new one declares Drafts private, so an agent still finds
+/// nothing of a draft. Card sight-without-settings-db-no-private-2026-11-08.
+#[test]
+fn a_serve_without_settings_db_still_hides_drafts_from_agents() {
+    let env = env();
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let settings_db = runtime.block_on(async {
+        let mut cascade = hylla_config::Cascade::new();
+        cascade.push(
+            hylla_config::Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML)
+                .expect("shipped definition"),
+        );
+        cascade.push(hylla_config::Layer::from_pairs(std::iter::once((
+            "HYLLA_DATA_DIR".to_owned(),
+            env.data_dir.to_str().expect("utf8").to_owned(),
+        ))));
+        let dirs = hylla_config::resolve_data_dirs(&cascade, None).expect("data dirs");
+        let work = hylla_work::WorkGraph::open(&dirs, &cascade)
+            .await
+            .expect("work.db");
+        // Written past settings.db, since none exists to declare the columns.
+        let columns = hylla_work::DeclaredColumns::new(["drafts", "backlog"]).expect("columns");
+        for (key, column) in [("secret", "drafts"), ("open", "backlog")] {
+            work.create_card(
+                hylla_work::NewCard {
+                    key: key.to_owned(),
+                    author: hylla_work::Author::new(hylla_work::DEVELOPER).expect("author"),
+                    title: format!("the heron {key}"),
+                    column: column.to_owned(),
+                    body: "the heron card".to_owned(),
+                    to: Vec::new(),
+                },
+                &columns,
+            )
+            .await
+            .expect("card");
+        }
+        dirs.settings_db.path.clone()
+    });
+    drop(runtime);
+    assert!(
+        !settings_db.as_std_path().exists(),
+        "the serve must start with no settings.db: {settings_db}"
+    );
+
+    let calls = serve(
+        &env.data_dir,
+        &[],
+        &[
+            ("hylla_card_get", json!({"card_id": "secret"})),
+            ("hylla_board_get", json!({"include_archived": true})),
+            ("hylla_board_search", json!({"query": "heron"})),
+        ],
+    );
+    assert!(
+        settings_db.as_std_path().exists(),
+        "the serve made settings.db before it read the board"
+    );
+    refused(&calls[0], "card-not-found");
+    let listed = &calls[1]["result"]["structuredContent"];
+    let cards = listed["cards"].as_array().expect("cards");
+    assert!(card(cards, "secret").is_none(), "{listed}");
+    assert!(
+        card(cards, "open").is_some(),
+        "the open card still reads: {listed}"
+    );
+    assert_eq!(listed["filtered"]["on_board"], json!(1), "{listed}");
+    let found = &calls[2]["result"]["structuredContent"];
+    let hits: Vec<&Value> = found["cards"]
+        .as_array()
+        .expect("cards")
+        .iter()
+        .map(|c| &c["card_id"])
+        .collect();
+    assert_eq!(hits, vec![&json!("open")], "{found}");
+}
+
 /// The person's comment draft on an agent's card, naming the agent, is the
 /// person's alone (DL-738 item 1): the card read, a search for its words, an
 /// entry read by its id and a link to it all find nothing, and the agent's
@@ -1517,6 +1596,23 @@ fn a_column_changes_only_with_the_persons_yes() {
     assert_eq!(backlog(&changed)["label"], json!("Later"));
     let read = ok(&env.data_dir, "hylla_board_columns", json!({}));
     assert_eq!(backlog(&read)["label"], json!("Later"));
+    let card = ok(&env.data_dir, "hylla_card_get", json!({"card_id": "tidy"}));
+    let note = card["comments"]
+        .as_array()
+        .expect("comments")
+        .iter()
+        .find(|entry| {
+            entry["body"]
+                .as_str()
+                .is_some_and(|body| body.contains("./ref/approval"))
+        })
+        .expect("approval note");
+    assert_eq!(note["links"].as_array().expect("links").len(), 1);
+    assert_eq!(note["links"][0]["key"], json!("approval"));
+    assert_eq!(note["links"][0]["target"]["kind"], json!("comment"));
+    assert_eq!(note["links"][0]["target"]["node_id"], json!(yes));
+    assert_eq!(note["links"][0]["target"]["card_id"], json!("tidy"));
+    assert!(!note["body"].as_str().expect("body").contains("hylla.work@"));
     let again = serve(
         &env.data_dir,
         &[],

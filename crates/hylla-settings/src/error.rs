@@ -98,7 +98,16 @@ pub(crate) trait SealDriverError<T> {
 /// A statement that took its own turn.
 impl<T> SealDriverError<T> for Result<T, crate::db::Error> {
     fn seal(self) -> Result<T, SettingsError> {
-        self.map_err(|source| SettingsError::Backend(BackendError::new(source)))
+        self.map_err(SettingsError::from_fault)
+    }
+}
+
+impl SettingsError {
+    pub(crate) fn from_fault(source: crate::db::Error) -> Self {
+        match source {
+            crate::db::Error::Admission(source) => Self::from(source),
+            source => Self::Backend(BackendError::new(source)),
+        }
     }
 }
 
@@ -121,7 +130,7 @@ impl<T> SealDriverError<T> for Result<T, rusqlite::Error> {
 #[cfg(test)]
 impl From<crate::db::Error> for SettingsError {
     fn from(source: crate::db::Error) -> Self {
-        Self::Backend(BackendError::new(source))
+        Self::from_fault(source)
     }
 }
 
@@ -136,6 +145,10 @@ impl From<rusqlite::Error> for SettingsError {
 /// Everything a `settings.db` repo call can fail with.
 #[derive(Debug, Error)]
 pub enum SettingsError {
+    /// The explicit data root refused the operation before SQLite ran.
+    #[error("root admission refused: {0}")]
+    Admission(#[from] hylla_sqlite::admission::AdmissionError),
+
     /// `prompt_get(group, node_type, action)` found no row. There is
     /// deliberately NO generic fallback template (HYLLA.md §1: "missing type =
     /// fail-loud"), so a miss is a hard, typed error carrying the exact lookup
@@ -774,6 +787,23 @@ pub enum SettingsError {
         reason: String,
     },
 
+    /// A saved workflow command refused before anything was written. The
+    /// reason names fields and positions only, never a declared value.
+    #[error("command {id:?} refused: {reason}")]
+    InvalidCommandDefinition {
+        /// The command's id as given.
+        id: String,
+        /// Why it cannot be saved.
+        reason: String,
+    },
+
+    /// A command policy refused before anything was written.
+    #[error("command policy refused: {reason}")]
+    InvalidCommandPolicy {
+        /// Why it cannot be stored.
+        reason: String,
+    },
+
     /// A board declaration refused before anything was written: a blank or
     /// padded name, a colour the board does not offer, a name already taken,
     /// or a column order that is not every column once.
@@ -869,6 +899,8 @@ impl SettingsError {
             | Self::InvalidLagomAsset { .. }
             | Self::UnknownLagomAsset { .. }
             | Self::InvalidBoardSearch { .. }
+            | Self::InvalidCommandDefinition { .. }
+            | Self::InvalidCommandPolicy { .. }
             | Self::InvalidBoardDeclaration { .. } => true,
             Self::LagomAssetInUse { .. }
             | Self::UnknownBoardDeclaration { .. }
@@ -897,6 +929,7 @@ impl SettingsError {
             | Self::DeleteRaceExhausted { .. }
             | Self::LockRetryExhausted { .. }
             | Self::OpenLockContended { .. }
+            | Self::Admission(_)
             | Self::Backend(_)
             | Self::Json(_) => false,
         }

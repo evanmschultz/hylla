@@ -513,6 +513,18 @@ pub async fn hylla_board_sync_settings(
         .map_err(|e| e.to_string())
 }
 
+/// The Tauri leg of the devserver's `GET /board_columns`: the declared columns
+/// in declared order, read from settings.db alone, so a surface that needs only
+/// the columns never reads the whole board.
+#[tauri::command]
+pub async fn hylla_board_columns(
+    state: State<'_, HyllaState>,
+) -> Result<Vec<hylla_fe_api::KanbanColumn>, String> {
+    hylla_fe_api::board_delivery::board_columns(state.settings())
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// The Tauri leg of the devserver's `POST /board_search`: the one board search
 /// the MCP and the devserver run too, under the declared `board.search`
 /// setting. The phone reaches it through the same command. A refusal carries
@@ -2874,6 +2886,79 @@ mod tests {
                 .is_some_and(|e| e.contains("board.search")),
             "{refused}"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn board_search_ipc_offers_only_resolvable_models_and_keeps_keyword_available() {
+        use tauri::Manager as _;
+
+        for (name, declaration, expected) in [
+            ("missing", "", serde_json::json!(["keyword"])),
+            (
+                "valid",
+                BOARD_MODEL,
+                serde_json::json!(["keyword", "vector", "mixed"]),
+            ),
+            (
+                "incomplete",
+                "[models.embed_board]\nmodel = \"local/nomic-embed-text\"\n",
+                serde_json::json!(["keyword"]),
+            ),
+        ] {
+            let root = tempfile::tempdir().expect("tempdir");
+            let app = tauri::test::mock_builder()
+                .invoke_handler(tauri::generate_handler![hylla_board_search])
+                .build(tauri::test::mock_context(tauri::test::noop_assets()))
+                .expect("app");
+            let (state, _storage) =
+                crate::hylla::test_state_declaring(root.path(), declaration).await;
+            state
+                .settings()
+                .board_search_set(&hylla_settings::BoardSearchSettings {
+                    embeddings: true,
+                    embedding_model: Some("embed_board".to_owned()),
+                    similarity_threshold: Some(0.3),
+                    keyword_weight: 1.0,
+                    vector_weight: 1.0,
+                    search_deadline_ms: Some(30_000),
+                })
+                .await
+                .expect("stored declaration");
+            app.manage(state);
+            let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+                .build()
+                .expect("window");
+            let call = |request: serde_json::Value| {
+                tauri::test::get_ipc_response(
+                    &window,
+                    tauri::webview::InvokeRequest {
+                        cmd: "hylla_board_search".to_owned(),
+                        callback: tauri::ipc::CallbackFn(0),
+                        error: tauri::ipc::CallbackFn(1),
+                        url: "tauri://localhost".parse().expect("origin"),
+                        body: tauri::ipc::InvokeBody::Json(serde_json::json!({"request": request})),
+                        headers: Default::default(),
+                        invoke_key: tauri::test::INVOKE_KEY.to_owned(),
+                    },
+                )
+                .map(|r| r.deserialize::<serde_json::Value>().expect("answer"))
+            };
+            let found = call(serde_json::json!({"limit": 1})).expect("keyword lists");
+            assert_eq!(found["modes"], expected, "{name}: {found}");
+            if name != "valid" {
+                for mode in ["vector", "mixed"] {
+                    let err = call(serde_json::json!({"query": "heron", "mode": mode}))
+                        .expect_err("unusable model");
+                    assert_eq!(err["refusal"], "model", "{name}: {err}");
+                    assert!(
+                        err["error"]
+                            .as_str()
+                            .is_some_and(|e| e.contains("embed_board")),
+                        "{err}"
+                    );
+                }
+            }
+        }
     }
 
     /// Saving the setting is no search: when the app cannot write its

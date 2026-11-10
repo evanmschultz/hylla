@@ -22,8 +22,8 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use hylla_sessions::{identify, list, Listed};
-use real_app::{background, RealApp};
+use hylla_sessions::{Listed, identify, list};
+use real_app::{RealApp, background};
 
 /// A binary built with `--features wdio,tauri/custom-protocol`, as the
 /// real-app tier builds it.
@@ -558,7 +558,105 @@ async fn update(bin: &Path, kill_daemon: bool) -> Result<String, Failed> {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_update_listener_uses_only_its_explicit_data_root() {
+    use hylla_app_lib::update_now::{SOCKET_FILE, TOKEN_FILE};
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+
+    let bin = bin("real_app_update_listener_uses_only_its_explicit_data_root");
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    assert!(root.is_absolute(), "the owned root must be absolute");
+    let data = tempfile::Builder::new()
+        .prefix("a")
+        .tempdir_in(&root)
+        .expect("root A");
+    let wrong = tempfile::Builder::new()
+        .prefix("b")
+        .tempdir_in(&root)
+        .expect("root B");
+    let app = RealApp::launch(&bin.display().to_string(), data.path()).await;
+    let endpoint = data.path().join(SOCKET_FILE);
+    let metadata = std::fs::symlink_metadata(&endpoint).unwrap_or_else(|e| {
+        panic!(
+            "startup did not publish a listener under explicit root A: {e}\n{}",
+            app.app.output()
+        )
+    });
+    assert!(metadata.file_type().is_socket());
+    assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+    assert_eq!(
+        std::fs::metadata(data.path().join(TOKEN_FILE))
+            .expect("launch credential")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+
+    // B must fail before A is contacted; neither a credential nor a fallback is supplied.
+    let before = std::fs::read_dir(wrong.path()).expect("B").count();
+    let error =
+        UnixStream::connect(wrong.path().join(SOCKET_FILE)).expect_err("B reached a listener");
+    assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    assert_eq!(std::fs::read_dir(wrong.path()).expect("B").count(), before);
+    assert!(!wrong.path().join(TOKEN_FILE).exists());
+
+    // A real reply after the B failure distinguishes isolation from an absent listener.
+    let mut stream = UnixStream::connect(&endpoint).expect("A listener");
+    stream.set_read_timeout(Some(ASK)).expect("bounded read");
+    stream.set_write_timeout(Some(ASK)).expect("bounded write");
+    writeln!(stream, "{{}}").expect("send invalid request");
+    let mut line = String::new();
+    BufReader::new(stream)
+        .read_line(&mut line)
+        .expect("A reply");
+    let answer: serde_json::Value = serde_json::from_str(&line).expect("JSON refusal");
+    assert_eq!(answer["ok"], false, "{answer}");
+    assert!(
+        answer["error"].as_str().is_some_and(|why| !why.is_empty()),
+        "{answer}"
+    );
+    let mut owned = app.end().await;
+    assert!(owned.alive(), "a refused request ended the app");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_update_listener_collision_preserves_the_file_and_reports_why() {
+    use hylla_app_lib::update_now::SOCKET_FILE;
+
+    let bin = bin("real_app_update_listener_collision_preserves_the_file_and_reports_why");
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    assert!(root.is_absolute(), "the owned root must be absolute");
+    let data = tempfile::Builder::new()
+        .prefix("c")
+        .tempdir_in(root)
+        .expect("owned collision root");
+    let endpoint = data.path().join(SOCKET_FILE);
+    std::fs::write(&endpoint, b"owned collision sentinel").expect("collision fixture");
+    let app = RealApp::launch(&bin.display().to_string(), data.path()).await;
+    let output = app.app.output();
+    assert!(
+        output.contains("nothing can ask this app to update") && output.contains("is not a socket"),
+        "{output}"
+    );
+    assert_eq!(
+        std::fs::read(&endpoint).expect("preserved fixture"),
+        b"owned collision sentinel"
+    );
+    assert!(
+        UnixStream::connect(&endpoint).is_err(),
+        "a regular file became a listener"
+    );
+    let mut owned = app.end().await;
+    assert!(owned.alive(), "a listener failure ended the app");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_an_update_quits_without_asking_and_every_shell_lives_on() {
+    let _workspace = real_app::WorkspaceGuard::begin(
+        "real_app_an_update_quits_without_asking_and_every_shell_lives_on",
+    );
     let bin = bin("real_app_an_update_quits_without_asking_and_every_shell_lives_on");
     let moved = update(&bin, false)
         .await
@@ -569,6 +667,9 @@ async fn real_app_an_update_quits_without_asking_and_every_shell_lives_on() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_the_update_check_fails_when_the_daemon_is_killed_in_between() {
+    let _workspace = real_app::WorkspaceGuard::begin(
+        "real_app_the_update_check_fails_when_the_daemon_is_killed_in_between",
+    );
     let bin = bin("real_app_the_update_check_fails_when_the_daemon_is_killed_in_between");
     match update(&bin, true).await {
         Err(why) => println!("refused as it must be: {}", why.verdict),
@@ -583,6 +684,9 @@ async fn real_app_the_update_check_fails_when_the_daemon_is_killed_in_between() 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_the_update_notice_says_what_happens_and_is_announced() {
+    let _workspace = real_app::WorkspaceGuard::begin(
+        "real_app_the_update_notice_says_what_happens_and_is_announced",
+    );
     let bin = bin("real_app_the_update_notice_says_what_happens_and_is_announced");
     let data = short_dir("un");
     let app = RealApp::launch(&bin.display().to_string(), data.path()).await;
@@ -633,6 +737,9 @@ async fn real_app_the_update_notice_says_what_happens_and_is_announced() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_an_update_waits_for_unsaved_files_and_names_who_asked() {
+    let _workspace = real_app::WorkspaceGuard::begin(
+        "real_app_an_update_waits_for_unsaved_files_and_names_who_asked",
+    );
     real_app::run_specs_quitting(
         "real_app_an_update_waits_for_unsaved_files_and_names_who_asked",
         &["tests/real-app/update-waits.test.ts"],
@@ -679,6 +786,9 @@ fn old_daemon(
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_a_daemon_an_older_build_ran_as_the_app_moves_to_its_own_program() {
+    let _workspace = real_app::WorkspaceGuard::begin(
+        "real_app_a_daemon_an_older_build_ran_as_the_app_moves_to_its_own_program",
+    );
     let bin = bin("real_app_a_daemon_an_older_build_ran_as_the_app_moves_to_its_own_program");
     let data = short_dir("ul");
     let socket = data.path().join(hylla_config::TERMINAL_SESSIONS_SOCKET);

@@ -28,6 +28,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{IngestDigestError, StorageError};
 
+/// One persisted node row; identity and payload share the same read snapshot.
+#[derive(Debug, Clone)]
+pub struct PersistedNode {
+    /// UUID of this stored version range, never a newly allocated identity.
+    pub uuid: String,
+    /// Payload and window of this exact row.
+    pub node: Node,
+}
+
 /// Compact stored card facts for pinned board ordering, without discussion payloads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkCardFacts {
@@ -391,6 +400,10 @@ pub enum CasIntent {
         /// must match it exactly so a successful `Missing` CAS proves this caller
         /// physically created the row.
         expected: InitializeContentExpected,
+        /// Nodes that must still have an open row when the transaction runs,
+        /// read under its write lock, so a node is never created under one
+        /// closed after the caller read it. Never the gated node.
+        requires_open: BTreeSet<NodeId>,
     },
     /// Atomically create every node of the batch, each physically absent, with
     /// their own outgoing edges, while every anchored node is still the open
@@ -484,8 +497,21 @@ pub enum CasIntent {
     Retire {
         /// Every node the batch closes, each with the open row it must still
         /// be. MUST contain `expect.node_id`, and the batch's node rows must be
-        /// exactly these ids, each closed at its anchored `version_start`.
+        /// exactly these ids, each closed at its anchored `version_start`,
+        /// plus one row per create.
         anchors: BTreeMap<NodeId, RetireAnchor>,
+        /// Identities the caller read as having no row, which must still
+        /// have none, open or closed, when the transaction runs. The batch
+        /// writes nothing for them, so no read at any earlier snapshot
+        /// changes; a row of one written since the caller read refuses the
+        /// whole batch.
+        absent: BTreeSet<NodeId>,
+        /// Identities the batch opens beside its closes, so a record of the
+        /// retirement lands or fails with it: each must have no row, open or
+        /// closed, when the transaction runs, and its batch row is open at
+        /// the snapshot the gated node closes at. No edge may name it, in the
+        /// batch or already open.
+        creates: BTreeSet<NodeId>,
     },
 }
 
@@ -1947,6 +1973,23 @@ pub trait Storage: Send + Sync {
         Err(StorageError::SnapshotTimesUnsupported)
     }
 
+    /// Exact scoped node rows with their persisted UUID and payload together.
+    /// `Some(at)` selects a temporal projection; `None` requests every committed
+    /// version in ascending opening order. Neither form has an implicit cap.
+    ///
+    /// # Errors
+    /// [`StorageError::NodeIdentityReadUnsupported`] when the adapter cannot
+    /// return persisted identity and payload atomically.
+    async fn persisted_node_rows(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+        at: Option<hylla_model::SnapshotPredicate>,
+    ) -> Result<Vec<PersistedNode>, StorageError> {
+        let _ = (scope, id, at);
+        Err(StorageError::NodeIdentityReadUnsupported)
+    }
+
     /// Appends external-fact provenance rows (INV-117) — the DOI-keyed
     /// evidence `veracity` is derived FROM (the poisoning defense), NOT the
     /// score itself.
@@ -2163,7 +2206,8 @@ pub trait Storage: Send + Sync {
     ///   `Blank`). Existing enrichment, veracity, and `embedding_rejected` are
     ///   grafted when healing a blank row. State/lineage mismatch, existing
     ///   non-blank content, duplicate open rows, and working open rows fail with
-    ///   `CasDrift`.
+    ///   `CasDrift`. Every `requires_open` node must have an open row in the
+    ///   batch scope when the transaction runs (`TargetAbsent`, naming it).
     /// - [`CasIntent::Structural`] — the GDD graph-leg re-ingest. Applies `cs`
     ///   atomically ONLY if `expect.node_id`'s currently-open row still matches
     ///   `expect.expected_version_start` AND the intent's `expected_region_hash`.
@@ -2211,13 +2255,16 @@ pub trait Storage: Send + Sync {
     ///   change is never clobbered by the submitter's stale read.
     /// - [`CasIntent::Retire`] — closes exactly the anchored nodes, and edges
     ///   that touch them, in one write. Pre-transaction the batch must carry
-    ///   one committed CLOSED row per anchor at its anchored `version_start`
-    ///   and nothing else, only closed edges each touching an anchored node,
-    ///   no eviction, and no working-band snapshot. In the transaction every
+    ///   one committed CLOSED row per anchor at its anchored `version_start`,
+    ///   one open row per create at the gated node's close, no row for an
+    ///   absent identity, and nothing else; only closed edges each touching
+    ///   an anchored node, none touching an absent or created identity; no
+    ///   eviction, and no working-band snapshot. In the transaction every
     ///   anchor's open row must still match its `version_start` and content
-    ///   fingerprint; then, after the batch lands and before commit, no open
-    ///   edge in the batch scope may still start or end at an anchored node,
-    ///   else `AnchorDrift` naming that node and edge, with zero writes.
+    ///   fingerprint, and every absent and created identity must have no row
+    ///   at all; then, after the batch lands and before commit, no open edge
+    ///   in the batch scope may still start or end at an anchored or created
+    ///   node. Any failure is `AnchorDrift` naming the node, with zero writes.
     ///
     /// KNOWN WINDOWS (AF7 (f)/(g), trait-doc'd this unit per DL-60 fork 5 — NOT
     /// closed here, no live caller hits them): a `Structural` CAS gates the SINGLE
@@ -3103,6 +3150,24 @@ pub trait Storage: Send + Sync {
         ))
     }
 
+    /// Streams every row of `scope` whose id starts with `prefix` and whose window
+    /// holds `at`, in id order, with the same cursor-drained no-cap contract as
+    /// [`Storage::nodes`]. This is [`Storage::open_nodes_with_id_prefix`] at a pin,
+    /// so a pinned read of a small kind need not pay for every row of that kind.
+    ///
+    /// The DEFAULT refuses: a whole-scope filter would answer truthfully but at the
+    /// scope's cost, which is the cost this read exists to avoid.
+    fn nodes_with_id_prefix_at(
+        &self,
+        _scope: &Scope,
+        _prefix: &str,
+        _at: Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        Box::pin(futures::stream::once(async {
+            Err(StorageError::NodeIdentityReadUnsupported)
+        }))
+    }
+
     /// Reads one bounded page of nodes matching `q`.
     ///
     /// `limit` is the ONLY way fewer-than-all rows are returned, and the
@@ -3594,6 +3659,26 @@ mod tests {
     /// contract suite.
     struct DefaultOnlyStore;
 
+    #[tokio::test]
+    async fn persisted_node_rows_default_refuses_instead_of_fabricating_identity() {
+        let artifact = ArtifactRef::new("history-default", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = hylla_model::NodeIdBuilder::new(&artifact)
+            .segment("target")
+            .build();
+        for at in [
+            None,
+            Some(hylla_model::SnapshotPredicate::At(
+                Snapshot::committed(1).unwrap(),
+            )),
+        ] {
+            assert!(matches!(
+                DefaultOnlyStore.persisted_node_rows(&scope, &id, at).await,
+                Err(StorageError::NodeIdentityReadUnsupported)
+            ));
+        }
+    }
+
     #[async_trait]
     impl Storage for DefaultOnlyStore {
         async fn ensure_schema(&self) -> Result<(), StorageError> {
@@ -3971,6 +4056,7 @@ mod tests {
                         expected_version_start: Snapshot::committed(1).unwrap(),
                         intent: CasIntent::InitializeContent {
                             expected: InitializeContentExpected::Missing,
+                            requires_open: BTreeSet::new(),
                         },
                     },
                 )

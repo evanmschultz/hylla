@@ -357,6 +357,16 @@ describe.skipIf(WEBDRIVER === undefined)(
     /** Opens the card the first test made, its pinned box unfolded. */
     async function openMadeCard(): Promise<void> {
       await openBoardCard(`Made in the real app ${stamp}`);
+      // The card folds its parts once its thread loads, so a fold read
+      // before that may change under the test. Card
+      // card-detail-fold-flash-before-thread-loads-2026-11-09.
+      await wd.until("the card's thread loaded", async () =>
+        (await wd.run<boolean>(
+          `return document.querySelector('[data-testid="kanban-card-detail"]')?.getAttribute('data-thread-loaded') === 'true';`,
+        ))
+          ? true
+          : null,
+      );
       await unfoldComment('[data-testid="kanban-comment-form"]');
     }
 
@@ -839,7 +849,7 @@ describe.skipIf(WEBDRIVER === undefined)(
         const expanded = await wd.run<string | null>(
           `return document.querySelector('[data-testid="kanban-filters-toggle"]')?.getAttribute("aria-expanded") ?? null;`,
         );
-        expect(expanded, "the search has a filter disclosure").toMatch(
+        expect(expanded, "the search has an options dialog trigger").toMatch(
           /^(true|false)$/,
         );
         if (expanded === "false")
@@ -864,6 +874,15 @@ describe.skipIf(WEBDRIVER === undefined)(
         await press(label, "[data-realapp-column-option]");
         await wd.until("the column picker closed", async () =>
           (await wd.find('[role="listbox"]')) === null ? true : null,
+        );
+        await press(
+          "Close options",
+          '[data-testid="kanban-options-dialog"] [data-slot="dialog-close"]',
+        );
+        await wd.until("the options dialog closed", async () =>
+          (await wd.find('[data-testid="kanban-options-dialog"]')) === null
+            ? true
+            : null,
         );
       };
       try {

@@ -989,8 +989,19 @@ fn valid_variant(value: &Value) -> bool {
     let Some(map) = value.as_object() else {
         return false;
     };
-    // validateTheme.ts ignores unknown variant keys.
-    valid_string_map(map.get("colors"), COLOR_KEYS) && valid_terminal(map.get("terminal"))
+    let valid_board_colours = map.get("boardColours").is_none_or(|palette| {
+        palette.as_object().is_some_and(|colours| {
+            colours.iter().all(|(name, colour)| {
+                !name.trim().is_empty()
+                    && colour
+                        .as_str()
+                        .is_some_and(|value| !value.trim().is_empty())
+            })
+        })
+    });
+    valid_string_map(map.get("colors"), COLOR_KEYS)
+        && valid_terminal(map.get("terminal"))
+        && valid_board_colours
 }
 
 fn valid_theme_record(value: &Value) -> bool {
@@ -2977,6 +2988,30 @@ mod tests {
             .migration_diagnostics
             .iter()
             .any(|message| message.contains("could not be read")));
+    }
+
+    #[test]
+    fn board_palette_rejects_malformed_entries_and_accepts_user_names() {
+        for palette in [
+            serde_json::json!([]),
+            serde_json::json!({"blue": 7}),
+            serde_json::json!({"blue": ""}),
+            serde_json::json!({" ": "#123456"}),
+        ] {
+            let record = serde_json::json!({
+                "id": "palette-test", "name": "Palette",
+                "variants": {"dark": {"boardColours": palette}}
+            });
+            assert!(
+                !valid_theme_record(&record),
+                "accepted malformed palette: {record}"
+            );
+        }
+        let record = serde_json::json!({
+            "id": "palette-test", "name": "Palette",
+            "variants": {"dark": {"boardColours": {"my-hue": "#123456"}}}
+        });
+        assert!(valid_theme_record(&record));
     }
 
     #[test]

@@ -26,8 +26,14 @@ use crate::dto::{
 
 /// The links the person reads: they see every target, which the batched
 /// read asks of the one access check, and this oracle is held equal to it.
-fn person_links(links: Vec<hylla_work::Link>) -> Result<Vec<crate::dto::KanbanLink>, WorkError> {
-    kanban_links(links, |_| Ok(true))
+async fn person_links(
+    work: &WorkGraph,
+    links: Vec<hylla_work::Link>,
+) -> Result<Vec<crate::dto::KanbanLink>, WorkError> {
+    if links.is_empty() {
+        return Ok(Vec::new());
+    }
+    kanban_links(&work.head().await?, links, |_| Ok(true))
 }
 
 async fn head_rows(
@@ -96,7 +102,7 @@ async fn entry(work: &WorkGraph, node: WorkNode) -> Result<KanbanEntry, KanbanBo
         to: node.to,
         sent_at: node.sent_at,
         settings_decision: crate::work_board::settings_decision(node.settings_approval.as_ref()),
-        links: person_links(node.links)?,
+        links: person_links(work, node.links).await?,
     })
 }
 
@@ -232,7 +238,7 @@ async fn card_thread(
                     answers,
                     to: node.to,
                     sent_at: node.sent_at,
-                    links: person_links(node.links)?,
+                    links: person_links(work, node.links).await?,
                 });
             }
             other => return Err(corrupt(&node.id, format!("{other:?} node is `on` a card"))),
@@ -355,7 +361,7 @@ async fn read_board_entry(
             let free = KanbanFreeCard {
                 touched_seq,
                 thread_held: true,
-                links: person_links(card.links)?,
+                links: person_links(work, card.links).await?,
                 parent,
                 position: if archived {
                     None

@@ -79,12 +79,6 @@
 //!   constitution <check|seal|install|hook> [--root <dir>]: the contributor constitutions and
 //!              skills from constitutions/hylla.json; `install` writes only on a typed `yes`, and
 //!              `hook` is the SessionStart hook that loads the role XTASK_ROLE names (constitution.rs)
-//!   perf-terminals --job <job> --out <result.json> [--spec <spec.json>] [--counts <n,n,...>]
-//!              launch the job's lane app in the background, open the declared terminal counts
-//!              with a declared workload plus idle controls, record CPU, RSS, wakeups, frames,
-//!              IPC and render counters (each unreadable one with its reason), release the app
-//!              and write one JSON result. It needs `--tools` naming a folder with the lane
-//!              tools, which this checkout no longer ships (perf_terminals)
 //! ```
 
 mod act;
@@ -113,7 +107,6 @@ mod gate_stamp;
 mod licences;
 mod no_fonts;
 mod owned_pins;
-mod perf_terminals;
 mod prepush;
 mod reclaim;
 mod scratch;
@@ -213,10 +206,6 @@ fn main() -> Result<()> {
             &workspace_root()?,
             &std::env::args().skip(2).collect::<Vec<_>>(),
         ),
-        Some("perf-terminals") => perf_terminals::run(
-            &workspace_root()?,
-            &std::env::args().skip(2).collect::<Vec<_>>(),
-        ),
         Some("gate-run") => gate_run::run(
             &workspace_root()?,
             &std::env::args().skip(2).collect::<Vec<_>>(),
@@ -237,8 +226,7 @@ fn main() -> Result<()> {
                  |gate-run <record --run <dir> --gate <name> --tree <id> --passed <tiers> --failed <tiers> \
                  [--after <digest>] [--heavy <tiers|all>] [--base <rev>] | fix-plan --after <digest> \
                  [--heavy <tiers|all>] [--base <rev>] | accept --run <digest> [--base <rev>] \
-                 [--heavy <tiers|all>] [--head <commit>] | prune [--dry-run]>|constitution <check|seal|install|hook> [--root <dir>]\
-                 |perf-terminals --job <job> --out <result.json> [--spec <spec.json>] [--counts <n,n>]>",
+                 [--heavy <tiers|all>] [--head <commit>] | prune [--dry-run]>|constitution <check|seal|install|hook> [--root <dir>]>",
                 other.unwrap_or("<none>")
             );
             std::process::exit(2);

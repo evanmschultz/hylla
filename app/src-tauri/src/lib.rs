@@ -2278,7 +2278,10 @@ fn show_windowless(text: String) -> ! {
     match built {
         Ok(mut app) => {
             focus::hold_at_launch(&mut app, &identifier);
-            app.run(|app, event| {
+            app.run(move |app, event| {
+                if let tauri::RunEvent::Ready = event {
+                    focus::observe_ready(&identifier);
+                }
                 if let tauri::RunEvent::Exit = event {
                     exit_refused(app);
                 }
@@ -2340,6 +2343,12 @@ fn deliver_refusal(rendered: &str, data_root: &Path, file: &str) -> std::io::Res
 fn log_kept_edits(rows: &[String]) {
     for row in rows {
         log::warn!("hylla: {}", hylla_settings::kept_edit_warning(row));
+    }
+}
+
+fn log_skipped_column_colours(rows: &[(String, String)]) {
+    for (column, reason) in rows {
+        log::warn!("hylla: board column colour {column} not seeded: {reason}; offer the colour again or set the column colour by hand");
     }
 }
 
@@ -2414,6 +2423,7 @@ pub fn run() {
     let remote_settings = hylla_state.settings().clone();
     let notify_settings = remote_settings.clone();
     let kept_edits = hylla_state.kept_edits().to_vec();
+    let skipped_column_colours = hylla_state.skipped_column_colours().to_vec();
     let data_dirs = match hylla_config::resolve_data_dirs(&locating_cascade(), None) {
         Ok(dirs) => dirs,
         Err(refusal) => refuse_launch(&refusal.to_string(), STARTUP_REFUSAL_FILE),
@@ -2493,6 +2503,7 @@ pub fn run() {
             file_drop::macos::install(_app.handle(), drops);
             // Here, not in the seed: the seed runs before the log plugin exists.
             log_kept_edits(&kept_edits);
+            log_skipped_column_colours(&skipped_column_colours);
             // Here for the same reason: the file is found before the plugin.
             if let desktop_settings::Retired::CommentsOnly(path) = &retired {
                 log::info!("{path} holds only comments; nothing reads it, and it may be deleted");
@@ -2628,7 +2639,10 @@ pub fn run() {
             refuse_launch(&format!("Hylla could not start: {e}"), STARTUP_REFUSAL_FILE)
         });
     focus::hold_at_launch(&mut app, &identifier);
-    app.run(|app, event| {
+    app.run(move |app, event| {
+        if let tauri::RunEvent::Ready = event {
+            focus::observe_ready(&identifier);
+        }
         // Servers exit on stdin EOF, but destructors are not guaranteed
         // on process exit; kill explicitly.
         match event {
@@ -2866,6 +2880,7 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         settings_cmds::hylla_kanban_board_since,
         settings_cmds::hylla_kanban_archived,
         settings_cmds::hylla_board_sync_settings,
+        settings_cmds::hylla_board_columns,
         settings_cmds::hylla_board_search,
         settings_cmds::hylla_board_search_retry,
         settings_cmds::hylla_board_search_settings_get,
@@ -2927,6 +2942,8 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         cli_install::hylla_cli_install,
         notices::hylla_notices_get,
         notices::hylla_notices_set,
+        notices::hylla_notice_read_sync_get,
+        notices::hylla_notice_read_sync_set,
         notices::hylla_notice_post,
         notices::hylla_system_notice,
         bell::hylla_bell_list,

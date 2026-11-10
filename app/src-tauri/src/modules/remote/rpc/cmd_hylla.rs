@@ -209,6 +209,9 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         settings_cmds::hylla_kanban_board_since("request"),
         settings_cmds::hylla_kanban_archived("request"),
         settings_cmds::hylla_board_sync_settings(),
+        // The declared columns alone, for the delivery policy's choices on
+        // the phone: no board read rides on opening that section.
+        settings_cmds::hylla_board_columns(),
         settings_cmds::hylla_board_search("request"),
         settings_cmds::hylla_board_search_retry(),
         settings_cmds::hylla_board_delivery_settings_get(),
@@ -273,6 +276,25 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
 /// webview's own commands do. Written out because the writes need the app to
 /// tell, which `remote!` does not hand an arm.
 fn register_bell<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
+    let preference_app = app.clone();
+    table.add("hylla_notice_read_sync_get", move |_: Args, _| {
+        let app = preference_app.clone();
+        async move {
+            answer(crate::notices::hylla_notice_read_sync_get(managed(&app)?).await)
+        }
+    });
+    let preference_app = app.clone();
+    table.add("hylla_notice_read_sync_set", move |args: Args, _| {
+        let app = preference_app.clone();
+        async move {
+            let preference = arg("hylla_notice_read_sync_set", "preference", &args)?;
+            answer(crate::notices::notice_read_sync_set_told(
+                &app,
+                managed(&app)?.settings(),
+                &preference,
+            ).await)
+        }
+    });
     let list_app = app.clone();
     table.add("hylla_bell_list", move |_: Args, _| {
         let app = list_app.clone();
@@ -504,6 +526,14 @@ mod tests {
         let mut table = Table::default();
         super::register(&mut table, &mock_app_handle());
         table.arms.keys().map(|k| (*k).to_owned()).collect()
+    }
+
+    #[test]
+    fn the_phone_can_read_and_change_the_read_sync_preference() {
+        let arms = registered();
+        for command in ["hylla_notice_read_sync_get", "hylla_notice_read_sync_set"] {
+            assert!(arms.contains(command), "missing phone preference arm: {command}");
+        }
     }
 
     #[test]
@@ -1612,6 +1642,16 @@ mod tests {
             let r = p.call("hylla_board_sync_settings", json!({})).await;
             let d = seen(settings_cmds::hylla_board_sync_settings(st()).await);
             pairs.push(("hylla_board_sync_settings", r, d));
+            // The delivery policy's column choices: the phone reads the
+            // desktop's declared columns, the board's own, with no card order.
+            let r = p.call("hylla_board_columns", json!({})).await;
+            let d = seen(settings_cmds::hylla_board_columns(st()).await);
+            assert!(
+                matches!(&r, Ok(v) if v.as_array().is_some_and(|cols| !cols.is_empty()
+                    && cols.iter().all(|c| c["order"] == json!([])))),
+                "{r:?}"
+            );
+            pairs.push(("hylla_board_columns", r, d));
             // The phone's board search is the desktop's: one command, one answer,
             // and the same refusal naming the setting while embeddings are off.
             let words = json!({"query": "name", "states": ["active"]});
@@ -1949,6 +1989,33 @@ mod tests {
             let d = seen_typed(attachments::hylla_card_comment(st(), open(), from(&comment)).await);
             assert!(r.is_err(), "an unknown card is refused: {r:?}");
             pairs.push(("hylla_card_comment", r, d));
+
+        let original_read_sync = st().settings().notice_read_sync().await.expect("preference");
+        let r = p.call("hylla_notice_read_sync_get", json!({})).await;
+        let d = seen(crate::notices::hylla_notice_read_sync_get(st()).await);
+        pairs.push(("hylla_notice_read_sync_get", r, d));
+        for sync in [false, true] {
+            let r = p.call("hylla_notice_read_sync_set", json!({"preference": {"sync": sync}})).await;
+            let d = seen(crate::notices::notice_read_sync_set_told(
+                &handle,
+                st().settings(),
+                &hylla_settings::NoticeReadSync { sync },
+            ).await);
+            assert!(r.is_ok(), "phone preference write: {r:?}");
+            pairs.push(("hylla_notice_read_sync_set", r, d));
+            assert_eq!(st().settings().notice_read_sync().await.expect("saved"),
+                Some(hylla_settings::NoticeReadSync { sync }));
+            assert_eq!(p.call("hylla_notice_read_sync_get", json!({})).await,
+                Ok(json!({"preference": {"sync": sync}})));
+        }
+        for preference in [json!({}), json!({"sync": "false"}), json!({"sync": false, "extra": true})] {
+            assert!(p.call("hylla_notice_read_sync_set", json!({"preference": preference})).await.is_err());
+            assert_eq!(st().settings().notice_read_sync().await.expect("unchanged"),
+                Some(hylla_settings::NoticeReadSync { sync: true }));
+        }
+        if let Some(preference) = original_read_sync {
+            st().settings().notice_read_sync_set(&preference).await.expect("restore");
+        }
 
             // The bell: each side keeps its own notice, and both read one list.
             let notice = |id: &str| {

@@ -108,6 +108,7 @@ import { BOARD_DOWN, FEED_DOWN, LoadError } from "./LoadError";
 import { UnsentMarkup } from "./markup/PhoneMarkupViews";
 import { NewCardPanel } from "./NewCard";
 import { sentTo } from "./recipients";
+import { SubCardsSwitch } from "./SubCardsSwitch";
 import {
   countCommentsOnce,
   forgetClosed,
@@ -279,6 +280,8 @@ export default function KanbanPage({
     board,
     error: boardError,
     reads,
+    threadReads,
+    threadReadSequence,
     misses,
     refresh,
     hold,
@@ -326,6 +329,27 @@ export default function KanbanPage({
 
   // By id, so each poll's fresh card replaces the one shown.
   const [openCardId, setOpenCardId] = useState<string | null>(null);
+  const [openThread, setOpenThread] = useState<{
+    id: string | null;
+    after: number;
+    loaded: boolean;
+  }>({ id: null, after: 0, loaded: false });
+  // Readiness belongs to this open, not to a cached thread or its comment count.
+  // Once rendered complete it stays ready while this open keeps its old thread.
+  let threadLoaded = false;
+  if (openThread.id !== openCardId) {
+    setOpenThread({
+      id: openCardId,
+      after: threadReadSequence,
+      loaded: false,
+    });
+  } else if (openCardId !== null) {
+    threadLoaded =
+      openThread.loaded ||
+      (threadReads.get(openCardId) ?? 0) > openThread.after;
+    if (threadLoaded && !openThread.loaded)
+      setOpenThread({ ...openThread, loaded: true });
+  }
   // The board list is light; the open card's whole thread is read while it
   // is open, and again whenever it changes.
   useEffect(
@@ -1022,6 +1046,20 @@ export default function KanbanPage({
               three. */}
               <div className="ml-auto flex min-h-11 min-w-0 flex-wrap items-center justify-end gap-1">
                 {searching ? null : columnsButton}
+                {!searching && board !== null && !away && (
+                  <SubCardsSwitch
+                    client={seam}
+                    separate={board.sub_cards_separate === true}
+                    writesOff={writesOff}
+                    onChanged={async () => {
+                      if (!(await refresh())) {
+                        throw new Error(
+                          "View saved, but the board could not refresh. Try again.",
+                        );
+                      }
+                    }}
+                  />
+                )}
                 {canSearch && !searching ? (
                   <Button
                     ref={searchButton}
@@ -1376,8 +1414,10 @@ export default function KanbanPage({
           when the reader comes back to it. */}
         <KanbanCardDetail
           card={openCard}
+          threadLoaded={threadLoaded}
           gone={openCardGone}
           columns={board?.columns}
+          kinds={board?.card_kinds}
           person={board?.person ?? null}
           recipientsDefault={board?.recipients_default}
           participants={board?.participants}

@@ -4741,6 +4741,42 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_foreign_submit_after_lease_lapse_is_accepted_when_declared() {
+            let w = world(1, 600_000).await;
+            let foreign = w.server().await;
+            let leaf = &w.leaves[0];
+            let claimed_at = super::super::now_ms().expect("clock") - 60_000;
+            let expires = w
+                .settings()
+                .await
+                .enrichment_claim_unit(
+                    w.artifact.artifact_id.as_str(),
+                    w.artifact.branch.as_str(),
+                    &hylla_settings::ClaimCaller::new("a").expect("caller"),
+                    std::slice::from_ref(leaf),
+                    claimed_at,
+                    NonZeroU64::new(1_000).expect("non-zero lease"),
+                )
+                .await
+                .expect("persist claim")
+                .expect("the unclaimed node is claimed");
+            assert!(expires < super::super::now_ms().expect("clock"));
+            assert_eq!(
+                w.holder(leaf).await,
+                None,
+                "the claim has no live holder before the foreign submit"
+            );
+
+            let out = foreign
+                .run_submit_summary(w.submit(Some("b"), leaf))
+                .await
+                .expect("submit");
+            assert_eq!(out.outcomes.len(), 1);
+            assert!(out.outcomes[0].accepted, "{:?}", out.outcomes[0]);
+            assert_eq!(w.holder(leaf).await, None);
+        }
+
+        #[tokio::test]
         async fn an_explicit_release_hands_the_unit_to_the_next_caller() {
             let w = world(1, 600_000).await;
             let (a, b) = (w.server().await, w.server().await);

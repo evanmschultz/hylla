@@ -990,6 +990,69 @@ async fn only_the_cards_maker_changes_its_title_or_text() {
     );
 }
 
+#[tokio::test]
+async fn a_declared_alias_keeps_the_makers_identity_without_giving_it_to_other_sessions() {
+    let s = stores().await;
+    let limits = WorkLimits::resolve(&cascade()).expect("limits");
+    let maker = Author::new("former-maker")
+        .expect("maker")
+        .with_id("maker-session");
+    let made = card_by(&s, "aliased-maker", "ready", maker).await;
+    s.settings
+        .board_aliases_set(&hylla_settings::BoardAliases {
+            aliases: [("former-maker".to_owned(), "current-maker".to_owned())]
+                .into_iter()
+                .collect(),
+        })
+        .await
+        .expect("declare alias in isolated settings");
+    let board = Board::new(&s.work, &s.settings);
+    let renamed = Author::new("current-maker")
+        .expect("renamed")
+        .with_id("maker-session");
+    let edited = board
+        .edit(
+            &now(&s, &made).await,
+            &renamed,
+            Some("Edited by the renamed maker".to_owned()),
+            Some("The same identity keeps its card".to_owned()),
+            &limits,
+        )
+        .await
+        .expect("declared alias preserves maker authority");
+    assert_eq!(edited.title.as_deref(), Some("Edited by the renamed maker"));
+    assert_eq!(edited.body, "The same identity keeps its card");
+    let before = s.work.high_water().await.expect("before refusals");
+    for by in [
+        Author::new("unrelated")
+            .expect("unrelated")
+            .with_id("other-session"),
+        Author::new("current-maker")
+            .expect("reused")
+            .with_id("replacement-session"),
+    ] {
+        let error = board
+            .edit(
+                &now(&s, &made).await,
+                &by,
+                Some("Taken over".to_owned()),
+                Some("Unauthorized text".to_owned()),
+                &limits,
+            )
+            .await
+            .expect_err("alias does not grant another identity permission");
+        assert!(
+            matches!(&error, BoardControlError::NotTheAuthor { maker, editors }
+                if maker == "current-maker" && editors.is_empty()),
+            "{error:?}"
+        );
+        assert_eq!(s.work.high_water().await.expect("after refusal"), before);
+        let unchanged = now(&s, &made).await;
+        assert_eq!(unchanged.title, edited.title);
+        assert_eq!(unchanged.body, edited.body);
+    }
+}
+
 /// A name taken over by a new session after the maker's ended is someone
 /// else: one name with a different id is refused, the same id is the maker.
 #[tokio::test]
@@ -1791,10 +1854,22 @@ async fn an_agents_column_change_needs_the_persons_yes_to_exactly_it() {
         head.sources_into(&on.id, WorkEdgeKind::On)
             .iter()
             .map(|id| head.node(id).expect("entry"))
-            .filter(|n| n.body.contains(yes.id.as_str()))
+            .filter(|n| n.kind == WorkNodeKind::Comment && n.author == agent())
             .collect::<Vec<_>>()
     };
     assert_eq!(recorded.len(), 1, "the use is a line in the card's thread");
+    assert_eq!(recorded[0].links.len(), 1, "the note links to the approval");
+    assert_eq!(recorded[0].links[0].key, "approval");
+    assert_eq!(
+        recorded[0].links[0].target,
+        hylla_work::LinkTarget::Comment {
+            id: yes.id.clone(),
+            card: Some(on.id.clone()),
+        }
+    );
+    assert!(recorded[0].body.contains("[their answer](./ref/approval)"));
+    assert!(!recorded[0].body.contains("hylla.work@"));
+    assert_eq!(recorded[0].notify, Some(false));
     assert!(
         recorded[0].to.is_empty(),
         "a column change is sent to no one"

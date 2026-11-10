@@ -512,6 +512,21 @@ export function fitPinned(p: PinnedParts): PinnedFit {
   return { held: "none", saidMax: null, boxMax: null, squeeze: true };
 }
 
+/** The editor's share after the held controls and all following content. */
+export function pinnedBoxRoom(p: {
+  room: number;
+  held: number;
+  gap: number;
+  foot: number;
+  send: number;
+  boxLeast: number;
+}): number {
+  return Math.max(
+    p.boxLeast,
+    Math.floor(p.room - p.held - p.gap - p.send - p.foot),
+  );
+}
+
 /** How long a window keeps one size before it counts as resized. */
 const RESIZE_SETTLE_MS = 200;
 
@@ -807,6 +822,16 @@ export interface ComposerRecipients {
   /** Everyone who may be picked, in the order offered. */
   choices: readonly string[];
   onChange: (picked: string[]) => void;
+  /**
+   * Send does not wait for a pick: a private draft is the author's own and
+   * may be made or continued addressed to no one (DL-738 item 4).
+   */
+  optional?: boolean;
+  /**
+   * Said under the "To" row: where what is picked does not decide who gets
+   * it, as in a private column, whose card reaches no one until moved out.
+   */
+  note?: string;
 }
 
 /** A composer with no "To" row still calls the picker's hooks. */
@@ -1292,7 +1317,8 @@ function ToRow({
   oneLine: boolean;
 }): ReactElement {
   const toId = useId();
-  const { picked, onChange } = recipients;
+  const noteId = useId();
+  const { picked, onChange, note } = recipients;
   const { menu } = picker;
 
   // Folded for this set of names only: a new set is tried in full first.
@@ -1351,6 +1377,7 @@ function ToRow({
       <fieldset
         ref={row}
         aria-labelledby={toId}
+        aria-describedby={note === undefined ? undefined : noteId}
         data-composer-to=""
         data-composer-to-folded={folded ? "" : undefined}
         data-recipients={JSON.stringify(picked)}
@@ -1426,6 +1453,15 @@ function ToRow({
           </div>
         )}
       </fieldset>
+      {note !== undefined && (
+        <p
+          id={noteId}
+          data-testid="composer-to-note"
+          className="text-small text-muted-foreground"
+        >
+          {note}
+        </p>
+      )}
       {picker.said}
     </>
   );
@@ -1686,7 +1722,7 @@ export interface ComposerProps {
   fields?: ReactNode;
   /**
    * Who it goes to, as a "To" row above the box. Send waits while no one is
-   * picked: an item addressed to no one reaches no one.
+   * picked, unless `optional`: an item addressed to no one reaches no one.
    */
   recipients?: ComposerRecipients;
   text: string;
@@ -1709,6 +1745,11 @@ export interface ComposerProps {
    */
   sendLabelShort?: string;
   onSend: () => void;
+  /**
+   * Send was pressed while it cannot send, nothing being on its way: the
+   * caller may say why, so the press is never met by silence.
+   */
+  onHeldSend?: () => void;
   /** Send's look; the default is the page's main action. */
   sendVariant?: "default" | "outline";
   /**
@@ -1793,6 +1834,7 @@ export function Composer({
   sendLabel,
   sendLabelShort,
   onSend,
+  onHeldSend,
   sendVariant = "default",
   beforeSend,
   withoutFiles = false,
@@ -1821,12 +1863,14 @@ export function Composer({
     callerSendable &&
     heldWhy === undefined &&
     !sending &&
-    (recipients === undefined || recipients.picked.length > 0);
+    (recipients === undefined ||
+      recipients.optional === true ||
+      recipients.picked.length > 0);
   const workingFolder = useWorkingFolder((s) => s.folder);
   const box = useRef<HTMLTextAreaElement | null>(null);
   const phone = isPhoneBuild();
   // A keyboard shortcut is no use where there is no keyboard to press it on.
-  const shortcutHint = !phone;
+  const shortcutHint = !phone && heldWhy === undefined;
   const attachBox = useCallback(
     (el: HTMLTextAreaElement | null) => {
       box.current = el;
@@ -1843,17 +1887,20 @@ export function Composer({
     [formRef],
   );
 
+  const press = (): void => {
+    if (closed) return;
+    if (sendable) onSend();
+    else if (!sending) onHeldSend?.();
+  };
   const onSubmit = (e: FormEvent): void => {
     e.preventDefault();
-    if (sendable && !closed) onSend();
+    press();
   };
   // On a finger's lift, not on the click after it: iOS WebKit can hold that
   // click back or never send it, and by then the press has moved focus off
   // the box, which takes the keyboard and the bar above it away under the
   // finger. A mouse, a key or a screen reader still sends with the click.
-  const tap = useTap(() => {
-    if (sendable && !closed) onSend();
-  });
+  const tap = useTap(press);
   const onSendClick = (e: MouseEvent<HTMLButtonElement>): void => {
     // The submit the click would also start is this same send.
     e.preventDefault();
@@ -1863,7 +1910,7 @@ export function Composer({
     if (mentionKey(e)) return;
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
-      if (sendable && !closed) onSend();
+      press();
     }
   };
 
@@ -2494,9 +2541,18 @@ export function Composer({
         // never moves the "To" about under the person's eyes, and Send's
         // row under it: held over a box with no room left for Send, the
         // label line put Send under a sideways phone's tab bar.
+        const footerRoom = sendFoot(form, gap);
+        const footPadding =
+          Number.parseFloat(getComputedStyle(area).paddingBottom) || 0;
+        const onPhone =
+          phone ||
+          document.querySelector(PHONE_TAB_BAR) !== null ||
+          document.querySelector(KEYBOARD_BAR) !== null;
         const under =
           (Number.isFinite(boxRoom.current) ? boxRoom.current : 0) +
-          Math.max(0, sendBelow(shown, form) - gap);
+          (onPhone
+            ? Math.max(0, sendBelow(shown, form) - gap)
+            : Math.max(0, footerRoom - gap) + footPadding);
         // Folded into the label line, it stays folded while the box is
         // written in or its list is open: the thread gives the area its room
         // then, and unfolding into that room would take it back, folding the
@@ -2513,10 +2569,6 @@ export function Composer({
         // which is held whole. Send away, nothing scrolls, and the row alone
         // is held under the whole line. The phone is known by its own build
         // or the bars it draws.
-        const onPhone =
-          phone ||
-          document.querySelector(PHONE_TAB_BAR) !== null ||
-          document.querySelector(KEYBOARD_BAR) !== null;
         const sendDrawn =
           (form.querySelector<HTMLElement>("[data-composer-send-row]")
             ?.offsetHeight ?? 0) > 0;
@@ -2536,11 +2588,22 @@ export function Composer({
           boxMax: null,
           squeeze: false,
         };
-        // The folded heading and Send keep their measured room. Only the
-        // editor gives way as its text grows, including a kept draft.
-        if (!onPhone && heldNow.current === "line" && shown !== null) {
-          const remaining = room - headRoom - gap - sendBelow(shown, form);
-          fit.boxMax = Math.max(boxRoom.current - gap, Math.floor(remaining));
+        // Held controls must not cover the editor when its text grows.
+        // Everything below it counts, including notices after Send.
+        if (!onPhone && fit.held !== "none" && shown !== null) {
+          fit.boxMax = pinnedBoxRoom({
+            room,
+            held:
+              fit.held === "both"
+                ? restRoom + whoRoom
+                : fit.held === "row"
+                  ? whoRoom
+                  : headRoom,
+            gap,
+            send: footerRoom,
+            foot: footPadding,
+            boxLeast: boxRoom.current - gap,
+          });
         }
       }
       // Holding "the row" holds the label line where that line says who.

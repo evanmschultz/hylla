@@ -1,0 +1,20 @@
+# Hook lines for a repository's .config/wt.toml (worktrunk project config).
+#
+# pre-start runs before worktrunk hands the new worktree over, so the build folder exists from
+# the first build. It prints CARGO_TARGET_DIR=<folder> for whoever reads the hook output.
+#
+# post-remove runs after the worktree is gone. release asks git, in the repository
+# {{ repo_path }} names, whether the worktree is still listed. It deletes only the folder claim
+# made, and only when the worktree folder is gone and git no longer lists it.
+#
+# Worktrunk shell-escapes each template variable itself, so the variables stay unquoted here:
+# quoting them again would hand the tool a path with the escape characters in it.
+#
+# The scratch root comes from CASCADE_SCRATCH_ROOT in the hook's environment; add
+# --root '<dir>' before the subcommand to name it here instead.
+
+[pre-start]
+hylla-build = "hylla-build claim {{ worktree_path }}"
+
+[post-remove]
+hylla-build = "hylla-build release {{ worktree_path }} --repo {{ repo_path }}"

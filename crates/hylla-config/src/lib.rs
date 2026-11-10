@@ -43,6 +43,7 @@ pub mod prompts;
 pub mod provenance;
 pub mod providers;
 pub mod retired;
+pub mod root_admission;
 pub mod rows;
 pub mod sessions_env;
 pub mod shipped;
@@ -71,8 +72,9 @@ pub use components::{
     BoardChannelRow, COMPONENTS, Component, ComponentOwner, DOC_ROW, DocRow, EMBED_BATCH_ROW,
     EXPLORER_ROW, EXPLORER_SHIPPED_JSON, EmbedBatchRow, ExplorerRow, GDD_ROW, GddRow,
     INGEST_WAIT_SHIPPED_JSON, IngestWaitRow, NOTIFY_ROW, NOTIFY_SHIPPED_JSON, NotifyRow,
-    PDF_GATE_ROW, PDF_GATE_SHIPPED_JSON, PdfGateRow, ResolvedField, SPLIT_ROW, STORAGE_ROW,
-    STORAGE_WRITE_ROW, SplitRow, StorageRow, StorageWriteRow, VECTOR_SEARCH_ROW, VectorSearchRow,
+    PDF_GATE_ROW, PDF_GATE_SHIPPED_JSON, PdfGateRow, ResolvedField, SPLIT_ROW,
+    STORAGE_ADMISSION_ROW, STORAGE_ADMISSION_SHIPPED_JSON, STORAGE_ROW, STORAGE_WRITE_ROW,
+    SplitRow, StorageAdmissionRow, StorageRow, StorageWriteRow, VECTOR_SEARCH_ROW, VectorSearchRow,
     WEIGHTS_ROW, WORK_LIMITS_ROW, WORKFLOW_RUN_ROW, WeightsRow, WorkLimitsRow, WorkflowRunRow,
     component, component_layer, merge_row, resolve_components, resolve_keys,
 };
@@ -118,6 +120,7 @@ pub use retired::{
     IMPORTED_SUFFIX, PHONE_LINK_ROW, PhoneLinkMove, RETIRED_SETTINGS_FILE, RetiredDeclarations,
     RowMove, place_retired_declarations, remote_terminal_fields,
 };
+pub use root_admission::{RootAdmissionPolicy, resolve_root_admission};
 pub use rows::{
     MODEL_ROW_PREFIX, PROVIDER_ROW_PREFIX, UnreadableDeclaration, cascade_over_rows,
     settings_row_layer, settings_row_layer_leaving_out_unreadable,
@@ -148,7 +151,10 @@ pub use vector_search::{
     VectorSearchDeclaration, resolve_vector_search,
 };
 pub use weights::{WEIGHTS_DEFAULTS_TOML, WeightsConfig, resolve_weights_config};
-pub use work_limits::{WORK_LIMITS_DEFAULTS_TOML, WorkLimitsDecl, resolve_work_limits};
+pub use work_limits::{
+    WORK_ASSIGNMENT_READ_MAX_CARDS_KEY, WORK_LIMITS_DEFAULTS_TOML, WorkLimitsDecl,
+    resolve_work_limits,
+};
 pub use workflow_run::{
     BASE_BACKOFF_MS_KEY, EMITTER_CAPACITY_KEY, MAX_BACKOFF_MS_KEY, MAX_RETRIES_KEY,
     SPAWN_CONCURRENCY_KEY, STEP_CONCURRENCY_KEY, WORKFLOW_RUN_DEFAULTS_TOML, WorkflowRunBounds,

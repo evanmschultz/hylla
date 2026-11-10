@@ -518,6 +518,15 @@ impl Storage for Faulty {
         self.inner.row_window_times(uuid).await
     }
 
+    async fn persisted_node_rows(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+        at: Option<hylla_model::SnapshotPredicate>,
+    ) -> Result<Vec<hylla_storage::PersistedNode>, StorageError> {
+        self.inner.persisted_node_rows(scope, id, at).await
+    }
+
     async fn node_windows(
         &self,
         scope: &Scope,
@@ -976,6 +985,15 @@ impl Storage for Faulty {
         prefix: &str,
     ) -> BoxStream<'_, Result<Node, StorageError>> {
         self.inner.open_nodes_with_id_prefix(scope, prefix)
+    }
+
+    fn nodes_with_id_prefix_at(
+        &self,
+        scope: &Scope,
+        prefix: &str,
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        self.inner.nodes_with_id_prefix_at(scope, prefix, at)
     }
 
     async fn nodes_page(

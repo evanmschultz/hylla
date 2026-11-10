@@ -23,8 +23,8 @@ mod real_app;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use real_app::clipboard::SystemClipboard;
-use real_app::{wdio_bin, RealApp};
+use real_app::clipboard::SystemClipboardUntouched;
+use real_app::{RealApp, wdio_bin};
 
 /// Directory the screenshots land in.
 const SHOT_DIR_ENV: &str = "HYLLA_REALAPP_SHOT_DIR";
@@ -72,6 +72,8 @@ async fn wait_for_file(path: &Path, what: &str, within: Duration, has: impl Fn(&
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens the real app: set HYLLA_REALAPP_BIN, run with --run-ignored only"]
 async fn real_app_pastes_the_clipboard_into_a_terminal() {
+    let _workspace =
+        real_app::WorkspaceGuard::begin("real_app_pastes_the_clipboard_into_a_terminal");
     let bin = wdio_bin("real_app_pastes_the_clipboard_into_a_terminal");
     let shots = std::env::var(SHOT_DIR_ENV)
         .ok()
@@ -84,7 +86,7 @@ async fn real_app_pastes_the_clipboard_into_a_terminal() {
 
     let app = RealApp::launch(&bin, data.path()).await;
     let report = data.path().join("native-input.json");
-    let system = SystemClipboard::note(&app, &report).await;
+    let system = SystemClipboardUntouched::note(&app, &report).await;
 
     // A fresh data dir opens no terminal: the Terminals panel makes one. Its
     // rail button shows the panel, and a folded sidebar unfolds on a click.
@@ -282,6 +284,9 @@ const PICTURE_PNG: &[u8] = &[
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens the real app: set HYLLA_REALAPP_BIN, run with --run-ignored only"]
 async fn real_app_pastes_a_copied_file_by_name_and_a_copied_picture_empty() {
+    let _workspace = real_app::WorkspaceGuard::begin(
+        "real_app_pastes_a_copied_file_by_name_and_a_copied_picture_empty",
+    );
     const TEST: &str = "real_app_pastes_a_copied_file_by_name_and_a_copied_picture_empty";
     let bin = wdio_bin(TEST);
     let shots = std::env::var(SHOT_DIR_ENV)
@@ -298,7 +303,7 @@ async fn real_app_pastes_a_copied_file_by_name_and_a_copied_picture_empty() {
 
     let app = RealApp::launch(&bin, data.path()).await;
     let report = work.join("native-input.json");
-    let system = SystemClipboard::note(&app, &report).await;
+    let system = SystemClipboardUntouched::note(&app, &report).await;
     let opened = app
         .until_ok(
             "a terminal",

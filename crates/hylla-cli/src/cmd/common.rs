@@ -135,6 +135,35 @@ pub fn resolve_write_contention(
     Ok(hylla_storage_sqlite::WriteContention::from(policy))
 }
 
+/// How long a corpus open waits for a whole-root copy to reopen the data
+/// root's admission, and how long it sleeps between looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RootAdmissionWait {
+    /// The whole wait; zero is one immediate attempt.
+    pub wait: std::time::Duration,
+    /// The sleep between attempts.
+    pub retry: std::time::Duration,
+}
+
+/// The root-admission wait `cascade` declares.
+///
+/// A copy holding the data root is a rival holding a lock on files this
+/// process shares, which is what `storage.write.*` declares: the open waits
+/// the declared lock wait (`busy_timeout_ms`) and looks again after the
+/// declared first backoff (`base_backoff_ms`). No second policy exists to
+/// disagree with it.
+///
+/// # Errors
+/// The typed `hylla-config` refusal naming the key.
+pub fn resolve_root_admission(cascade: &Cascade) -> anyhow::Result<RootAdmissionWait> {
+    let policy = hylla_settings::declared_lock_policy(cascade)
+        .context("resolve the storage.write contention declaration")?;
+    Ok(RootAdmissionWait {
+        wait: policy.busy_timeout(),
+        retry: policy.base_backoff(),
+    })
+}
+
 /// The ANN index `cascade`'s `search.vector` declaration calls for: none for
 /// exact, the declared build parameters for approximate. Every CLI process
 /// opening the corpus latches it, so ingest and serve converge the corpus to
@@ -263,12 +292,36 @@ async fn compose_with_settings(
     let bootstrap = build_cascade(env)?;
     let dirs = resolve_data_dirs(&bootstrap, None).context("resolve hylla data directories")?;
     let path = &dirs.settings_db.path;
+    let policy = hylla_config::resolve_root_admission(&bootstrap)
+        .context("resolve the root admission bootstrap declaration")?;
+    let wait = std::time::Duration::from_millis(policy.wait_ms.value);
+    let retry = std::time::Duration::from_millis(policy.retry_ms.value);
+    // An absent root has no participating stores; do not mint one for a read.
+    let admitted = if dirs.root.path.try_exists()? {
+        let root = hylla_sqlite::admission::RootAdmission::open(&dirs.root.path)?;
+        let permit = root.operation(wait, retry).await?;
+        Some((root, permit))
+    } else {
+        None
+    };
 
-    let (rows, left_out) = if path.is_file() {
-        let db = open_settings_at(&bootstrap, path).await?;
+    let (rows, left_out) = if let Some((root, permit)) = &admitted
+        && path.is_file()
+    {
+        let declared = resolve_storage_write_contention(&bootstrap)?;
+        let budget = OpenLockBudget::from_declared(&declared)?;
+        let db = SettingsDb::open_admitted(path, budget, root.clone(), wait, retry, Some(permit))
+            .await
+            .with_context(|| format!("open settings db at {path}"))?;
         let read = match unreadable {
-            Unreadable::Refuse => db.declared_layer().await.map(|layer| (layer, Vec::new())),
-            Unreadable::LeaveOut => db.declared_layer_leaving_out_unreadable().await,
+            Unreadable::Refuse => db
+                .declared_layer_admitted(permit)
+                .await
+                .map(|layer| (layer, Vec::new())),
+            Unreadable::LeaveOut => {
+                db.declared_layer_leaving_out_unreadable_admitted(permit)
+                    .await
+            }
         };
         read.map_err(
             |e| match hylla_settings::BrokenRow::from_error(&dirs.root.path, &e) {
@@ -427,6 +480,18 @@ pub async fn open_settings_db(env: &HostEnv) -> anyhow::Result<SettingsDb> {
     db.seed_default_board_sync()
         .await
         .with_context(|| format!("seed the board sync setting into {path}"))?;
+    db.seed_default_archive_purge()
+        .await
+        .with_context(|| format!("seed the archive purge declaration into {path}"))?;
+    let colours = db
+        .seed_default_board_column_colours()
+        .await
+        .with_context(|| format!("seed the board column colours into {path}"))?;
+    for (column, reason) in colours.skipped {
+        tracing::warn!(
+            "board column colour {column} not seeded: {reason}; offer the colour again or set the column colour by hand"
+        );
+    }
     // Insert-if-absent: how long a session stays in the recipient picker.
     db.seed_default_board_sessions()
         .await
@@ -614,26 +679,62 @@ pub async fn resolve_dirs_and_embedding_dim(
 /// declaration refuses before any directory or file exists, and the store never
 /// writes under a policy nobody declared. So does `vector_index`, latched
 /// before `ensure_schema` converges the ANN index to it.
+///
+/// An on-disk corpus holds the data root `root`'s shared admission, taken
+/// before the file opens and kept by every clone of the returned store, so a
+/// whole-root copy or backup refuses while any handle lives. `admission` is the
+/// declared wait for a copy already running; past it the open fails loud,
+/// never opens unguarded.
 pub async fn open_corpus_storage_at_dim(
+    root: &ResolvedPath,
     corpus: &ResolvedPath,
+    admission: RootAdmissionWait,
     embedding_dim: Option<&Resolved<NonZeroU32>>,
     write_contention: hylla_storage_sqlite::WriteContention,
     vector_index: hylla_storage_sqlite::VectorIndexDeclaration,
 ) -> anyhow::Result<SqliteStorage> {
     let storage = if corpus.provenance == PathProvenance::Memory {
+        // An in-memory corpus puts nothing under the root for a copy to
+        // capture mid-write.
         SqliteStorage::open_in_memory()
             .await
             .context("open in-memory SQLite storage")?
     } else {
+        // The root's admission files live in the root, so it must exist
+        // before admission can be taken.
+        std::fs::create_dir_all(&root.path)
+            .with_context(|| format!("create the data root {}", root.path))?;
         if let Some(parent) = corpus.path.parent()
             && !parent.as_str().is_empty()
         {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("create parent directory for db path {}", corpus.path))?;
         }
-        SqliteStorage::open_local(corpus.path.as_str())
-            .await
-            .with_context(|| format!("open SQLite storage at {}", corpus.path))?
+        // The data root is locked even under a `storage.db_path` override that
+        // puts the corpus outside it: a copy or backup of the root takes the
+        // root's lock, so that is the lock an open must hold to stop it.
+        SqliteStorage::open_local_under_root(
+            corpus.path.as_str(),
+            root.path.as_std_path(),
+            admission.wait,
+            admission.retry,
+        )
+        .await
+        .map_err(|err| {
+            let busy = matches!(
+                err,
+                hylla_storage_sqlite::SqliteError::RootAdmissionBusy { .. }
+            );
+            let err = anyhow::Error::new(err);
+            if busy {
+                err.context(format!(
+                    "the corpus at {} did not open because its data root {} is being copied or backed up; retry when the copy ends, or raise storage.write.busy_timeout_ms to wait longer",
+                    corpus.path, root.path
+                ))
+            } else {
+                err.context(format!("open SQLite storage at {}", corpus.path))
+            }
+        })?
     };
     // Before `ensure_schema`, whose DDL is itself a write a rival process can
     // contend with.
@@ -717,10 +818,13 @@ async fn open_corpus_from(
     embedding_dim: Option<&Resolved<NonZeroU32>>,
 ) -> anyhow::Result<SqliteStorage> {
     let dirs = resolve_data_dirs(cascade, None).context("resolve hylla data directories")?;
+    let admission = resolve_root_admission(cascade)?;
     let write_contention = resolve_write_contention(cascade)?;
     let vector_index = resolve_vector_index(cascade)?;
     open_corpus_storage_at_dim(
+        &dirs.root,
         &dirs.corpus_db,
+        admission,
         embedding_dim,
         write_contention,
         vector_index,

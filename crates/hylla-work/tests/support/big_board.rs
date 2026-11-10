@@ -522,7 +522,7 @@ async fn seed(target: &WorkGraph, cascade: &Cascade, limits: &WorkLimits) -> See
 /// Template order rows have history, so one changeset cannot carry them all.
 /// Generated identities are disjoint; their large batch can use the empty-scope
 /// path before these small, chronological batches restore every template window.
-pub(super) async fn copy_template_history(source: &WorkGraph, target: &WorkGraph, scope: &Scope) {
+pub(crate) async fn copy_template_history(source: &WorkGraph, target: &WorkGraph, scope: &Scope) {
     let snapshot = Some(SnapshotPredicate::AtOrAfter(Snapshot::new(0)));
     let nodes: Vec<Node> = source
         .storage()

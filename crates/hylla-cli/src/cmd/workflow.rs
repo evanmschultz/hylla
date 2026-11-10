@@ -38,7 +38,7 @@ use hylla_runtime::step::{probe_route_inputs, render_step_prompts};
 use hylla_runtime::work_projection::WorkProjection;
 use hylla_work::{Author, WorkGraph};
 use hylla_workflow::{
-    CancelToken, EventEmitter, RetryPolicy, RunStatus, SuspendedGate, WorkflowDefinition,
+    CancelToken, EventEmitter, RetryPolicy, RunReport, RunStatus, SuspendedGate, WorkflowDefinition,
 };
 use serde::Serialize;
 
@@ -111,12 +111,48 @@ pub struct WorkflowRunReport {
     pub run_id: String,
     /// Terminal disposition of the driven run.
     pub status: RunStatus,
+    /// What the run produced (`{step_id: output}` at its root) when it completed; null for every
+    /// other disposition, whose reason is in `error` or `suspended`.
+    pub output: Option<serde_json::Value>,
     /// Failure detail when the disposition is `failed`. Reported rather than
     /// dropped: a disposition whose reason is invisible is a silent cap.
     pub error: Option<String>,
     /// The gate the run waits at when the disposition is `suspended`: without
     /// it the caller could not name the gate an answer resumes.
     pub suspended: Option<SuspendedGate>,
+}
+
+impl WorkflowRunReport {
+    /// The report of one drive of the declaration `workflow_id` names.
+    ///
+    /// Only a completed run reports an output: for any other disposition the engine's value is
+    /// no settled result, and a caller could mistake a partial one for it.
+    #[must_use]
+    pub fn from_drive(
+        workflow_id: String,
+        name: String,
+        schema_version: i64,
+        driven: RunReport,
+    ) -> Self {
+        let RunReport {
+            run_id,
+            status,
+            output,
+            content_hash: _,
+            error,
+            suspended,
+        } = driven;
+        Self {
+            workflow_id,
+            name,
+            schema_version,
+            run_id,
+            status,
+            output: (status == RunStatus::Completed).then_some(output),
+            error,
+            suspended,
+        }
+    }
 }
 
 /// Admits the presented capability, resolves `args.workflow_id` to its declared
@@ -142,7 +178,7 @@ pub struct WorkflowRunReport {
 /// `workflow_defs` row: the row's indexed `id`/`schema_version` columns are
 /// UNVERIFIED against the serialized body, so a naive read would hand the caller
 /// a declaration whose envelope and content disagree. Composite references
-/// (`judge`, `fusion`, a user's own) lower to the five primitives there, so a
+/// (`judge`, `fusion`, a user's own) lower to the six step kinds there, so a
 /// stored declaration naming an undeclared composite fails loud with nothing
 /// spawned. The typed
 /// [`hylla_workflow::WorkflowPersistError`] survives the `anyhow` context, so a
@@ -240,6 +276,9 @@ pub async fn run(env: &common::HostEnv, args: WorkflowArgs) -> anyhow::Result<Wo
     )
     .await
     .with_context(|| format!("bind the admitted lineage of workflow {id} to its declaration"))?;
+    // Before anything runs, so a caller can poll the run while this process drives it; on
+    // stderr, so the `--json` stdout stays the one report.
+    eprintln!("hylla workflow run: started run {}", admitted.run_id());
     let name = admitted.definition().name.clone();
     let schema_version = admitted.definition().schema_version;
 
@@ -290,6 +329,19 @@ pub async fn run(env: &common::HostEnv, args: WorkflowArgs) -> anyhow::Result<Wo
     )
     .await
     .context("resolve the declared steps, routes and credentials into a spawner")?;
+    let spawner = match hylla_runtime::command_step::resolve_commands(
+        &db,
+        admitted.definition(),
+        audit.clone(),
+        dirs.command_output().path.into_string(),
+        bound(&bounds.spawn_concurrency.value, "spawn_concurrency")?,
+    )
+    .await
+    .context("resolve the saved commands the definition's command steps name")?
+    {
+        Some(commands) => spawner.with_commands(commands),
+        None => spawner,
+    };
 
     // Opened before anything is driven: a run the board cannot follow is refused up front
     // rather than executed unseen.
@@ -361,15 +413,12 @@ pub async fn run(env: &common::HostEnv, args: WorkflowArgs) -> anyhow::Result<Wo
         }
     };
 
-    Ok(WorkflowRunReport {
-        workflow_id: id,
+    Ok(WorkflowRunReport::from_drive(
+        id,
         name,
         schema_version,
-        run_id: driven.run_id,
-        status: driven.status,
-        error: driven.error,
-        suspended: driven.suspended,
-    })
+        driven,
+    ))
 }
 
 /// The refusal for a run that finished but was not audited. It names the run and its disposition,
@@ -520,6 +569,49 @@ mod tests {
         ])
         .expect_err("empty --capability must be rejected");
         assert_eq!(err.kind(), clap::error::ErrorKind::InvalidValue);
+    }
+
+    /// The JSON report carries what the run produced: its output when it completed, and null
+    /// with the error text when it failed, even when the engine handed back a partial value.
+    #[test]
+    fn the_report_carries_the_output_of_a_completed_run_and_null_for_a_failed_one() {
+        let drive = |status, output, error: Option<&str>| hylla_workflow::RunReport {
+            run_id: "wr-1".to_owned(),
+            status,
+            output,
+            content_hash: "0123456789abcdef".to_owned(),
+            error: error.map(str::to_owned),
+            suspended: None,
+        };
+        let produced = serde_json::json!({ "a": { "summary": "seven" } });
+        let completed = WorkflowRunReport::from_drive(
+            "wf1".to_owned(),
+            "nightly".to_owned(),
+            1,
+            drive(RunStatus::Completed, produced.clone(), None),
+        );
+        let json = serde_json::to_value(&completed).expect("serialize");
+        assert_eq!(json["output"], produced);
+        assert_eq!(json["error"], serde_json::Value::Null);
+
+        let failed = WorkflowRunReport::from_drive(
+            "wf1".to_owned(),
+            "nightly".to_owned(),
+            1,
+            drive(
+                RunStatus::Failed,
+                serde_json::json!({ "partial": true }),
+                Some("step a failed: boom"),
+            ),
+        );
+        let json = serde_json::to_value(&failed).expect("serialize");
+        assert!(
+            json.as_object().expect("an object").contains_key("output"),
+            "the key is present, never dropped: {json}"
+        );
+        assert_eq!(json["output"], serde_json::Value::Null);
+        assert_eq!(json["error"], "step a failed: boom");
+        assert_eq!(json["status"], "failed");
     }
 
     /// clap tree well-formedness for the fragment (mirrors `cmd::mod`'s

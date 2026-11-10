@@ -235,8 +235,9 @@ fn linked_entry(id: &NodeId) -> Option<crate::dto::KanbanLinkedEntry> {
 /// reader may not see shows only that a link is there (DL-691 items 2-3).
 ///
 /// # Errors
-/// What `seen` fails with.
+/// Visibility failures and target lookup failures other than a missing card.
 pub(crate) fn kanban_links(
+    head: &WorkHead,
     links: Vec<hylla_work::Link>,
     seen: impl Fn(Subject<'_>) -> Result<bool, WorkError>,
 ) -> Result<Vec<crate::dto::KanbanLink>, WorkError> {
@@ -260,8 +261,16 @@ pub(crate) fn kanban_links(
             Ok(KanbanLink {
                 key: link.key,
                 target: match link.target {
-                    T::Card { id } => KanbanLinkTarget::Card {
-                        id: id.as_str().to_owned(),
+                    T::Card { id } => match head.key(&id) {
+                        Ok(_) => KanbanLinkTarget::Card {
+                            id: id.as_str().to_owned(),
+                        },
+                        Err(WorkError::Storage(StorageError::NodeNotFound { .. })) => {
+                            KanbanLinkTarget::Missing {
+                                id: id.as_str().to_owned(),
+                            }
+                        }
+                        Err(other) => return Err(other),
                     },
                     T::Comment { id, card } => KanbanLinkTarget::Comment {
                         entry: linked_entry(&id),
@@ -291,7 +300,7 @@ fn person_links(
     links: Vec<hylla_work::Link>,
 ) -> Result<Vec<crate::dto::KanbanLink>, WorkError> {
     let sight = Sight::person();
-    kanban_links(links, |subject| sight.sees(head, None, subject))
+    kanban_links(head, links, |subject| sight.sees(head, None, subject))
 }
 
 /// Names each person a link tags by the name the board knows them by now:

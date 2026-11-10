@@ -338,6 +338,119 @@ async fn cards_thread_head_holds_each_named_thread_and_no_other() {
 }
 
 #[tokio::test]
+async fn selected_card_keeps_reveal_provenance_outside_delivery_candidates() {
+    use hylla_work::{Board, BoardChange, ReceiptStage};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let settings = hylla_settings::SettingsDb::open_in_memory()
+        .await
+        .expect("settings");
+    let declared = hylla_work::board_columns(&settings)
+        .await
+        .expect("columns")
+        .declared()
+        .expect("declared");
+    let mut input = card("revealed-support");
+    input.author = who(hylla_work::DEVELOPER);
+    input.column = "drafts".into();
+    input.to = vec!["reader".into()];
+    let item = work.create_card(input, &declared).await.expect("draft");
+    Board::new(&work, &settings)
+        .place(&item, &who(hylla_work::DEVELOPER), "ready", None)
+        .await
+        .expect("reveal");
+    let outcome = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Outcome,
+                key: "reveal-outcome".into(),
+                author: who("orch"),
+                body: "Full outcome rendering text".into(),
+                to: Vec::new(),
+            },
+            &[(WorkEdgeKind::On, item.id.clone())],
+        )
+        .await
+        .expect("outcome");
+    let pin = work.high_water().await.expect("pin");
+    let full = work.head_at(pin).await.expect("full head");
+    let thread = work
+        .card_thread_head_at(&item.id, pin)
+        .await
+        .expect("thread with outcome and reveal");
+    assert_eq!(
+        thread.node(&outcome.id).expect("outcome").body,
+        outcome.body
+    );
+    let reveal = full
+        .sources_into(&item.id, WorkEdgeKind::On)
+        .into_iter()
+        .find(|id| {
+            matches!(
+                full.node(id).expect("line").change,
+                Some(BoardChange::Moved { revealed: true, .. })
+            )
+        })
+        .expect("reveal id");
+    work.record_receipt(&reveal, &who("reader"), ReceiptStage::Received)
+        .await
+        .expect("received");
+    let later = work.high_water().await.expect("later pin");
+    let ordinary = work
+        .create_card(
+            NewCard {
+                key: "no-reveal-control".into(),
+                author: who("writer"),
+                title: "Ordinary".into(),
+                column: "ready".into(),
+                body: "ordinary body".into(),
+                to: vec!["reader".into()],
+            },
+            &declared,
+        )
+        .await
+        .expect("ordinary control");
+    let control = work
+        .recipient_items_head_at(
+            vec![ordinary.id.clone()],
+            work.high_water().await.expect("control pin"),
+        )
+        .await
+        .expect("control head");
+    assert!(control.is_delivery_candidate(&ordinary.id));
+    assert!(
+        control
+            .sources_into(&ordinary.id, WorkEdgeKind::On)
+            .is_empty()
+    );
+    for pin in [pin, later] {
+        // Selecting the card alone models a page or internal batch that excludes its reveal.
+        let selected = work
+            .recipient_items_head_at(vec![item.id.clone()], pin)
+            .await
+            .expect("selected head");
+        assert!(selected.is_delivery_candidate(&item.id));
+        assert!(!selected.is_delivery_candidate(&reveal));
+        assert!(
+            selected
+                .sources_into(&item.id, WorkEdgeKind::On)
+                .contains(&reveal)
+        );
+        let line = selected.node(&reveal).expect("same-pin provenance");
+        assert!(matches!(
+            line.change,
+            Some(BoardChange::Moved { revealed: true, .. })
+        ));
+        assert_eq!(line.to, vec!["reader".to_owned()]);
+        assert_eq!(line.body, full.node(&reveal).expect("full reveal").body);
+        assert!(
+            !line.body.is_empty(),
+            "provenance retains its rendering text"
+        );
+    }
+}
+
+#[tokio::test]
 async fn automatic_question_words_follow_only_the_open_question_at_the_snapshot() {
     let dir = tempfile::tempdir().unwrap();
     let work = open(&dir).await;
@@ -1436,23 +1549,27 @@ async fn receipt_projection_backfill_reports_realistic_board_cost() {
     receipt_backfill_over(2900).await;
 }
 
-/// A board of `cards` cards, each with two old versions, its own receipt and ten
-/// comments of three receipts each, on top of the template card: a first refresh
-/// reads every row's payload once, and a second reads none. Returns how many it read.
-async fn receipt_backfill_over(cards: usize) -> u64 {
+#[derive(Clone)]
+struct ReceiptBackfillFixture {
+    scope: hylla_model::Scope,
+    at: hylla_model::Snapshot,
+    template_nodes: Vec<hylla_model::Node>,
+    template_edges: Vec<hylla_model::Edge>,
+    history: [Vec<hylla_model::Node>; 2],
+    rows: Vec<hylla_model::Node>,
+    edges: Vec<hylla_model::Edge>,
+}
+
+async fn receipt_backfill_fixture(cards: usize) -> ReceiptBackfillFixture {
+    use futures::TryStreamExt;
     use hylla_model::{
-        ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, NodeIdBuilder, Scope, Snapshot,
-        SnapshotWindow,
+        ArtifactRef, ConfidenceTier, Edge, EdgeFamily, EdgeQuery, NodeIdBuilder, NodeQuery, Scope,
+        Snapshot, SnapshotPredicate, SnapshotWindow,
     };
     use hylla_work::ReceiptStage;
 
-    let phases_started = std::time::Instant::now();
-    eprintln!(
-        "receipt backfill phase=fixture_construction event=start elapsed={:?}",
-        phases_started.elapsed()
-    );
-    let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
+    let template_dir = tempfile::tempdir().expect("template tempdir");
+    let work = open(&template_dir).await;
     let item = work
         .create_card(card("backfill-template"), &columns())
         .await
@@ -1476,6 +1593,26 @@ async fn receipt_backfill_over(cards: usize) -> u64 {
     let at =
         Snapshot::committed(work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1)
             .expect("pin");
+    let template_nodes = work
+        .storage()
+        .nodes(NodeQuery {
+            scope: Some(scope.clone()),
+            snapshot: Some(SnapshotPredicate::AtOrAfter(Snapshot::new(0))),
+            ..NodeQuery::default()
+        })
+        .try_collect()
+        .await
+        .expect("complete template node histories");
+    let template_edges = work
+        .storage()
+        .edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            snapshot: Some(SnapshotPredicate::AtOrAfter(Snapshot::new(0))),
+            ..EdgeQuery::default()
+        })
+        .try_collect()
+        .await
+        .expect("complete template edge histories");
     let mut rows = Vec::new();
     let mut edges = Vec::new();
     let edge = |from, to, relation: &str| Edge {
@@ -1563,42 +1700,36 @@ async fn receipt_backfill_over(cards: usize) -> u64 {
             }
         }
     }
+    ReceiptBackfillFixture {
+        scope,
+        at,
+        template_nodes,
+        template_edges,
+        history,
+        rows,
+        edges,
+    }
+}
+
+/// A first refresh must read every payload once; a second must read none.
+async fn receipt_backfill_over(cards: usize) -> u64 {
+    let phases_started = std::time::Instant::now();
+    eprintln!(
+        "receipt backfill phase=fixture_construction event=start elapsed={:?}",
+        phases_started.elapsed()
+    );
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let fixture = receipt_backfill_fixture(cards).await;
     eprintln!(
         "receipt backfill phase=fixture_construction event=complete elapsed={:?}",
         phases_started.elapsed()
     );
-    for (index, nodes) in history.into_iter().enumerate() {
-        eprintln!(
-            "receipt backfill phase=history_apply index={index} event=start elapsed={:?}",
-            phases_started.elapsed()
-        );
-        work.storage()
-            .apply(ChangeSet {
-                scope: scope.clone(),
-                nodes,
-                edges: vec![],
-                evict_file_paths: vec![],
-            })
-            .await
-            .expect("card history");
-        eprintln!(
-            "receipt backfill phase=history_apply index={index} event=complete elapsed={:?}",
-            phases_started.elapsed()
-        );
-    }
     eprintln!(
         "receipt backfill phase=board_apply event=start elapsed={:?}",
         phases_started.elapsed()
     );
-    work.storage()
-        .apply(ChangeSet {
-            scope: scope.clone(),
-            nodes: rows,
-            edges,
-            evict_file_paths: vec![],
-        })
-        .await
-        .expect("owned board fixture");
+    apply_receipt_fixture_bulk(&work, &fixture).await;
     eprintln!(
         "receipt backfill phase=board_apply event=complete elapsed={:?}",
         phases_started.elapsed()
@@ -1639,6 +1770,384 @@ async fn receipt_backfill_over(cards: usize) -> u64 {
         cards * 30,
     );
     scanned
+}
+
+fn receipt_fixture_bytes<T: serde::Serialize>(rows: &[T]) -> Vec<String> {
+    let mut bytes: Vec<_> = rows
+        .iter()
+        .map(|row| serde_json::to_string(row).expect("complete serialized row"))
+        .collect();
+    bytes.sort();
+    bytes
+}
+
+async fn receipt_fixture_persisted(
+    work: &WorkGraph,
+    scope: &hylla_model::Scope,
+) -> (Vec<String>, Vec<String>, hylla_model::Snapshot) {
+    use futures::TryStreamExt;
+    use hylla_model::{EdgeQuery, NodeQuery, Snapshot, SnapshotPredicate};
+
+    let nodes: Vec<_> = work
+        .storage()
+        .nodes(NodeQuery {
+            scope: Some(scope.clone()),
+            snapshot: Some(SnapshotPredicate::AtOrAfter(Snapshot::new(0))),
+            ..NodeQuery::default()
+        })
+        .try_collect()
+        .await
+        .expect("all persisted node windows");
+    let edges: Vec<_> = work
+        .storage()
+        .edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            snapshot: Some(SnapshotPredicate::AtOrAfter(Snapshot::new(0))),
+            ..EdgeQuery::default()
+        })
+        .try_collect()
+        .await
+        .expect("all persisted edge windows");
+    (
+        receipt_fixture_bytes(&nodes),
+        receipt_fixture_bytes(&edges),
+        work.high_water().await.expect("persisted high water"),
+    )
+}
+
+async fn replay_receipt_templates(work: &WorkGraph, fixture: &ReceiptBackfillFixture) {
+    use hylla_model::ChangeSet;
+
+    let starts: std::collections::BTreeSet<_> = fixture
+        .template_nodes
+        .iter()
+        .map(|row| row.version.version_start.value())
+        .chain(
+            fixture
+                .template_edges
+                .iter()
+                .map(|row| row.version.version_start.value()),
+        )
+        .collect();
+    for start in starts {
+        work.storage()
+            .apply(ChangeSet {
+                scope: fixture.scope.clone(),
+                nodes: fixture
+                    .template_nodes
+                    .iter()
+                    .filter(|row| row.version.version_start.value() == start)
+                    .cloned()
+                    .collect(),
+                edges: fixture
+                    .template_edges
+                    .iter()
+                    .filter(|row| row.version.version_start.value() == start)
+                    .cloned()
+                    .collect(),
+                evict_file_paths: vec![],
+            })
+            .await
+            .expect("replay complete disjoint template histories");
+    }
+}
+
+async fn apply_receipt_fixture_bulk(work: &WorkGraph, fixture: &ReceiptBackfillFixture) {
+    use hylla_model::ChangeSet;
+
+    // An empty target admits the large disjoint batch without scanning existing rows.
+    let mut initial = fixture.history[0].clone();
+    initial.extend(
+        fixture
+            .rows
+            .iter()
+            .filter(|row| row.core.kind != WorkNodeKind::Card.as_str())
+            .cloned(),
+    );
+    let current_cards = fixture
+        .rows
+        .iter()
+        .filter(|row| row.core.kind == WorkNodeKind::Card.as_str())
+        .cloned()
+        .collect();
+    for (nodes, edges) in [
+        (initial, fixture.edges.clone()),
+        (fixture.history[1].clone(), vec![]),
+        (current_cards, vec![]),
+    ] {
+        work.storage()
+            .apply(ChangeSet {
+                scope: fixture.scope.clone(),
+                nodes,
+                edges,
+                evict_file_paths: vec![],
+            })
+            .await
+            .expect("accepted empty-target bulk construction");
+    }
+    replay_receipt_templates(work, fixture).await;
+}
+
+async fn apply_receipt_fixture(work: &WorkGraph, fixture: &ReceiptBackfillFixture) {
+    use hylla_model::ChangeSet;
+
+    replay_receipt_templates(work, fixture).await;
+    for nodes in &fixture.history {
+        work.storage()
+            .apply(ChangeSet {
+                scope: fixture.scope.clone(),
+                nodes: nodes.clone(),
+                edges: vec![],
+                evict_file_paths: vec![],
+            })
+            .await
+            .expect("accepted history-first construction");
+    }
+    work.storage()
+        .apply(ChangeSet {
+            scope: fixture.scope.clone(),
+            nodes: fixture.rows.clone(),
+            edges: fixture.edges.clone(),
+            evict_file_paths: vec![],
+        })
+        .await
+        .expect("accepted current board construction");
+}
+
+#[tokio::test]
+async fn receipt_backfill_fixture_preserves_complete_persisted_graph_and_routes() {
+    use futures::TryStreamExt;
+    use hylla_model::{Snapshot, SnapshotWindow};
+
+    const CARDS: usize = 2;
+    for damage in ["control", "history", "boundary", "receipt-edge", "body"] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open(&dir).await;
+        let fixture = receipt_backfill_fixture(CARDS).await;
+        let original_dir = tempfile::tempdir().expect("original tempdir");
+        let original = open(&original_dir).await;
+        apply_receipt_fixture(&original, &fixture).await;
+        let original_persisted = receipt_fixture_persisted(&original, &fixture.scope).await;
+        let mut expected_nodes = receipt_fixture_bytes(&fixture.template_nodes);
+        let mut expected_edges = receipt_fixture_bytes(&fixture.template_edges);
+        expected_nodes.extend(receipt_fixture_bytes(&fixture.rows));
+        for rows in &fixture.history {
+            expected_nodes.extend(receipt_fixture_bytes(rows));
+        }
+        expected_edges.extend(receipt_fixture_bytes(&fixture.edges));
+        expected_nodes.sort();
+        expected_edges.sort();
+        let expected = (expected_nodes, expected_edges, fixture.at);
+        assert_eq!(
+            original_persisted, expected,
+            "original history-first oracle"
+        );
+        let mut candidate = fixture.clone();
+        let mut rejected_nodes = Vec::new();
+        let mut replacement_nodes = Vec::new();
+        let mut rejected_edges = Vec::new();
+        match damage {
+            "control" => {}
+            "history" => {
+                rejected_nodes = receipt_fixture_bytes(&candidate.history[0][..1]);
+                candidate.history[0].remove(0);
+            }
+            "boundary" => {
+                let row = &mut candidate.history[0][0];
+                rejected_nodes = receipt_fixture_bytes(std::slice::from_ref(row));
+                row.version = SnapshotWindow::open(Snapshot::committed(0).expect("start"))
+                    .close(Snapshot::committed(2).expect("end"))
+                    .expect("valid but wrong boundary");
+                replacement_nodes = receipt_fixture_bytes(std::slice::from_ref(row));
+            }
+            "receipt-edge" => {
+                assert_eq!(
+                    candidate.edges[1].relation_kind.as_deref(),
+                    Some("receipt_of")
+                );
+                rejected_edges = receipt_fixture_bytes(&candidate.edges[1..2]);
+                candidate.edges.remove(1);
+            }
+            "body" => {
+                let row = &mut candidate.rows[0];
+                rejected_nodes = receipt_fixture_bytes(std::slice::from_ref(row));
+                let content = row.core.content.as_mut().expect("card content");
+                let old_len = content.len();
+                let mut payload: serde_json::Value = serde_json::from_str(content).expect("json");
+                assert_eq!(payload["body"], "x".repeat(2048));
+                payload["body"] = serde_json::json!("y".repeat(2048));
+                *content = payload.to_string();
+                assert_eq!(content.len(), old_len);
+                replacement_nodes = receipt_fixture_bytes(std::slice::from_ref(row));
+            }
+            _ => unreachable!(),
+        }
+        apply_receipt_fixture_bulk(&work, &candidate).await;
+        let actual = receipt_fixture_persisted(&work, &fixture.scope).await;
+        let differences = |expected: &[String], actual: &[String]| -> Vec<String> {
+            expected
+                .iter()
+                .filter(|row| !actual.contains(row))
+                .cloned()
+                .collect()
+        };
+        assert_eq!(
+            differences(&expected.0, &actual.0),
+            rejected_nodes,
+            "{damage}"
+        );
+        assert_eq!(
+            differences(&actual.0, &expected.0),
+            replacement_nodes,
+            "{damage}"
+        );
+        assert_eq!(
+            differences(&expected.1, &actual.1),
+            rejected_edges,
+            "{damage}"
+        );
+        assert!(differences(&actual.1, &expected.1).is_empty(), "{damage}");
+        assert_eq!(actual.2, expected.2, "{damage}: high water");
+        if damage != "control" {
+            assert_ne!(
+                actual, expected,
+                "persisted {damage} must fail the exact oracle"
+            );
+            continue;
+        }
+        assert_eq!(
+            actual, original_persisted,
+            "same prepared input, bulk construction"
+        );
+        for graph in [&original, &work] {
+            assert!(
+                !graph
+                    .storage()
+                    .work_receipt_projection_state(&fixture.scope)
+                    .await
+                    .expect("cold state")
+                    .ready
+            );
+            for settled in [false, true] {
+                if settled {
+                    let before = graph.reader_payload_row_count().expect("counter");
+                    assert!(
+                        graph
+                            .refresh_receipt_projection()
+                            .await
+                            .expect("first refresh")
+                    );
+                    assert_eq!(
+                        graph.reader_payload_row_count().expect("counter") - before,
+                        44 * CARDS as u64 + 3
+                    );
+                    let before = graph.reader_payload_row_count().expect("counter");
+                    assert!(
+                        graph
+                            .refresh_receipt_projection()
+                            .await
+                            .expect("repeat refresh")
+                    );
+                    assert_eq!(graph.reader_payload_row_count().expect("counter"), before);
+                    assert_eq!(
+                        receipt_fixture_persisted(graph, &fixture.scope).await,
+                        expected
+                    );
+                }
+                for owner in 0..3 {
+                    let recipients = vec![format!("reader-{owner}")];
+                    let expected_routes: Vec<_> = fixture
+                        .edges
+                        .iter()
+                        .filter(|edge| edge.relation_kind.as_deref() == Some("receipt_of"))
+                        .filter(|edge| {
+                            !settled || edge.from.as_str().ends_with(&format!("-{owner}"))
+                        })
+                        .cloned()
+                        .collect();
+                    assert_eq!(
+                        expected_routes.len(),
+                        CARDS * 10 * if settled { 1 } else { 3 }
+                    );
+                    let ids: Vec<_> = fixture
+                        .rows
+                        .iter()
+                        .filter(|row| row.core.kind == WorkNodeKind::Comment.as_str())
+                        .map(|row| row.core.id.clone())
+                        .collect();
+                    let routes: Vec<_> = graph
+                        .storage()
+                        .work_receipt_edges_at(&fixture.scope, &ids, &recipients, fixture.at)
+                        .try_collect()
+                        .await
+                        .expect("cold or settled routes");
+                    assert_eq!(
+                        receipt_fixture_bytes(&routes),
+                        receipt_fixture_bytes(&expected_routes)
+                    );
+                    if settled {
+                        assert!(
+                            graph
+                                .recipient_ids_at(&recipients, fixture.at)
+                                .await
+                                .expect("received comments excluded")
+                                .is_empty()
+                        );
+                    }
+                }
+            }
+            for row in fixture
+                .rows
+                .iter()
+                .filter(|row| row.core.kind == WorkNodeKind::Card.as_str())
+            {
+                assert_eq!(
+                    graph.node(&row.core.id).await.expect("current card").body,
+                    "x".repeat(2048)
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn receipt_backfill_fixture_refuses_current_before_history_without_mutation() {
+    use hylla_model::ChangeSet;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let fixture = receipt_backfill_fixture(2).await;
+    replay_receipt_templates(&work, &fixture).await;
+    work.storage()
+        .apply(ChangeSet {
+            scope: fixture.scope.clone(),
+            nodes: fixture.rows.clone(),
+            edges: fixture.edges.clone(),
+            evict_file_paths: vec![],
+        })
+        .await
+        .expect("current-first setup accepted");
+    let before = receipt_fixture_persisted(&work, &fixture.scope).await;
+    let error = work
+        .storage()
+        .apply(ChangeSet {
+            scope: fixture.scope.clone(),
+            nodes: fixture.history[0].clone(),
+            edges: vec![],
+            evict_file_paths: vec![],
+        })
+        .await
+        .expect_err("real adapter must refuse backward history after current rows");
+    assert!(
+        matches!(&error, StorageError::Backend(source)
+            if matches!(source.downcast_ref::<hylla_storage_sqlite::SqliteError>(),
+                Some(hylla_storage_sqlite::SqliteError::Snapshot(_)))),
+        "expected a backward snapshot refusal, not a setup error: {error:?}"
+    );
+    assert_eq!(
+        receipt_fixture_persisted(&work, &fixture.scope).await,
+        before
+    );
 }
 
 #[tokio::test]
@@ -3262,6 +3771,65 @@ async fn corrupt_parent_card_of_a_pending_comment_fails_loud() {
     }
 }
 
+/// Only a delivery candidate can be suppressed by a reveal, so only a candidate's comment
+/// lines are read for one. A broken comment on a parent card reached only as context must
+/// not fail the reader's head; the same comment on the candidate itself still fails loud,
+/// which proves the fixture's row really is one the reveal read refuses.
+#[tokio::test]
+async fn corrupt_comment_on_a_context_card_does_not_fail_the_candidate_head() {
+    for on_candidate in [false, true] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open(&dir).await;
+        let limits = hylla_work::WorkLimits::resolve(&cascade()).expect("limits");
+        let parent = work
+            .create_card(card("context-parent"), &columns())
+            .await
+            .expect("parent");
+        let candidate = work
+            .create_card_referencing(
+                card("candidate-child"),
+                &columns(),
+                &limits,
+                Vec::new(),
+                &[],
+                Some(&parent.id),
+            )
+            .await
+            .expect("child");
+        let target = if on_candidate { &candidate } else { &parent };
+        let comment = work
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Comment,
+                    key: "damaged-line".into(),
+                    author: who("developer"),
+                    body: "comment".into(),
+                    to: Vec::new(),
+                },
+                &[(WorkEdgeKind::On, target.id.clone())],
+            )
+            .await
+            .expect("comment");
+        let pin = overwrite_row(&work, &comment.id, "not a payload".into()).await;
+        let head = work
+            .recipient_items_head_at(vec![candidate.id.clone()], pin)
+            .await;
+        if on_candidate {
+            assert_corrupt(head, &comment.id, "damaged line on the candidate");
+        } else {
+            let head = head.expect("a damaged line on a context card leaves the head readable");
+            assert!(head.is_delivery_candidate(&candidate.id));
+            assert!(!head.is_delivery_candidate(&parent.id));
+            assert_eq!(
+                head.node(&parent.id)
+                    .expect("parent reached as context")
+                    .body,
+                "body"
+            );
+        }
+    }
+}
+
 /// A ready projection says a row was validated once. These rows parse as JSON and
 /// are routed to the reader, so only the decoder can refuse them; a read that trusted
 /// the projection would act on a receipt or item the decoder rejects.
@@ -3684,11 +4252,10 @@ async fn refresh_preserves_its_pin_updates_versions_and_removes_both_edge_direct
         .await
         .expect("delete card and question");
     let deleted = work.high_water().await.expect("delete mark");
-    // The delete closes the card, its question and the question's edge, and
-    // it mints an empty draft for the card's comment and for the question's
-    // answer and closes both: those rows are what refuses the delete when a
-    // first draft lands while it runs. Each draft is read once opened and
-    // once closed.
+    // The delete closes the card, its question and the question's edge. It
+    // only checks, in its own write, that the card's comment draft and the
+    // question's answer draft still have no row, and writes none for them.
+    // Nothing opens.
     let mut opened = Vec::new();
     let mut closed = Vec::new();
     for (predicate, rows) in [
@@ -3721,51 +4288,15 @@ async fn refresh_preserves_its_pin_updates_versions_and_removes_both_edge_direct
     let closed_edges = edge_rows(SnapshotPredicate::ClosedAfter(through_late))
         .await
         .expect("closed edges");
-    let drafts_for = |rows: &[hylla_model::Node]| {
-        let mut drafts: Vec<(String, Option<String>, bool)> = rows
-            .iter()
-            .filter(|row| WorkNodeKind::of_id(&row.core.id) == Some(WorkNodeKind::Draft))
-            .map(|row| {
-                let payload: serde_json::Value =
-                    serde_json::from_str(row.core.content.as_deref().expect("draft content"))
-                        .expect("draft payload");
-                let record: hylla_work::DraftRecord =
-                    serde_json::from_value(payload["draft"].clone()).expect("draft record");
-                (
-                    record.card.as_str().to_owned(),
-                    record.question.map(|q| q.as_str().to_owned()),
-                    record.cleared,
-                )
-            })
-            .collect();
-        drafts.sort();
-        drafts
-    };
-    let mut minted = vec![
-        (a.id.as_str().to_owned(), None, true),
-        (
-            a.id.as_str().to_owned(),
-            Some(q.id.as_str().to_owned()),
-            true,
-        ),
-    ];
-    minted.sort();
-    assert_eq!(
-        drafts_for(&opened),
-        minted,
-        "the delete mints two empty drafts"
-    );
-    assert_eq!(opened.len(), 2, "and opens nothing else: {opened:?}");
-    assert_eq!(drafts_for(&closed), minted, "and closes both");
-    let mut closed_ids: Vec<&str> = closed
-        .iter()
-        .filter(|row| WorkNodeKind::of_id(&row.core.id) != Some(WorkNodeKind::Draft))
-        .map(|row| row.core.id.as_str())
-        .collect();
+    assert!(opened.is_empty(), "the delete opens nothing: {opened:?}");
+    let mut closed_ids: Vec<&str> = closed.iter().map(|row| row.core.id.as_str()).collect();
     closed_ids.sort_unstable();
     let mut thread = vec![a.id.as_str(), q.id.as_str()];
     thread.sort_unstable();
-    assert_eq!(closed_ids, thread, "the card and its question close");
+    assert_eq!(
+        closed_ids, thread,
+        "the card and its question close, and no draft row is written"
+    );
     assert!(opened_edges.is_empty(), "{opened_edges:?}");
     assert_eq!(
         closed_edges

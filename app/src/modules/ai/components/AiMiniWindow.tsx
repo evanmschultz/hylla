@@ -99,11 +99,15 @@ export function AiMiniWindow({ state }: { state: PresenceState }) {
       data-state={state}
       data-ai-mini-window
       className={cn(
-        "no-scrollbar-deep fixed z-40 flex flex-col overflow-hidden",
-        "rounded-2xl border border-border/60 bg-card text-body",
+        "no-scrollbar-deep absolute z-40 flex min-h-0 min-w-0 flex-col overflow-hidden",
+        "[--mini-gap:calc(var(--spacing)*4)] [--mini-available-w:calc(100%_-_var(--safe-left)_-_var(--safe-right))] [--mini-available-h:calc(100%_-_var(--safe-top)_-_var(--safe-bottom))]",
+        "w-[min(var(--mini-available-w),max(25rem,min(31.25rem,calc(var(--mini-available-w)_-_var(--mini-gap)*2))))] h-[min(var(--mini-available-h),max(17.5rem,min(37.5rem,calc(var(--mini-available-h)_-_var(--mini-gap)*2))))]",
+        "right-[max(var(--safe-right),calc(var(--safe-right)_+_min(var(--mini-gap),var(--mini-available-w)_-_25rem)))] bottom-[max(var(--safe-bottom),calc(var(--safe-bottom)_+_min(var(--mini-gap),var(--mini-available-h)_-_17.5rem)))]",
+        "rounded-md border border-border/60 bg-card text-body",
         "shadow-[0_1px_0_0_rgba(255,255,255,0.04)_inset,0_24px_48px_-12px_rgba(0,0,0,0.45),0_8px_16px_-8px_rgba(0,0,0,0.3)]",
         "ring-1 ring-black/5 dark:ring-white/5",
         "duration-200 ease-out",
+        "data-[geometry=fixed]:right-auto data-[geometry=fixed]:bottom-auto data-[geometry=fixed]:data-[state=open]:animate-none",
         "data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=open]:slide-in-from-bottom-2",
         "data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=closed]:slide-out-to-bottom-2",
       )}
