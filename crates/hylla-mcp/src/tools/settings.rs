@@ -8,6 +8,7 @@
 //! how long a session stays in the board's recipient picker — and
 //! `hylla_settings_board_channel_shape_{set,get}`, how board items reach this
 //! session over its channel — and
+//! `hylla_settings_board_queue_{set,get}`, how the board queues work — and
 //! `hylla_settings_concept_analogy_policy_get`, the concept-link thresholds
 //! and budget, read-only here: an agent writing the row that decides which
 //! links get minted waits on the approval gate a settings write will take.
@@ -98,6 +99,15 @@ pub(crate) enum SettingsModelToolError {
         /// The field given.
         field: &'static str,
     },
+    /// Redeclaring the queue can change who holds and how a stop reads, so only
+    /// the holder's own live serve may ask.
+    #[error(
+        "`hylla_settings_board_queue_set` refused: only a serve started with --board-channel {holder}, holding that name's lock, asks to change the board's queue"
+    )]
+    HolderNotBound {
+        /// The current name of the declared holder.
+        holder: String,
+    },
 }
 
 impl From<SettingsModelToolError> for rmcp::ErrorData {
@@ -133,6 +143,10 @@ impl From<SettingsModelToolError> for rmcp::ErrorData {
                     ),
                 )
             }
+            SettingsModelToolError::HolderNotBound { .. } => rmcp::ErrorData::invalid_params(
+                err.to_string(),
+                Some(serde_json::json!({ "hylla_error": crate::tools::card::HOLDER_NOT_BOUND })),
+            ),
             // A value the CALLER declared, refused before anything was written:
             // theirs to fix, and an internal error would send them to file a bug
             // about their own declaration.
@@ -522,6 +536,182 @@ pub struct BoardChannelShapeOutput {
     pub until: Option<String>,
 }
 
+/// The declared meaning of an assignment state, independent of its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueStateMeansDto {
+    /// May be handed out when unblocked.
+    Waiting,
+    /// Its assignee is working on it.
+    Active,
+    /// Waits for an action.
+    Held,
+    /// Releases dependent work.
+    Finished,
+}
+
+/// One user-named assignment state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QueueStateDto {
+    /// The declared name.
+    pub name: String,
+    /// What the state means to the queue.
+    pub means: QueueStateMeansDto,
+}
+
+/// An event that can hand out the next work.
+// A second event system beside workflow events; card refactor-one-core-after-dogfood-2026-11-05.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueTriggerDto {
+    /// Work was assigned.
+    Assigned,
+    /// The agent is free.
+    Available,
+    /// The agent finished or stopped.
+    Finished,
+    /// A blocker was released.
+    Released,
+    /// A session's own serve found work the session is owed.
+    OwedCheck,
+}
+
+/// The whole editable board queue declaration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BoardQueueDto {
+    /// Every allowed assignment state and its meaning.
+    pub states: Vec<QueueStateDto>,
+    /// Columns from which work can be handed out.
+    pub eligible_columns: Vec<String>,
+    /// Columns that release dependent work.
+    pub released_columns: Vec<String>,
+    /// Whole seconds without a signal before an owner counts as quiet.
+    pub quiet_seconds: u32,
+    /// Whole seconds between a channel serve's looks for work its session is owed.
+    pub owed_check_seconds: u32,
+    /// Events that hand out next work.
+    pub triggers: Vec<QueueTriggerDto>,
+    /// The name used to write handed-over work.
+    pub writes_as: String,
+    /// The board name who alone sets or lifts a hold and hears an escalation
+    /// on a row with no owner.
+    pub holds_by: String,
+}
+
+impl From<BoardQueueDto> for hylla_settings::BoardQueue {
+    fn from(dto: BoardQueueDto) -> Self {
+        let BoardQueueDto {
+            states,
+            eligible_columns,
+            released_columns,
+            quiet_seconds,
+            owed_check_seconds,
+            triggers,
+            writes_as,
+            holds_by,
+        } = dto;
+        Self {
+            states: states
+                .into_iter()
+                .map(|state| hylla_settings::QueueState {
+                    name: state.name,
+                    means: match state.means {
+                        QueueStateMeansDto::Waiting => hylla_settings::QueueStateMeans::Waiting,
+                        QueueStateMeansDto::Active => hylla_settings::QueueStateMeans::Active,
+                        QueueStateMeansDto::Held => hylla_settings::QueueStateMeans::Held,
+                        QueueStateMeansDto::Finished => hylla_settings::QueueStateMeans::Finished,
+                    },
+                })
+                .collect(),
+            eligible_columns,
+            released_columns,
+            quiet_seconds,
+            owed_check_seconds,
+            triggers: triggers
+                .into_iter()
+                // A second event system's mapping; card refactor-one-core-after-dogfood-2026-11-05.
+                .map(|trigger| match trigger {
+                    QueueTriggerDto::Assigned => hylla_settings::QueueTrigger::Assigned,
+                    QueueTriggerDto::Available => hylla_settings::QueueTrigger::Available,
+                    QueueTriggerDto::Finished => hylla_settings::QueueTrigger::Finished,
+                    QueueTriggerDto::Released => hylla_settings::QueueTrigger::Released,
+                    QueueTriggerDto::OwedCheck => hylla_settings::QueueTrigger::OwedCheck,
+                })
+                .collect(),
+            writes_as,
+            holds_by,
+        }
+    }
+}
+
+impl From<hylla_settings::BoardQueue> for BoardQueueDto {
+    fn from(queue: hylla_settings::BoardQueue) -> Self {
+        let hylla_settings::BoardQueue {
+            states,
+            eligible_columns,
+            released_columns,
+            quiet_seconds,
+            owed_check_seconds,
+            triggers,
+            writes_as,
+            holds_by,
+        } = queue;
+        Self {
+            states: states
+                .into_iter()
+                .map(|state| QueueStateDto {
+                    name: state.name,
+                    means: match state.means {
+                        hylla_settings::QueueStateMeans::Waiting => QueueStateMeansDto::Waiting,
+                        hylla_settings::QueueStateMeans::Active => QueueStateMeansDto::Active,
+                        hylla_settings::QueueStateMeans::Held => QueueStateMeansDto::Held,
+                        hylla_settings::QueueStateMeans::Finished => QueueStateMeansDto::Finished,
+                    },
+                })
+                .collect(),
+            eligible_columns,
+            released_columns,
+            quiet_seconds,
+            owed_check_seconds,
+            triggers: triggers
+                .into_iter()
+                .map(|trigger| match trigger {
+                    hylla_settings::QueueTrigger::Assigned => QueueTriggerDto::Assigned,
+                    hylla_settings::QueueTrigger::Available => QueueTriggerDto::Available,
+                    hylla_settings::QueueTrigger::Finished => QueueTriggerDto::Finished,
+                    hylla_settings::QueueTrigger::Released => QueueTriggerDto::Released,
+                    hylla_settings::QueueTrigger::OwedCheck => QueueTriggerDto::OwedCheck,
+                })
+                .collect(),
+            writes_as,
+            holds_by,
+        }
+    }
+}
+
+/// The declared queue, or an explicit absent result.
+#[derive(Debug, Serialize, JsonSchema, PartialEq)]
+pub struct BoardQueueGetOutput {
+    /// Whether the queue is declared.
+    pub found: bool,
+    /// Absent means queue operations refuse until a declaration is stored.
+    pub queue: Option<BoardQueueDto>,
+}
+
+/// The declaration read back after a successful write.
+#[derive(Debug, Serialize, JsonSchema, PartialEq)]
+pub struct BoardQueueSetOutput {
+    /// The stored queue.
+    pub queue: BoardQueueDto,
+}
+
+/// The queue read takes no arguments.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BoardQueueGetParams {}
+
 /// One model's concept-link thresholds on the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, JsonSchema)]
 pub struct ConceptModelThresholdsDto {
@@ -741,6 +931,38 @@ impl HyllaServer {
         self.scope()
             .check_tool("hylla_settings_board_channel_shape_get")?;
         self.run_board_channel_shape_get()
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Replaces the whole board queue declaration (orch-only).
+    #[tool(
+        name = "hylla_settings_board_queue_set",
+        description = "Orch-only: replaces the whole board.queue declaration: states, eligible_columns, released_columns, quiet_seconds, owed_check_seconds, triggers, writes_as and holds_by. Only a serve started with --board-channel under the current holds_by may ask; the person still decides. owed_check_seconds is also how soon a column turning public is heard of, since that settings write sends nothing: a serve's next look tells a row it brought into sight, when that row has no offer. A row told before its column went private keeps its offer and is not told again."
+    )]
+    async fn hylla_settings_board_queue_set_tool(
+        &self,
+        Parameters(params): Parameters<BoardQueueDto>,
+    ) -> Result<Json<BoardQueueSetOutput>, rmcp::ErrorData> {
+        self.scope().check_tool("hylla_settings_board_queue_set")?;
+        self.run_board_queue_set(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Reads the declared board queue without a fallback.
+    #[tool(
+        name = "hylla_settings_board_queue_get",
+        description = "Orch-only: reads board.queue; found=false means queue operations refuse until a declaration is stored."
+    )]
+    async fn hylla_settings_board_queue_get_tool(
+        &self,
+        Parameters(_params): Parameters<BoardQueueGetParams>,
+    ) -> Result<Json<BoardQueueGetOutput>, rmcp::ErrorData> {
+        self.scope().check_tool("hylla_settings_board_queue_get")?;
+        self.run_board_queue_get()
             .await
             .map(Json)
             .map_err(rmcp::ErrorData::from)
@@ -1068,6 +1290,61 @@ impl HyllaServer {
             .await
     }
 
+    async fn run_board_queue_set(
+        &self,
+        params: BoardQueueDto,
+    ) -> Result<BoardQueueSetOutput, SettingsModelToolError> {
+        let db = self.settings_db()?;
+        let queue: hylla_settings::BoardQueue = params.into();
+        queue.check()?;
+        let names = db.board_names().await?;
+        queue.check_names(&names)?;
+        // The first declaration has no stored holder, so it names its own. A
+        // corrupt row refuses here: `hylla settings set` is the way back.
+        let declared = db
+            .board_queue()
+            .await?
+            .map_or_else(|| queue.holds_by.clone(), |stored| stored.holds_by);
+        let holder = names.current(&declared);
+        if !self
+            .board_channel
+            .as_ref()
+            .is_some_and(|channel| channel.holds_name(holder))
+        {
+            return Err(SettingsModelToolError::HolderNotBound {
+                holder: holder.to_owned(),
+            });
+        }
+        let value =
+            serde_json::to_value(&queue).map_err(|source| SettingsModelToolError::Corrupt {
+                key: hylla_settings::BOARD_QUEUE_KEY.to_owned(),
+                source,
+            })?;
+        db.setting_set(hylla_settings::BOARD_QUEUE_KEY, &value)
+            .await?;
+        let stored = db.board_queue().await?.ok_or_else(|| {
+            hylla_settings::SettingsError::CorruptRow(format!(
+                "settings `{}` absent after a successful write",
+                hylla_settings::BOARD_QUEUE_KEY
+            ))
+        })?;
+        Ok(BoardQueueSetOutput {
+            queue: stored.into(),
+        })
+    }
+
+    async fn run_board_queue_get(&self) -> Result<BoardQueueGetOutput, SettingsModelToolError> {
+        let queue = self
+            .settings_db()?
+            .board_queue()
+            .await?
+            .map(BoardQueueDto::from);
+        Ok(BoardQueueGetOutput {
+            found: queue.is_some(),
+            queue,
+        })
+    }
+
     /// A stored row that is not a complete, in-range policy is a loud
     /// internal error, never an empty answer.
     async fn run_concept_analogy_policy_get(
@@ -1183,6 +1460,250 @@ mod tests {
 
     use super::*;
     use crate::ScopeBinding;
+
+    /// A serve speaking as `name`, holding the live lock on `lock` when one is named.
+    fn bound_as(
+        server: HyllaServer,
+        dir: &tempfile::TempDir,
+        name: &str,
+        lock: Option<&str>,
+    ) -> HyllaServer {
+        let channel = crate::board_channel::BoardChannel::new(
+            std::time::Duration::from_millis(1),
+            hylla_work::Author::new(name).expect("author"),
+            None,
+        );
+        server.with_board_channel(match lock {
+            Some(lock) => channel
+                .holding(hylla_settings::claim_board_name(dir.path(), lock).expect("the lock")),
+            None => channel,
+        })
+    }
+
+    fn queue_code(error: SettingsModelToolError) -> serde_json::Value {
+        let error: rmcp::ErrorData = error.into();
+        assert_eq!(
+            error.code,
+            rmcp::model::ErrorCode::INVALID_PARAMS,
+            "{error:?}"
+        );
+        error.data.expect("a typed refusal")["hylla_error"].clone()
+    }
+
+    /// Only the holder's own live serve may ask, whichever stored name it means.
+    /// Each other serve is refused by its code with the row as it was, including
+    /// when the row is absent and the declaration names the holder itself.
+    #[tokio::test]
+    async fn only_the_holders_bound_serve_declares_the_queue() {
+        let dir = tempfile::tempdir().expect("locks");
+        let shipped = hylla_settings::shipped_board_queue().expect("seed");
+        let mut changed = shipped.clone();
+        changed.quiet_seconds += 1;
+        let dto = BoardQueueDto::from(changed.clone());
+
+        for (what, server) in [
+            ("no channel", orch_server().await),
+            ("no lock", bound_as(orch_server().await, &dir, "orch", None)),
+            (
+                "another's serve",
+                bound_as(orch_server().await, &dir, "b-x", Some("b-x")),
+            ),
+            (
+                "another's lock",
+                bound_as(orch_server().await, &dir, "orch", Some("b-y")),
+            ),
+        ] {
+            let code = queue_code(
+                server
+                    .run_board_queue_set(dto.clone())
+                    .await
+                    .expect_err(what),
+            );
+            assert_eq!(code, serde_json::json!("holder-not-bound"), "{what}");
+            let row = server.run_board_queue_get().await.expect("read");
+            assert!(!row.found, "{what}: {row:?}");
+        }
+
+        let holder = bound_as(orch_server().await, &dir, "orch", Some("orch"));
+        assert_eq!(
+            holder
+                .run_board_queue_set(dto.clone())
+                .await
+                .expect("the control")
+                .queue,
+            dto
+        );
+
+        // The stored holder decides once there is one, so a declaration cannot
+        // name its own holder to get past it.
+        let db = holder.settings.as_ref().expect("settings");
+        let bystander = bound_as(
+            orch_server().await.with_settings(db.clone()),
+            &dir,
+            "b-z",
+            Some("b-z"),
+        );
+        let mut seize = changed.clone();
+        seize.holds_by = "b-z".to_owned();
+        let code = queue_code(
+            bystander
+                .run_board_queue_set(BoardQueueDto::from(seize))
+                .await
+                .expect_err("not the stored holder"),
+        );
+        assert_eq!(code, serde_json::json!("holder-not-bound"));
+        assert_eq!(db.board_queue().await.expect("read"), Some(changed));
+    }
+
+    /// A stored holder under an older name still means the session it reaches: that
+    /// session's serve declares, and a serve under the old name's text holds no lock
+    /// on it.
+    #[tokio::test]
+    async fn a_stored_holder_under_an_older_name_means_its_session() {
+        let dir = tempfile::tempdir().expect("locks");
+        let holder = bound_as(orch_server().await, &dir, "orch", Some("orch"));
+        let db = holder.settings.as_ref().expect("settings");
+        db.setting_set(
+            hylla_settings::BOARD_ALIASES_KEY,
+            &serde_json::json!({"aliases": {"orchestrator": "orch"}}),
+        )
+        .await
+        .expect("aliases");
+        let mut stored = hylla_settings::shipped_board_queue().expect("seed");
+        stored.holds_by = "orchestrator".to_owned();
+        db.setting_set(
+            hylla_settings::BOARD_QUEUE_KEY,
+            &serde_json::to_value(&stored).expect("JSON"),
+        )
+        .await
+        .expect("the row");
+        let mut changed = stored.clone();
+        changed.quiet_seconds += 1;
+        let dto = BoardQueueDto::from(changed);
+
+        let old_text = bound_as(
+            orch_server().await.with_settings(db.clone()),
+            &dir,
+            "orchestrator",
+            Some("orchestrator"),
+        );
+        assert_eq!(
+            queue_code(
+                old_text
+                    .run_board_queue_set(dto.clone())
+                    .await
+                    .expect_err("the lock is on the name it means")
+            ),
+            serde_json::json!("holder-not-bound")
+        );
+        assert_eq!(
+            holder
+                .run_board_queue_set(dto.clone())
+                .await
+                .expect("the session the stored name means")
+                .queue,
+            dto
+        );
+    }
+
+    /// A holder and a writer that aliases make one name are refused as a
+    /// declaration, whichever way the alias runs. An unrelated alias passes.
+    #[tokio::test]
+    async fn a_queue_collapsing_holder_and_writer_through_an_alias_is_refused() {
+        let dir = tempfile::tempdir().expect("locks");
+        let holder = bound_as(orch_server().await, &dir, "orch", Some("orch"));
+        let db = holder.settings.as_ref().expect("settings");
+        let dto = BoardQueueDto::from(hylla_settings::shipped_board_queue().expect("seed"));
+        for (alias, to) in [("queue", "orch"), ("orch", "queue")] {
+            db.setting_set(
+                hylla_settings::BOARD_ALIASES_KEY,
+                &serde_json::json!({"aliases": {alias: to}}),
+            )
+            .await
+            .expect("aliases");
+            let code = queue_code(
+                holder
+                    .run_board_queue_set(dto.clone())
+                    .await
+                    .expect_err(alias),
+            );
+            assert_eq!(code, serde_json::json!("invalid-declaration"), "{alias}");
+            assert!(!holder.run_board_queue_get().await.expect("read").found);
+        }
+        db.setting_set(
+            hylla_settings::BOARD_ALIASES_KEY,
+            &serde_json::json!({"aliases": {"b-old": "b-new"}}),
+        )
+        .await
+        .expect("aliases");
+        holder.run_board_queue_set(dto).await.expect("the control");
+    }
+
+    #[tokio::test]
+    async fn board_queue_round_trips_custom_states_and_released_trigger_without_fallback() {
+        let dir = tempfile::tempdir().expect("locks");
+        let server = bound_as(orch_server().await, &dir, "orch", Some("orch"));
+        assert_eq!(
+            server.run_board_queue_get().await.expect("read"),
+            BoardQueueGetOutput {
+                found: false,
+                queue: None,
+            }
+        );
+        let mut declared = hylla_settings::shipped_board_queue().expect("seed");
+        declared.states[0].name = "custom_wait".into();
+        declared.triggers = vec![hylla_settings::QueueTrigger::Released];
+        let dto = BoardQueueDto::from(declared.clone());
+        assert_eq!(hylla_settings::BoardQueue::from(dto.clone()), declared);
+        assert_eq!(
+            server
+                .run_board_queue_set(dto.clone())
+                .await
+                .expect("set")
+                .queue,
+            dto
+        );
+        let mut bad = dto.clone();
+        bad.quiet_seconds = 0;
+        let error: rmcp::ErrorData = server
+            .run_board_queue_set(bad)
+            .await
+            .expect_err("refused")
+            .into();
+        assert_eq!(error.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        assert_eq!(
+            server.run_board_queue_get().await.expect("read").queue,
+            Some(dto)
+        );
+        let db = server.settings.as_ref().expect("settings");
+        db.setting_set(hylla_settings::BOARD_QUEUE_KEY, &serde_json::json!({}))
+            .await
+            .expect("corrupt");
+        assert!(server.run_board_queue_get().await.is_err());
+        db.setting_delete(hylla_settings::BOARD_QUEUE_KEY)
+            .await
+            .expect("remove");
+        assert!(!server.run_board_queue_get().await.expect("read").found);
+    }
+
+    #[test]
+    fn board_queue_wire_requires_the_complete_declaration() {
+        let value = serde_json::to_value(hylla_settings::shipped_board_queue().expect("seed"))
+            .expect("JSON");
+        let dto: BoardQueueDto = serde_json::from_value(value.clone()).expect("whole row");
+        assert_eq!(serde_json::to_value(dto).expect("JSON"), value);
+        for name in value.as_object().expect("object").keys() {
+            let mut missing = value.clone();
+            missing.as_object_mut().expect("object").remove(name);
+            assert!(
+                serde_json::from_value::<BoardQueueDto>(missing).is_err(),
+                "{name}"
+            );
+        }
+        let mut unknown = value;
+        unknown["typo"] = serde_json::json!(true);
+        assert!(serde_json::from_value::<BoardQueueDto>(unknown).is_err());
+    }
 
     fn valid_dto() -> ModelSettingDto {
         ModelSettingDto {

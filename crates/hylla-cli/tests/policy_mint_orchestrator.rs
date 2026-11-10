@@ -29,12 +29,18 @@ const CLIENT_NAME: &str = "orchestrator-policy-test";
 
 /// Every tool the orchestrator ceiling keeps. The corpus reads carry the full authority
 /// triple; the board tools and skill list touch no corpus.
-const KEPT: [&str; 32] = [
+const KEPT: [&str; 38] = [
+    "hylla_assignment_report",
+    "hylla_assignment_set",
+    "hylla_board_available",
     "hylla_board_column_change",
     "hylla_board_columns",
     "hylla_board_entry_get",
     "hylla_board_get",
+    "hylla_board_holes",
+    "hylla_board_next",
     "hylla_board_pending",
+    "hylla_board_queue",
     "hylla_board_search",
     "hylla_card_ack",
     "hylla_card_ack_batch",
@@ -63,12 +69,18 @@ const KEPT: [&str; 32] = [
     "hylla_skill_list",
     "hylla_skill_run",
 ];
-const UNPINNED: [&str; 22] = [
+const UNPINNED: [&str; 28] = [
+    "hylla_assignment_report",
+    "hylla_assignment_set",
+    "hylla_board_available",
     "hylla_board_column_change",
     "hylla_board_columns",
     "hylla_board_entry_get",
     "hylla_board_get",
+    "hylla_board_holes",
+    "hylla_board_next",
     "hylla_board_pending",
+    "hylla_board_queue",
     "hylla_board_search",
     "hylla_card_ack",
     "hylla_card_ack_batch",
@@ -88,10 +100,13 @@ const UNPINNED: [&str; 22] = [
     "hylla_skill_list",
 ];
 /// The kept tools only an unbound serve answers.
-const ORCHESTRATOR_ONLY: [&str; 16] = [
+const ORCHESTRATOR_ONLY: [&str; 19] = [
+    "hylla_assignment_set",
     "hylla_board_column_change",
     "hylla_board_columns",
     "hylla_board_get",
+    "hylla_board_holes",
+    "hylla_board_queue",
     "hylla_board_search",
     "hylla_card_archive",
     "hylla_card_attach",

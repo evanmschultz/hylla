@@ -1294,8 +1294,10 @@ pub fn attachment_refusal(e: &KanbanBoardError) -> AttachmentRefusal {
 }
 
 /// The thread on `card`, each part in the order it was added, so a card reads
-/// as it was written, the same on every read.
+/// as it was written, the same on every read. This is the person's board
+/// read, which sees every card version, private columns included.
 async fn card_thread(head: &WorkHead, card: &NodeId) -> Result<CardThread, KanbanBoardError> {
+    let sight = Sight::person();
     let mut thread = CardThread {
         comments: Vec::new(),
         questions: Vec::new(),
@@ -1318,7 +1320,7 @@ async fn card_thread(head: &WorkHead, card: &NodeId) -> Result<CardThread, Kanba
                         answers.push(entry(head, head.node(&answer)?)?);
                     }
                     let caused_by = followed_up(head, &node.id)?;
-                    let (title, body) = head.card_question_words(&node, card).await?;
+                    let (title, body) = head.card_question_words(&sight, &node, card).await?;
                     Ok((answers, caused_by, title, body))
                 }
                 .await;
@@ -1595,7 +1597,9 @@ pub async fn kanban_board(
     let looks = board_looks(settings).await?;
     let mut view = BoardView::read_now(work, settings).await?;
     let cards = view.head.ids_of(WorkNodeKind::Card);
-    view.head.prepare_card_question_words(&cards).await?;
+    view.head
+        .prepare_card_question_words(&Sight::person(), &cards)
+        .await?;
     for column in &mut columns {
         column.order = view
             .order
@@ -2200,6 +2204,53 @@ pub async fn kanban_card_delete(
     card_version: &str,
     thread: &[String],
 ) -> Result<CardDeleteOutcome, CardDeleteError> {
+    let deleted = shown_card_deleted(work, card_id, card_version, thread).await?;
+    Ok(delete_outcome(&deleted, None))
+}
+
+/// [`kanban_card_delete`] as a host runs it: what the delete stopped is settled
+/// on the queue too, and a failure of that is said, with the delete standing.
+///
+/// # Errors
+/// As [`kanban_card_delete`].
+pub async fn kanban_card_delete_settled(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    card_id: &str,
+    card_version: &str,
+    thread: &[String],
+) -> Result<CardDeleteOutcome, CardDeleteError> {
+    let deleted = shown_card_deleted(work, card_id, card_version, thread).await?;
+    let failed = hylla_work::Board::new(work, settings)
+        .release_deleted(&deleted)
+        .await
+        .err()
+        .map(|e| e.to_string());
+    Ok(delete_outcome(&deleted, failed))
+}
+
+fn delete_outcome(
+    deleted: &hylla_work::CardDeletion,
+    queue_push_failed: Option<String>,
+) -> CardDeleteOutcome {
+    CardDeleteOutcome {
+        card_id: deleted.card.as_str().to_owned(),
+        nodes_closed: deleted.nodes.len(),
+        assignments_left: deleted
+            .assignments_left
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
+        queue_push_failed,
+    }
+}
+
+async fn shown_card_deleted(
+    work: &WorkGraph,
+    card_id: &str,
+    card_version: &str,
+    thread: &[String],
+) -> Result<hylla_work::CardDeletion, CardDeleteError> {
     let unknown = || CardDeleteError::UnknownCard {
         card_id: card_id.to_owned(),
     };
@@ -2220,6 +2271,10 @@ pub async fn kanban_card_delete(
     let card = match work.as_shown(&id, card_version).await {
         Ok(card) => card,
         Err(WorkError::Drift { what, .. }) => return Err(drift(&what)),
+        // The person never typed a version, so a wrong one reads as a card that changed.
+        Err(unknown @ WorkError::UnknownVersion { .. }) => {
+            return Err(drift(&unknown.to_string()));
+        }
         Err(other) => return Err(CardDeleteError::Work(other)),
     };
     // An id that does not parse names nothing in the thread, so the thread
@@ -2232,13 +2287,11 @@ pub async fn kanban_card_delete(
             return Err(drift("the thread given names one entry twice"));
         }
     }
-    let deleted = match work.delete_card_seen(&card, &shown).await {
-        Ok(deleted) => deleted,
-        Err(WorkError::NotABoardCard { .. }) => {
-            return Err(CardDeleteError::NotABoardCard {
-                card_id: card_id.to_owned(),
-            });
-        }
+    match work.delete_card_seen(&card, &shown).await {
+        Ok(deleted) => Ok(deleted),
+        Err(WorkError::NotABoardCard { .. }) => Err(CardDeleteError::NotABoardCard {
+            card_id: card_id.to_owned(),
+        }),
         Err(WorkError::StillReferenced { node, by }) => {
             let mut names = Vec::with_capacity(by.len());
             for id in &by {
@@ -2247,19 +2300,17 @@ pub async fn kanban_card_delete(
                     drift(&format!("{id} stopped pointing at it while it was read"))
                 })?);
             }
-            return Err(CardDeleteError::StillReferenced {
+            Err(CardDeleteError::StillReferenced {
                 node: node.as_str().to_owned(),
                 by: by.iter().map(|b| b.as_str().to_owned()).collect(),
                 names,
-            });
+            })
         }
-        Err(WorkError::Drift { what, .. }) => return Err(drift(&what)),
-        Err(other) => return Err(CardDeleteError::Work(other)),
-    };
-    Ok(CardDeleteOutcome {
-        card_id: deleted.card.as_str().to_owned(),
-        nodes_closed: deleted.nodes.len(),
-    })
+        Err(WorkError::Drift { what, .. }) => Err(drift(&what)),
+        // The person never typed the thread, so a wrong one reads as one that changed.
+        Err(WorkError::ThreadNotAsRead) => Err(drift(&hylla_work::thread_changed_what())),
+        Err(other) => Err(CardDeleteError::Work(other)),
+    }
 }
 
 /// Why a move or an archive was refused. Each names what it refused; none
@@ -2483,6 +2534,11 @@ pub(crate) fn change_refused(card_id: &str, e: WorkError) -> CardChangeError {
             card_id: card_id.to_owned(),
             what,
         },
+        // The person never typed a version, so a wrong one reads as a card that changed.
+        unknown @ WorkError::UnknownVersion { .. } => CardChangeError::Drift {
+            card_id: card_id.to_owned(),
+            what: unknown.to_string(),
+        },
         WorkError::ColumnGoing { column } => CardChangeError::ColumnGoing { column },
         other => CardChangeError::Work(other),
     }
@@ -2498,6 +2554,7 @@ pub(crate) fn changed(card: &WorkNode) -> CardChangeOutcome {
         title: card.title.clone(),
         kind: card.card_kind.clone(),
         colour: card.colour.clone(),
+        queue_push_failed: None,
     }
 }
 
@@ -2533,7 +2590,10 @@ pub async fn kanban_card_move(
         .await
         .map_err(|e| CardChangeError::of(card_id, e))?;
     Ok(CardMoveOutcome {
-        card: changed(&moved.card),
+        card: CardChangeOutcome {
+            queue_push_failed: moved.queue_push_failed,
+            ..changed(&moved.card)
+        },
         actor: moved.actor.as_str().to_owned(),
         changed: moved.changed,
     })
@@ -2557,10 +2617,13 @@ pub async fn kanban_card_archive(
 ) -> Result<CardChangeOutcome, CardChangeError> {
     let card = shown_card(work, card_id, card_version).await?;
     let written = hylla_work::Board::new(work, settings)
-        .archive(&card, &by, archived)
+        .archive_outcome(&card, &by, archived)
         .await
         .map_err(|e| CardChangeError::of(card_id, e))?;
-    Ok(changed(&written))
+    Ok(CardChangeOutcome {
+        queue_push_failed: written.queue_push_failed,
+        ..changed(&written.card)
+    })
 }
 
 /// How a refusal names a node that points at a card, so a person can find it:
@@ -2741,6 +2804,129 @@ mod tests {
                 .is_some_and(|error| error.contains(question.id.as_str()))
         );
         assert_eq!(shown["body"], "");
+    }
+
+    /// The person reads their own card as it was when the question was
+    /// answered, text written while the card sat in their own column included
+    /// (DL-574 item 3): the withholding of such words is an agent read's, never
+    /// the person's. The version the answer found was written by a pin that
+    /// changed no text, so the write that last changed the text decides.
+    #[tokio::test]
+    async fn the_person_reads_the_words_written_while_the_card_was_private() {
+        let work = work().await;
+        let settings = SettingsDb::open_in_memory().await.unwrap();
+        let cols = hylla_work::DeclaredColumns::new(["backlog"]).unwrap();
+        let card = work
+            .create_card(
+                hylla_work::NewCard {
+                    key: "qwords-person".into(),
+                    author: Author::new("orch").unwrap(),
+                    title: "Original choice".into(),
+                    column: "backlog".into(),
+                    body: "sent words".into(),
+                    to: Vec::new(),
+                },
+                &cols,
+            )
+            .await
+            .unwrap();
+        let limits = hylla_work::WorkLimits::resolve(&{
+            let mut cascade = hylla_config::Cascade::new();
+            cascade.push(
+                hylla_config::Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML).unwrap(),
+            );
+            cascade
+        })
+        .unwrap();
+        let question = work
+            .ask_about_card(&card, Author::new("orch").unwrap(), &limits, None)
+            .await
+            .unwrap();
+        let board = hylla_work::Board::new(&work, &settings);
+        hylla_work::board_columns(&settings).await.expect("columns");
+        let private_card = board
+            .place(&card, &Author::new("orch").unwrap(), "drafts", None)
+            .await
+            .unwrap();
+        assert_eq!(private_card.column.as_deref(), Some("drafts"));
+        assert_ne!(private_card.uuid, card.uuid);
+        // The person edits the text only, then pins the card: the version the
+        // answer finds is the pin's, so the text's own write must carry the
+        // mark an agent's read keys on.
+        let edited = board
+            .edit(
+                &private_card,
+                &Author::new("orch").unwrap(),
+                None,
+                Some("Drafts-only words".into()),
+                &limits,
+            )
+            .await
+            .unwrap();
+        let pinned = board
+            .pin(&edited, &Author::new("orch").unwrap(), true)
+            .await
+            .unwrap();
+        let answer = work
+            .answer(&question, Author::new("reviewer").unwrap(), "yes")
+            .await
+            .unwrap();
+        let answer_version = work.node_version(&answer.id).await.expect("stored answer");
+        let before = Snapshot::new(answer_version.window.version_start.value() - 1);
+        let history = work.history(&card.id).await.expect("stored card versions");
+        let edited_version = history
+            .iter()
+            .find(|version| version.node.uuid == edited.uuid)
+            .expect("stored text edit");
+        let answer_time = history
+            .iter()
+            .find(|version| {
+                version.window.version_start <= before
+                    && version.window.version_end.is_none_or(|end| before < end)
+            })
+            .expect("card version at answer minus one");
+        assert!(
+            answer_time.window.version_start > edited_version.window.version_start,
+            "the answer must read a later producer than the text edit"
+        );
+        assert_eq!(answer_time.node.title, edited_version.node.title);
+        assert_eq!(answer_time.node.body, edited_version.node.body);
+        let historical = work.card_at(&card.id, before).await.unwrap().unwrap();
+        assert_eq!(historical.node.uuid, answer_time.node.uuid);
+        assert_eq!(historical.column.as_deref(), Some("drafts"));
+        let replaced = board
+            .edit(
+                &pinned,
+                &Author::new("orch").unwrap(),
+                Some("Sent title".into()),
+                Some("Sent words".into()),
+                &limits,
+            )
+            .await
+            .unwrap();
+        let replaced = board
+            .set_recipients(
+                &replaced,
+                &Author::new("orch").unwrap(),
+                vec!["reviewer".to_owned()],
+            )
+            .await
+            .expect("addressed before sending");
+        board
+            .place(&replaced, &Author::new("orch").unwrap(), "backlog", None)
+            .await
+            .unwrap();
+
+        let board = kanban_board(&work, &settings, None).await.expect("board");
+        let shown = board
+            .free_cards
+            .iter()
+            .find(|shown| shown.id == card.id.as_str())
+            .expect("the card on the board");
+        let shown = serde_json::to_value(&shown.questions[0]).unwrap();
+        assert_eq!(shown["id"], question.id.as_str());
+        assert_eq!(shown["title"], "Original choice");
+        assert_eq!(shown["body"], "Drafts-only words");
     }
 
     #[tokio::test]
@@ -4251,6 +4437,8 @@ mod tests {
             CardDeleteOutcome {
                 card_id: gone.id.as_str().to_owned(),
                 nodes_closed: 2,
+                assignments_left: Vec::new(),
+                queue_push_failed: None,
             }
         );
         let board = kanban_board(&work, &settings, None).await.expect("board");
@@ -4479,6 +4667,7 @@ mod tests {
                 vec![seen.id.to_string()],
                 " (someone added to or removed from its thread)",
             ),
+            (Vec::new(), " (someone added to or removed from its thread)"),
             (
                 vec![
                     seen.id.to_string(),
@@ -4751,6 +4940,86 @@ mod tests {
             (now.uuid, now.column.as_deref(), now.archived),
             (moved.uuid, Some("done"), false),
             "no refusal wrote anything"
+        );
+    }
+
+    /// The person's own routes keep what the other writer did, word for word,
+    /// whether the card went to an open column or to one that is theirs alone.
+    /// A stale version fires the refusal every time, with no race to time. Only an
+    /// agent's edge says the one fixed sentence.
+    #[tokio::test]
+    async fn a_stale_move_or_archive_tells_the_person_what_changed_in_full() {
+        for private in [false, true] {
+            let work = work().await;
+            let (settings, shown) = shown_free_card(&work).await;
+            let person = || Author::new("evan").unwrap();
+            settings
+                .board_column_set_private("done", private)
+                .await
+                .unwrap();
+            let id = crate::parse_node_id(&shown.id).unwrap();
+            let card = work.node(&id).await.unwrap();
+            let cols = hylla_work::DeclaredColumns::new(["todo", "done"]).unwrap();
+            work.move_card(&card, Author::new("agent").unwrap(), "done", &cols)
+                .await
+                .unwrap();
+            let words = format!(
+                "another writer moved it to done first, so card {:?} was not changed; reload and \
+                 try again",
+                shown.id
+            );
+
+            let stale_move = kanban_card_move(
+                &work,
+                &settings,
+                &shown.id,
+                &shown.version,
+                "todo",
+                None,
+                person(),
+            )
+            .await
+            .map(|outcome| outcome.card)
+            .expect_err("the card differs from what was shown");
+            assert_eq!(stale_move.to_string(), words, "private: {private}");
+
+            let stale_archive =
+                kanban_card_archive(&work, &settings, &shown.id, &shown.version, true, person())
+                    .await
+                    .expect_err("the card differs from what was shown");
+            assert_eq!(stale_archive.to_string(), words, "private: {private}");
+        }
+    }
+
+    /// A version the card never had stays one refusal for the person, in today's words: the
+    /// agent's split of it from a drift reaches no screen.
+    #[tokio::test]
+    async fn a_version_the_card_never_had_keeps_the_persons_words() {
+        let work = work().await;
+        let (settings, shown) = shown_free_card(&work).await;
+        let refused = kanban_card_move(
+            &work,
+            &settings,
+            &shown.id,
+            "not a version",
+            "done",
+            None,
+            Author::new("evan").unwrap(),
+        )
+        .await
+        .map(|outcome| outcome.card)
+        .expect_err("never a version of this card");
+        assert_eq!(
+            refused.to_string(),
+            format!(
+                "\"not a version\" is no version this node ever had, so card {:?} was not \
+                 changed; reload and try again",
+                shown.id
+            )
+        );
+        assert!(
+            matches!(&refused, CardChangeError::Drift { .. }),
+            "{refused:?}"
         );
     }
 

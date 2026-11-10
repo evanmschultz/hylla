@@ -384,6 +384,13 @@ pub enum SettingsError {
         reason: String,
     },
 
+    /// A `board.queue` declaration the queue could not act on.
+    #[error("board queue declaration refused: {reason}")]
+    InvalidBoardQueue {
+        /// What is wrong.
+        reason: String,
+    },
+
     /// A concept-link thresholds row that is incomplete, names a blank model,
     /// or holds a threshold outside 0 to 1 or a zero budget.
     #[error("concept link thresholds refused: {reason}")]
@@ -866,6 +873,7 @@ impl SettingsError {
             | Self::InvalidBoardNames { .. }
             | Self::InvalidBoardSessions { .. }
             | Self::InvalidBoardChannelShape { .. }
+            | Self::InvalidBoardQueue { .. }
             | Self::InvalidConceptAnalogyPolicy { .. }
             | Self::EnvValuesNotPersistable { .. }
             | Self::InvalidApiKeyEnvVar { .. }

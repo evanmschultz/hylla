@@ -159,9 +159,158 @@ CUT: <n> more characters unseen. Read before you act: <the one call that reads t
   - `not-addressed`: the item is not addressed to this serve's name;
   - `card-outside-pin`: a pinned serve, and another card.
 
-This call is how Hylla knows an agent saw an item (DL-439 item 6). It is open
-to a better mechanism, and it will change if MCP or Claude Code channels come
-to report it for us.
+`hylla_card_ack` is how Hylla knows an agent saw an item (DL-439 item 6). It is
+open to a better mechanism, and it will change if MCP or Claude Code channels
+come to report it for us.
+
+`holder-not-bound` is the refusal of a write as the queue's holder, the `holds_by`
+of `board.queue`, from a serve not holding that name's lock:
+`hylla_assignment_set` written as the holder, `hylla_assignment_report` from a
+serve whose name means the holder, and every `hylla_settings_board_queue_set`.
+The person's yes needs no channel.
+
+A holder and a writer that aliases make one name refuse every queue tool as
+`declaration-invalid`, however the row or the alias landed, and a push says so.
+`hylla settings set` on either row is the way back.
+
+An alias touching the name the queue writes as, its `writes_as`, is refused when
+it is set. One can still come to stand: stored before the queue was declared, or
+by a `writes_as` declared later. A row whose assignee then means that name stays
+that assignee's. No line can reach it, and it fails no other session's write.
+`hylla_board_holes` shows it as `queue_name`, and `hylla_board_queue` shows that
+name as the row's assignee with no flag. Fix the assignee or the alias.
+
+## Stop lines
+
+When a write stops work its session is running, the queue tells that session:
+`Stop work on <title>: <why>. Assignment <id>. …`
+
+- It goes under the declared `released` trigger, in the same write as the stop.
+- It covers a row whose state means active and that was started or handed over:
+  its card left the eligible columns, was archived or deleted, or gained a blocker.
+  It also covers another writer putting such a row in a state that stops, finishes
+  or waits.
+- A replay sends nothing. A real new stop sends again.
+- It hands over nothing. `hylla_board_next` says what comes next. A line about next
+  work can land in the same write, and nothing orders the two.
+- It names only what the session may see. A card now private or deleted gets no
+  line: a line needs a card, and this one cannot be named. That session learns from
+  its next read, or from its next report being refused.
+- A row only waiting gets none: its session has not begun, and a late start is
+  refused.
+- A session that moves or archives its own row's card gets none for that row: it
+  made the stop. The move's author is what says so, and any other route still sends
+  a line.
+
+A column turning public or private is a settings write. It sends nothing and writes no
+row. The read shows the change at once.
+
+- A row a public column brings into sight, with no offer, gets its line at its assignee's
+  next event, or at its serve's next look: within `owed_check_seconds`.
+- A row told before its column went private keeps its offer, so it gets no second line.
+  `hylla_board_next` shows it, and only a read tells the session.
+
+## Owed work
+
+A channel serve hands its own session the work it is owed: as its channel starts,
+then every `owed_check_seconds` of `board.queue`. So a failed push or a row with no
+offer does not leave a session waiting, and a session need not ask.
+
+- It goes under the declared `owed_check` trigger, and its event names no node.
+  Leave that trigger out and a serve sends nothing.
+- It uses the rule every other event uses, so it sends no second line, nothing while
+  a hold stands, and nothing to the queue's own name.
+- A look with nothing owed reads the assignment rows and at most what those rows
+  point at, no whole board, and writes nothing.
+- A pinned serve, a serve with no channel and a board with no queue row do nothing.
+- A failure is logged to stderr and the serve goes on.
+- Only a live serve looks. A session that is gone gets its line when it next starts.
+
+A look does not recover a lost line. The line and its offer land in one write, so
+that row has an offer and a look tells it no more. Only the next session's replay
+covers it, as "Delivered until received" says.
+
+A look that hands work over makes a new version of its row. A report over the version read
+before it is refused as `drift`, and `hylla_board_next` gives the new one. A row already
+offered gets no look, except one passed over since, so this reaches a row that had no offer
+and a row told again.
+
+A look can land on work that just stopped. It reads the board, then writes, and its
+write anchors only the row it revises, since a look must not make a new version of a
+card. A card that moves away between the two, or a column that turns private, leaves
+an offer and a line on work that cannot be handed over.
+
+- `hylla_board_next` still tells the truth, and the next write touching that row
+  spends the offer.
+- If the card moves back first, no second line goes. `hylla_board_holes` shows the
+  row as `not_started` once `quiet_seconds` have passed.
+- `hylla_board_available` has the same limit.
+
+## Rows on a removed column
+
+A row on a deleted card is shown by the column the card last stood in. A column since
+removed proves nothing, because it may have been private. So `hylla_board_queue` and
+the `rows` of `hylla_board_holes` do not show that row, for a column that was public too.
+A card deleted from a column still private goes the same way.
+
+The queue's holder can still end such a row, and learns nothing of it:
+
+- `hidden_rows` in `hylla_board_holes` gives the queue's holder, on a serve holding that
+  name, one entry per unfinished row: `kind` (`card_gone_out_of_sight`), `close_handle`
+  and `observed_at`. It has no key, duty, assignee, note or title. Any other serve gets
+  an empty list and `hidden_rows_withheld: true`, so empty there never means none exist.
+- `hylla_assignment_set` with `close_handle`, `author` and a state that finishes the row
+  closes it. It takes no other argument, and refuses any other writer as
+  `holder-not-bound`. The row keeps everything else it holds.
+- The reply has only `state`, `version`, `author` and `at`.
+- The handle is the row's current version, a random id. Any write of the row changes it,
+  so a close over a stale handle changes nothing. Read `hylla_board_holes` again.
+- A handle naming nothing, a row in sight, a finished row or a row on a card still on the
+  board all get one refusal: `assignment-invalid`, with the same text. So does a stale one.
+- In `hylla_assignment_set`, the card's key does not reach this row. It gets the same
+  `card-not-found` as a key naming nothing, and a row id in `blocked_by` gets the same
+  `assignment-invalid`. Creating a card with a deleted key is still refused, because a
+  deleted key is never reused, so that write can tell the key was once used.
+- A close releases what waits on the row, as any finish does: its assignee hears by the
+  declared trigger. That row still counts it in `blocked_out_of_sight`, which counts each
+  blocker it cannot see, finished or not.
+- Its own assignee reads nothing of it either. `hylla_board_next` and
+  `hylla_board_available` leave it out, `hylla_assignment_report` refuses it as a row its
+  caller does not hold, and no line goes. The close above ends the duty without the key.
+  A row in a state its assignee began stays with that assignee, who holds its key already:
+  it can still read the row and report it finished.
+- A row on a deleted card whose last column it may still see stays as it was: it shows as
+  `card_gone`, and the card's key closes it.
+- Only the name is compared. A later public column declared under that name shows the row
+  again, and its key closes it. A later private one lists it in `hidden_rows`.
+
+## A row that cannot be read
+
+A row can fail to decode: a required field gone, or one written by another build. A delete
+and another session's push and look go on past it, and name it. A push says so in
+`queue_push_failed`, and the serve's log says so on a look. `hylla_assignment_report`,
+`hylla_assignment_set`, `hylla_board_next`, `hylla_board_available`, `hylla_board_queue` and
+`hylla_board_holes` refuse while it stands, and their refusal keeps the id for the log.
+
+The queue's holder repairs it:
+
+- `hylla_assignment_set` with `repair_row`, the row's id as it was named, `author` and a
+  state that finishes the row. It takes no other argument, and refuses any other writer
+  or serve as `holder-not-bound`.
+- It writes a new version of that row: finished, with only the card and duty its id names.
+  Its owner, assignee, rank, blockers, offer and scope are gone, since none could be read.
+- The old version stays as closed history, its bytes untouched.
+- A row only a newer build can read may be blanked by a repair: its old bytes stay closed,
+  and no tool restores them. This build cannot tell such a row from a broken one, so every
+  repair's reply says so in `repair_warning`.
+- The reply has only `state`, `version`, `author`, `at` and `repair_warning`, and
+  `queue_push_failed` if what waits on the row could not all be told. That repair stands.
+  If another row is bad, this names it, and the next write or look tells what was left out.
+- No one who held the row is told. Nothing left says who that was.
+- What waits on the row is released, as by any finish.
+- An id naming a row that reads, or naming nothing, gets one refusal with one text. So does
+  a row repaired already. The refusal says nothing more.
+- The row is an ordinary finished one from then on. A later write can put it back to work.
 
 ## Receipts
 
@@ -183,6 +332,9 @@ The item's details say "Not delivered yet", "Delivered, not yet received" or "Re
 - An item that was delivered but never acknowledged is offered again to the
   next session. Its first line then ends `(sent again: not yet acknowledged)`.
 - An acknowledged item is never offered again.
+- An alias declared under two running serves makes one session of them. A line the one has
+  delivered and no one has acknowledged goes to the other too, marked as sent again, until
+  the serve of the older name next marks that name and ends.
 
 Why not stop at `delivered`: Claude Code drops events from a channel it has
 not approved, and Hylla cannot see that. Stopping there would lose the item

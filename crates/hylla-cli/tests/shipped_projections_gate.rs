@@ -782,6 +782,7 @@ async fn prove(
             }
             Ok(answer)
                 if tool == "hylla_board_pending"
+                    || tool == "hylla_board_next"
                     || tool == "hylla_settings_board_channel_shape_get" =>
             {
                 if answer["error"]["data"]["hylla_error"] != "board-channel-off" {

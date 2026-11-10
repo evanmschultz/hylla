@@ -50,6 +50,15 @@ const ACTS_ONLY_WITH_A_CHANNEL: &[(&str, &str)] = &[(
      serve_board_channel_shape.rs proves on a channel serve that it asks and writes nothing first",
 )];
 
+/// Gated tools that ask only from one bound serve, so the sweep's plain serve
+/// sees them refused rather than asked, each with why and the test in this file
+/// that watches it ask.
+const ASKS_ONLY_FROM_A_BOUND_SERVE: &[(&str, &str, &str)] = &[(
+    "hylla_settings_board_queue_set",
+    "redeclaring the queue can change who holds and how a stop reads, so only its holder asks",
+    "the_queue_declaration_asks_only_from_its_bound_holder",
+)];
+
 /// The database files the oracle reads on every call; a root missing one
 /// fails the judge, so a check that never ran cannot pass.
 const JUDGED_FILES: [&str; 4] = ["settings.db", "work.db", "hylla.db", "audit.db"];
@@ -1195,8 +1204,12 @@ impl Serve {
     fn spawn(data_dir: &Path, cwd: &Path) -> Self {
         // No board channel: its liveness row is rewritten on a timer, which
         // no call made.
+        Self::spawn_with(data_dir, cwd, &["serve"])
+    }
+
+    fn spawn_with(data_dir: &Path, cwd: &Path, serve: &[&str]) -> Self {
         let mut child = settings_rows::hylla(data_dir)
-            .arg("serve")
+            .args(serve)
             .current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1579,6 +1592,7 @@ fn every_advertised_tool_that_changes_a_setting_waits_and_asking_touches_nothing
         .iter()
         .filter(|t| !acted.contains_key(**t))
         .filter(|t| !ACTS_ONLY_WITH_A_CHANNEL.iter().any(|(name, _)| name == *t))
+        .filter(|t| !ASKS_ONLY_FROM_A_BOUND_SERVE.iter().any(|(n, ..)| n == *t))
         .collect();
     assert!(
         unwitnessed.is_empty(),
@@ -1614,6 +1628,157 @@ fn every_advertised_tool_that_changes_a_setting_waits_and_asking_touches_nothing
             "{name} is exempt yet the serve does not advertise it"
         );
     }
+    // An exemption is only for a tool the sweep saw refused and a test elsewhere
+    // watches ask, so a witness cannot be dropped by listing its tool here.
+    for (name, why, asks_in) in ASKS_ONLY_FROM_A_BOUND_SERVE {
+        assert!(!why.trim().is_empty(), "{name} says why");
+        assert!(gated.contains(*name), "{name} is exempt yet asks nothing");
+        assert!(
+            !acted.contains_key(*name),
+            "{name} has a witness here, so it needs no exemption"
+        );
+        let seen: Vec<&Outcome> = outcomes.iter().filter(|o| o.tool == *name).collect();
+        assert!(
+            !seen.is_empty(),
+            "{name} is exempt yet the sweep never ran it"
+        );
+        for outcome in seen {
+            assert_eq!(
+                outcome.outcome, "refused, changed nothing",
+                "{name} is exempt yet a plain serve did not refuse it: {outcome:?}"
+            );
+        }
+        assert!(
+            include_str!("serve_settings_effects.rs").contains(&format!("fn {asks_in}()")),
+            "{name} names a test this file does not hold: {asks_in}"
+        );
+    }
+}
+
+/// The queue's declaration asks only from the serve bound as its holder. A plain
+/// serve is refused before anything is asked, directly and inside a request, with
+/// nothing changed. The holder's serve asks, the row stays until the person's yes,
+/// and that yes lands with no serve running at all, because it needs no channel.
+#[test]
+fn the_queue_declaration_asks_only_from_its_bound_holder() {
+    const TOOL: &str = "hylla_settings_board_queue_set";
+    const GET: &str = "hylla_settings_board_queue_get";
+    const ASKED_FOR: u64 = 3660;
+    let quiet = |response: &Value| {
+        response
+            .pointer("/result/structuredContent/queue/quiet_seconds")
+            .and_then(Value::as_u64)
+            .unwrap_or_else(|| panic!("no queue read: {response}"))
+    };
+    let (embed, _hits) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(500, Vec::new());
+    let (sink, _pushes) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
+    let root = root(&embed, &sink);
+    settings_rows::settings_set(&root.data, "board.channel", r#"{"poll_interval_ms":100}"#);
+    let shipped = hylla_settings::shipped_board_queue().expect("the shipped queue");
+    let mut declared = serde_json::to_value(&shipped).expect("the queue as JSON");
+    declared["quiet_seconds"] = json!(ASKED_FOR);
+
+    let mut plain = Serve::spawn(&root.data, &root.cwd);
+    let calls = vec![
+        Call::acting(TOOL, declared.clone()),
+        Call::acting(
+            "hylla_settings_request",
+            json!({"calls": [{"tool": TOOL, "arguments": declared.clone()}]}),
+        ),
+    ];
+    let mut answers = Vec::new();
+    let (violations, outcomes) = judge(&root.data, &calls, &[], &mut |tool, arguments| {
+        let answer = plain.call(tool, arguments);
+        answers.push(answer.clone());
+        answer
+    });
+    plain.finish();
+    assert_eq!(violations, Vec::new());
+    for (outcome, answer) in outcomes.iter().zip(&answers) {
+        assert_eq!(outcome.outcome, "refused, changed nothing", "{answer}");
+        assert_eq!(
+            answer.pointer("/error/data/hylla_error"),
+            Some(&json!("holder-not-bound")),
+            "{answer}"
+        );
+    }
+    assert_eq!(outcomes.len(), calls.len());
+
+    let mut holder =
+        Serve::spawn_with(&root.data, &root.cwd, &["serve", "--board-channel", "orch"]);
+    let asked = holder.call(TOOL, &declared);
+    assert!(
+        matches!(answer_of(&asked), Answer::Asked(_)),
+        "the holder asks: {asked}"
+    );
+    assert_eq!(
+        quiet(&holder.call(GET, &json!({}))),
+        u64::from(shipped.quiet_seconds),
+        "nothing changes before the person's yes"
+    );
+    holder.finish();
+
+    settings_approval::approve(&root.data, &asked);
+    let mut plain = Serve::spawn(&root.data, &root.cwd);
+    assert_eq!(quiet(&plain.call(GET, &json!({}))), ASKED_FOR);
+    plain.finish();
+}
+
+/// An alias landing while the holder's request waits passes, because the writer it
+/// collapses is not stored yet. The person's yes writes the asked rows as they are,
+/// so the queue tools then refuse, naming both names, rather than leave a holder no
+/// escalation can reach. Setting the row is the way back.
+#[test]
+fn a_yes_that_makes_the_holder_deaf_refuses_every_queue_read() {
+    const TOOL: &str = "hylla_settings_board_queue_set";
+    const HOLES: &str = "hylla_board_holes";
+    let (embed, _hits) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(500, Vec::new());
+    let (sink, _pushes) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
+    let root = root(&embed, &sink);
+    settings_rows::settings_set(&root.data, "board.channel", r#"{"poll_interval_ms":100}"#);
+    let shipped = hylla_settings::shipped_board_queue().expect("the shipped queue");
+    let mut declared = serde_json::to_value(&shipped).expect("the queue as JSON");
+    declared["writes_as"] = json!("q2");
+
+    let mut holder =
+        Serve::spawn_with(&root.data, &root.cwd, &["serve", "--board-channel", "orch"]);
+    let asked = holder.call(TOOL, &declared);
+    assert!(
+        matches!(answer_of(&asked), Answer::Asked(_)),
+        "the holder asks: {asked}"
+    );
+    holder.finish();
+
+    settings_rows::settings_set(
+        &root.data,
+        hylla_settings::BOARD_ALIASES_KEY,
+        r#"{"aliases":{"orchestrator":"orch","q2":"orch"}}"#,
+    );
+    settings_approval::approve(&root.data, &asked);
+
+    let mut plain = Serve::spawn(&root.data, &root.cwd);
+    let refused = plain.call(HOLES, &json!({}));
+    assert_eq!(
+        refused.pointer("/error/data/hylla_error"),
+        Some(&json!("declaration-invalid")),
+        "{refused}"
+    );
+    assert!(refused.to_string().contains("mean one name"), "{refused}");
+    plain.finish();
+
+    settings_rows::settings_set(
+        &root.data,
+        hylla_settings::BOARD_ALIASES_KEY,
+        r#"{"aliases":{"orchestrator":"orch"}}"#,
+    );
+    let mut plain = Serve::spawn(&root.data, &root.cwd);
+    let read = plain.call(HOLES, &json!({}));
+    assert!(read.get("error").is_none(), "the way back: {read}");
+    plain.finish();
 }
 
 /// Writes `sql` into the database `file` under `root` directly, as no call

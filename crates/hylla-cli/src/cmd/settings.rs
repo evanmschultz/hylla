@@ -18,14 +18,15 @@ use hylla_config::{
 };
 use hylla_settings::{
     ATTACHMENT_LIMITS_KEY, AssetOrigin, AttachmentLimits, BOARD_ALIASES_KEY,
-    BOARD_CHANNEL_SHAPE_KEY, BOARD_CHANNEL_SHAPE_KEY_PREFIX, BOARD_RECIPIENTS_KEY,
-    BOARD_SESSIONS_KEY, BoardAliases, BoardChannelShape, BoardRecipients, BoardSessions,
-    CorruptAsset, DENY_SET_PREFIX, LAGOM_POLICY_PREFIX, LSP_SESSION_BOUNDS_KEY,
+    BOARD_CHANNEL_SHAPE_KEY, BOARD_CHANNEL_SHAPE_KEY_PREFIX, BOARD_QUEUE_KEY, BOARD_RECIPIENTS_KEY,
+    BOARD_SESSIONS_KEY, BoardAliases, BoardChannelShape, BoardQueue, BoardRecipients,
+    BoardSessions, CorruptAsset, DENY_SET_PREFIX, LAGOM_POLICY_PREFIX, LSP_SESSION_BOUNDS_KEY,
     LSP_SESSION_POOL_KEY, LagomAsset, LspSessionBounds, LspSessionPoolPolicy, MODEL_SETTING_PREFIX,
     PHONE_LINK_KEY, PROVIDER_SETTING_PREFIX, PhoneLink, SettingsDb, ShippedDifference,
     VIEW_AND_TYPE, model_setting_key, provider_setting_key, shipped_attachment_limits,
-    shipped_board_aliases, shipped_board_channel_shape, shipped_board_recipients,
-    shipped_board_sessions, shipped_lsp_session_bounds, shipped_lsp_session_pool,
+    shipped_board_aliases, shipped_board_channel_shape, shipped_board_queue,
+    shipped_board_recipients, shipped_board_sessions, shipped_lsp_session_bounds,
+    shipped_lsp_session_pool,
 };
 use serde::Serialize;
 use serde_json::Value as Json;
@@ -51,13 +52,13 @@ pub enum SettingsAction {
     /// `weights`, `storage`, `storage.write`, `gdd`, `doc`, `search.vector`,
     /// `notify`, …), `lsp.session_bounds` and `lsp.session_pool` merge the
     /// given fields over the stored row; `board.attachment_limits`,
-    /// `board.recipients`, `board.aliases`, `board.sessions`, `phone_link`,
+    /// `board.recipients`, `board.aliases`, `board.sessions`, `board.queue`, `phone_link`,
     /// `concepts.analogy_policy`, `models.<algo>`,
     /// `providers.<id>`, `lagom.policy.<name>` and `deny_set.<name>` replace
     /// it whole.
     Set {
         /// A component row, `board.attachment_limits`, `board.recipients`,
-        /// `board.aliases`, `board.sessions`, `lsp.session_bounds`,
+        /// `board.aliases`, `board.sessions`, `board.queue`, `lsp.session_bounds`,
         /// `lsp.session_pool`, `phone_link`, `concepts.analogy_policy`,
         /// `models.<algo>`, `providers.<id>`, `lagom.policy.<name>` or
         /// `deny_set.<name>`.
@@ -450,7 +451,7 @@ fn classify(key: &str) -> anyhow::Result<RowKey<'_>> {
     let components: Vec<&str> = hylla_config::COMPONENTS.iter().map(|c| c.key).collect();
     bail!(
         "`{key}` is not a settings row; use one of {}, {ATTACHMENT_LIMITS_KEY}, \
-         {BOARD_RECIPIENTS_KEY}, {BOARD_ALIASES_KEY}, {BOARD_SESSIONS_KEY}, \
+         {BOARD_RECIPIENTS_KEY}, {BOARD_ALIASES_KEY}, {BOARD_SESSIONS_KEY}, {BOARD_QUEUE_KEY}, \
          {LSP_SESSION_BOUNDS_KEY}, {LSP_SESSION_POOL_KEY}, {PHONE_LINK_KEY}, \
          {CONCEPT_ANALOGY_POLICY_KEY}, models.<algo>, providers.<id>, \
          lagom.policy.<name> or deny_set.<name>; {BOARD_CHANNEL_SHAPE_KEY} and \
@@ -664,6 +665,13 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
                     changed,
                 });
             }
+            if key == BOARD_QUEUE_KEY {
+                let db = common::open_settings_db(env).await?;
+                let stored = set_board_queue(&db, &value)
+                    .await
+                    .with_context(|| format!("refused `{key}`; nothing was written"))?;
+                return Ok(SettingsReport::Set { key, stored });
+            }
             if key == BOARD_SESSIONS_KEY {
                 let db = common::open_settings_db(env).await?;
                 let stored = set_board_sessions(&db, &value)
@@ -715,6 +723,9 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
             if key == BOARD_ALIASES_KEY {
                 return Ok(SettingsReport::Get(get_board_aliases(env).await?));
             }
+            if key == BOARD_QUEUE_KEY {
+                return Ok(SettingsReport::Get(get_board_queue(env).await?));
+            }
             if key == BOARD_SESSIONS_KEY {
                 return Ok(SettingsReport::Get(get_board_sessions(env).await?));
             }
@@ -744,6 +755,7 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
             rows.push(get_board_aliases(env).await?);
             rows.push(get_board_sessions(env).await?);
             rows.extend(list_board_channel_shapes(env).await?);
+            rows.push(get_board_queue(env).await?);
             rows.push(get_concept_analogy_policy(env).await?);
             for row in [SessionRow::Bounds, SessionRow::Pool] {
                 rows.push(row.get(env).await?);
@@ -822,6 +834,17 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
                 }
                 let db = common::open_settings_db(env).await?;
                 db.board_aliases_set(&shipped_board_aliases()?)
+                    .await
+                    .with_context(|| format!("refused to reset `{key}`; nothing was written"))?;
+                return Ok(SettingsReport::ResetToShipped { id: key });
+            }
+            if key == BOARD_QUEUE_KEY {
+                if let Some(field) = field {
+                    bail!("`{key}` is replaced whole; reset takes no field, not `{field}`");
+                }
+                let db = common::open_settings_db(env).await?;
+                let value = serde_json::to_string(&shipped_board_queue()?)?;
+                set_board_queue(&db, &value)
                     .await
                     .with_context(|| format!("refused to reset `{key}`; nothing was written"))?;
                 return Ok(SettingsReport::ResetToShipped { id: key });
@@ -1472,6 +1495,48 @@ async fn reset_board_channel_shape(db: &SettingsDb, key: String) -> anyhow::Resu
     })
 }
 
+/// The queue accepts only a complete declaration that its own reader accepts.
+async fn set_board_queue(db: &SettingsDb, value: &str) -> anyhow::Result<Json> {
+    let queue: BoardQueue = serde_json::from_str(value).map_err(|e| invalid(BOARD_QUEUE_KEY, e))?;
+    queue.check()?;
+    queue.check_names(&db.board_names().await?)?;
+    db.setting_set(BOARD_QUEUE_KEY, &serde_json::to_value(&queue)?)
+        .await?;
+    let stored = db
+        .board_queue()
+        .await?
+        .context("the board queue is absent after it was saved")?;
+    Ok(serde_json::to_value(stored)?)
+}
+
+/// Missing declarations stay unset, never replaced with a shipped queue on read.
+async fn get_board_queue(env: &common::HostEnv) -> anyhow::Result<RowEntry> {
+    let db = common::settings_for_read(env).await?;
+    board_queue_row(db.board_queue().await?)
+}
+
+fn board_queue_row(queue: Option<BoardQueue>) -> anyhow::Result<RowEntry> {
+    let source = queue
+        .as_ref()
+        .map(|_| format!("settings:{BOARD_QUEUE_KEY}"));
+    let names = serde_json::to_value(shipped_board_queue()?)?;
+    let stored = queue.map(serde_json::to_value).transpose()?;
+    let fields = names
+        .as_object()
+        .context("the shipped board queue is not an object")?
+        .keys()
+        .map(|name| FieldEntry {
+            key: format!("{BOARD_QUEUE_KEY}.{name}"),
+            value: stored.as_ref().and_then(|row| row.get(name)).cloned(),
+            source: source.clone(),
+        })
+        .collect();
+    Ok(RowEntry {
+        key: BOARD_QUEUE_KEY.to_owned(),
+        fields,
+    })
+}
+
 /// Stores the whole phone link row through the same check the desktop's
 /// Pairing panel and MCP use: a missing field or a refused value writes
 /// nothing.
@@ -1687,6 +1752,70 @@ mod tests {
         assert!(special.contains("is a settings row"), "{special}");
         assert!(special.contains("does not support"), "{special}");
         assert!(!special.contains("use one of"), "{special}");
+    }
+
+    #[tokio::test]
+    async fn board_queue_set_validates_and_reset_value_restores_the_shipped_row() {
+        let db = SettingsDb::open_in_memory().await.expect("settings");
+        let absent = board_queue_row(db.board_queue().await.expect("read")).expect("row");
+        assert!(!absent.fields.is_empty());
+        assert!(
+            absent
+                .fields
+                .iter()
+                .all(|f| f.value.is_none() && f.source.is_none())
+        );
+        let shipped = shipped_board_queue().expect("seed");
+        let mut changed = shipped.clone();
+        changed.states[0].name = "custom_wait".into();
+        changed.triggers = vec![hylla_settings::QueueTrigger::Released];
+        changed.quiet_seconds += 1;
+        let value = serde_json::to_string(&changed).expect("JSON");
+        assert_eq!(
+            set_board_queue(&db, &value).await.expect("set"),
+            json!(changed)
+        );
+        let mut bad = json!(changed);
+        bad["quiet_seconds"] = json!(0);
+        assert!(set_board_queue(&db, &bad.to_string()).await.is_err());
+        assert_eq!(db.board_queue().await.expect("read"), Some(changed));
+        set_board_queue(&db, &serde_json::to_string(&shipped).expect("JSON"))
+            .await
+            .expect("restore shipped");
+        assert_eq!(db.board_queue().await.expect("read"), Some(shipped));
+        db.setting_set(BOARD_QUEUE_KEY, &json!({}))
+            .await
+            .expect("corrupt");
+        assert!(db.board_queue().await.is_err());
+    }
+
+    /// The person's own route refuses a holder and writer that aliases make one
+    /// name, the same as the agent's does, and the row stays as it was.
+    #[tokio::test]
+    async fn board_queue_set_refuses_a_holder_and_writer_aliases_make_one_name() {
+        let db = SettingsDb::open_in_memory().await.expect("settings");
+        db.seed_default_board_queue().await.expect("seed");
+        let before = db.board_queue().await.expect("read");
+        let shipped = shipped_board_queue().expect("seed");
+        let value = serde_json::to_string(&shipped).expect("JSON");
+        for (alias, to) in [("queue", "orch"), ("orch", "queue")] {
+            db.setting_set(
+                hylla_settings::BOARD_ALIASES_KEY,
+                &json!({"aliases": {alias: to}}),
+            )
+            .await
+            .expect("aliases");
+            let refused = set_board_queue(&db, &value).await.expect_err(alias);
+            assert!(refused.to_string().contains("mean one name"), "{refused}");
+            assert_eq!(db.board_queue().await.expect("read"), before, "{alias}");
+        }
+        db.setting_set(
+            hylla_settings::BOARD_ALIASES_KEY,
+            &json!({"aliases": {"b-old": "b-new"}}),
+        )
+        .await
+        .expect("aliases");
+        set_board_queue(&db, &value).await.expect("the control");
     }
 
     /// The review names only what changed, one field per line, so the reader never scans an

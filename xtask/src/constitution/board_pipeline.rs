@@ -81,6 +81,8 @@ struct Header {
     schema_version: u32,
     name: Option<String>,
     description: Option<String>,
+    #[serde(default)]
+    disable_model_invocation: bool,
     #[serde(rename = "type")]
     kind: String,
     applies_to: String,
@@ -419,6 +421,7 @@ fn prepare_inner(
             name: c.name.clone(),
             title: c.card.title.clone(),
             trigger: c.header.description.clone().unwrap_or_default(),
+            disable_model_invocation: c.header.disable_model_invocation,
             index: c.prose.clone(),
             requires: c
                 .header
