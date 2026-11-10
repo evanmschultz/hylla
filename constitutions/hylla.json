@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "6756385d0210e0fa87e5c8439d2f8d1eabb3448d6b9791e4f80a75c9fa1e9f88",
+  "digest": "d1023590b636bea9ac87dcdabe0b6627396a4d4431236d6ae7f37c5ac9ef5454",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -56,8 +56,8 @@
         {
           "id": "shared-ask-once-with-a-clear-decision",
           "title": "shared: ask once with a clear decision",
-          "body": "Check current rulings/state and search before an ask/create: mixed for top-level sessions, keyword for subagents. Use a short top-level Q card with unblock, choices, consequence, recommendation, reply form and detail link. More than two decisions use separately answerable questions on one card; use one batch where supported. Without the question tool, send questions to orch.\n\nRequired related children: developer-answer state and plan choices for conference/presentation. User-facing rename approval has its own home.\n\nSource: CLAUDE.md search/ask rules; card 208ad4b9 visibility workaround.",
-          "source": "card constitution-shared-asks-draft"
+          "body": "Check current rulings/state and search before an ask/create: mixed for top-level sessions, keyword for subagents. Use a short top-level Q card with unblock, choices, consequence, recommendation, reply form and detail link. More than two decisions use separately answerable questions on one card; use one batch where supported. Without the question tool, send questions to orch.\n\nEvery question to the developer explains itself in full. He must be able to answer from the question alone, with no other card open. In plain words, each question says: what the thing is (what it does or was for, who made it, when, how big); where it stands now (what is done elsewhere, what is not, what is broken); what each answer does (exactly what happens, what is lost or kept, what can be undone); the recommendation and why. Ask one thing per question; never ask about several items in one question: give each its own question, or explain each item on its own lines. A lane, branch, card, file or DL number is never enough on its own; say what it is. A short question is good only when it is still complete.\n\nRequired related children: developer-answer state and plan choices for conference/presentation. User-facing rename approval has its own home.\n\nSource: CLAUDE.md search/ask rules; card 208ad4b9 visibility workaround; developer, 2026-11-10 (every question explains itself in full).",
+          "source": "card constitution-shared-asks-draft; developer 2026-11-10"
         },
         {
           "id": "shared-never-silence-an-addressed-recipient",
