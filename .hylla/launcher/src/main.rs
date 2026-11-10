@@ -40,7 +40,7 @@ struct NewOpts {
     source: Option<PathBuf>,
     /// Copied once to the agent's records as declared-settings.json, which you edit from then
     /// on; must turn the sandbox on. Default: the role's file,
-    /// .hylla/launcher/roles/<role>.settings.json in the source.
+    /// `.hylla/launcher/roles/<role>.settings.json` in the source.
     #[arg(long)]
     settings: Option<PathBuf>,
     /// Claude Code's permission mode for the agent. Default: auto.
