@@ -840,6 +840,9 @@ What the code cannot say for itself:
   names match it, so a rename changes what runs with no error. `ci-job lint` holds the name to a
   WebKit project of
   `app/playwright.config.ts`.
+  That project also runs the settled-summary ledger spec (`settled-summary.spec.ts`), because the
+  ledger fails a spec file with no disposition and this is the only hosted browser run a lane's change
+  reaches before main. `ci-job lint` refuses a WebKit `testMatch` that does not name it.
   - Under `ci-job changed` with narrowed specs, the main line runs on two desktop-width
     projects: `webkit-1280x800` and `desktop-1280x800` (Chromium). It adds one file filter per
     listed spec, the settled-summary ledger spec included. Each project runs only the listed
