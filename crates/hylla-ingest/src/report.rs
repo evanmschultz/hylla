@@ -2064,7 +2064,7 @@ mod tests {
                 }],
             },
             unserved_languages: vec![UnservedLanguage {
-                language: "ruby".to_string(),
+                language: "typescript".to_string(),
                 files: 3,
             }],
             servers_without_ready_signal: vec![ServerWithoutReadySignal {

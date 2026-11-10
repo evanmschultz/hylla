@@ -3464,7 +3464,7 @@ mod tests {
             files_ingested: 4,
             unserved_languages: vec![
                 hylla_ingest::UnservedLanguage {
-                    language: "ruby".to_owned(),
+                    language: "go".to_owned(),
                     files: 3,
                 },
                 hylla_ingest::UnservedLanguage {
@@ -3476,7 +3476,7 @@ mod tests {
         };
         let out: IngestOutput = report.into();
         let json = serde_json::to_value(&out).expect("serialize");
-        assert_eq!(json["unserved_languages"][0]["language"], "ruby");
+        assert_eq!(json["unserved_languages"][0]["language"], "go");
         assert_eq!(json["unserved_languages"][0]["files"], 3);
         assert_eq!(json["unserved_languages"][1]["language"], "zig");
         assert_eq!(json["unserved_languages"][1]["files"], 1);
