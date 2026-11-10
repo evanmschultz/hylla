@@ -81,6 +81,7 @@ export const DEVSERVER_READS = {
     get: "/board_search_settings",
     field: "settings",
   },
+  hylla_board_columns: { get: "/board_columns" },
   hylla_kanban_board: { get: "/kanban_board" },
   hylla_model_settings_list: { get: "/model_settings" },
   hylla_provider_settings_list: { get: "/provider_settings" },

@@ -11,7 +11,7 @@ export const SETTINGS_ROUTES: Record<string, string> = {
   hylla_model_settings_list: "GET /model_settings",
   hylla_concept_analogy_policy_get: "GET /concept_analogy_policy",
   hylla_provider_settings_list: "GET /provider_settings",
-  hylla_kanban_board: "GET /kanban_board",
+  hylla_board_columns: "GET /board_columns",
 };
 
 /**

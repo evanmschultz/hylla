@@ -209,6 +209,9 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         settings_cmds::hylla_kanban_board_since("request"),
         settings_cmds::hylla_kanban_archived("request"),
         settings_cmds::hylla_board_sync_settings(),
+        // The declared columns alone, for the delivery policy's choices on
+        // the phone: no board read rides on opening that section.
+        settings_cmds::hylla_board_columns(),
         settings_cmds::hylla_board_search("request"),
         settings_cmds::hylla_board_search_retry(),
         settings_cmds::hylla_board_delivery_settings_get(),
@@ -1639,6 +1642,16 @@ mod tests {
             let r = p.call("hylla_board_sync_settings", json!({})).await;
             let d = seen(settings_cmds::hylla_board_sync_settings(st()).await);
             pairs.push(("hylla_board_sync_settings", r, d));
+            // The delivery policy's column choices: the phone reads the
+            // desktop's declared columns, the board's own, with no card order.
+            let r = p.call("hylla_board_columns", json!({})).await;
+            let d = seen(settings_cmds::hylla_board_columns(st()).await);
+            assert!(
+                matches!(&r, Ok(v) if v.as_array().is_some_and(|cols| !cols.is_empty()
+                    && cols.iter().all(|c| c["order"] == json!([])))),
+                "{r:?}"
+            );
+            pairs.push(("hylla_board_columns", r, d));
             // The phone's board search is the desktop's: one command, one answer,
             // and the same refusal naming the setting while embeddings are off.
             let words = json!({"query": "name", "states": ["active"]});

@@ -3,13 +3,14 @@
 //! Markdown, the finder, moves and archives, files from a card, a narrow
 //! window), `board-send.test.ts` (who a comment and a reply go to),
 //! `compose.test.ts` (a new card and a comment, each with a file),
-//! `links.test.ts` (links in card text, in the production bundle) and
+//! `links.test.ts` (links in card text, in the production bundle),
 //! `atpicker.test.ts` ("@" picks who a text goes to, `[[` one kind at a time,
-//! a card's own recipients changed after it is made) and `board-control.test.ts`
+//! a card's own recipients changed after it is made), `board-control.test.ts`
 //! (moves by key and by AppKit's mouse, pins, archives, the card's menu opened
-//! on the press). An
-//! orchestrator changes the board beside the person through `hylla serve` on
-//! the app's own data dir, with the app binary as the CLI.
+//! on the press) and `narrow-board.test.ts` (a window narrowed just after a
+//! wider one gave a sidebar back keeps the board open). An orchestrator changes
+//! the board beside the person through `hylla serve` on the app's own data
+//! dir, with the app binary as the CLI.
 //!
 //! WHY one app per spec, one after another: vitest runs spec files in
 //! parallel, and two specs driving one app's board and windows at once leave
@@ -28,7 +29,7 @@ use std::path::Path;
 use real_app::Writer;
 
 /// Each spec, and who besides the person writes on the board it reads.
-const SPECS: [(&str, Writer); 9] = [
+const SPECS: [(&str, Writer); 10] = [
     ("tests/real-app/board.test.ts", Writer::Orchestrator),
     ("tests/real-app/board-send.test.ts", Writer::Orchestrator),
     ("tests/real-app/compose.test.ts", Writer::None),
@@ -36,6 +37,7 @@ const SPECS: [(&str, Writer); 9] = [
     ("tests/real-app/atpicker.test.ts", Writer::Orchestrator),
     ("tests/real-app/board-control.test.ts", Writer::Orchestrator),
     ("tests/real-app/board-nesting.test.ts", Writer::Orchestrator),
+    ("tests/real-app/narrow-board.test.ts", Writer::None),
     (
         "tests/real-app/card-edited-question.test.ts",
         Writer::Orchestrator,
@@ -305,6 +307,18 @@ async fn real_app_links_pass_against_the_real_desktop() {
     real_app::run_specs_as(
         "real_app_links_pass_against_the_real_desktop",
         &["tests/real-app/links.test.ts"],
+        Writer::Orchestrator,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_column_approval_link_passes_against_the_real_desktop() {
+    real_app::run_case_as(
+        "real_app_column_approval_link_passes_against_the_real_desktop",
+        "tests/real-app/links.test.ts",
+        "links in card text on the real desktop app a column change note links to the approving answer",
         Writer::Orchestrator,
     )
     .await;

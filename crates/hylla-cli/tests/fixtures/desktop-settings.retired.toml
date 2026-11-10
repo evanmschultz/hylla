@@ -61,6 +61,10 @@ upstream_probe_ms = 15000
 [storage]
 db_path = "@ROOT@/corpus/hylla.db"
 
+[storage.admission]
+wait_ms = 5000
+retry_ms = 50
+
 [storage.write]
 busy_timeout_ms = 4000
 max_attempts = 6

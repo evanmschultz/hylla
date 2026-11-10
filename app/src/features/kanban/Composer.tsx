@@ -1841,7 +1841,7 @@ export function Composer({
   const box = useRef<HTMLTextAreaElement | null>(null);
   const phone = isPhoneBuild();
   // A keyboard shortcut is no use where there is no keyboard to press it on.
-  const shortcutHint = !phone;
+  const shortcutHint = !phone && heldWhy === undefined;
   const attachBox = useCallback(
     (el: HTMLTextAreaElement | null) => {
       box.current = el;

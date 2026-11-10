@@ -204,10 +204,9 @@ function nothingDeclared(): Record<string, Answer> {
       skip_states: ["archived"],
       skip_columns: [],
     }),
-    hylla_kanban_board: () => ({
-      columns: [{ name: "backlog", label: "Backlog" }],
-      cards: [],
-    }),
+    hylla_board_columns: () => [
+      { name: "backlog", label: "Backlog", position: 0, order: [] },
+    ],
     hylla_board_sessions_get: () => null,
     "plugin:webview|set_webview_zoom": () => null,
     // No font installed: the lookup refuses as `fonts.rs` does.

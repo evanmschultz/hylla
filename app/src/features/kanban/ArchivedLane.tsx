@@ -32,6 +32,7 @@ import {
 } from "./archivedPages";
 import { ColumnCount } from "./KanbanBoardView";
 import { refusalReason } from "./KanbanCardDetail";
+import { WrittenTime } from "./WrittenTime";
 
 function message(err: unknown): string {
   return refusalReason(err instanceof Error ? err.message : String(err));
@@ -199,6 +200,7 @@ export function ArchivedLane({
                 <span className="max-w-full truncate text-small">
                   by {card.author}
                 </span>
+                <WrittenTime at={card.sent_at} />
                 <Button
                   type="button"
                   variant="outline"

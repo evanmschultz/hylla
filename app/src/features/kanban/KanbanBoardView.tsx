@@ -58,6 +58,7 @@ import { type Box, ghostBox } from "./cardDrag";
 import { SubCardRow } from "./SubCardRow";
 import { unseenOn } from "./seen";
 import { type Dragging, type MoveCard, useCardMover } from "./useCardMover";
+import { WrittenTime } from "./WrittenTime";
 
 /** Opens a card's detail; the button is handed back so focus can return to it. */
 export type OpenCard = (cardId: string, opener: HTMLButtonElement) => void;
@@ -419,6 +420,7 @@ function BoardCard({
               </span>
             )}
             <CardAuthor id={authorId} author={card.author} />
+            <WrittenTime at={card.sent_at} />
             {counts.length > 0 && <ChildBubble counts={counts} />}
             {mover && (
               <span id={hintId} className="sr-only">

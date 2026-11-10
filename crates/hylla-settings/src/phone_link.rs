@@ -1129,6 +1129,7 @@ mod tests {
             "hylla_notice_read_sync_set",
             "hylla_board_delivery_settings_get",
             "hylla_board_delivery_settings_set",
+            "hylla_board_columns",
         ]
         .map(|c| before_this.remove(c));
         assert_eq!(
@@ -1139,7 +1140,7 @@ mod tests {
                 added,
                 sets.contains(&before_this),
             ),
-            (21, 21, true, [true; 4], true)
+            (21, 21, true, [true; 5], true)
         );
     }
 

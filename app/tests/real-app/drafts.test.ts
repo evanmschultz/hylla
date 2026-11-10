@@ -950,6 +950,256 @@ describe.skipIf(!declared)("drafts on the real desktop app", () => {
     }
   }, 240_000);
 
+  const ANSWER_BOX = '[data-testid="kanban-answer-form"] textarea';
+
+  async function openAnswer(kind: string) {
+    const key = `realapp-answer-${kind}-${stamp}`;
+    const card = (
+      workWrite("hylla_card_create", {
+        card_id: key,
+        author: ORCH,
+        column: "backlog",
+        title: `An answer ${kind} ${stamp}`,
+        body: "A question with a reply kept on the native desktop.",
+      }) as { node_id: string }
+    ).node_id;
+    const question = (
+      workWrite("hylla_question_ask", {
+        card_id: key,
+        author: ORCH,
+        title: "Which words should we keep?",
+        body: "Reply in the pinned answer box.",
+      }) as { node_id: string }
+    ).node_id;
+    await showBoard();
+    await wd.click(
+      await wd.until("the question card", () =>
+        wd.find(`[data-board-card-id="${card}"]`),
+      ),
+    );
+    const fold =
+      '[data-testid="kanban-answer-form"] [data-testid="composer-fold"]';
+    await wd.until("the answer fold", () => wd.find(fold));
+    if (
+      await wd.run<boolean>(
+        `return document.querySelector(arguments[0])?.getAttribute("aria-expanded") === "false";`,
+        fold,
+      )
+    )
+      await wd.click(await wd.until("the answer fold", () => wd.find(fold)));
+    await wd.until("the answer box", () => wd.find(ANSWER_BOX));
+    const words = `My answer ${kind} ${stamp}`;
+    await wd.type(
+      await wd.until("the answer box", () => wd.find(ANSWER_BOX)),
+      words,
+    );
+    await wd.until("the answer draft on the board", async () => {
+      const got = await wd.invoke("hylla_draft_get", {
+        request: { card_id: card, question_id: question },
+      });
+      return "ok" in got && (got.ok as { text?: string } | null)?.text === words
+        ? true
+        : null;
+    });
+    return { key, card, question, words };
+  }
+
+  async function deleteAnswerCard(card: string): Promise<void> {
+    const got = await wd.invoke("hylla_kanban_card", { cardId: card });
+    if (!("ok" in got)) throw new Error(JSON.stringify(got));
+    const c = (
+      got.ok as {
+        free_card: {
+          version: string;
+          questions: { id: string; answers: { id: string }[] }[];
+          comments: { id: string }[];
+          outcomes: { id: string }[];
+        };
+      }
+    ).free_card;
+    const deleted = await wd.invoke("hylla_card_delete", {
+      request: {
+        card_id: card,
+        card_version: c.version,
+        thread: [
+          ...c.questions.flatMap((q) => [q.id, ...q.answers.map((a) => a.id)]),
+          ...c.comments.map((x) => x.id),
+          ...c.outcomes.map((x) => x.id),
+        ],
+      },
+    });
+    expect(deleted).toHaveProperty("ok");
+  }
+
+  async function keepAnswerOpen(): Promise<void> {
+    await wd.until("the gone question", () =>
+      wd.find('[data-testid="kanban-card-gone-ask"]'),
+    );
+    expect(await text('[data-testid="kanban-card-gone-ask"]')).toContain(
+      "What you typed is kept here to copy.",
+    );
+    await clickWords(
+      '[data-testid="kanban-card-gone-ask"] button',
+      "Keep it open",
+    );
+    await wd.until("the gone question closed", async () =>
+      (await wd.find('[data-testid="kanban-card-gone-ask"]')) === null
+        ? true
+        : null,
+    );
+  }
+
+  const answerWords = () =>
+    wd.run<string | null>(
+      `return document.querySelector(arguments[0])?.value ?? null;`,
+      ANSWER_BOX,
+    );
+
+  it("holds a known-deleted answer, keeps its words readable, and never promises it can be sent", async () => {
+    const q = await openAnswer("deleted");
+    await deleteAnswerCard(q.card);
+    await keepAnswerOpen();
+    await wd.type(
+      await wd.until("the answer box", () => wd.find(ANSWER_BOX)),
+      " Still here.",
+    );
+    await wd.until("the answer knows its card was deleted", () =>
+      text('[data-testid="draft-card-gone"]'),
+    );
+    expect(await answerWords()).toBe(`${q.words} Still here.`);
+    const detail = await text('[data-testid="kanban-card-detail"]');
+    expect(detail).toContain("An archived card can still save a reply.");
+    expect(detail).toContain("A deleted card cannot. Your text stays here.");
+    expect(detail).not.toContain("You can still answer");
+    expect(
+      await wd.find('[data-testid="kanban-answer-form"] [data-composer-hint]'),
+    ).toBe(null);
+    expect(
+      await wd.run<string | null>(
+        `return document.querySelector('[data-testid="kanban-answer-form"] button[type="submit"]')?.getAttribute("aria-disabled") ?? null;`,
+      ),
+    ).toBe("true");
+    await clickWords(
+      '[data-testid="kanban-answer-form"] button[type="submit"]',
+    );
+    expect(await answerWords()).toBe(`${q.words} Still here.`);
+    expect(await wd.find('[data-testid="kanban-answer-sent"]')).toBe(null);
+    await settle('[data-testid="kanban-answer-form"]');
+    await shot("answer-deleted-held");
+    expect(await readable(ANSWER_BOX)).toBe("readable");
+    expect(await axe('[data-testid="kanban-card-detail"]')).toEqual([]);
+  }, 180_000);
+
+  it("saves an answer on an archived card once through real native IPC", async () => {
+    const q = await openAnswer("archived");
+    workWrite("hylla_card_archive", { card_key: q.key, author: ORCH });
+    await keepAnswerOpen();
+    await clickWords(
+      '[data-testid="kanban-answer-form"] button[type="submit"]',
+    );
+    await wd.until("the answer saved", () =>
+      wd.find('[data-testid="kanban-answer-sent"]'),
+    );
+    const read = await wd.invoke("hylla_kanban_card", { cardId: q.card });
+    expect(read).toHaveProperty("ok");
+    const card = (
+      read as {
+        ok: {
+          free_card: {
+            questions: { id: string; answers: { body: string }[] }[];
+          };
+        };
+      }
+    ).ok.free_card;
+    expect(
+      card.questions
+        .find((x) => x.id === q.question)
+        ?.answers.map((x) => x.body),
+    ).toEqual([q.words]);
+    await shot("answer-archived-saved");
+  }, 180_000);
+
+  it("keeps the answer after a real deleted-card refusal during Send", async () => {
+    const q = await openAnswer("underway");
+    // Tauri's invoke is read-only. Hold its real protocol request instead,
+    // and return the native response unchanged so the app handles the refusal.
+    await wd.run(`
+      const endpoint = window.__TAURI_INTERNALS__.convertFileSrc("hylla_card_answer", "ipc");
+      const original = window.fetch;
+      const gate = { entered: false, calls: 0, release: null, result: null, original };
+      const delivery = function(input, init) {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url !== endpoint) return original.call(this, input, init);
+        gate.calls++;
+        gate.entered = true;
+        return new Promise((resolve) => { gate.release = resolve; })
+          .then(() => original.call(this, input, init))
+          .then(async (response) => {
+            gate.result = response.headers.get("Tauri-Response") === "ok"
+              ? "accepted" : await response.clone().text();
+            return response;
+          });
+      };
+      window.fetch = delivery;
+      if (window.fetch !== delivery) throw new Error("The native delivery gate was not installed");
+      window.__answerDeliveryGate = gate;
+      return true;
+    `);
+    try {
+      await settle('[data-testid="kanban-answer-form"]');
+      await wd.until("Send reply ready", () =>
+        wd.run<boolean | null>(
+          `const button = document.querySelector('[data-testid="kanban-answer-form"] button[type="submit"]');
+         button?.scrollIntoView({ block: "nearest" });
+         return button && !button.disabled && button.getAttribute("aria-disabled") !== "true" ? true : null;`,
+        ),
+      );
+      expect(
+        await uncovered(
+          '[data-testid="kanban-answer-form"] button[type="submit"]',
+        ),
+      ).toBe("uncovered");
+      await clickWords(
+        '[data-testid="kanban-answer-form"] button[type="submit"]',
+      );
+      await wd.until("Send reached native delivery", () =>
+        wd.run<boolean | null>(
+          `return window.__answerDeliveryGate.entered || null;`,
+        ),
+      );
+      await deleteAnswerCard(q.card);
+      await wd.run(`window.__answerDeliveryGate.release(); return true;`);
+      const refusal = await wd.until("the real IPC refusal", () =>
+        wd.run<string | null>(`return window.__answerDeliveryGate.result;`),
+      );
+      expect(refusal).not.toBe("accepted");
+      expect(JSON.parse(refusal)).toBe(`no card "${q.card}" in work.db`);
+      await keepAnswerOpen();
+      await wd.until("the reply refusal on screen", () =>
+        wd.find('[data-testid="kanban-answer-form"] [data-tone="error"]'),
+      );
+      expect(
+        await text('[data-testid="kanban-answer-form"] [data-tone="error"]'),
+      ).toContain("Reply refused");
+      expect(await answerWords()).toBe(q.words);
+      expect(await wd.find('[data-testid="kanban-answer-sent"]')).toBe(null);
+      expect(
+        await wd.run<number>(`return window.__answerDeliveryGate.calls;`),
+      ).toBe(1);
+      await settle('[data-testid="kanban-answer-form"]');
+      await shot("answer-deleted-real-refusal");
+      expect(await readable(ANSWER_BOX)).toBe("readable");
+    } finally {
+      await wd.run(`
+        const gate = window.__answerDeliveryGate;
+        window.fetch = gate.original;
+        gate.release?.();
+        delete window.__answerDeliveryGate;
+        return true;
+      `);
+    }
+  }, 180_000);
+
   it("refuses a draft on an archived card in plain words, keeps the words, and saves them once unarchived", async () => {
     const key = `realapp-drafts-archived-${stamp}`;
     const card = (
