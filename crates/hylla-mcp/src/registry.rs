@@ -39,6 +39,10 @@ pub enum AuthorityClass {
     /// corpus-global concept-group projection, so it is snapshot-ceilinged like
     /// [`Self::R`] but its unit of scope is the corpus, not one artifact subtree.
     RProjection,
+    /// Complete artifact/branch history, not a point-in-time graph read.
+    /// Refuses every bound serve before storage because a snapshot ceiling
+    /// cannot grant complete history. Tool allow/deny gates still apply.
+    RHistory,
     /// OTHER authority domain — audit.db queries, skill listing, and the
     /// work.db card read. Not the corpus graph at all: pinned by
     /// workflow/agent/run id (audit), the spawn's skill set (skill_list), or the
@@ -170,6 +174,27 @@ pub const REGISTRY: &[ToolSpec] = &[
         planned: false,
     },
     ToolSpec {
+        wire_name: "hylla_node_history",
+        summary: "Complete committed history for one exact scoped node id, oldest first. Each row \
+                  includes its persisted UUID, window and full historical payload. No implicit cap. \
+                  Refuses bound serve authority because complete history cannot honor a point pin.",
+        category: ToolCategory::Read,
+        mutating: false,
+        authority: AuthorityClass::RHistory,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_snapshot_list",
+        summary: "Lists every persisted snapshot mapping for one artifact and branch, with each \
+                  row's optional release scheme, version, label, git hash and snapshot time. \
+                  Mapping-only rows remain visible without a time. Refuses a bound serve because \
+                  complete history cannot honour a single snapshot pin. No implicit limit.",
+        category: ToolCategory::Read,
+        mutating: false,
+        authority: AuthorityClass::RHistory,
+        planned: false,
+    },
+    ToolSpec {
         wire_name: "hylla_graph_nav",
         summary: "Returns the neighbourhood of a start node in one call: nodes AND the edges \
                   between them, out to max_hops. direction: out (default), in or both. \
@@ -266,6 +291,14 @@ pub const REGISTRY: &[ToolSpec] = &[
     ToolSpec {
         wire_name: "hylla_audit_query_run",
         summary: "Lists one run's ordered tool-call stream from audit.db.",
+        category: ToolCategory::Read,
+        mutating: false,
+        authority: AuthorityClass::O,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_audit_query_workflow_run",
+        summary: "Reads one workflow run's audit from audit.db: its recorded end-of-run report, or null before the run ends, and the agent runs it spawned, oldest first. limit bounds the agent runs; the reply names the limit applied and truncated reports a cut.",
         category: ToolCategory::Read,
         mutating: false,
         authority: AuthorityClass::O,
@@ -368,6 +401,22 @@ pub const REGISTRY: &[ToolSpec] = &[
     ToolSpec {
         wire_name: "hylla_settings_attachment_limits_get",
         summary: "Orch-only: reads the declared board attachment size limit; absent means every attach and read refuses.",
+        category: ToolCategory::Settings,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_settings_notice_read_sync_set",
+        summary: "Orch-only: declares notices.read_sync. When sync is true, opening an item clears its bubbles on all devices; false keeps reads per device. Waits for the person's approval.",
+        category: ToolCategory::Settings,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_settings_notice_read_sync_get",
+        summary: "Orch-only: reads the declared notices.read_sync preference; absence is explicit.",
         category: ToolCategory::Settings,
         mutating: false,
         authority: AuthorityClass::Sm,
@@ -936,7 +985,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     // the author is a free argument rather than a pin.
     ToolSpec {
         wire_name: "hylla_card_create",
-        summary: "Orch-only: posts a kanban card to a declared column, with a title, full text, optional refs to corpus nodes and work nodes, and an optional parent card. The text is Markdown, shown rendered. A column declared needs_human makes the card ask the developer: a question from its title and text, pushed like any question. to, e.g. [\"planner\"], sends the card to each named session over its board channel. links ties the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends), and on a new card whoever to names is on it; a card may link itself only once it is made, by the card_id hylla_card_get returns.",
+        summary: "Orch-only: posts a kanban card to a declared column, with a title, full text, optional refs to corpus nodes and work nodes, and an optional parent card. The text is Markdown, shown rendered. A column declared needs_human makes the card ask the developer: a question from its title and text, pushed like any question. to, e.g. [\"planner\"], sends the card to each named session over its board channel. Omitted or empty to notifies no one (no channel item, no push); the card is still on the board. A needs_human column still asks the developer. links ties the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends), and on a new card whoever to names is on it; a card may link itself only once it is made, by the card_id hylla_card_get returns.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -987,7 +1036,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_card_history",
-        summary: "Orch-only: a board card's stored versions, oldest first, with who wrote each and the write it was made at. A version whose column is private is left out whole, and withheld counts what this read left out. Privacy is the column's flag read now: a column made public later shows its old versions, and withheld 0 does not mean nothing private was ever written.",
+        summary: "Orch-only: a board card's stored versions, oldest first, with who wrote each and the write it was made at. A version whose column is private is left out whole, and withheld counts what this read left out. A version in a column the board no longer declares is withheld too. Privacy is the column's flag read now: a column made public later shows its old versions, and withheld 0 does not mean nothing private was ever written.",
         category: ToolCategory::Work,
         mutating: false,
         authority: AuthorityClass::Sm,
@@ -1042,6 +1091,14 @@ pub const REGISTRY: &[ToolSpec] = &[
         planned: false,
     },
     ToolSpec {
+        wire_name: "hylla_board_purge_archived",
+        summary: "Orch-only: plans or atomically closes archived board cards and their threads. Explicit keep_authors preserve current or historical card authors; optional keep_commenters preserve thread authors. keep_keys preserve named cards and every target reachable from kept or live cards. dry_run true returns selection and kept reasons without writes. Execution preserves temporal history and journals reversible attachment quarantine moves; it never unlinks file bytes. Retained-file reasons are reported for retry.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
         wire_name: "hylla_assignment_set",
         summary: "Orch-only: writes who answers for and who does one duty on a card, its place in the queue, its declared state and what must finish first. The row alone touches nothing of the card. If the write hands work over, it adds one addressed line, and that line raises the card in its column as any comment does. A new assignee must be a bound session, a person or a writer on the card, and any other name is refused; it is stored as its current name. A blocker still on the board that you cannot see stays, whatever you name; one no longer on the board clears when you leave it out, and the answer counts those. A write that names a stopping state makes the stop yours, so its assignee cannot clear it: an approval is such a hold, and only the queue's holds_by lifts it, by a later write, and any other writer is refused. A write as holds_by needs a serve started with --board-channel under that name, and any other serve is refused as holder-not-bound. A question blocker means only wait until answered: any answer ends that wait, approves nothing and lifts no hold. A duty on a card no longer on the board takes only a write that finishes it, by the card's key while you may see the column it last stood in. Where you may not, that key is refused as a key naming nothing, and the queue's holder closes the row by close_handle. A row that cannot be read stops the queue tools until the queue's holder repairs it by repair_row, which can blank a row only a newer build can read. A write over a version that is not the one there is refused as drift. Reassigning started work is your own explicit act: the old assignee's late report is refused and, when the queue declares the assigned event, a line tells them to stop, but nothing proves they stopped.",
         category: ToolCategory::Work,
@@ -1087,6 +1144,14 @@ pub const REGISTRY: &[ToolSpec] = &[
         category: ToolCategory::Work,
         mutating: false,
         authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_card_assignments",
+        summary: "Reads who holds each named card's duties, and writes nothing to the board. card_keys names the cards by key, at most work.limits.assignment_read_max_cards of them, and the answer keeps their order. Each card says assigned, no_assignment, not_found or unreadable: a card that does not exist and one you may not see both read as not_found. Each duty carries its assignment_id and version, duty, owner, assignee, state, rank, handover_generation, the blockers you can see with a count of those you cannot or that cannot be read, held_by, started_by and note; a field that may be empty is {\"value\": ...}, and {\"value\": null} when it is. A row that cannot be read names its assignment_id and says unknown for everything else, and the other cards still read. limit pages the cards: a cut is reported as truncated with next_cursor, which cursor takes with the same card_keys. Every page of one read sees the board as the first page did, with the same snapshot, but a card you can no longer see, or one deleted since, reads as not_found, and a blocker you can no longer see is counted, not named; a cursor that is malformed, or one from another card_keys list, is refused. A serve pinned to a card reads only that card.",
+        category: ToolCategory::Work,
+        mutating: false,
+        authority: AuthorityClass::O,
         planned: false,
     },
     ToolSpec {
@@ -1139,6 +1204,16 @@ pub const REGISTRY: &[ToolSpec] = &[
         summary: "Orch-only: answers the waiting gate of a suspended run and continues it from its durable state, in any process; returns the new status. Refuses a gate that is absent, already settled, or expired.",
         category: ToolCategory::Work,
         mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    // `Sm` though read-only: the event log holds every run's step payloads, so only the
+    // orchestrator's unpinned serve reads it.
+    ToolSpec {
+        wire_name: "hylla_workflow_status",
+        summary: "Orch-only, read-only: one page of a workflow run's event log after a cursor, with the run's state: running, completed, failed, cancelled, or suspended at an open human gate. Poll with the reply's next_after. limit bounds the page and truncated reports a cut. A run id with no logged start is refused.",
+        category: ToolCategory::Work,
+        mutating: false,
         authority: AuthorityClass::Sm,
         planned: false,
     },
@@ -1666,6 +1741,8 @@ mod tests {
             "hylla_settings_enrichment_claim_policy_get",
             "hylla_settings_attachment_limits_set",
             "hylla_settings_attachment_limits_get",
+            "hylla_settings_notice_read_sync_set",
+            "hylla_settings_notice_read_sync_get",
             "hylla_settings_board_sync_set",
             "hylla_settings_board_sync_get",
             "hylla_settings_board_sessions_set",
@@ -1730,6 +1807,7 @@ mod tests {
             "hylla_card_unarchive",
             "hylla_card_attach",
             "hylla_card_delete",
+            "hylla_board_purge_archived",
             "hylla_assignment_set",
             "hylla_board_holes",
             "hylla_board_queue",
@@ -1738,6 +1816,7 @@ mod tests {
             "hylla_question_answer",
             "hylla_workflow_run",
             "hylla_workflow_resume",
+            "hylla_workflow_status",
         ]
         .into_iter()
         .collect();
@@ -1827,10 +1906,12 @@ mod tests {
     /// the whole point of classifying BEFORE any enforcing handler lands.
     #[test]
     fn every_entry_has_the_expected_authority_class() {
-        use AuthorityClass::{C, O, P, R, RProjection, Sm, Wc, WgS, Wm};
+        use AuthorityClass::{C, O, P, R, RHistory, RProjection, Sm, Wc, WgS, Wm};
         let expected: &[(&str, AuthorityClass)] = &[
             ("hylla_search", R),
             ("hylla_node_full", R),
+            ("hylla_snapshot_list", RHistory),
+            ("hylla_node_history", RHistory),
             ("hylla_graph_nav", R),
             ("hylla_query", R),
             ("hylla_imports_find", R),
@@ -1841,6 +1922,7 @@ mod tests {
             ("hylla_audit_query_workflow", O),
             ("hylla_audit_query_agent", O),
             ("hylla_audit_query_run", O),
+            ("hylla_audit_query_workflow_run", O),
             ("hylla_settings_model_set", Sm),
             ("hylla_settings_model_get", Sm),
             ("hylla_settings_model_list", Sm),
@@ -1853,6 +1935,8 @@ mod tests {
             ("hylla_settings_enrichment_claim_policy_get", Sm),
             ("hylla_settings_attachment_limits_set", Sm),
             ("hylla_settings_attachment_limits_get", Sm),
+            ("hylla_settings_notice_read_sync_set", Sm),
+            ("hylla_settings_notice_read_sync_get", Sm),
             ("hylla_settings_board_sync_set", Sm),
             ("hylla_settings_board_sync_get", Sm),
             ("hylla_settings_board_sessions_set", Sm),
@@ -1906,6 +1990,7 @@ mod tests {
             ("hylla_card_ack_batch", Wc),
             ("hylla_board_pending", O),
             ("hylla_board_next", O),
+            ("hylla_card_assignments", O),
             ("hylla_board_available", Wc),
             ("hylla_assignment_report", Wc),
             ("hylla_board_get", Sm),
@@ -1932,12 +2017,14 @@ mod tests {
             ("hylla_card_unarchive", Sm),
             ("hylla_card_attach", Sm),
             ("hylla_card_delete", Sm),
+            ("hylla_board_purge_archived", Sm),
             ("hylla_question_ask", Sm),
             ("hylla_board_batch", Sm),
             ("hylla_card_batch", Wc),
             ("hylla_question_answer", Sm),
             ("hylla_workflow_run", Sm),
             ("hylla_workflow_resume", Sm),
+            ("hylla_workflow_status", Sm),
             ("hylla_enrichment_context", R),
             ("hylla_submit_summary", Wm),
             ("hylla_enrichment_ready", R),
@@ -2019,7 +2106,10 @@ mod tests {
             }
             if matches!(
                 spec.authority,
-                AuthorityClass::R | AuthorityClass::RProjection | AuthorityClass::O
+                AuthorityClass::R
+                    | AuthorityClass::RProjection
+                    | AuthorityClass::RHistory
+                    | AuthorityClass::O
             ) {
                 assert!(
                     !spec.mutating,

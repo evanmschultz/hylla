@@ -28,6 +28,7 @@
 //!   persisted in plaintext (HYLLA.md §12).
 
 mod apns_devices;
+mod archive_purge;
 mod artifact_profile;
 mod artifact_root;
 mod artifact_type;
@@ -41,12 +42,18 @@ mod board_embedding;
 mod board_names;
 mod board_queue;
 mod board_recipients;
+mod board_reply;
+pub use board_reply::{BOARD_REPLY_KEY, BoardReplySettings};
 mod board_search;
 pub use board_embedding::{BoardEmbeddingIdentity, BoardEmbeddingPublicationError};
 mod board_sessions;
 mod board_sync;
 mod change_set;
 mod command;
+mod command_def;
+pub use command_def::{
+    COMMAND_POLICY_KEY, CommandDefinition, CommandPolicy, shipped_command_policy,
+};
 mod composite;
 mod concept_analogy;
 mod db;
@@ -97,6 +104,9 @@ mod workbench;
 mod workflow;
 
 pub use apns_devices::{APNS_DEVICE_KEY_PREFIX, ApnsDevice, ApnsDeviceError, ApnsEnvironment};
+pub use archive_purge::{
+    ARCHIVE_PURGE_KEY, ArchiveKeepRule, ArchivePurgeDeclaration, shipped_archive_purge,
+};
 pub use artifact_profile::{ARTIFACT_PROMPT_PROFILE_KEY_PREFIX, artifact_prompt_profile_key};
 pub use artifact_type::{
     ArtifactType, ArtifactTypeError, ArtifactTypeSeed, shipped_artifact_types,
@@ -112,8 +122,9 @@ pub use board_claim::{
     hold_free_board_name,
 };
 pub use board_control::{
-    ArchivedLane, BOARD_ARCHIVED_LANE_KEY, BOARD_SUB_CARDS_KEY, BoardColourDecl, BoardTagDecl,
-    BoardTags, ESCALATION_ENTRY_LABEL, SubCards, shown_column,
+    ArchivedLane, BOARD_ARCHIVED_LANE_KEY, BOARD_SUB_CARDS_KEY, BoardColourDecl,
+    BoardColumnColourSeedReport, BoardTagDecl, BoardTags, ESCALATION_ENTRY_LABEL, SubCards,
+    shown_column,
 };
 pub use board_delivery::{
     BOARD_DELIVERY_KEY, BoardDeliverySettings, BoardDeliveryState, BoardDeliveryToken,
@@ -188,7 +199,10 @@ pub use lsp_session::{
 };
 pub use migrate::SCHEMA_VERSION;
 pub use node_type::{NODE_TYPE_KEY_PREFIX, node_type_key};
-pub use notices::{DeviceNotices, NOTICES_KEY, NoticeKind, Notices, shipped_notices};
+pub use notices::{
+    DeviceNotices, NOTICE_READ_SYNC_KEY, NOTICES_KEY, NoticeKind, NoticeReadSync, Notices,
+    shipped_notice_read_sync, shipped_notices,
+};
 pub use phone_link::{
     ANSWER_HEAD_BYTES, FullAppFollow, InvalidPhoneLink, PHONE_LINK_KEY, PhoneLink, PhoneLinkError,
     PhoneLinkTuning, RouteClaim, TailscaleLookup, VIEW_AND_TYPE, full_app_missing,
@@ -621,7 +635,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 65);
+        assert_eq!(v, 66);
 
         for table in [
             "settings",

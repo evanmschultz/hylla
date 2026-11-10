@@ -1,0 +1,4 @@
+{
+  "keep_rules": ["live", "linked", "mentioned", "child", "historical_author", "commenter", "preserved_keys"],
+  "private_columns": ["drafts"]
+}

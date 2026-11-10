@@ -2110,6 +2110,14 @@ impl IntoResponse for SettingsHttpError {
                     // A board search setting no search could honour, such as
                     // embeddings on with no model named: the caller's to fix.
                     | SettingsError::InvalidBoardSearch { .. }
+                    // A saved workflow command or command policy the caller
+                    // declared badly: the caller's to fix. The reason names
+                    // fields and positions, never a declared value.
+                    | SettingsError::InvalidCommandDefinition { .. }
+                    | SettingsError::InvalidCommandPolicy { .. }
+                    | SettingsError::InvalidDirectRoute { .. }
+                    | SettingsError::InvalidDirectRouteScope { .. }
+                    | SettingsError::InvalidProviderDeclaration { .. }
                     // A board column, colour, kind or label the caller named
                     // badly, or one the board does not declare: the refusal
                     // lists what it does declare, and the caller picks again.
@@ -2171,6 +2179,8 @@ impl IntoResponse for SettingsHttpError {
                     // A row this host needs is absent: the operator restores
                     // it; no request supplied or can supply it.
                     | SettingsError::Undeclared { .. }
+                    | SettingsError::MissingDirectRoute { .. }
+                    | SettingsError::DirectRouteDeclaration { .. }
                     // A stored row that does not read back as its declaration:
                     // the operator repairs or resets the row.
                     | SettingsError::UnreadableDeclaration { .. }

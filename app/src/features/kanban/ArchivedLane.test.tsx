@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import type { KanbanArchivedPage, KanbanFreeCard } from "@/lib/hylla";
+import { RemoteNotConnected } from "@/mobile/ipc/routes";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   cleanup,
@@ -11,7 +12,6 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { RemoteNotConnected } from "@/mobile/ipc/routes";
 import { ArchivedLane } from "./ArchivedLane";
 import { type Answer, desktop } from "./desktop.test-support";
 

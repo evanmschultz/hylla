@@ -136,6 +136,26 @@ async fn settings(world: &World) -> hylla_settings::SettingsDb {
     .expect("open settings.db")
 }
 
+/// Declares Rust as needing no server in `world`'s own `settings.db`, so its
+/// ingests start no rust-analyzer. For a test that reads no `calls` edge:
+/// pieces, `contains` edges and locators come from the structural parse.
+///
+/// Seeded first, so the ingest's own seeding finds both keys recorded and
+/// keeps the removal and the edit.
+async fn declare_rust_serverless(world: &World) {
+    let db = settings(world).await;
+    db.seed_default_ingest_declarations()
+        .await
+        .expect("the shipped ingest declarations");
+    assert!(
+        db.lsp_remove("rust").await.expect("remove the rust server"),
+        "the shipped seed declares a rust server"
+    );
+    db.unit_language_set_requires_server("rust", false)
+        .await
+        .expect("declare rust serverless");
+}
+
 /// The environment an ingest of `world` reads: its data root and nothing else.
 fn env_of(world: &World) -> hylla_cli::cmd::common::HostEnv {
     hylla_cli::cmd::common::HostEnv::with_data_dir(
@@ -412,6 +432,8 @@ async fn chunk_ids_stable_under_sibling_insert() {
     let world = world(CAP_TOKENS, SPLIT_CHARS);
     let artifact = "github.com/hylla-io/split-sibling-insert";
     let unit = format!("{artifact}@main/lib.rs/wide");
+    // Reads no code edges, so its Rust needs no server.
+    declare_rust_serverless(&world).await;
     ingest(&world, artifact).await.expect("first ingest");
 
     let before_nodes = open_nodes(&corpus(&world), artifact);
@@ -459,6 +481,8 @@ async fn a_per_ingest_size_decides_the_pieces_and_the_global_declaration_does_no
     const PER_INGEST: usize = 60;
     let world = world(CAP_TOKENS, GLOBAL);
     let artifact = "github.com/hylla-io/split-per-ingest";
+    // Reads no code edges, so its Rust needs no server.
+    declare_rust_serverless(&world).await;
     ingest_declaring(&world, artifact, IngestMode::Embeddings, Some(PER_INGEST))
         .await
         .expect("a per-ingest size must publish");
@@ -765,6 +789,9 @@ async fn a_split_unit_calling_itself_lands_a_calls_edge_on_its_own_head() {
 async fn every_contains_span_opens_inside_the_parent_it_hangs_from() {
     let world = nested_world();
     let artifact = "github.com/hylla-io/split-spans";
+    // Reads only `contains` edges, which the structural parse makes, so its
+    // Rust needs no server.
+    declare_rust_serverless(&world).await;
     ingest(&world, artifact).await.expect("ingest");
 
     let conn = corpus(&world);
@@ -820,6 +847,8 @@ async fn every_contains_span_opens_inside_the_parent_it_hangs_from() {
 async fn each_piece_opens_and_closes_where_its_own_bytes_do() {
     let world = nested_world();
     let artifact = "github.com/hylla-io/split-locators";
+    // Reads no code edges, so its Rust needs no server.
+    declare_rust_serverless(&world).await;
     ingest(&world, artifact).await.expect("ingest");
 
     let conn = corpus(&world);

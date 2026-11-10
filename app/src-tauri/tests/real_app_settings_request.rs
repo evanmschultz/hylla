@@ -24,8 +24,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use real_app::{wdio_bin, RealApp, Reaped, SHOT_DIR_ENV};
-use serde_json::{json, Value};
+use real_app::{RealApp, Reaped, SHOT_DIR_ENV, wdio_bin};
+use serde_json::{Value, json};
 
 const TEST: &str = "real_app_settings_request_approved_after_a_relaunch_applies_once";
 
@@ -269,6 +269,9 @@ async fn quit(app: RealApp) -> Reaped {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens the real app: set HYLLA_REALAPP_BIN, run with --run-ignored only"]
 async fn real_app_settings_request_approved_after_a_relaunch_applies_once() {
+    let _workspace = real_app::WorkspaceGuard::begin(
+        "real_app_settings_request_approved_after_a_relaunch_applies_once",
+    );
     let bin = wdio_bin(TEST);
     let data = tempfile::tempdir().expect("data dir");
     let shots = std::env::var(SHOT_DIR_ENV).ok().map(PathBuf::from);

@@ -210,6 +210,7 @@ async fn asks_and_cancels_logging(
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_the_menus_quit_asks_first() {
+    let _workspace = real_app::WorkspaceGuard::begin("real_app_the_menus_quit_asks_first");
     asks_and_cancels(
         "real_app_the_menus_quit_asks_first",
         serde_json::json!({ "kind": "quit_menu_item" }),
@@ -220,6 +221,7 @@ async fn real_app_the_menus_quit_asks_first() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_the_docks_quit_asks_first() {
+    let _workspace = real_app::WorkspaceGuard::begin("real_app_the_docks_quit_asks_first");
     asks_and_cancels(
         "real_app_the_docks_quit_asks_first",
         serde_json::json!({ "kind": "quit_apple_event" }),
@@ -235,6 +237,9 @@ async fn real_app_the_docks_quit_asks_first() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_shutting_down_restarting_or_logging_out_asks_first() {
+    let _workspace = real_app::WorkspaceGuard::begin(
+        "real_app_shutting_down_restarting_or_logging_out_asks_first",
+    );
     for (code, reason, first) in [
         ("shut", "Shutdown", "Shutting down ends your terminals."),
         ("rsdn", "Shutdown", "Shutting down ends your terminals."),
@@ -256,6 +261,7 @@ async fn real_app_shutting_down_restarting_or_logging_out_asks_first() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_closing_the_window_asks_first() {
+    let _workspace = real_app::WorkspaceGuard::begin("real_app_closing_the_window_asks_first");
     asks_and_cancels(
         "real_app_closing_the_window_asks_first",
         serde_json::json!({ "kind": "close_window" }),
@@ -286,6 +292,8 @@ fn window<'a>(state: &'a serde_json::Value, label: &str) -> (usize, &'a serde_js
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_a_quit_brings_a_minimised_window_back_to_ask() {
+    let _workspace =
+        real_app::WorkspaceGuard::begin("real_app_a_quit_brings_a_minimised_window_back_to_ask");
     let what = "real_app_a_quit_brings_a_minimised_window_back_to_ask";
     let bin = real_app::wdio_bin(what);
     let data = short_dir("qm");
@@ -377,6 +385,8 @@ async fn main_frame(app: &RealApp, report: &Path) -> serde_json::Value {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_a_quit_from_a_minimised_window_keeps_its_frame() {
+    let _workspace =
+        real_app::WorkspaceGuard::begin("real_app_a_quit_from_a_minimised_window_keeps_its_frame");
     let what = "real_app_a_quit_from_a_minimised_window_keeps_its_frame";
     let bin = real_app::wdio_bin(what);
     let data = short_dir("qf");
@@ -497,6 +507,8 @@ async fn real_app_a_quit_from_a_minimised_window_keeps_its_frame() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_cmd_q_asks_and_quit_keeps_the_shells() {
+    let _workspace =
+        real_app::WorkspaceGuard::begin("real_app_cmd_q_asks_and_quit_keeps_the_shells");
     let what = "real_app_cmd_q_asks_and_quit_keeps_the_shells";
     let bin = real_app::wdio_bin(what);
     let data = short_dir("qq");
@@ -650,6 +662,8 @@ fn panel_pressed(view: &str) -> String {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_quit_keeps_a_sidebar_choice_before_its_debounce() {
+    let _workspace =
+        real_app::WorkspaceGuard::begin("real_app_quit_keeps_a_sidebar_choice_before_its_debounce");
     let bin = real_app::wdio_bin("real_app_quit_keeps_a_sidebar_choice_before_its_debounce");
     let data = short_dir("layout-quit");
     let home = short_dir("layout-home");

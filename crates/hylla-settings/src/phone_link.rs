@@ -1125,6 +1125,8 @@ mod tests {
         let distinct: BTreeSet<&BTreeSet<String>> = sets.iter().collect();
         let mut before_this = shipped.clone();
         let added = [
+            "hylla_notice_read_sync_get",
+            "hylla_notice_read_sync_set",
             "hylla_board_delivery_settings_get",
             "hylla_board_delivery_settings_set",
             "hylla_board_columns",
@@ -1138,7 +1140,7 @@ mod tests {
                 added,
                 sets.contains(&before_this),
             ),
-            (21, 21, true, [true; 3], true)
+            (21, 21, true, [true; 5], true)
         );
     }
 
@@ -1326,6 +1328,54 @@ mod tests {
                 FullAppFollow::Current
             );
         }
+    }
+
+    #[tokio::test]
+    async fn an_unstamped_draft_enabled_whole_app_list_gains_read_sync_commands() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let predecessor = earlier_full_app_lists().pop().expect("the predecessor");
+        for command in ["hylla_draft_get", "hylla_draft_save", "hylla_draft_clear"] {
+            assert!(predecessor.iter().any(|held| held == command));
+        }
+        let saved = PhoneLink {
+            commands: predecessor,
+            ..on("100.64.0.1:4960")
+        };
+        db.setting_set(PHONE_LINK_KEY, &serde_json::to_value(&saved).expect("json"))
+            .await
+            .expect("write without a whole-app stamp");
+        let recorded = db
+            .conn()
+            .with_conn(|conn| {
+                let tx = begin_migration_tx(conn)?;
+                let recorded = seed_record(&tx, FULL_APP_SEED_SET, FULL_APP_SEED_KEY)?;
+                commit_migration_tx(tx)?;
+                Ok::<_, SettingsError>(recorded)
+            })
+            .await
+            .expect("read stamp");
+        assert_eq!(recorded, None);
+
+        assert_eq!(
+            db.phone_link_follow_full_app().await.expect("follow"),
+            FullAppFollow::Updated {
+                added: vec![
+                    "hylla_notice_read_sync_get".to_owned(),
+                    "hylla_notice_read_sync_set".to_owned(),
+                ]
+            }
+        );
+        assert_eq!(
+            db.phone_link().await.expect("read"),
+            Some(PhoneLink {
+                commands: shipped_full_app_commands().expect("list"),
+                ..saved
+            })
+        );
+        assert_eq!(
+            db.phone_link_follow_full_app().await.expect("again"),
+            FullAppFollow::Current
+        );
     }
 
     /// A list the user wrote is kept byte for byte and what it leaves out is

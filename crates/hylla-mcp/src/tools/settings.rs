@@ -6,11 +6,12 @@
 //! - `hylla_settings_attachment_limits_{set,get}`: board attachment size limits.
 //! - `hylla_settings_board_sync_{set,get}`: open-board refresh rules.
 //! - `hylla_settings_board_sessions_{set,get}`: session recipient-picker lifetime.
+//! - `hylla_settings_notice_read_sync_{set,get}`: cross-device unread state.
 //! - `hylla_settings_board_queue_{set,get}`: board work-queue rules.
 //! - `hylla_settings_concept_analogy_policy_get`: concept-link thresholds and budget;
 //!   read-only here because writes require approval.
 //!
-//! All 17 tools use [`crate::registry::AuthorityClass::Sm`]. Unlike WgS writes,
+//! All tools use [`crate::registry::AuthorityClass::Sm`]. Unlike WgS writes,
 //! which require a bound session identity, Sm reads AND writes refuse a bound
 //! authority binding at the shared [`rmcp::ServerHandler::call_tool`] dispatch
 //! seam, before wire parameters are deserialized. Only the orchestrator's own
@@ -610,6 +611,28 @@ pub struct BoardSyncSetOutput {
 #[serde(deny_unknown_fields)]
 pub struct BoardSyncGetParams {}
 
+/// Whether opening an item clears its bubbles on every device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NoticeReadSyncDto {
+    pub sync: bool,
+}
+
+#[derive(Debug, Serialize, JsonSchema, PartialEq)]
+pub struct NoticeReadSyncGetOutput {
+    pub found: bool,
+    pub preference: Option<NoticeReadSyncDto>,
+}
+
+#[derive(Debug, Serialize, JsonSchema, PartialEq)]
+pub struct NoticeReadSyncSetOutput {
+    pub preference: NoticeReadSyncDto,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NoticeReadSyncGetParams {}
+
 fn board_sync_dto(s: hylla_settings::BoardSync) -> BoardSyncDto {
     BoardSyncDto {
         mark_poll_ms: s.mark_poll_ms.get(),
@@ -944,6 +967,39 @@ impl HyllaServer {
         self.scope()
             .check_tool("hylla_settings_attachment_limits_get")?;
         self.run_attachment_limits_get()
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Changes user-read sync through the settings approval gate.
+    #[tool(
+        name = "hylla_settings_notice_read_sync_set",
+        description = "Orch-only: declares notices.read_sync. When sync is true, opening an item clears its bubbles on all devices; false keeps reads per device. Waits for the person's approval."
+    )]
+    async fn hylla_settings_notice_read_sync_set_tool(
+        &self,
+        Parameters(params): Parameters<NoticeReadSyncDto>,
+    ) -> Result<Json<NoticeReadSyncSetOutput>, rmcp::ErrorData> {
+        self.scope()
+            .check_tool("hylla_settings_notice_read_sync_set")?;
+        self.run_notice_read_sync_set(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    #[tool(
+        name = "hylla_settings_notice_read_sync_get",
+        description = "Orch-only: reads the declared notices.read_sync preference; absence is explicit."
+    )]
+    async fn hylla_settings_notice_read_sync_get_tool(
+        &self,
+        Parameters(_params): Parameters<NoticeReadSyncGetParams>,
+    ) -> Result<Json<NoticeReadSyncGetOutput>, rmcp::ErrorData> {
+        self.scope()
+            .check_tool("hylla_settings_notice_read_sync_get")?;
+        self.run_notice_read_sync_get()
             .await
             .map(Json)
             .map_err(rmcp::ErrorData::from)
@@ -1294,6 +1350,38 @@ impl HyllaServer {
         })?;
         Ok(BoardSyncSetOutput {
             sync: board_sync_dto(stored),
+        })
+    }
+
+    async fn run_notice_read_sync_get(
+        &self,
+    ) -> Result<NoticeReadSyncGetOutput, SettingsModelToolError> {
+        let preference = self
+            .settings_db()?
+            .notice_read_sync()
+            .await?
+            .map(|value| NoticeReadSyncDto { sync: value.sync });
+        Ok(NoticeReadSyncGetOutput {
+            found: preference.is_some(),
+            preference,
+        })
+    }
+
+    async fn run_notice_read_sync_set(
+        &self,
+        params: NoticeReadSyncDto,
+    ) -> Result<NoticeReadSyncSetOutput, SettingsModelToolError> {
+        let db = self.settings_db()?;
+        db.notice_read_sync_set(&hylla_settings::NoticeReadSync { sync: params.sync })
+            .await?;
+        let stored = db.notice_read_sync().await?.ok_or_else(|| {
+            hylla_settings::SettingsError::CorruptRow(format!(
+                "settings `{}` absent after a successful write",
+                hylla_settings::NOTICE_READ_SYNC_KEY
+            ))
+        })?;
+        Ok(NoticeReadSyncSetOutput {
+            preference: NoticeReadSyncDto { sync: stored.sync },
         })
     }
 
@@ -2305,6 +2393,52 @@ mod tests {
         ] {
             assert!(
                 tools.iter().any(|t| t.name.as_ref() == name),
+                "{name} is served"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn notice_read_sync_round_trips_through_real_settings() {
+        let server = orch_server().await;
+        let db = server.settings_db().expect("settings");
+        assert_eq!(
+            server.run_notice_read_sync_get().await.expect("absent"),
+            NoticeReadSyncGetOutput {
+                found: false,
+                preference: None
+            }
+        );
+        let output = server
+            .run_notice_read_sync_set(NoticeReadSyncDto { sync: false })
+            .await
+            .expect("set");
+        assert!(!output.preference.sync);
+        assert_eq!(
+            db.notice_read_sync().await.expect("stored"),
+            Some(hylla_settings::NoticeReadSync { sync: false })
+        );
+        assert_eq!(
+            server.run_notice_read_sync_get().await.expect("get"),
+            NoticeReadSyncGetOutput {
+                found: true,
+                preference: Some(NoticeReadSyncDto { sync: false })
+            }
+        );
+        for malformed in [
+            serde_json::json!({}),
+            serde_json::json!({"sync": "yes"}),
+            serde_json::json!({"sync": true, "extra": 1}),
+        ] {
+            assert!(serde_json::from_value::<NoticeReadSyncDto>(malformed).is_err());
+        }
+        let tools = HyllaServer::combined_tool_router().list_all();
+        for name in [
+            "hylla_settings_notice_read_sync_set",
+            "hylla_settings_notice_read_sync_get",
+        ] {
+            assert!(
+                tools.iter().any(|tool| tool.name.as_ref() == name),
                 "{name} is served"
             );
         }
