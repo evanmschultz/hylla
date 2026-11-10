@@ -1,6 +1,6 @@
 import type { Page, TestInfo } from "@playwright/test";
-import { BACKEND_ADDR, BACKEND_URL } from "./backend";
-import { clearCardDrafts } from "./board-drafts";
+import { BACKEND_ADDR } from "./backend";
+import { ownedLongCard } from "./owned-long-card";
 import { openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import { framePhoneShell } from "./fake-keyboard";
@@ -24,9 +24,8 @@ import { installTauriShellBridge } from "./tauri-shell-bridge";
  * Those are seen on the simulator; this is the gate that keeps the page from
  * refusing them.
  *
- * SEED CONTRACT — `fixtures/e2e-seed-board.json` writes one card per viewport
- * size keyed `e2e-long-<device>-<width>x<height>`. This spec only reads it and
- * never answers, so every engine at that size, and a retry, finds it as seeded.
+ * The card-copy case owns its long-question card so its pasted draft cannot
+ * collide with another case. It never sends an answer.
  */
 
 const KANBAN_URL = "/kanban.html";
@@ -38,22 +37,7 @@ interface FreeCard {
 }
 
 async function longCard(page: Page, testInfo: TestInfo): Promise<FreeCard> {
-  const viewport = testInfo.project.use.viewport;
-  if (viewport == null) throw new Error("the project declares no viewport");
-  const size = `${viewport.width}x${viewport.height}`;
-  const res = await page.request.get(`${BACKEND_URL}/kanban_board`);
-  expect(res.ok(), `GET /kanban_board → ${res.status()}`).toBe(true);
-  const board = (await res.json()) as { free_cards: FreeCard[] };
-  const card = board.free_cards.find(
-    (c) => c.id.includes("/e2e-long-") && c.id.endsWith(`-${size}`),
-  );
-  if (card === undefined)
-    throw new Error(
-      `no long card seeded for ${size}; the devserver runs without --seed-board`,
-    );
-  // A draft outlives its test: the box starts empty only once it is cleared.
-  await clearCardDrafts(page.request, card.id);
-  return card;
+  return ownedLongCard(page, testInfo, "select-copy", "card-copy");
 }
 
 /** Loaded as the phone entry loads them; Vite serves the modules as source. */
@@ -132,7 +116,13 @@ function survey(page: Page, rootSelector: string): Promise<Survey> {
       if (!el.checkVisibility({ visibilityProperty: true })) continue;
       const said = `<${el.tagName.toLowerCase()}> ${text.slice(0, 40)}`;
       if (el.closest(FIELD) !== null) continue;
-      if (el.closest(CONTROL) !== null) {
+      const control = el.closest(CONTROL);
+      // The title is both readable text and the header's one toggle.
+      const titleToggle =
+        control?.matches("button[data-card-head-toggle]") === true &&
+        control.parentElement?.matches('h2[data-slot="card-title"]') === true &&
+        control.closest('[data-testid="kanban-card-detail"]') !== null;
+      if (control !== null && !titleToggle) {
         out.controls++;
         if (effective(el) !== "none") out.selectableControls.push(said);
         continue;
@@ -276,7 +266,18 @@ test.describe("phone: text selects and copies (live devserver)", () => {
     expect(after.readable).toBeGreaterThan(8);
     expect(after.unselectable, "every read text selects").toEqual([]);
     expect(after.controls, "the card shows controls").toBeGreaterThan(3);
-    expect(after.selectableControls, "no control's label selects").toEqual([]);
+    expect(
+      after.selectableControls,
+      "other control labels do not select",
+    ).toEqual([]);
+    const titleToggle = detail.locator(
+      'h2[data-slot="card-title"] > button[data-card-head-toggle]',
+    );
+    await expect(titleToggle).toHaveCount(1);
+    expect(
+      await titleToggle.evaluate((el) => getComputedStyle(el).webkitUserSelect),
+      "the title toggle is selectable text",
+    ).toBe("text");
     expect(after.fields).toBeGreaterThan(0);
     expect(after.deadFields, "every field takes a selection").toEqual([]);
 

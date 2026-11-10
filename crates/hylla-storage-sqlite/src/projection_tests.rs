@@ -221,7 +221,8 @@ async fn repeated_summary_latest_working_close_does_not_retire_geometry() {
             scope: scope.clone(), nodes: vec![], edges: vec![], evict_file_paths: vec![],
         }).await;
         request.retained_summary_invalidations.push(hylla_storage::RetainedSummaryInvalidation {
-            node_id: prior.core.id.clone(), expected_version_start: prior.version.version_start,
+            node_id: prior.core.id.clone(), expected_uuid: open_row_uuid(&s, &prior).await,
+            expected_version_start: prior.version.version_start,
             expected_content_fingerprint: prior.core.content_fingerprint(),
         });
         s.apply_ingest_candidate(request).await.unwrap();
@@ -392,7 +393,8 @@ async fn repeated_real_summary_successors_use_selected_visibility_not_closed_own
         let current = s.get_node(&Scope::Artifact(artifact()), &id("b")).await.unwrap();
         let mut request = candidate(&s, Some(base), next, ChangeSet { scope: Scope::Artifact(artifact()), nodes: vec![], edges: vec![], evict_file_paths: vec![] }).await;
         request.retained_summary_invalidations.push(hylla_storage::RetainedSummaryInvalidation {
-            node_id: id("b"), expected_version_start: current.version.version_start,
+            node_id: id("b"), expected_uuid: open_row_uuid(&s, &current).await,
+            expected_version_start: current.version.version_start,
             expected_content_fingerprint: current.core.content_fingerprint(),
         });
         s.apply_ingest_candidate(request).await.unwrap();
@@ -413,7 +415,8 @@ async fn linked_summary_successor(s: &SqliteStorage) -> (Snapshot, Snapshot, hyl
         scope: scope.clone(), nodes: vec![], edges: vec![], evict_file_paths: vec![],
     }).await;
     request.retained_summary_invalidations.push(hylla_storage::RetainedSummaryInvalidation {
-        node_id: prior.core.id.clone(), expected_version_start: prior.version.version_start,
+        node_id: prior.core.id.clone(), expected_uuid: open_row_uuid(s, &prior).await,
+        expected_version_start: prior.version.version_start,
         expected_content_fingerprint: prior.core.content_fingerprint(),
     });
     s.apply_ingest_candidate(request).await.unwrap();

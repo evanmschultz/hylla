@@ -212,9 +212,14 @@ for (const build of ["desktop", "phone"] as const) {
       expect(send().getAttribute("aria-disabled")).toBe("true");
       const why = send().getAttribute("aria-describedby");
       expect(why).not.toBe(null);
-      expect(document.getElementById(why ?? "")?.textContent).toBe(
-        "This card was deleted, so nothing can be sent to it.",
+      const descriptions = (why ?? "").split(/\s+/).filter(Boolean);
+      expect(descriptions.length).toBeGreaterThan(0);
+      expect(descriptions.every((id) => document.getElementById(id))).toBe(
+        true,
       );
+      expect(
+        descriptions.map((id) => document.getElementById(id)?.textContent),
+      ).toContain("This card was deleted, so nothing can be sent to it.");
       await act(async () => {
         fireEvent.click(send());
       });
@@ -348,6 +353,9 @@ describe("an answer draft on the board", () => {
     const { d } = panel(asked(), board);
     await waitFor(() => expect(box("kanban-answer-form").value).toBe("Yes"));
     const form = screen.getByTestId("kanban-answer-form");
+    expect(form.querySelector("[data-composer-hint]")?.textContent).toBe(
+      "Ctrl+Enter or ⌘+Enter sends.",
+    );
     board.deleteCard();
     fireEvent.change(box("kanban-answer-form"), {
       target: { value: "Yes, on a card now gone" },
@@ -360,14 +368,19 @@ describe("an answer draft on the board", () => {
     expect(gone.closest("[data-composer-alerts]")).not.toBe(null);
     const send = within(form).getByRole("button", { name: /^Send/ });
     expect(send.getAttribute("aria-disabled")).toBe("true");
+    const descriptions = (send.getAttribute("aria-describedby") ?? "")
+      .split(/\s+/)
+      .filter(Boolean);
+    expect(descriptions.length).toBeGreaterThan(0);
+    expect(descriptions.every((id) => document.getElementById(id))).toBe(true);
     expect(
-      document.getElementById(send.getAttribute("aria-describedby") ?? "")
-        ?.textContent,
-    ).toBe("This card was deleted, so nothing can be sent to it.");
+      descriptions.map((id) => document.getElementById(id)?.textContent),
+    ).toContain("This card was deleted, so nothing can be sent to it.");
     await act(async () => {
       fireEvent.click(send);
     });
     expect(d.calls("hylla_card_answer")).toEqual([]);
+    expect(form.querySelector("[data-composer-hint]")).toBeNull();
     expect(box("kanban-answer-form").value).toBe("Yes, on a card now gone");
   });
 
@@ -445,6 +458,9 @@ describe("an answer draft on the board", () => {
       { timeout: 3000 },
     );
     expect(archived.closest("[data-composer-alerts]")).not.toBe(null);
+    expect(form.querySelector("[data-composer-hint]")?.textContent).toBe(
+      "Ctrl+Enter or ⌘+Enter sends.",
+    );
     expect(box("kanban-answer-form").value).toBe("Yes, on a card now archived");
   });
 

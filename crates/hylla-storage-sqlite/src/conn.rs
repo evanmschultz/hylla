@@ -41,6 +41,11 @@ const MMAP_BYTES: i64 = 1 << 30;
 /// Private page cache per connection, in KiB. It grows only as pages are read.
 const CACHE_KIB: i64 = 64 * 1024;
 
+/// Bytes the write-ahead log file keeps after a checkpoint resets it. Without
+/// a limit SQLite reuses the file but never shrinks it, so one burst of writes
+/// leaves every process mapping a log of its largest size for good.
+const WAL_KEEP_BYTES: i64 = 64 << 20;
+
 impl SqliteCode {
     /// The code SQLite attached to `error`, if any.
     ///
@@ -72,8 +77,18 @@ impl From<Fault> for SqliteError {
     fn from(fault: Fault) -> Self {
         match fault {
             Fault::Driver(source) => Self::from(source),
+            Fault::Admission(source) => Self::Backend(BackendError {
+                code: None,
+                source: Box::new(source),
+            }),
             Fault::TransactionLeftOpen => Self::TransactionLeftOpen,
             Fault::OperationNeverRan => Self::OperationNeverRan,
+            fault @ (Fault::DatabaseIdentityUnavailable | Fault::DatabaseIdentityIo { .. }) => {
+                Self::Backend(BackendError {
+                    code: None,
+                    source: Box::new(fault),
+                })
+            }
         }
     }
 }
@@ -153,6 +168,21 @@ impl Conn {
             reads_apart: Arc::new(OnceLock::new()),
             retry_counters: RetryCounters::default(),
         }
+    }
+
+    pub(crate) fn publication_seam(&self) -> &hylla_sqlite::Conn {
+        &self.seam
+    }
+
+    /// Paired publication must retain settings exclusion in one blocking turn.
+    /// Only acquisition may retry: replaying the body could hide a committed publication.
+    pub(crate) fn begin_publication(&self, conn: &Connection) -> Result<(), SqliteError> {
+        crate::contention::begin_immediate(
+            conn,
+            self.contention.get().map(WriteContention::policy),
+            &self.database,
+            Some(&self.retry_counters),
+        )
     }
 
     /// The connection reads take: the query-only one once a wait is
@@ -291,6 +321,10 @@ impl Conn {
         self.read_seam().operation_timing()
     }
 
+    pub(crate) fn write_timing(&self) -> hylla_sqlite::OperationTimingSnapshot {
+        self.seam.operation_timing()
+    }
+
     /// Cumulative observations at this handle's read and write retry boundaries.
     pub(crate) fn lock_retry_snapshot(&self) -> RetrySnapshot {
         self.retry_counters.snapshot()
@@ -333,9 +367,12 @@ impl Conn {
         // connection, so the reader takes them too. They wait for the log
         // mode: run at open, the pragmas load the schema early, and a reader
         // under the rollback journal then misses a rival's lock.
+        // The log's size limit is per connection too, and whichever connection
+        // resets the log after a checkpoint is the one that truncates it.
         let map = |conn: &mut Connection| {
             conn.execute_batch(&format!(
-                "PRAGMA mmap_size = {MMAP_BYTES}; PRAGMA cache_size = -{CACHE_KIB}"
+                "PRAGMA mmap_size = {MMAP_BYTES}; PRAGMA cache_size = -{CACHE_KIB}; \
+                 PRAGMA journal_size_limit = {WAL_KEEP_BYTES}"
             ))?;
             Ok(())
         };
@@ -429,6 +466,31 @@ pub(crate) fn returned_rows<P: rusqlite::Params>(
         count += 1;
     }
     Ok(count)
+}
+
+/// Runs a write whose statement ends in `RETURNING node_id` and returns the
+/// identity of every row it wrote, one per row, so a caller can count them
+/// and act on exactly those rows.
+///
+/// # Errors
+/// [`SqliteError::Backend`] if SQLite refuses the statement;
+/// [`SqliteError::CorruptRow`] if a returned `node_id` is unparseable.
+pub(crate) fn returned_node_ids<P: rusqlite::Params>(
+    conn: &Connection,
+    sql: &str,
+    params: P,
+) -> Result<Vec<hylla_model::NodeId>, SqliteError> {
+    let mut stmt = conn.prepare(sql)?;
+    debug_assert!(
+        stmt.column_count() == 1,
+        "an identity-returning write must end in RETURNING node_id: {sql}"
+    );
+    let mut rows = stmt.query(params)?;
+    let mut ids = Vec::new();
+    while let Some(row) = rows.next()? {
+        ids.push(crate::reads::parse_node_id(&row.get::<_, String>(0)?)?);
+    }
+    Ok(ids)
 }
 
 /// What this crate's tests arrange and inspect a store with: single raw
@@ -636,7 +698,7 @@ mod tests {
             .with_conn(|conn| text(conn, "SELECT sqlite_version()"))
             .await
             .unwrap();
-        assert_eq!(version, "3.53.2");
+        assert_eq!(version, "3.54.1");
 
         let err = store
             .with_conn(|conn| text(conn, "SELECT libsql_version()"))
@@ -908,12 +970,16 @@ mod tests {
             .declare_contention(WriteContention::from_millis(0, 3, 0, 0).unwrap())
             .await
             .unwrap();
-        fn tuning(conn: &mut Connection) -> Result<(i64, i64), SqliteError> {
+        fn tuning(conn: &mut Connection) -> Result<(i64, i64, i64, i64), SqliteError> {
             let mapped = conn.pragma_query_value(None, "mmap_size", |row| row.get(0))?;
             let cache = conn.pragma_query_value(None, "cache_size", |row| row.get(0))?;
-            Ok((mapped, cache))
+            let kept = conn.pragma_query_value(None, "journal_size_limit", |row| row.get(0))?;
+            let checkpoint =
+                conn.pragma_query_value(None, "wal_autocheckpoint", |row| row.get(0))?;
+            Ok((mapped, cache, kept, checkpoint))
         }
-        let want = (MMAP_BYTES, -CACHE_KIB);
+        // The automatic checkpoint stays on at SQLite's own interval.
+        let want = (MMAP_BYTES, -CACHE_KIB, WAL_KEEP_BYTES, 1000);
         assert_eq!(store.with_conn(tuning).await.unwrap(), want);
         assert!(
             store.reads_apart.get().is_some(),
@@ -947,6 +1013,49 @@ mod tests {
         );
         assert_eq!(code(&err), BUSY);
         assert_eq!(tries.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn publication_and_normal_turn_share_declared_contention_values() {
+        let (_dir, store, _rival) = store_and_rival_holding_the_write_lock().await;
+        let policy = WriteContention::from_millis(7, 3, 2, 5).unwrap();
+        store.declare_contention(policy).await.unwrap();
+        let before = store.lock_retry_snapshot();
+        let normal = store
+            .with_conn(|conn| {
+                let timeout: u32 =
+                    conn.pragma_query_value(None, "busy_timeout", |row| row.get(0))?;
+                assert_eq!(timeout, 7);
+                conn.execute_batch("BEGIN IMMEDIATE")?;
+                Ok(())
+            })
+            .await
+            .unwrap_err();
+        let middle = store.lock_retry_snapshot();
+        let owned = store.clone();
+        let paired = store
+            .seam
+            .with_conn(move |conn| {
+                let result = owned.begin_publication(conn);
+                let timeout: u32 =
+                    conn.pragma_query_value(None, "busy_timeout", |row| row.get(0))?;
+                assert_eq!(timeout, 7);
+                result
+            })
+            .await
+            .unwrap_err();
+        let after = store.lock_retry_snapshot();
+        assert!(matches!(
+            normal,
+            SqliteError::WriteContention { attempts: 3, .. }
+        ));
+        assert!(matches!(
+            paired,
+            SqliteError::WriteContention { attempts: 3, .. }
+        ));
+        assert_eq!(store.contention(), Some(policy));
+        assert_eq!(middle.lock_retries - before.lock_retries, 2);
+        assert_eq!(after.lock_retries - middle.lock_retries, 2);
     }
 
     /// The declared bound, spent: every attempt refused, then the typed

@@ -25,7 +25,7 @@ use crate::embedding::{ContentEmbeddingRuntime, ContentFallback, PreparedEmbeddi
 const REQUEST_DOMAIN: &[u8] = b"hylla.ingest.request";
 const WRITE_DOMAIN: &[u8] = b"hylla.ingest.write";
 const PUBLICATION_MAPPING_DOMAIN: &[u8] = b"hylla.ingest.publication-mapping";
-const DIGEST_SCHEMA_VERSION: u32 = 10;
+const DIGEST_SCHEMA_VERSION: u32 = 11;
 const PUBLICATION_MAPPING_SCHEMA_VERSION: u32 = 1;
 
 /// Complete pre-provider identity of one logical ingest request.
@@ -127,6 +127,7 @@ pub(crate) fn request_digest(
     encoder.count(invalidations.len(), "retained summary invalidations")?;
     for invalidation in invalidations {
         encoder.bytes(invalidation.node_id.as_str().as_bytes());
+        encoder.bytes(invalidation.expected_uuid.as_bytes());
         encode_snapshot(&mut encoder, &invalidation.expected_version_start);
         encoder.bytes(
             invalidation
@@ -1014,6 +1015,58 @@ mod tests {
         })
     }
 
+    #[test]
+    fn replacement_due_digest_binds_exact_generation_and_is_order_independent() {
+        let artifact = artifact();
+        let changes = change_set(vec![], vec![], &[]);
+        let first = hylla_storage::RetainedSummaryInvalidation {
+            node_id: node("a", Some("a")).core.id,
+            expected_uuid: "11111111-1111-4111-8111-111111111111".into(),
+            expected_version_start: Snapshot::new(0),
+            expected_content_fingerprint: HashHex::parse("0123456789abcdef").unwrap(),
+        };
+        let mut second = first.clone();
+        second.node_id = node("b", Some("b")).core.id;
+        let digest = |targets: &[_]| {
+            request_digest(RequestDigestInput {
+                artifact: &artifact,
+                expected_base: Some(Snapshot::new(0)),
+                candidate: Snapshot::new(1),
+                publication_mapping: None,
+                changes: &changes,
+                geometry_effects: &[],
+                retained_nodes: &[],
+                authoritative_outbound_sources: &[],
+                retained_summary_invalidations: targets,
+                embedding: EmbeddingRequest::Vectorless { nodes_seen: 0 },
+            })
+            .unwrap()
+        };
+        assert_ne!(digest(&[]), digest(std::slice::from_ref(&first)));
+        assert_eq!(
+            digest(&[first.clone(), second.clone()]),
+            digest(&[second, first.clone()])
+        );
+        for field in ["uuid", "start", "fingerprint", "id"] {
+            let mut changed = first.clone();
+            match field {
+                "uuid" => changed.expected_uuid.push('x'),
+                "start" => changed.expected_version_start = Snapshot::new(2),
+                "fingerprint" => {
+                    changed.expected_content_fingerprint =
+                        HashHex::parse("fedcba9876543210").unwrap()
+                }
+                "id" => changed.node_id = node("different", Some("a")).core.id,
+                _ => unreachable!(),
+            }
+            assert_ne!(
+                digest(std::slice::from_ref(&first)),
+                digest(&[changed]),
+                "{field}"
+            );
+        }
+    }
+
     fn write(node_id: NodeId, vector: Vec<f32>) -> EmbeddingWrite {
         EmbeddingWrite {
             node_id,
@@ -1210,6 +1263,7 @@ mod tests {
         let changes = change_set(vec![node("n", Some("text"))], vec![], &[]);
         let invalidation = hylla_storage::RetainedSummaryInvalidation {
             node_id: changes.nodes[0].core.id.clone(),
+            expected_uuid: "11111111-1111-4111-8111-111111111111".into(),
             expected_version_start: Snapshot::new(0),
             expected_content_fingerprint: changes.nodes[0].core.content_fingerprint(),
         };

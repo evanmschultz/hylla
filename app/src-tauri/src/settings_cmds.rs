@@ -38,8 +38,8 @@ use hylla_config::{AlgoModelSetting, ProviderSetting};
 use hylla_fe_api::board_control;
 use hylla_fe_api::board_search::BoardSearchRefusalWire;
 use hylla_fe_api::work_board::{
-    kanban_board, kanban_board_mark, kanban_card_archive, kanban_card_delete, kanban_card_move,
-    kanban_card_now,
+    kanban_board, kanban_board_mark, kanban_card_archive, kanban_card_delete_settled,
+    kanban_card_move, kanban_card_now,
 };
 use hylla_fe_api::{
     ArchivedLaneRequest, Author, BoardColumnRequest, BoardTagRequest, CardArchiveRequest,
@@ -239,6 +239,7 @@ pub async fn hylla_harness_upsert(
     state: State<'_, HyllaState>,
     profile: HarnessProfileWire,
 ) -> Result<(), String> {
+    let _request = state.board_request()?;
     harness_upsert_impl(state.settings(), state.harness_ts_donor(), profile).await
 }
 
@@ -257,6 +258,7 @@ pub async fn hylla_harness_delete(
     state: State<'_, HyllaState>,
     name: String,
 ) -> Result<bool, String> {
+    let _request = state.board_request()?;
     harness_delete_impl(state.settings(), &name).await
 }
 
@@ -486,6 +488,17 @@ pub async fn hylla_kanban_board_since(
     .map_err(|e| e.to_string())
 }
 
+/// Header deltas keep the list separate from selected-card detail.
+#[tauri::command]
+pub async fn hylla_kanban_board_headers(
+    state: State<'_, HyllaState>,
+    request: hylla_fe_api::KanbanBoardHeadersRequest,
+) -> Result<hylla_fe_api::KanbanBoardHeaders, String> {
+    hylla_fe_api::board_sync::kanban_board_headers(
+        state.work(), state.settings(), Some(state.card_answer().developer()), &request,
+    ).await.map_err(|e| e.to_string())
+}
+
 /// The Tauri leg of the devserver's `POST /kanban_archived`: one page of the
 /// Archived lane, read only when the lane is opened.
 #[tauri::command]
@@ -513,6 +526,32 @@ pub async fn hylla_board_sync_settings(
         .map_err(|e| e.to_string())
 }
 
+fn board_search_request(
+    state: &HyllaState,
+) -> Result<hylla_fe_api::host_requests::HostRequest, BoardSearchRefusalWire> {
+    state
+        .board_request()
+        .map_err(|error| BoardSearchRefusalWire {
+            error,
+            refusal: hylla_fe_api::board_search::BoardSearchRefusalKind::Other,
+            field: None,
+            reason: None,
+            cause: None,
+        })
+}
+
+/// The Tauri leg of the devserver's `GET /board_columns`: the declared columns
+/// in declared order, read from settings.db alone, so a surface that needs only
+/// the columns never reads the whole board.
+#[tauri::command]
+pub async fn hylla_board_columns(
+    state: State<'_, HyllaState>,
+) -> Result<Vec<hylla_fe_api::KanbanColumn>, String> {
+    hylla_fe_api::board_delivery::board_columns(state.settings())
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// The Tauri leg of the devserver's `POST /board_search`: the one board search
 /// the MCP and the devserver run too, under the declared `board.search`
 /// setting. The phone reaches it through the same command. A refusal carries
@@ -522,6 +561,7 @@ pub async fn hylla_board_search(
     state: State<'_, HyllaState>,
     request: hylla_fe_api::board_search::BoardSearchRequest,
 ) -> Result<hylla_fe_api::board_search::BoardSearchAnswer, BoardSearchRefusalWire> {
+    let _request = board_search_request(&state)?;
     Ok(hylla_fe_api::board_search::board_search_hosted(
         state.work(),
         state.settings(),
@@ -532,11 +572,25 @@ pub async fn hylla_board_search(
     .await?)
 }
 
+/// The Tauri leg of the devserver's `GET /board_search_offer`: the modes a
+/// search would offer now, read from settings.db alone, so the finder can ask
+/// on every window focus without reading the board.
+#[tauri::command]
+pub async fn hylla_board_search_offer(
+    state: State<'_, HyllaState>,
+) -> Result<hylla_fe_api::board_search::BoardSearchOffer, BoardSearchRefusalWire> {
+    Ok(
+        hylla_fe_api::board_search::board_search_offer(state.settings(), Some(state.cascade()))
+            .await?,
+    )
+}
+
 /// The Tauri leg of the devserver's `POST /board_search_retry`: the person's
 /// "Try again" after meaning search failed to get ready. Returns at once; the
 /// index is tried in the background, and the next search says how it went.
 #[tauri::command]
 pub async fn hylla_board_search_retry(state: State<'_, HyllaState>) -> Result<(), String> {
+    let _request = state.board_request()?;
     state.card_answer().retry_meaning_index();
     Ok(())
 }
@@ -559,6 +613,7 @@ pub async fn hylla_board_search_settings_set(
     state: State<'_, HyllaState>,
     settings: hylla_settings::BoardSearchSettings,
 ) -> Result<hylla_settings::BoardSearchSettings, BoardSearchRefusalWire> {
+    let _request = board_search_request(&state)?;
     Ok(hylla_fe_api::board_search::board_search_settings_set(
         state.work(),
         state.settings(),
@@ -568,6 +623,16 @@ pub async fn hylla_board_search_settings_set(
     .await?)
 }
 
+/// Conditional detail keeps an opened card current without rereading its thread.
+#[tauri::command]
+pub async fn hylla_kanban_card_detail(
+    state: State<'_, HyllaState>,
+    request: hylla_fe_api::KanbanCardDetailRequest,
+) -> Result<hylla_fe_api::KanbanCardDetailResponse, String> {
+    hylla_fe_api::kanban_card_detail(state.work(), state.settings(), &request)
+        .await.map_err(|e| e.to_string())
+}
+
 /// The Tauri leg of the devserver's `GET /kanban_card`: one card as the board
 /// shows it.
 #[tauri::command]
@@ -575,9 +640,31 @@ pub async fn hylla_kanban_card(
     state: State<'_, HyllaState>,
     card_id: String,
 ) -> Result<KanbanCardRead, String> {
+    #[cfg(feature = "wdio")]
+    if crate::wdio_fault::card_read_fails(&card_id) {
+        return Err("wdio: owned card read failed once".to_owned());
+    }
+    #[cfg(feature = "wdio")]
+    crate::wdio_fault::hold_comment_read(&card_id).await;
     kanban_card_now(state.work(), state.settings(), &card_id)
         .await
         .map_err(|e| e.to_string())
+}
+
+/// Records only bodies exposed in the person's open card.
+#[tauri::command]
+pub async fn hylla_card_viewed(
+    state: State<'_, HyllaState>,
+    request: hylla_fe_api::work_board::CardViewedRequest,
+) -> Result<hylla_fe_api::work_board::CardViewedOutcome, String> {
+    hylla_fe_api::work_board::kanban_card_viewed_now(
+        state.work(),
+        state.settings(),
+        &request,
+        &board_person()?,
+    )
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// The Tauri leg of the devserver's `POST /card_delete`: deletes a board card
@@ -587,8 +674,10 @@ pub async fn hylla_card_delete(
     state: State<'_, HyllaState>,
     request: CardDeleteRequest,
 ) -> Result<CardDeleteOutcome, String> {
-    kanban_card_delete(
+    let _request = state.board_request()?;
+    kanban_card_delete_settled(
         state.work(),
+        state.settings(),
         &request.card_id,
         &request.card_version,
         &request.thread,
@@ -609,6 +698,7 @@ pub async fn hylla_card_move(
     state: State<'_, HyllaState>,
     request: CardMoveRequest,
 ) -> Result<CardMoveOutcome, String> {
+    let _request = state.board_request()?;
     kanban_card_move(
         state.work(),
         state.settings(),
@@ -629,6 +719,7 @@ pub async fn hylla_card_archive(
     state: State<'_, HyllaState>,
     request: CardArchiveRequest,
 ) -> Result<CardChangeOutcome, String> {
+    let _request = state.board_request()?;
     kanban_card_archive(
         state.work(),
         state.settings(),
@@ -648,6 +739,7 @@ pub async fn hylla_card_restore(
     state: State<'_, HyllaState>,
     request: CardArchiveRequest,
 ) -> Result<CardChangeOutcome, String> {
+    let _request = state.board_request()?;
     kanban_card_archive(
         state.work(),
         state.settings(),
@@ -666,6 +758,7 @@ pub async fn hylla_card_pin(
     state: State<'_, HyllaState>,
     request: CardPinRequest,
 ) -> Result<CardChangeOutcome, String> {
+    let _request = state.board_request()?;
     board_control::kanban_card_pin(state.work(), state.settings(), &request, board_person()?)
         .await
         .map_err(|e| e.to_string())
@@ -690,6 +783,7 @@ pub async fn hylla_draft_save(
     state: State<'_, HyllaState>,
     request: hylla_fe_api::drafts::DraftSaveRequest,
 ) -> Result<hylla_fe_api::drafts::DraftSaveOutcome, String> {
+    let _request = state.board_request()?;
     let limits = hylla_fe_api::WorkLimits::resolve(state.cascade()).map_err(|e| e.to_string())?;
     hylla_fe_api::drafts::kanban_draft_save(state.work(), &limits, request)
         .await
@@ -702,6 +796,7 @@ pub async fn hylla_draft_clear(
     state: State<'_, HyllaState>,
     request: hylla_fe_api::drafts::DraftClearRequest,
 ) -> Result<hylla_fe_api::drafts::DraftClearOutcome, String> {
+    let _request = state.board_request()?;
     hylla_fe_api::drafts::kanban_draft_clear(state.work(), &request)
         .await
         .map_err(|e| e.to_string())
@@ -726,6 +821,7 @@ pub(crate) async fn card_edit_impl(
     registry: &crate::modules::workspace::WorkspaceRegistry,
     request: CardEditRequest,
 ) -> Result<CardChangeOutcome, String> {
+    let _request = state.board_request()?;
     crate::attachments::files_authorized(registry, &request.sent_paths()).map_err(|r| r.error)?;
     let limits = hylla_fe_api::WorkLimits::resolve(state.cascade()).map_err(|e| e.to_string())?;
     board_control::kanban_card_edit(
@@ -755,6 +851,7 @@ pub async fn hylla_card_style(
     state: State<'_, HyllaState>,
     request: CardStyleRequest,
 ) -> Result<CardChangeOutcome, String> {
+    let _request = state.board_request()?;
     board_control::kanban_card_style(state.work(), state.settings(), request, board_person()?)
         .await
         .map_err(|e| e.to_string())
@@ -800,6 +897,7 @@ pub async fn hylla_card_reparent(
     state: State<'_, HyllaState>,
     request: hylla_fe_api::CardReparentRequest,
 ) -> Result<CardChangeOutcome, String> {
+    let _request = state.board_request()?;
     board_control::kanban_card_reparent(state.work(), state.settings(), request, board_person()?)
         .await
         .map_err(|e| e.to_string())
@@ -850,6 +948,26 @@ pub async fn hylla_board_sessions_set(
     hylla_fe_api::board_control::board_sessions_set(state.settings(), &sessions)
         .await
         .map_err(|e| e.to_string())
+}
+
+/// The person's declaration does not enter the agent approval route.
+#[tauri::command]
+pub async fn hylla_board_delivery_settings_get(
+    state: State<'_, HyllaState>,
+) -> Result<Option<hylla_settings::BoardDeliverySettings>, String> {
+    hylla_fe_api::board_delivery::board_delivery_settings(state.settings())
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn hylla_board_delivery_settings_set(
+    state: State<'_, HyllaState>,
+    settings: hylla_settings::BoardDeliverySettings,
+) -> Result<hylla_settings::BoardDeliverySettings, String> {
+    hylla_fe_api::board_delivery::board_delivery_settings_set(state.settings(), &settings)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 /// The Tauri leg of the devserver's `POST /board_tag`.
@@ -2784,6 +2902,7 @@ mod tests {
                 "similarity_threshold": 0.3,
                 "keyword_weight": 1.0,
                 "vector_weight": 1.0,
+                "search_deadline_ms": 10000,
             });
             if let Some(m) = model {
                 s["embedding_model"] = serde_json::json!(m);
@@ -2907,6 +3026,7 @@ mod tests {
                 "similarity_threshold": 0.3,
                 "keyword_weight": 1.0,
                 "vector_weight": 1.0,
+                "search_deadline_ms": 10000,
             } }),
         );
         read_only(false);
@@ -2930,6 +3050,61 @@ mod tests {
     /// with the old one kept, and a session is taken off the board only once
     /// it is no longer connected; while it is, the refusal says so and the
     /// session stays.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn delivery_policy_over_ipc_validates_and_preserves_refused_row() {
+        use tauri::Manager as _;
+        let root = tempfile::tempdir().expect("root");
+        let app = tauri::test::mock_builder()
+            .invoke_handler(tauri::generate_handler![
+                hylla_board_delivery_settings_get,
+                hylla_board_delivery_settings_set,
+            ])
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("app");
+        let (state, _storage) = crate::hylla::test_state(root.path()).await;
+        state
+            .settings()
+            .seed_default_board_delivery()
+            .await
+            .expect("seed");
+        app.manage(state);
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .expect("window");
+        let call = |cmd: &str, body: serde_json::Value| {
+            tauri::test::get_ipc_response(
+                &window,
+                tauri::webview::InvokeRequest {
+                    cmd: cmd.to_owned(),
+                    callback: tauri::ipc::CallbackFn(0),
+                    error: tauri::ipc::CallbackFn(1),
+                    url: "tauri://localhost".parse().expect("origin"),
+                    body: tauri::ipc::InvokeBody::Json(body),
+                    headers: Default::default(),
+                    invoke_key: tauri::test::INVOKE_KEY.to_owned(),
+                },
+            )
+            .map(|response| response.deserialize::<serde_json::Value>().expect("json"))
+        };
+        let value = serde_json::json!({"skip_states":["waiting"],"skip_columns":["done"]});
+        assert_eq!(
+            call(
+                "hylla_board_delivery_settings_set",
+                serde_json::json!({"settings":value})
+            ),
+            Ok(value.clone())
+        );
+        assert!(call(
+            "hylla_board_delivery_settings_set",
+            serde_json::json!({"settings":{"skip_states":[],"skip_columns":["missing-column"]}})
+        )
+        .is_err());
+        assert_eq!(
+            call("hylla_board_delivery_settings_get", serde_json::json!({})),
+            Ok(value)
+        );
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn board_sessions_over_ipc_hold_the_window_and_keep_a_connected_session() {
         use tauri::Manager as _;

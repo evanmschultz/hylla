@@ -274,11 +274,11 @@ pub(crate) async fn link_probe_impl(
     state: &HyllaState,
     registry: &WorkspaceRegistry,
     request: hylla_fe_api::LinkProbeRequest,
-) -> Result<hylla_fe_api::card_write::LinkProbe, AttachmentSaveRefusal> {
+) -> Result<hylla_fe_api::card_write::LinkProbe, Box<AttachmentSaveRefusal>> {
     files_authorized(registry, std::slice::from_ref(&request.path))?;
     hylla_fe_api::card_write::link_probe(state.work(), state.settings(), request)
         .await
-        .map_err(|e| hylla_fe_api::card_write::card_write_refusal(&e))
+        .map_err(|e| Box::new(hylla_fe_api::card_write::card_write_refusal(&e)))
 }
 
 /// What linking a file would pin, read by the line chooser before lines are
@@ -292,7 +292,7 @@ pub async fn hylla_link_probe(
     state: State<'_, HyllaState>,
     registry: State<'_, WorkspaceRegistry>,
     request: hylla_fe_api::LinkProbeRequest,
-) -> Result<hylla_fe_api::card_write::LinkProbe, AttachmentSaveRefusal> {
+) -> Result<hylla_fe_api::card_write::LinkProbe, Box<AttachmentSaveRefusal>> {
     link_probe_impl(&state, &registry, request).await
 }
 
@@ -416,7 +416,7 @@ pub(crate) fn clear_copies(dir: &Path) {
 pub(crate) const PART_HEADER: &str = "x-hylla-part";
 
 /// A new attachment's folder is inside a folder this desktop opened.
-fn authorized(registry: &WorkspaceRegistry, dir: &str) -> Result<(), AttachmentSaveRefusal> {
+fn authorized(registry: &WorkspaceRegistry, dir: &str) -> Result<(), Box<AttachmentSaveRefusal>> {
     inside_open_folders(
         |real| registry.is_authorized(real),
         dir,
@@ -429,11 +429,11 @@ fn authorized(registry: &WorkspaceRegistry, dir: &str) -> Result<(), AttachmentS
 pub(crate) fn files_authorized(
     registry: &WorkspaceRegistry,
     paths: &[String],
-) -> Result<(), AttachmentSaveRefusal> {
+) -> Result<(), Box<AttachmentSaveRefusal>> {
     files_inside_open_folders(|real| registry.is_authorized(real), paths)
 }
 
-fn refused(e: &AttachmentSaveError) -> AttachmentSaveRefusal {
+fn refused(e: &AttachmentSaveError) -> Box<AttachmentSaveRefusal> {
     if matches!(
         e,
         AttachmentSaveError::Settings(_)
@@ -442,7 +442,7 @@ fn refused(e: &AttachmentSaveError) -> AttachmentSaveRefusal {
     ) {
         log::warn!("hylla: a new attachment failed: {e}");
     }
-    attachment_save_refusal(e)
+    Box::new(attachment_save_refusal(e))
 }
 
 /// Tauri-free core of [`hylla_attachment_place`].
@@ -450,7 +450,7 @@ pub(crate) async fn attachment_place_impl(
     state: &HyllaState,
     registry: &WorkspaceRegistry,
     dir: &str,
-) -> Result<AttachmentPlace, AttachmentSaveRefusal> {
+) -> Result<AttachmentPlace, Box<AttachmentSaveRefusal>> {
     authorized(registry, dir)?;
     attachment_place(state.work(), state.settings(), Path::new(dir))
         .await
@@ -464,7 +464,7 @@ pub async fn hylla_attachment_place(
     state: State<'_, HyllaState>,
     registry: State<'_, WorkspaceRegistry>,
     dir: String,
-) -> Result<AttachmentPlace, AttachmentSaveRefusal> {
+) -> Result<AttachmentPlace, Box<AttachmentSaveRefusal>> {
     attachment_place_impl(&state, &registry, &dir).await
 }
 
@@ -476,7 +476,7 @@ pub const OPEN_PROJECT_EVENT: &str = "hylla://open-project";
 /// this read closed one whose folder had gone, which the caller announces.
 pub(crate) async fn open_project_impl(
     state: &HyllaState,
-) -> Result<(OpenProject, bool), AttachmentSaveRefusal> {
+) -> Result<(OpenProject, bool), Box<AttachmentSaveRefusal>> {
     open_project_checked(state.work(), state.settings())
         .await
         .map_err(|e| refused(&e))
@@ -492,7 +492,7 @@ pub(crate) async fn open_project_set_impl(
     registry: &WorkspaceRegistry,
     dir: &str,
     chosen: bool,
-) -> Result<(OpenProject, bool), AttachmentSaveRefusal> {
+) -> Result<(OpenProject, bool), Box<AttachmentSaveRefusal>> {
     authorized(registry, dir)?;
     open_project_set(state.work(), state.settings(), Path::new(dir), chosen)
         .await
@@ -518,7 +518,7 @@ pub(crate) fn announce_open_project<R: tauri::Runtime>(
 pub async fn hylla_open_project(
     app: tauri::AppHandle,
     state: State<'_, HyllaState>,
-) -> Result<OpenProject, AttachmentSaveRefusal> {
+) -> Result<OpenProject, Box<AttachmentSaveRefusal>> {
     let (open, closed) = open_project_impl(&state).await?;
     if closed {
         announce_open_project(&app, &open);
@@ -536,7 +536,7 @@ pub async fn hylla_open_project_set(
     registry: State<'_, WorkspaceRegistry>,
     dir: String,
     chosen: Option<bool>,
-) -> Result<OpenProject, AttachmentSaveRefusal> {
+) -> Result<OpenProject, Box<AttachmentSaveRefusal>> {
     let (open, changed) =
         open_project_set_impl(&state, &registry, &dir, chosen.unwrap_or(false)).await?;
     if changed {
@@ -551,7 +551,7 @@ pub(crate) async fn attachment_place_choose_impl(
     registry: &WorkspaceRegistry,
     project: &str,
     folder: Option<&str>,
-) -> Result<AttachmentPlace, AttachmentSaveRefusal> {
+) -> Result<AttachmentPlace, Box<AttachmentSaveRefusal>> {
     authorized(registry, project)?;
     if let Some(folder) = folder {
         authorized(registry, folder)?;
@@ -569,7 +569,7 @@ pub async fn hylla_attachment_place_choose(
     registry: State<'_, WorkspaceRegistry>,
     project: String,
     folder: Option<String>,
-) -> Result<AttachmentPlace, AttachmentSaveRefusal> {
+) -> Result<AttachmentPlace, Box<AttachmentSaveRefusal>> {
     attachment_place_choose_impl(&state, &registry, &project, folder.as_deref()).await
 }
 
@@ -580,13 +580,16 @@ pub(crate) async fn attachment_save_impl(
     registry: &WorkspaceRegistry,
     part: &str,
     bytes: &[u8],
-) -> Result<UploadStep, AttachmentSaveRefusal> {
-    let part: UploadPart = serde_json::from_str(part).map_err(|e| AttachmentSaveRefusal {
-        error: "Hylla could not read which file this is. Add it again.".to_owned(),
-        detail: Some(format!("{PART_HEADER}: {e}")),
-        choose_folder_for: None,
-        open_folder: None,
-        choose_project: false,
+) -> Result<UploadStep, Box<AttachmentSaveRefusal>> {
+    let part: UploadPart = serde_json::from_str(part).map_err(|e| {
+        Box::new(AttachmentSaveRefusal {
+            error: "Hylla could not read which file this is. Add it again.".to_owned(),
+            detail: Some(format!("{PART_HEADER}: {e}")),
+            choose_folder_for: None,
+            open_folder: None,
+            choose_project: false,
+            ..Default::default()
+        })
     })?;
     authorized(registry, &part.dir)?;
     state
@@ -604,13 +607,16 @@ pub async fn hylla_attachment_save(
     state: State<'_, HyllaState>,
     registry: State<'_, WorkspaceRegistry>,
     request: tauri::ipc::Request<'_>,
-) -> Result<UploadStep, AttachmentSaveRefusal> {
-    let missing = |what: &str| AttachmentSaveRefusal {
-        error: "Hylla could not read this file. Add it again.".to_owned(),
-        detail: Some(format!("hylla_attachment_save: {what}")),
-        choose_folder_for: None,
-        open_folder: None,
-        choose_project: false,
+) -> Result<UploadStep, Box<AttachmentSaveRefusal>> {
+    let missing = |what: &str| {
+        Box::new(AttachmentSaveRefusal {
+            error: "Hylla could not read this file. Add it again.".to_owned(),
+            detail: Some(format!("hylla_attachment_save: {what}")),
+            choose_folder_for: None,
+            open_folder: None,
+            choose_project: false,
+            ..Default::default()
+        })
     };
     let part = request
         .headers()
@@ -631,7 +637,7 @@ pub(crate) async fn attachment_copy_in_impl(
     dir: &str,
     source: &str,
     send: Option<&str>,
-) -> Result<SavedAttachment, AttachmentSaveRefusal> {
+) -> Result<SavedAttachment, Box<AttachmentSaveRefusal>> {
     authorized(registry, dir)?;
     copy_in_dropped(state.work(), state.settings(), dir, source, held_in, send)
         .await
@@ -651,7 +657,7 @@ pub async fn hylla_attachment_copy_in(
     dir: String,
     source: String,
     send: Option<String>,
-) -> Result<SavedAttachment, AttachmentSaveRefusal> {
+) -> Result<SavedAttachment, Box<AttachmentSaveRefusal>> {
     attachment_copy_in_impl(
         &state,
         &registry,
@@ -682,7 +688,7 @@ pub(crate) async fn card_attach_impl(
     state: &HyllaState,
     registry: &WorkspaceRegistry,
     request: CardAttachRequest,
-) -> Result<Vec<KanbanAttachment>, AttachmentSaveRefusal> {
+) -> Result<Vec<KanbanAttachment>, Box<AttachmentSaveRefusal>> {
     files_authorized(registry, &request.paths)?;
     card_attach(
         state.work(),
@@ -704,18 +710,18 @@ pub async fn hylla_card_attach(
     state: State<'_, HyllaState>,
     registry: State<'_, WorkspaceRegistry>,
     request: CardAttachRequest,
-) -> Result<Vec<KanbanAttachment>, AttachmentSaveRefusal> {
+) -> Result<Vec<KanbanAttachment>, Box<AttachmentSaveRefusal>> {
     card_attach_impl(&state, &registry, request).await
 }
 
-fn write_refused(e: &CardWriteError) -> AttachmentSaveRefusal {
+fn write_refused(e: &CardWriteError) -> Box<AttachmentSaveRefusal> {
     if matches!(
         e,
         CardWriteError::Board(_) | CardWriteError::Settings(_) | CardWriteError::Work(_)
     ) {
         log::warn!("hylla: a card or comment was not saved: {e}");
     }
-    card_write_refusal(e)
+    Box::new(card_write_refusal(e))
 }
 
 /// Tauri-free core of [`hylla_card_create`].
@@ -723,7 +729,13 @@ pub(crate) async fn card_create_impl(
     state: &HyllaState,
     registry: &WorkspaceRegistry,
     request: CardCreateRequest,
-) -> Result<CardWriteOutcome, AttachmentSaveRefusal> {
+) -> Result<CardWriteOutcome, Box<AttachmentSaveRefusal>> {
+    let _request = state.board_request().map_err(|error| {
+        Box::new(AttachmentSaveRefusal {
+            error,
+            ..Default::default()
+        })
+    })?;
     files_authorized(registry, &request.sent_paths())?;
     card_create(
         state.work(),
@@ -743,7 +755,7 @@ pub async fn hylla_card_create(
     state: State<'_, HyllaState>,
     registry: State<'_, WorkspaceRegistry>,
     request: CardCreateRequest,
-) -> Result<CardWriteOutcome, AttachmentSaveRefusal> {
+) -> Result<CardWriteOutcome, Box<AttachmentSaveRefusal>> {
     card_create_impl(&state, &registry, request).await
 }
 
@@ -752,7 +764,13 @@ pub(crate) async fn card_comment_impl(
     state: &HyllaState,
     registry: &WorkspaceRegistry,
     request: CardCommentRequest,
-) -> Result<CardWriteOutcome, AttachmentSaveRefusal> {
+) -> Result<CardWriteOutcome, Box<AttachmentSaveRefusal>> {
+    let _request = state.board_request().map_err(|error| {
+        Box::new(AttachmentSaveRefusal {
+            error,
+            ..Default::default()
+        })
+    })?;
     files_authorized(registry, &request.sent_paths())?;
     card_comment(
         state.work(),
@@ -771,8 +789,20 @@ pub async fn hylla_card_comment(
     state: State<'_, HyllaState>,
     registry: State<'_, WorkspaceRegistry>,
     request: CardCommentRequest,
-) -> Result<CardWriteOutcome, AttachmentSaveRefusal> {
-    card_comment_impl(&state, &registry, request).await
+) -> Result<CardWriteOutcome, Box<AttachmentSaveRefusal>> {
+    #[cfg(feature = "wdio")]
+    if crate::wdio_fault::drop_comment_before_write(&request.card_id).await {
+        return Err(Box::new(AttachmentSaveRefusal {
+            error: "wdio transport response dropped before write".to_owned(),
+            ..Default::default()
+        }));
+    }
+    #[cfg(feature = "wdio")]
+    let fault_card = request.card_id.clone();
+    let saved = card_comment_impl(&state, &registry, request).await?;
+    #[cfg(feature = "wdio")]
+    crate::wdio_fault::hold_comment_response(&fault_card).await;
+    Ok(saved)
 }
 
 /// Saves a copy of a card's file beside it, for the person to mark up in
@@ -784,10 +814,10 @@ pub async fn hylla_markup_copy(
     state: State<'_, HyllaState>,
     attachment_id: String,
     send: String,
-) -> Result<SavedAttachment, AttachmentSaveRefusal> {
+) -> Result<SavedAttachment, Box<AttachmentSaveRefusal>> {
     hylla_fe_api::markup::markup_copy(state.work(), state.settings(), &attachment_id, &send)
         .await
-        .map_err(|e| hylla_fe_api::markup::markup_copy_refusal(&e))
+        .map_err(|e| Box::new(hylla_fe_api::markup::markup_copy_refusal(&e)))
 }
 
 /// Tauri-free core of [`hylla_markup_copy_now`].
@@ -795,11 +825,11 @@ pub(crate) async fn markup_copy_now_impl(
     state: &HyllaState,
     registry: &WorkspaceRegistry,
     path: &str,
-) -> Result<SavedAttachment, AttachmentSaveRefusal> {
+) -> Result<SavedAttachment, Box<AttachmentSaveRefusal>> {
     files_authorized(registry, &[path.to_owned()])?;
     hylla_fe_api::markup::markup_copy_now(state.work(), state.settings(), path)
         .await
-        .map_err(|e| hylla_fe_api::markup::markup_copy_refusal(&e))
+        .map_err(|e| Box::new(hylla_fe_api::markup::markup_copy_refusal(&e)))
 }
 
 /// A marked copy as it is now, so Send waits until the person has saved it.
@@ -809,7 +839,7 @@ pub async fn hylla_markup_copy_now(
     state: State<'_, HyllaState>,
     registry: State<'_, WorkspaceRegistry>,
     path: String,
-) -> Result<SavedAttachment, AttachmentSaveRefusal> {
+) -> Result<SavedAttachment, Box<AttachmentSaveRefusal>> {
     markup_copy_now_impl(&state, &registry, &path).await
 }
 
@@ -824,27 +854,29 @@ pub async fn hylla_markup_open_elsewhere(
     app: tauri::AppHandle,
     registry: State<'_, WorkspaceRegistry>,
     path: String,
-) -> Result<(), AttachmentSaveRefusal> {
+) -> Result<(), Box<AttachmentSaveRefusal>> {
     use tauri_plugin_opener::OpenerExt;
     files_authorized(&registry, std::slice::from_ref(&path))?;
     if !cfg!(target_os = "macos") {
-        return Err(AttachmentSaveRefusal {
+        return Err(Box::new(AttachmentSaveRefusal {
             error: "Marking up a copy in another app works on a Mac.".to_owned(),
             detail: None,
             choose_folder_for: None,
             open_folder: None,
             choose_project: false,
-        });
+            ..Default::default()
+        }));
     }
-    app.opener()
-        .open_path(path, Some(MARKUP_APP))
-        .map_err(|e| AttachmentSaveRefusal {
+    app.opener().open_path(path, Some(MARKUP_APP)).map_err(|e| {
+        Box::new(AttachmentSaveRefusal {
             error: format!("{MARKUP_APP} did not open the copy."),
             detail: Some(e.to_string()),
             choose_folder_for: None,
             open_folder: None,
             choose_project: false,
+            ..Default::default()
         })
+    })
 }
 
 /// The attachment size limit on the wire.

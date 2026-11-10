@@ -201,11 +201,14 @@ export default defineConfig(
           extends: true,
           test: {
             name: "app",
+            setupFiles: ["tests/serve-folder.setup.ts"],
             exclude: [
               ...SPEC_EXCLUDE,
               ...PHONE_SPECS,
               ...DESKTOP_LINK_SPECS,
               ...PHONE_MARKUP_SPECS,
+              // The cleanup wrapper runs this whole suite under its Node config.
+              "tests/page-server.test.ts",
             ],
           },
         },

@@ -11,6 +11,9 @@ use crate::{
     WEIGHTS_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML, WORKFLOW_RUN_DEFAULTS_TOML,
 };
 
+/// Resource bounds for preparing saved board items for meaning search.
+pub const BOARD_WRITE_EMBEDDINGS_DEFAULTS_TOML: &str = "[board.write_embeddings]\nconcurrency = 4\ntimeout_ms = 30000\nbatch_items = 64\nretry_interval_ms = 1000\n";
+
 /// Every shipped definition a host loads. Their keys are disjoint, so the
 /// order between them decides nothing.
 pub const SHIPPED_DEFAULTS_TOML: &[&str] = &[
@@ -25,6 +28,7 @@ pub const SHIPPED_DEFAULTS_TOML: &[&str] = &[
     NOTIFY_DEFAULTS_TOML,
     INGEST_WAIT_DEFAULTS_TOML,
     EXPLORER_DEFAULTS_TOML,
+    BOARD_WRITE_EMBEDDINGS_DEFAULTS_TOML,
 ];
 
 /// Pushes every shipped definition onto `cascade`, each as its own layer.

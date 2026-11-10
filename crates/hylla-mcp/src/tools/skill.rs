@@ -273,9 +273,10 @@ impl hylla_skill::GraphSource for StorageSource<'_> {
 /// writes `advance_working`, `advance_working_set`, `promote_working` and
 /// `abandon_working_band`, and the working-band READ `max_working_seq_in_band`
 /// ([`StorageError::WorkingAdvanceUnsupported`]). PINNED BY PROJECTION:
-/// `node_ids`, whose default maps `Storage::nodes` — i.e. THIS view's
-/// pin-forcing override — so the ids it streams are already the pinned rows'
-/// and an override would duplicate the pin at a second site.
+/// `node_ids` and `open_nodes_with_id_prefix`, whose defaults map
+/// `Storage::nodes` — i.e. THIS view's pin-forcing override — so what they
+/// stream is already the pinned rows and an override would duplicate the pin at
+/// a second site.
 ///
 /// This set is the one whose safety lives in a FOREIGN crate: a default flipped
 /// to a fabricating `Ok` — the shape overridden above for the two band reads —
@@ -449,6 +450,18 @@ impl Storage for CommittedOnlyReads<'_> {
     ) -> Result<Option<String>, StorageError> {
         Err(StorageError::ReadOnlyView {
             method: "snapshot_source_git_hash",
+        })
+    }
+
+    async fn apply_work_embedding_forward(
+        &self,
+        _cs: ChangeSet,
+        _expect: hylla_storage::CasExpectation,
+        _routes: &[hylla_storage::WorkAddressedRoute],
+        _declaration: &hylla_storage::WorkEmbeddingDeclarationId,
+    ) -> Result<ApplyReport, StorageError> {
+        Err(StorageError::ReadOnlyView {
+            method: "apply_work_embedding_forward",
         })
     }
 
@@ -1898,6 +1911,18 @@ mod tests {
                         store.record_snapshot_version(artifact, &mapping).await,
                     ),
                     door("apply", store.apply(batch.clone()).await),
+                    door(
+                        "apply_work_embedding_forward",
+                        store
+                            .apply_work_embedding_forward(
+                                batch.clone(),
+                                expect.clone(),
+                                &[],
+                                &hylla_storage::WorkEmbeddingDeclarationId::parse("b".repeat(64))
+                                    .expect("declaration"),
+                            )
+                            .await,
+                    ),
                     door("apply_cas", store.apply_cas(batch, expect).await),
                     door(
                         "working_band_state",
@@ -2011,7 +2036,7 @@ mod tests {
         );
         assert_eq!(
             observed.doors.len(),
-            12,
+            13,
             "every write door the trait opens is under this loop"
         );
         for (name, outcome) in &observed.doors {
@@ -2122,6 +2147,7 @@ mod tests {
             StorageError::SnapshotTimesUnsupported => "snapshot-times-unsupported",
             StorageError::NodeIdentityReadUnsupported => "node-identity-read-unsupported",
             StorageError::WorkBoardReadUnsupported => "work-board-read-unsupported",
+            StorageError::WorkEmbeddingJobUnsupported => "work-embedding-job-unsupported",
             StorageError::WorkReceiptProjectionUnsupported => {
                 "validated work receipt projection is not supported"
             }
@@ -2147,6 +2173,12 @@ mod tests {
     /// two scans and holds this table to it — so this decides only what each
     /// inherited default is allowed to do.
     const INHERITED_DEFAULTS: &[(&str, Inherited)] = &[
+        // The board's store id: work-graph only, never a corpus read a skill
+        // makes, so the pinned view refuses it rather than answer off-pin.
+        (
+            "first_opened_node_at",
+            Inherited::Refuses("node-identity-read-unsupported"),
+        ),
         // DOI-keyed veracity: a corpus-wide fact store keyed by DOI, carrying
         // NO artifact or branch, so the view's pin has nothing to bind it to.
         // The write could not be held inside the pin and the read could not be
@@ -2234,7 +2266,37 @@ mod tests {
             "apply_forward_at_epoch",
             Inherited::Refuses("forward-write-unsupported"),
         ),
+        // Durable jobs mutate live Work state; recovery payloads carry no corpus pin.
+        (
+            "admit_work_embedding_job",
+            Inherited::Refuses("work-embedding-job-unsupported"),
+        ),
+        (
+            "claim_work_embedding_job",
+            Inherited::Refuses("work-embedding-job-unsupported"),
+        ),
+        (
+            "renew_work_embedding_job",
+            Inherited::Refuses("work-embedding-job-unsupported"),
+        ),
+        (
+            "validate_work_embedding_job_fence",
+            Inherited::Refuses("work-embedding-job-unsupported"),
+        ),
+        (
+            "checkpoint_work_embedding_result",
+            Inherited::Refuses("work-embedding-job-unsupported"),
+        ),
+        (
+            "publish_work_embedding_accepted_attempt",
+            Inherited::Refuses("work-embedding-job-unsupported"),
+        ),
+        (
+            "work_embedding_result",
+            Inherited::Refuses("work-embedding-job-unsupported"),
+        ),
         ("node_ids", Inherited::PinnedByProjection),
+        ("open_nodes_with_id_prefix", Inherited::PinnedByProjection),
         (
             "work_recipient_removals",
             Inherited::Refuses("work-board-read-unsupported"),
@@ -2246,7 +2308,19 @@ mod tests {
             Inherited::Refuses("node-identity-read-unsupported"),
         ),
         (
-            "work_card_facts",
+            "get_node_pairs",
+            Inherited::Refuses("node-identity-read-unsupported"),
+        ),
+        (
+            "work_card_facts_of",
+            Inherited::Refuses("work-board-read-unsupported"),
+        ),
+        (
+            "work_card_places_of",
+            Inherited::Refuses("work-board-read-unsupported"),
+        ),
+        (
+            "work_cards_files_latest",
             Inherited::Refuses("work-board-read-unsupported"),
         ),
         (
@@ -2262,7 +2336,15 @@ mod tests {
             Inherited::Refuses("node-identity-read-unsupported"),
         ),
         (
+            "node_versions_by_ids_at",
+            Inherited::Refuses("node-identity-read-unsupported"),
+        ),
+        (
             "work_validation_nodes_at",
+            Inherited::Refuses("node-identity-read-unsupported"),
+        ),
+        (
+            "first_opened_node_at",
             Inherited::Refuses("node-identity-read-unsupported"),
         ),
         (
@@ -2272,6 +2354,45 @@ mod tests {
         (
             "work_receipt_edges_at",
             Inherited::Refuses("work-board-read-unsupported"),
+        ),
+        // A caller's `at` cannot override this view's pin. The default refuses
+        // rather than forwarding a row-derived read outside the pinned streams.
+        (
+            "work_board_receipt_members_at",
+            Inherited::Refuses("validated work receipt projection is not supported"),
+        ),
+        // Current metadata has no historical pin, and the view grants no writes.
+        (
+            "work_receipts_metadata",
+            Inherited::Refuses("validated work receipt projection is not supported"),
+        ),
+        (
+            "work_receipts_metadata_at_current_pin",
+            Inherited::Refuses("validated work receipt projection is not supported"),
+        ),
+        (
+            "work_notices_metadata",
+            Inherited::Refuses("validated work receipt projection is not supported"),
+        ),
+        (
+            "work_metadata_revision",
+            Inherited::Refuses("validated work receipt projection is not supported"),
+        ),
+        (
+            "work_current_metadata",
+            Inherited::Refuses("validated work receipt projection is not supported"),
+        ),
+        (
+            "write_work_receipt_metadata",
+            Inherited::Refuses("validated work receipt projection is not supported"),
+        ),
+        (
+            "write_work_viewed_receipts",
+            Inherited::Refuses("validated work receipt projection is not supported"),
+        ),
+        (
+            "mutate_work_notice_metadata",
+            Inherited::Refuses("validated work receipt projection is not supported"),
         ),
         (
             "ensure_work_receipt_schema",
@@ -2353,6 +2474,37 @@ mod tests {
     /// Every inherited default needs an explicit safety decision because a new
     /// trait default can otherwise change the view without changing this module.
     #[tokio::test]
+    async fn receipt_membership_refuses_instead_of_bypassing_the_view_pin() {
+        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        crate::testing::assert_work_board_receipt_members_forwarded(&storage).await;
+        let artifact = ArtifactRef::new("hylla.work", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let late = hylla_model::NodeIdBuilder::new(&artifact)
+            .segment("membership-late")
+            .build();
+        let cards = [late.clone()];
+        let held = [late.clone()];
+        let later = Snapshot::committed(2).unwrap();
+        assert_eq!(
+            storage
+                .work_board_receipt_members_at(&scope, &cards, &held, later)
+                .await
+                .unwrap(),
+            vec![(late.clone(), late)],
+        );
+        let pin = Snapshot::committed(1).unwrap();
+        let view = CommittedOnlyReads(&storage, hylla_model::SnapshotPredicate::at(pin));
+        for at in [pin, later] {
+            assert!(matches!(
+                view.work_board_receipt_members_at(&scope, &cards, &held, at)
+                    .await,
+                Err(StorageError::WorkReceiptProjectionUnsupported),
+            ));
+        }
+    }
+
+    #[tokio::test]
     async fn the_inherited_defaults_are_classified_and_refuse_or_pin_through_the_view() {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
@@ -2400,6 +2552,10 @@ mod tests {
             view.nodes_by_ids_at(&scope, std::slice::from_ref(&probe.core.id), band),
         )
         .await;
+        let node_versions: Result<Vec<_>, _> = futures::TryStreamExt::try_collect(
+            view.node_versions_by_ids_at(&scope, std::slice::from_ref(&probe.core.id), band),
+        )
+        .await;
         let validation_nodes: Result<Vec<_>, _> = futures::TryStreamExt::try_collect(
             view.work_validation_nodes_at(&scope, std::slice::from_ref(&probe.core.id), band),
         )
@@ -2421,7 +2577,298 @@ mod tests {
                 band,
             ))
             .await;
+        let work = SqliteStorage::open_in_memory().await.expect("work store");
+        work.configure_embedding_dim(std::num::NonZeroU32::new(3).unwrap())
+            .expect("declared width");
+        work.ensure_schema().await.expect("schema");
+        work.ensure_vector_schema().await.expect("vectors");
+        work.ensure_work_receipt_schema()
+            .await
+            .expect("work schema");
+        let work_artifact = ArtifactRef::new("hylla.work", "main").unwrap();
+        let work_scope = Scope::Artifact(work_artifact.clone());
+        let mut work_node = node_at(&work_artifact, "embedding.md", 1);
+        work_node.core.kind = "work.Card".into();
+        work_node.core.content = Some("pinned durable job control".into());
+        work.apply(ChangeSet {
+            scope: work_scope.clone(),
+            nodes: vec![work_node.clone()],
+            edges: vec![],
+            evict_file_paths: vec![],
+        })
+        .await
+        .expect("real work node");
+        let declaration = hylla_storage::WorkEmbeddingDeclarationId::parse("a".repeat(64)).unwrap();
+        let job = work
+            .admit_work_embedding_job(&work_artifact, &declaration)
+            .await
+            .expect("raw admission control");
+        let fence = work
+            .claim_work_embedding_job(
+                &job.uuid,
+                "11111111-1111-4111-8111-111111111111",
+                hylla_storage::WorkEmbeddingJobLease {
+                    now_ms: 10,
+                    lease_until_ms: 100,
+                },
+            )
+            .await
+            .expect("raw claim control");
+        let batch = hylla_storage::WorkEmbeddingAcceptedBatch {
+            job_uuid: job.uuid.clone(),
+            attempt_uuid: "33333333-3333-4333-8333-333333333333".into(),
+            writes: vec![hylla_storage::EmbeddingWrite {
+                node_id: work_node.core.id.clone(),
+                facet: hylla_storage::EmbeddingFacet::Content,
+                expected_version_start: work_node.version.version_start,
+                expected_content_fingerprint: work_node.core.content_fingerprint(),
+                outcome: hylla_storage::EmbeddingOutcome::Embedded(vec![0.25, 0.0, 0.75]),
+            }],
+        };
+        let accepted = work
+            .checkpoint_work_embedding_result(&fence, batch.clone(), 11)
+            .await
+            .expect("raw checkpoint control");
+        let metadata_before = work
+            .work_current_metadata(&work_scope)
+            .await
+            .expect("real current metadata control");
+        let work_view = CommittedOnlyReads(&work, pin);
+        let mut refused_batch = batch.clone();
+        refused_batch.attempt_uuid = "44444444-4444-4444-8444-444444444444".into();
+        assert!(
+            work.first_opened_node_at(&work_scope, "work.Card", band)
+                .await
+                .expect("real first-opened control")
+                .is_some()
+        );
         let inherited = vec![
+            (
+                door(
+                    "first_opened_node_at",
+                    work_view
+                        .first_opened_node_at(&work_scope, "work.Card", band)
+                        .await,
+                ),
+                "node-identity-read-unsupported",
+            ),
+            (
+                door(
+                    "work_board_receipt_members_at",
+                    work_view
+                        .work_board_receipt_members_at(
+                            &work_scope,
+                            std::slice::from_ref(&work_node.core.id),
+                            std::slice::from_ref(&work_node.core.id),
+                            Snapshot::committed(2).unwrap(),
+                        )
+                        .await,
+                ),
+                "validated work receipt projection is not supported",
+            ),
+            (
+                door(
+                    "work_receipts_metadata",
+                    work_view
+                        .work_receipts_metadata(
+                            &work_scope,
+                            std::slice::from_ref(&work_node.core.id),
+                            &["reader".into()],
+                        )
+                        .await,
+                ),
+                "validated work receipt projection is not supported",
+            ),
+            (
+                door(
+                    "work_receipts_metadata_at_current_pin",
+                    work_view
+                        .work_receipts_metadata_at_current_pin(
+                            &work_scope,
+                            Some(band),
+                            Some(std::slice::from_ref(&work_node.core.id)),
+                            &["reader".into()],
+                        )
+                        .await,
+                ),
+                "validated work receipt projection is not supported",
+            ),
+            (
+                door(
+                    "work_notices_metadata",
+                    work_view.work_notices_metadata(&work_scope).await,
+                ),
+                "validated work receipt projection is not supported",
+            ),
+            (
+                door(
+                    "work_metadata_revision",
+                    work_view.work_metadata_revision(&work_scope).await,
+                ),
+                "validated work receipt projection is not supported",
+            ),
+            (
+                door(
+                    "work_current_metadata",
+                    work_view.work_current_metadata(&work_scope).await,
+                ),
+                "validated work receipt projection is not supported",
+            ),
+            (
+                door(
+                    "write_work_receipt_metadata",
+                    work_view
+                        .write_work_receipt_metadata(
+                            &work_scope,
+                            &[hylla_storage::WorkReceiptMetadata {
+                                id: work_node.core.id.clone(),
+                                uuid: "55555555-5555-4555-8555-555555555555".into(),
+                                item: work_node.core.id.clone(),
+                                recipient: "reader".into(),
+                                stage: hylla_storage::WorkReceiptStage::Received,
+                                author_id: None,
+                                at: "2026-01-01T00:00:00Z".into(),
+                            }],
+                        )
+                        .await,
+                ),
+                "validated work receipt projection is not supported",
+            ),
+            (
+                door(
+                    "write_work_viewed_receipts",
+                    work_view
+                        .write_work_viewed_receipts(
+                            &work_scope,
+                            &work_node.core.id,
+                            &[hylla_storage::WorkReceiptMetadata {
+                                id: work_node.core.id.clone(),
+                                uuid: "66666666-6666-4666-8666-666666666666".into(),
+                                item: work_node.core.id.clone(),
+                                recipient: "reader".into(),
+                                stage: hylla_storage::WorkReceiptStage::Received,
+                                author_id: None,
+                                at: "2026-01-01T00:00:00Z".into(),
+                            }],
+                            &["reader".into()],
+                        )
+                        .await,
+                ),
+                "validated work receipt projection is not supported",
+            ),
+            (
+                door(
+                    "mutate_work_notice_metadata",
+                    work_view
+                        .mutate_work_notice_metadata(
+                            &work_scope,
+                            hylla_storage::WorkNoticeMutation::Clear(vec!["probe".into()]),
+                        )
+                        .await,
+                ),
+                "validated work receipt projection is not supported",
+            ),
+            (
+                door(
+                    "get_node_pairs",
+                    view.get_node_pairs(
+                        &scope,
+                        &[(probe.core.id.clone(), Snapshot::committed(9).unwrap())],
+                    )
+                    .await,
+                ),
+                "node-identity-read-unsupported",
+            ),
+            (
+                door(
+                    "first_opened_node_at",
+                    view.first_opened_node_at(&scope, "work.card", Snapshot::committed(9).unwrap())
+                        .await,
+                ),
+                "node-identity-read-unsupported",
+            ),
+            (
+                door(
+                    "admit_work_embedding_job",
+                    work_view
+                        .admit_work_embedding_job(&work_artifact, &declaration)
+                        .await,
+                ),
+                "work-embedding-job-unsupported",
+            ),
+            (
+                door(
+                    "claim_work_embedding_job",
+                    work_view
+                        .claim_work_embedding_job(
+                            &job.uuid,
+                            "22222222-2222-4222-8222-222222222222",
+                            hylla_storage::WorkEmbeddingJobLease {
+                                now_ms: 101,
+                                lease_until_ms: 200,
+                            },
+                        )
+                        .await,
+                ),
+                "work-embedding-job-unsupported",
+            ),
+            (
+                door(
+                    "renew_work_embedding_job",
+                    work_view
+                        .renew_work_embedding_job(
+                            &fence,
+                            hylla_storage::WorkEmbeddingJobLease {
+                                now_ms: 12,
+                                lease_until_ms: 200,
+                            },
+                        )
+                        .await,
+                ),
+                "work-embedding-job-unsupported",
+            ),
+            (
+                door(
+                    "validate_work_embedding_job_fence",
+                    work_view
+                        .validate_work_embedding_job_fence(&fence, 12)
+                        .await,
+                ),
+                "work-embedding-job-unsupported",
+            ),
+            (
+                door(
+                    "checkpoint_work_embedding_result",
+                    work_view
+                        .checkpoint_work_embedding_result(&fence, refused_batch.clone(), 12)
+                        .await,
+                ),
+                "work-embedding-job-unsupported",
+            ),
+            (
+                door(
+                    "publish_work_embedding_accepted_attempt",
+                    work_view
+                        .publish_work_embedding_accepted_attempt(
+                            &fence,
+                            &batch.attempt_uuid,
+                            &work_artifact,
+                            &declaration,
+                            12,
+                        )
+                        .await,
+                ),
+                "work-embedding-job-unsupported",
+            ),
+            (
+                door(
+                    "work_embedding_result",
+                    work_view
+                        .work_embedding_result(&fence, &batch.attempt_uuid, 12)
+                        .await,
+                ),
+                "work-embedding-job-unsupported",
+            ),
             (
                 door(
                     "work_addressed_projection_state",
@@ -2516,6 +2963,10 @@ mod tests {
                 "node-identity-read-unsupported",
             ),
             (
+                door("node_versions_by_ids_at", node_versions),
+                "node-identity-read-unsupported",
+            ),
+            (
                 door("edges_by_ids_at", bulk_edges),
                 "work-board-read-unsupported",
             ),
@@ -2540,7 +2991,34 @@ mod tests {
                 "work-board-read-unsupported",
             ),
             (
-                door("work_card_facts", view.work_card_facts(&scope, band).await),
+                door(
+                    "work_card_facts_of",
+                    view.work_card_facts_of(
+                        &scope,
+                        &hylla_storage::WorkCardSelection::Ids(Vec::new()),
+                        band,
+                    )
+                    .await,
+                ),
+                "work-board-read-unsupported",
+            ),
+            (
+                door(
+                    "work_card_places_of",
+                    view.work_card_places_of(
+                        &scope,
+                        &hylla_storage::WorkCardSelection::Ids(Vec::new()),
+                        band,
+                    )
+                    .await,
+                ),
+                "work-board-read-unsupported",
+            ),
+            (
+                door(
+                    "work_cards_files_latest",
+                    view.work_cards_files_latest(&scope, &[], band).await,
+                ),
                 "work-board-read-unsupported",
             ),
             (
@@ -2764,6 +3242,61 @@ mod tests {
             );
         }
 
+        let metadata_after = work
+            .work_current_metadata(&work_scope)
+            .await
+            .expect("metadata remains readable");
+        assert_eq!(metadata_after.revision, metadata_before.revision);
+        assert_eq!(metadata_after.receipts, metadata_before.receipts);
+        assert_eq!(metadata_after.notices, metadata_before.notices);
+        assert!(
+            work.work_embedding_result(&fence, &batch.attempt_uuid, 12)
+                .await
+                .expect("raw recovery control")
+                .is_some_and(|result| result == accepted),
+            "the pinned calls must not change the accepted attempt",
+        );
+        assert!(
+            work.work_embedding_result(&fence, &refused_batch.attempt_uuid, 12)
+                .await
+                .expect("refused checkpoint leaves no recovery payload")
+                .is_none(),
+        );
+        work.validate_work_embedding_job_fence(&fence, 12)
+            .await
+            .expect("pinned claim and renewal leave ownership unchanged");
+        let renewed = work
+            .renew_work_embedding_job(
+                &fence,
+                hylla_storage::WorkEmbeddingJobLease {
+                    now_ms: 12,
+                    lease_until_ms: 200,
+                },
+            )
+            .await
+            .expect("raw renewal control");
+        let published = work
+            .publish_work_embedding_accepted_attempt(
+                &renewed,
+                &batch.attempt_uuid,
+                &work_artifact,
+                &declaration,
+                13,
+            )
+            .await
+            .expect("raw publication control");
+        assert_eq!(
+            published.state,
+            hylla_storage::WorkEmbeddingResultState::Published
+        );
+        assert_eq!(
+            work.admit_work_embedding_job(&work_artifact, &declaration)
+                .await
+                .expect("admission still coalesces")
+                .uuid,
+            job.uuid,
+        );
+
         // `node_ids` is the inherited default classified PinnedByProjection: it
         // maps `self.nodes`, which IS this view's pin-forcing override, so the
         // ids it streams are the pinned rows' ids and refusing would deny a read
@@ -2799,6 +3332,19 @@ mod tests {
         assert_eq!(
             via_view, pinned_ids,
             "`node_ids` inherits the pin from the `nodes` override it projects"
+        );
+        // The same default read with no prefix narrowing: an empty prefix takes
+        // every row, so the answer differs from HEAD only by the pin.
+        let mut via_prefix: Vec<String> = view
+            .open_nodes_with_id_prefix(&scope, "")
+            .map_ok(|n| n.core.id.to_string())
+            .try_collect()
+            .await
+            .expect("`open_nodes_with_id_prefix` ANSWERS through the view rather than refusing");
+        via_prefix.sort();
+        assert_eq!(
+            via_prefix, pinned_ids,
+            "`open_nodes_with_id_prefix` inherits the pin from the `nodes` override it filters"
         );
 
         // Control: the INNER store answers two of these, so the refusals above

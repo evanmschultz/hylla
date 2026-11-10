@@ -81,6 +81,9 @@ pub enum KanbanBoardError {
         "No board sync setting (`board.sync`) is declared, so Hylla will not guess how often a board view checks for changes or how large an Archived lane page is. Restart Hylla to seed it, or declare it."
     )]
     BoardSyncUndeclared,
+    /// The detail changed while its independently pinned pieces were read.
+    #[error("card {id} changed while it was read; request its detail again")]
+    DetailChanged { id: String },
     /// Work-graph failure.
     #[error(transparent)]
     Work(#[from] WorkError),
@@ -370,6 +373,7 @@ fn entry(head: &WorkHead, node: WorkNode) -> Result<KanbanEntry, KanbanBoardErro
     Ok(KanbanEntry {
         attachments: attachments(head, &node.id)?,
         receipts: receipts(head, &node.id)?,
+        receipts_unavailable: !head.current_metadata_available(),
         id: node.id.as_str().to_owned(),
         kind: entry_kind(&node).to_owned(),
         label: node.label,
@@ -412,15 +416,16 @@ pub(crate) fn settings_request(
             reason,
             calls,
             shown,
-            ..
-        }) => Some(crate::dto::KanbanSettingsRequest {
-            reason: reason.clone(),
-            tools: calls.iter().map(|c| c.tool.clone()).collect(),
-            changes: shown
-                .iter()
-                .map(|s| {
+            changes,
+        }) => {
+            // A shape row that cannot be read shows field by field, so the
+            // person still sees all of it.
+            let asks = hylla_settings::channel_shape_asks(changes).unwrap_or_default();
+            let mut lines: Vec<crate::dto::KanbanSettingChange> = Vec::new();
+            for s in shown {
+                let Some(ask) = asks.iter().find(|ask| ask.setting() == s.setting) else {
                     let words = s.words();
-                    crate::dto::KanbanSettingChange {
+                    lines.push(crate::dto::KanbanSettingChange {
                         setting: s.setting.clone(),
                         field: s.field.clone(),
                         from: s.from.clone(),
@@ -430,15 +435,44 @@ pub(crate) fn settings_request(
                             place: words.place,
                             from: words.from,
                             to: words.to,
+                            sentence: None,
                         },
                         asked_from: None,
-                    }
-                })
-                .collect(),
-        }),
+                    });
+                    continue;
+                };
+                if lines.iter().any(|line| line.setting == s.setting) {
+                    continue;
+                }
+                let asked = ask.asked_words();
+                lines.push(crate::dto::KanbanSettingChange {
+                    setting: s.setting.clone(),
+                    field: SHAPE_WHOLE_ROW.to_owned(),
+                    from: None,
+                    to: None,
+                    words: crate::dto::KanbanSettingWords {
+                        name: hylla_settings::setting_words(&s.setting).0,
+                        place: None,
+                        from: None,
+                        sentence: Some(format!("Asked for: {asked}.")),
+                        to: Some(asked),
+                    },
+                    asked_from: None,
+                });
+            }
+            Some(crate::dto::KanbanSettingsRequest {
+                reason: reason.clone(),
+                tools: calls.iter().map(|c| c.tool.clone()).collect(),
+                changes: lines,
+                how_long: None,
+            })
+        }
         _ => None,
     }
 }
+
+/// The field a whole shape row is shown under: one setting to the person.
+const SHAPE_WHOLE_ROW: &str = "value";
 
 /// Each OPEN settings request among `questions` as it reads now: every
 /// change's `from` is what the setting holds at this moment, and one that
@@ -454,6 +488,9 @@ pub(crate) async fn settings_requests_now(
     questions: &mut [KanbanQuestion],
 ) -> Result<(), KanbanBoardError> {
     for question in questions {
+        if question.error.is_some() {
+            continue;
+        }
         let Some(request) = question.settings_request.as_mut() else {
             continue;
         };
@@ -465,12 +502,56 @@ pub(crate) async fn settings_requests_now(
             reason: e.to_string(),
         })?;
         let node = work.node(&id).await?;
-        let Some(hylla_work::SettingsApproval::Request { changes, .. }) = &node.settings_approval
+        let Some(hylla_work::SettingsApproval::Request {
+            changes,
+            shown,
+            calls,
+            ..
+        }) = &node.settings_approval
         else {
             continue;
         };
         let now = settings.shown_now(changes).await?;
+        let asks = hylla_settings::channel_shape_asks(changes).unwrap_or_default();
         for change in &mut request.changes {
+            if let Some(ask) = asks.iter().find(|ask| ask.setting() == change.setting) {
+                let words = settings
+                    .channel_shape_ask_words_now(
+                        ask,
+                        hylla_work::settings_request::asked_seconds(calls),
+                    )
+                    .await?;
+                let moved = shown
+                    .iter()
+                    .filter(|asked| asked.setting == change.setting)
+                    .any(|asked| {
+                        now.iter().any(|line| {
+                            line.setting == asked.setting
+                                && line.field == asked.field
+                                && line.from != asked.from
+                        })
+                    });
+                if moved {
+                    change.asked_from = Some(crate::dto::KanbanAskedFrom {
+                        from: None,
+                        words: None,
+                    });
+                }
+                change.words.sentence = Some(words.sentence());
+                change.words.from = Some(words.now);
+                change.words.to = Some(words.would_be);
+                // Another row of the same request may name no time, and the time
+                // asked for still stands.
+                if let Some(timed) = words.timed {
+                    request.how_long = Some(crate::dto::KanbanHowLong {
+                        session: timed.session,
+                        length: timed.length,
+                        until: timed.until,
+                        returns_to: timed.returns_to,
+                    });
+                }
+                continue;
+            }
             let Some(line) = now
                 .iter()
                 .find(|n| n.setting == change.setting && n.field == change.field)
@@ -503,8 +584,34 @@ pub async fn kanban_card_now(
     settings: &SettingsDb,
     card_id: &str,
 ) -> Result<KanbanCardRead, KanbanBoardError> {
-    let view = BoardView::read_now(work, settings).await?;
-    let mut read = card_in(&view, card_id)?;
+    let Some(view) = BoardView::read_card(work, card_id, Some(settings)).await? else {
+        return Ok(KanbanCardRead {
+            embedding_warnings: Vec::new(),
+            card: None,
+            free_card: None,
+        });
+    };
+    let mut read = card_in(&view, card_id).await?;
+    if read.card.is_some() || read.free_card.is_some() {
+        let id = crate::parse_node_id(card_id).map_err(|_| KanbanBoardError::NotACard {
+            id: card_id.to_owned(),
+        })?;
+        let mut items = vec![id.clone()];
+        for item in view.head.sources_into(&id, WorkEdgeKind::On) {
+            if view.head.node(&item)?.kind == WorkNodeKind::Question {
+                items.extend(view.head.sources_into(&item, WorkEdgeKind::Answers));
+            }
+            items.push(item);
+        }
+        for id in items {
+            let node = view.head.node(&id)?;
+            if let Some(report) = crate::card_write::write_embedding_status(work, &node).await
+                && report.failure.is_some()
+            {
+                read.embedding_warnings.push(report);
+            }
+        }
+    }
     let names = settings.board_names().await?;
     if let Some(card) = read.card.as_mut() {
         settings_requests_now(work, settings, &mut card.questions).await?;
@@ -517,10 +624,76 @@ pub async fn kanban_card_now(
     Ok(read)
 }
 
+/// Conditional detail for the trusted person surface, including private columns.
+/// A racing write refuses the response instead of labeling newer detail with an old token.
+pub async fn kanban_card_detail(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    request: &crate::dto::KanbanCardDetailRequest,
+) -> Result<crate::dto::KanbanCardDetailResponse, KanbanBoardError> {
+    use crate::dto::KanbanCardDetailResponse as Response;
+    let id = crate::parse_node_id(&request.id).map_err(|_| KanbanBoardError::NotACard {
+        id: request.id.clone(),
+    })?;
+    if WorkNodeKind::of_id(&id) != Some(WorkNodeKind::Card) {
+        return Err(KanbanBoardError::NotACard {
+            id: request.id.clone(),
+        });
+    }
+    let before = work.board_header_capture(&id).await?;
+    let Some(header) = before.header.as_ref().filter(|header| !header.deleted) else {
+        // Match the existing detail surface's missing/non-card distinction.
+        return match work.node_version_at(&id, before.graph_pin).await {
+            Ok(node) if node.node.kind != WorkNodeKind::Card => Err(KanbanBoardError::NotACard {
+                id: request.id.clone(),
+            }),
+            Ok(_) if before.header.is_none() => Err(corrupt(&id, "current card has no header")),
+            Ok(_) | Err(WorkError::Storage(StorageError::NodeNotFound { .. })) => {
+                Ok(Response::Missing)
+            }
+            Err(error) => Err(error.into()),
+        };
+    };
+    // Existence/type precede matching. Person detail permits all private columns,
+    // unlike agent delivery; this token grants no authority on an agent surface.
+    let token = hylla_model::BoardEmbeddingIdentity::from_public_fields(BTreeMap::from([
+        ("domain".into(), "hylla.work.card.detail.v1".into()),
+        ("store".into(), before.store_id.clone()),
+        ("card".into(), id.to_string()),
+        ("header".into(), header.last_change.to_string()),
+        ("version".into(), header.card_version.clone()),
+        // Stages and other recipients can change without changing outstanding count.
+        ("metadata".into(), before.revision.to_string()),
+        ("settings".into(), before.settings_digest.clone()),
+    ]))
+    .declaration_digest();
+    if request.if_none_match.as_deref() == Some(token.as_str()) {
+        return Ok(Response::Unchanged { token });
+    }
+    let detail = kanban_card_now(work, settings, &request.id).await?;
+    let after = work.board_header_capture(&id).await?;
+    if before != after {
+        return Err(KanbanBoardError::DetailChanged {
+            id: request.id.clone(),
+        });
+    }
+    if detail.card.is_none() && detail.free_card.is_none() {
+        return Ok(Response::Missing);
+    }
+    Ok(Response::Fresh {
+        token,
+        detail: Box::new(detail),
+    })
+}
+
 /// How far `item` has got with each of its recipients, in the order recorded.
 fn receipts(head: &WorkHead, item: &NodeId) -> Result<Vec<KanbanReceipt>, KanbanBoardError> {
-    Ok(head
-        .receipts_of(item)?
+    let rows = match head.receipts_of(item) {
+        Ok(rows) => rows,
+        Err(WorkError::CurrentMetadataUnavailable { .. }) => Vec::new(),
+        Err(other) => return Err(other.into()),
+    };
+    Ok(rows
         .into_iter()
         .map(|r| KanbanReceipt {
             to: r.to,
@@ -999,9 +1172,13 @@ pub async fn link_read(
     let id = attachment_node_id(attachment_id)?;
     // A link opens only what its reader may see, asked of the one access
     // check before the file is read (DL-691 item 3); one it may not is
-    // said as no attachment at all.
-    let head = work.head().await?;
-    if !Sight::person().sees(&head, None, Subject::Attachment(&id))? {
+    // said as no attachment at all. The check reads only where the file
+    // lives, so opening a link costs the same on any board.
+    let at = work.high_water().await?;
+    if !Sight::person()
+        .sees_at(work, at, None, Subject::Attachment(&id))
+        .await?
+    {
         return Err(KanbanBoardError::Work(WorkError::UnknownAttachment {
             id: attachment_id.to_owned(),
         }));
@@ -1217,8 +1394,10 @@ pub fn attachment_refusal(e: &KanbanBoardError) -> AttachmentRefusal {
 }
 
 /// The thread on `card`, each part in the order it was added, so a card reads
-/// as it was written, the same on every read.
-fn card_thread(head: &WorkHead, card: &NodeId) -> Result<CardThread, KanbanBoardError> {
+/// as it was written, the same on every read. This is the person's board
+/// read, which sees every card version, private columns included.
+async fn card_thread(head: &WorkHead, card: &NodeId) -> Result<CardThread, KanbanBoardError> {
+    let sight = Sight::person();
     let mut thread = CardThread {
         comments: Vec::new(),
         questions: Vec::new(),
@@ -1235,19 +1414,43 @@ fn card_thread(head: &WorkHead, card: &NodeId) -> Result<CardThread, KanbanBoard
             }
             WorkNodeKind::Outcome => thread.outcomes.push(entry(head, node)?),
             WorkNodeKind::Question => {
-                let mut answers = Vec::new();
-                for answer in head.sources_into(&node.id, WorkEdgeKind::Answers) {
-                    answers.push(entry(head, head.node(&answer)?)?);
+                let content: Result<_, KanbanBoardError> = async {
+                    let mut answers = Vec::new();
+                    for answer in head.sources_into(&node.id, WorkEdgeKind::Answers) {
+                        answers.push(entry(head, head.node(&answer)?)?);
+                    }
+                    let caused_by = followed_up(head, &node.id)?;
+                    let (title, body) = head.card_question_words(&sight, &node, card).await?;
+                    Ok((answers, caused_by, title, body))
                 }
-                let caused_by = followed_up(head, &node.id)?;
+                .await;
+                let (answers, caused_by, title, body, error) = match content {
+                    Ok((answers, caused_by, title, body)) => {
+                        (answers, caused_by, title, body, None)
+                    }
+                    Err(error) => (
+                        Vec::new(),
+                        None,
+                        None,
+                        String::new(),
+                        Some(format!("Cannot read question {}: {error}", node.id)),
+                    ),
+                };
+                let settings_request = if error.is_none() {
+                    settings_request(node.settings_approval.as_ref())
+                } else {
+                    None
+                };
                 thread.questions.push(KanbanQuestion {
-                    settings_request: settings_request(node.settings_approval.as_ref()),
+                    error,
+                    settings_request,
                     attachments: attachments(head, &node.id)?,
                     receipts: receipts(head, &node.id)?,
+                    receipts_unavailable: !head.current_metadata_available(),
                     id: node.id.as_str().to_owned(),
                     author: node.author.as_str().to_owned(),
-                    title: node.title,
-                    body: node.body,
+                    title,
+                    body,
                     label: node.label,
                     notify: node.notify,
                     caused_by,
@@ -1345,7 +1548,7 @@ pub(crate) enum BoardEntry {
 /// The board entry for the card `id`. The view is pinned at one write, so a
 /// card deleted while the board is read is either wholly here or wholly gone;
 /// a thread row missing under a card that is open is corruption and fails.
-fn board_entry(
+async fn board_entry(
     head: &WorkHead,
     id: &NodeId,
     runs: &BTreeMap<NodeId, (String, KanbanRun)>,
@@ -1381,7 +1584,7 @@ fn board_entry(
             let title = card
                 .title
                 .ok_or_else(|| corrupt(&id, "card tied to no run carries no title"))?;
-            let thread = card_thread(head, &id)?;
+            let thread = card_thread(head, &id).await?;
             let archived = card.archived;
             // The card's first version carries when it was sent: a move or an
             // edit rewrites the row but never re-sends it. Who it goes to is
@@ -1389,6 +1592,7 @@ fn board_entry(
             let free = KanbanFreeCard {
                 attachments: attachments(head, &id)?,
                 receipts: receipts(head, &id)?,
+                receipts_unavailable: !head.current_metadata_available(),
                 writers: card_writers(
                     &author,
                     &thread.comments,
@@ -1450,7 +1654,7 @@ fn board_entry(
         .get(&run_node)
         .ok_or_else(|| corrupt(&id, format!("step_of names {run_node}, not a run at HEAD")))?;
     let step_key = step_of_card(&id, head.key(&id)?, run_key)?;
-    let thread = card_thread(head, &id)?;
+    let thread = card_thread(head, &id).await?;
     Ok(Some(BoardEntry::Run(KanbanCard {
         writers: card_writers(
             &author,
@@ -1493,7 +1697,11 @@ pub async fn kanban_board(
     let recipients_default = default_recipients(settings).await?;
     let people = board_people(settings).await?;
     let looks = board_looks(settings).await?;
-    let view = BoardView::read_now(work, settings).await?;
+    let mut view = BoardView::read_now(work, settings).await?;
+    let cards = view.head.ids_of(WorkNodeKind::Card);
+    view.head
+        .prepare_card_question_words(&Sight::person(), &cards)
+        .await?;
     for column in &mut columns {
         column.order = view
             .order
@@ -1508,7 +1716,7 @@ pub async fn kanban_board(
     let mut archived_cards = Vec::new();
     let mut archived_count = 0;
     for id in view.head.ids_of(WorkNodeKind::Card) {
-        match view.entry(&id)? {
+        match view.entry(&id).await? {
             Some(BoardEntry::Run(card)) => cards.push(card),
             Some(BoardEntry::Free(card)) => free_cards.push(card),
             Some(BoardEntry::Archived(card)) => {
@@ -1701,6 +1909,72 @@ pub(crate) struct BoardView {
 }
 
 impl BoardView {
+    /// A selected card keeps its rendering context without other discussions or history.
+    async fn read_card(
+        work: &WorkGraph,
+        card_id: &str,
+        settings: Option<&SettingsDb>,
+    ) -> Result<Option<Self>, KanbanBoardError> {
+        let id = crate::parse_node_id(card_id).map_err(|_| KanbanBoardError::NotACard {
+            id: card_id.to_owned(),
+        })?;
+        let at = work.high_water().await?;
+        let Some(_) = work.card_at(&id, at).await? else {
+            // Preserve the distinction between a missing card and an existing non-card.
+            return match work.node_version_at(&id, at).await {
+                Ok(_) => Err(KanbanBoardError::NotACard {
+                    id: card_id.to_owned(),
+                }),
+                Err(WorkError::Storage(StorageError::NodeNotFound { .. })) => Ok(None),
+                Err(error) => Err(error.into()),
+            };
+        };
+        let facts = work.card_facts_of_at(std::slice::from_ref(&id), at).await?;
+        let fact = facts
+            .first()
+            .ok_or_else(|| corrupt(&id, "card has no compact facts at its pin"))?;
+        let head = work.card_thread_head_at(&id, at).await?;
+        let origin = work.node_version_at(&id, fact.first_start).await?;
+        let created = BTreeMap::from([(id.clone(), origin)]);
+        let mut runs = BTreeMap::new();
+        for edge in head.edges_from(&id)? {
+            if edge.kind != WorkEdgeKind::StepOf {
+                continue;
+            }
+            let run = work.node_version_at(&edge.to, at).await?;
+            if run.node.kind != WorkNodeKind::Run {
+                return Err(corrupt(&id, "step_of does not name a run"));
+            }
+            let key = work
+                .recipient_items_head_at(vec![edge.to.clone()], at)
+                .await?
+                .key(&edge.to)?
+                .to_owned();
+            let dto = KanbanRun {
+                id: edge.to.as_str().to_owned(),
+                run_id: unescape(&edge.to, &key)?,
+                workflow: run.node.body,
+            };
+            runs.insert(edge.to, (key, dto));
+        }
+        // Detail owns only this card's decisions; placement belongs to the list.
+        let ahead = match settings {
+            Some(settings) => {
+                DecisionsAhead::read_on_cards(work, &head, settings, &BTreeSet::from([id.clone()]))
+                    .await?
+            }
+            None => DecisionsAhead::default(),
+        };
+        let order = BoardOrder::default();
+        Ok(Some(Self {
+            head,
+            runs,
+            created,
+            order,
+            ahead,
+        }))
+    }
+
     /// The board as every screen shows it: `work.db` at one write, with each
     /// decision `settings.db` already holds laid over its request
     /// ([`DecisionsAhead`]), so no read shows a decided request still asking.
@@ -1722,16 +1996,7 @@ impl BoardView {
         // Read after the view, so every card in it has its first version here.
         let created = work.first_versions(WorkNodeKind::Card).await?;
         let order = head.board_order(&created)?;
-        let mut runs = BTreeMap::new();
-        for id in head.ids_of(WorkNodeKind::Run) {
-            let key = head.key(&id)?.to_owned();
-            let run = KanbanRun {
-                id: id.as_str().to_owned(),
-                run_id: unescape(&id, &key)?,
-                workflow: head.node(&id)?.body,
-            };
-            runs.insert(id, (key, run));
-        }
+        let runs = runs_in(&head)?;
         Ok(Self {
             head,
             runs,
@@ -1741,14 +2006,176 @@ impl BoardView {
         })
     }
 
-    pub(crate) fn entry(&self, card: &NodeId) -> Result<Option<BoardEntry>, KanbanBoardError> {
-        let mut entry = board_entry(&self.head, card, &self.runs, &self.created, &self.order)?;
-        if let Some(entry) = entry.as_mut()
-            && !self.ahead.is_empty()
-        {
-            lay_decisions(&self.ahead, &self.order, entry)?;
+    pub(crate) async fn entry(
+        &self,
+        card: &NodeId,
+    ) -> Result<Option<BoardEntry>, KanbanBoardError> {
+        view_entry(
+            &self.head,
+            card,
+            &self.runs,
+            &self.created,
+            &self.order,
+            &self.ahead,
+        )
+        .await
+    }
+}
+
+/// Every run `head` holds, by node id, with its escaped key.
+pub(crate) fn header_runs(
+    rows: Vec<(NodeId, String, String)>,
+) -> Result<Vec<KanbanRun>, KanbanBoardError> {
+    #[derive(serde::Deserialize)]
+    struct RunPayload {
+        body: String,
+    }
+    rows.into_iter()
+        .map(|(id, key, payload)| {
+            let payload: RunPayload =
+                serde_json::from_str(&payload).map_err(|e| KanbanBoardError::Corrupt {
+                    id: id.to_string(),
+                    reason: format!("run payload: {e}"),
+                })?;
+            Ok(KanbanRun {
+                run_id: unescape(&id, &key)?,
+                id: id.to_string(),
+                workflow: payload.body,
+            })
+        })
+        .collect()
+}
+
+fn runs_in(head: &WorkHead) -> Result<BTreeMap<NodeId, (String, KanbanRun)>, KanbanBoardError> {
+    let mut runs = BTreeMap::new();
+    for id in head.ids_of(WorkNodeKind::Run) {
+        let key = head.key(&id)?.to_owned();
+        let run = KanbanRun {
+            id: id.as_str().to_owned(),
+            run_id: unescape(&id, &key)?,
+            workflow: head.node(&id)?.body,
+        };
+        runs.insert(id, (key, run));
+    }
+    Ok(runs)
+}
+
+/// Card `card` as the board shows it, with each decision ahead laid over it.
+async fn view_entry(
+    head: &WorkHead,
+    card: &NodeId,
+    runs: &BTreeMap<NodeId, (String, KanbanRun)>,
+    created: &BTreeMap<NodeId, WorkNodeVersion>,
+    order: &BoardOrder,
+    ahead: &DecisionsAhead,
+) -> Result<Option<BoardEntry>, KanbanBoardError> {
+    let mut entry = board_entry(head, card, runs, created, order).await?;
+    if let Some(entry) = entry.as_mut()
+        && !ahead.is_empty()
+    {
+        lay_decisions(ahead, order, entry)?;
+    }
+    Ok(entry)
+}
+
+/// The board at one write without any card's thread: every card's compact
+/// facts, "Your order" with each decision ahead laid over it, and every run.
+/// A reader that shows a few cards reads only their threads
+/// ([`Self::entries`]), so a board nobody changed costs no discussion text.
+pub(crate) struct BoardFacts {
+    pub(crate) at: Snapshot,
+    /// Every card at `at`, archived ones included, in id order.
+    pub(crate) facts: Vec<hylla_storage::WorkCardFacts>,
+    pub(crate) order: BoardOrder,
+    pub(crate) ahead: DecisionsAhead,
+    pub(crate) runs: BTreeMap<NodeId, (String, KanbanRun)>,
+}
+
+impl BoardFacts {
+    /// As [`BoardView::read_now`] lays decisions over the board, without
+    /// reading any thread.
+    pub(crate) async fn read_now(
+        work: &WorkGraph,
+        settings: &SettingsDb,
+    ) -> Result<Self, KanbanBoardError> {
+        let at = work.high_water().await?;
+        let diagnostics = work.read_diagnostics();
+        let facts_phase = diagnostics.as_ref().and_then(|d| d.phase("board_facts"));
+        // An empty key prefix selects every card.
+        let facts = work.card_facts_starting_at("", at).await?;
+        drop(facts_phase);
+        let _support_phase = diagnostics
+            .as_ref()
+            .and_then(|d| d.phase("board_decisions_order_runs"));
+        // Reading the decisions asks only the pin.
+        let pin = work.recipient_items_head_at(Vec::new(), at).await?;
+        let ahead = DecisionsAhead::read(work, &pin, settings).await?;
+        let mut order = work.board_order_from_facts_at(&facts, at).await?;
+        ahead.reorder_from_facts(&facts, &mut order)?;
+        let runs = runs_in(&work.runs_head_at(at).await?)?;
+        Ok(Self {
+            at,
+            facts,
+            order,
+            ahead,
+            runs,
+        })
+    }
+
+    /// Each of `cards` as the board shows it, in the order given, reading
+    /// these cards' threads alone, together, at this read's write.
+    pub(crate) async fn entries(
+        &self,
+        work: &WorkGraph,
+        cards: &[&hylla_storage::WorkCardFacts],
+    ) -> Result<Vec<Option<BoardEntry>>, KanbanBoardError> {
+        if cards.is_empty() {
+            return Ok(Vec::new());
         }
-        Ok(entry)
+        let diagnostics = work.read_diagnostics();
+        let hydration_phase = diagnostics
+            .as_ref()
+            .and_then(|d| d.phase("board_thread_hydration_and_metadata"));
+        let ids: Vec<NodeId> = cards.iter().map(|fact| fact.id.clone()).collect();
+        let mut head = work.cards_thread_head_at(&ids, self.at).await?;
+        drop(hydration_phase);
+        let support_phase = diagnostics
+            .as_ref()
+            .and_then(|d| d.phase("board_question_words_and_versions"));
+        head.prepare_card_question_words(&Sight::person(), &ids)
+            .await?;
+        let firsts: Vec<(NodeId, Snapshot)> = cards
+            .iter()
+            .map(|fact| (fact.id.clone(), fact.first_start))
+            .collect();
+        let created: BTreeMap<NodeId, WorkNodeVersion> = ids
+            .iter()
+            .cloned()
+            .zip(work.node_versions_at(&firsts).await?)
+            .collect();
+        drop(support_phase);
+        let _projection_phase = diagnostics
+            .as_ref()
+            .and_then(|d| d.phase("board_entry_projection"));
+        let mut entries = Vec::with_capacity(ids.len());
+        for id in &ids {
+            entries
+                .push(view_entry(&head, id, &self.runs, &created, &self.order, &self.ahead).await?);
+        }
+        Ok(entries)
+    }
+
+    /// Which `work.db` this is: the first version id of the earliest card it
+    /// ever held, deleted or not. Deleting a card must not make every reader
+    /// reload the whole board, so the earliest card still on the board will
+    /// not do. Another store (a new data dir) has another. Empty while no card
+    /// was ever made.
+    pub(crate) async fn store_id(&self, work: &WorkGraph) -> Result<String, KanbanBoardError> {
+        Ok(work
+            .first_card_at(self.at)
+            .await?
+            .map(|first| first.node.uuid.to_string())
+            .unwrap_or_default())
     }
 }
 
@@ -1812,6 +2239,7 @@ fn decided_answer(decided: &DecidedAhead) -> KanbanEntry {
         to: decided.to.clone(),
         sent_at: Some(decided.decision.decided_at.clone()),
         receipts: Vec::new(),
+        receipts_unavailable: false,
         settings_decision: Some(crate::dto::KanbanSettingsDecision {
             approved: decided.decision.approved,
             comment: decided.decision.comment.clone(),
@@ -1894,7 +2322,7 @@ pub(crate) fn names_fingerprint(names: &[String]) -> u64 {
 }
 
 /// What a reader polls instead of the board: it changes whenever a board read
-/// would return something different, and costs two small reads.
+/// would return something different, without reading card threads.
 ///
 /// # Errors
 /// A settings or storage failure.
@@ -1917,18 +2345,102 @@ pub async fn kanban_board_mark(
     // A decision shows on the board before `work.db` holds its answer, so a
     // decision recorded moves the mark as a write does.
     let (decisions, newest) = settings.settings_decisions_mark().await?;
-    let written = work.high_water().await?;
+    let (written, metadata_revision) = work.board_metadata_mark().await?;
+    let embedding_revision = settings
+        .setting_get("board.write_embedding_revision")
+        .await?
+        .map(|entry| serde_json::from_value::<String>(entry.value))
+        .transpose()
+        .map_err(hylla_settings::SettingsError::from)?;
     Ok(KanbanBoardMark {
+        embedding_revision: embedding_revision.clone(),
         mark: format!(
-            "{}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{decisions}.{newest}",
+            "{}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{decisions}.{newest}:m{metadata_revision}:{}",
             write_number(written),
             columns_fingerprint(&columns),
             names_fingerprint(&recipients),
             names_fingerprint(&people.participants),
             names_fingerprint(&people.sessions),
             names_fingerprint(&aliases),
-            looks_fingerprint(&looks)
+            looks_fingerprint(&looks),
+            embedding_revision.as_deref().unwrap_or_default()
         ),
+    })
+}
+
+/// The caller can name only exposed items, never a recipient or receipt stage.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardViewedRequest {
+    /// The open card.
+    pub card_id: String,
+    /// Items whose bodies were exposed.
+    pub item_ids: Vec<String>,
+}
+
+/// Items acknowledged for the trusted person.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct CardViewedOutcome {
+    /// Includes already received items; their first timestamp is unchanged.
+    pub received: Vec<String>,
+}
+
+/// Records a human view without changing the board's graph clock.
+///
+/// # Errors
+/// Invalid batches are refused as a whole without disclosing foreign item details.
+pub async fn kanban_card_viewed(
+    work: &WorkGraph,
+    request: &CardViewedRequest,
+    person: &Author,
+) -> Result<CardViewedOutcome, KanbanBoardError> {
+    let refused = || KanbanBoardError::Corrupt {
+        id: String::new(),
+        reason: "Those items cannot be marked received.".into(),
+    };
+    let card = crate::parse_node_id(&request.card_id).map_err(|_| refused())?;
+    let items = request
+        .item_ids
+        .iter()
+        .map(|id| crate::parse_node_id(id).map_err(|_| refused()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let received = work.record_person_viewed(&card, &items, person).await?;
+    Ok(CardViewedOutcome {
+        received: received.into_iter().map(|id| id.to_string()).collect(),
+    })
+}
+
+/// Resolves addressing from trusted settings, never from the view request.
+///
+/// # Errors
+/// Invalid settings or batches fail before any receipt is written.
+pub async fn kanban_card_viewed_now(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    request: &CardViewedRequest,
+    person: &Author,
+) -> Result<CardViewedOutcome, KanbanBoardError> {
+    let names = settings.board_names().await?;
+    let accepted = names.all_names_of(person.as_str());
+    let mut current = Author::new(names.current(person.as_str()))?;
+    if let Some(id) = names.id_of(person.as_str()).or_else(|| person.id()) {
+        current = current.with_id(id);
+    }
+    let refused = || KanbanBoardError::Corrupt {
+        id: String::new(),
+        reason: "Those items cannot be marked received.".into(),
+    };
+    let card = crate::parse_node_id(&request.card_id).map_err(|_| refused())?;
+    let items = request
+        .item_ids
+        .iter()
+        .map(|id| crate::parse_node_id(id).map_err(|_| refused()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let received = work
+        .record_person_viewed_as(&card, &items, &current, &accepted)
+        .await?;
+    Ok(CardViewedOutcome {
+        received: received.into_iter().map(|id| id.to_string()).collect(),
     })
 }
 
@@ -1947,16 +2459,24 @@ pub async fn kanban_card(
     crate::parse_node_id(card_id).map_err(|_| KanbanBoardError::NotACard {
         id: card_id.to_owned(),
     })?;
-    card_in(&BoardView::read(work).await?, card_id)
+    match BoardView::read_card(work, card_id, None).await? {
+        Some(view) => card_in(&view, card_id).await,
+        None => Ok(KanbanCardRead {
+            embedding_warnings: Vec::new(),
+            card: None,
+            free_card: None,
+        }),
+    }
 }
 
 /// Card `card_id` as `view` shows it, as [`kanban_card`] says.
-fn card_in(view: &BoardView, card_id: &str) -> Result<KanbanCardRead, KanbanBoardError> {
+async fn card_in(view: &BoardView, card_id: &str) -> Result<KanbanCardRead, KanbanBoardError> {
     let not_a_card = || KanbanBoardError::NotACard {
         id: card_id.to_owned(),
     };
     let id = crate::parse_node_id(card_id).map_err(|_| not_a_card())?;
     let mut read = KanbanCardRead {
+        embedding_warnings: Vec::new(),
         card: None,
         free_card: None,
     };
@@ -1966,7 +2486,7 @@ fn card_in(view: &BoardView, card_id: &str) -> Result<KanbanCardRead, KanbanBoar
         Err(WorkError::Storage(StorageError::NodeNotFound { .. })) => return Ok(read),
         Err(other) => return Err(other.into()),
     }
-    match view.entry(&id)? {
+    match view.entry(&id).await? {
         Some(BoardEntry::Run(card)) => read.card = Some(card),
         Some(BoardEntry::Free(card) | BoardEntry::Archived(card)) => read.free_card = Some(card),
         None => {}
@@ -1989,24 +2509,33 @@ pub(crate) async fn card_writers_of(
         id: card_id.to_owned(),
     };
     let id = crate::parse_node_id(card_id).map_err(|_| not_a_card())?;
-    let view = BoardView::read(work).await?;
-    match view.head.node(&id) {
-        Ok(node) if node.kind == WorkNodeKind::Card => {}
-        Ok(_) => return Err(not_a_card()),
-        Err(WorkError::Storage(StorageError::NodeNotFound { .. })) => return Ok(Vec::new()),
-        Err(other) => return Err(other.into()),
-    }
+    // Every write checks its recipients here, so it reads this card's rows
+    // alone: a whole-board read would make each send slower as the board grows.
+    let at = work.high_water().await?;
+    let fact = work
+        .card_facts_of_at(std::slice::from_ref(&id), at)
+        .await?
+        .into_iter()
+        .next();
+    let Some(fact) = fact else {
+        return match work.node(&id).await {
+            Ok(_) => Err(not_a_card()),
+            Err(WorkError::Storage(StorageError::NodeNotFound { .. })) => Ok(Vec::new()),
+            Err(other) => Err(other.into()),
+        };
+    };
     // HEAD's author is whoever last moved or archived the card; its first
     // version's made it, as the board read names its maker.
-    let maker = view
-        .created
-        .get(&id)
+    let maker = work
+        .card_at(&id, fact.first_start)
+        .await?
         .ok_or_else(|| corrupt(&id, "card at HEAD has no first version"))?
         .node
         .author
         .as_str()
         .to_owned();
-    let thread = card_thread(&view.head, &id)?;
+    let head = work.card_thread_head_at(&id, at).await?;
+    let thread = card_thread(&head, &id).await?;
     Ok(card_writers(
         &maker,
         &thread.comments,
@@ -2085,6 +2614,53 @@ pub async fn kanban_card_delete(
     card_version: &str,
     thread: &[String],
 ) -> Result<CardDeleteOutcome, CardDeleteError> {
+    let deleted = shown_card_deleted(work, card_id, card_version, thread).await?;
+    Ok(delete_outcome(&deleted, None))
+}
+
+/// [`kanban_card_delete`] as a host runs it: what the delete stopped is settled
+/// on the queue too, and a failure of that is said, with the delete standing.
+///
+/// # Errors
+/// As [`kanban_card_delete`].
+pub async fn kanban_card_delete_settled(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    card_id: &str,
+    card_version: &str,
+    thread: &[String],
+) -> Result<CardDeleteOutcome, CardDeleteError> {
+    let deleted = shown_card_deleted(work, card_id, card_version, thread).await?;
+    let failed = hylla_work::Board::new(work, settings)
+        .release_deleted(&deleted)
+        .await
+        .err()
+        .map(|e| e.to_string());
+    Ok(delete_outcome(&deleted, failed))
+}
+
+fn delete_outcome(
+    deleted: &hylla_work::CardDeletion,
+    queue_push_failed: Option<String>,
+) -> CardDeleteOutcome {
+    CardDeleteOutcome {
+        card_id: deleted.card.as_str().to_owned(),
+        nodes_closed: deleted.nodes.len(),
+        assignments_left: deleted
+            .assignments_left
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
+        queue_push_failed,
+    }
+}
+
+async fn shown_card_deleted(
+    work: &WorkGraph,
+    card_id: &str,
+    card_version: &str,
+    thread: &[String],
+) -> Result<hylla_work::CardDeletion, CardDeleteError> {
     let unknown = || CardDeleteError::UnknownCard {
         card_id: card_id.to_owned(),
     };
@@ -2105,6 +2681,10 @@ pub async fn kanban_card_delete(
     let card = match work.as_shown(&id, card_version).await {
         Ok(card) => card,
         Err(WorkError::Drift { what, .. }) => return Err(drift(&what)),
+        // The person never typed a version, so a wrong one reads as a card that changed.
+        Err(unknown @ WorkError::UnknownVersion { .. }) => {
+            return Err(drift(&unknown.to_string()));
+        }
         Err(other) => return Err(CardDeleteError::Work(other)),
     };
     // An id that does not parse names nothing in the thread, so the thread
@@ -2117,13 +2697,11 @@ pub async fn kanban_card_delete(
             return Err(drift("the thread given names one entry twice"));
         }
     }
-    let deleted = match work.delete_card_seen(&card, &shown).await {
-        Ok(deleted) => deleted,
-        Err(WorkError::NotABoardCard { .. }) => {
-            return Err(CardDeleteError::NotABoardCard {
-                card_id: card_id.to_owned(),
-            });
-        }
+    match work.delete_card_seen(&card, &shown).await {
+        Ok(deleted) => Ok(deleted),
+        Err(WorkError::NotABoardCard { .. }) => Err(CardDeleteError::NotABoardCard {
+            card_id: card_id.to_owned(),
+        }),
         Err(WorkError::StillReferenced { node, by }) => {
             let mut names = Vec::with_capacity(by.len());
             for id in &by {
@@ -2132,19 +2710,17 @@ pub async fn kanban_card_delete(
                     drift(&format!("{id} stopped pointing at it while it was read"))
                 })?);
             }
-            return Err(CardDeleteError::StillReferenced {
+            Err(CardDeleteError::StillReferenced {
                 node: node.as_str().to_owned(),
                 by: by.iter().map(|b| b.as_str().to_owned()).collect(),
                 names,
-            });
+            })
         }
-        Err(WorkError::Drift { what, .. }) => return Err(drift(&what)),
-        Err(other) => return Err(CardDeleteError::Work(other)),
-    };
-    Ok(CardDeleteOutcome {
-        card_id: deleted.card.as_str().to_owned(),
-        nodes_closed: deleted.nodes.len(),
-    })
+        Err(WorkError::Drift { what, .. }) => Err(drift(&what)),
+        // The person never typed the thread, so a wrong one reads as one that changed.
+        Err(WorkError::ThreadNotAsRead) => Err(drift(&hylla_work::thread_changed_what())),
+        Err(other) => Err(CardDeleteError::Work(other)),
+    }
 }
 
 /// Why a move or an archive was refused. Each names what it refused; none
@@ -2368,13 +2944,19 @@ pub(crate) fn change_refused(card_id: &str, e: WorkError) -> CardChangeError {
             card_id: card_id.to_owned(),
             what,
         },
+        // The person never typed a version, so a wrong one reads as a card that changed.
+        unknown @ WorkError::UnknownVersion { .. } => CardChangeError::Drift {
+            card_id: card_id.to_owned(),
+            what: unknown.to_string(),
+        },
         WorkError::ColumnGoing { column } => CardChangeError::ColumnGoing { column },
         other => CardChangeError::Work(other),
     }
 }
 
-pub(crate) fn changed(card: &WorkNode) -> CardChangeOutcome {
+pub(crate) async fn changed(work: &WorkGraph, card: &WorkNode) -> CardChangeOutcome {
     CardChangeOutcome {
+        embedding: crate::card_write::write_embedding_status(work, card).await,
         card_id: card.id.as_str().to_owned(),
         version: card.uuid.to_string(),
         column: card.column.clone().unwrap_or_default(),
@@ -2383,6 +2965,7 @@ pub(crate) fn changed(card: &WorkNode) -> CardChangeOutcome {
         title: card.title.clone(),
         kind: card.card_kind.clone(),
         colour: card.colour.clone(),
+        queue_push_failed: None,
     }
 }
 
@@ -2418,7 +3001,10 @@ pub async fn kanban_card_move(
         .await
         .map_err(|e| CardChangeError::of(card_id, e))?;
     Ok(CardMoveOutcome {
-        card: changed(&moved.card),
+        card: CardChangeOutcome {
+            queue_push_failed: moved.queue_push_failed,
+            ..changed(work, &moved.card).await
+        },
         actor: moved.actor.as_str().to_owned(),
         changed: moved.changed,
     })
@@ -2442,10 +3028,13 @@ pub async fn kanban_card_archive(
 ) -> Result<CardChangeOutcome, CardChangeError> {
     let card = shown_card(work, card_id, card_version).await?;
     let written = hylla_work::Board::new(work, settings)
-        .archive(&card, &by, archived)
+        .archive_outcome(&card, &by, archived)
         .await
         .map_err(|e| CardChangeError::of(card_id, e))?;
-    Ok(changed(&written))
+    Ok(CardChangeOutcome {
+        queue_push_failed: written.queue_push_failed,
+        ..changed(work, &written.card).await
+    })
 }
 
 /// How a refusal names a node that points at a card, so a person can find it:
@@ -2535,6 +3124,247 @@ mod tests {
 
     use super::*;
 
+    async fn conditional_fixture() -> (WorkGraph, SettingsDb, SqliteStorage, WorkNode) {
+        let settings = SettingsDb::open_in_memory().await.unwrap();
+        let storage = SqliteStorage::open_in_memory()
+            .await
+            .unwrap()
+            .with_board_header_settings(settings.board_header_participant())
+            .unwrap();
+        let work = WorkGraph::from_storage(std::sync::Arc::new(storage.clone()))
+            .await
+            .unwrap();
+        let columns = hylla_work::board_columns(&settings)
+            .await
+            .unwrap()
+            .declared()
+            .unwrap();
+        let mut new = free_card("conditional");
+        new.column = "running".into();
+        let card = work.create_card(new, &columns).await.unwrap();
+        (work, settings, storage, card)
+    }
+
+    async fn conditional(
+        work: &WorkGraph,
+        settings: &SettingsDb,
+        id: &NodeId,
+        token: Option<String>,
+    ) -> crate::dto::KanbanCardDetailResponse {
+        kanban_card_detail(
+            work,
+            settings,
+            &crate::dto::KanbanCardDetailRequest {
+                id: id.to_string(),
+                if_none_match: token,
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    fn fresh_token(response: crate::dto::KanbanCardDetailResponse) -> String {
+        match response {
+            crate::dto::KanbanCardDetailResponse::Fresh { token, .. } => token,
+            other => panic!("expected fresh detail, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn conditional_match_reads_no_payload_and_missing_stays_distinct() {
+        use crate::dto::KanbanCardDetailResponse as R;
+        let (work, settings, storage, card) = conditional_fixture().await;
+        let token = fresh_token(conditional(&work, &settings, &card.id, None).await);
+        let before = storage.reader_payload_row_count();
+        assert!(matches!(
+            conditional(&work, &settings, &card.id, Some(token)).await,
+            R::Unchanged { .. }
+        ));
+        assert_eq!(storage.reader_payload_row_count(), before);
+        let missing = work.id_for(WorkNodeKind::Card, "missing-detail").unwrap();
+        assert_eq!(
+            conditional(&work, &settings, &missing, None).await,
+            R::Missing
+        );
+        assert!(
+            kanban_card_detail(
+                &work,
+                &settings,
+                &crate::dto::KanbanCardDetailRequest {
+                    id: work
+                        .id_for(WorkNodeKind::Comment, "not-card")
+                        .unwrap()
+                        .to_string(),
+                    if_none_match: None,
+                }
+            )
+            .await
+            .is_err()
+        );
+        work.delete_card_seen(&card, &BTreeSet::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            conditional(&work, &settings, &card.id, None).await,
+            R::Missing
+        );
+    }
+
+    #[tokio::test]
+    async fn conditional_comment_refreshes_same_card_uuid_without_other_payloads() {
+        let (work, settings, storage, card) = conditional_fixture().await;
+        let token = fresh_token(conditional(&work, &settings, &card.id, None).await);
+        work.create(
+            node(WorkNodeKind::Comment, "conditional-comment", "new words"),
+            &[(WorkEdgeKind::On, card.id.clone())],
+        )
+        .await
+        .unwrap();
+        let changed =
+            fresh_token(conditional(&work, &settings, &card.id, Some(token.clone())).await);
+        assert_ne!(changed, token);
+        let first = storage.reader_payload_row_count();
+        let _ = conditional(&work, &settings, &card.id, None).await;
+        let selected_cost = storage.reader_payload_row_count() - first;
+        // A separate card is not allowed to change the selected detail's payload cost.
+        let columns = hylla_work::board_columns(&settings)
+            .await
+            .unwrap()
+            .declared()
+            .unwrap();
+        let mut new = free_card("unrelated-detail");
+        new.column = "running".into();
+        work.create_card(new, &columns).await.unwrap();
+        let before = storage.reader_payload_row_count();
+        let _ = conditional(&work, &settings, &card.id, Some(token)).await;
+        assert_eq!(
+            storage.reader_payload_row_count() - before,
+            selected_cost,
+            "another card must not hydrate"
+        );
+        assert_eq!(work.node(&card.id).await.unwrap().uuid, card.uuid);
+    }
+
+    #[tokio::test]
+    async fn conditional_receipt_stage_invalidates_without_graph_or_count_change() {
+        use hylla_storage::{WorkReceiptMetadata, WorkReceiptStage};
+        let (work, settings, storage, card) = conditional_fixture().await;
+        let token = fresh_token(conditional(&work, &settings, &card.id, None).await);
+        let pin = work.high_water().await.unwrap();
+        let before = work.board_header_capture(&card.id).await.unwrap();
+        let part = |s: &str| {
+            s.replace('%', "%25")
+                .replace('/', "%2F")
+                .replace('.', "%2E")
+        };
+        let id: NodeId = serde_json::from_value(serde_json::Value::String(format!(
+            "hylla.work@main/receipt/{}.board-test.delivered",
+            part(card.id.as_str())
+        )))
+        .unwrap();
+        let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").unwrap());
+        storage
+            .write_work_receipt_metadata(
+                &scope,
+                &[WorkReceiptMetadata {
+                    id,
+                    uuid: "00000000-0000-4000-8000-000000000001".into(),
+                    item: card.id.clone(),
+                    recipient: "board-test".into(),
+                    stage: WorkReceiptStage::Delivered,
+                    author_id: None,
+                    at: "2026-11-08T00:00:00Z".into(),
+                }],
+            )
+            .await
+            .unwrap();
+        assert_eq!(work.high_water().await.unwrap(), pin);
+        let after = work.board_header_capture(&card.id).await.unwrap();
+        assert_eq!(
+            before.header.as_ref().unwrap().unreceived_count,
+            after.header.as_ref().unwrap().unreceived_count
+        );
+        assert_ne!(
+            fresh_token(conditional(&work, &settings, &card.id, Some(token.clone())).await),
+            token
+        );
+    }
+
+    #[tokio::test]
+    async fn conditional_settings_decision_transition_invalidates_without_graph_write() {
+        use hylla_settings::{RowChange, SettingsChangeSet, SettingsDecision, SqlValue};
+        let (work, settings, _, card) = conditional_fixture().await;
+        let mut cascade = hylla_config::Cascade::new();
+        cascade
+            .push(hylla_config::Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML).unwrap());
+        let limits = hylla_work::WorkLimits::resolve(&cascade).unwrap();
+        let changes = SettingsChangeSet {
+            rows: vec![RowChange {
+                table: "settings".into(),
+                key: BTreeMap::from([("key".into(), SqlValue::Text("conditional.example".into()))]),
+                before: None,
+                after: Some(BTreeMap::from([
+                    ("key".into(), SqlValue::Text("conditional.example".into())),
+                    ("value".into(), SqlValue::Text("true".into())),
+                ])),
+            }],
+        };
+        let question = work
+            .ask_settings(
+                &card.id,
+                hylla_work::NewQuestion {
+                    key: "conditional-request".into(),
+                    author: Author::new("board-test").unwrap(),
+                    title: "Change setting?".into(),
+                    body: "Please decide".into(),
+                    refs: Vec::new(),
+                    to: Vec::new(),
+                    terminal: None,
+                },
+                hylla_work::AskedChange {
+                    reason: None,
+                    calls: Vec::new(),
+                    changes: changes.clone(),
+                },
+                &limits,
+            )
+            .await
+            .unwrap();
+        let token = fresh_token(conditional(&work, &settings, &card.id, None).await);
+        let pin = work.high_water().await.unwrap();
+        settings
+            .settings_request_decide(
+                question.id.as_str(),
+                SettingsDecision::Deny {
+                    comment: Some("Keep it".into()),
+                },
+                &changes,
+            )
+            .await
+            .unwrap();
+        assert_eq!(work.high_water().await.unwrap(), pin);
+        let response = conditional(&work, &settings, &card.id, Some(token.clone())).await;
+        match response {
+            crate::dto::KanbanCardDetailResponse::Fresh {
+                token: next,
+                detail,
+            } => {
+                assert_ne!(next, token);
+                let question = &detail.free_card.unwrap().questions[0];
+                assert_eq!(question.answers.len(), 1);
+                assert_eq!(
+                    question.answers[0]
+                        .settings_decision
+                        .as_ref()
+                        .unwrap()
+                        .approved,
+                    false
+                );
+            }
+            other => panic!("decision must refresh: {other:?}"),
+        }
+    }
+
     /// A refusal names an item in the board's word, with the article it takes.
     #[test]
     fn an_item_is_named_in_the_boards_word_with_its_article() {
@@ -2559,6 +3389,419 @@ mod tests {
             body: body.to_owned(),
             to: Vec::new(),
         }
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_answer_is_a_question_error_not_a_board_failure() {
+        use hylla_model::{ChangeSet, Snapshot, SnapshotWindow};
+        let work = work().await;
+        let settings = SettingsDb::open_in_memory().await.unwrap();
+        let cols = hylla_work::board_columns(&settings)
+            .await
+            .unwrap()
+            .declared()
+            .unwrap();
+        let mut good_card = free_card("good-question-neighbor");
+        good_card.column = "running".into();
+        let mut bad_card = free_card("bad-question-neighbor");
+        bad_card.column = "running".into();
+        let good = work.create_card(good_card, &cols).await.unwrap();
+        let bad = work.create_card(bad_card, &cols).await.unwrap();
+        let mut cascade = hylla_config::Cascade::new();
+        cascade
+            .push(hylla_config::Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML).unwrap());
+        let limits = hylla_work::WorkLimits::resolve(&cascade).unwrap();
+        let question = work
+            .ask_about_card(&bad, Author::new("orch").unwrap(), &limits, None)
+            .await
+            .unwrap();
+        let answer = work
+            .answer(&question, Author::new("orch").unwrap(), "yes")
+            .await
+            .unwrap();
+        let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").unwrap());
+        let mut row = work.storage().get_node(&scope, &answer.id).await.unwrap();
+        row.core.content = Some("not valid work payload".into());
+        row.version = SnapshotWindow::open(Snapshot::new(
+            work.high_water().await.unwrap().value() + Snapshot::SCALE,
+        ));
+        work.storage()
+            .apply(ChangeSet {
+                scope,
+                nodes: vec![row],
+                edges: Vec::new(),
+                evict_file_paths: Vec::new(),
+            })
+            .await
+            .unwrap();
+        let board = kanban_board(&work, &settings, None)
+            .await
+            .expect("other cards still load");
+        assert!(
+            board
+                .free_cards
+                .iter()
+                .any(|card| card.id == good.id.as_str())
+        );
+        let shown = board
+            .free_cards
+            .iter()
+            .find(|card| card.id == bad.id.as_str())
+            .unwrap();
+        let shown = serde_json::to_value(&shown.questions[0]).unwrap();
+        assert_eq!(shown["id"], question.id.as_str());
+        assert!(
+            shown["error"]
+                .as_str()
+                .is_some_and(|error| error.contains(question.id.as_str()))
+        );
+        assert_eq!(shown["body"], "");
+    }
+
+    /// The person reads their own card as it was when the question was
+    /// answered, text written while the card sat in their own column included
+    /// (DL-574 item 3): the withholding of such words is an agent read's, never
+    /// the person's. The version the answer found was written by a pin that
+    /// changed no text, so the write that last changed the text decides.
+    #[tokio::test]
+    async fn the_person_reads_the_words_written_while_the_card_was_private() {
+        let work = work().await;
+        let settings = SettingsDb::open_in_memory().await.unwrap();
+        let cols = hylla_work::DeclaredColumns::new(["backlog"]).unwrap();
+        let card = work
+            .create_card(
+                hylla_work::NewCard {
+                    key: "qwords-person".into(),
+                    author: Author::new("orch").unwrap(),
+                    title: "Original choice".into(),
+                    column: "backlog".into(),
+                    body: "sent words".into(),
+                    to: Vec::new(),
+                },
+                &cols,
+            )
+            .await
+            .unwrap();
+        let limits = hylla_work::WorkLimits::resolve(&{
+            let mut cascade = hylla_config::Cascade::new();
+            cascade.push(
+                hylla_config::Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML).unwrap(),
+            );
+            cascade
+        })
+        .unwrap();
+        let question = work
+            .ask_about_card(&card, Author::new("orch").unwrap(), &limits, None)
+            .await
+            .unwrap();
+        let board = hylla_work::Board::new(&work, &settings);
+        hylla_work::board_columns(&settings).await.expect("columns");
+        let private_card = board
+            .place(&card, &Author::new("orch").unwrap(), "drafts", None)
+            .await
+            .unwrap();
+        assert_eq!(private_card.column.as_deref(), Some("drafts"));
+        assert_ne!(private_card.uuid, card.uuid);
+        // The person edits the text only, then pins the card: the version the
+        // answer finds is the pin's, so the text's own write must carry the
+        // mark an agent's read keys on.
+        let edited = board
+            .edit(
+                &private_card,
+                &Author::new("orch").unwrap(),
+                None,
+                Some("Drafts-only words".into()),
+                &limits,
+            )
+            .await
+            .unwrap();
+        let pinned = board
+            .pin(&edited, &Author::new("orch").unwrap(), true)
+            .await
+            .unwrap();
+        let answer = work
+            .answer(&question, Author::new("reviewer").unwrap(), "yes")
+            .await
+            .unwrap();
+        let answer_version = work.node_version(&answer.id).await.expect("stored answer");
+        let before = Snapshot::new(answer_version.window.version_start.value() - 1);
+        let history = work.history(&card.id).await.expect("stored card versions");
+        let edited_version = history
+            .iter()
+            .find(|version| version.node.uuid == edited.uuid)
+            .expect("stored text edit");
+        let answer_time = history
+            .iter()
+            .find(|version| {
+                version.window.version_start <= before
+                    && version.window.version_end.is_none_or(|end| before < end)
+            })
+            .expect("card version at answer minus one");
+        assert!(
+            answer_time.window.version_start > edited_version.window.version_start,
+            "the answer must read a later producer than the text edit"
+        );
+        assert_eq!(answer_time.node.title, edited_version.node.title);
+        assert_eq!(answer_time.node.body, edited_version.node.body);
+        let historical = work.card_at(&card.id, before).await.unwrap().unwrap();
+        assert_eq!(historical.node.uuid, answer_time.node.uuid);
+        assert_eq!(historical.column.as_deref(), Some("drafts"));
+        let replaced = board
+            .edit(
+                &pinned,
+                &Author::new("orch").unwrap(),
+                Some("Sent title".into()),
+                Some("Sent words".into()),
+                &limits,
+            )
+            .await
+            .unwrap();
+        let replaced = board
+            .set_recipients(
+                &replaced,
+                &Author::new("orch").unwrap(),
+                vec!["reviewer".to_owned()],
+            )
+            .await
+            .expect("addressed before sending");
+        board
+            .place(&replaced, &Author::new("orch").unwrap(), "backlog", None)
+            .await
+            .unwrap();
+
+        let board = kanban_board(&work, &settings, None).await.expect("board");
+        let shown = board
+            .free_cards
+            .iter()
+            .find(|shown| shown.id == card.id.as_str())
+            .expect("the card on the board");
+        let shown = serde_json::to_value(&shown.questions[0]).unwrap();
+        assert_eq!(shown["id"], question.id.as_str());
+        assert_eq!(shown["title"], "Original choice");
+        assert_eq!(shown["body"], "Drafts-only words");
+    }
+
+    #[tokio::test]
+    async fn an_automatic_question_shows_the_edited_card_without_changing_an_explicit_question() {
+        let work = work().await;
+        let cols = hylla_work::DeclaredColumns::new(["todo"]).unwrap();
+        let card = work.create_card(free_card("before"), &cols).await.unwrap();
+        let limits = hylla_work::WorkLimits::resolve(&{
+            let mut c = hylla_config::Cascade::new();
+            c.push(
+                hylla_config::Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML)
+                    .expect("limits"),
+            );
+            c
+        })
+        .unwrap();
+        let automatic = work
+            .ask_about_card(&card, Author::new("orch").unwrap(), &limits, None)
+            .await
+            .unwrap();
+        let explicit = work
+            .ask(
+                &card.id,
+                hylla_work::NewQuestion {
+                    key: "explicit".into(),
+                    author: Author::new("orch").unwrap(),
+                    title: card.title.clone().unwrap(),
+                    body: card.body.clone(),
+                    refs: Vec::new(),
+                    to: Vec::new(),
+                    terminal: None,
+                },
+                &limits,
+                &[],
+            )
+            .await
+            .unwrap();
+        let other_card = work.create_card(free_card("other"), &cols).await.unwrap();
+        let other_cause = work
+            .create(
+                node(
+                    WorkNodeKind::Question,
+                    "other-cause",
+                    "Another card's question",
+                ),
+                &[
+                    (WorkEdgeKind::On, card.id.clone()),
+                    (WorkEdgeKind::CausedBy, other_card.id),
+                ],
+            )
+            .await
+            .unwrap();
+        let follow_up = work
+            .create(
+                node(WorkNodeKind::Question, "follow-up", "A follow-up choice"),
+                &[
+                    (WorkEdgeKind::On, card.id.clone()),
+                    (WorkEdgeKind::CausedBy, explicit.id.clone()),
+                ],
+            )
+            .await
+            .unwrap();
+        let comment = work
+            .create(
+                node(WorkNodeKind::Comment, "cause", "Context"),
+                &[(WorkEdgeKind::On, card.id.clone())],
+            )
+            .await
+            .unwrap();
+        let comment_caused = work
+            .create(
+                node(
+                    WorkNodeKind::Question,
+                    "comment-caused",
+                    "A comment's choice",
+                ),
+                &[
+                    (WorkEdgeKind::On, card.id.clone()),
+                    (WorkEdgeKind::CausedBy, comment.id),
+                ],
+            )
+            .await
+            .unwrap();
+        let settings = SettingsDb::open_in_memory().await.unwrap();
+        let edited = hylla_work::Board::new(&work, &settings)
+            .edit(
+                &card,
+                &Author::new("orch").unwrap(),
+                Some("The current title".into()),
+                Some("The current card text".into()),
+                &limits,
+            )
+            .await
+            .unwrap();
+        let head = work.head().await.unwrap();
+        let thread = card_thread(&head, &edited.id).await.unwrap();
+        let shown = thread
+            .questions
+            .iter()
+            .find(|q| q.id == automatic.id.as_str())
+            .unwrap();
+        assert_eq!(shown.title, edited.title);
+        assert_eq!(shown.body, edited.body);
+        let separate = thread
+            .questions
+            .iter()
+            .find(|q| q.id == explicit.id.as_str())
+            .unwrap();
+        assert_eq!(separate.title, explicit.title);
+        assert_eq!(separate.body, card.body);
+        let differently_caused = thread
+            .questions
+            .iter()
+            .find(|q| q.id == other_cause.id.as_str())
+            .unwrap();
+        assert_eq!(differently_caused.body, other_cause.body);
+        for independent in [&follow_up, &comment_caused] {
+            let shown = thread
+                .questions
+                .iter()
+                .find(|q| q.id == independent.id.as_str())
+                .unwrap();
+            assert_eq!(shown.title, independent.title);
+            assert_eq!(shown.body, independent.body);
+        }
+        assert_eq!(work.node(&automatic.id).await.unwrap().body, automatic.body);
+        let mut old = legacy::kanban_board(&work, &settings, None).await.unwrap();
+        let mut current = kanban_board(&work, &settings, None).await.unwrap();
+        // Content parity stays independent of the order defect tracked by
+        // board card 1952964d-6b64-4751-9e11-9675a977c07f.
+        for board in [&mut old, &mut current] {
+            for card in &mut board.free_cards {
+                card.questions.sort_by(|a, b| a.id.cmp(&b.id));
+                card.comments.sort_by(|a, b| a.id.cmp(&b.id));
+            }
+        }
+        assert_eq!(
+            old, current,
+            "automatic question content agrees on both board reads"
+        );
+        work.create(
+            node(WorkNodeKind::Answer, "answered", "yes"),
+            &[(WorkEdgeKind::Answers, automatic.id.clone())],
+        )
+        .await
+        .unwrap();
+        let answered_thread = card_thread(&work.head().await.unwrap(), &edited.id)
+            .await
+            .unwrap();
+        let answered = answered_thread
+            .questions
+            .iter()
+            .find(|q| q.id == automatic.id.as_str())
+            .unwrap();
+        assert_eq!(answered.title, edited.title);
+        assert_eq!(answered.body, edited.body);
+        let reopened = work
+            .ask_about_card(&edited, Author::new("orch").unwrap(), &limits, None)
+            .await
+            .unwrap();
+        let blank = hylla_work::Board::new(&work, &settings)
+            .edit(
+                &edited,
+                &Author::new("orch").unwrap(),
+                None,
+                Some(String::new()),
+                &limits,
+            )
+            .await
+            .unwrap();
+        let thread = card_thread(&work.head().await.unwrap(), &blank.id)
+            .await
+            .unwrap();
+        let open = thread
+            .questions
+            .iter()
+            .find(|q| q.id == reopened.id.as_str())
+            .unwrap();
+        assert_eq!(open.title, blank.title);
+        assert_eq!(open.body, blank.title.as_deref().unwrap());
+        let prior = thread
+            .questions
+            .iter()
+            .find(|q| q.id == automatic.id.as_str())
+            .unwrap();
+        assert_eq!(prior.body, edited.body);
+        let old = legacy::kanban_board(&work, &settings, None).await.unwrap();
+        let current = kanban_board(&work, &settings, None).await.unwrap();
+        let questions = |board: &KanbanBoard| {
+            let mut words: Vec<_> = board
+                .free_cards
+                .iter()
+                .flat_map(|card| &card.questions)
+                .map(|q| (q.id.clone(), q.title.clone(), q.body.clone()))
+                .collect();
+            words.sort();
+            words
+        };
+        assert_eq!(
+            questions(&old),
+            questions(&current),
+            "answered question content agrees"
+        );
+        work.create(
+            node(WorkNodeKind::Answer, "second-answer-control", "later reply"),
+            &[(WorkEdgeKind::Answers, automatic.id.clone())],
+        )
+        .await
+        .unwrap();
+        let old = legacy::kanban_board(&work, &settings, None).await.unwrap();
+        let current = kanban_board(&work, &settings, None).await.unwrap();
+        assert_eq!(
+            questions(&old),
+            questions(&current),
+            "two-answer history uses the earliest row on both readers"
+        );
+        let shown = current
+            .free_cards
+            .iter()
+            .flat_map(|card| &card.questions)
+            .find(|q| q.id == automatic.id.as_str())
+            .unwrap();
+        assert_eq!(shown.body, edited.body);
     }
 
     /// Everyone the person may address is on the board read, each once by
@@ -2892,10 +4135,12 @@ mod tests {
             to: Vec::new(),
             sent_at: sent(id),
             receipts: Vec::new(),
+            receipts_unavailable: false,
             settings_decision: None,
             links: Vec::new(),
         };
         let question = |id: &NodeId, body: &str, answers: Vec<KanbanEntry>| KanbanQuestion {
+            error: None,
             id: id.as_str().to_owned(),
             author: "board-test".into(),
             title: None,
@@ -2908,6 +4153,7 @@ mod tests {
             to: Vec::new(),
             sent_at: sent(id),
             receipts: Vec::new(),
+            receipts_unavailable: false,
             settings_request: None,
             links: Vec::new(),
         };
@@ -3109,6 +4355,7 @@ mod tests {
                 updated_seq: answered.value() / Snapshot::SCALE,
                 comments: Vec::new(),
                 questions: vec![KanbanQuestion {
+                    error: None,
                     id: q.id.as_str().to_owned(),
                     author: "board-test".into(),
                     title: None,
@@ -3128,6 +4375,7 @@ mod tests {
                         to: vec!["board-test".into()],
                         sent_at: a.sent_at.clone(),
                         receipts: Vec::new(),
+                        receipts_unavailable: false,
                         settings_decision: None,
                         links: Vec::new(),
                     }],
@@ -3135,6 +4383,7 @@ mod tests {
                     to: Vec::new(),
                     sent_at: q.sent_at.clone(),
                     receipts: Vec::new(),
+                    receipts_unavailable: false,
                     settings_request: None,
                     links: Vec::new(),
                 }],
@@ -3143,6 +4392,7 @@ mod tests {
                 to: Vec::new(),
                 sent_at: free.sent_at.clone(),
                 receipts: Vec::new(),
+                receipts_unavailable: false,
                 pinned: false,
                 kind: None,
                 colour: None,
@@ -3844,6 +5094,8 @@ mod tests {
             CardDeleteOutcome {
                 card_id: gone.id.as_str().to_owned(),
                 nodes_closed: 2,
+                assignments_left: Vec::new(),
+                queue_push_failed: None,
             }
         );
         let board = kanban_board(&work, &settings, None).await.expect("board");
@@ -3870,10 +5122,10 @@ mod tests {
 
         work.delete_card(&gone).await.expect("delete");
 
-        let titles = |view: &BoardView| {
+        let titles = async |view: &BoardView| {
             let mut out = Vec::new();
             for id in view.head.ids_of(WorkNodeKind::Card) {
-                match view.entry(&id).expect("the view reads whole") {
+                match view.entry(&id).await.expect("the view reads whole") {
                     Some(BoardEntry::Free(card)) => {
                         out.push((card.title, card.questions.len()));
                     }
@@ -3886,12 +5138,12 @@ mod tests {
             out
         };
         assert_eq!(
-            titles(&before),
+            titles(&before).await,
             [("gone".to_owned(), 1), ("stays".to_owned(), 0)],
             "the view pinned before the delete keeps the card and its question"
         );
         let after = BoardView::read(&work).await.unwrap();
-        assert_eq!(titles(&after), [("stays".to_owned(), 0)]);
+        assert_eq!(titles(&after).await, [("stays".to_owned(), 0)]);
     }
 
     /// A thread row gone under a card that is still open is not a delete, so the
@@ -3945,6 +5197,38 @@ mod tests {
             ),
             "{err:?}"
         );
+    }
+
+    /// The person's screens call the work graph directly, so a malformed row
+    /// still names itself in the error they get.
+    #[tokio::test]
+    async fn a_malformed_card_row_keeps_its_id_for_the_person() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        let work = work().await;
+        let cols = hylla_work::DeclaredColumns::new(["todo"]).unwrap();
+        let card = work.create_card(free_card("held"), &cols).await.unwrap();
+        let scope = Scope::Artifact(ArtifactRef::new(WORK_ARTIFACT_ID, WORK_BRANCH).unwrap());
+        let mut row = work.storage().get_node(&scope, &card.id).await.unwrap();
+        row.core.content = Some("{".into());
+        let mark = work.storage().high_water(&scope).await.unwrap();
+        row.version = hylla_model::SnapshotWindow::open(
+            hylla_model::Snapshot::committed(mark.value() / hylla_model::Snapshot::SCALE + 1)
+                .unwrap(),
+        );
+        work.storage()
+            .apply(hylla_model::ChangeSet {
+                scope,
+                evict_file_paths: Vec::new(),
+                nodes: vec![row],
+                edges: Vec::new(),
+            })
+            .await
+            .unwrap();
+
+        let err = kanban_board(&work, &settings, None)
+            .await
+            .expect_err("a malformed card row must fail the read");
+        assert!(err.to_string().contains(card.id.as_str()), "{err}");
     }
 
     /// Each refusal is typed, names what it refused, and closes nothing.
@@ -4040,6 +5324,7 @@ mod tests {
                 vec![seen.id.to_string()],
                 " (someone added to or removed from its thread)",
             ),
+            (Vec::new(), " (someone added to or removed from its thread)"),
             (
                 vec![
                     seen.id.to_string(),
@@ -4312,6 +5597,86 @@ mod tests {
             (now.uuid, now.column.as_deref(), now.archived),
             (moved.uuid, Some("done"), false),
             "no refusal wrote anything"
+        );
+    }
+
+    /// The person's own routes keep what the other writer did, word for word,
+    /// whether the card went to an open column or to one that is theirs alone.
+    /// A stale version fires the refusal every time, with no race to time. Only an
+    /// agent's edge says the one fixed sentence.
+    #[tokio::test]
+    async fn a_stale_move_or_archive_tells_the_person_what_changed_in_full() {
+        for private in [false, true] {
+            let work = work().await;
+            let (settings, shown) = shown_free_card(&work).await;
+            let person = || Author::new("evan").unwrap();
+            settings
+                .board_column_set_private("done", private)
+                .await
+                .unwrap();
+            let id = crate::parse_node_id(&shown.id).unwrap();
+            let card = work.node(&id).await.unwrap();
+            let cols = hylla_work::DeclaredColumns::new(["todo", "done"]).unwrap();
+            work.move_card(&card, Author::new("agent").unwrap(), "done", &cols)
+                .await
+                .unwrap();
+            let words = format!(
+                "another writer moved it to done first, so card {:?} was not changed; reload and \
+                 try again",
+                shown.id
+            );
+
+            let stale_move = kanban_card_move(
+                &work,
+                &settings,
+                &shown.id,
+                &shown.version,
+                "todo",
+                None,
+                person(),
+            )
+            .await
+            .map(|outcome| outcome.card)
+            .expect_err("the card differs from what was shown");
+            assert_eq!(stale_move.to_string(), words, "private: {private}");
+
+            let stale_archive =
+                kanban_card_archive(&work, &settings, &shown.id, &shown.version, true, person())
+                    .await
+                    .expect_err("the card differs from what was shown");
+            assert_eq!(stale_archive.to_string(), words, "private: {private}");
+        }
+    }
+
+    /// A version the card never had stays one refusal for the person, in today's words: the
+    /// agent's split of it from a drift reaches no screen.
+    #[tokio::test]
+    async fn a_version_the_card_never_had_keeps_the_persons_words() {
+        let work = work().await;
+        let (settings, shown) = shown_free_card(&work).await;
+        let refused = kanban_card_move(
+            &work,
+            &settings,
+            &shown.id,
+            "not a version",
+            "done",
+            None,
+            Author::new("evan").unwrap(),
+        )
+        .await
+        .map(|outcome| outcome.card)
+        .expect_err("never a version of this card");
+        assert_eq!(
+            refused.to_string(),
+            format!(
+                "\"not a version\" is no version this node ever had, so card {:?} was not \
+                 changed; reload and try again",
+                shown.id
+            )
+        );
+        assert!(
+            matches!(&refused, CardChangeError::Drift { .. }),
+            "{refused:?}"
         );
     }
 
@@ -4599,6 +5964,103 @@ mod tests {
         let gone = work.create_card(free_card("gone"), &cols).await.unwrap();
         work.delete_card(&gone).await.unwrap();
         assert_eq!(referrer_name(&work, &gone.id).await.unwrap(), None);
+    }
+
+    /// Opening a link checks where its file lives, on its comment's card, and
+    /// reads no row of any other card, so it costs the same on a board of any
+    /// size. The file is untrusted, so the open answers the trust question.
+    #[tokio::test]
+    async fn opening_a_link_reads_no_row_of_another_card() {
+        use hylla_config::{
+            Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML,
+        };
+        let data = tempfile::tempdir().expect("owned work database");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(data.path().join("work.db")).expect("utf8 path");
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("write policy"));
+        cascade.push(Layer::defaults(WORK_LIMITS_DEFAULTS_TOML).expect("limits"));
+        let work = WorkGraph::open_at(&path, &cascade)
+            .await
+            .expect("file work graph");
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_attachment_limits()
+            .await
+            .expect("limits");
+        let cols = hylla_work::DeclaredColumns::new(["todo"]).expect("columns");
+        let card = work
+            .create_card(free_card("linked"), &cols)
+            .await
+            .expect("card");
+        let comment = work
+            .create(
+                node(WorkNodeKind::Comment, "c", "see"),
+                &[(WorkEdgeKind::On, card.id.clone())],
+            )
+            .await
+            .expect("comment");
+        let dir = tempfile::tempdir().expect("file folder");
+        let pdf = dir.path().join("paper.pdf");
+        std::fs::write(&pdf, b"%PDF-1.7\nfirst").expect("file");
+        let policy = hylla_work::AttachPolicy::new(
+            hylla_settings::shipped_attachment_limits()
+                .expect("shipped limits")
+                .max_bytes,
+        );
+        let attached = work
+            .attach(
+                &comment.id,
+                Author::new("research-agent").expect("author"),
+                hylla_work::AttachmentFile::probe(&pdf, None, &policy).expect("probe"),
+            )
+            .await
+            .expect("attached");
+        let id = attached.id.as_str().to_owned();
+        // (other cards, rows the open read)
+        let mut measured: Vec<(usize, u64)> = Vec::new();
+        let mut created = 0;
+        for unrelated in [0, 16, 64] {
+            for index in created..unrelated {
+                let other = work
+                    .create_card(free_card(&format!("other-{index}")), &cols)
+                    .await
+                    .expect("other card");
+                for entry in 0..2 {
+                    work.create(
+                        node(
+                            WorkNodeKind::Comment,
+                            &format!("other-thread-{index}-{entry}"),
+                            &"Another card's thread. ".repeat(32),
+                        ),
+                        &[(WorkEdgeKind::On, other.id.clone())],
+                    )
+                    .await
+                    .expect("other thread entry");
+                }
+            }
+            created = unrelated;
+            let before = work
+                .reader_payload_row_count()
+                .expect("real adapter observer");
+            let read = link_read(&work, &settings, &id).await.expect("opened");
+            measured.push((
+                unrelated,
+                work.reader_payload_row_count().expect("rows") - before,
+            ));
+            assert!(
+                matches!(read, LinkRead::TrustRequired { .. }),
+                "an untrusted file asks first: {read:?}"
+            );
+        }
+        let (_, alone) = measured[0];
+        for &(unrelated, rows) in &measured {
+            assert_eq!(
+                rows, alone,
+                "beside {unrelated} other cards opening a link read {rows} rows; \
+                 beside none it read {alone}: {measured:?}"
+            );
+        }
     }
 
     #[test]

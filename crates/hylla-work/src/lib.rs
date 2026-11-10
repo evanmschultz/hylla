@@ -6,6 +6,7 @@
 //! this file. That is the whole separation; there is no filter to forget.
 
 mod address;
+mod assignment;
 mod attachment;
 mod board;
 mod declared;
@@ -16,23 +17,31 @@ mod link;
 /// A new file saved into a project's own folder for attaching.
 pub mod new_file;
 mod notice;
+mod queue;
+pub mod queue_holder;
+pub mod queue_holes;
+mod queue_rows;
 mod search;
 /// Settings changes an agent asks for, decided by the person.
 pub mod settings_request;
 mod sight;
+mod write_embed;
+pub use write_embed::{BoardWriteEmbedFailure, BoardWriteEmbedding};
+pub mod write_counter;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
 pub use address::{AddressError, address};
+pub use assignment::{Assignment, AssignmentError, AssignmentRecord, AssignmentSet};
 pub use attachment::{AttachPolicy, AttachmentFile, plain_size, probe_all};
 pub use board::{
     Board, BoardColumns, BoardControlError, ColumnChange, MoveOutcome, board_columns, board_order,
     check_entry_label, taken_off,
 };
 pub use declared::{
-    BoardSearchAnswer, BoardSearchRefusal, BoardSearchRequest, IndexFailCause,
+    BoardSearchAnswer, BoardSearchRefusal, BoardSearchRequest, IndexFailCause, board_search_offer,
     board_search_setting, check_board_search, declare_board_search, declare_board_search_unready,
     offered_modes, ready_board_search, ready_declared_board_search, search_board_as_declared,
     search_board_withholding,
@@ -42,17 +51,27 @@ pub use draft::{
     DraftVersion, draft_version,
 };
 pub use embed::{BoardEmbedder, BoardVectors};
-pub use head::{BoardOrder, WorkHead, added_order};
+pub use head::{BoardOrder, CardAt, WorkHead, added_order, check_stored_card_key};
 pub use link::{
     Changed, FilePlace, ItemLinks, LINK_KEY_MAX_CHARS, LineRange, Link, LinkError, LinkPin,
-    LinkTarget, NewLink, NewLinkTarget, PinnedFile, PinnedRead, RevisionReason, UnknownReason,
-    carries_links, changes_since, check_link_keys, line_count, mention_id, people_on,
-    person_ids_on, pin_file, pin_file_reusing, plain_words, probe_link,
+    LinkTarget, Mention, NewLink, NewLinkTarget, PinnedFile, PinnedRead, RevisionReason,
+    UnknownReason, carries_links, changes_since, check_link_keys, keep_mention_id, line_count,
+    mention_id, mention_of, names_on, people_on, person_ids_on, pin_file, pin_file_reusing,
+    plain_words, probe_link,
 };
 pub use notice::{NewNotice, Notice, NoticeKind, NoticeRecord, NoticeSource};
+pub use queue::{
+    NextWork, QueueEvent, QueueEventSource, QueueOffer, QueueRules, QueueWait, sees_blocker,
+};
+pub use queue_holes::{
+    ActualSignal, HiddenRow, HiddenRowKind, HolderStatus, HoleEvidence, HoleSource, HoleState,
+    LastCardPlacement, MissingObservation, Observed, QueueHole, QueueHoles, QueueHolesError,
+    UnknownEvidence, UnreceivedItem,
+};
+pub use queue_rows::{QueueCursor, QueueRow, QueueRows};
 pub use search::{
-    BoardQuery, BoardSearch, BoardSearchPage, BoardSearchReport, CardHit, CardKind, CardState,
-    MatchField, MatchReason, MatchVia, MixedWeights, SearchMode,
+    BoardListing, BoardQuery, BoardSearch, BoardSearchCounts, BoardSearchPage, BoardSearchReport,
+    CardHit, CardKind, CardState, MatchField, MatchReason, MatchVia, MixedWeights, SearchMode,
 };
 pub use settings_request::{AskedChange, SettingsApproval, SettingsCall};
 pub use sight::{Place, Reader, Sight, Subject};
@@ -119,10 +138,17 @@ pub enum WorkNodeKind {
     /// kept so every device the person uses opens it (DL-738). No edge ties
     /// it to the card, so no thread, board or search read meets it.
     Draft,
+    /// Who owes and who does one duty on a card, and its place in the queue.
+    /// No edge ties it to the card, so writing it disturbs nothing of the card.
+    Assignment,
+    /// One event that handed work over: what happened, recorded so a handover's
+    /// line can name it. It hangs on nothing, so it holds nothing open.
+    // A second event system beside workflow events; card refactor-one-core-after-dogfood-2026-11-05.
+    QueueEvent,
 }
 
 impl WorkNodeKind {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 16] = [
         Self::Run,
         Self::Card,
         Self::Comment,
@@ -137,6 +163,8 @@ impl WorkNodeKind {
         Self::Notice,
         Self::Nesting,
         Self::Draft,
+        Self::Assignment,
+        Self::QueueEvent,
     ];
 
     /// Whether a node of this kind is something written for someone to read,
@@ -177,6 +205,8 @@ impl WorkNodeKind {
             Self::Notice => "work.notice",
             Self::Nesting => "work.nesting",
             Self::Draft => "work.draft",
+            Self::Assignment => "work.assignment",
+            Self::QueueEvent => "work.queue_event",
         }
     }
 
@@ -481,6 +511,7 @@ struct RetirePlan {
     rows: Vec<Node>,
     anchors: BTreeMap<NodeId, RetireAnchor>,
     edges: Vec<Edge>,
+    assignments: Vec<NodeId>,
 }
 
 /// The refusal of a write anchored on `card`'s thread as it was read, which
@@ -489,7 +520,28 @@ fn thread_changed(card: &WorkNode) -> WorkError {
     WorkError::Drift {
         id: card.id.clone(),
         expected: card.uuid,
-        what: by_another("added to or removed from its thread"),
+        what: thread_changed_what(),
+    }
+}
+
+/// What [`thread_changed`] says changed, for a route that reads
+/// [`WorkError::ThreadNotAsRead`] alike: a person never typed the thread they
+/// were shown, so a wrong one reads to them as one that changed.
+#[must_use]
+pub fn thread_changed_what() -> String {
+    by_another("added to or removed from its thread")
+}
+
+/// What a refused delete says points at the node. A delete must not break a link
+/// the reader cannot see, so the refusal stands with nothing it may name. Named
+/// limit: an agent can so learn that something unseen refers to the node, as a
+/// node nothing refers to would have gone. With any referrer it may see, the
+/// words are the same whether or not a hidden one sits beside it.
+fn pointed_at_by(by: &[NodeId]) -> String {
+    if by.is_empty() {
+        "something the caller cannot see".to_owned()
+    } else {
+        format!("{by:?}")
     }
 }
 
@@ -507,6 +559,41 @@ impl WorkError {
         }
     }
 
+    /// A failure about one row of board data, whichever layer found it: a row
+    /// in `work.db` or `settings.db` that cannot be read, a record on its way
+    /// into one, or an id with no row where it was looked up. Such an error
+    /// holds the row's id or text, which can belong to a card its reader has no
+    /// access to. A missing row is usually damage and can be a delete that
+    /// landed first; this does not tell them apart. A storage refusal no read
+    /// cures, [`Self::is_raw_cas_fault`], is one too. A lock, a driver failure or
+    /// any other refused write is not one: a caller can act on those.
+    #[must_use]
+    pub fn is_row_failure(&self) -> bool {
+        match self {
+            Self::Corrupt { .. }
+            | Self::Storage(
+                StorageError::WorkNodeCorrupt { .. } | StorageError::NodeNotFound { .. },
+            ) => true,
+            Self::Storage(StorageError::CasDrift { .. }) => self.is_raw_cas_fault(),
+            Self::Storage(StorageError::Backend(source)) => matches!(
+                source.downcast_ref::<hylla_storage_sqlite::SqliteError>(),
+                Some(
+                    hylla_storage_sqlite::SqliteError::CorruptRow(_)
+                        | hylla_storage_sqlite::SqliteError::Json(_)
+                )
+            ),
+            Self::SettingsDecision(source) => {
+                matches!(**source, hylla_settings::SettingsError::CorruptRow(_))
+            }
+            Self::AuthorId { source, .. } => {
+                matches!(&**source, hylla_settings::SettingsError::CorruptRow(_))
+            }
+            Self::DecidedBoardBehind { source, .. } => source.is_row_failure(),
+            Self::QuestionRead { source, .. } => source.is_row_failure(),
+            _ => false,
+        }
+    }
+
     /// The fault in `work.db`'s file itself this error reports, if it is one.
     #[must_use]
     pub fn store_fault(&self) -> Option<hylla_storage_sqlite::StoreFault> {
@@ -516,6 +603,39 @@ impl WorkError {
                 .and_then(hylla_storage_sqlite::SqliteError::store_fault),
             _ => None,
         }
+    }
+
+    /// A storage refusal of a guarded write that no layer here named as a
+    /// [`Self::Drift`]: a write out of retries, a target closed under it, or a
+    /// fault in stored history. An agent's reply never holds its text, so that
+    /// edge logs this error.
+    #[must_use]
+    pub fn is_raw_cas_refusal(&self) -> bool {
+        matches!(self, Self::Storage(StorageError::CasDrift { .. }))
+    }
+
+    /// A raw storage refusal that is a lost race, which a fresh read may cure.
+    /// This is the one place that names such a cause. A cause it does not name is
+    /// a fault, so a new one never tells an agent that another writer got there
+    /// first.
+    #[must_use]
+    pub fn is_raw_cas_race(&self) -> bool {
+        matches!(
+            self,
+            Self::Storage(StorageError::CasDrift {
+                cause: CasDriftCause::AnchorDrift
+                    | CasDriftCause::TargetAbsent
+                    | CasDriftCause::StaleSnapshot,
+                ..
+            })
+        )
+    }
+
+    /// A raw storage refusal no read cures: broken stored history, a request
+    /// that breaks its contract, or the working band.
+    #[must_use]
+    pub fn is_raw_cas_fault(&self) -> bool {
+        self.is_raw_cas_refusal() && !self.is_raw_cas_race()
     }
 
     /// The refusal of a write anchored on `read` that found `now` there
@@ -632,6 +752,11 @@ pub struct WorkNode {
     /// What a draft node is for and its picked links; `None` on every other
     /// kind.
     pub draft: Option<DraftRecord>,
+    /// Who owes and does an assignment's duty, and its queue place; `None` on
+    /// every other kind.
+    pub assignment: Option<AssignmentRecord>,
+    /// What happened, on a queue event node; `None` on every other kind.
+    pub queue_event: Option<QueueEvent>,
 }
 
 impl WorkNode {
@@ -668,6 +793,8 @@ impl WorkNode {
             links: Vec::new(),
             editors: Vec::new(),
             draft: None,
+            assignment: None,
+            queue_event: None,
         }
     }
 
@@ -684,7 +811,106 @@ impl WorkNode {
             .and_then(|c| c.reparent_words(name))
             .unwrap_or_else(|| Ok(self.body.clone()))
     }
+
+    /// The fields of this line's recorded change that an agent's read leaves
+    /// out, as they name a column or a place from while the card was the
+    /// person's alone. Empty for any other line. A line that entered such a
+    /// column marks itself by its stored flag, since its words name its two ends
+    /// and so cannot equal one fixed string.
+    #[must_use]
+    pub fn private_place_fields(&self) -> &'static [&'static str] {
+        let in_the_words = self.body == PRIVATE_MOVE_WORDS;
+        let settled_there = self.body.starts_with(PRIVATE_SETTLE_WORDS);
+        match &self.change {
+            Some(BoardChange::Moved { .. }) if in_the_words => &["from", "to", "position"],
+            Some(BoardChange::Reordered { .. }) if in_the_words => &["column", "position"],
+            Some(BoardChange::Moved { .. }) if settled_there => &["from"],
+            Some(BoardChange::Moved { revealed: true, .. }) => &["from"],
+            Some(BoardChange::Moved {
+                concealed: true,
+                position: Some(_),
+                ..
+            }) => &["position"],
+            _ => &[],
+        }
+    }
 }
+
+/// What a [`BoardChange::Moved`] or [`BoardChange::Reordered`] line says while
+/// both of its ends are the person's alone, and the only mark such a line
+/// carries. Where a card went before it was sent stays the person's after it is
+/// sent. The line sending it says only where it went now.
+///
+/// The words are the stored text, so every reader gets them, the person too.
+/// The change keeps its columns and place for the person's own routes, and an
+/// agent's read leaves them out by [`WorkNode::private_place_fields`]. A stored
+/// field would stop an older serve reading the line, since [`BoardChange`]
+/// refuses unknown fields. A line already stored keeps these words, so
+/// rewording them shows its places.
+///
+/// Named limits: these words are stored bodies, so the person's thread shows them
+/// too, and the app renders no `from`, `to`, `column` or `position`, so on screen
+/// the person cannot read where their card went inside their own columns. A line
+/// stored before these words keeps the column names and place in its text and its
+/// change, as no read can tell which columns were private then; only what such a
+/// line records itself is left out, a sending line's `from` and a going-in line's
+/// `position`, whose words still say the place. An old serve shows these
+/// fields to agents until it restarts. The line a card leaves a public column on
+/// keeps its two ends, as agents are told that move when it happens; its place
+/// inside the person's column stays out of its words and out of an agent's read,
+/// and `hidden` then says a place was set, never which.
+pub const PRIVATE_MOVE_WORDS: &str = "Moved while private.";
+
+/// How the line starts when a settings decision moves a card out of a column
+/// that is the person's alone, and the only mark such a line carries. The rest
+/// says what was decided and where the card went, which agents may read, so the
+/// line cannot equal one fixed string; the column it left stays stored for the
+/// person and an agent's read leaves it out. Lines a decision moves from a public
+/// column never start this way. A line already stored keeps these words, so
+/// rewording them shows its column.
+pub const PRIVATE_SETTLE_WORDS: &str = "Decided while private.";
+
+/// The words of a [`BoardChange::Recipients`] line written while the card's
+/// column was the person's alone, and the only mark such a line carries. Its
+/// names stay stored, because what a card took off is read back from them
+/// (DL-694), and an agent's read and search leave them out of a line in these
+/// words. A stored field would stop an older serve reading the line, since
+/// [`BoardChange`] refuses unknown fields.
+///
+/// A line already stored keeps these words, so rewording them shows its names.
+///
+/// Named limits: an old serve shows these names to agents until it restarts.
+/// The channel's notice to a reader such a line added tells them only that
+/// they were added, and by whom. A line naming a reader as added also turns
+/// that reader's `hylla_board_pending` `total` to null when it is left unread
+/// at the limit: this tells them only about their own name, and other rows
+/// give the same null. Search leaves the line's names out of its hits, but
+/// bm25 reads the whole index, so the score on a visible row holding one of
+/// those words moves with the hidden rows holding it, this one among them.
+pub const PRIVATE_RECIPIENTS_WORDS: &str = "Changed who it goes to.";
+
+/// The words of a title-only edit line written while the card's column was the
+/// person's alone, and the mark that names the write. The public words of the
+/// same edit quote the old and new title, which an agent must not read from
+/// before the card was sent (DL-574 item 3). A line already stored keeps these
+/// words, so rewording them shows the title it hid.
+pub const PRIVATE_TITLE_WORDS: &str = "Edited the title.";
+
+/// The words of an edit line that changed both title and text while the card's
+/// column was the person's alone, and the mark that names the write. A line
+/// already stored keeps these words, so rewording them shows the text it hid.
+pub const PRIVATE_TITLE_AND_TEXT_WORDS: &str = "Edited the title and the text.";
+
+/// The words of a text-only edit line written while the card's column was the
+/// person's alone, and the mark that names the write. The public words of the
+/// same edit name nothing hidden, but the two must not share one string: the
+/// words are the only mark a read has, and a shared one would leave a private
+/// text edit unreadable as such (DL-574 item 3).
+///
+/// Named limit: a text-only line stored while the two strings were shared
+/// carries the public words, so no read can tell it from a public edit and its
+/// text can still reach an agent through an answered question's words.
+pub const PRIVATE_TEXT_WORDS: &str = "Edited the text while private.";
 
 /// One board change, as the thread line that records it carries it
 /// (DL-574 item 4). Column names are the ids cards store.
@@ -929,30 +1155,7 @@ impl CardChange {
 }
 
 /// How far one item has got with one recipient.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ReceiptStage {
-    /// Handed to the recipient's session; it may not have read it.
-    Delivered,
-    /// The recipient said it read it.
-    Received,
-    /// A push about it reached the recipient's phone through the declared
-    /// sink. A push that was turned off, refused or never sent writes none,
-    /// so this is the one proof the person was told.
-    Pushed,
-}
-
-impl ReceiptStage {
-    /// The word stored and shown for the stage.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Delivered => "delivered",
-            Self::Received => "received",
-            Self::Pushed => "pushed",
-        }
-    }
-}
+pub use hylla_storage::WorkReceiptStage as ReceiptStage;
 
 /// What a receipt node records. The item it is about is its `receipt_of`
 /// edge, and its author is the recipient.
@@ -985,7 +1188,7 @@ pub struct Receipt {
 /// What [`WorkGraph::record_receipt`] left in place.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReceiptWrite {
-    /// The receipt node: the one just written, or the one already there.
+    /// Compatibility projection of current metadata, not a stored graph node.
     pub node: WorkNode,
     /// Whether this call wrote it.
     pub written: bool,
@@ -1341,6 +1544,9 @@ pub struct CardDeletion {
     /// The snapshot every window closed at; a read pinned before it still
     /// sees them.
     pub closed_at: Snapshot,
+    /// Every assignment naming the card: not closed, because each duty outlives
+    /// its card until someone closes it, and named so the delete says so.
+    pub assignments_left: Vec<NodeId>,
 }
 
 /// A work edge as read back.
@@ -1366,11 +1572,49 @@ fn decided_words(approved: bool) -> &'static str {
 /// Work-graph failures.
 #[derive(Debug, thiserror::Error)]
 pub enum WorkError {
+    /// A committed item's embedding outcome could not be read.
+    #[error("board embedding status could not be read: {0}")]
+    BoardEmbeddingStatus(#[source] Box<hylla_settings::SettingsError>),
+    /// Current embedding identity could not be established from its declaration.
+    #[error("board embedding identity could not be read: {0}")]
+    BoardEmbeddingIdentity(#[source] Box<hylla_settings::BoardEmbeddingPublicationError>),
+    /// The whole-search budget expired before publication was admitted.
+    #[error(
+        "board search exceeded search_deadline_ms: budget {budget_ms}ms, elapsed {elapsed_ms}ms"
+    )]
+    SearchDeadlineExceeded {
+        /// Declared whole-search budget.
+        budget_ms: u64,
+        /// Boxed so the wide elapsed-time integer does not enlarge every work error.
+        elapsed_ms: Box<u128>,
+    },
+    /// The declared duration cannot be represented by the host clock.
+    #[error("search_deadline_ms budget {budget_ms}ms exceeds the host clock range")]
+    SearchDeadlineOutOfRange {
+        /// The refused declaration.
+        budget_ms: u64,
+    },
+
     /// Recipient selection must be rebuilt at the requested pin.
     #[error(
         "recipient-scoped views cannot refresh; rebuild with recipient_head_at or recipient_head_cached_at"
     )]
     RecipientViewRefreshUnsupported,
+
+    /// Current metadata has no historical interpretation at this graph pin.
+    #[error("current receipt and notice metadata unavailable at graph snapshot {at:?}")]
+    CurrentMetadataUnavailable { at: Snapshot },
+    /// The atomic capture observed a different graph pin, so its reader must start again.
+    #[error("receipt capture at {at:?} was invalidated by graph snapshot {current:?}")]
+    CurrentMetadataPinChanged { at: Snapshot, current: Snapshot },
+    /// These records must use the current metadata write path.
+    #[error("{kind:?} is metadata, not a graph node")]
+    MetadataOnlyKind { kind: WorkNodeKind },
+    /// The supplied storage port cannot associate the settings connection.
+    #[error(
+        "board author settings require a concrete WorkGraph-owned SQLite handle; supplied storage exposes no settings association capability"
+    )]
+    AuthorSettingsAssociationUnsupported,
     /// An author name was blank.
     #[error("work node author must not be empty")]
     EmptyAuthor,
@@ -1463,6 +1707,19 @@ pub enum WorkError {
         /// What is wrong with it, in words.
         reason: String,
     },
+    /// An assignment that could not say what it assigns, or that the board's
+    /// queue could not act on.
+    #[error("assignment refused: {reason}")]
+    BadAssignment {
+        /// What is wrong with it, in words.
+        reason: String,
+    },
+    /// A write of an assignment over a version that is not the one there.
+    #[error("the assignment is at version {}: read it again before writing over it", current.as_deref().unwrap_or("none, it was never written"))]
+    AssignmentDrift {
+        /// The version there now; `None` when none was ever written.
+        current: Option<String>,
+    },
     /// `create` targeted an id that already exists; it never overwrites.
     #[error("work node already exists: {id}")]
     AlreadyExists {
@@ -1481,6 +1738,21 @@ pub enum WorkError {
         /// style or text, a column's order, or the node going.
         what: String,
     },
+    /// A version this node never had. What the caller sent is wrong, so no read
+    /// of the board makes it right. Nothing was written.
+    #[error("{version:?} is no version this node ever had")]
+    UnknownVersion {
+        /// The version as the caller sent it.
+        version: String,
+    },
+    /// A thread the caller sent names one entry twice, so it cannot be a thread
+    /// anyone read. Nothing was written.
+    #[error("the thread given names one entry twice, so it is not the thread as read")]
+    RepeatedThreadEntry,
+    /// A thread the caller sent names an entry that is not on the card, or is
+    /// empty while the card has entries. Nothing was written.
+    #[error("the thread given is not the thread as read")]
+    ThreadNotAsRead,
     /// A title was blank.
     #[error("title must not be empty")]
     EmptyTitle,
@@ -1590,11 +1862,15 @@ pub enum WorkError {
     },
     /// A delete would leave `by` pointing at a closed node. Nothing was closed;
     /// delete or re-point them first.
-    #[error("{node} is still pointed at by {by:?}; nothing was deleted")]
+    #[error(
+        "{node} is still pointed at by {}; nothing was deleted",
+        pointed_at_by(by)
+    )]
     StillReferenced {
         /// The node the delete would close.
         node: NodeId,
-        /// The open nodes outside the delete that point at it.
+        /// The open nodes outside the delete that point at it, as far as the
+        /// reader may see them. Empty when the reader may see none.
         by: Vec<NodeId>,
     },
     /// A card already on one branch was linked to another.
@@ -1626,6 +1902,22 @@ pub enum WorkError {
         from: WorkNodeKind,
         /// Target kind.
         to: WorkNodeKind,
+    },
+    /// Delivery state failed independently of the graph read.
+    #[error("cannot read current work metadata: {source}")]
+    MetadataRead {
+        /// The original typed metadata failure.
+        #[source]
+        source: std::sync::Arc<WorkError>,
+    },
+    /// A reached question's prepared historical read failed.
+    #[error("cannot read question {question}: {source}")]
+    QuestionRead {
+        /// The question whose words cannot be shown.
+        question: NodeId,
+        /// The original typed read failure.
+        #[source]
+        source: std::sync::Arc<WorkError>,
     },
     /// A stored row is not a well-formed work node or edge.
     #[error("row {id} is not a well-formed work row: {reason}")]
@@ -1751,6 +2043,31 @@ pub enum WorkError {
         cursor_at: i64,
         /// The write the board is at now.
         board_at: i64,
+    },
+    /// Paging parts of a board search that cannot mean anything together.
+    #[error("{reason}")]
+    BoardListingRequest {
+        /// What is wrong, and what to give instead.
+        reason: &'static str,
+    },
+    /// The board's private columns changed since a listing began, which would
+    /// move its positions.
+    #[error(
+        "the board's private columns changed since this listing began, which would move its positions; list again from the start"
+    )]
+    ListingPrivacyChanged,
+    /// The keyword index answered a page with no rows and a cursor saying
+    /// more follow. Asking again from that cursor would get the same answer
+    /// forever, and stopping quietly could leave matches out, so the search
+    /// fails.
+    #[error(
+        "the keyword index returned an empty page that says more rows follow (query {query:?}, cursor {cursor:?}); the board search stopped instead of asking again"
+    )]
+    KeywordPageStalled {
+        /// The words sent to the keyword index.
+        query: String,
+        /// The cursor the empty page returned.
+        cursor: String,
     },
     /// A search query longer than the embedding model's declared input cap.
     #[error("the search text is over the embedding model's input cap of {cap} tokens{}", tokens.map(|t| format!(" ({t} tokens)")).unwrap_or_default())]
@@ -1929,6 +2246,10 @@ struct Payload {
     editors: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     draft: Option<DraftRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    assignment: Option<AssignmentRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    queue_event: Option<QueueEvent>,
 }
 
 impl Payload {
@@ -1962,6 +2283,8 @@ impl Payload {
             links: node.links.clone(),
             editors: node.editors.clone(),
             draft: node.draft.clone(),
+            assignment: node.assignment.clone(),
+            queue_event: node.queue_event.clone(),
         }
     }
 }
@@ -2074,7 +2397,7 @@ fn branch_key(branch: &str) -> String {
 /// The key of `column`'s order node: the column name as one key segment,
 /// escaped as a branch is, behind a prefix so no name reads as `.` or `..`.
 fn order_key(column: &str) -> String {
-    format!("column-{}", branch_key(column))
+    hylla_model::work_order_key(column)
 }
 
 fn refuse_padded(name: &str) -> Result<(), WorkError> {
@@ -2103,6 +2426,9 @@ pub(crate) struct Settle<'a> {
     pub(crate) columns: &'a DeclaredColumns,
     /// The thread line's words for the move.
     pub(crate) line: String,
+    /// The columns whose cards are the person's alone, which decide what the
+    /// line may keep of those words.
+    pub(crate) private: BTreeSet<String>,
     /// The card's body from now on: what was decided, never the ask, which
     /// the question still holds.
     pub(crate) body: String,
@@ -2395,6 +2721,18 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
         (None, true) => return Err(corrupt("draft node carries no record".to_owned())),
         (Some(_), false) => return Err(corrupt(format!("{kind:?} node carries a draft"))),
     }
+    match (&payload.assignment, kind == WorkNodeKind::Assignment) {
+        (Some(record), true) => record.check().map_err(|e| corrupt(e.to_string()))?,
+        (None, false) => {}
+        (None, true) => return Err(corrupt("assignment node carries no record".to_owned())),
+        (Some(_), false) => return Err(corrupt(format!("{kind:?} node carries an assignment"))),
+    }
+    match (&payload.queue_event, kind == WorkNodeKind::QueueEvent) {
+        (Some(event), true) => event.check().map_err(|e| corrupt(e.to_string()))?,
+        (None, false) => {}
+        (None, true) => return Err(corrupt("queue event node carries no record".to_owned())),
+        (Some(_), false) => return Err(corrupt(format!("{kind:?} node carries a queue event"))),
+    }
     if !payload.links.is_empty() && !carries_links(kind) {
         return Err(corrupt(format!("{kind:?} node carries links")));
     }
@@ -2430,6 +2768,8 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
         links: payload.links,
         editors: payload.editors,
         draft: payload.draft,
+        assignment: payload.assignment,
+        queue_event: payload.queue_event,
     })
 }
 
@@ -2497,6 +2837,7 @@ struct ReceiptProjectionFailure {
 }
 
 /// The work graph over one storage handle.
+#[derive(Clone)]
 pub struct WorkGraph {
     storage: Arc<dyn Storage>,
     artifact: ArtifactRef,
@@ -2515,15 +2856,167 @@ pub struct WorkGraph {
     /// long a card write re-reads a column other cards keep landing in.
     /// `None` for storage handed in whole, which declared nothing here.
     lock: Option<WriteContention>,
-    /// The adapter `storage` is, when this graph opened `work.db` itself, for
-    /// what only a file can answer: whether it holds a vector index yet.
+    /// The retained concrete adapter enables settings association and adapter
+    /// diagnostics without reopening or inspecting a storage trait object.
     file: Option<Arc<SqliteStorage>>,
+    write_embeddings: Option<Arc<write_embed::WriteEmbeddings>>,
     // One corrupt generation must not make every channel tick scan receipt history.
     receipt_projection_failure: Arc<tokio::sync::Mutex<Option<ReceiptProjectionFailure>>>,
     addressed_projection_failure: Arc<tokio::sync::Mutex<Option<ReceiptProjectionFailure>>>,
 }
 
 impl WorkGraph {
+    /// Store-local diagnostic seam; supplied adapters without it return `None`.
+    pub fn read_diagnostics(
+        &self,
+    ) -> Option<Arc<hylla_storage_sqlite::read_diagnostics::ReadDiagnostics>> {
+        self.file.as_ref().map(|store| store.read_diagnostics())
+    }
+
+    /// Attaches the host's declarations so every committed board item is prepared for meaning search.
+    ///
+    /// # Errors
+    /// Missing or invalid write-embedding resource bounds.
+    pub fn with_board_write_embeddings(
+        mut self,
+        settings: hylla_settings::SettingsDb,
+        cascade: Cascade,
+    ) -> Result<Self, ConfigError> {
+        let runtime = Arc::new(write_embed::WriteEmbeddings::new(settings, cascade)?);
+        self.write_embeddings = Some(Arc::clone(&runtime));
+        runtime.start(self.clone());
+        Ok(self)
+    }
+
+    /// Whether this host has wired the committed-write embedding path.
+    #[must_use]
+    pub fn board_write_embeddings_attached(&self) -> bool {
+        self.write_embeddings.is_some()
+    }
+
+    /// Reads the embedding outcome for exactly this committed version.
+    ///
+    /// # Errors
+    /// A status read or decode failure; never a refusal of the already committed item.
+    pub async fn board_write_embedding(
+        &self,
+        node: &WorkNode,
+    ) -> Result<Option<BoardWriteEmbedding>, WorkError> {
+        let Some(runtime) = &self.write_embeddings else {
+            return Ok(None);
+        };
+        let saved = runtime.outcome(node).await?;
+        let eligible = match node.kind {
+            WorkNodeKind::Card => node.column.is_some(),
+            WorkNodeKind::Comment
+            | WorkNodeKind::Question
+            | WorkNodeKind::Answer
+            | WorkNodeKind::Outcome => true,
+            _ => false,
+        };
+        if !eligible {
+            return Ok(saved);
+        }
+        let obsolete_declaration = saved.as_ref().is_some_and(|report| {
+            matches!(
+                report.failure,
+                Some(BoardWriteEmbedFailure::Declaration { .. })
+            )
+        });
+        match runtime.declaration().await {
+            Err(error) if write_embed::declaration_failure(&error) => {
+                if saved.as_ref().is_some_and(|report| {
+                    matches!(
+                        report.failure,
+                        Some(
+                            BoardWriteEmbedFailure::Timeout { .. }
+                                | BoardWriteEmbedFailure::Failed { .. }
+                                | BoardWriteEmbedFailure::OverCap
+                                | BoardWriteEmbedFailure::Status { .. }
+                        )
+                    )
+                }) {
+                    return Ok(saved);
+                }
+                let (version, _) = self.embedding_node_version(node).await?;
+                let report = BoardWriteEmbedding {
+                    node_id: node.id.clone(),
+                    version: Some(version),
+                    failure: Some(BoardWriteEmbedFailure::Declaration {
+                        reason: error.to_string(),
+                    }),
+                };
+                runtime.settle(node, saved.as_ref(), Some(&report)).await?;
+                Ok(Some(report))
+            }
+            Err(error) => Err(error),
+            Ok(None) => {
+                runtime.settle(node, saved.as_ref(), None).await?;
+                Ok(None)
+            }
+            Ok(Some(_)) => {
+                // A current receipt cannot establish readiness for a captured older UUID.
+                if saved
+                    .as_ref()
+                    .is_some_and(|report| report.failure.is_some())
+                {
+                    let (version, current) = self.embedding_node_version(node).await?;
+                    if current && self.current_board_embedding_node(&node.id).await? {
+                        let report = BoardWriteEmbedding {
+                            node_id: node.id.clone(),
+                            version: Some(version),
+                            failure: None,
+                        };
+                        runtime.settle(node, saved.as_ref(), Some(&report)).await?;
+                        return Ok(Some(report));
+                    }
+                }
+                if saved.is_some() && !obsolete_declaration {
+                    return Ok(saved);
+                }
+                let failure = if obsolete_declaration {
+                    BoardWriteEmbedFailure::Pending
+                } else {
+                    match runtime
+                        .failure
+                        .lock()
+                        .expect("embedding failure lock")
+                        .clone()
+                    {
+                        Some(reason) => BoardWriteEmbedFailure::Failed { reason },
+                        None => BoardWriteEmbedFailure::Pending,
+                    }
+                };
+                let report = BoardWriteEmbedding {
+                    node_id: node.id.clone(),
+                    version: None,
+                    failure: Some(failure),
+                };
+                if obsolete_declaration {
+                    runtime.settle(node, saved.as_ref(), Some(&report)).await?;
+                }
+                Ok(Some(report))
+            }
+        }
+    }
+
+    async fn embedding_node_version(&self, node: &WorkNode) -> Result<(i64, bool), WorkError> {
+        let head = self.node_version(&node.id).await?;
+        if head.node.uuid == node.uuid {
+            return Ok((head.window.version_start.value(), true));
+        }
+        let captured = self
+            .history(&node.id)
+            .await?
+            .into_iter()
+            .find(|version| version.node.uuid == node.uuid)
+            .ok_or_else(|| WorkError::Corrupt {
+                id: node.id.clone(),
+                reason: format!("committed work UUID {} was not found", node.uuid),
+            })?;
+        Ok((captured.window.version_start.value(), false))
+    }
+
     /// Starts or drains adapter reader intervals for an owned measurement.
     pub fn observe_reads(
         &self,
@@ -2548,6 +3041,24 @@ impl WorkGraph {
         self.file
             .as_ref()
             .map(|store| store.reader_payload_row_count())
+    }
+
+    /// Current-coverage fingerprint payload rows, excluding board hydration.
+    /// `None` means supplied storage has no observer here.
+    #[must_use]
+    pub fn reader_coverage_payload_row_count(&self) -> Option<u64> {
+        self.file
+            .as_ref()
+            .map(|store| store.reader_coverage_payload_row_count())
+    }
+
+    /// Edge rows mapped by the owned adapter, including buffered rows.
+    /// `None` means supplied storage has no observer here.
+    #[must_use]
+    pub fn reader_edge_row_count(&self) -> Option<u64> {
+        self.file
+            .as_ref()
+            .map(|store| store.reader_edge_row_count())
     }
 
     /// Successful CAS transactions observed by the owned adapter.
@@ -2619,6 +3130,17 @@ impl WorkGraph {
             .and_then(NonZeroU32::new))
     }
 
+    /// The embedding rows `work.db`'s open left open because their history
+    /// is corrupt, `None` when there were none or when the storage was handed
+    /// in whole. The board opened anyway; a write that closes such a row's
+    /// node refuses.
+    #[must_use]
+    pub fn embedding_sweep_warning(&self) -> Option<hylla_storage_sqlite::EmbeddingSweepWarning> {
+        self.file
+            .as_ref()
+            .and_then(|store| store.embedding_sweep_warning())
+    }
+
     /// The lock policy this graph's `work.db` was opened under, `None` when
     /// its storage was handed in whole.
     #[must_use]
@@ -2648,7 +3170,11 @@ impl WorkGraph {
         dim: NonZeroU32,
     ) -> Result<Self, WorkError> {
         let path = self.path.as_deref().ok_or(WorkError::VectorsNeedAFile)?;
-        let storage = Arc::new(open_sqlite_at(path, cascade).await?);
+        let mut storage = open_sqlite_at(path, cascade).await?;
+        if let Some(owner) = &self.file {
+            storage = storage.share_board_header_settings_from(owner);
+        }
+        let storage = Arc::new(storage);
         storage
             .configure_embedding_dim(dim)
             .map_err(StorageError::from)?;
@@ -2679,36 +3205,12 @@ impl WorkGraph {
         dim: NonZeroU32,
     ) -> Result<Self, WorkError> {
         let path = self.path.as_deref().ok_or(WorkError::VectorsNeedAFile)?;
-        let storage = Arc::new(open_sqlite_at(path, cascade).await?);
+        let mut storage = open_sqlite_at(path, cascade).await?;
+        if let Some(owner) = &self.file {
+            storage = storage.share_board_header_settings_from(owner);
+        }
+        let storage = Arc::new(storage);
         self.over_held_index(storage, dim).await
-    }
-
-    /// A handle on this graph's `work.db` index, `dim` wide, whose writes
-    /// try once and never wait: for saving what a read already holds in
-    /// hand, which a held lock leaves for a later try rather than holding
-    /// the person's wait.
-    ///
-    /// # Errors
-    /// As [`reading_vectors`](Self::reading_vectors).
-    pub(crate) async fn trying_vectors(&self, dim: NonZeroU32) -> Result<Self, WorkError> {
-        let path = self.path.as_deref().ok_or(WorkError::VectorsNeedAFile)?;
-        let storage = SqliteStorage::open_local(path.as_std_path())
-            .await
-            .map_err(StorageError::from)?;
-        // One attempt with no in-statement wait: the try is the whole point,
-        // so there is nothing here a declaration could tune.
-        let once = WriteContention::new(
-            std::time::Duration::ZERO,
-            NonZeroU32::MIN,
-            std::time::Duration::ZERO,
-            std::time::Duration::ZERO,
-        )
-        .map_err(StorageError::from)?;
-        storage
-            .configure_write_contention(once)
-            .await
-            .map_err(StorageError::from)?;
-        self.over_held_index(Arc::new(storage), dim).await
     }
 
     /// This graph over `storage`, a fresh handle on the same file, carrying
@@ -2744,17 +3246,37 @@ impl WorkGraph {
             author_ids: self.author_ids.clone(),
             lock: storage.write_contention(),
             file: Some(storage),
+            write_embeddings: None,
             receipt_projection_failure: Arc::clone(&self.receipt_projection_failure),
             addressed_projection_failure: Arc::clone(&self.addressed_projection_failure),
         })
     }
 
-    /// The same graph, writing each writer's id from `settings`: every node
-    /// written from then on stores the id its writer's name means.
-    #[must_use]
-    pub fn with_author_ids(mut self, settings: hylla_settings::SettingsDb) -> Self {
+    /// The same graph, writing each writer's id from `settings` and fencing
+    /// addressed header publication against that settings connection.
+    ///
+    /// # Errors
+    /// [`WorkError::AuthorSettingsAssociationUnsupported`] for supplied storage
+    /// without a concrete association capability; storage association or repair failure.
+    pub async fn with_author_ids(
+        mut self,
+        settings: hylla_settings::SettingsDb,
+    ) -> Result<Self, WorkError> {
+        let file = self
+            .file
+            .as_ref()
+            .ok_or(WorkError::AuthorSettingsAssociationUnsupported)?;
+        let associated = file
+            .as_ref()
+            .clone()
+            .with_board_header_settings(settings.board_header_participant())
+            .map_err(StorageError::from)?;
+        associated
+            .ensure_board_header_metadata()
+            .await
+            .map_err(StorageError::from)?;
         self.author_ids = Some(settings);
-        self
+        Ok(self)
     }
 
     /// `author` known by the id its name means now: through an alias, a
@@ -2789,6 +3311,37 @@ impl WorkGraph {
         Ok(())
     }
 
+    /// Shares this exact store and its settings association, locks and failure
+    /// observations. No schema work or second connection is needed.
+    #[must_use]
+    pub fn same_storage(&self) -> Self {
+        Self {
+            storage: Arc::clone(&self.storage),
+            artifact: self.artifact.clone(),
+            scope: self.scope.clone(),
+            hylla_data: self.hylla_data.clone(),
+            path: self.path.clone(),
+            author_ids: self.author_ids.clone(),
+            lock: self.lock,
+            file: self.file.clone(),
+            write_embeddings: self.write_embeddings.clone(),
+            receipt_projection_failure: Arc::clone(&self.receipt_projection_failure),
+            addressed_projection_failure: Arc::clone(&self.addressed_projection_failure),
+        }
+    }
+
+    /// Retains an owned SQLite adapter so author settings can use its actual
+    /// connection, including when the store has no database file.
+    ///
+    /// # Errors
+    /// Schema or receipt projection failure.
+    pub async fn from_sqlite(storage: Arc<SqliteStorage>) -> Result<Self, WorkError> {
+        let mut graph = Self::from_storage(Arc::clone(&storage) as Arc<dyn Storage>).await?;
+        graph.lock = storage.write_contention();
+        graph.file = Some(storage);
+        Ok(graph)
+    }
+
     /// Wraps any storage port and ensures its schema.
     ///
     /// # Errors
@@ -2810,16 +3363,10 @@ impl WorkGraph {
             author_ids: None,
             lock: None,
             file: None,
+            write_embeddings: None,
             receipt_projection_failure: Arc::new(tokio::sync::Mutex::new(None)),
             addressed_projection_failure: Arc::new(tokio::sync::Mutex::new(None)),
         };
-        match graph.refresh_receipt_projection().await {
-            Ok(_) | Err(WorkError::Storage(StorageError::WorkReceiptProjectionUnsupported)) => {}
-            Err(error @ WorkError::Corrupt { .. }) => {
-                eprintln!("work receipt projection unavailable: {error}");
-            }
-            Err(error) => return Err(error),
-        }
         match graph.refresh_addressed_projection().await {
             Ok(_) | Err(WorkError::Storage(StorageError::WorkReceiptProjectionUnsupported)) => {}
             Err(error @ WorkError::Corrupt { .. }) => {
@@ -2836,151 +3383,8 @@ impl WorkGraph {
     /// # Errors
     /// Corrupt receipt source or storage failure.
     pub async fn refresh_receipt_projection(&self) -> Result<bool, WorkError> {
-        let mut failure = self.receipt_projection_failure.lock().await;
-        let state = self
-            .storage
-            .work_receipt_projection_state(&self.scope)
-            .await?;
-        if state.ready {
-            *failure = None;
-            return Ok(true);
-        }
-        if let Some(cached) = failure.as_ref()
-            && cached.generation == state.generation
-        {
-            return Err(WorkError::Corrupt {
-                id: cached.id.clone(),
-                reason: cached.reason.clone(),
-            });
-        }
-        *failure = None;
-        let mut receipt_edges = self.storage.edges(EdgeQuery {
-            scope: Some(self.scope.clone()),
-            kinds: vec!["receipt_of".into()],
-            snapshot: Some(SnapshotPredicate::AtOrAfter(Snapshot::new(0))),
-            ..Default::default()
-        });
-        let mut source_windows: std::collections::HashMap<NodeId, Vec<SnapshotWindow>> =
-            std::collections::HashMap::new();
-        while let Some(edge) = receipt_edges.try_next().await? {
-            source_windows
-                .entry(edge.from)
-                .or_default()
-                .push(edge.version);
-        }
-        let mut rows = self.storage.nodes(NodeQuery {
-            scope: Some(self.scope.clone()),
-            snapshot: Some(SnapshotPredicate::AtOrAfter(Snapshot::new(0))),
-            ..NodeQuery::default()
-        });
-        let mut routes = Vec::new();
-        let mut validated_windows: std::collections::HashMap<NodeId, Vec<SnapshotWindow>> =
-            std::collections::HashMap::new();
-        while let Some(row) = rows.try_next().await? {
-            let carries_receipt = row
-                .core
-                .content
-                .as_deref()
-                .and_then(|content| serde_json::from_str::<serde_json::Value>(content).ok())
-                .is_some_and(|payload| {
-                    payload.get("receipt").is_some_and(|value| !value.is_null())
-                });
-            let is_receipt_source = source_windows.get(&row.core.id).is_some_and(|windows| {
-                windows.iter().any(|window| {
-                    window
-                        .version_end
-                        .is_none_or(|end| row.version.version_start < end)
-                        && row
-                            .version
-                            .version_end
-                            .is_none_or(|end| window.version_start < end)
-                })
-            });
-            if row.core.kind != WorkNodeKind::Receipt.as_str() && !carries_receipt {
-                if is_receipt_source {
-                    let reason =
-                        "a receipt_of edge starts at a node that is not a receipt".to_owned();
-                    *failure = Some(ReceiptProjectionFailure {
-                        generation: state.generation,
-                        id: row.core.id.clone(),
-                        reason: reason.clone(),
-                    });
-                    return Err(WorkError::Corrupt {
-                        id: row.core.id,
-                        reason,
-                    });
-                }
-                continue;
-            }
-            let record = match decode(&row).and_then(|node| {
-                node.receipt.ok_or_else(|| WorkError::Corrupt {
-                    id: row.core.id.clone(),
-                    reason: "receipt has no record".into(),
-                })
-            }) {
-                Ok(record) => record,
-                Err(WorkError::Corrupt { id, reason }) => {
-                    *failure = Some(ReceiptProjectionFailure {
-                        generation: state.generation,
-                        id: id.clone(),
-                        reason: reason.clone(),
-                    });
-                    return Err(WorkError::Corrupt { id, reason });
-                }
-                Err(error) => return Err(error),
-            };
-            if is_receipt_source {
-                validated_windows
-                    .entry(row.core.id.clone())
-                    .or_default()
-                    .push(row.version);
-            }
-            routes.push(hylla_storage::WorkReceiptRoute {
-                node_id: row.core.id,
-                version_start: row.version.version_start,
-                recipient: record.to,
-            });
-        }
-        for (id, edges) in source_windows {
-            let mut windows = validated_windows.remove(&id).unwrap_or_default();
-            windows.sort_unstable_by_key(|window| window.version_start);
-            for edge in edges {
-                let mut covered_until = edge.version_start;
-                let mut covered = false;
-                for window in &windows {
-                    if window.version_start > covered_until {
-                        break;
-                    }
-                    match window.version_end {
-                        None => {
-                            covered = true;
-                            break;
-                        }
-                        Some(end) => {
-                            covered_until = covered_until.max(end);
-                            if edge.version_end.is_some_and(|end| covered_until >= end) {
-                                covered = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-                if !covered {
-                    let reason =
-                        "receipt source does not cover the full receipt_of edge window".to_owned();
-                    *failure = Some(ReceiptProjectionFailure {
-                        generation: state.generation,
-                        id: id.clone(),
-                        reason: reason.clone(),
-                    });
-                    return Err(WorkError::Corrupt { id, reason });
-                }
-            }
-        }
-        self.storage
-            .publish_work_receipt_routes(&self.scope, state.generation, &routes)
-            .await
-            .map_err(WorkError::from)
+        self.storage.work_metadata_revision(&self.scope).await?;
+        Ok(true)
     }
 
     /// Reports routing readiness without repeating source validation.
@@ -3005,23 +3409,8 @@ impl WorkGraph {
             return Ok(false);
         }
         drop(addressed_failure);
-        let failure = self.receipt_projection_failure.lock().await;
-        let state = self
-            .storage
-            .work_receipt_projection_state(&self.scope)
-            .await?;
-        if state.ready {
-            return Ok(true);
-        }
-        if let Some(cached) = failure.as_ref()
-            && cached.generation == state.generation
-        {
-            return Err(WorkError::Corrupt {
-                id: cached.id.clone(),
-                reason: cached.reason.clone(),
-            });
-        }
-        Ok(false)
+        self.storage.work_metadata_revision(&self.scope).await?;
+        Ok(true)
     }
 
     /// Validates complete item routing metadata before enabling indexed reads.
@@ -3182,6 +3571,9 @@ impl WorkGraph {
         escalated: bool,
         meta: EntryMeta,
     ) -> Result<WorkNode, WorkError> {
+        if matches!(new.kind, WorkNodeKind::Receipt | WorkNodeKind::Notice) {
+            return Err(WorkError::MetadataOnlyKind { kind: new.kind });
+        }
         let mut fresh = WorkNode::fresh(
             self.id_for(new.kind, &new.key)?,
             new.kind,
@@ -3922,6 +4314,22 @@ impl WorkGraph {
         related: &[NodeId],
         pending: &[NodeId],
     ) -> Result<(), WorkError> {
+        self.check_related_unseen(related, pending, &BTreeSet::new())
+            .await
+    }
+
+    /// [`check_related`](Self::check_related), with each id in `unseen` refused
+    /// as one that does not exist, in its own turn: a caller comparing lists of
+    /// ids cannot tell a row it may not see from no row at all.
+    ///
+    /// # Errors
+    /// As [`check_related`](Self::check_related).
+    pub async fn check_related_unseen(
+        &self,
+        related: &[NodeId],
+        pending: &[NodeId],
+        unseen: &BTreeSet<NodeId>,
+    ) -> Result<(), WorkError> {
         for (i, id) in related.iter().enumerate() {
             if related[..i].contains(id) {
                 return Err(WorkError::DuplicateRef {
@@ -3936,6 +4344,9 @@ impl WorkGraph {
             }
             if pending.contains(id) {
                 continue;
+            }
+            if unseen.contains(id) {
+                return Err(WorkError::UnknownRef { id: id.clone() });
             }
             match self.storage.get_node(&self.scope, id).await {
                 Ok(_) => {}
@@ -4064,7 +4475,13 @@ impl WorkGraph {
         }
         let notify = Some(!to.is_empty());
         let key = row.core.name.to_string();
-        let id = self.id_for(WorkNodeKind::Answer, &key)?;
+        // No caller chose this name, so its refusal is damage on the row.
+        let id = self
+            .id_for(WorkNodeKind::Answer, &key)
+            .map_err(|error| WorkError::Corrupt {
+                id: question.id.clone(),
+                reason: format!("the stored name makes no answer id: {error}"),
+            })?;
         let resolved = self
             .resolve_links(&id, &author, on_card.as_ref().map(|c| &c.id), &to, links)
             .await?;
@@ -4147,9 +4564,16 @@ impl WorkGraph {
         next.body = settle.body;
         next.uuid = Uuid::new_v4();
         revisions.push((card.clone(), next));
-        let head = self.head().await?;
-        if moving
-            && let Some(list) = head.order_node(&from)?
+        // Only the column the card leaves: an answer never reads the board.
+        let left = if moving {
+            let at = self.high_water().await?;
+            self.column_orders_head_at(std::slice::from_ref(&from), at)
+                .await?
+                .order_node(&from)?
+        } else {
+            None
+        };
+        if let Some(list) = left
             && let Some(cards) = list.order.clone()
             && cards.contains(&card.id)
         {
@@ -4174,11 +4598,21 @@ impl WorkGraph {
         }];
         riders.extend(files);
         if moving {
+            // A decision can land on a card the person has taken into their own
+            // columns, and these words outlive that column's privacy.
+            let body = match (
+                settle.private.contains(&from),
+                settle.private.contains(settle.column),
+            ) {
+                (true, true) => PRIVATE_MOVE_WORDS.to_owned(),
+                (true, false) => format!("{PRIVATE_SETTLE_WORDS} {}", settle.line),
+                (false, _) => settle.line,
+            };
             riders.push(self.change_rider(
                 &card.id,
                 ChangeLine {
                     author: author.clone(),
-                    body: settle.line,
+                    body,
                     change: BoardChange::Moved {
                         from,
                         to: settle.column.to_owned(),
@@ -4460,14 +4894,24 @@ impl WorkGraph {
     }
 
     async fn read_node(&self, id: &NodeId) -> Result<WorkNode, WorkError> {
-        decode(&self.storage.get_node(&self.scope, id).await?)
+        let node = decode(&self.storage.get_node(&self.scope, id).await?)?;
+        if matches!(node.kind, WorkNodeKind::Receipt | WorkNodeKind::Notice) {
+            return Err(StorageError::NodeNotFound {
+                scope: self.scope.clone(),
+                id: id.clone(),
+            }
+            .into());
+        }
+        Ok(node)
     }
 
     /// `id` at HEAD when it is still the version `version` a caller was shown;
-    /// otherwise [`WorkError::Drift`] saying what changed since that version.
+    /// otherwise [`WorkError::Drift`] saying what changed since that version, or
+    /// [`WorkError::UnknownVersion`] for text that was never a version of it.
     ///
     /// # Errors
-    /// [`WorkError::Drift`], a missing node, malformed row or storage failure.
+    /// [`WorkError::Drift`], [`WorkError::UnknownVersion`], a missing node,
+    /// malformed row or storage failure.
     pub async fn as_shown(&self, id: &NodeId, version: &str) -> Result<WorkNode, WorkError> {
         let now = self.read_node(id).await?;
         if now.uuid.to_string() == version {
@@ -4481,10 +4925,8 @@ impl WorkGraph {
             .find(|node| node.uuid.to_string() == version);
         Err(match shown {
             Some(shown) => WorkError::drift(&shown, Some(&now)),
-            None => WorkError::Drift {
-                id: id.clone(),
-                expected: Uuid::parse_str(version).unwrap_or_default(),
-                what: format!("{version:?} is no version this node ever had"),
+            None => WorkError::UnknownVersion {
+                version: version.to_owned(),
             },
         })
     }
@@ -4645,11 +5087,13 @@ impl WorkGraph {
 
     /// [`delete_card`](Self::delete_card) for a caller that showed a person
     /// the thread first: `thread` is every thread node it showed, and a thread
-    /// that differs from it — a comment added or removed since — is refused as
-    /// [`WorkError::Drift`], so nothing goes that the person never saw.
+    /// that leaves out an entry is refused as [`WorkError::Drift`], so nothing
+    /// goes that the person never saw. A thread naming an entry not on the card,
+    /// or empty while the card has entries, is refused as
+    /// [`WorkError::ThreadNotAsRead`].
     ///
     /// # Errors
-    /// As [`delete_card`](Self::delete_card).
+    /// [`WorkError::ThreadNotAsRead`], or as [`delete_card`](Self::delete_card).
     pub async fn delete_card_seen(
         &self,
         expected: &WorkNode,
@@ -4696,7 +5140,16 @@ impl WorkGraph {
             let thread: std::collections::BTreeSet<&NodeId> =
                 doomed.iter().filter(|id| **id != expected.id).collect();
             if thread != seen.iter().collect() {
-                return Err(thread_changed(expected));
+                // No writer takes one entry off a live card, so an entry given and
+                // not here never was, and no other writer did anything. Named
+                // limit: a comment landing after a true read of no entries looks
+                // the same as a caller sending none, so it reads these words too.
+                let not_as_read = seen.is_empty() || seen.iter().any(|id| !thread.contains(&id));
+                return Err(if not_as_read {
+                    WorkError::ThreadNotAsRead
+                } else {
+                    thread_changed(expected)
+                });
             }
         }
         // What hangs on an item belongs to it and has no life of its own, so it
@@ -4772,11 +5225,14 @@ impl WorkGraph {
             );
             rows.push(row);
         }
+        let mut assignments = self.assignment_ids_on(&expected.id).await?;
+        assignments.sort();
         Ok(RetirePlan {
             doomed,
             rows,
             anchors,
             edges,
+            assignments,
         })
     }
 
@@ -4791,6 +5247,7 @@ impl WorkGraph {
             rows,
             anchors,
             edges,
+            assignments,
         } = plan;
         let edges_closed = edges.len();
 
@@ -4861,6 +5318,7 @@ impl WorkGraph {
             nodes,
             edges_closed,
             closed_at,
+            assignments_left: assignments,
         })
     }
 
@@ -5002,7 +5460,12 @@ impl WorkGraph {
         build: impl Fn(Snapshot) -> Result<(ChangeSet, CasExpectation), WorkError>,
     ) -> Result<(Snapshot, Result<ApplyReport, StorageError>), WorkError> {
         let retry = WriteRetry::new(self.lock);
+        let mut cas_retries = 0_u64;
         loop {
+            hylla_storage_sqlite::apply::placed_move_diagnostics::record(
+                "land_forward.build.begin",
+                || format!("cas_retries={cas_retries}"),
+            );
             let mut at = self.next_snapshot().await?;
             let (mut changes, mut expect) = build(at)?;
             // A row the write advances must land past the version it was read
@@ -5019,6 +5482,30 @@ impl WorkGraph {
                 at = Snapshot::committed(read_at.value() / Snapshot::SCALE + 1)?;
                 (changes, expect) = build(at)?;
             }
+            hylla_storage_sqlite::apply::placed_move_diagnostics::record(
+                "land_forward.apply.begin",
+                || {
+                    format!(
+                        "cas_retries={cas_retries} nodes={:?} edges={}",
+                        changes
+                            .nodes
+                            .iter()
+                            .map(|node| (
+                                node.core.kind.as_str(),
+                                node.core
+                                    .content
+                                    .as_ref()
+                                    .map_or(0, |content| content.len()),
+                            ))
+                            .collect::<Vec<_>>(),
+                        changes.edges.len(),
+                    )
+                },
+            );
+            let embedding_declaration = match &self.write_embeddings {
+                Some(runtime) => runtime.admission(&changes.nodes).await?,
+                None => None,
+            };
             let receipt_batch = !changes.nodes.is_empty()
                 && changes
                     .nodes
@@ -5063,23 +5550,48 @@ impl WorkGraph {
                     })
                     .map(addressed_route)
                     .collect::<Result<Vec<_>, _>>()?;
-                match self
-                    .storage
-                    .apply_work_addressed_forward(changes.clone(), expect.clone(), &routes)
-                    .await
-                {
-                    Err(StorageError::WorkReceiptProjectionUnsupported) => {
-                        self.storage.apply_cas_forward(changes, expect).await
+                if let Some(declaration) = embedding_declaration {
+                    self.storage
+                        .apply_work_embedding_forward(changes, expect, &routes, &declaration)
+                        .await
+                } else {
+                    match self
+                        .storage
+                        .apply_work_addressed_forward(changes.clone(), expect.clone(), &routes)
+                        .await
+                    {
+                        Err(StorageError::WorkReceiptProjectionUnsupported) => {
+                            self.storage.apply_cas_forward(changes, expect).await
+                        }
+                        result => result,
                     }
-                    result => result,
                 }
             };
+            hylla_storage_sqlite::apply::placed_move_diagnostics::record(
+                "land_forward.apply.end",
+                || {
+                    format!(
+                        "cas_retries={cas_retries} ok={} cas_drift={}",
+                        landed.is_ok(),
+                        matches!(&landed, Err(StorageError::CasDrift { .. })),
+                    )
+                },
+            );
             match landed {
                 Err(StorageError::CasDrift {
                     cause: CasDriftCause::StaleSnapshot,
                     ..
-                }) if retry.again() => {}
-                landed => return Ok((at, landed)),
+                }) if retry.again() => {
+                    cas_retries += 1;
+                }
+                landed => {
+                    if landed.is_ok()
+                        && let Some(runtime) = &self.write_embeddings
+                    {
+                        runtime.wake.notify_one();
+                    }
+                    return Ok((at, landed));
+                }
             }
         }
     }
@@ -5555,7 +6067,27 @@ impl WorkGraph {
             next
         };
         for write in orders {
+            hylla_storage_sqlite::apply::placed_move_diagnostics::record(
+                "order.materialize.begin",
+                || {
+                    format!(
+                        "present={} cards={}",
+                        write.read.is_some(),
+                        write.cards.len()
+                    )
+                },
+            );
             let read = self.order_node(&write, &line.author).await?;
+            hylla_storage_sqlite::apply::placed_move_diagnostics::record(
+                "order.materialize.end",
+                || {
+                    format!(
+                        "present={} cards={}",
+                        write.read.is_some(),
+                        write.cards.len()
+                    )
+                },
+            );
             let mut next = read.clone();
             next.order = Some(write.cards);
             next.author = line.author.clone();
@@ -5662,7 +6194,12 @@ impl WorkGraph {
             None => self.column_guard(column, columns).await?,
         };
         let retry = WriteRetry::new(self.lock);
+        let mut column_retries = 0_u64;
         loop {
+            hylla_storage_sqlite::apply::placed_move_diagnostics::record(
+                "land_into.attempt",
+                || format!("column_retries={column_retries}"),
+            );
             let landed = self
                 .land_revisions(
                     revisions.clone(),
@@ -5679,6 +6216,7 @@ impl WorkGraph {
                     if !retry.again() {
                         return Err(drift);
                     }
+                    column_retries += 1;
                 }
                 other => return other,
             }
@@ -5717,6 +6255,10 @@ impl WorkGraph {
         moves: Option<&EdgeMoves>,
         guard: Option<(&ColumnGuard, &Author)>,
     ) -> Result<(), WorkError> {
+        hylla_storage_sqlite::apply::placed_move_diagnostics::record(
+            "land_revisions.begin",
+            || format!("revisions={} riders={}", revisions.len(), riders.len()),
+        );
         // Only a revised node may move its edges, and only beside a node the
         // write creates, which is what lets the write carry edges at all.
         if let Some(moves) = moves
@@ -5761,7 +6303,12 @@ impl WorkGraph {
         let first_start = anchors[&first].expected_version_start;
         for rider in &riders {
             for (edge, target) in &rider.links {
-                let to = self.read_node(target).await?.kind;
+                // A link to a node this same write creates takes its kind from
+                // there: no read can find it yet.
+                let to = match riders.iter().find(|other| other.node.id == *target) {
+                    Some(born) => born.node.kind,
+                    None => self.read_node(target).await?.kind,
+                };
                 if !edge.admits(rider.node.kind, to) {
                     return Err(WorkError::IllegalEdge {
                         edge: *edge,
@@ -5899,6 +6446,53 @@ impl WorkGraph {
         }
     }
 
+    /// Lands `next` as the new version of the row `stored`, which cannot be read, so
+    /// nothing here decodes it. The write is anchored on that row's own bytes. Answers
+    /// false, with nothing landed, when a rival wrote over them first.
+    async fn land_over_unreadable(
+        &self,
+        stored: &Node,
+        next: &mut WorkNode,
+    ) -> Result<bool, WorkError> {
+        self.identify(next).await?;
+        let next = &*next;
+        let anchors = BTreeMap::from([(
+            stored.core.id.clone(),
+            VeracityAnchor {
+                expected_version_start: stored.version.version_start,
+                expected_content_hash: stored.core.content_fingerprint(),
+            },
+        )]);
+        let name = stored.core.name.as_str();
+        let (_, landed) = self
+            .land_forward(|at| {
+                Ok((
+                    ChangeSet {
+                        scope: self.scope.clone(),
+                        evict_file_paths: Vec::new(),
+                        nodes: vec![self.row(next, name, SnapshotWindow::open(at))?],
+                        edges: Vec::new(),
+                    },
+                    CasExpectation {
+                        node_id: stored.core.id.clone(),
+                        expected_version_start: stored.version.version_start,
+                        intent: CasIntent::VeracityWrite {
+                            anchors: anchors.clone(),
+                        },
+                    },
+                ))
+            })
+            .await?;
+        match landed {
+            Ok(_) => Ok(true),
+            Err(StorageError::CasDrift {
+                cause: CasDriftCause::AnchorDrift | CasDriftCause::TargetAbsent,
+                ..
+            }) => Ok(false),
+            Err(other) => Err(other.into()),
+        }
+    }
+
     /// Every question asked from the desktop terminal `terminal` that already
     /// told the person about that terminal's wait, lowest id first: one whose
     /// phone push went out ([`ReceiptStage::Pushed`]), that is unanswered, on
@@ -5941,6 +6535,9 @@ impl WorkGraph {
     /// # Errors
     /// Malformed row or storage failure.
     pub async fn nodes_of(&self, kind: WorkNodeKind) -> Result<Vec<WorkNode>, WorkError> {
+        if matches!(kind, WorkNodeKind::Receipt | WorkNodeKind::Notice) {
+            return Ok(Vec::new());
+        }
         let rows: Vec<Node> = self
             .storage
             .nodes(NodeQuery {
@@ -6395,6 +6992,27 @@ impl WorkGraph {
         Ok(people_on(&self.card_thread(card).await?, names))
     }
 
+    /// [`people_on_card`](Self::people_on_card) and the current name of everyone on
+    /// `card` (see [`names_on`]), from one read of its thread: what a link is checked
+    /// against before the id of a person who has none is made.
+    ///
+    /// # Errors
+    /// Malformed row or storage failure.
+    pub async fn people_and_names_on_card(
+        &self,
+        card: &NodeId,
+        names: &hylla_settings::BoardNames,
+    ) -> Result<
+        (
+            std::collections::BTreeSet<Uuid>,
+            std::collections::BTreeSet<String>,
+        ),
+        WorkError,
+    > {
+        let thread = self.card_thread(card).await?;
+        Ok((people_on(&thread, names), names_on(&thread, names)))
+    }
+
     /// The declared defaults `card` took off and does not go to now, by
     /// current name: see [`crate::taken_off`]. Read from the card and its
     /// thread at HEAD.
@@ -6446,6 +7064,45 @@ impl WorkGraph {
     pub async fn card_files(&self, card: &NodeId) -> Result<Vec<WorkNode>, WorkError> {
         let thread = self.card_thread(card).await?;
         self.files_on(&thread).await
+    }
+
+    /// Whether replacing `card`'s links with `links` adds, cuts or swaps a
+    /// file link. Files are compared by the attachment each link resolves to,
+    /// as the write resolves them, so a kept file with other links beside it
+    /// changes no file, and another line range of one kept file changes none.
+    ///
+    /// # Errors
+    /// Malformed row or storage failure.
+    pub async fn links_change_files(
+        &self,
+        card: &WorkNode,
+        links: &ItemLinks,
+    ) -> Result<bool, WorkError> {
+        let on_card = self.card_files(&card.id).await?;
+        let mut wanted: BTreeSet<&NodeId> = BTreeSet::new();
+        for link in &links.links {
+            let NewLinkTarget::File { pinned, .. } = &link.target else {
+                continue;
+            };
+            let found = on_card.iter().find(|node| {
+                node.attachment
+                    .as_ref()
+                    .is_some_and(|file| file.same_pin(&pinned.file))
+            });
+            let Some(found) = found else {
+                return Ok(true);
+            };
+            wanted.insert(&found.id);
+        }
+        let linked: BTreeSet<&NodeId> = card
+            .links
+            .iter()
+            .filter_map(|link| match &link.target {
+                LinkTarget::File { attachment, .. } => Some(attachment),
+                _ => None,
+            })
+            .collect();
+        Ok(wanted != linked)
     }
 
     /// The attachments on each of `thread`'s nodes, in order.
@@ -6779,13 +7436,9 @@ impl WorkGraph {
         Ok((node, now))
     }
 
-    /// Records that `item` reached `recipient` at `stage`, written by the
-    /// recipient. One node per `(item, recipient, stage)`, never changed: a
-    /// second call writes nothing and returns the first, so a stage is
-    /// recorded once and every stage's history stays.
-    ///
-    /// A receipt is its own node, not an edit of the item, so writing one
-    /// never changes the item's version under a person about to act on it.
+    /// Records the first acknowledgment for a literal item/recipient/stage key.
+    /// Duplicates keep their original timestamp and provenance. Current metadata
+    /// does not change the graph or the item's optimistic-concurrency token.
     ///
     /// # Errors
     /// [`WorkError::BadRecipient`], [`WorkError::IllegalEdge`] for an item
@@ -6813,6 +7466,10 @@ impl WorkGraph {
         recipient: &Author,
         stage: ReceiptStage,
     ) -> Result<Vec<ReceiptWrite>, WorkError> {
+        // Idle delivery polls must not resolve identities or acquire a writer lock.
+        if items.is_empty() {
+            return Ok(Vec::new());
+        }
         let name = recipient.as_str().to_owned();
         check_recipients(std::slice::from_ref(&name))?;
         let mut unique = BTreeSet::new();
@@ -6831,97 +7488,80 @@ impl WorkGraph {
                 requested.push((item.clone(), self.id_for(WorkNodeKind::Receipt, &key)?, key));
             }
         }
-        let retry = WriteRetry::new(self.lock);
-        loop {
-            let mut results = BTreeMap::new();
-            let mut missing = Vec::new();
-            for (item, id, key) in &requested {
-                match self.read_node(id).await {
-                    Ok(node) => {
-                        results.insert(
-                            id.clone(),
-                            ReceiptWrite {
-                                node,
-                                written: false,
-                            },
-                        );
-                    }
-                    Err(WorkError::Storage(StorageError::NodeNotFound { .. })) => {
-                        let mut node = WorkNode::fresh(
-                            id.clone(),
-                            WorkNodeKind::Receipt,
-                            recipient.clone(),
-                            stage.as_str().to_owned(),
-                        );
-                        node.receipt = Some(ReceiptRecord {
-                            to: name.clone(),
-                            stage,
-                            at: now_rfc3339().map_err(|reason| WorkError::Clock { reason })?,
-                        });
-                        self.identify(&mut node).await?;
-                        missing.push((item.clone(), key.clone(), node));
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-            if let Some((_, _, first)) = missing.first() {
-                let (_, landed) = self
-                    .land_forward(|at| {
-                        let window = SnapshotWindow::open(at);
-                        let nodes = missing
-                            .iter()
-                            .map(|(_, key, node)| self.row(node, key, window))
-                            .collect::<Result<Vec<_>, _>>()?;
-                        let edges = missing
-                            .iter()
-                            .map(|(item, _, node)| {
-                                self.edge(&node.id, WorkEdgeKind::ReceiptOf, item, window)
-                            })
-                            .collect();
-                        Ok((
-                            ChangeSet {
-                                scope: self.scope.clone(),
-                                evict_file_paths: Vec::new(),
-                                nodes,
-                                edges,
-                            },
-                            CasExpectation {
-                                node_id: first.id.clone(),
-                                expected_version_start: at,
-                                intent: CasIntent::CreateGroup {
-                                    anchors: BTreeMap::new(),
-                                    moves: BTreeMap::new(),
-                                },
-                            },
-                        ))
-                    })
-                    .await?;
-                match landed {
-                    Ok(_) => {}
-                    Err(StorageError::CasDrift {
-                        id,
-                        cause: CasDriftCause::AnchorDrift,
-                        ..
-                    }) if missing.iter().any(|(_, _, node)| node.id == id) && retry.again() => {
-                        continue;
-                    }
-                    Err(error) => return Err(error.into()),
-                }
-                for (_, _, node) in missing {
-                    results.insert(
-                        node.id.clone(),
-                        ReceiptWrite {
-                            node,
-                            written: true,
-                        },
-                    );
-                }
-            }
-            return Ok(requested
-                .iter()
-                .map(|(_, id, _)| results.remove(id).expect("receipt partition"))
-                .collect());
+        let recipient = self.identified(recipient.clone()).await?;
+        let at = now_rfc3339().map_err(|reason| WorkError::Clock { reason })?;
+        let rows = requested
+            .into_iter()
+            .map(|(item, id, _)| hylla_storage::WorkReceiptMetadata {
+                id,
+                item,
+                uuid: Uuid::new_v4().to_string(),
+                recipient: name.clone(),
+                stage,
+                author_id: recipient.id().map(str::to_owned),
+                at: at.clone(),
+            })
+            .collect::<Vec<_>>();
+        self.storage
+            .write_work_receipt_metadata(&self.scope, &rows)
+            .await?
+            .into_iter()
+            .map(|write| {
+                Ok(ReceiptWrite {
+                    node: receipt_metadata_node(&write.receipt)?,
+                    written: write.written,
+                })
+            })
+            .collect()
+    }
+
+    /// Marks only items the trusted person saw on this card. The adapter checks
+    /// the complete batch's membership and addressing under its writer lock.
+    ///
+    /// # Errors
+    /// An inaccessible batch or a storage failure; no partial acknowledgments land.
+    pub async fn record_person_viewed(
+        &self,
+        card: &NodeId,
+        items: &[NodeId],
+        person: &Author,
+    ) -> Result<Vec<NodeId>, WorkError> {
+        self.record_person_viewed_as(card, items, person, &[person.as_str().to_owned()])
+            .await
+    }
+
+    /// Accepted recipient names come from the host's trusted identity settings.
+    ///
+    /// # Errors
+    /// An inaccessible batch or a storage failure; no partial acknowledgments land.
+    pub async fn record_person_viewed_as(
+        &self,
+        card: &NodeId,
+        items: &[NodeId],
+        person: &Author,
+        accepted: &[String],
+    ) -> Result<Vec<NodeId>, WorkError> {
+        let at = now_rfc3339().map_err(|reason| WorkError::Clock { reason })?;
+        let mut rows = Vec::new();
+        for item in items.iter().collect::<BTreeSet<_>>() {
+            let key = receipt_key(item.as_str(), person.as_str(), ReceiptStage::Received);
+            rows.push(hylla_storage::WorkReceiptMetadata {
+                id: self.id_for(WorkNodeKind::Receipt, &key)?,
+                item: item.clone(),
+                uuid: Uuid::new_v4().to_string(),
+                recipient: person.as_str().to_owned(),
+                stage: ReceiptStage::Received,
+                author_id: person.id().map(str::to_owned),
+                at: at.clone(),
+            });
         }
+        Ok(self
+            .storage
+            .write_work_viewed_receipts(&self.scope, card, &rows, accepted)
+            .await?
+            .into_iter()
+            .map(|row| row.receipt.item)
+            .collect())
     }
 
     /// Every receipt on each of `items` at HEAD, by item; an item with none
@@ -6933,36 +7573,504 @@ impl WorkGraph {
         &self,
         items: &[NodeId],
     ) -> Result<BTreeMap<NodeId, Vec<Receipt>>, WorkError> {
-        let mut out = BTreeMap::new();
-        for item in items {
-            let mut list = Vec::new();
-            for id in self.sources_into(item, WorkEdgeKind::ReceiptOf).await? {
-                list.push(receipt_from(item, self.read_node(&id).await?)?);
-            }
-            out.insert(item.clone(), list);
-        }
-        Ok(out)
+        let receipts = self
+            .storage
+            .work_receipts_metadata(&self.scope, items, &[])
+            .await?;
+        Ok(items
+            .iter()
+            .map(|item| {
+                (
+                    item.clone(),
+                    receipts
+                        .iter()
+                        .filter(|receipt| &receipt.item == item)
+                        .map(receipt_metadata_value)
+                        .collect(),
+                )
+            })
+            .collect())
     }
 }
 
-/// A receipt node read back with the item its edge names.
-pub(crate) fn receipt_from(item: &NodeId, node: WorkNode) -> Result<Receipt, WorkError> {
-    let record = node.receipt.ok_or_else(|| WorkError::Corrupt {
-        id: node.id.clone(),
-        reason: "a receipt_of edge starts at a node that is not a receipt".to_owned(),
+fn receipt_metadata_node(row: &hylla_storage::WorkReceiptMetadata) -> Result<WorkNode, WorkError> {
+    let mut author = Author::new(&row.recipient)?;
+    if let Some(id) = &row.author_id {
+        author = author.with_id(id);
+    }
+    let mut node = WorkNode::fresh(
+        row.id.clone(),
+        WorkNodeKind::Receipt,
+        author,
+        row.stage.as_str().to_owned(),
+    );
+    node.uuid = Uuid::parse_str(&row.uuid).map_err(|e| WorkError::Corrupt {
+        id: row.id.clone(),
+        reason: e.to_string(),
     })?;
-    Ok(Receipt {
-        id: node.id,
-        item: item.clone(),
-        to: record.to,
-        stage: record.stage,
-        at: record.at,
-    })
+    node.receipt = Some(ReceiptRecord {
+        to: row.recipient.clone(),
+        stage: row.stage,
+        at: row.at.clone(),
+    });
+    Ok(node)
+}
+
+fn receipt_metadata_value(row: &hylla_storage::WorkReceiptMetadata) -> Receipt {
+    Receipt {
+        id: row.id.clone(),
+        item: row.item.clone(),
+        to: row.recipient.clone(),
+        stage: row.stage,
+        at: row.at.clone(),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn concrete_constructor_retains_store_and_same_storage_state() {
+        let storage = Arc::new(SqliteStorage::open_in_memory().await.unwrap());
+        let settings = hylla_settings::SettingsDb::open_in_memory().await.unwrap();
+        let graph = WorkGraph::from_sqlite(Arc::clone(&storage))
+            .await
+            .unwrap()
+            .with_author_ids(settings.clone())
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(graph.file.as_ref().unwrap(), &storage));
+        let shared = graph.same_storage();
+        assert!(Arc::ptr_eq(&graph.storage, &shared.storage));
+        assert!(Arc::ptr_eq(
+            graph.file.as_ref().unwrap(),
+            shared.file.as_ref().unwrap()
+        ));
+        assert!(Arc::ptr_eq(
+            &graph.receipt_projection_failure,
+            &shared.receipt_projection_failure
+        ));
+        assert!(Arc::ptr_eq(
+            &graph.addressed_projection_failure,
+            &shared.addressed_projection_failure
+        ));
+        assert_eq!(graph.path, shared.path);
+        assert_eq!(graph.hylla_data, shared.hylla_data);
+        assert!(shared.author_ids.is_some());
+        let shared = shared.with_author_ids(settings).await.unwrap();
+        let different = hylla_settings::SettingsDb::open_in_memory().await.unwrap();
+        assert!(shared.with_author_ids(different).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn trait_constructor_refuses_author_settings_without_concrete_handle() {
+        let storage = Arc::new(SqliteStorage::open_in_memory().await.unwrap());
+        let graph = WorkGraph::from_storage(storage).await.unwrap();
+        let settings = hylla_settings::SettingsDb::open_in_memory().await.unwrap();
+        assert!(matches!(
+            graph.with_author_ids(settings).await,
+            Err(WorkError::AuthorSettingsAssociationUnsupported)
+        ));
+    }
+
+    #[tokio::test]
+    async fn invalid_metadata_migration_rolls_back_without_losing_legacy_rows() {
+        let fixture = WorkGraph::from_storage(Arc::new(
+            hylla_storage_sqlite::SqliteStorage::open_in_memory()
+                .await
+                .expect("fixture"),
+        ))
+        .await
+        .expect("graph");
+        let store = Arc::new(
+            hylla_storage_sqlite::SqliteStorage::open_in_memory()
+                .await
+                .expect("legacy store"),
+        );
+        store.ensure_schema().await.expect("base schema");
+        let id = fixture.id_for(WorkNodeKind::Receipt, "orphan").expect("id");
+        let mut receipt = WorkNode::fresh(
+            id.clone(),
+            WorkNodeKind::Receipt,
+            Author::new("orch").expect("author"),
+            "received".into(),
+        );
+        receipt.receipt = Some(ReceiptRecord {
+            to: "orch".into(),
+            stage: ReceiptStage::Received,
+            at: "2026-11-05T00:00:00Z".into(),
+        });
+        let row = fixture
+            .row(
+                &receipt,
+                "orphan",
+                SnapshotWindow::open(Snapshot::committed(7).expect("pin")),
+            )
+            .expect("row");
+        store
+            .apply(ChangeSet {
+                scope: fixture.scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![row.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("legacy source");
+        for _ in 0..2 {
+            assert!(
+                WorkGraph::from_storage(store.clone() as Arc<dyn Storage>)
+                    .await
+                    .is_err(),
+                "orphan must refuse, including a retry"
+            );
+            assert_eq!(
+                store
+                    .get_node(&fixture.scope, &id)
+                    .await
+                    .expect("legacy receipt retained"),
+                row
+            );
+            assert_eq!(
+                store.high_water(&fixture.scope).await.expect("mark"),
+                row.version.version_start
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn malformed_receipt_source_refuses_migration_without_stamping_or_changing_rows() {
+        for missing in [false, true] {
+            let fixture = WorkGraph::from_storage(Arc::new(
+                hylla_storage_sqlite::SqliteStorage::open_in_memory()
+                    .await
+                    .expect("fixture"),
+            ))
+            .await
+            .expect("graph");
+            let store = Arc::new(
+                hylla_storage_sqlite::SqliteStorage::open_in_memory()
+                    .await
+                    .expect("legacy store"),
+            );
+            store.ensure_schema().await.expect("base schema");
+            let window = SnapshotWindow::open(Snapshot::committed(7).expect("pin"));
+            let mut target = WorkNode::fresh(
+                fixture
+                    .id_for(WorkNodeKind::Card, "target")
+                    .expect("target"),
+                WorkNodeKind::Card,
+                Author::new("developer").expect("author"),
+                "body".into(),
+            );
+            target.title = Some("target".into());
+            target.column = Some("todo".into());
+            let source = WorkNode::fresh(
+                fixture
+                    .id_for(WorkNodeKind::Comment, "source")
+                    .expect("source"),
+                WorkNodeKind::Comment,
+                Author::new("orch").expect("author"),
+                "not a receipt".into(),
+            );
+            let target_row = fixture.row(&target, "target", window).expect("target row");
+            let source_row = fixture.row(&source, "source", window).expect("source row");
+            let edge = fixture.edge(&source.id, WorkEdgeKind::ReceiptOf, &target.id, window);
+            let nodes = if missing {
+                vec![target_row.clone()]
+            } else {
+                vec![target_row.clone(), source_row.clone()]
+            };
+            store
+                .apply(ChangeSet {
+                    scope: fixture.scope.clone(),
+                    nodes,
+                    edges: vec![edge.clone()],
+                    evict_file_paths: Vec::new(),
+                })
+                .await
+                .expect("malformed legacy route");
+            for _ in 0..2 {
+                assert!(
+                    WorkGraph::from_storage(store.clone() as Arc<dyn Storage>)
+                        .await
+                        .is_err(),
+                    "a retry must refuse too: no format stamp may escape"
+                );
+                assert!(
+                    store.work_metadata_revision(&fixture.scope).await.is_err(),
+                    "failed migration leaves no readable format stamp"
+                );
+                assert_eq!(
+                    store
+                        .get_node(&fixture.scope, &target.id)
+                        .await
+                        .expect("target unchanged"),
+                    target_row
+                );
+                if !missing {
+                    assert_eq!(
+                        store
+                            .get_node(&fixture.scope, &source.id)
+                            .await
+                            .expect("source unchanged"),
+                        source_row
+                    );
+                }
+                let edges: Vec<Edge> = store
+                    .edges(EdgeQuery {
+                        scope: Some(fixture.scope.clone()),
+                        ..Default::default()
+                    })
+                    .try_collect()
+                    .await
+                    .expect("edges unchanged");
+                assert_eq!(edges, vec![edge.clone()]);
+                assert_eq!(
+                    store
+                        .high_water(&fixture.scope)
+                        .await
+                        .expect("mark unchanged"),
+                    window.version_start
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn malformed_metadata_payloads_roll_back_migration() {
+        for case in ["receipt-time", "notice-target", "receipt-identity"] {
+            let bad_notice = case == "notice-target";
+            let fixture = WorkGraph::from_storage(Arc::new(
+                hylla_storage_sqlite::SqliteStorage::open_in_memory()
+                    .await
+                    .expect("fixture"),
+            ))
+            .await
+            .expect("graph");
+            let store = Arc::new(
+                hylla_storage_sqlite::SqliteStorage::open_in_memory()
+                    .await
+                    .expect("legacy store"),
+            );
+            store.ensure_schema().await.expect("base schema");
+            let target = fixture.id_for(WorkNodeKind::Card, "target").expect("id");
+            let mut card = WorkNode::fresh(
+                target.clone(),
+                WorkNodeKind::Card,
+                Author::new("developer").expect("author"),
+                "body".into(),
+            );
+            card.title = Some("target".into());
+            card.column = Some("todo".into());
+            let window = SnapshotWindow::open(Snapshot::committed(7).expect("pin"));
+            let key = receipt_key(target.as_str(), "orch", ReceiptStage::Received);
+            let mut receipt = WorkNode::fresh(
+                fixture.id_for(WorkNodeKind::Receipt, &key).expect("id"),
+                WorkNodeKind::Receipt,
+                Author::new("orch").expect("author"),
+                "received".into(),
+            );
+            receipt.receipt = Some(ReceiptRecord {
+                to: "orch".into(),
+                stage: ReceiptStage::Received,
+                at: "2026-11-05T00:00:00Z".into(),
+            });
+            let mut row = fixture.row(&receipt, &key, window).expect("row");
+            let mut payload: serde_json::Value =
+                serde_json::from_str(row.core.content.as_deref().expect("content"))
+                    .expect("payload");
+            let edges = if bad_notice {
+                row.core.id = fixture
+                    .id_for(WorkNodeKind::Notice, &Uuid::new_v4().to_string())
+                    .expect("notice id");
+                row.core.kind = "work.notice".into();
+                payload["notice"] = serde_json::json!({"source":"local","agent":"orch","kind":"question","tab_id":0,"leaf_id":0,"at":"2026-11-05T00:00:00Z","read":false});
+                Vec::new()
+            } else {
+                if case == "receipt-identity" {
+                    payload["author"] = serde_json::json!("foreign");
+                    payload["receipt"]["to"] = serde_json::json!("foreign");
+                } else {
+                    payload["receipt"]["at"] = serde_json::json!("not-a-time");
+                }
+                vec![fixture.edge(&receipt.id, WorkEdgeKind::ReceiptOf, &target, window)]
+            };
+            row.core.content = Some(serde_json::to_string(&payload).expect("serialize"));
+            store
+                .apply(ChangeSet {
+                    scope: fixture.scope.clone(),
+                    evict_file_paths: Vec::new(),
+                    nodes: vec![
+                        fixture.row(&card, "target", window).expect("card row"),
+                        row.clone(),
+                    ],
+                    edges,
+                })
+                .await
+                .expect("legacy source");
+            for _ in 0..2 {
+                assert!(
+                    WorkGraph::from_storage(store.clone() as Arc<dyn Storage>)
+                        .await
+                        .is_err()
+                );
+                assert_eq!(
+                    store
+                        .get_node(&fixture.scope, &row.core.id)
+                        .await
+                        .expect("legacy retained"),
+                    row
+                );
+                assert_eq!(
+                    store.high_water(&fixture.scope).await.expect("mark"),
+                    window.version_start
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn metadata_migration_preserves_literal_pending_stages_floor_and_reopen() {
+        let fixture = WorkGraph::from_storage(Arc::new(
+            hylla_storage_sqlite::SqliteStorage::open_in_memory()
+                .await
+                .expect("fixture"),
+        ))
+        .await
+        .expect("graph");
+        let store = Arc::new(
+            hylla_storage_sqlite::SqliteStorage::open_in_memory()
+                .await
+                .expect("legacy store"),
+        );
+        store.ensure_schema().await.expect("base schema only");
+        let mut nodes = Vec::new();
+        let mut edges = Vec::new();
+        let mut ids = Vec::new();
+        for (index, stage) in [
+            ReceiptStage::Delivered,
+            ReceiptStage::Received,
+            ReceiptStage::Pushed,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let key = format!("legacy-{index}");
+            let id = fixture.id_for(WorkNodeKind::Card, &key).expect("id");
+            ids.push(id.clone());
+            let mut card = WorkNode::fresh(
+                id.clone(),
+                WorkNodeKind::Card,
+                Author::new("developer").expect("author"),
+                "body".into(),
+            );
+            card.title = Some(key.clone());
+            card.column = Some("todo".into());
+            card.to = vec!["orch".into(), "orchestrator".into()];
+            let window = SnapshotWindow::open(Snapshot::committed(index as i64 + 1).expect("pin"));
+            nodes.push(fixture.row(&card, &key, window).expect("card row"));
+            for name in ["orch", "orchestrator"] {
+                let key = receipt_key(id.as_str(), name, stage);
+                let mut receipt = WorkNode::fresh(
+                    fixture
+                        .id_for(WorkNodeKind::Receipt, &key)
+                        .expect("receipt id"),
+                    WorkNodeKind::Receipt,
+                    Author::new(name)
+                        .expect("recipient")
+                        .with_id(format!("id-{name}")),
+                    stage.as_str().into(),
+                );
+                receipt.receipt = Some(ReceiptRecord {
+                    to: name.into(),
+                    stage,
+                    at: "2026-11-05T00:00:00Z".into(),
+                });
+                let window =
+                    SnapshotWindow::open(Snapshot::committed(10 + index as i64).expect("pin"));
+                nodes.push(fixture.row(&receipt, &key, window).expect("receipt row"));
+                edges.push(fixture.edge(&receipt.id, WorkEdgeKind::ReceiptOf, &id, window));
+            }
+        }
+        store
+            .apply(ChangeSet {
+                scope: fixture.scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes,
+                edges,
+            })
+            .await
+            .expect("legacy graph");
+        let before = store.high_water(&fixture.scope).await.expect("legacy mark");
+        let migrated = WorkGraph::from_storage(store.clone() as Arc<dyn Storage>)
+            .await
+            .expect("migrate");
+        assert_eq!(migrated.high_water().await.expect("floor"), before);
+        for name in ["orch", "orchestrator"] {
+            let pending = migrated
+                .recipient_ids_at(&[name.into()], before)
+                .await
+                .expect("pending");
+            assert_eq!(
+                pending.into_iter().collect::<BTreeSet<_>>(),
+                [ids[0].clone(), ids[2].clone()].into_iter().collect()
+            );
+        }
+        let rows = store
+            .work_current_metadata(&fixture.scope)
+            .await
+            .expect("current");
+        assert_eq!(rows.receipts.len(), 6);
+        assert!(
+            rows.receipts
+                .iter()
+                .all(|r| r.author_id == Some(format!("id-{}", r.recipient))
+                    && r.at == "2026-11-05T00:00:00Z")
+        );
+        assert!(
+            migrated
+                .nodes_of(WorkNodeKind::Receipt)
+                .await
+                .expect("no graph receipts")
+                .is_empty()
+        );
+        let reopened = WorkGraph::from_storage(store.clone() as Arc<dyn Storage>)
+            .await
+            .expect("reopen");
+        assert_eq!(reopened.high_water().await.expect("floor"), before);
+        assert_eq!(
+            store
+                .work_current_metadata(&fixture.scope)
+                .await
+                .expect("state")
+                .receipts,
+            rows.receipts
+        );
+        let new = reopened
+            .create_card(
+                NewCard {
+                    key: "after".into(),
+                    author: Author::new("developer").expect("author"),
+                    title: "after".into(),
+                    column: "todo".into(),
+                    body: "body".into(),
+                    to: Vec::new(),
+                },
+                &DeclaredColumns::new(["todo"]).expect("columns"),
+            )
+            .await
+            .expect("next graph write");
+        assert!(
+            reopened
+                .node_version(&new.id)
+                .await
+                .expect("version")
+                .window
+                .version_start
+                > before
+        );
+    }
 
     #[tokio::test]
     async fn addressed_compaction_preserves_only_semantic_step_bodies() {
@@ -7075,6 +8183,34 @@ mod tests {
         assert!(!WriteRetry::new(None).again(), "undeclared: no re-read");
         let no_wait = WriteContention::from_millis(0, 1, 0, 0).unwrap();
         assert!(!WriteRetry::new(Some(no_wait)).again(), "a spent budget");
+    }
+
+    /// A question read that failed on stored damage is a row failure, sealed
+    /// like any other. One that failed on a storage refusal no row names is
+    /// not: no row holds it, so a reply that carries it fails whole, never as
+    /// one row's fixed words while the rest of the reply reads on.
+    #[test]
+    fn a_question_read_storage_failure_is_not_a_row_failure() {
+        let question =
+            NodeIdBuilder::new(&ArtifactRef::new("hylla.work", "main").expect("artifact"))
+                .segment(WorkNodeKind::Question.segment())
+                .segment("unreadable")
+                .build();
+        let damaged = WorkError::QuestionRead {
+            question: question.clone(),
+            source: Arc::new(WorkError::Corrupt {
+                id: question.clone(),
+                reason: "not a work row".to_owned(),
+            }),
+        };
+        assert!(damaged.is_row_failure(), "{damaged:?}");
+        let refused = WorkError::QuestionRead {
+            question,
+            source: Arc::new(WorkError::Storage(
+                StorageError::NodeIdentityReadUnsupported,
+            )),
+        };
+        assert!(!refused.is_row_failure(), "{refused:?}");
     }
 
     /// What one `land_forward` did while a rival handle on the same file

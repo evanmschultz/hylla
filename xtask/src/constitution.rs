@@ -31,12 +31,11 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
-/// The tracked document, relative to the checkout.
-pub const DOCUMENT: &str = "constitutions/hylla.json";
-/// The one format this verb reads.
-const FORMAT: u32 = 1;
+pub use hylla_agent_launch::constitution::{
+    Budget, Constitution, DOCUMENT, Document, Rule, Skill, content_digest, document_defects,
+    is_slug, role_md, sha256, shared_md, skill_md,
+};
 const SHARED_FILE: &str = ".claude/constitution/shared.md";
 const ROLES_DIR: &str = ".claude/constitution/roles";
 const SKILLS_DIR: &str = ".claude/skills";
@@ -49,67 +48,6 @@ const ROLE_ENV: &str = "XTASK_ROLE";
 /// Set by Claude Code for a hook: the project the session runs in.
 const PROJECT_ENV: &str = "CLAUDE_PROJECT_DIR";
 const NOT_LOADED: &str = "CONSTITUTION NOT LOADED";
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct Document {
-    pub format: u32,
-    pub digest: String,
-    pub budget: Budget,
-    /// Every role a session may name; a role constitution may cover only these.
-    pub roles: Vec<String>,
-    pub constitutions: Vec<Constitution>,
-    pub skills: Vec<Skill>,
-}
-
-/// What a role may cost at cold start, declared by the document, never by this code.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct Budget {
-    pub max_tokens: u64,
-    pub max_window_share: f64,
-    pub compact_window: u64,
-    /// Claude Code's cap on one hook's `additionalContext`, in characters.
-    pub hook_char_cap: usize,
-    /// Claude Code's cap on a skill's description in the skill listing, in characters.
-    pub skill_description_cap: usize,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct Constitution {
-    pub id: String,
-    pub title: String,
-    /// The one constitution every role loads; a shared one names no roles.
-    pub shared: bool,
-    #[serde(default)]
-    pub roles: Vec<String>,
-    pub index: String,
-    pub rules: Vec<Rule>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct Rule {
-    pub id: String,
-    pub title: String,
-    pub body: String,
-    pub source: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct Skill {
-    pub name: String,
-    pub title: String,
-    /// The skill listing's description: when to load it.
-    pub trigger: String,
-    pub index: String,
-    /// Constitution ids and skill names this skill relies on.
-    #[serde(default)]
-    pub requires: Vec<String>,
-    pub rules: Vec<Rule>,
-}
 
 /// What the install wrote, so the hook can prove it and the next install can replace it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -135,6 +73,9 @@ struct BoardStamp {
 pub fn run(args: &[String], default_root: impl FnOnce() -> Result<PathBuf>) -> Result<()> {
     if args.first().is_some_and(|arg| arg == "board-propose") {
         return board_export::run(&args[1..]);
+    }
+    if args.first().is_some_and(|arg| arg == "board-export") {
+        return board_export_document(&args[1..], default_root);
     }
     if args.first().is_some_and(|arg| arg == "board-install") {
         return board_install(&args[1..], default_root);
@@ -179,179 +120,9 @@ fn load(root: &Path) -> Result<Document> {
     serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))
 }
 
-fn sha256(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
-/// The digest of everything but the digest field itself.
-fn content_digest(doc: &Document) -> Result<String> {
-    let mut unsealed = doc.clone();
-    unsealed.digest = String::new();
-    Ok(sha256(
-        &serde_json::to_vec(&unsealed).context("serializing the document")?,
-    ))
-}
-
-fn is_slug(s: &str) -> bool {
-    let mut chars = s.chars();
-    chars
-        .next()
-        .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-}
-
 /// Every defect of `doc`, each named; empty when it is valid.
 fn defects(doc: &Document) -> Result<Vec<String>> {
-    document_defects(doc, false)
-}
-
-fn document_defects(doc: &Document, shared_references: bool) -> Result<Vec<String>> {
-    let mut bad = Vec::new();
-    if doc.format != FORMAT {
-        bad.push(format!(
-            "format is {}, this verb reads {FORMAT}",
-            doc.format
-        ));
-    }
-    if doc.digest != content_digest(doc)? {
-        bad.push(format!(
-            "the digest is not the content's: run `cargo xtask constitution seal` on {DOCUMENT}"
-        ));
-    }
-    let b = &doc.budget;
-    if b.max_tokens == 0
-        || b.compact_window == 0
-        || b.hook_char_cap == 0
-        || b.skill_description_cap == 0
-    {
-        bad.push("every budget figure must be above zero".to_owned());
-    }
-    if !(b.max_window_share > 0.0 && b.max_window_share <= 1.0) {
-        bad.push(format!(
-            "max_window_share {} is not in (0, 1]",
-            b.max_window_share
-        ));
-    }
-    let mut names = BTreeSet::new();
-    let slug = |what: &str, name: &str, bad: &mut Vec<String>| {
-        if !is_slug(name) {
-            bad.push(format!(
-                "{what} {name:?} is not a plain slug ([a-z0-9][a-z0-9-]*)"
-            ));
-        }
-    };
-    let roles: BTreeSet<&str> = doc.roles.iter().map(String::as_str).collect();
-    if roles.len() != doc.roles.len() {
-        bad.push("a role is listed twice".to_owned());
-    }
-    for r in &doc.roles {
-        slug("role", r, &mut bad);
-    }
-    let shared = doc.constitutions.iter().filter(|c| c.shared).count();
-    if shared != 1 {
-        bad.push(format!(
-            "exactly one constitution must be shared, found {shared}"
-        ));
-    }
-    let mut rule_ids = BTreeMap::new();
-    let mut rules = |owner: &str, list: &[Rule], bad: &mut Vec<String>| {
-        if list.is_empty() {
-            bad.push(format!("{owner} holds no rule"));
-        }
-        let mut local_ids = BTreeSet::new();
-        for r in list {
-            if !local_ids.insert(r.id.as_str()) {
-                bad.push(format!("rule id {:?} is used twice in {owner}", r.id));
-            }
-            if !is_slug(&r.id) {
-                bad.push(format!("rule id {:?} in {owner} is not a plain slug", r.id));
-            }
-            if let Some(previous) = rule_ids.insert(r.id.clone(), r.clone())
-                && (!shared_references || previous != *r)
-            {
-                bad.push(format!("rule id {:?} is used twice", r.id));
-            }
-            if r.title.trim().is_empty() || r.body.trim().is_empty() || r.source.trim().is_empty() {
-                bad.push(format!(
-                    "rule {:?} in {owner} has an empty title, body or source",
-                    r.id
-                ));
-            }
-        }
-    };
-    for c in &doc.constitutions {
-        slug("constitution id", &c.id, &mut bad);
-        if !names.insert(c.id.clone()) {
-            bad.push(format!("the name {:?} is used twice", c.id));
-        }
-        if c.shared && !c.roles.is_empty() {
-            bad.push(format!("the shared constitution {:?} names roles", c.id));
-        }
-        if !c.shared && c.roles.is_empty() {
-            bad.push(format!(
-                "constitution {:?} is neither shared nor for any role",
-                c.id
-            ));
-        }
-        for r in &c.roles {
-            if !roles.contains(r.as_str()) {
-                bad.push(format!(
-                    "constitution {:?} names the undeclared role {r:?}",
-                    c.id
-                ));
-            }
-        }
-        if c.title.trim().is_empty() || c.index.trim().is_empty() {
-            bad.push(format!(
-                "constitution {:?} has an empty title or index",
-                c.id
-            ));
-        }
-        rules(&format!("constitution {:?}", c.id), &c.rules, &mut bad);
-    }
-    for s in &doc.skills {
-        slug("skill name", &s.name, &mut bad);
-        if !names.insert(s.name.clone()) {
-            bad.push(format!("the name {:?} is used twice", s.name));
-        }
-        if s.title.trim().is_empty() || s.index.trim().is_empty() || s.trigger.trim().is_empty() {
-            bad.push(format!(
-                "skill {:?} has an empty title, index or trigger",
-                s.name
-            ));
-        }
-        if s.trigger.contains('\n') {
-            bad.push(format!(
-                "skill {:?}'s trigger spans lines; the description is one line",
-                s.name
-            ));
-        }
-        if s.trigger.chars().count() > b.skill_description_cap {
-            bad.push(format!(
-                "skill {:?}'s trigger is {} characters, over the listing's {}",
-                s.name,
-                s.trigger.chars().count(),
-                b.skill_description_cap
-            ));
-        }
-        rules(&format!("skill {:?}", s.name), &s.rules, &mut bad);
-    }
-    for s in &doc.skills {
-        for r in &s.requires {
-            if r == &s.name {
-                bad.push(format!("skill {:?} requires itself", s.name));
-            } else if !names.contains(r) {
-                bad.push(format!(
-                    "skill {:?} requires {r:?}, which names nothing",
-                    s.name
-                ));
-            }
-        }
-    }
-    Ok(bad)
+    Ok(document_defects(doc, false)?)
 }
 
 fn valid(root: &Path) -> Result<Document> {
@@ -361,60 +132,6 @@ fn valid(root: &Path) -> Result<Document> {
         bail!("{DOCUMENT} is refused:\n  {}", bad.join("\n  "));
     }
     Ok(doc)
-}
-
-fn rule_md(out: &mut String, r: &Rule) {
-    out.push_str(&format!(
-        "\n## {} (rule {})\n\n{}\n\nSource: {}\n",
-        r.title,
-        r.id,
-        r.body.trim(),
-        r.source
-    ));
-}
-
-fn constitution_md(c: &Constitution) -> String {
-    let mut out = format!("# {}\n\n{}\n", c.title, c.index.trim());
-    for r in &c.rules {
-        rule_md(&mut out, r);
-    }
-    out
-}
-
-fn shared_md(doc: &Document) -> String {
-    doc.constitutions
-        .iter()
-        .find(|c| c.shared)
-        .map(constitution_md)
-        .expect("a valid document has one shared constitution")
-}
-
-/// The role file for `role`, or None for a role with only the shared constitution.
-fn role_md(doc: &Document, role: &str) -> Option<String> {
-    let parts: Vec<String> = doc
-        .constitutions
-        .iter()
-        .filter(|c| !c.shared && c.roles.iter().any(|r| r == role))
-        .map(constitution_md)
-        .collect();
-    (!parts.is_empty()).then(|| parts.join("\n"))
-}
-
-fn skill_md(s: &Skill) -> String {
-    let mut out = format!(
-        "---\nname: {}\ndescription: {}\n---\n\n# {}\n\n{}\n",
-        s.name,
-        s.trigger,
-        s.title,
-        s.index.trim()
-    );
-    if !s.requires.is_empty() {
-        out.push_str(&format!("\nRequires: {}.\n", s.requires.join(", ")));
-    }
-    for r in &s.rules {
-        rule_md(&mut out, r);
-    }
-    out
 }
 
 /// A token figure from characters: an estimate, said as one. `/context` is the measurement.
@@ -441,15 +158,23 @@ pub struct CostReport {
 }
 
 fn cost_report(doc: &Document) -> CostReport {
+    cost_report_with_notice(doc, None)
+}
+
+fn cost_report_with_notice(doc: &Document, notice: Option<&str>) -> CostReport {
     CostReport {
         budget: doc.budget.clone(),
         token_cap: token_cap(&doc.budget),
-        roles: costs(doc),
+        roles: costs_with_notice(doc, notice),
     }
 }
 
 /// What each role costs at cold start: the shared file, its hook context, and the skill listing.
 fn costs(doc: &Document) -> Vec<RoleCost> {
+    costs_with_notice(doc, None)
+}
+
+fn costs_with_notice(doc: &Document, notice: Option<&str>) -> Vec<RoleCost> {
     let shared = shared_md(doc).chars().count();
     let listing: usize = doc
         .skills
@@ -461,7 +186,9 @@ fn costs(doc: &Document) -> Vec<RoleCost> {
         .map(|role| {
             let file = role_md(doc, role);
             let role_chars = file.as_ref().map_or(0, |m| m.chars().count());
-            let context_chars = role_context(role, file.as_deref()).chars().count();
+            let context_chars = role_context_with_notice(role, file.as_deref(), notice)
+                .chars()
+                .count();
             RoleCost {
                 role: role.clone(),
                 role_chars,
@@ -482,10 +209,14 @@ fn token_cap(b: &Budget) -> u64 {
 
 /// Every role that would start over its budget or carry a role file over the hook cap, each named.
 fn over_budget(doc: &Document) -> Vec<String> {
+    over_budget_with_notice(doc, None)
+}
+
+fn over_budget_with_notice(doc: &Document, notice: Option<&str>) -> Vec<String> {
     let b = &doc.budget;
     let cap = token_cap(b);
     let mut over = Vec::new();
-    for c in costs(doc) {
+    for c in costs_with_notice(doc, notice) {
         if c.tokens > cap {
             over.push(format!(
                 "role {:?} starts at ~{} tokens, over its budget of {cap} (the lower of {} and {} of {})",
@@ -622,6 +353,90 @@ fn ignored(root: &Path, rel: &str) -> Result<bool> {
     }
 }
 
+fn board_export_document(
+    args: &[String],
+    default_root: impl FnOnce() -> Result<PathBuf>,
+) -> Result<()> {
+    let mut options = BTreeMap::new();
+    for pair in args.chunks(2) {
+        if pair.len() != 2
+            || !matches!(
+                pair[0].as_str(),
+                "--root" | "--mcp" | "--source" | "--approval"
+            )
+            || options.insert(pair[0].as_str(), pair[1].as_str()).is_some()
+        {
+            bail!(
+                "usage: constitution board-export --mcp declaration --source key --approval entry [--root dir]"
+            );
+        }
+    }
+    let transport = board_export::Declaration::read(Path::new(
+        options.get("--mcp").context("--mcp required")?,
+    ))?;
+    let source = *options.get("--source").context("--source required")?;
+    let approval = *options.get("--approval").context("--approval required")?;
+    let root = match options.get("--root") {
+        Some(root) => PathBuf::from(*root),
+        None => default_root()?,
+    };
+    let root = fs::canonicalize(root).context("resolving export root")?;
+    let mut reader = transport.connect().context("current board read failed")?;
+    let prepared = board_pipeline::prepare(&mut reader, source, approval)
+        .map_err(|e| anyhow::anyhow!("board export refused: {e:?}"))?;
+    export_approved(&root, &prepared, &mut reader, |from, to| {
+        fs::rename(from, to)
+    })?;
+    println!("constitution board-export: wrote {DOCUMENT}");
+    Ok(())
+}
+
+fn export_approved(
+    root: &Path,
+    prepared: &board_pipeline::ApprovedPrepared,
+    reader: &mut impl board_pipeline::BoardRead,
+    publish: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+) -> Result<()> {
+    use std::io::Write;
+
+    let bytes = serde_json::to_string_pretty(&prepared.document)? + "\n";
+    let targets = BTreeSet::from([DOCUMENT]);
+    let before = target_state(root, &targets)?;
+    let target = root.join(DOCUMENT);
+    let staging = target.with_extension("tmp-export");
+    fs::create_dir_all(target.parent().context("export target has no parent")?)?;
+    // Exclusive staging preserves another export's work and refuses a planted symlink.
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&staging)
+        .with_context(|| format!("creating {}", staging.display()))?;
+    let result = (|| -> Result<()> {
+        file.write_all(bytes.as_bytes())
+            .context("writing export staging file")?;
+        file.sync_all().context("syncing export staging file")?;
+        prepared
+            .revalidate(reader)
+            .map_err(|e| anyhow::anyhow!("source/approval drift or read failure: {e:?}"))?;
+        if target_state(root, &targets)? != before {
+            bail!("export target changed before publication");
+        }
+        publish(&staging, &target).context("publishing approved board document")?;
+        Ok(())
+    })();
+    drop(file);
+    if let Err(error) = result {
+        fs::remove_file(&staging).with_context(|| {
+            format!(
+                "export failed: {error:#}; cleanup failed for {}",
+                staging.display()
+            )
+        })?;
+        return Err(error);
+    }
+    Ok(())
+}
+
 fn board_install(args: &[String], default_root: impl FnOnce() -> Result<PathBuf>) -> Result<()> {
     let mut options = BTreeMap::new();
     for pair in args.chunks(2) {
@@ -713,6 +528,20 @@ fn install_generation(
     board: Option<BoardStamp>,
     mut revalidate: impl FnMut() -> Result<()>,
 ) -> Result<()> {
+    let notice = board.as_ref().and_then(|b| b.transport.notice.as_deref());
+    let over = over_budget_with_notice(doc, notice);
+    if !over.is_empty() {
+        bail!(
+            "constitution install refused; nothing written:\n  {}",
+            over.join("\n  ")
+        );
+    }
+    if notice.is_some() {
+        println!(
+            "constitution transport cost: {}",
+            serde_json::to_string(&cost_report_with_notice(doc, notice))?
+        );
+    }
     let old = read_stamp(root)?;
     let owned: BTreeSet<&str> = old
         .as_ref()
@@ -1028,13 +857,27 @@ fn board_hook_context(
         anyhow::anyhow!("current board source/approval drift or read failure: {e:?}")
     })?;
     verify_generation(root, prepared.files(), &stamp.hook_digest)?;
+    let notice = board.transport.notice.as_deref();
+    let over = over_budget_with_notice(&prepared.document, notice);
+    if !over.is_empty() {
+        bail!("board hook refused:\n  {}", over.join("\n  "));
+    }
     let rel = format!("{ROLES_DIR}/{role}.md");
     let text = prepared
         .files()
         .get(&rel)
         .map(|b| std::str::from_utf8(b))
         .transpose()?;
-    Ok(role_context(role, text))
+    Ok(role_context_with_notice(role, text, notice))
+}
+
+fn role_context_with_notice(role: &str, role_file: Option<&str>, notice: Option<&str>) -> String {
+    let mut context = role_context(role, role_file);
+    if let Some(notice) = notice {
+        context.push_str("\n\n");
+        context.push_str(notice);
+    }
+    context
 }
 
 /// What the hook sends for `role`: a header, then its role file when it has one. The budget
@@ -1065,7 +908,7 @@ mod tests {
 
     fn doc() -> Document {
         let mut d = Document {
-            format: FORMAT,
+            format: hylla_agent_launch::constitution::FORMAT,
             digest: String::new(),
             budget: Budget {
                 max_tokens: 70_000,
@@ -1097,6 +940,7 @@ mod tests {
                 name: "build".into(),
                 title: "B".into(),
                 trigger: "Use it.".into(),
+                disable_model_invocation: false,
                 index: "I".into(),
                 requires: vec!["shared".into()],
                 rules: vec![rule("b-a")],
@@ -1151,6 +995,36 @@ mod tests {
                 "accepted changed {field}"
             );
         }
+    }
+
+    #[test]
+    fn absent_and_false_invocation_flags_preserve_serialized_bytes_and_digest() {
+        let legacy = r#"{"name":"build","title":"B","trigger":"Use it.","index":"I","requires":["shared"],"rules":[{"id":"b-a","title":"T b-a","body":"B b-a","source":"DL-1"}]}"#;
+        let absent: Skill = serde_json::from_str(legacy).unwrap();
+        assert!(!absent.disable_model_invocation);
+        assert_eq!(serde_json::to_string(&absent).unwrap(), legacy);
+        let explicit = legacy.replacen(
+            "\"index\":",
+            "\"disable_model_invocation\":false,\"index\":",
+            1,
+        );
+        let explicit: Skill = serde_json::from_str(&explicit).unwrap();
+        assert_eq!(serde_json::to_string(&explicit).unwrap(), legacy);
+        let mut d = doc();
+        let digest = d.digest.clone();
+        d.skills[0] = absent;
+        assert_eq!(content_digest(&d).unwrap(), digest);
+        d.skills[0] = explicit;
+        assert_eq!(content_digest(&d).unwrap(), digest);
+        assert_eq!(
+            skill_md(&d.skills[0]),
+            "---\nname: build\ndescription: Use it.\n---\n\n# B\n\nI\n\nRequires: shared.\n\n## T b-a (rule b-a)\n\nB b-a\n\nSource: DL-1\n"
+        );
+        d.skills[0].disable_model_invocation = true;
+        assert_ne!(content_digest(&d).unwrap(), digest);
+        assert!(skill_md(&d.skills[0]).starts_with(
+            "---\nname: build\ndescription: Use it.\ndisable-model-invocation: true\n---\n"
+        ));
     }
 
     #[test]
@@ -1286,6 +1160,61 @@ mod tests {
         assert_eq!(get("orch").role_chars, file.chars().count());
         assert_eq!(get("orch").context_chars, orch);
         assert_eq!(get("builder").context_chars, builder);
+    }
+
+    #[test]
+    fn notice_costs_match_independent_character_and_token_totals() {
+        let mut d = doc();
+        d.budget.hook_char_cap = 200;
+        // These literal totals keep the oracle independent of the cost arithmetic:
+        // shared 49, listing 16, orch context 153, builder context 109.
+        // The notice has two characters, plus two separator newlines.
+        assert_eq!(
+            shared_md(&d),
+            "# S\n\nI\n\n## T s-a (rule s-a)\n\nB s-a\n\nSource: DL-1\n"
+        );
+        assert_eq!(
+            costs_with_notice(&d, Some("鷺é")),
+            vec![
+                RoleCost {
+                    role: "orch".into(),
+                    role_chars: 49,
+                    context_chars: 153,
+                    hook_char_margin: 47,
+                    tokens: 55,
+                },
+                RoleCost {
+                    role: "builder".into(),
+                    role_chars: 0,
+                    context_chars: 109,
+                    hook_char_margin: 91,
+                    tokens: 44,
+                },
+            ]
+        );
+        // Removing the 16-character listing removes exactly four estimated tokens.
+        d.skills.clear();
+        let without_listing = costs_with_notice(&d, Some("鷺é"));
+        assert_eq!(without_listing[0].tokens, 51);
+        assert_eq!(without_listing[1].tokens, 40);
+        d.budget.hook_char_cap = 152;
+        let margins = costs_with_notice(&d, Some("鷺é"));
+        assert_eq!(margins[0].hook_char_margin, -1);
+        assert_eq!(margins[1].hook_char_margin, 43);
+    }
+
+    #[test]
+    fn notice_token_budget_admits_exact_cap_and_names_one_token_over() {
+        let mut d = doc();
+        d.budget.max_tokens = 55;
+        assert!(over_budget_with_notice(&d, Some("鷺é")).is_empty());
+        d.budget.max_tokens = 54;
+        assert_eq!(
+            over_budget_with_notice(&d, Some("鷺é")),
+            vec![
+                "role \"orch\" starts at ~55 tokens, over its budget of 54 (the lower of 54 and 0.15 of 200000)"
+            ]
+        );
     }
 
     #[test]

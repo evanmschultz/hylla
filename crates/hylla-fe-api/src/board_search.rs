@@ -9,9 +9,10 @@
 
 use hylla_config::Cascade;
 use hylla_settings::{BoardSearchSettings, SettingsDb, SettingsError};
-use hylla_work::WorkGraph;
 pub use hylla_work::{BoardSearchAnswer, BoardSearchRefusal, BoardSearchRequest, IndexFailCause};
+use hylla_work::{SearchMode, WorkGraph};
 
+#[cfg(feature = "card-answer")]
 use crate::card_answer::{CardAnswerRunner, MeaningIndexState};
 use serde::Serialize;
 
@@ -165,6 +166,7 @@ pub async fn board_search(
 /// # Errors
 /// As [`board_search`]; [`BoardSearchRefusal::IndexFailed`] with the
 /// failure's reason.
+#[cfg(feature = "card-answer")]
 pub async fn board_search_hosted(
     work: &WorkGraph,
     settings: &SettingsDb,
@@ -183,6 +185,30 @@ pub async fn board_search_hosted(
         },
         other => other,
     }
+}
+
+/// What a board search would offer, without searching: the modes the finder
+/// may show. Every host answers it the same way.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BoardSearchOffer {
+    /// The modes this host offers now; `keyword` alone while board
+    /// embeddings are off. Equal to a search answer's `modes`.
+    pub modes: Vec<SearchMode>,
+}
+
+/// The modes this host offers, read from settings.db alone. It takes no work
+/// graph, so asking it on every window focus never reads the board.
+///
+/// # Errors
+/// A settings.db failure; an unreadable `board.search` row offers keyword
+/// alone instead.
+pub async fn board_search_offer(
+    settings: &SettingsDb,
+    cascade: Option<&Cascade>,
+) -> Result<BoardSearchOffer, BoardSearchRefusal> {
+    Ok(BoardSearchOffer {
+        modes: hylla_work::board_search_offer(Some(settings), cascade).await?,
+    })
 }
 
 /// The declared setting, `None` when undeclared.
@@ -329,6 +355,7 @@ mod tests {
                     similarity_threshold: Some(0.3),
                     keyword_weight: 1.0,
                     vector_weight: 1.0,
+                    search_deadline_ms: Some(250),
                 },
                 "embedding_model",
             ),
@@ -339,6 +366,7 @@ mod tests {
                     similarity_threshold: Some(2.0),
                     keyword_weight: 1.0,
                     vector_weight: 1.0,
+                    search_deadline_ms: Some(250),
                 },
                 "similarity_threshold",
             ),
@@ -414,6 +442,7 @@ mod tests {
                 similarity_threshold: Some(0.3),
                 keyword_weight: 1.0,
                 vector_weight: 1.0,
+                search_deadline_ms: Some(250),
             },
         )
         .await

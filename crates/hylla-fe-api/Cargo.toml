@@ -57,8 +57,8 @@ tracing = { workspace = true }
 # The FE HTTP route table as a library (`router` module), so every host serves
 # ONE set of routes. Adapter-free: the host supplies the `Arc<dyn FeApi>`.
 router = ["card-answer", "dep:hylla-settings", "dep:hylla-workflow"]
-# The kanban board read over work.db + the declared column vocabulary; the
-# desktop shell enables it alone because it serves IPC, not the route table.
+# The kanban board read over work.db + the declared column vocabulary, with no
+# route table: the desktop shell takes it through `card-answer`, since it serves IPC.
 work-board = ["dep:hylla-settings", "dep:hylla-work", "dep:hylla-prompt", "hylla-ingest/settings-translation"]
 # Driving a declared run from the host: starting one, and resuming the one a card's question holds.
 run-control = [
@@ -72,7 +72,7 @@ run-control = [
 card-answer = ["run-control"]
 # Enables the axum `devserver` bin (binds a concrete `SqliteStorage` core).
 # Kept off the default set so `cargo check -p hylla-fe-api` links no adapter.
-devserver = ["router", "dep:hylla-storage-sqlite"]
+devserver = ["router", "dep:hylla-storage-sqlite", "tokio/signal"]
 # Re-exports `hylla_ingest::testing` so a consumer's OWN test build can mint
 # an in-process embedding runtime without taking a private `hylla-ingest`
 # dependency. Consumers enable it as a DEV-dependency feature; a shipped

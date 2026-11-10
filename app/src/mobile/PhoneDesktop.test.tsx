@@ -3,6 +3,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { usePhoneLaunchMirror } from "@/app/hooks/useTerminalTargets";
+import { desktopSocket } from "@/lib/remote/desktopSocket.test-support";
 import { FakeDesktop } from "@/lib/remote/fakeDesktop.test-support";
 import { CLOSE } from "@/lib/remote/frames";
 import {
@@ -11,6 +12,7 @@ import {
   linkBandShown,
   linkInfos,
   linkNotices,
+  linkPanel,
   linkStatus,
   onLinkStatus,
   requestRedial,
@@ -18,6 +20,14 @@ import {
   sayLinkNotice,
   setLinkStatus,
 } from "@/lib/remote/linkStatus";
+import { openNativeLink } from "@/lib/remote/nativeLink";
+import {
+  BAD_LINK_ID,
+  LINK_ID_HEADER,
+  LOCKED,
+  NOT_OPEN,
+  watchLinkIdHeaders,
+} from "@/lib/remote/nativeLinkFake.test-support";
 import { PhoneLinkSection } from "@/lib/remote/PhoneLinkSection";
 import { encodeDesktopFrame } from "@/lib/remote/rpcFrames";
 import { SESSIONS_UNREADABLE } from "@/modules/sidebar/lib/desktopSession";
@@ -38,6 +48,8 @@ import {
 } from "@testing-library/react";
 import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as desktopLink from "./desktopLink";
+import { Channel, invoke as phoneInvoke } from "./ipc/core";
 import { PhoneDesktop, resetPushDismissal } from "./PhoneDesktop";
 import {
   mockPhoneShell,
@@ -301,6 +313,7 @@ beforeEach(() => {
       return desktop.link.handle(cmd, args);
     },
   });
+  watchLinkIdHeaders();
 });
 
 afterEach(async () => {
@@ -462,6 +475,201 @@ describe("Apple push registration", () => {
     await sleep(20);
     expect(desktop.asked).not.toContain("phone_push_register");
     expect(screen.queryByRole("alert")).toBe(null);
+  });
+});
+
+describe("link settlement belongs to its current attempt", () => {
+  it("a loader resolving after its acquired link closes keeps the panel disconnected and skips route refresh", async () => {
+    declare(stored(NO_RETRY));
+    let resolveApp!: (app: typeof Stub) => void;
+    const pending = new Promise<typeof Stub>((resolve) => {
+      resolveApp = resolve;
+    });
+    const loadApp = vi.fn(() => pending);
+    const refresh = vi.spyOn(desktopLink, "refreshRoutes");
+    try {
+      render(<PhoneDesktop desktop={PINNED} loadApp={loadApp} />);
+      await waitFor(() => expect(loadApp).toHaveBeenCalledTimes(1));
+      expect(desktop.link.live).toBe(true);
+      act(() =>
+        desktop.link.end({ kind: "error", message: "lost during load" }),
+      );
+      await waitFor(() => expect(linkPanel()?.label).toBe("Disconnected"));
+      expect(refresh).not.toHaveBeenCalled();
+
+      await act(async () => resolveApp(Stub));
+
+      expect(linkStatus()).toBe("lost");
+      expect(linkPanel()).toMatchObject({ label: "Disconnected", tone: "off" });
+      expect(refresh).not.toHaveBeenCalled();
+      expect(desktop.linkCalls.map((call) => call.cmd)).not.toContain(
+        "rpc_routes",
+      );
+      expect(dialsAsked()).toBe(1);
+    } finally {
+      refresh.mockRestore();
+    }
+  });
+
+  it("an obsolete acquired loader rejection cannot mark the replacement link lost", async () => {
+    let rejectApp!: (reason: Error) => void;
+    const pending = new Promise<typeof Stub>((_, reject) => {
+      rejectApp = reject;
+    });
+    const loadApp = vi
+      .fn(async () => Stub)
+      .mockImplementationOnce(() => pending);
+    const view = render(<PhoneDesktop desktop={PINNED} loadApp={loadApp} />);
+    await waitFor(() => expect(loadApp).toHaveBeenCalledTimes(1));
+    expect(desktop.link.live).toBe(true);
+
+    view.rerender(
+      <PhoneDesktop
+        desktop={{ ...PINNED, host: "127.0.0.1:4954" }}
+        loadApp={loadApp}
+      />,
+    );
+    await live();
+    expect(loadApp).toHaveBeenCalledTimes(2);
+    expect(linkStatus()).toBe("live");
+    const seen: string[] = [];
+    const off = onLinkStatus((status) => seen.push(status));
+    try {
+      await act(async () => rejectApp(new Error("obsolete loader")));
+      expect(linkStatus()).toBe("live");
+      expect(seen).toEqual([]);
+      expect(linkPanel()?.tone).toBe("live");
+    } finally {
+      off();
+    }
+  });
+
+  it("an obsolete unacquired dial rejection cannot mark the replacement link lost", async () => {
+    // A socket held before admission keeps dialled null without blocking the
+    // native command queue that the replacement needs to establish its link.
+    const old = desktopSocket();
+    const openLink = vi
+      .fn(openNativeLink)
+      .mockImplementationOnce(() => old.socket);
+    const dialOptions = { openLink };
+    const loadApp = vi.fn(async () => Stub);
+    const view = render(
+      <PhoneDesktop
+        desktop={PINNED}
+        dialOptions={dialOptions}
+        loadApp={loadApp}
+      />,
+    );
+    expect(openLink).toHaveBeenCalledTimes(1);
+    expect(loadApp).not.toHaveBeenCalled();
+    view.rerender(
+      <PhoneDesktop
+        desktop={{ ...PINNED, host: "127.0.0.1:4954" }}
+        dialOptions={dialOptions}
+        loadApp={loadApp}
+      />,
+    );
+    await live();
+    expect(openLink).toHaveBeenCalledTimes(2);
+    expect(linkStatus()).toBe("live");
+    const seen: string[] = [];
+    const off = onLinkStatus((status) => seen.push(status));
+    try {
+      await act(async () =>
+        old.fire("close", { code: 1006, reason: "obsolete dial" }),
+      );
+      expect(linkStatus()).toBe("live");
+      expect(seen).toEqual([]);
+      expect(linkPanel()?.tone).toBe("live");
+      expect(loadApp).toHaveBeenCalledTimes(1);
+    } finally {
+      off();
+    }
+  });
+
+  it("online and visibility hints cannot advance the paused computer backoff deadline", async () => {
+    vi.useFakeTimers();
+    let view: ReturnType<typeof render> | undefined;
+    let release: (() => void) | undefined;
+    try {
+      declare();
+      view = render(phone(false));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(linkPanel()?.tone).toBe("live");
+      expect(dialsAsked()).toBe(1);
+      const dialStart = Date.now();
+      act(() =>
+        desktop.link.end({
+          kind: "close",
+          code: CLOSE.PAUSED,
+          reason: "desktop_paused",
+        }),
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(linkPanel()?.label).toContain("Paused");
+      release = holdDials();
+      act(() => {
+        window.dispatchEvent(new Event("online"));
+        setVisibility("hidden");
+        setVisibility("visible");
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(dialsAsked()).toBe(1);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(POLICY.firstMs - 1);
+      });
+      expect(Date.now() - dialStart).toBe(POLICY.firstMs - 1);
+      expect(dialsAsked()).toBe(1);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(dialsAsked()).toBe(2);
+      await act(async () => {
+        release?.();
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(linkPanel()?.tone).toBe("live");
+    } finally {
+      view?.unmount();
+      await act(async () => {
+        release?.();
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      vi.useRealTimers();
+    }
+  });
+
+  it("a mounted paused app retains the top link row above its sidebar", async () => {
+    boot();
+    await live();
+    const app = screen.getByTestId("desktop-app");
+    expect(document.querySelector("[data-link-row]")).toBeNull();
+    tapDot();
+    fireEvent.click(screen.getByRole("button", { name: /^pause$/i }));
+    await waitFor(() => expect(linkPanel()?.label).toBe("Paused"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    const row = document.querySelector<HTMLElement>("[data-link-row]");
+    expect(row).not.toBeNull();
+    expect(row?.textContent).toContain("Paused");
+    expect(row?.getAttribute("data-link-tone")).toBe("off");
+    expect(row?.closest('[data-testid="desktop-app"]')).toBeNull();
+    expect(screen.getByTestId("desktop-app")).toBe(app);
+    expect(
+      screen
+        .getByTestId("phone-drawer-link")
+        .closest('[data-testid="desktop-app"]'),
+    ).toBe(app);
+    expect(
+      (row as HTMLElement).compareDocumentPosition(app) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
   });
 });
 
@@ -1175,6 +1383,497 @@ describe("the phone reconnects by itself", () => {
     expect(probes()).toBe(before);
     expect(desktop.dials).toBe(1);
     expect(desktop.link.live).toBe(true);
+  });
+
+  const aliveChecks = () =>
+    desktop.asked.filter((c) => c === "remote_sessions").length;
+
+  /** Waking fires both hints in one tick, so neither can wait for the other. */
+  function wakeBothHints(): void {
+    act(() => {
+      setVisibility("visible");
+      window.dispatchEvent(new Event("online"));
+    });
+  }
+
+  function onlineHint(): void {
+    act(() => {
+      window.dispatchEvent(new Event("online"));
+    });
+  }
+
+  /** Longer than any debounce a hint could plausibly sit behind. */
+  const PAST_DEBOUNCE_MS = 400;
+  const SECOND_CHECK =
+    "a hint sent a second alive check while one was unanswered";
+
+  // One question is already out, and only its answer can say more. A second
+  // copy costs the desktop a round trip on every wake and tells the phone
+  // nothing, and the dial guard never sees it because no dial is involved.
+  it("visibility and online hints in one tick send one alive check while its reply is held", async () => {
+    // Long enough that only the held reply can settle the check, through every wait below.
+    boot(stored({ [ALIVE_KEY]: 5000 }));
+    await live();
+    const before = aliveChecks();
+    setVisibility("hidden");
+    desktop.holds.add("remote_sessions");
+
+    wakeBothHints();
+
+    await waitFor(() => expect(aliveChecks()).toBeGreaterThan(before));
+    // Past a debounce, so a trailing one has fired its copy, and a leading one
+    // has closed its window and cannot swallow the next hint.
+    await sleep(PAST_DEBOUNCE_MS);
+    expect(aliveChecks() - before, SECOND_CHECK).toBe(1);
+
+    // Still unanswered, so a later hint has no new question to ask. A guard
+    // lasting one tick, a debounce or a fixed time sends a second check here.
+    onlineHint();
+    await sleep(PAST_DEBOUNCE_MS);
+    expect(aliveChecks() - before, SECOND_CHECK).toBe(1);
+    expect(desktop.dials).toBe(1);
+
+    // The answer settles the question the dropped hint would have asked, so
+    // nothing owes a check for it afterwards.
+    await act(async () => {
+      desktop.release("remote_sessions");
+      await sleep(0);
+    });
+    await sleep(PAST_DEBOUNCE_MS);
+    expect(
+      aliveChecks() - before,
+      "a hint dropped while a check was out was replayed after its answer",
+    ).toBe(1);
+    expect(desktop.dials).toBe(1);
+  });
+
+  // The guard against a second check must end with the check. One left set
+  // after the reply would leave a phone that never checks its link again, and
+  // would still send exactly one check per wake.
+  it("a hint after the held reply settled checks the link again", async () => {
+    boot(stored({ [ALIVE_KEY]: 2000 }));
+    await live();
+    const before = aliveChecks();
+    setVisibility("hidden");
+    desktop.holds.add("remote_sessions");
+    wakeBothHints();
+    await waitFor(() => expect(aliveChecks()).toBeGreaterThan(before));
+
+    await act(async () => {
+      desktop.release("remote_sessions");
+      await sleep(0);
+    });
+    const settled = aliveChecks();
+
+    // Online alone: a guard that dropped this hint on a live link fails here.
+    onlineHint();
+
+    await waitFor(() => expect(aliveChecks()).toBe(settled + 1));
+    await sleep(50);
+    expect(aliveChecks()).toBe(settled + 1);
+    expect(desktop.dials).toBe(1);
+    expect(dot()).toContain("Connected");
+  });
+
+  /** How many links have come up: `rpc_routes` is asked once a link is live. */
+  const linksUp = () =>
+    desktop.linkCalls.filter((c) => c.cmd === "rpc_routes").length;
+
+  // A link replaced with its check still out never gets that check's answer, and
+  // no miss lands on the current link. A guard cleared only by an answer or only
+  // on the miss branch stays set on the new link and silences every later check.
+  it("a hint after a network change replaced a link with its check held checks the new link", async () => {
+    boot(stored({ [ALIVE_KEY]: 2000 }));
+    await live();
+    const before = aliveChecks();
+    setVisibility("hidden");
+    desktop.holds.add("remote_sessions");
+    wakeBothHints();
+    await waitFor(() => expect(aliveChecks()).toBeGreaterThan(before));
+    // The watcher needs one look at the old path before it can see a change.
+    await sleep(PATH_MS * 3);
+
+    desktop.link.path = "192.168.1.20:4953 from 10.20.30.40";
+
+    await waitFor(() => expect(desktop.dials).toBe(2));
+    // Delete, not `release`: release delivers the old link's reply on the new
+    // link, and that answer would clear the guard this spec is about.
+    desktop.holds.delete("remote_sessions");
+    // The dot alone can still be reading the old link's Connected here.
+    await waitFor(() => expect(linksUp()).toBe(2));
+    await live();
+    const settled = aliveChecks();
+
+    onlineHint();
+
+    await waitFor(() => expect(aliveChecks()).toBe(settled + 1));
+    await sleep(50);
+    expect(aliveChecks()).toBe(settled + 1);
+    expect(desktop.dials).toBe(2);
+    expect(dot()).toContain("Connected");
+  });
+
+  // A check that misses its bound gets no reply at all, so a guard cleared only
+  // by a reply would stay set on the new link and silence every later check.
+  // This proves that, and that a wake asks one dial. It does not pin the dial
+  // mark: `reconnect` sets the mark and the generation together, and two misses
+  // can batch into one generation, so one dial here does not show the mark was
+  // read.
+  it("a hint after a held check missed its bound checks the new link, after one redial", async () => {
+    boot();
+    await live();
+    setVisibility("hidden");
+    desktop.silent = true;
+    const asked = dialsAsked();
+    // Held so the old link's close and every late miss land during the redial.
+    const release = holdDials();
+    try {
+      wakeBothHints();
+      await waitFor(() => expect(dialsAsked()).toBe(asked + 1), {
+        timeout: 2000,
+      });
+      await sleep(ALIVE_MS * 2);
+      expect(dialsAsked()).toBe(asked + 1);
+    } finally {
+      release();
+    }
+    desktop.silent = false;
+    await live();
+    expect(dialsAsked()).toBe(asked + 1);
+    const settled = aliveChecks();
+
+    onlineHint();
+
+    await waitFor(() => expect(aliveChecks()).toBe(settled + 1));
+    expect(dialsAsked()).toBe(asked + 1);
+    expect(dot()).toContain("Connected");
+  });
+
+  const NEW_PATH = "192.168.1.20:4953 from 10.20.30.40";
+
+  /**
+   * Ends a spec that holds a native call. The webview's native queue is
+   * module-wide, so a call left stuck would hang every later spec in this file,
+   * and a red must fail alone.
+   */
+  async function letHeldCallsGo(): Promise<void> {
+    await act(async () => {
+      desktop.link.releaseHeld();
+      await sleep(20);
+    });
+  }
+
+  // A stuck send holds the one native queue, so the close and the replacement
+  // dial queued behind it can never run. Only a call off that queue can free it.
+  it("an alive-check miss abandons a link whose send is stuck, before the replacement opens", async () => {
+    boot();
+    await live();
+    const id = desktop.link.liveId;
+    const asked = dialsAsked();
+    setVisibility("hidden");
+    desktop.link.holdCalls.add("link_send");
+    try {
+      act(() => setVisibility("visible"));
+
+      await waitFor(
+        () =>
+          expect(
+            desktop.link.abandons,
+            "an alive-check miss must call link_abandon naming the stuck link while its send is held",
+          ).toEqual([{ linkId: id, stuck: 1 }]),
+        { timeout: 2000 },
+      );
+      const order = shellCalls.map((c) => c.cmd);
+      const beforeAbandon = order.slice(0, order.indexOf("link_abandon"));
+      expect(beforeAbandon.filter((c) => c === "link_open")).toHaveLength(
+        asked,
+      );
+
+      await waitFor(() => expect(linksUp()).toBe(2));
+      await live();
+      expect(dialsAsked()).toBe(asked + 1);
+      expect(desktop.link.closes).toBe(0);
+    } finally {
+      await letHeldCallsGo();
+    }
+  });
+
+  // Nothing is stuck here, so a close that settles at once gives no later reason
+  // to abandon: only a call made on the miss itself can pass.
+  it("an alive-check miss abandons its link with nothing held", async () => {
+    boot();
+    await live();
+    const id = desktop.link.liveId;
+    setVisibility("hidden");
+    desktop.silent = true;
+
+    act(() => setVisibility("visible"));
+
+    await waitFor(
+      () =>
+        expect(
+          desktop.link.abandons.map((a) => a.linkId),
+          "an alive-check miss must call link_abandon naming its link",
+        ).toEqual([id]),
+      { timeout: 2000 },
+    );
+    desktop.silent = false;
+    await waitFor(() => expect(desktop.dials).toBe(2));
+  });
+
+  it("a close not settled within the declared alive-check bound abandons its link, and the replacement opens", async () => {
+    boot();
+    await live();
+    await sleep(PATH_MS * 3);
+    const id = desktop.link.liveId;
+    desktop.link.holdCalls.add("link_close");
+    try {
+      desktop.link.path = NEW_PATH;
+      await waitFor(() => expect(desktop.link.calls).toContain("link_close"));
+
+      await waitFor(
+        () =>
+          expect(
+            desktop.link.abandons,
+            "a close unsettled after link.alive_check_ms must call link_abandon naming its link",
+          ).toEqual([{ linkId: id, stuck: 1 }]),
+        { timeout: 2000 },
+      );
+
+      await waitFor(() => expect(linksUp()).toBe(2));
+      await live();
+      expect(desktop.dials).toBe(2);
+      expect(desktop.link.closes).toBe(0);
+    } finally {
+      await letHeldCallsGo();
+    }
+  });
+
+  // The close never reaches native here, so a timer started inside the queued
+  // call never starts, and with no alive check out nothing else can free it.
+  it("a close queued behind a stuck send abandons its link within the bound with no alive-check miss, then one replacement opens", async () => {
+    boot();
+    await live();
+    await waitFor(() => expect(linksUp()).toBe(1));
+    await sleep(PATH_MS * 3);
+    const id = desktop.link.liveId;
+    const sends = () =>
+      desktop.link.calls.filter((c) => c === "link_send").length;
+    const sendsBefore = sends();
+    desktop.link.holdCalls.add("link_send");
+    try {
+      void phoneInvoke("get_launch_dir").catch(() => undefined);
+      await waitFor(() =>
+        expect(sends(), "setup: no send reached native to hold").toBe(
+          sendsBefore + 1,
+        ),
+      );
+
+      desktop.link.path = NEW_PATH;
+
+      await waitFor(
+        () =>
+          expect(
+            desktop.link.abandons,
+            "a close queued behind a stuck send must start its timer when it is asked for and call link_abandon naming its link",
+          ).toEqual([{ linkId: id, stuck: 1 }]),
+        { timeout: 2000 },
+      );
+      const order = shellCalls.map((c) => c.cmd);
+      const beforeAbandon = order.slice(0, order.indexOf("link_abandon"));
+      expect(beforeAbandon).not.toContain("link_close");
+
+      await waitFor(() => expect(linksUp()).toBe(2));
+      await live();
+      // Past where a second timer or a late miss would act.
+      await sleep(ALIVE_MS * 2);
+      expect(desktop.dials).toBe(2);
+      expect(desktop.link.abandons).toHaveLength(1);
+      expect(desktop.link.closes).toBe(0);
+      expect(desktop.asked).not.toContain("remote_sessions");
+    } finally {
+      await letHeldCallsGo();
+    }
+  }, 15_000);
+
+  // The pair leaves no hardcoded timer room: one under CLOSE_WATCH_MS abandons
+  // during the large bound's watch, and one at or over SMALL_WAIT_MS misses the
+  // small bound's wait, which ends sooner.
+  const CLOSE_WATCH_MS = 3000;
+  const SMALL_WAIT_MS = 2500;
+
+  it("a close unsettled well before a large declared bound abandons nothing", async () => {
+    boot(stored({ [ALIVE_KEY]: 20_000 }));
+    await live();
+    await sleep(PATH_MS * 3);
+    desktop.link.holdCalls.add("link_close");
+    try {
+      desktop.link.path = NEW_PATH;
+      await waitFor(() => expect(desktop.link.calls).toContain("link_close"));
+
+      await sleep(CLOSE_WATCH_MS);
+      expect(
+        desktop.link.abandons,
+        "a close inside link.alive_check_ms must not call link_abandon: the timer must follow the declared value",
+      ).toEqual([]);
+      expect(desktop.dials).toBe(1);
+
+      await letHeldCallsGo();
+      await waitFor(() => expect(linksUp()).toBe(2));
+      expect(desktop.link.closes).toBe(1);
+    } finally {
+      await letHeldCallsGo();
+    }
+  }, 15_000);
+
+  it("a close unsettled past a small declared bound abandons its link", async () => {
+    boot(stored({ [ALIVE_KEY]: 50 }));
+    await live();
+    await sleep(PATH_MS * 3);
+    const id = desktop.link.liveId;
+    desktop.link.holdCalls.add("link_close");
+    try {
+      desktop.link.path = NEW_PATH;
+      await waitFor(() => expect(desktop.link.calls).toContain("link_close"));
+
+      await waitFor(
+        () =>
+          expect(
+            desktop.link.abandons,
+            "a close unsettled past a small link.alive_check_ms must call link_abandon: the timer must follow the declared value",
+          ).toEqual([{ linkId: id, stuck: 1 }]),
+        { timeout: SMALL_WAIT_MS },
+      );
+    } finally {
+      await letHeldCallsGo();
+    }
+  }, 15_000);
+
+  // A send naming no link, or the first link's id for good, reaches the wrong
+  // link or none, so the second link's sends are read as well as the first's.
+  it("every link_send names the live link, and the replacement's name the replacement", async () => {
+    boot();
+    await live();
+    await waitFor(() => expect(linksUp()).toBe(1));
+    const first = desktop.link.liveId;
+    expect(
+      desktop.link.sendLinkIds.length,
+      "setup: the phone sent nothing to read",
+    ).toBeGreaterThan(0);
+    expect(
+      [...new Set(desktop.link.sendLinkIds)],
+      "every link_send must name the live link in header x-hylla-link-id",
+    ).toEqual([first]);
+
+    act(() => desktop.link.end({ kind: "error", message: "drop" }));
+    await waitFor(() => expect(linksUp()).toBe(2));
+    await live();
+
+    const second = desktop.link.liveId;
+    expect(second).not.toBe(first);
+    expect(
+      desktop.link.sendLinkIds[desktop.link.sendLinkIds.length - 1],
+      "the replacement's sends must name the replacement",
+    ).toBe(second);
+    expect([...new Set(desktop.link.sendLinkIds)]).toEqual([first, second]);
+  }, 15_000);
+
+  // Reading "the live link" when the miss lands would end the healthy link that
+  // replaced the one that missed, and abandoning the replaced link would cost it
+  // its sealed close. Its client ends the check as disconnected once it closes;
+  // the watch runs past the bound too, so a miss from the timer is also read. The
+  // bound is long so the replacement, not the timer, is what ends the old link.
+  it("an alive check missing after its link was replaced leaves the live link alone and abandons none of it", async () => {
+    const BOUND = 3000;
+    boot(stored({ [ALIVE_KEY]: BOUND }));
+    await live();
+    await waitFor(() => expect(linksUp()).toBe(1));
+    await sleep(PATH_MS * 3);
+    const replaced = desktop.link.liveId;
+    const before = aliveChecks();
+    setVisibility("hidden");
+    desktop.holds.add("remote_sessions");
+    act(() => setVisibility("visible"));
+    await waitFor(() =>
+      expect(aliveChecks(), "setup: no alive check went out").toBe(before + 1),
+    );
+
+    desktop.link.path = NEW_PATH;
+    await waitFor(() => expect(linksUp()).toBe(2));
+    // Delete, not `release`: release delivers the old link's reply on the new
+    // link, and the check must miss.
+    desktop.holds.delete("remote_sessions");
+    await live();
+    const current = desktop.link.liveId;
+    expect(current).not.toBe(replaced);
+
+    await sleep(BOUND + 300);
+
+    expect(
+      desktop.link.abandons.filter((a) => a.linkId === current),
+      "a miss on a replaced link must not call link_abandon naming the live link",
+    ).toEqual([]);
+    expect(desktop.link.liveId).toBe(current);
+    expect(desktop.dials).toBe(2);
+    // The replaced link was healthy, so it kept its sealed close.
+    expect(desktop.link.closes).toBe(1);
+    await expect(phoneInvoke("get_launch_dir")).resolves.toBe("/work");
+  }, 15_000);
+
+  it("a close that settles inside the declared bound abandons nothing, then or later", async () => {
+    // Far over the short wait below, so load cannot fire a correct timer.
+    const BOUND = 5000;
+    boot(stored({ [ALIVE_KEY]: BOUND }));
+    await live();
+    await sleep(PATH_MS * 3);
+    desktop.link.holdCalls.add("link_close");
+    try {
+      desktop.link.path = NEW_PATH;
+      await waitFor(() => expect(desktop.link.calls).toContain("link_close"));
+      await sleep(50);
+      await letHeldCallsGo();
+
+      await waitFor(() => expect(linksUp()).toBe(2));
+      await live();
+      expect(desktop.link.closes).toBe(1);
+      // Past where a timer left running after the close settled would fire.
+      await sleep(BOUND + 200);
+      expect(desktop.link.abandons).toEqual([]);
+      expect(desktop.link.calls).not.toContain("link_abandon");
+      expect(desktop.dials).toBe(2);
+    } finally {
+      await letHeldCallsGo();
+    }
+  }, 20_000);
+
+  // DL-371 item 2: with no bound there is nothing to miss, so a slow link and a
+  // slow close are both left standing, whatever that costs.
+  it.each([
+    ["not set", NO_ALIVE],
+    ["not a whole number", { [ALIVE_KEY]: "soon" }],
+  ])("with the alive-check bound %s, no check and no link_abandon happen", async (_why, unusable) => {
+    boot(stored(unusable));
+    await unverified();
+    await sleep(PATH_MS * 3);
+    const before = aliveChecks();
+    setVisibility("hidden");
+    desktop.silent = true;
+    act(() => setVisibility("visible"));
+    await sleep(ALIVE_MS * 3);
+    expect(aliveChecks()).toBe(before);
+    expect(desktop.link.abandons).toEqual([]);
+
+    desktop.link.holdCalls.add("link_close");
+    try {
+      desktop.link.path = NEW_PATH;
+      await waitFor(() => expect(desktop.link.calls).toContain("link_close"));
+      await sleep(ALIVE_MS * 3);
+      expect(desktop.link.calls).not.toContain("link_abandon");
+      expect(desktop.link.live).toBe(true);
+      expect(desktop.dials).toBe(1);
+    } finally {
+      await letHeldCallsGo();
+    }
   });
 
   it("the network coming back dials at once after the phone gave up", async () => {
@@ -2535,6 +3234,21 @@ describe("a held link says what is true, and what to do about it", () => {
  * the user holds it lifts the hold, as Resume does. It never dials a phone that
  * is locked: a dial does not get a phone out of its lock.
  */
+describe("cold locked startup", () => {
+  it("starts exactly one dial when the mounted phone unlocks", async () => {
+    declare();
+    const view = render(phone(true));
+    await sleep(POLICY.maxMs * 2);
+    expect(desktop.dials).toBe(0);
+    view.rerender(phone(false));
+    await live();
+    expect(desktop.dials).toBe(1);
+    view.rerender(phone(false));
+    await sleep(POLICY.maxMs * 2);
+    expect(desktop.dials).toBe(1);
+  });
+});
+
 describe("a terminal's Reconnect", () => {
   // The spec above leaves a slow dial in flight, and the one IPC handler
   // answers it from whichever desktop is current: it would open, then close,
@@ -2650,6 +3364,67 @@ describe("nothing over the screen while connected (B3)", () => {
     expect(linkBandShown()).toBe(false);
     expect(screen.queryByRole("alert")).toBeNull();
     expect(document.querySelector("[data-link-row]")).toBeNull();
+  });
+});
+
+// The specs above read these answers, so a stand-in that answered a bug as the
+// routine `not-open` would hide a webview that stopped naming real links.
+describe("the native stand-in answers a send's link id as link_commands.rs does", () => {
+  const open = async () =>
+    (
+      await phoneInvoke<{ link_id: string }>("link_open", {
+        path: "/rpc",
+        channel: new Channel<unknown>(() => {}),
+      })
+    ).link_id;
+  const sendNaming = (id: string) =>
+    phoneInvoke("link_send", Uint8Array.from([1]), {
+      headers: { [LINK_ID_HEADER]: id },
+    });
+
+  beforeEach(() => {
+    // These frames are not the desktop's protocol, and no desktop reads them.
+    desktop.link.onSend = null;
+  });
+
+  it("with no link open, an id never minted is a bad link id", async () => {
+    for (const id of ["not-a-link", "0"]) {
+      await expect(sendNaming(id), id).rejects.toEqual(BAD_LINK_ID);
+    }
+  });
+
+  it("a malformed or never-opened id is a bad link id and never reaches the live link", async () => {
+    await open();
+    const live = await open();
+    expect(live, "setup: the cases below name this id").toBe("1");
+
+    for (const id of ["", "not-a-link", "-1", "+1", "01", "2", "999"]) {
+      await expect(sendNaming(id), `id ${id}`).rejects.toEqual(BAD_LINK_ID);
+    }
+    expect(desktop.link.sent).toEqual([]);
+
+    await sendNaming(live);
+    expect(desktop.link.sent).toHaveLength(1);
+  });
+
+  it("a replaced link and an abandoned link are not open, not a bad link id", async () => {
+    const replaced = await open();
+    const abandoned = await open();
+
+    await expect(sendNaming(replaced)).rejects.toEqual(NOT_OPEN);
+
+    // Direct, since the shim's routing of `link_abandon` is its own spec.
+    desktop.link.handle("link_abandon", { linkId: abandoned });
+    await expect(sendNaming(abandoned)).rejects.toEqual(NOT_OPEN);
+    expect(desktop.link.sent).toEqual([]);
+  });
+
+  it("the lock answers before the id is read", async () => {
+    await open();
+    desktop.link.lock = { locked: true, enabled: true };
+    for (const id of ["0", "999", "not-a-link"]) {
+      await expect(sendNaming(id), id).rejects.toEqual(LOCKED);
+    }
   });
 });
 

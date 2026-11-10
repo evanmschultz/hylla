@@ -121,7 +121,10 @@ export function cardName(card: AnyCard): string {
 }
 
 export function openQuestions(card: AnyCard): number {
-  return card.questions.filter((q) => q.answers.length === 0).length;
+  return (
+    card.header?.open_question_count ??
+    card.questions.filter((q) => q.answers.length === 0).length
+  );
 }
 
 /**
@@ -162,9 +165,7 @@ function asksNothing(asked: AskedWords): boolean {
 /** Whether a card's own name and text hold every word asked. */
 export function textMatches(card: AnyCard, asked: AskedWords): boolean {
   const held = new Set(
-    searchWords(
-      isBoardCard(card) ? `${card.title}\n${card.body}` : card.step_key,
-    ),
+    searchWords(isBoardCard(card) ? card.title : card.step_key),
   );
   const { prefix } = asked;
   return (
@@ -295,7 +296,7 @@ export function compareCards(
     const pinA = isPinned(a);
     const pinB = isPinned(b);
     if (pinA !== pinB) return pinA ? -1 : 1;
-    return pinA ? latestFirst(a, b) : order(a, b);
+    return pinA && sort !== "board" ? latestFirst(a, b) : order(a, b);
   };
 }
 

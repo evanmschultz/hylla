@@ -496,7 +496,10 @@ fn a_search_hit_reads_back_as_its_entry() {
     let found = ok(&serve(
         &env.data_dir,
         &[],
-        &[("hylla_board_search", json!({"query": "zebrafinch"}))],
+        &[(
+            "hylla_board_search",
+            json!({"query": "zebrafinch", "fields": ["card_id", "reasons"]}),
+        )],
     )[0]);
     let cards = found["cards"].as_array().expect("cards");
     assert_eq!(cards.len(), 1, "{found}");

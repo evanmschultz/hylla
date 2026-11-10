@@ -18,6 +18,19 @@ pub mod traits;
 pub use placement::{
     CandidatePlacementEffect, CandidatePlacementTarget, PlacementCoordinates, StoredPlacement,
 };
+mod work_embedding_job;
+mod work_metadata;
+pub use work_metadata::{
+    WorkCurrentMetadata, WorkNoticeMetadata, WorkNoticeMutation, WorkReceiptMetadata,
+    WorkReceiptMetadataWrite, WorkReceiptStage,
+};
+
+pub use work_embedding_job::{
+    WorkEmbeddingAcceptedBatch, WorkEmbeddingCoverageKey, WorkEmbeddingDeclarationId,
+    WorkEmbeddingDeclarationIdError, WorkEmbeddingJob, WorkEmbeddingJobError,
+    WorkEmbeddingJobFence, WorkEmbeddingJobLease, WorkEmbeddingJobResult, WorkEmbeddingJobState,
+    WorkEmbeddingResultState, validate_work_embedding_now, validate_work_embedding_uuid,
+};
 
 pub use blob::BlobStore;
 pub use error::{
@@ -34,7 +47,8 @@ pub use traits::{
     IngestFinalizeOutcome, PromoteReport, PromoteWorking, ReconcileReport, RetainedCandidateNode,
     RetainedSummaryInvalidation, RetireAnchor, RowWindowTimes, SnapshotTime, SnapshotVersion,
     Storage, SummaryChildAnchor, SummaryContentAnchor, SummarySnapshotSource, VectorIndex,
-    VeracityAnchor, VersionedRowKind, WorkAddressedRoute, WorkCardFacts,
+    VeracityAnchor, VersionedRowKind, WorkAddressedRoute, WorkBoardHeader, WorkBoardHeaderCapture,
+    WorkBoardHeaderFeed, WorkCardFacts, WorkCardPlace, WorkCardSelection,
     WorkReceiptProjectionState, WorkReceiptRoute, WorkingAdvance, WorkingAdvanceReport,
     WorkingBandState, WorkingClose, WorkingEdgeClose, WorkingEdgeOpen, WorkingOpen, WorkingSetOp,
     WorkingSetOpIdentity, edge_content_fingerprint,

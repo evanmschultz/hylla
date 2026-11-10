@@ -25,6 +25,99 @@ async fn open(dir: &tempfile::TempDir) -> WorkGraph {
 }
 
 #[tokio::test]
+async fn empty_receipt_batch_does_not_resolve_a_corrupt_writer_id() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let settings = hylla_settings::SettingsDb::open(
+        Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8"),
+    )
+    .await
+    .expect("settings");
+    settings
+        .seed_default_board_aliases()
+        .await
+        .expect("aliases");
+    settings
+        .setting_set("board.author.orch", &serde_json::json!({"uuid": 17}))
+        .await
+        .expect("malformed writer id");
+    let work = open(&dir).await;
+    let on = card(&work, "empty-corrupt-author", &[]).await;
+    let work = work
+        .with_author_ids(settings)
+        .await
+        .expect("associate author settings");
+    let mark = work.high_water().await.expect("mark");
+    let revision = work.metadata_revision().await.expect("revision");
+    for stage in [ReceiptStage::Delivered, ReceiptStage::Received] {
+        assert!(
+            work.record_receipts(&[], &who("orchestrator"), stage)
+                .await
+                .expect("empty batch needs no writer identity")
+                .is_empty()
+        );
+        let error = work
+            .record_receipts(std::slice::from_ref(&on.id), &who("orchestrator"), stage)
+            .await
+            .expect_err("nonempty batch must resolve the writer identity");
+        assert!(matches!(
+            error,
+            WorkError::AuthorId { source, .. }
+                if matches!(*source, hylla_settings::SettingsError::CorruptRow(_))
+        ));
+    }
+    assert_eq!(work.high_water().await.expect("unchanged mark"), mark);
+    assert_eq!(
+        work.metadata_revision().await.expect("unchanged revision"),
+        revision
+    );
+    assert!(
+        work.receipts_of(&[on.id])
+            .await
+            .expect("receipts")
+            .values()
+            .all(Vec::is_empty)
+    );
+}
+
+#[tokio::test]
+async fn empty_receipt_batch_does_not_acquire_a_work_writer_lock() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let on = card(&work, "empty-held-writer", &[]).await;
+    let mark = work.high_water().await.expect("mark");
+    let revision = work.metadata_revision().await.expect("revision");
+    let writer = rusqlite::Connection::open(dir.path().join("work.db")).expect("writer");
+    writer
+        .execute_batch("BEGIN IMMEDIATE")
+        .expect("held writer");
+    for stage in [ReceiptStage::Delivered, ReceiptStage::Received] {
+        assert!(
+            work.record_receipts(&[], &who("orchestrator"), stage)
+                .await
+                .expect("empty batch must not need the held writer lock")
+                .is_empty()
+        );
+    }
+    writer.execute_batch("ROLLBACK").expect("release writer");
+    assert_eq!(work.high_water().await.expect("unchanged mark"), mark);
+    assert_eq!(
+        work.metadata_revision().await.expect("unchanged revision"),
+        revision
+    );
+    assert!(
+        work.record_receipt(&on.id, &who("orchestrator"), ReceiptStage::Delivered)
+            .await
+            .expect("nonempty control after releasing the lock")
+            .written
+    );
+    assert_eq!(
+        work.metadata_revision().await.expect("written revision"),
+        revision + 1
+    );
+    assert_eq!(work.high_water().await.expect("metadata only"), mark);
+}
+
+#[tokio::test]
 async fn receipt_batches_are_atomic_idempotent_and_converge_when_overlapping() {
     let dir = tempfile::tempdir().expect("tempdir");
     let work = open(&dir).await;
@@ -34,6 +127,8 @@ async fn receipt_batches_are_atomic_idempotent_and_converge_when_overlapping() {
     let c = comment(&work, &on, "c", "developer", &["orchestrator"]).await;
     let recipient = who("orchestrator");
     let before = work.cas_commit_count().expect("owned adapter");
+    let mark = work.high_water().await.expect("graph mark");
+    let revision = work.metadata_revision().await.expect("metadata revision");
     let first = work
         .record_receipts(
             &[a.id.clone(), b.id.clone()],
@@ -43,7 +138,12 @@ async fn receipt_batches_are_atomic_idempotent_and_converge_when_overlapping() {
         .await
         .expect("batch");
     assert!(first.iter().all(|receipt| receipt.written));
-    assert_eq!(work.cas_commit_count().expect("owned adapter") - before, 1);
+    assert_eq!(work.cas_commit_count().expect("owned adapter"), before);
+    assert_eq!(work.high_water().await.expect("graph unchanged"), mark);
+    assert_eq!(
+        work.metadata_revision().await.expect("metadata revision"),
+        revision + 1
+    );
     let repeated = work
         .record_receipts(
             &[a.id.clone(), b.id.clone()],
@@ -54,7 +154,12 @@ async fn receipt_batches_are_atomic_idempotent_and_converge_when_overlapping() {
         .expect("repeat");
     assert!(repeated.iter().all(|receipt| !receipt.written));
     assert_eq!(first[0].node, repeated[0].node);
-    assert_eq!(work.cas_commit_count().expect("owned adapter") - before, 1);
+    assert_eq!(work.cas_commit_count().expect("owned adapter"), before);
+    assert_eq!(work.high_water().await.expect("graph unchanged"), mark);
+    assert_eq!(
+        work.metadata_revision().await.expect("metadata revision"),
+        revision + 1
+    );
     let rival = open(&dir).await;
     let left_ids = [a.id.clone(), c.id.clone()];
     let right_ids = [b.id.clone(), c.id.clone()];
@@ -64,14 +169,44 @@ async fn receipt_batches_are_atomic_idempotent_and_converge_when_overlapping() {
     );
     assert_eq!(left.expect("left").len(), 2);
     assert_eq!(right.expect("right").len(), 2);
+    assert_eq!(
+        work.metadata_revision().await.expect("overlapping batches"),
+        revision + 3
+    );
+    assert_eq!(work.high_water().await.expect("graph unchanged"), mark);
+    assert_eq!(work.cas_commit_count().expect("owned adapter"), before);
+    let delivered = work
+        .receipts_of(&[a.id.clone(), b.id.clone(), c.id.clone()])
+        .await
+        .expect("converged receipts");
+    for id in [&a.id, &b.id, &c.id] {
+        assert_eq!(
+            delivered[id]
+                .iter()
+                .filter(|row| row.stage == ReceiptStage::Delivered)
+                .count(),
+            1
+        );
+    }
     let invalid = work.id_for(WorkNodeKind::Comment, "missing").expect("id");
     let before = work.cas_commit_count().expect("owned adapter");
+    let revision = work
+        .metadata_revision()
+        .await
+        .expect("before invalid batch");
     assert!(
         work.record_receipts(&[c.id.clone(), invalid], &recipient, ReceiptStage::Received)
             .await
             .is_err()
     );
     assert_eq!(work.cas_commit_count().expect("owned adapter"), before);
+    assert_eq!(
+        work.metadata_revision()
+            .await
+            .expect("rejected batch revision"),
+        revision
+    );
+    assert_eq!(work.high_water().await.expect("graph unchanged"), mark);
     assert!(
         work.receipts_of(std::slice::from_ref(&c.id))
             .await
@@ -79,6 +214,64 @@ async fn receipt_batches_are_atomic_idempotent_and_converge_when_overlapping() {
             .iter()
             .all(|receipt| receipt.stage != ReceiptStage::Received)
     );
+}
+
+#[tokio::test]
+async fn indexed_head_receipts_hold_their_capture_across_metadata_writes_and_refresh() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let on = card(&work, "indexed-capture", &["orchestrator"]).await;
+    let a = comment(&work, &on, "indexed-a", "developer", &["orchestrator"]).await;
+    let b = comment(&work, &on, "indexed-b", "developer", &["orchestrator"]).await;
+    let recipient = who("orchestrator");
+    work.record_receipts(
+        &[a.id.clone(), b.id.clone()],
+        &recipient,
+        ReceiptStage::Delivered,
+    )
+    .await
+    .expect("delivered");
+    let mut head = work.head().await.expect("capture");
+    let before = head
+        .receipts()
+        .expect("captured receipts")
+        .collect::<Vec<_>>();
+    for item in [&a.id, &b.id, &on.id] {
+        assert_eq!(
+            head.receipts_of(item).expect("indexed"),
+            before
+                .iter()
+                .filter(|row| &row.item == item)
+                .cloned()
+                .collect::<Vec<_>>()
+        );
+    }
+    work.record_receipt(&a.id, &recipient, ReceiptStage::Received)
+        .await
+        .expect("later metadata");
+    assert_eq!(
+        head.receipts()
+            .expect("unchanged capture")
+            .collect::<Vec<_>>(),
+        before
+    );
+    assert_eq!(head.receipts_of(&a.id).expect("held item").len(), 1);
+    let held = head.clone();
+    head.refresh(&work, head.at())
+        .await
+        .expect("same-pin metadata refresh");
+    assert_eq!(head.receipts_of(&a.id).expect("refreshed item").len(), 2);
+    assert_eq!(held.receipts_of(&a.id).expect("cloned capture").len(), 1);
+    let old_at = head.at();
+    comment(&work, &on, "indexed-new-pin", "developer", &[]).await;
+    let old = work.head_at(old_at).await.expect("historical graph");
+    assert!(
+        matches!(old.receipts_of(&a.id), Err(WorkError::CurrentMetadataUnavailable { at }) if at == old_at)
+    );
+    head.refresh(&work, work.high_water().await.expect("new pin"))
+        .await
+        .expect("advance capture");
+    assert_eq!(head.receipts_of(&a.id).expect("advanced item").len(), 2);
 }
 
 fn who(name: &str) -> Author {
@@ -277,9 +470,8 @@ async fn an_answer_and_a_follow_up_go_to_the_asker_by_default() {
     assert_eq!(followed.to, names(&["orchestrator"]));
 }
 
-/// Each (item, recipient, stage) is one receipt node, written once: a second
-/// write returns the first and writes nothing, and the two stages are two
-/// nodes so the history of both is kept.
+/// Each literal item/recipient/stage key keeps its first acknowledgment.
+/// Distinct stages remain distinct current metadata records.
 #[tokio::test]
 async fn a_receipt_is_written_once_per_item_recipient_and_stage() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -416,9 +608,20 @@ async fn a_card_delete_takes_its_receipts_and_does_not_ask_to_have_seen_them() {
         .await
         .expect("the thread the person saw is the items, not their receipts");
     for id in &receipts {
-        assert!(deleted.nodes.contains(id), "{id} closes with the card");
+        assert!(
+            !deleted.nodes.contains(id),
+            "{id} is metadata, not a retired graph node"
+        );
         assert!(work.node(id).await.is_err());
     }
+    let current = work
+        .receipts_of(&[on.id.clone(), said.id.clone()])
+        .await
+        .expect("current receipts");
+    assert!(
+        current.values().all(Vec::is_empty),
+        "deletion removes current metadata atomically"
+    );
     let open_edges: Vec<_> = work
         .storage()
         .edges(EdgeQuery::default())

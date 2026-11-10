@@ -134,14 +134,17 @@ pub struct WorkProjection {
 impl WorkProjection {
     /// A projection of `run_id` into `work`, reading the vocabulary from `settings` and writing
     /// every row as `author`, under the id `settings` keeps for that name.
-    pub fn new(
+    ///
+    /// # Errors
+    /// Associating author settings or repairing board headers failed.
+    pub async fn new(
         work: WorkGraph,
         settings: SettingsDb,
         author: Author,
         run_id: impl Into<String>,
-    ) -> Self {
-        Self {
-            work: work.with_author_ids(settings.clone()),
+    ) -> Result<Self, ProjectionError> {
+        Ok(Self {
+            work: work.with_author_ids(settings.clone()).await?,
             settings,
             author,
             run_id: run_id.into(),
@@ -149,7 +152,7 @@ impl WorkProjection {
             cards: HashMap::new(),
             last: None,
             continuing: false,
-        }
+        })
     }
 
     /// Continues a run an earlier drive already projected: every event the log holds for it now
@@ -402,7 +405,9 @@ mod tests {
         let dirs = hylla_config::resolve_data_dirs(&cascade, None).expect("data dirs");
         let work = WorkGraph::open(&dirs, &cascade).await.expect("open work");
         let mut projection =
-            WorkProjection::new(work, settings, Author::new("t").expect("author"), "r1");
+            WorkProjection::new(work, settings, Author::new("t").expect("author"), "r1")
+                .await
+                .expect("associate projection settings");
 
         for attempt in 0..2 {
             let err = projection

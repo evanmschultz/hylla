@@ -130,9 +130,35 @@ pub enum CardAnswerError {
         /// The setting, by the name the Settings window gives it.
         setting: String,
     },
+    /// A yes came after the end of the time the request asked for. Nothing was
+    /// applied, and the session that asked gets the same words as its answer.
+    #[error("{}", hylla_settings::TIMED_ASK_ENDED)]
+    TimedAskEnded,
     /// `settings.db` refused or failed the decision; nothing was applied.
     #[error("the decision could not be recorded, so nothing was applied: {0}")]
     Decision(String),
+    /// A Deny's reason is longer than the declared body limit
+    /// (`work.limits.body_max_chars`), the one an agent's request reason
+    /// meets. Refused before anything is recorded: the answer always goes
+    /// whole, so no other bound holds it.
+    #[error(
+        "Your reason is {chars} characters long, and the most it can hold is {max}. Nothing was \
+         decided. Make it shorter, then press Deny again."
+    )]
+    DenyReasonTooLong {
+        /// The reason's length, in characters, once trimmed.
+        chars: usize,
+        /// The declared limit.
+        max: usize,
+    },
+    /// A Deny's reason is, once trimmed, the very words a refused late yes
+    /// records. Refused before anything is recorded: such a denial would read
+    /// as a late yes to the asker and on the card.
+    #[error(
+        "Hylla uses these exact words when an approval comes too late. Please write your reason \
+         in other words."
+    )]
+    DenyReasonReserved,
     /// What an approved setting needs could not be made ready, so nothing
     /// was applied and the request stays open.
     #[error(
@@ -174,6 +200,8 @@ pub struct CardAnswerRunner {
     catching_up: SingleFlight,
     /// Why the last try to make meaning search's index failed, if it did.
     meaning_index: MeaningIndex,
+    /// Why a catch-up's push failed, until a decision's outcome carries it.
+    decision_push_failed: DecisionPushFailed,
 }
 
 /// Where meaning search stands while its index is not made yet.
@@ -203,6 +231,8 @@ struct SingleFlight {
 
 #[derive(Default)]
 struct Flight {
+    /// The owning host has drained requests and accepts no more catch-up work.
+    closing: bool,
     /// A run is under way, or about to check for another.
     running: bool,
     /// Asked for while running: one more run follows.
@@ -224,6 +254,9 @@ impl SingleFlight {
     {
         {
             let mut flight = Self::flight(&self.state);
+            if flight.closing {
+                return;
+            }
             if flight.running {
                 flight.again = true;
                 return;
@@ -299,6 +332,28 @@ impl MeaningIndex {
     }
 }
 
+/// Why a catch-up's push for a decision failed, kept for the next decision's
+/// outcome: the call that made the decision has returned by then, so that is the
+/// first reply that can carry it.
+#[derive(Clone, Default)]
+struct DecisionPushFailed(Arc<Mutex<Option<String>>>);
+
+impl DecisionPushFailed {
+    fn slot(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn keep(&self, reason: String) {
+        *self.slot() = Some(reason);
+    }
+
+    fn take(&self) -> Option<String> {
+        self.slot().take()
+    }
+}
+
 /// Why one catch-up pass stopped short.
 enum CatchUp {
     /// `work.db` was held by another writer: try again.
@@ -329,14 +384,26 @@ async fn catch_up_once(
     developer: &Author,
     cascade: &Cascade,
     index: &MeaningIndex,
+    push_failed: &DecisionPushFailed,
 ) -> Result<(), CatchUp> {
     let mut failed = false;
     match hylla_work::settings_request::finish_decided(work, settings, developer).await {
-        Ok(done) if !done.is_empty() => tracing::info!(
-            answered = done.len(),
-            "settings decisions caught up on the board"
-        ),
-        Ok(_) => {}
+        Ok(done) => {
+            if !done.answered.is_empty() {
+                tracing::info!(
+                    answered = done.answered.len(),
+                    "settings decisions caught up on the board"
+                );
+            }
+            if let Some(reason) = done.queue_push_failed {
+                tracing::error!(
+                    %reason,
+                    "a settings decision's answer landed but what it released was not pushed; \
+                     each agent it held is handed its work by its next event"
+                );
+                push_failed.keep(reason);
+            }
+        }
         Err(e) if e.is_lock_contention() => return Err(CatchUp::Held(Box::new(e))),
         Err(e) => {
             leg_failed("answers", &e);
@@ -375,6 +442,19 @@ fn panic_words(panic: &(dyn std::any::Any + Send)) -> &str {
 }
 
 impl CardAnswerRunner {
+    /// Joins this runner's independent board consumer at its owning host's shutdown boundary.
+    /// A request or a cloned runner ending must not call this while the host still serves writes.
+    ///
+    /// # Errors
+    /// Returns a worker, publication or ownership-release failure.
+    pub async fn stop_board_write_embeddings(
+        &self,
+    ) -> Result<(), hylla_work::BoardWriteEmbedFailure> {
+        SingleFlight::flight(&self.catching_up.state).closing = true;
+        self.caught_up().await;
+        self.work.stop_board_write_embeddings().await
+    }
+
     /// Opens `work.db` where `dirs` puts it, the file the resumed run's projection opens, so the
     /// answer and the run's board rows share one graph. `developer` authors every answer and the
     /// rows the resumed run projects; `gate` is the host's own binary, which every spawned agent's
@@ -397,7 +477,9 @@ impl CardAnswerRunner {
     ) -> Result<Self, WorkError> {
         let work = WorkGraph::open(&dirs, &cascade)
             .await?
-            .with_author_ids(settings.clone());
+            .with_author_ids(settings.clone())
+            .await?
+            .with_board_write_embeddings(settings.clone(), cascade.clone())?;
         // Not a refusal to open: a host that is never answered needs neither declaration.
         let undeclared = hylla_config::resolve_workflow_run_bounds(&cascade)
             .err()
@@ -419,6 +501,7 @@ impl CardAnswerRunner {
             undeclared,
             catching_up: SingleFlight::default(),
             meaning_index: MeaningIndex::default(),
+            decision_push_failed: DecisionPushFailed::default(),
         };
         runner.catch_up();
         Ok(runner)
@@ -444,17 +527,28 @@ impl CardAnswerRunner {
         let developer = self.developer.clone();
         let cascade = Arc::new(self.cascade.clone());
         let index = self.meaning_index.clone();
+        let push_failed = self.decision_push_failed.clone();
         self.catching_up.request(move || {
-            let (work, settings, developer, cascade, index) = (
+            let (work, settings, developer, cascade, index, push_failed) = (
                 Arc::clone(&work),
                 settings.clone(),
                 developer.clone(),
                 Arc::clone(&cascade),
                 index.clone(),
+                push_failed.clone(),
             );
             async move {
                 loop {
-                    match catch_up_once(&work, &settings, &developer, &cascade, &index).await {
+                    match catch_up_once(
+                        &work,
+                        &settings,
+                        &developer,
+                        &cascade,
+                        &index,
+                        &push_failed,
+                    )
+                    .await
+                    {
                         Ok(()) => return,
                         Err(CatchUp::Held(e)) => {
                             tracing::warn!(
@@ -610,7 +704,10 @@ impl CardAnswerRunner {
     ///
     /// # Errors
     /// [`CardAnswerError::NotASettingsRequest`],
-    /// [`CardAnswerError::SettingsChanged`], [`CardAnswerError::Decision`],
+    /// [`CardAnswerError::SettingsChanged`],
+    /// [`CardAnswerError::TimedAskEnded`], [`CardAnswerError::Decision`],
+    /// [`CardAnswerError::DenyReasonTooLong`] or
+    /// [`CardAnswerError::DenyReasonReserved`] before anything is recorded,
     /// or as [`answer`](Self::answer).
     pub async fn decide(
         &self,
@@ -641,6 +738,13 @@ impl CardAnswerRunner {
         if question.settings_approval.is_none() {
             return Err(CardAnswerError::NotASettingsRequest);
         }
+        let comment = Some(text.trim().to_owned()).filter(|t| !t.is_empty());
+        if let (CardDecision::Deny, Some(reason)) = (decision, &comment) {
+            if reason == hylla_settings::TIMED_ASK_ENDED {
+                return Err(CardAnswerError::DenyReasonReserved);
+            }
+            self.reason_within_limit(reason)?;
+        }
         let to = match to {
             Some(to) => to,
             None => {
@@ -665,7 +769,6 @@ impl CardAnswerRunner {
         if decision == CardDecision::Approve {
             self.ready_for_approval(&question).await?;
         }
-        let comment = Some(text.trim().to_owned()).filter(|t| !t.is_empty());
         let decision = match decision {
             CardDecision::Approve => SettingsDecision::Approve,
             CardDecision::Deny => SettingsDecision::Deny { comment },
@@ -692,6 +795,7 @@ impl CardAnswerRunner {
                 SettingsError::ChangeStale { setting } => {
                     CardAnswerError::SettingsChanged { setting }
                 }
+                SettingsError::TimedAskEnded => CardAnswerError::TimedAskEnded,
                 SettingsError::RequestDecided { .. } => CardAnswerError::AlreadyAnswered {
                     question_id: question_id.to_owned(),
                 },
@@ -710,12 +814,52 @@ impl CardAnswerRunner {
                 question_id: question_id.to_owned(),
             });
         }
+        // The catch-up writes this decision's answer and pushes what it released
+        // after this call returns, so this reply can only say what an earlier
+        // decision's push did.
         Ok(CardAnswerOutcome {
+            embedding: None,
             answer_id: recorded.answer_id.as_str().to_owned(),
             run_id: None,
             step_key: None,
             run_status: None,
+            queue_push_failed: self
+                .decision_push_failed
+                .take()
+                .map(|reason| format!("an earlier decision's push failed: {reason}")),
         })
+    }
+
+    /// Refuses a Deny `reason` longer than the declared body limit, read from
+    /// the host's cascade as the serve reads it for an agent's request reason,
+    /// so both sides of one request meet one declared limit.
+    ///
+    /// # Errors
+    /// [`CardAnswerError::DenyReasonTooLong`]; [`CardAnswerError::Work`]
+    /// when the `work.limits` declaration is missing or invalid.
+    fn reason_within_limit(&self, reason: &str) -> Result<(), CardAnswerError> {
+        let limits = hylla_work::WorkLimits::resolve(&self.cascade)?;
+        match limits.check_body("reason", reason) {
+            Ok(()) => Ok(()),
+            Err(WorkError::TooLong { chars, max, .. }) => {
+                Err(CardAnswerError::DenyReasonTooLong { chars, max })
+            }
+            Err(other) => Err(other.into()),
+        }
+    }
+
+    /// Hands over what the person's landed answer released, saying why not
+    /// rather than failing an answer that stands.
+    async fn push_answered(&self, question: &hylla_model::NodeId) -> Option<String> {
+        let failed = hylla_work::Board::new(&self.work, &self.settings)
+            .release(question, &self.developer)
+            .await
+            .err()
+            .map(|e| e.to_string());
+        if let Some(reason) = &failed {
+            tracing::error!(%question, %reason, "an answer's queue push failed");
+        }
+        failed
     }
 
     /// Checks, before an approval applies the request on `question`, that
@@ -753,7 +897,12 @@ impl CardAnswerRunner {
         else {
             return Ok(());
         };
-        hylla_work::check_board_search(&self.work, Some(&self.cascade), &board)
+        let current = self
+            .settings
+            .current_cascade(&self.cascade)
+            .await
+            .map_err(|e| not_ready(e.to_string()))?;
+        hylla_work::check_board_search(&self.work, Some(&current), &board)
             .await
             .map_err(|e| not_ready(e.to_string()))
     }
@@ -883,11 +1032,14 @@ impl CardAnswerRunner {
                 .await?;
             }
             self.attach_all(&answer, files).await?;
+            let queue_push_failed = self.push_answered(&question.id).await;
             return Ok(CardAnswerOutcome {
+                embedding: crate::card_write::write_embedding_status(&self.work, &answer).await,
                 answer_id: answer.id.as_str().to_owned(),
                 run_id: None,
                 step_key: None,
                 run_status: None,
+                queue_push_failed,
             });
         }
         let (run_id, step_key) = card_run_step(&self.work, &card.id).await?;
@@ -897,6 +1049,7 @@ impl CardAnswerRunner {
             return Err(CardAnswerError::Config(undeclared.clone()));
         }
 
+        let asked = question.id;
         // Keyed by the gate it settles: a gate takes one answer, so a racing second one collides.
         let answer = match self
             .work
@@ -908,7 +1061,7 @@ impl CardAnswerRunner {
                     body: text.to_owned(),
                     to,
                 },
-                &[(WorkEdgeKind::Answers, question.id)],
+                &[(WorkEdgeKind::Answers, asked.clone())],
             )
             .await
         {
@@ -923,6 +1076,7 @@ impl CardAnswerRunner {
             Err(other) => return Err(other.into()),
         };
         self.attach_all(&answer, files).await?;
+        let queue_push_failed = self.push_answered(&asked).await;
 
         let report = resume_as_developer(
             &self.host,
@@ -933,10 +1087,12 @@ impl CardAnswerRunner {
         .await
         .map_err(|e| CardAnswerError::Resume(Box::new(e)))?;
         Ok(CardAnswerOutcome {
+            embedding: crate::card_write::write_embedding_status(&self.work, &answer).await,
             answer_id: answer.id.as_str().to_owned(),
             run_id: Some(run_id),
             step_key: Some(step_key),
             run_status: Some(run_status_wire(report.status).to_owned()),
+            queue_push_failed,
         })
     }
 
@@ -1094,6 +1250,44 @@ mod tests {
             "an ask after the runs end starts one"
         );
         assert_eq!(runs.most.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn closing_catch_up_finishes_the_owed_pass_before_consumer_shutdown() {
+        let flight = SingleFlight::default();
+        let release = Arc::new(tokio::sync::Semaphore::new(0));
+        let completed = Arc::new(AtomicUsize::new(0));
+        let job = || {
+            let release = release.clone();
+            let completed = completed.clone();
+            move || {
+                let release = release.clone();
+                let completed = completed.clone();
+                async move {
+                    release.acquire().await.expect("release pass").forget();
+                    completed.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        };
+        flight.request(job());
+        flight.request(job());
+        SingleFlight::flight(&flight.state).closing = true;
+        flight.request(job());
+        let joined = flight.idle();
+        tokio::pin!(joined);
+        assert!(futures::poll!(&mut joined).is_pending());
+        release.add_permits(2);
+        joined.await;
+        assert_eq!(
+            completed.load(Ordering::SeqCst),
+            2,
+            "both admitted passes finish"
+        );
+        flight.request(job());
+        assert!(
+            !flight.running(),
+            "closed admission never restarts the producer"
+        );
     }
 
     /// A run that panics still ends the flight, so the next ask runs.

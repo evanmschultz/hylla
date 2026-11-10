@@ -10,6 +10,8 @@
 //! [`app_json`] writes and a test holds equal to it.
 
 use serde::Serialize;
+use time::format_description::well_known::Rfc3339;
+use time::{OffsetDateTime, UtcOffset};
 
 use crate::change_set::ShownChange;
 
@@ -29,6 +31,10 @@ pub enum ValueWords {
     ModelSlot,
     /// A time in milliseconds: "1 second", "250 milliseconds".
     Millis,
+    /// How a board item goes out: "Whole text" or "First line only".
+    ChannelForm,
+    /// A moment: "2026-11-01 12:30:00 UTC".
+    Moment,
 }
 
 /// One field of one setting as the Settings window names it.
@@ -105,6 +111,25 @@ pub const SETTING_LABELS: &[SettingLabel] = &[
         }],
     },
     SettingLabel {
+        key: crate::BOARD_DELIVERY_KEY,
+        name: "Board delivery",
+        tab: BOARD,
+        fields: &[
+            FieldLabel {
+                id: "boardDeliveryStates",
+                field: "value.skip_states",
+                name: "Skip card states",
+                value: ValueWords::Plain,
+            },
+            FieldLabel {
+                id: "boardDeliveryColumns",
+                field: "value.skip_columns",
+                name: "Skip columns",
+                value: ValueWords::Plain,
+            },
+        ],
+    },
+    SettingLabel {
         key: crate::BOARD_SESSIONS_KEY,
         name: "Sessions listed for",
         tab: BOARD,
@@ -156,24 +181,80 @@ pub const SETTING_LABELS: &[SettingLabel] = &[
 
 /// Settings no Settings window row shows, each with its name and its fields'
 /// names: a request names them in these words and gives no place for them.
-pub const UNSHOWN_SETTING_LABELS: &[(&str, &str, &[FieldLabel])] = &[(
-    crate::BOARD_SYNC_KEY,
-    "Board updates",
-    &[
-        FieldLabel {
-            id: "boardSyncCheckEvery",
-            field: "value.mark_poll_ms",
-            name: "How often an open board checks for changes",
-            value: ValueWords::Millis,
-        },
-        FieldLabel {
-            id: "boardSyncArchivedPage",
-            field: "value.archived_page_bytes",
-            name: "Size of each page of archived cards",
-            value: ValueWords::Bytes,
-        },
-    ],
-)];
+pub const UNSHOWN_SETTING_LABELS: &[(&str, &str, &[FieldLabel])] = &[
+    (
+        crate::BOARD_SYNC_KEY,
+        "Board updates",
+        &[
+            FieldLabel {
+                id: "boardSyncCheckEvery",
+                field: "value.mark_poll_ms",
+                name: "How often an open board checks for changes",
+                value: ValueWords::Millis,
+            },
+            FieldLabel {
+                id: "boardSyncArchivedPage",
+                field: "value.archived_page_bytes",
+                name: "Size of each page of archived cards",
+                value: ValueWords::Bytes,
+            },
+        ],
+    ),
+    (
+        crate::BOARD_QUEUE_KEY,
+        "Work queue",
+        &[
+            FieldLabel {
+                id: "boardQueueStates",
+                field: "value.states",
+                name: "Work states and meanings",
+                value: ValueWords::Plain,
+            },
+            FieldLabel {
+                id: "boardQueueEligibleColumns",
+                field: "value.eligible_columns",
+                name: "Columns ready for work",
+                value: ValueWords::Plain,
+            },
+            FieldLabel {
+                id: "boardQueueReleasedColumns",
+                field: "value.released_columns",
+                name: "Columns that release waiting work",
+                value: ValueWords::Plain,
+            },
+            FieldLabel {
+                id: "boardQueueQuietSeconds",
+                field: "value.quiet_seconds",
+                name: "Seconds before an owner counts as quiet",
+                value: ValueWords::Plain,
+            },
+            FieldLabel {
+                id: "boardQueueOwedCheckSeconds",
+                field: "value.owed_check_seconds",
+                name: "Seconds between a session's checks for owed work",
+                value: ValueWords::Plain,
+            },
+            FieldLabel {
+                id: "boardQueueTriggers",
+                field: "value.triggers",
+                name: "Events that hand out work",
+                value: ValueWords::Plain,
+            },
+            FieldLabel {
+                id: "boardQueueWritesAs",
+                field: "value.writes_as",
+                name: "Name used to hand over work",
+                value: ValueWords::Plain,
+            },
+            FieldLabel {
+                id: "boardQueueHoldsBy",
+                field: "value.holds_by",
+                name: "Name that sets and lifts holds",
+                value: ValueWords::Plain,
+            },
+        ],
+    ),
+];
 
 /// Stored tables whose rows the Settings window lists on one tab.
 const TABLE_TABS: &[(&str, SettingsTab)] = &[
@@ -284,6 +365,52 @@ const MODEL_SLOT_EXAMPLES: &[&str] = &[
     "_lead",
     "x2",
 ];
+
+/// Each field of a `board.channel_shape` row, named inside a sentence that
+/// already names the row. No Settings window row shows them yet, so these claim
+/// no place; a request still reads in words, never as a stored path.
+const BOARD_CHANNEL_SHAPE_FIELDS: &[FieldLabel] = &[
+    FieldLabel {
+        id: "boardChannelBaseForm",
+        field: "value.base.mode",
+        name: "usual form",
+        value: ValueWords::ChannelForm,
+    },
+    FieldLabel {
+        id: "boardChannelBaseChars",
+        field: "value.base.preview_chars",
+        name: "usual first line length",
+        value: ValueWords::Plain,
+    },
+    FieldLabel {
+        id: "boardChannelTimedForm",
+        field: "value.timed.mode",
+        name: "form for now",
+        value: ValueWords::ChannelForm,
+    },
+    FieldLabel {
+        id: "boardChannelTimedChars",
+        field: "value.timed.preview_chars",
+        name: "first line length for now",
+        value: ValueWords::Plain,
+    },
+    FieldLabel {
+        id: "boardChannelTimedUntil",
+        field: "value.timed.until",
+        name: "for now ends",
+        value: ValueWords::Moment,
+    },
+];
+
+/// The name of a `board.channel_shape` row, the default's or one session's;
+/// `None` for any other key.
+fn board_channel_shape_words(key: &str) -> Option<String> {
+    if key == crate::BOARD_CHANNEL_SHAPE_KEY {
+        return Some("How board items reach sessions".to_owned());
+    }
+    key.strip_prefix(crate::BOARD_CHANNEL_SHAPE_KEY_PREFIX)
+        .map(|name| format!("How board items reach {name}"))
+}
 
 /// The `settings` keys one row is, the words that name it, and its tab.
 const KEY_FAMILIES: &[(&str, &str, SettingsTab)] =
@@ -404,7 +531,7 @@ pub fn millis_words(ms: u64) -> String {
     }
 }
 
-fn value_words(form: ValueWords, raw: &str) -> String {
+pub(crate) fn value_words(form: ValueWords, raw: &str) -> String {
     match form {
         ValueWords::Millis => raw.parse().map_or_else(|_| raw.to_owned(), millis_words),
         ValueWords::Plain => raw.to_owned(),
@@ -416,6 +543,30 @@ fn value_words(form: ValueWords, raw: &str) -> String {
             other => other.to_owned(),
         },
         ValueWords::ModelSlot => model_slot_words(raw),
+        ValueWords::ChannelForm => match raw {
+            "full" => "Whole text".to_owned(),
+            "preview" => "First line only".to_owned(),
+            other => other.to_owned(),
+        },
+        // A time UTC cannot hold shows as stored, like any other unreadable one:
+        // this text reaches the person deciding, so it must never panic.
+        ValueWords::Moment => OffsetDateTime::parse(raw, &Rfc3339)
+            .ok()
+            .and_then(|moment| moment.checked_to_offset(UtcOffset::UTC))
+            .map_or_else(
+                || raw.to_owned(),
+                |utc| {
+                    format!(
+                        "{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
+                        utc.year(),
+                        u8::from(utc.month()),
+                        utc.day(),
+                        utc.hour(),
+                        utc.minute(),
+                        utc.second()
+                    )
+                },
+            ),
     }
 }
 
@@ -436,6 +587,9 @@ pub fn setting_words(setting: &str) -> (String, Option<SettingsTab>) {
         }
         if let Some((_, name, _)) = UNSHOWN_SETTING_LABELS.iter().find(|(k, _, _)| *k == key) {
             return ((*name).to_owned(), None);
+        }
+        if let Some(words) = board_channel_shape_words(key) {
+            return (words, None);
         }
         return (plain(key), None);
     }
@@ -508,6 +662,25 @@ impl ShownChange {
                 name: model_slot_field_words(&model_slot_words(slot), field),
                 tab: Some(MODELS.id),
                 place: Some(place(MODELS)),
+                from: read(&self.from),
+                to: read(&self.to),
+            };
+        }
+        let channel_shape = (table == "settings")
+            .then(|| board_channel_shape_words(key))
+            .flatten()
+            .and_then(|row| {
+                BOARD_CHANNEL_SHAPE_FIELDS
+                    .iter()
+                    .find(|f| f.field == self.field)
+                    .map(|f| (row, f))
+            });
+        if let Some((row, field)) = channel_shape {
+            let read = |v: &Option<String>| v.as_deref().map(|v| value_words(field.value, v));
+            return ChangeWords {
+                name: format!("{row} · {}", field.name),
+                tab: None,
+                place: None,
                 from: read(&self.from),
                 to: read(&self.to),
             };
@@ -879,6 +1052,117 @@ mod tests {
             for stored in ["mark", "poll", "ms", "archived page bytes", "_"] {
                 assert!(!words.name.contains(stored), "{words:?}");
             }
+        }
+    }
+
+    /// A request for a channel shape reads in words on the card, the phone's
+    /// question and a stale refusal alike, and claims no window row yet.
+    #[test]
+    fn a_channel_shape_change_reads_in_words_and_claims_no_place() {
+        assert_eq!(
+            setting_words("settings · board.channel_shape"),
+            ("How board items reach sessions".to_owned(), None)
+        );
+        assert_eq!(
+            setting_words("settings · board.channel_shape.orch"),
+            ("How board items reach orch".to_owned(), None)
+        );
+        let form = change(
+            "settings · board.channel_shape.orch",
+            "value.timed.mode",
+            None,
+            Some("preview"),
+        );
+        assert_eq!(
+            form,
+            ChangeWords {
+                name: "How board items reach orch · form for now".to_owned(),
+                tab: None,
+                place: None,
+                from: None,
+                to: Some("First line only".to_owned()),
+            }
+        );
+        let until = change(
+            "settings · board.channel_shape.orch",
+            "value.timed.until",
+            None,
+            Some("2026-11-01T14:30:05+01:00"),
+        );
+        assert_eq!(until.to.as_deref(), Some("2026-11-01 13:30:05 UTC"));
+        let base = change(
+            "settings · board.channel_shape",
+            "value.base.mode",
+            Some("preview"),
+            Some("full"),
+        );
+        assert_eq!(base.name, "How board items reach sessions · usual form");
+        assert_eq!(base.from.as_deref(), Some("First line only"));
+        assert_eq!(base.to.as_deref(), Some("Whole text"));
+        for field in BOARD_CHANNEL_SHAPE_FIELDS {
+            let words = change(
+                "settings · board.channel_shape.orch",
+                field.field,
+                None,
+                Some("5"),
+            );
+            assert!(
+                !words.name.contains("value.") && !words.name.contains('_'),
+                "{words:?}"
+            );
+            assert_eq!(words.place, None, "{words:?}");
+        }
+    }
+
+    /// An end UTC cannot hold is shown as stored, never a panic, so the person
+    /// can still read the request it came in.
+    #[test]
+    fn a_channel_shape_change_reads_in_words_and_a_far_end_stays_as_stored() {
+        const FAR: &str = "9999-12-31T23:59:59-01:00";
+        let until = change(
+            "settings · board.channel_shape.orch",
+            "value.timed.until",
+            None,
+            Some(FAR),
+        );
+        assert_eq!(until.to.as_deref(), Some(FAR));
+    }
+
+    #[test]
+    fn work_queue_reads_in_words_without_a_settings_tab_or_place() {
+        assert_eq!(
+            setting_words("settings · board.queue"),
+            ("Work queue".to_owned(), None)
+        );
+        for (field, name) in [
+            ("value.states", "Work states and meanings"),
+            ("value.eligible_columns", "Columns ready for work"),
+            (
+                "value.released_columns",
+                "Columns that release waiting work",
+            ),
+            (
+                "value.quiet_seconds",
+                "Seconds before an owner counts as quiet",
+            ),
+            (
+                "value.owed_check_seconds",
+                "Seconds between a session's checks for owed work",
+            ),
+            ("value.triggers", "Events that hand out work"),
+            ("value.writes_as", "Name used to hand over work"),
+            ("value.holds_by", "Name that sets and lifts holds"),
+        ] {
+            assert_eq!(
+                change("settings · board.queue", field, Some("old"), Some("new")),
+                ChangeWords {
+                    name: name.to_owned(),
+                    tab: None,
+                    place: None,
+                    from: Some("old".to_owned()),
+                    to: Some("new".to_owned()),
+                }
+            );
         }
     }
 

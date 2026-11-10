@@ -107,6 +107,7 @@ describe("the notices beside a draft, as a card's box says them", () => {
   const state = (over: Partial<BoardDraft>): BoardDraft => ({
     clash: null,
     unsaved: null,
+    tooLong: null,
     gone: false,
     archived: null,
     keepMine: () => {},
@@ -122,6 +123,21 @@ describe("the notices beside a draft, as a card's box says them", () => {
   it("says an unreached board only while the card still keeps drafts", () => {
     render(<DraftConflict draft={state({ unsaved: "the link is down" })} />);
     expect(shown()).toEqual(["draft-unsaved"]);
+  });
+
+  it("says a draft is too long, never that the board could not be reached", () => {
+    render(
+      <DraftConflict
+        draft={state({
+          unsaved: "the link is down",
+          tooLong: { chars: 51, max: 50 },
+        })}
+      />,
+    );
+    expect(shown()).toEqual(["draft-too-long"]);
+    expect(screen.getByTestId("draft-too-long").textContent).toBe(
+      "This draft is 51 characters. The most it can hold is 50. It stays on this device until it is short enough.",
+    );
   });
 
   for (const [why, over] of [
@@ -262,6 +278,30 @@ describe("a comment draft on the board (DL-738)", () => {
       expect(screen.queryByText(/Saved on this device/)).toBeNull(),
     );
   });
+
+  it("says a draft over the limit is too long, keeps it here, and saves it once it is short enough", async () => {
+    const { board, d } = setUp();
+    board.max = 10;
+    render(<Box client={d.client} />);
+    await waitFor(() => expect(d.calls("hylla_draft_get")).toHaveLength(1));
+    fireEvent.change(box(), { target: { value: "Eleven char" } });
+    const notice = await screen.findByTestId("draft-too-long");
+    expect(notice.textContent).toBe(
+      "This draft is 11 characters. The most it can hold is 10. It stays on this device until it is short enough.",
+    );
+    // The board answered: nothing says it could not be reached.
+    expect(screen.queryByText(/Saved on this device/)).toBeNull();
+    expect(board.read(TARGET)).toBeUndefined();
+    expect(typed()).toBe("Eleven char");
+    // The same words are not tried again, past the retry an unreached
+    // board gets.
+    const tries = d.calls("hylla_draft_save").length;
+    await act(() => new Promise((r) => setTimeout(r, 3500)));
+    expect(d.calls("hylla_draft_save")).toHaveLength(tries);
+    fireEvent.change(box(), { target: { value: "Ten chars!" } });
+    await waitFor(() => expect(board.read(TARGET)?.text).toBe("Ten chars!"));
+    expect(screen.queryByTestId("draft-too-long")).toBeNull();
+  }, 10_000);
 
   it("removes the board's draft once the text is sent", async () => {
     const { board, d } = setUp();

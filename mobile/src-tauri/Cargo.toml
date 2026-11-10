@@ -21,10 +21,10 @@ name = "hylla_mobile_lib"
 crate-type = ["staticlib", "rlib"]
 
 [build-dependencies]
-tauri-build = { version = "=2.7.0", features = [] }
+tauri-build = { version = "=2.7.4", features = [] }
 
 [dependencies]
-tauri = { version = "=2.12.0", features = [] }
+tauri = { version = "=2.12.5", features = [] }
 # The webview only deletes the pairing link an older build stored here.
 tauri-plugin-store = "=2.4.5"
 # External links must open on this device, not on its linked desktop.
@@ -38,8 +38,8 @@ hylla-push = { path = "push" }
 # WHY: the phone's own settings.db runs on stock SQLite (DL-363); bundled so iOS links no system lib.
 # Used today by tests/sqlite_ios.rs alone, which proves on a device target that the compiled-in
 # engine is the one that answers; the same pin and features as the desktop, so both run one SQLite.
-rusqlite = { version = "=0.40.2", features = ["bundled", "functions"] }
-libsqlite3-sys = { version = "=0.38.2" }
+rusqlite = { version = "=0.41.1", features = ["bundled", "functions"] }
+libsqlite3-sys = { version = "=0.39.1" }
 
 [target.'cfg(target_os = "ios")'.dependencies]
 security-framework = "=3.7.0"
@@ -49,7 +49,7 @@ tauri-plugin-barcode-scanner = "=2.4.6"
 tauri-plugin-hylla-markup = { path = "plugins/hylla-markup" }
 
 [dev-dependencies]
-tauri = { version = "=2.12.0", features = ["test"] }
+tauri = { version = "=2.12.5", features = ["test"] }
 # The shared in-process desktop responder the link command tests pair and resume against.
 hylla-remote-link = { path = "../../crates/hylla-remote-link", features = ["test-responder"] }
 

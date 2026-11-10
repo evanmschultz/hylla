@@ -17,6 +17,8 @@ pub mod settings_cmds;
 pub mod settings_groups;
 #[cfg(unix)]
 mod terminal_env;
+#[cfg(test)]
+mod test_dirs;
 pub mod trust;
 #[cfg(unix)]
 pub mod update_now;
@@ -1661,12 +1663,25 @@ fn forget_pairing_page<R: tauri::Runtime>(app: &tauri::AppHandle<R>, label: &str
 /// does, a pairing is in progress: the networks the next pairing offers are
 /// listened on, and only then.
 #[tauri::command]
-async fn remote_pairing_offering(
-    window: tauri::WebviewWindow,
-    host: State<'_, RemoteHost>,
+async fn remote_pairing_offering<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    host: State<'_, RemoteHost<R>>,
     shown: bool,
-) -> Result<(), String> {
-    host.set_offering(window.label(), shown).await
+) -> Result<bool, String> {
+    let changed = host.mark_offering(window.label(), shown);
+    let was_shown = if shown { !changed } else { changed };
+    if changed || shown {
+        if let Err(error) = host.relisten().await {
+            host.mark_offering(window.label(), was_shown);
+            return Err(match host.relisten().await {
+                Ok(()) => format!("{error}; prior pairing-offering state restored"),
+                Err(restore) => format!(
+                    "{error}; prior pairing-offering mark restored, but restoring listeners failed: {restore}"
+                ),
+            });
+        }
+    }
+    Ok(was_shown)
 }
 
 /// Whether a window on screen answers a scan in its place, for the main window's dialog.
@@ -2214,9 +2229,8 @@ fn app_context() -> tauri::Context<tauri::Wry> {
 
 /// `HYLLA_LANE__DEV_URL`: where a dev build loads its front end from.
 ///
-/// A dev build embeds no front end, so one shared build per main commit can serve
-/// every front-end-only lane, each pointing it at its own server: those lanes
-/// compile no Rust (DL-591 item 3). A build that embeds its front end
+/// A dev build embeds no front end, so a shared binary can load each test's own
+/// server without recompiling Rust. A build that embeds its front end
 /// (`custom-protocol`, every shipped one) never reads it.
 const LANE_DEV_URL_KEY: &str = "lane.dev_url";
 
@@ -2264,7 +2278,10 @@ fn show_windowless(text: String) -> ! {
     match built {
         Ok(mut app) => {
             focus::hold_at_launch(&mut app, &identifier);
-            app.run(|app, event| {
+            app.run(move |app, event| {
+                if let tauri::RunEvent::Ready = event {
+                    focus::observe_ready(&identifier);
+                }
                 if let tauri::RunEvent::Exit = event {
                     exit_refused(app);
                 }
@@ -2278,6 +2295,8 @@ fn show_windowless(text: String) -> ! {
 /// Set once a launch is refused inside setup: the window teardown's exit
 /// request then waits for the dialog, and the process ends with status 1.
 static LAUNCH_REFUSED: AtomicBool = AtomicBool::new(false);
+static BOARD_SHUTDOWN_STARTED: AtomicBool = AtomicBool::new(false);
+static BOARD_SHUTDOWN_FINISHED: AtomicBool = AtomicBool::new(false);
 
 /// The runtime drops `AppHandle::exit`'s code and ends with 0, and a Dock or
 /// Cmd-Q quit ends the process from `applicationWillTerminate` without ever
@@ -2614,13 +2633,31 @@ pub fn run() {
             refuse_launch(&format!("Hylla could not start: {e}"), STARTUP_REFUSAL_FILE)
         });
     focus::hold_at_launch(&mut app, &identifier);
-    app.run(|app, event| {
+    app.run(move |app, event| {
+        if let tauri::RunEvent::Ready = event {
+            focus::observe_ready(&identifier);
+        }
         // Servers exit on stdin EOF, but destructors are not guaranteed
         // on process exit; kill explicitly.
         match event {
             tauri::RunEvent::ExitRequested {
                 code: None, api, ..
             } if LAUNCH_REFUSED.load(Ordering::SeqCst) => api.prevent_exit(),
+            tauri::RunEvent::ExitRequested { api, code, .. }
+                if !BOARD_SHUTDOWN_FINISHED.load(Ordering::SeqCst) =>
+            {
+                api.prevent_exit();
+                if !BOARD_SHUTDOWN_STARTED.swap(true, Ordering::SeqCst) {
+                    let app = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        if let Some(state) = app.try_state::<hylla::HyllaState>() {
+                            state.stop_board_write_embeddings().await;
+                        }
+                        BOARD_SHUTDOWN_FINISHED.store(true, Ordering::SeqCst);
+                        app.exit(code.unwrap_or(0));
+                    });
+                }
+            }
             tauri::RunEvent::Exit => {
                 // After the window-state plugin saved what it saw: this
                 // callback runs after every plugin's.
@@ -2849,13 +2886,20 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         settings_cmds::hylla_kanban_board,
         settings_cmds::hylla_kanban_board_mark,
         settings_cmds::hylla_kanban_card,
+        settings_cmds::hylla_card_viewed,
         settings_cmds::hylla_kanban_board_since,
+        settings_cmds::hylla_kanban_board_headers,
+        settings_cmds::hylla_kanban_card_detail,
         settings_cmds::hylla_kanban_archived,
         settings_cmds::hylla_board_sync_settings,
+        settings_cmds::hylla_board_columns,
         settings_cmds::hylla_board_search,
+        settings_cmds::hylla_board_search_offer,
         settings_cmds::hylla_board_search_retry,
         settings_cmds::hylla_board_search_settings_get,
         settings_cmds::hylla_board_search_settings_set,
+        settings_cmds::hylla_board_delivery_settings_get,
+        settings_cmds::hylla_board_delivery_settings_set,
         attachments::hylla_attachment_read,
         attachments::hylla_link_read,
         attachments::hylla_link_probe,
@@ -4062,6 +4106,173 @@ mod phone_link_host_tests {
             .and_then(|l| l.local_addr())
             .expect("a free IPv6 loopback port")
             .port()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn offering_prior_value_is_scoped_to_the_invoking_window_over_ipc() {
+        let _fresh = crate::modules::remote::testing::fresh();
+        let dir = tempfile::tempdir().expect("test data");
+        let app = tauri::test::mock_builder()
+            .invoke_handler(tauri::generate_handler![remote_pairing_offering])
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("app");
+        let db = SettingsDb::open_in_memory().await.expect("settings");
+        let host = Host::declared(db, utf8(dir.path()), app.handle().clone());
+        app.manage(host);
+        let first = tauri::WebviewWindowBuilder::new(&app, "first", Default::default())
+            .build()
+            .expect("first window");
+        let second = tauri::WebviewWindowBuilder::new(&app, "second", Default::default())
+            .build()
+            .expect("second window");
+        let ask = |window, shown| {
+            tauri::test::get_ipc_response(
+                window,
+                tauri::webview::InvokeRequest {
+                    cmd: "remote_pairing_offering".to_owned(),
+                    callback: tauri::ipc::CallbackFn(0),
+                    error: tauri::ipc::CallbackFn(1),
+                    url: "tauri://localhost".parse().expect("app origin"),
+                    body: tauri::ipc::InvokeBody::Json(serde_json::json!({"shown": shown})),
+                    headers: Default::default(),
+                    invoke_key: tauri::test::INVOKE_KEY.to_owned(),
+                },
+            )
+            .expect("IPC answer")
+            .deserialize::<bool>()
+            .expect("prior boolean")
+        };
+        assert!(!ask(&first, true));
+        assert!(
+            !ask(&second, true),
+            "another window's mark is not this window's prior"
+        );
+        assert!(ask(&first, false));
+        assert!(ask(&second, false));
+        assert!(!ask(&first, false));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn last_window_hiding_over_ipc_closes_its_offering_only_listener() {
+        let _fresh = crate::modules::remote::testing::fresh();
+        let dir = tempfile::tempdir().expect("test data");
+        let port = free_port();
+        let addr = format!("127.0.0.1:{port}").parse().expect("loopback");
+        let app = tauri::test::mock_builder()
+            .invoke_handler(tauri::generate_handler![remote_pairing_offering])
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("app");
+        let db = SettingsDb::open_in_memory().await.expect("settings");
+        db.phone_link_set(&link(true, port, 3600))
+            .await
+            .expect("declaration");
+        db.seed_default_phone_link_routes().await.expect("routes");
+        let host = Host::declared(db, utf8(dir.path()), app.handle().clone());
+        host.start().await.expect("host starts");
+        assert!(!host.offering_now());
+        assert!(host
+            .server
+            .lock()
+            .await
+            .server
+            .as_ref()
+            .expect("server")
+            .enrolled_device_ids()
+            .is_empty());
+        app.manage(host);
+        let window = tauri::WebviewWindowBuilder::new(&app, "offering-only", Default::default())
+            .build()
+            .expect("window");
+        let ask = |shown| {
+            tauri::test::get_ipc_response(
+                &window,
+                tauri::webview::InvokeRequest {
+                    cmd: "remote_pairing_offering".to_owned(),
+                    callback: tauri::ipc::CallbackFn(0),
+                    error: tauri::ipc::CallbackFn(1),
+                    url: "tauri://localhost".parse().expect("origin"),
+                    body: tauri::ipc::InvokeBody::Json(serde_json::json!({"shown": shown})),
+                    headers: Default::default(),
+                    invoke_key: tauri::test::INVOKE_KEY.to_owned(),
+                },
+            )
+            .expect("IPC answer")
+            .deserialize::<bool>()
+            .expect("prior state")
+        };
+        assert!(
+            settles_at(addr, false).await,
+            "unused endpoint must start closed"
+        );
+        assert!(!ask(true));
+        assert!(
+            settles_at(addr, true).await,
+            "shown code must open its listener"
+        );
+        assert!(ask(false));
+        assert!(
+            settles_at(addr, false).await,
+            "last hidden code left its offering-only listener reachable"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn repeated_show_over_ipc_retries_an_inherited_offering_listener() {
+        let _fresh = crate::modules::remote::testing::fresh();
+        let dir = tempfile::tempdir().expect("test data");
+        let occupied = std::net::TcpListener::bind("127.0.0.1:0").expect("occupied port");
+        let addr = occupied.local_addr().expect("address");
+        let app = tauri::test::mock_builder()
+            .invoke_handler(tauri::generate_handler![remote_pairing_offering])
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("app");
+        let db = SettingsDb::open_in_memory().await.expect("settings");
+        db.phone_link_set(&link(true, addr.port(), 3600))
+            .await
+            .expect("declaration");
+        db.seed_default_phone_link_routes().await.expect("routes");
+        let host = Host::declared(db, utf8(dir.path()), app.handle().clone());
+        host.start().await.expect("unused host starts");
+        // Fixture setup: an inherited shown mark can need its listener retried.
+        assert!(host.mark_offering("inherited", true));
+        app.manage(host);
+        let window = tauri::WebviewWindowBuilder::new(&app, "inherited", Default::default())
+            .build()
+            .expect("window");
+        let ask = || {
+            tauri::test::get_ipc_response(
+                &window,
+                tauri::webview::InvokeRequest {
+                    cmd: "remote_pairing_offering".to_owned(),
+                    callback: tauri::ipc::CallbackFn(0),
+                    error: tauri::ipc::CallbackFn(1),
+                    url: "tauri://localhost".parse().expect("origin"),
+                    body: tauri::ipc::InvokeBody::Json(serde_json::json!({"shown": true})),
+                    headers: Default::default(),
+                    invoke_key: tauri::test::INVOKE_KEY.to_owned(),
+                },
+            )
+        };
+        let rejected = app.state::<Host>().relisten().await;
+        assert!(rejected.is_err(), "occupied offering listener must reject");
+        assert!(
+            app.state::<Host>().offering_now(),
+            "inherited mark must survive rejection"
+        );
+        drop(occupied);
+        assert!(
+            settles_at(addr, false).await,
+            "external socket must be released"
+        );
+        let prior = ask()
+            .expect("repeated show succeeds")
+            .deserialize::<bool>()
+            .expect("prior");
+        assert!(prior);
+        assert!(
+            settles_at(addr, true).await,
+            "repeated show did not retry the inherited offering listener"
+        );
     }
 
     fn routed_app() -> tauri::AppHandle<tauri::test::MockRuntime> {

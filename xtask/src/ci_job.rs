@@ -272,7 +272,7 @@ pub const JOBS: &[Job] = &[
         ],
     },
     Job {
-        name: "frontend-unit",
+        name: FRONTEND_UNIT,
         workflow: CI_WORKFLOW,
         host: Host::Any,
         hosted: Hosted::EntryPoint,
@@ -296,7 +296,7 @@ pub const JOBS: &[Job] = &[
             Tool {
                 what: "python3",
                 probe: Probe::OnPath(&["python3"]),
-                hint: "install Python 3; the lanes declare and pair suites run on it",
+                hint: "install Python 3; the hook guard suites run on it",
             },
         ],
     },
@@ -320,7 +320,7 @@ pub const JOBS: &[Job] = &[
         ],
     },
     Job {
-        name: "test",
+        name: TEST,
         workflow: CI_WORKFLOW,
         host: Host::Any,
         hosted: Hosted::EntryPoint,
@@ -514,14 +514,19 @@ enum E2eScope {
 /// gate's `GATE_HEAVY=e2e` want: there the run has no job time limit to fit.
 pub const E2E_SHARD_ENV: &str = "XTASK_CI_E2E_SHARD";
 
-/// The shard [`E2E_SHARD_ENV`]'s value names: `Ok(None)` runs unsharded. A value that is not
+/// The shard [`E2E_SHARD_ENV`]'s value names: `Ok(None)` runs unsharded.
+fn e2e_shard(value: Option<&str>) -> std::result::Result<Option<(u32, u32)>, String> {
+    shard_value(E2E_SHARD_ENV, value)
+}
+
+/// The shard a sharded job's variable `var` names: `Ok(None)` runs unsharded. A value that is not
 /// `<index>/<total>` with `1 <= index <= total` is an error, never the whole run: a typo running
 /// every test on every shard would blow each shard's time limit and say nothing about why.
-fn e2e_shard(value: Option<&str>) -> std::result::Result<Option<(u32, u32)>, String> {
+fn shard_value(var: &str, value: Option<&str>) -> std::result::Result<Option<(u32, u32)>, String> {
     let Some(v) = value.map(str::trim).filter(|v| !v.is_empty()) else {
         return Ok(None);
     };
-    let bad = || format!("{E2E_SHARD_ENV}={v:?} is not `<index>/<total>` with 1 <= index <= total");
+    let bad = || format!("{var}={v:?} is not `<index>/<total>` with 1 <= index <= total");
     let (i, n) = v.split_once('/').ok_or_else(bad)?;
     let (i, n): (u32, u32) = (i.parse().map_err(|_| bad())?, n.parse().map_err(|_| bad())?);
     if i == 0 || i > n {
@@ -536,6 +541,99 @@ fn e2e_shard_refused(_: &Path) -> Result<()> {
         Err(why) => bail!("{why}"),
         Ok(_) => bail!("{E2E_SHARD_ENV} changed while the job ran"),
     }
+}
+
+/// The test job's entry point.
+pub const TEST: &str = "test";
+
+/// How many hosted jobs the test tier's run is split across. Unsplit, the workspace's nextest run
+/// on a 4-core hosted runner passed `.config/nextest.toml`'s 20-minute global timeout: 7122 of
+/// 8552 tests ran in 1200 s, so the whole run needs about 1440 s. Three shards put each near
+/// 480 s, well inside the timeout; a shard that nears it takes another shard, never a larger
+/// timeout. `workflow_drift` holds ci.yml's shard list and each shard's [`TEST_SHARD_ENV`] to
+/// this number.
+pub const TEST_SHARDS: u32 = 3;
+
+/// The one shard a hosted test job runs, as `<index>/<total>`; nextest gets it as
+/// `--partition hash:<index>/<total>`. Unset or empty runs every test unsharded, as a local
+/// `ci-job test` and the gate want.
+pub const TEST_SHARD_ENV: &str = "XTASK_CI_TEST_SHARD";
+
+/// The step a malformed [`TEST_SHARD_ENV`] runs instead of the tests.
+fn test_shard_refused(_: &Path) -> Result<()> {
+    match shard_value(
+        TEST_SHARD_ENV,
+        std::env::var(TEST_SHARD_ENV).ok().as_deref(),
+    ) {
+        Err(why) => bail!("{why}"),
+        Ok(_) => bail!("{TEST_SHARD_ENV} changed while the job ran"),
+    }
+}
+
+/// The test job's steps from its two variables' values: a malformed shard runs only the refusal.
+fn test_job_steps(root: &Path, packages: Option<&str>, shard: Option<&str>) -> Vec<Step> {
+    match shard_value(TEST_SHARD_ENV, shard) {
+        Ok(shard) => test_steps(root, test_scope(packages), shard),
+        Err(_) => vec![task("test shard", test_shard_refused)],
+    }
+}
+
+/// The frontend unit job's entry point.
+pub const FRONTEND_UNIT: &str = "frontend-unit";
+
+/// How many hosted jobs the frontend unit tier is split across. Unsplit, app's vitest alone ran
+/// past the job's 35-minute limit on a 4-core hosted runner, so mobile's suite never started. Each
+/// shard runs a third of app's spec files (vitest splits by file); the first also runs mobile's
+/// suite. `workflow_drift` holds ci.yml's shard list and
+/// each shard's [`FRONTEND_UNIT_SHARD_ENV`] to this number.
+pub const FRONTEND_UNIT_SHARDS: u32 = 3;
+
+/// The one shard a hosted frontend unit job runs, as `<index>/<total>` (vitest's `--shard` form).
+/// Unset or empty runs every suite unsharded, as a local `ci-job frontend-unit` and the gate want.
+pub const FRONTEND_UNIT_SHARD_ENV: &str = "XTASK_CI_FRONTEND_UNIT_SHARD";
+
+/// The vitest project whose spec files every shard splits. The rest run whole, on the first shard.
+const FRONTEND_UNIT_SPLIT_PROJECT: &str = "app";
+
+/// The step a malformed [`FRONTEND_UNIT_SHARD_ENV`] runs instead of the suites.
+fn frontend_unit_shard_refused(_: &Path) -> Result<()> {
+    match shard_value(
+        FRONTEND_UNIT_SHARD_ENV,
+        std::env::var(FRONTEND_UNIT_SHARD_ENV).ok().as_deref(),
+    ) {
+        Err(why) => bail!("{why}"),
+        Ok(_) => bail!("{FRONTEND_UNIT_SHARD_ENV} changed while the job ran"),
+    }
+}
+
+/// The frontend unit job's steps for `shard`; `None` runs every suite whole.
+///
+/// `vitest run`, never watch mode: watch waits for input and a CI step would hang. Run from each
+/// project dir so vitest finds that project's config. `--allowOnly=false` because vitest's default
+/// is `!process.env.CI`: unset locally, a stray `.only` narrows the suite to itself and the local
+/// verdict disagrees with the hosted one. Independent, so a red project cannot hide another's
+/// verdict. vitest refuses a shard count above the file count, so a shard can never run nothing.
+fn frontend_unit_steps(root: &Path, shard: Option<(u32, u32)>) -> Vec<Step> {
+    let first = shard.is_none_or(|(i, _)| i == 1);
+    let vitest = VITEST_PROJECTS.iter().filter_map(|p| {
+        let split = *p == FRONTEND_UNIT_SPLIT_PROJECT;
+        let mut args = vec!["run".to_owned(), "--allowOnly=false".to_owned()];
+        match shard {
+            Some((i, n)) if split => args.push(format!("--shard={i}/{n}")),
+            Some(_) if !first => return None,
+            _ => {}
+        }
+        let dir = root.join(p);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        Some(in_dir(
+            cmd(root, dir.join("node_modules/.bin/vitest"), &args),
+            dir,
+        ))
+    });
+    std::iter::once(task("vitest projects", vitest_projects_check))
+        .chain(vitest)
+        .map(independent)
+        .collect()
 }
 
 /// The script the hosted e2e job mirrors without the pnpm indirection.
@@ -903,6 +1001,17 @@ fn with_env(mut step: Step, key: &'static str, value: &'static str) -> Step {
     step
 }
 
+/// The upstream-advisories job has no checker: its Python tool was removed and no native one is
+/// built yet. It fails loudly so no run reads as "no advisory", and the check is owed by hand.
+fn upstream_advisories_unchecked(_root: &Path) -> Result<()> {
+    anyhow::bail!(
+        "upstream-advisories: no checker runs. The Python checker was removed and no native one \
+         is built yet, so `.github/upstream-advisories.toml`'s repositories are NOT checked. \
+         Check them by hand until the native check lands (card \
+         remove-all-python-tools-2026-11-08)."
+    )
+}
+
 fn task(label: &str, f: fn(&Path) -> Result<()>) -> Step {
     Step {
         label: label.to_owned(),
@@ -1000,8 +1109,6 @@ fn lint_build_steps(root: &Path) -> Vec<Step> {
             "RUSTDOCFLAGS",
             RUSTDOC_FLAGS,
         ),
-        // The `.claude/tools` suites are not here: they drive this Mac's lanes and devices, so
-        // the local gate runs them (`cargo xtask tool-suites`, DL-533 item 5).
         // The hook that keeps cargo builds on the scratch volume; a refusal nothing runs is
         // a refusal that has quietly stopped firing.
         cmd(
@@ -1033,18 +1140,40 @@ const HOOK_GUARD_SUITES: [&str; 13] = [
     ".claude/hooks/app_control_guard_test.py",
     ".claude/hooks/subagent_gate_test.py",
     ".claude/hooks/board_write_guard_test.py",
-    ".claude/hooks/lane_mint_guard_test.py",
-    ".claude/hooks/queue_guard_regression_test.py",
-    ".claude/hooks/queue_guard_test.py",
     ".claude/hooks/rg_replace_guard_test.py",
+    ".claude/hooks/interpreter_heredoc_guard_test.py",
+    ".claude/hooks/pipe_head_tail_guard_test.py",
     ".claude/hooks/tcc_guard_test.py",
     ".claude/hooks/signal_guard_test.py",
+    // The shared shell reader itself: one parser eight hooks import, so a
+    // defect here is a defect in eight hooks at once.
+    ".claude/hooks/shell_words_test.py",
     ".githooks/commit_fmt_guard_test.py",
     ".githooks/image_location_guard_test.py",
     ".githooks/image_location_guard_e2e_test.py",
 ];
 
 fn steps(job: &Job, root: &Path) -> Vec<Step> {
+    steps_with_packages(job, root, None)
+}
+
+/// What the gate map narrows a merge run to: the test job's packages and the e2e job's specs.
+struct Mapped<'a> {
+    packages: &'a str,
+    e2e: &'a gate_map::E2eSpecs,
+}
+
+/// The selection `ci-job changed` runs `plan` with.
+fn mapped<'a>(packages: &'a str, plan: &'a gate_map::Plan) -> Mapped<'a> {
+    Mapped {
+        packages,
+        e2e: &plan.e2e,
+    }
+}
+
+/// A merge run takes its selection from the gate map, never the caller's environment.
+fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<Step> {
+    let mapped_packages = mapped.map(|m| m.packages);
     match job.name {
         "lint" => {
             let mut out = vec![
@@ -1060,6 +1189,9 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
                 // Always, so it is the one tier that sees a package.json-only
                 // change, and the FE half of the rule is unguarded anywhere else.
                 task("exact-pins", exact_pins::check),
+                // The gate map sends a constitution edit here, not to the test tiers, so its digest
+                // and budget are checked wherever it can change.
+                task("constitution check", crate::constitution::check),
             ];
             // Unused and duplicate dependencies (DL-401), every graph. Independent: each reads
             // manifests and source alone, so a red one must not hide the others or the build
@@ -1123,29 +1255,13 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
                 task("licence lists current", licences::check),
             ]
         }
-        // `vitest run`, never watch mode: watch waits for input and a CI step would hang. Run
-        // from each project dir so vitest finds that project's config. `--allowOnly=false`
-        // because vitest's default is `!process.env.CI`: unset locally, a stray `.only` narrows the
-        // suite to itself and the local verdict disagrees with the hosted one. Independent, so a red
-        // project cannot hide another's verdict.
-        "frontend-unit" => std::iter::once(task("vitest projects", vitest_projects_check))
-            .chain(VITEST_PROJECTS.iter().map(|p| {
-                let dir = root.join(p);
-                in_dir(
-                    cmd(
-                        root,
-                        dir.join("node_modules/.bin/vitest"),
-                        &["run", "--allowOnly=false"],
-                    ),
-                    dir,
-                )
-            }))
-            .chain(std::iter::once(task(
-                "lanes declare and pair suites",
-                lanes_suites_check,
-            )))
-            .map(independent)
-            .collect(),
+        FRONTEND_UNIT => match shard_value(
+            FRONTEND_UNIT_SHARD_ENV,
+            std::env::var(FRONTEND_UNIT_SHARD_ENV).ok().as_deref(),
+        ) {
+            Ok(shard) => frontend_unit_steps(root, shard),
+            Err(_) => vec![task("frontend unit shard", frontend_unit_shard_refused)],
+        },
         // `--all-vulns` so nothing is filtered as unimportant: any finding, a MAL- malicious-package
         // entry included, is red until fixed or ignored with a dated reason in osv-scanner.toml.
         // An explicit `--config` applies that one file to every lockfile; without it osv-scanner
@@ -1188,9 +1304,10 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
             out.into_iter().map(independent).collect()
         }
         // Build and run are separate steps so a log localizes a build-phase death from a hang.
-        "test" => test_steps(
+        TEST => test_job_steps(
             root,
-            test_scope(std::env::var(TEST_PACKAGES_ENV).ok().as_deref()),
+            mapped_packages.or(std::env::var(TEST_PACKAGES_ENV).ok().as_deref()),
+            std::env::var(TEST_SHARD_ENV).ok().as_deref(),
         ),
         CACHE_WARM => [&TEST_BUILD[..], &FOUNDATION_BUILD[..], &XTASK_BUILD[..]]
             .into_iter()
@@ -1198,7 +1315,16 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
             .map(|args| cmd(root, "cargo", args))
             .collect(),
         E2E | E2E_FULL => match e2e_shard(std::env::var(E2E_SHARD_ENV).ok().as_deref()) {
-            Ok(shard) if job.name == E2E => e2e_steps(root, shard, E2eScope::PullRequest),
+            Ok(shard) if job.name == E2E => match mapped {
+                Some(m) => {
+                    let (steps, notes) = e2e_mapped_steps(root, shard, m.e2e);
+                    for n in notes {
+                        println!("{n}");
+                    }
+                    steps
+                }
+                None => e2e_steps(root, shard, E2eScope::PullRequest),
+            },
             Ok(shard) => e2e_steps(root, shard, E2eScope::Full),
             Err(_) => vec![task("e2e shard", e2e_shard_refused)],
         },
@@ -1279,10 +1405,9 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
         }
         dependency_guard::JOB => vec![task("dependency guard", dependency_guard::check)],
         // The declared repositories live in `.github/upstream-advisories.toml`, not here.
-        UPSTREAM_ADVISORIES => vec![cmd(
-            root,
-            "python3",
-            &["-B", ".claude/tools/upstream_advisories.py", "check"],
+        UPSTREAM_ADVISORIES => vec![task(
+            "upstream advisories (no checker)",
+            upstream_advisories_unchecked,
         )],
         other => unreachable!("job {other} is registered without steps"),
     }
@@ -1335,10 +1460,157 @@ fn e2e_steps(root: &Path, shard: Option<(u32, u32)>, scope: E2eScope) -> Vec<Ste
     out
 }
 
+/// The spec the quiet config runs alone (`QUIET_BOARD_SPECS` in app/playwright.config.ts).
+const E2E_QUIET_SPEC: &str = "board-poll";
+/// The spec the stale config runs its one case of (its `testMatch`).
+const E2E_STALE_SPEC: &str = "board-send";
+/// The Chromium desktop project, the viewport of the size [`E2E_PR_PROJECT`] runs in WebKit. A
+/// narrowed main line runs it beside WebKit, since the WebKit `testMatch` admits only some specs;
+/// the quiet and stale configs, which hold no WebKit project, run on it alone.
+const E2E_NARROW_SIDE_PROJECT: &str = "desktop-1280x800";
+
+/// A Playwright file filter for exactly `path` (relative to `app/`). Playwright reads each bare
+/// argument as a regular expression tested against the test file's full path, so the dots are
+/// escaped and the match is held to the path's end and to a directory boundary.
+fn e2e_file_filter(path: &str) -> String {
+    let mut out = String::from("/");
+    for c in path.chars() {
+        if r"\.^$|?*+()[]{}".contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push('$');
+    out
+}
+
+/// The e2e job's steps for a merge run the gate map narrowed, and the lines it prints before the
+/// job: [`gate_map::E2eSpecs::Specs`] runs those specs alone; anything else is
+/// [`E2eScope::PullRequest`]'s whole run. The main line runs every listed spec on both
+/// desktop-width projects, and each project keeps only the files its own `testMatch` admits: a
+/// run of nothing would pass a spec unseen, and Playwright's "No tests found" refusal stays armed
+/// for the union.
+fn e2e_mapped_steps(
+    root: &Path,
+    shard: Option<(u32, u32)>,
+    specs: &gate_map::E2eSpecs,
+) -> (Vec<Step>, Vec<String>) {
+    let whole = |why: String| (e2e_steps(root, shard, E2eScope::PullRequest), vec![why]);
+    let gate_map::E2eSpecs::Specs(list) = specs else {
+        return whole("e2e: whole tier".to_owned());
+    };
+    let mut notes = Vec::new();
+    let mut present: Vec<&str> = Vec::new();
+    for path in list {
+        match path.strip_prefix("app/") {
+            Some(rel) if gate_map::plain_spec_path(path) && root.join(path).is_file() => {
+                present.push(rel);
+            }
+            Some(_) if gate_map::plain_spec_path(path) => notes.push(format!(
+                "e2e: {path} is not on disk (deleted or renamed); nothing to run for it"
+            )),
+            _ => return whole(format!("e2e: whole tier: {path} is no plain app path")),
+        }
+    }
+    let stem = |rel: &str| -> String {
+        rel.rsplit('/')
+            .next()
+            .unwrap_or(rel)
+            .trim_end_matches(".spec.ts")
+            .to_owned()
+    };
+    let listed = |name: &str| present.iter().any(|rel| stem(rel) == name);
+    // The main config ignores the quiet spec on every project, so it runs only in its own config.
+    let main: Vec<String> = present
+        .iter()
+        .filter(|rel| stem(rel) != E2E_QUIET_SPEC)
+        .map(|rel| e2e_file_filter(rel))
+        .collect();
+    let narrowed: Vec<String> = present.iter().map(|r| format!("app/{r}")).collect();
+    notes.insert(
+        0,
+        if narrowed.is_empty() {
+            "e2e: narrowed to no spec on disk".to_owned()
+        } else {
+            format!("e2e: narrowed to {}", narrowed.join(" "))
+        },
+    );
+
+    let app = root.join("app");
+    let bin = app.join("node_modules/.bin");
+    let shard = shard
+        .filter(|(_, n)| *n > 1)
+        .map(|(i, n)| format!("--shard={i}/{n}"));
+    let run = |config: &str, projects: &[&str], filters: &[String]| -> Step {
+        let projects: Vec<String> = projects.iter().map(|p| format!("--project={p}")).collect();
+        let mut args = vec!["test", "-c", config, E2E_FAIL_ON_FLAKY];
+        args.extend(projects.iter().map(String::as_str));
+        args.extend(shard.as_deref());
+        args.extend(filters.iter().map(String::as_str));
+        independent(in_dir(
+            cmd(root, bin.join("playwright"), &args),
+            app.clone(),
+        ))
+    };
+    let mut out = vec![in_dir(
+        cmd(
+            root,
+            bin.join("tsc"),
+            &["--noEmit", "-p", "tsconfig.e2e.json"],
+        ),
+        app.clone(),
+    )];
+    if !main.is_empty() {
+        out.push(run(
+            E2E_CONFIGS[0],
+            &[E2E_PR_PROJECT, E2E_NARROW_SIDE_PROJECT],
+            &main,
+        ));
+    }
+    for (config, name) in [
+        (E2E_CONFIGS[1], E2E_QUIET_SPEC),
+        (E2E_CONFIGS[2], E2E_STALE_SPEC),
+    ] {
+        if listed(name) {
+            let filter = e2e_file_filter(&format!("tests/e2e/{name}.spec.ts"));
+            out.push(run(config, &[E2E_NARROW_SIDE_PROJECT], &[filter]));
+        }
+    }
+    for config in E2E_SETUP_CONFIGS {
+        let args = ["test", "-c", config, E2E_FAIL_ON_FLAKY];
+        out.push(independent(in_dir(
+            cmd(root, bin.join("playwright"), &args),
+            app.clone(),
+        )));
+    }
+    out.push(task("tree leaks", tree_leaks::check));
+    (out, notes)
+}
+
 /// The test job's steps for `scope` (`None`: the whole workspace). A narrowed scope builds the
 /// whole workspace and runs its packages alone, a package without tests being a warning rather
 /// than a failure, and the foundation ratchet only when the scope names its package.
-fn test_steps(root: &Path, scope: Option<Vec<String>>) -> Vec<Step> {
+///
+/// `shard` (`None`: unsharded) runs that hashed partition of the selected tests. nextest assigns
+/// each test to one bucket by a hash of its binary id and name, after the filters, so the shards
+/// together run every selected test exactly once. Each shard builds the whole workspace, as the
+/// cache-warm job does, so each restores the same cached units. The foundation ratchet is no
+/// nextest partition, so it runs whole on the first shard only.
+fn test_steps(root: &Path, scope: Option<Vec<String>>, shard: Option<(u32, u32)>) -> Vec<Step> {
+    let partition = shard.map(|(i, n)| format!("hash:{i}/{n}"));
+    let partitioned = |args: &[&str]| -> Vec<String> {
+        let mut a: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
+        if let Some(p) = &partition {
+            a.push("--partition".to_owned());
+            a.push(p.clone());
+        }
+        a
+    };
+    let run = |args: Vec<String>| {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        cmd(root, "cargo", &args)
+    };
+    let first = shard.is_none_or(|(i, _)| i == 1);
     let mut out = Vec::new();
     let (packages, foundation_runs): (Vec<String>, bool) = match &scope {
         None => (Vec::new(), true),
@@ -1353,41 +1625,34 @@ fn test_steps(root: &Path, scope: Option<Vec<String>>) -> Vec<Step> {
     };
     if scope.is_none() {
         out.push(cmd(root, "cargo", &TEST_BUILD));
-        out.push(cmd(
-            root,
-            "cargo",
-            &[
-                "nextest",
-                "run",
-                "--locked",
-                "--all-features",
-                "--workspace",
-                "--exclude",
-                foundation::PACKAGE,
-                "--no-fail-fast",
-            ],
-        ));
+        out.push(run(partitioned(&[
+            "nextest",
+            "run",
+            "--locked",
+            "--all-features",
+            "--workspace",
+            "--exclude",
+            foundation::PACKAGE,
+            "--no-fail-fast",
+        ])));
     } else if let Some(filter) = gate_map::package_filterset(&packages) {
         // The build is the whole workspace's, as the cache-warm job makes it, so a pull request
-        // reuses main's cached units; the filterset runs only the selected packages.
+        // reuses main's cached units; the filterset runs only the selected packages. A small
+        // selection can leave a shard no test, which `--no-tests=warn` already allows.
         out.push(cmd(root, "cargo", &TEST_BUILD));
-        out.push(cmd(
-            root,
-            "cargo",
-            &[
-                "nextest",
-                "run",
-                "--locked",
-                "--all-features",
-                "--workspace",
-                "-E",
-                &filter,
-                "--no-tests=warn",
-                "--no-fail-fast",
-            ],
-        ));
+        out.push(run(partitioned(&[
+            "nextest",
+            "run",
+            "--locked",
+            "--all-features",
+            "--workspace",
+            "-E",
+            &filter,
+            "--no-tests=warn",
+            "--no-fail-fast",
+        ])));
     }
-    if foundation_runs {
+    if foundation_runs && first {
         // Red by design until the founding ingest lands; the verdict is the known-red ratchet.
         out.push(task("foundation known-red ratchet", foundation_locked));
     }
@@ -1477,6 +1742,16 @@ fn run_jobs_keeping(
     not_selected: &[(&'static Job, String)],
     keep: &dyn Fn(&Step) -> bool,
 ) -> Result<()> {
+    run_jobs_results(root, jobs, not_selected, keep, None).map(|_| ())
+}
+
+fn run_jobs_results(
+    root: &Path,
+    jobs: &[&'static Job],
+    not_selected: &[(&'static Job, String)],
+    keep: &dyn Fn(&Step) -> bool,
+    mapped: Option<&Mapped>,
+) -> Result<Vec<(String, Verdict)>> {
     let mut plan: Vec<(&Job, Option<String>)> = jobs.iter().map(|j| (*j, host_skip(j))).collect();
     plan.sort_by_key(|(j, _)| JOBS.iter().position(|k| k.name == j.name));
 
@@ -1519,7 +1794,13 @@ fn run_jobs_keeping(
             continue;
         }
         println!("\n\x1b[1m■ ci-job {}\x1b[0m", j.name);
-        let kept: Vec<Step> = steps(j, root).into_iter().filter(|s| keep(s)).collect();
+        let kept: Vec<Step> = match mapped {
+            Some(m) => steps_with_packages(j, root, Some(m)),
+            None => steps(j, root),
+        }
+        .into_iter()
+        .filter(|s| keep(s))
+        .collect();
         let verdict = match run_steps(root, &kept) {
             Ok(()) => Verdict::Pass,
             Err(e) => Verdict::Fail(format!("{e:#}")),
@@ -1559,7 +1840,10 @@ fn run_jobs_keeping(
     } else {
         println!("CI_JOB_RESULT: PASS");
     }
-    Ok(())
+    Ok(results
+        .into_iter()
+        .map(|(name, verdict)| (name.to_owned(), verdict))
+        .collect())
 }
 
 fn run_steps(root: &Path, steps: &[Step]) -> Result<()> {
@@ -1725,91 +2009,6 @@ fn vitest_projects_check(root: &Path) -> Result<()> {
     bail!("{} vitest project problem(s), listed above", problems.len())
 }
 
-/// The `.claude/tools` suites hosted CI runs after vitest. They drive `lanes.py declare` and
-/// `pair` against stand-in device tools; `tool-suites`, which also runs their real tier, is local
-/// only (DL-533 item 5), so without this step no hosted job would run them.
-const LANES_SUITES: [&str; 2] = [
-    ".claude/tools/lanes_declare_test.py",
-    ".claude/tools/lanes_pair_test.py",
-];
-
-/// The one SKIP these suites may print here: the real-desktop tier builds under this Mac's
-/// scratch root, which this step withholds.
-const REAL_DESKTOP_SKIP: &str = "SKIP the real-desktop tier (";
-
-/// What the suites never see here: a value that would lead them to a real root or build, or
-/// require the real tier this step withholds.
-const LANES_SUITES_UNSET: [&str; 3] = [
-    "CASCADE_SCRATCH_ROOT",
-    "CARGO_TARGET_DIR",
-    crate::tool_suites::REQUIRE_VAR,
-];
-
-/// What is wrong with one run of `suite`: it failed, it never said every case passed, or it
-/// skipped anything but the real-desktop tier. Empty when it passed.
-fn lanes_suite_problems(suite: &str, succeeded: bool, out: &str) -> Vec<String> {
-    let stem = Path::new(suite)
-        .file_stem()
-        .map(|s| s.to_string_lossy().trim_end_matches("_test").to_owned())
-        .unwrap_or_default();
-    let mut problems = Vec::new();
-    if !succeeded {
-        problems.push(format!("{suite} failed"));
-    }
-    let summary = out.lines().map(str::trim).any(|l| {
-        l.strip_prefix(&format!("{stem}: "))
-            .and_then(|rest| rest.strip_suffix(" case(s), 0 failure(s)"))
-            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-    });
-    if !summary {
-        problems.push(format!(
-            "{suite} never said `{stem}: N case(s), 0 failure(s)`"
-        ));
-    }
-    for line in out.lines() {
-        if line.contains("SKIP") && !line.starts_with(REAL_DESKTOP_SKIP) {
-            problems.push(format!("{suite} skipped: {}", line.trim()));
-        }
-    }
-    problems
-}
-
-/// `python3 -B <suite>` in `root`, without [`LANES_SUITES_UNSET`].
-fn lanes_suite_command(root: &Path, suite: &str) -> Command {
-    let mut command = Command::new("python3");
-    command.arg("-B").arg(suite).current_dir(root);
-    for key in LANES_SUITES_UNSET {
-        command.env_remove(key);
-    }
-    command
-}
-
-fn lanes_suites_check(root: &Path) -> Result<()> {
-    let mut problems = Vec::new();
-    for suite in LANES_SUITES {
-        println!("\n▶ python3 -B {suite}");
-        let started = std::time::Instant::now();
-        let run = lanes_suite_command(root, suite)
-            .output()
-            .with_context(|| format!("failed to spawn python3 for {suite}"))?;
-        let out = format!(
-            "{}{}",
-            String::from_utf8_lossy(&run.stdout),
-            String::from_utf8_lossy(&run.stderr)
-        );
-        print!("{out}");
-        println!("{suite}: {:.1} s", started.elapsed().as_secs_f64());
-        problems.extend(lanes_suite_problems(suite, run.status.success(), &out));
-    }
-    if problems.is_empty() {
-        return Ok(());
-    }
-    for p in &problems {
-        eprintln!("  {p}");
-    }
-    bail!("{} lanes suite problem(s), listed above", problems.len())
-}
-
 #[cfg(test)]
 fn read_toml(path: &Path) -> Result<toml::Table> {
     let text =
@@ -1900,32 +2099,18 @@ fn changed(root: &Path, args: &[String]) -> Result<()> {
             other => bail!("ci-job changed: unexpected argument '{other}'"),
         }
     }
-    let base = match explicit_base {
-        Some(b) => Some(("--base".to_owned(), b)),
-        None => local_base(root)?,
-    };
-    let Some((label, base)) = base else {
-        eprintln!(
-            "\x1b[33mci-job changed: no upstream and no origin/main, so no change set can be \
-             computed. Running every per-push job{}.\x1b[0m",
-            if with_act {
-                " and every Linux job in act"
-            } else {
-                ""
-            }
-        );
-        let runner = if with_act {
-            Some(act::preflight()?)
-        } else {
-            None
-        };
-        let local = run_jobs(root, &per_push_jobs(), &[]);
-        let linux = match runner {
-            Some(r) => act::run_jobs(root, r, &act::linux_jobs()),
-            None => Ok(()),
-        };
-        return both(local, linux);
-    };
+    refuse_merge_narrowing(|key| std::env::var_os(key).is_some())?;
+    let before = crate::gate_stamp::completion_identity(root)?;
+    let requested = explicit_base.as_deref().unwrap_or("origin/main");
+    let resolved = git(
+        root,
+        &["rev-parse", "--verify", &format!("{requested}^{{commit}}")],
+    )?
+    .context("ci-job changed: cannot resolve base")?;
+    if before["base"].as_str() != Some(resolved.as_str()) {
+        bail!("ci-job changed: merge proof requires the resolved origin/main base");
+    }
+    let (label, base) = ("--base", resolved);
     let pkgs = gate_map::Packages::load(root)?;
     let (_, files, plan) = gate_map::plan_since(root, &pkgs, Some(&base))?;
     println!(
@@ -1947,19 +2132,61 @@ fn changed(root: &Path, args: &[String]) -> Result<()> {
         }
         Some(act::preflight()?)
     };
-    if files.is_empty() {
-        println!(
-            "ci-job summary:\n  no changed files; no job selected\nCI_JOB_RESULT: PASS (nothing to run)"
-        );
-        return Ok(());
-    }
     let (run, skip) = partition(&plan);
-    let local = run_jobs(root, &run, &skip);
-    let linux = match runner {
-        Some(r) => act::run_jobs(root, r, &act::linux_jobs()),
-        None => Ok(()),
-    };
-    both(local, linux)
+    let packages = gate_map::test_packages(&pkgs, &plan);
+    if run.iter().any(|j| j.name == TEST) && packages.is_empty() {
+        bail!("ci-job changed: selected test job has no mapped packages");
+    }
+    let selection = mapped(&packages, &plan);
+    let results = run_jobs_results(root, &run, &skip, &|_| true, Some(&selection))?;
+    require_selected_passes(&run.iter().map(|j| j.name).collect::<Vec<_>>(), &results)?;
+    if let Some(r) = runner {
+        act::run_jobs(root, r, &act::linux_jobs())?;
+    }
+    let merge_base = git(root, &["merge-base", "HEAD", &base])?.context("no merge base")?;
+    let mut scope = gate_map::stamp_scope(&pkgs, &plan, &merge_base);
+    scope["backend_base"] = before["base"].clone();
+    let jobs: Vec<_> = run.iter().map(|j| j.name).collect();
+    let path = complete_changed(root, &before, &scope, &jobs, &results)?;
+    println!("changed-job receipt: {}", path.display());
+    Ok(())
+}
+
+fn complete_changed(
+    root: &Path,
+    before: &serde_json::Value,
+    scope: &serde_json::Value,
+    jobs: &[&str],
+    results: &[(String, Verdict)],
+) -> Result<PathBuf> {
+    require_selected_passes(jobs, results)?;
+    crate::gate_stamp::record_changed(root, before, scope, jobs)
+}
+
+fn refuse_merge_narrowing(present: impl Fn(&str) -> bool) -> Result<()> {
+    for key in [
+        TEST_SHARD_ENV,
+        E2E_SHARD_ENV,
+        FRONTEND_UNIT_SHARD_ENV,
+        TEST_PACKAGES_ENV,
+    ] {
+        if present(key) {
+            bail!("ci-job changed: merge proof refuses environment override {key} (even empty)");
+        }
+    }
+    Ok(())
+}
+
+fn require_selected_passes(jobs: &[&str], results: &[(String, Verdict)]) -> Result<()> {
+    for name in jobs {
+        if !results
+            .iter()
+            .any(|(job, verdict)| job.as_str() == *name && matches!(verdict, Verdict::Pass))
+        {
+            bail!("ci-job changed: selected job {name} did not PASS; no completion receipt");
+        }
+    }
+    Ok(())
 }
 
 /// Both halves always run, so one invocation reports every red; either failing fails the whole.
@@ -2038,6 +2265,354 @@ pub(crate) mod tests {
         crate::workspace_root().expect("the test binary runs inside the workspace")
     }
 
+    #[test]
+    fn completion_requires_actual_pass_for_every_selected_job() {
+        assert!(require_selected_passes(&["test"], &[("test".into(), Verdict::Pass)]).is_ok());
+        for verdict in [
+            Verdict::Skip("host".into()),
+            Verdict::Fail("PASS".into()),
+            Verdict::NotSelected("map".into()),
+        ] {
+            assert_eq!(
+                require_selected_passes(&["test"], &[("test".into(), verdict)])
+                    .unwrap_err()
+                    .to_string(),
+                "ci-job changed: selected job test did not PASS; no completion receipt"
+            );
+        }
+        assert_eq!(
+            require_selected_passes(&["test"], &[])
+                .unwrap_err()
+                .to_string(),
+            "ci-job changed: selected job test did not PASS; no completion receipt"
+        );
+        let jobs = ["test", "lint"];
+        assert!(
+            require_selected_passes(
+                &jobs,
+                &[
+                    ("test".into(), Verdict::Pass),
+                    ("lint".into(), Verdict::Pass),
+                ]
+            )
+            .is_ok()
+        );
+        for second in [
+            Some(Verdict::Fail("PASS".into())),
+            Some(Verdict::Skip("host".into())),
+            Some(Verdict::NotSelected("map".into())),
+            None,
+        ] {
+            let mut results = vec![("test".into(), Verdict::Pass)];
+            if let Some(verdict) = second {
+                results.push(("lint".into(), verdict));
+            }
+            assert_eq!(
+                require_selected_passes(&jobs, &results)
+                    .unwrap_err()
+                    .to_string(),
+                "ci-job changed: selected job lint did not PASS; no completion receipt"
+            );
+        }
+        for key in [
+            TEST_SHARD_ENV,
+            E2E_SHARD_ENV,
+            FRONTEND_UNIT_SHARD_ENV,
+            TEST_PACKAGES_ENV,
+        ] {
+            assert_eq!(
+                refuse_merge_narrowing(|present| present == key)
+                    .unwrap_err()
+                    .to_string(),
+                format!(
+                    "ci-job changed: merge proof refuses environment override {key} (even empty)"
+                )
+            );
+        }
+        assert!(refuse_merge_narrowing(|_| false).is_ok());
+    }
+
+    #[test]
+    fn completion_publication_requires_pass_and_unchanged_identity() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .args(args)
+                .current_dir(root)
+                .env("GIT_AUTHOR_NAME", "test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+                .env("GIT_COMMITTER_NAME", "test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}: {output:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write(root.join("a.txt"), "one").unwrap();
+        git(&["add", "a.txt"]);
+        git(&["commit", "-qm", "one"]);
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        let before = crate::gate_stamp::completion_identity(root).unwrap();
+        let scope = serde_json::json!({"environment": {}, "backend_base": before["base"]});
+        let pass = || vec![(TEST.to_owned(), Verdict::Pass)];
+        let path = complete_changed(root, &before, &scope, &[TEST], &pass()).unwrap();
+        let doc: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(doc["command"], "ci-job changed");
+        assert_eq!(doc["scope"], scope);
+        assert_eq!(doc["jobs"], serde_json::json!([TEST]));
+        std::fs::remove_file(&path).unwrap();
+        for verdict in [
+            Verdict::Skip("host".into()),
+            Verdict::Fail("step".into()),
+            Verdict::NotSelected("map".into()),
+        ] {
+            assert_eq!(
+                complete_changed(
+                    root,
+                    &before,
+                    &scope,
+                    &[TEST],
+                    &[(TEST.to_owned(), verdict)]
+                )
+                .unwrap_err()
+                .to_string(),
+                "ci-job changed: selected job test did not PASS; no completion receipt"
+            );
+            assert!(!path.exists());
+        }
+        assert_eq!(
+            complete_changed(root, &before, &scope, &[TEST], &[])
+                .unwrap_err()
+                .to_string(),
+            "ci-job changed: selected job test did not PASS; no completion receipt"
+        );
+        assert!(!path.exists());
+        let jobs = [TEST, "lint"];
+        let passes = vec![
+            (TEST.to_owned(), Verdict::Pass),
+            ("lint".into(), Verdict::Pass),
+        ];
+        let two_job_path = complete_changed(root, &before, &scope, &jobs, &passes).unwrap();
+        assert_eq!(two_job_path, path);
+        let doc: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&two_job_path).unwrap()).unwrap();
+        assert_eq!(doc["jobs"], serde_json::json!(jobs));
+        std::fs::remove_file(&two_job_path).unwrap();
+        for second in [
+            Some(Verdict::Fail("PASS".into())),
+            Some(Verdict::Skip("host".into())),
+            Some(Verdict::NotSelected("map".into())),
+            None,
+        ] {
+            let mut results = vec![(TEST.to_owned(), Verdict::Pass)];
+            if let Some(verdict) = second {
+                results.push(("lint".into(), verdict));
+            }
+            assert_eq!(
+                complete_changed(root, &before, &scope, &jobs, &results)
+                    .unwrap_err()
+                    .to_string(),
+                "ci-job changed: selected job lint did not PASS; no completion receipt"
+            );
+            assert!(!two_job_path.exists());
+        }
+        std::fs::write(root.join("stray"), "untracked").unwrap();
+        assert_eq!(
+            complete_changed(root, &before, &scope, &[TEST], &pass())
+                .unwrap_err()
+                .to_string(),
+            "the checkout differs from HEAD in 1 path(s), first `?? stray`"
+        );
+        std::fs::remove_file(root.join("stray")).unwrap();
+        std::fs::write(root.join("a.txt"), "dirty").unwrap();
+        assert_eq!(
+            complete_changed(root, &before, &scope, &[TEST], &pass())
+                .unwrap_err()
+                .to_string(),
+            "the checkout differs from HEAD in 1 path(s), first `M a.txt`"
+        );
+        git(&["commit", "-qam", "two"]);
+        assert_eq!(
+            complete_changed(root, &before, &scope, &[TEST], &pass())
+                .unwrap_err()
+                .to_string(),
+            "changed-job receipt: HEAD, tree or origin/main moved during the run"
+        );
+        let moved = crate::gate_stamp::completion_identity(root).unwrap();
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        assert_eq!(
+            complete_changed(root, &moved, &scope, &[TEST], &pass())
+                .unwrap_err()
+                .to_string(),
+            "changed-job receipt: HEAD, tree or origin/main moved during the run"
+        );
+        assert!(!path.exists());
+    }
+
+    /// The completion receipt is written only for a clean tree whose selected jobs all PASSED, and
+    /// a run after HEAD moves writes one for the new identity.
+    #[test]
+    fn completion_receipts_are_written_only_for_a_clean_fully_passed_run() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .args(args)
+                .current_dir(root)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_AUTHOR_NAME", "test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+                .env("GIT_COMMITTER_NAME", "test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}: {output:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write(root.join("README.md"), "receipt fixture\n").unwrap();
+        git(&["add", "README.md"]);
+        git(&["commit", "-qm", "fixture"]);
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        std::fs::write(root.join("README.md"), "changed receipt fixture\n").unwrap();
+        git(&["commit", "-qam", "changed fixture"]);
+        let before = crate::gate_stamp::completion_identity(root).unwrap();
+        let pkgs = gate_map::Packages(Vec::new(), Default::default());
+        let (_, files, plan) = gate_map::plan_since(root, &pkgs, Some("origin/main")).unwrap();
+        assert_eq!(files, vec!["README.md"]);
+        let decisions = gate_map::local_decisions(&plan, &Default::default(), None);
+        let (selected, _) = partition(&plan);
+        let jobs: Vec<_> = selected.iter().map(|job| job.name).collect();
+        assert!(
+            !jobs.is_empty(),
+            "fixture must exercise selected-job coverage"
+        );
+        let mut scope = gate_map::stamp_scope(&pkgs, &plan, before["base"].as_str().unwrap());
+        scope["backend_base"] = before["base"].clone();
+        let mut lines = vec![
+            format!(
+                "GATE_STAMP_SCOPE={}",
+                gate_map::sh_quote(&scope.to_string())
+            ),
+            format!(
+                "GATE_SELECTED_JOBS={}",
+                gate_map::sh_quote(&serde_json::to_string(&jobs).unwrap())
+            ),
+        ];
+        lines.extend(gate_map::shell(
+            root,
+            &pkgs,
+            &plan,
+            &decisions,
+            &Ok(before["tree"].as_str().unwrap().to_owned()),
+        ));
+        assert!(lines.iter().any(|l| l.starts_with("GATE_STAMP_SCOPE=")));
+        let recipe = || {
+            let tree = crate::gate_stamp::clean_tree(root).unwrap().unwrap();
+            let tiers: Vec<_> = decisions
+                .iter()
+                .filter(|(_, r)| r.is_ok())
+                .map(|(tier, _)| tier.name().to_owned())
+                .collect();
+            crate::gate_stamp::record_scoped(root, &tree, "recipe", &tiers, &scope, &[])
+                .unwrap()
+                .unwrap()
+        };
+        let passes: Vec<_> = jobs
+            .iter()
+            .map(|name| ((*name).to_owned(), Verdict::Pass))
+            .collect();
+        let recipe_path = recipe();
+        assert!(recipe_path.exists());
+        let changed_path = complete_changed(root, &before, &scope, &jobs, &passes).unwrap();
+        let receipt: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&changed_path).unwrap()).unwrap();
+        assert!(receipt.is_object(), "{receipt}");
+        std::fs::remove_file(&changed_path).unwrap();
+        let skipped: Vec<_> = jobs
+            .iter()
+            .map(|name| {
+                (
+                    (*name).to_owned(),
+                    Verdict::Skip("external prerequisite".to_owned()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            complete_changed(root, &before, &scope, &jobs, &skipped)
+                .unwrap_err()
+                .to_string(),
+            format!(
+                "ci-job changed: selected job {} did not PASS; no completion receipt",
+                jobs[0]
+            )
+        );
+        assert!(!changed_path.exists());
+        std::fs::write(root.join("README.md"), "dirty\n").unwrap();
+        assert_eq!(
+            complete_changed(root, &before, &scope, &jobs, &passes)
+                .unwrap_err()
+                .to_string(),
+            "the checkout differs from HEAD in 1 path(s), first `M README.md`"
+        );
+        assert!(!changed_path.exists());
+        git(&["checkout", "--", "README.md"]);
+        complete_changed(root, &before, &scope, &jobs, &passes).unwrap();
+        git(&["commit", "-q", "--allow-empty", "-m", "new head"]);
+        recipe();
+        let moved = crate::gate_stamp::completion_identity(root).unwrap();
+        complete_changed(root, &moved, &scope, &jobs, &passes).unwrap();
+    }
+
+    #[test]
+    fn changed_packages_reach_production_test_steps_without_environment_mutation() {
+        let root = root();
+        let pkgs = gate_map::Packages::load(&root).unwrap();
+        let test = job(TEST).unwrap();
+        for (files, foundation_runs) in [
+            (vec!["crates/hylla-bench/src/lib.rs".to_owned()], false),
+            (vec!["xtask/src/ci_job.rs".to_owned()], true),
+        ] {
+            let plan = gate_map::plan(&pkgs, &files);
+            let packages = gate_map::test_packages(&pkgs, &plan);
+            assert!(!packages.is_empty());
+            let labels: Vec<_> = steps_with_packages(test, &root, Some(&mapped(&packages, &plan)))
+                .into_iter()
+                .map(|s| s.label)
+                .collect();
+            assert_eq!(
+                labels.iter().any(|s| s == "foundation known-red ratchet"),
+                foundation_runs,
+                "{packages}: {labels:?}"
+            );
+            assert!(
+                labels
+                    .iter()
+                    .any(|s| s == &format!("cargo {}", TEST_BUILD.join(" ")))
+            );
+            if !foundation_runs {
+                assert_eq!(packages, "hylla-bench xtask");
+                let filter = gate_map::package_filterset(&["hylla-bench", "xtask"]).unwrap();
+                assert!(labels.iter().any(|s| s.contains(&format!("-E {filter}"))));
+                assert!(
+                    !labels
+                        .iter()
+                        .any(|s| s.contains("--exclude hylla-foundation"))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn changed_selection_keeps_foundation_native_and_browser_jobs() {
+        let jobs = names(&["xtask/src/ci_job.rs"]);
+        for name in ["test", "tauri-suites", "e2e"] {
+            assert!(jobs.contains(&name), "{name}: {jobs:?}");
+        }
+    }
+
     /// The per-push jobs the gate map runs for `files`, with no base to compare a root lock
     /// against.
     fn names(files: &[&str]) -> Vec<&'static str> {
@@ -2063,10 +2638,126 @@ pub(crate) mod tests {
     ];
 
     fn test_labels(scope: Option<&str>) -> Vec<String> {
-        test_steps(&root(), test_scope(scope))
+        sharded_test_labels(scope, None)
+    }
+
+    fn sharded_test_labels(scope: Option<&str>, shard: Option<(u32, u32)>) -> Vec<String> {
+        test_steps(&root(), test_scope(scope), shard)
             .into_iter()
             .map(|s| s.label)
             .collect()
+    }
+
+    /// Unset, the test job is the unsharded run a local `ci-job test` and the gate make, word
+    /// for word.
+    #[test]
+    fn an_unset_test_shard_runs_the_whole_workspace_unsharded() {
+        assert_eq!(shard_value(TEST_SHARD_ENV, None), Ok(None));
+        assert_eq!(shard_value(TEST_SHARD_ENV, Some("  ")), Ok(None));
+        assert_eq!(
+            test_labels(None),
+            [
+                format!("cargo {}", TEST_BUILD.join(" ")),
+                "cargo nextest run --locked --all-features --workspace --exclude \
+                 hylla-foundation --no-fail-fast"
+                    .to_owned(),
+                "foundation known-red ratchet".to_owned(),
+                "tree leaks".to_owned(),
+            ]
+        );
+        assert!(!test_labels(None).iter().any(|s| s.contains("--partition")));
+        for unset in [None, Some(""), Some(" ")] {
+            let l: Vec<String> = test_job_steps(&root(), None, unset)
+                .into_iter()
+                .map(|s| s.label)
+                .collect();
+            assert_eq!(l, test_labels(None), "{unset:?}");
+        }
+    }
+
+    /// Each shard builds the whole workspace, then runs its own hashed partition of the run the
+    /// unsharded job makes; the foundation ratchet runs once, on the first shard. Together the
+    /// shards are the unsharded job, for the whole workspace and for a narrowed scope.
+    #[test]
+    fn the_test_shards_together_run_every_test_once() {
+        assert_eq!(TEST_SHARDS, 3);
+        let n = TEST_SHARDS;
+        for scope in [None, Some("mapeq hylla-search hylla-foundation")] {
+            let unsharded = test_labels(scope);
+            let run = unsharded
+                .iter()
+                .find(|s| s.starts_with("cargo nextest run") && !s.ends_with("--no-run"))
+                .expect("the unsharded job runs nextest")
+                .clone();
+            let mut ratchets = 0;
+            for i in 1..=n {
+                let l = sharded_test_labels(scope, Some((i, n)));
+                assert_eq!(l[0], format!("cargo {}", TEST_BUILD.join(" ")), "{l:?}");
+                let want = format!("{run} --partition hash:{i}/{n}");
+                assert_eq!(
+                    l.iter()
+                        .filter(|s| s.contains("--partition"))
+                        .collect::<Vec<_>>(),
+                    [&want],
+                    "shard {i}: {l:?}"
+                );
+                assert!(!l.contains(&run), "shard {i} runs the whole set: {l:?}");
+                let ratchet = l.iter().any(|s| s == "foundation known-red ratchet");
+                assert_eq!(ratchet, i == 1, "shard {i}: {l:?}");
+                ratchets += usize::from(ratchet);
+                assert_eq!(l.last().map(String::as_str), Some("tree leaks"), "{l:?}");
+                // Beside the partition, a shard runs exactly the unsharded job's steps.
+                let rest: Vec<&String> = l
+                    .iter()
+                    .filter(|s| !s.contains("--partition") && *s != "foundation known-red ratchet")
+                    .collect();
+                let want_rest: Vec<&String> = unsharded
+                    .iter()
+                    .filter(|s| **s != run && *s != "foundation known-red ratchet")
+                    .collect();
+                assert_eq!(rest, want_rest, "shard {i}");
+            }
+            assert_eq!(ratchets, 1, "{scope:?}");
+        }
+        // The foundation alone has no nextest run to partition: its ratchet is on shard 1 only.
+        assert_eq!(
+            sharded_test_labels(Some("hylla-foundation"), Some((1, n))),
+            ["foundation known-red ratchet", "tree leaks"]
+        );
+        assert_eq!(
+            sharded_test_labels(Some("hylla-foundation"), Some((2, n))),
+            ["tree leaks"]
+        );
+    }
+
+    /// A malformed shard value fails the job naming it, never runs the whole set on every shard,
+    /// and the job then runs only the refusal.
+    #[test]
+    fn a_malformed_test_shard_is_refused() {
+        assert_eq!(shard_value(TEST_SHARD_ENV, Some(" 3/3 ")), Ok(Some((3, 3))));
+        for bad in ["0/3", "4/3", "3", "/3", "a/3", "1/b", "-1/3", "1/3/3"] {
+            let e = shard_value(TEST_SHARD_ENV, Some(bad)).unwrap_err();
+            assert!(e.starts_with(TEST_SHARD_ENV), "{bad}: {e}");
+            assert!(e.contains(&format!("{bad:?}")), "{bad}: {e}");
+            let s = test_job_steps(&root(), None, Some(bad));
+            assert_eq!(s.len(), 1, "{bad}: the job runs only the refusal");
+            assert!(
+                matches!(s[0].action, Action::Task(f) if std::ptr::fn_addr_eq(
+                    f,
+                    test_shard_refused as fn(&Path) -> Result<()>
+                )),
+                "{bad}"
+            );
+        }
+        // The refusal step fails whatever the variable now holds, naming it.
+        let e = test_shard_refused(&root()).unwrap_err().to_string();
+        assert!(e.contains(TEST_SHARD_ENV), "{e}");
+        // A well-formed value runs the tests, the refusal nowhere.
+        let good: Vec<String> = test_job_steps(&root(), None, Some("2/3"))
+            .into_iter()
+            .map(|s| s.label)
+            .collect();
+        assert_eq!(good, sharded_test_labels(None, Some((2, 3))));
     }
 
     /// The selection narrows the hosted test job to its packages; no selection, an empty one or
@@ -2286,6 +2977,8 @@ pub(crate) mod tests {
                 assert!(l.matches("--shard").count() <= 1, "{l}");
             }
         }
+        let error = e2e_shard_refused(&root()).unwrap_err().to_string();
+        assert!(error.contains(E2E_SHARD_ENV), "{error}");
         assert_eq!(e2e_shard(None), Ok(None));
         assert_eq!(e2e_shard(Some("")), Ok(None));
         assert_eq!(e2e_shard(Some(" 2/4 ")), Ok(Some((2, 4))));
@@ -2514,6 +3207,185 @@ pub(crate) mod tests {
         assert!(!e2e_project_problems("").is_empty());
     }
 
+    const LEDGER: &str = gate_map::E2E_LEDGER_SPEC;
+    const PR_MAIN: &str = "playwright test -c playwright.config.ts --fail-on-flaky-tests \
+                           --project=webkit-1280x800";
+    const LEDGER_FILTER: &str = r"/tests/e2e/settled-summary\.spec\.ts$";
+    const ZOOM_FILTER: &str = r"/tests/e2e/zoom\.spec\.ts$";
+
+    /// The narrowed main line: the pull request's, on both desktop projects, with `filters`.
+    fn narrow_main(filters: &[&str]) -> String {
+        let filters = filters.join(" ");
+        format!("{PR_MAIN} --project=desktop-1280x800 {filters}")
+    }
+
+    fn narrowed(paths: &[&str]) -> (Vec<String>, Vec<String>) {
+        let specs = gate_map::E2eSpecs::Specs(paths.iter().map(|p| (*p).to_owned()).collect());
+        let (steps, notes) = e2e_mapped_steps(&root(), None, &specs);
+        let labels = steps.into_iter().map(|s| s.label).collect();
+        (labels, notes)
+    }
+
+    /// The warm-entry setup probes guard setup, not a spec, so a narrowed run keeps them whole.
+    fn assert_setup_whole(labels: &[String]) {
+        let n = labels.len();
+        assert_eq!(labels[n - 1], "tree leaks", "{labels:?}");
+        for (i, config) in E2E_SETUP_CONFIGS.iter().enumerate() {
+            let want = format!("playwright test -c {config} --fail-on-flaky-tests");
+            assert!(labels[n - 3 + i].ends_with(&want), "{labels:?}");
+        }
+        assert!(
+            labels[0].ends_with("tsc --noEmit -p tsconfig.e2e.json"),
+            "{labels:?}"
+        );
+    }
+
+    /// Each desktop project keeps only the listed files its own `testMatch` admits, so the ledger
+    /// spec, which no WebKit project matches, still runs on the Chromium one.
+    #[test]
+    fn a_narrowed_pull_request_runs_the_listed_specs_on_both_desktop_projects() {
+        assert_eq!(e2e_file_filter("tests/e2e/zoom.spec.ts"), ZOOM_FILTER);
+        let (labels, notes) = narrowed(&["app/tests/e2e/zoom.spec.ts", LEDGER]);
+        assert_eq!(labels.len(), 5, "{labels:?}");
+        assert!(
+            labels[1].ends_with(&narrow_main(&[LEDGER_FILTER, ZOOM_FILTER])),
+            "{labels:?}"
+        );
+        assert!(labels[1].contains(LEDGER_FILTER), "{labels:?}");
+        assert_setup_whole(&labels);
+        let want = format!("e2e: narrowed to {LEDGER} app/tests/e2e/zoom.spec.ts");
+        assert_eq!(notes, [want]);
+    }
+
+    /// The main config ignores the quiet spec, so it runs only in its own config.
+    #[test]
+    fn a_narrowed_quiet_spec_runs_the_quiet_config() {
+        let (labels, _) = narrowed(&["app/tests/e2e/board-poll.spec.ts", LEDGER]);
+        assert_eq!(labels.len(), 6, "{labels:?}");
+        assert!(
+            labels[1].ends_with(&narrow_main(&[LEDGER_FILTER])),
+            "{labels:?}"
+        );
+        assert!(
+            labels[2].ends_with(
+                "playwright test -c playwright.quiet.config.ts --fail-on-flaky-tests \
+                 --project=desktop-1280x800 /tests/e2e/board-poll\\.spec\\.ts$"
+            ),
+            "{labels:?}"
+        );
+        assert!(!labels[1].contains("board-poll"), "{labels:?}");
+        assert_setup_whole(&labels);
+    }
+
+    /// board-send's other cases run on the main line's Chromium project; its stale case runs in
+    /// the stale config.
+    #[test]
+    fn a_narrowed_stale_spec_runs_the_stale_config() {
+        let send = "app/tests/e2e/board-send.spec.ts";
+        let (labels, _) = narrowed(&[send, LEDGER, "app/tests/e2e/zoom.spec.ts"]);
+        assert_eq!(labels.len(), 6, "{labels:?}");
+        let send_filter = r"/tests/e2e/board-send\.spec\.ts$";
+        assert!(
+            labels[1].ends_with(&narrow_main(&[send_filter, LEDGER_FILTER, ZOOM_FILTER])),
+            "{labels:?}"
+        );
+        assert!(
+            labels[2].ends_with(
+                "playwright test -c playwright.stale.config.ts --fail-on-flaky-tests \
+                 --project=desktop-1280x800 /tests/e2e/board-send\\.spec\\.ts$"
+            ),
+            "{labels:?}"
+        );
+        assert_setup_whole(&labels);
+    }
+
+    #[test]
+    fn a_narrowed_spec_not_on_disk_is_dropped_and_named() {
+        let gone = "app/tests/e2e/gone-away.spec.ts";
+        let (labels, notes) = narrowed(&[gone, "app/tests/e2e/zoom.spec.ts"]);
+        assert!(
+            !labels.iter().any(|l| l.contains("gone-away")),
+            "{labels:?}"
+        );
+        assert!(
+            labels[1].ends_with(&narrow_main(&[ZOOM_FILTER])),
+            "{labels:?}"
+        );
+        assert!(
+            notes.contains(&format!(
+                "e2e: {gone} is not on disk (deleted or renamed); nothing to run for it"
+            )),
+            "{notes:?}"
+        );
+    }
+
+    /// A whole plan, or none, runs exactly today's pull request steps.
+    #[test]
+    fn a_whole_e2e_plan_keeps_the_pull_request_run() {
+        let today: Vec<String> = e2e_steps(&root(), None, E2eScope::PullRequest)
+            .into_iter()
+            .map(|s| s.label)
+            .collect();
+        assert!(today[1].ends_with(PR_MAIN), "{today:?}");
+        for specs in [gate_map::E2eSpecs::Full, gate_map::E2eSpecs::None] {
+            let (steps, notes) = e2e_mapped_steps(&root(), None, &specs);
+            let labels: Vec<String> = steps.into_iter().map(|s| s.label).collect();
+            assert_eq!(labels, today, "{specs:?}");
+            assert_eq!(notes, ["e2e: whole tier"], "{specs:?}");
+        }
+    }
+
+    /// The spec names held here are the configs' own: the quiet spec, the stale spec, and the
+    /// Chromium project the narrowed lines run on.
+    #[test]
+    fn the_narrowed_spec_names_are_held_to_the_playwright_configs() {
+        let read = |f: &str| std::fs::read_to_string(root().join(f)).unwrap();
+        let main = read("app/playwright.config.ts");
+        assert!(
+            main.contains(&format!(
+                "export const QUIET_BOARD_SPECS = /{E2E_QUIET_SPEC}\\.spec\\.ts$/;"
+            )),
+            "QUIET_BOARD_SPECS is no longer /{E2E_QUIET_SPEC}\\.spec\\.ts$/"
+        );
+        let stale = read("app/playwright.stale.config.ts");
+        assert!(
+            stale.contains(&format!("testMatch: /{E2E_STALE_SPEC}\\.spec\\.ts$/,")),
+            "the stale config's testMatch is no longer /{E2E_STALE_SPEC}\\.spec\\.ts$/"
+        );
+        let chromium = chromium_projects(&main);
+        assert!(
+            chromium.iter().any(|p| p == E2E_NARROW_SIDE_PROJECT),
+            "{chromium:?}"
+        );
+        for f in [
+            "app/playwright.quiet.config.ts",
+            "app/playwright.stale.config.ts",
+        ] {
+            assert!(read(f).contains("projects: CHROMIUM_VIEWPORTS.map("), "{f}");
+        }
+    }
+
+    /// `ci-job changed` hands the plan's e2e specs to the e2e job: a spec-only change narrows it,
+    /// a shared path runs it whole.
+    #[test]
+    fn changed_passes_the_plans_e2e_specs_to_the_e2e_job() {
+        let root = root();
+        let pkgs = gate_map::Packages::load(&root).unwrap();
+        let e2e = job(E2E).unwrap();
+        let run = |file: &str| -> Vec<String> {
+            let plan = gate_map::plan(&pkgs, &[file.to_owned()]);
+            let packages = gate_map::test_packages(&pkgs, &plan);
+            steps_with_packages(e2e, &root, Some(&mapped(&packages, &plan)))
+                .into_iter()
+                .map(|s| s.label)
+                .collect()
+        };
+        let narrow = run("app/tests/e2e/zoom.spec.ts");
+        let main = narrow_main(&[LEDGER_FILTER, ZOOM_FILTER]);
+        assert!(narrow.iter().any(|l| l.ends_with(&main)), "{narrow:?}");
+        assert_eq!(run("app/tests/e2e/backend.ts"), labels(E2E));
+    }
+
     /// The whole matrix still has a home (DL-716 item 3): `e2e-full`, registered to its own
     /// workflow, off the push path, running exactly what `pnpm test:e2e` runs, split six ways.
     #[test]
@@ -2560,6 +3432,28 @@ pub(crate) mod tests {
         assert!(
             all.iter().any(|s| s.label == "cargo fmt --all -- --check"),
             "fmt stays in lint-no-clippy"
+        );
+    }
+
+    /// The gate map sends a constitution edit to lint, not the test tiers, so lint must validate the
+    /// document; in both lint variants, since the local gate runs `lint-no-clippy`.
+    #[test]
+    fn lint_validates_the_constitution_document() {
+        let all = steps(job("lint").unwrap(), &root());
+        let check = all
+            .iter()
+            .find(|s| s.label == "constitution check")
+            .expect("lint has no constitution check step");
+        assert!(
+            matches!(check.action, Action::Task(f) if std::ptr::fn_addr_eq(
+                f,
+                crate::constitution::check as fn(&Path) -> Result<()>
+            )),
+            "the constitution check step does not run constitution::check"
+        );
+        assert!(
+            !is_workspace_build(check),
+            "lint-no-clippy must keep the constitution check"
         );
     }
 
@@ -2679,10 +3573,6 @@ pub(crate) mod tests {
     #[test]
     fn lint_runs_every_guard_suite() {
         let l = labels("lint");
-        assert!(
-            !l.iter().any(|s| s.contains(".claude/tools/")),
-            "lint runs a .claude/tools suite; the local gate owns those: {l:?}"
-        );
         for suite in [
             ".claude/hooks/cargo_target_guard_test.py",
             ".claude/hooks/secret_guard_test.py",
@@ -2690,8 +3580,9 @@ pub(crate) mod tests {
             ".claude/hooks/app_control_guard_test.py",
             ".claude/hooks/subagent_gate_test.py",
             ".claude/hooks/board_write_guard_test.py",
-            ".claude/hooks/lane_mint_guard_test.py",
             ".claude/hooks/rg_replace_guard_test.py",
+            ".claude/hooks/interpreter_heredoc_guard_test.py",
+            ".claude/hooks/pipe_head_tail_guard_test.py",
             ".claude/hooks/tcc_guard_test.py",
             ".claude/hooks/signal_guard_test.py",
             ".githooks/commit_fmt_guard_test.py",
@@ -2756,86 +3647,62 @@ pub(crate) mod tests {
     #[test]
     fn every_frontend_unit_step_runs_whatever_a_sibling_reports() {
         let s = steps(job("frontend-unit").unwrap(), &root());
-        assert_eq!(s.len(), 2 + VITEST_PROJECTS.len());
+        assert_eq!(s.len(), 1 + VITEST_PROJECTS.len());
         assert!(s.iter().all(|x| x.independent));
     }
 
-    /// Hosted CI runs the lanes declare and pair suites once, after vitest, as their own step.
+    /// Across the shards, app's vitest runs once per shard with that shard's slice, and every
+    /// other suite runs exactly once, on the first shard. Together they are the unsharded job.
     #[test]
-    fn frontend_unit_runs_the_lanes_suites_after_vitest() {
-        let l = labels("frontend-unit");
-        let at = |want: &str| l.iter().position(|s| s == want);
-        let suites = at("lanes declare and pair suites").expect("the lanes suites step");
-        assert_eq!(suites, l.len() - 1, "{l:?}");
-        assert!(
-            l.iter().filter(|s| s.contains("/vitest ")).count() == VITEST_PROJECTS.len(),
-            "{l:?}"
-        );
-        assert_eq!(
-            LANES_SUITES,
-            [
-                ".claude/tools/lanes_declare_test.py",
-                ".claude/tools/lanes_pair_test.py"
-            ]
-        );
-        for suite in LANES_SUITES {
-            assert!(root().join(suite).is_file(), "{suite}");
-        }
-        assert!(LANES_SUITES_UNSET.contains(&crate::tool_suites::REQUIRE_VAR));
-    }
-
-    /// Each suite runs without the scratch root, the build dir, or the gate's demand for its real
-    /// tier, so it never reaches this Mac's real root.
-    #[test]
-    fn a_lanes_suite_never_sees_a_real_root_or_the_real_tier_demand() {
-        let command = lanes_suite_command(Path::new("/r"), PAIR);
-        let removed: BTreeSet<String> = command
-            .get_envs()
-            .filter(|(_, v)| v.is_none())
-            .map(|(k, _)| k.to_string_lossy().into_owned())
+    fn the_frontend_unit_shards_together_run_every_suite_once() {
+        assert_eq!(FRONTEND_UNIT_SHARDS, 3);
+        let unsharded: Vec<String> = frontend_unit_steps(&root(), None)
+            .into_iter()
+            .map(|s| s.label)
             .collect();
-        assert_eq!(
-            removed,
-            BTreeSet::from([
-                "CASCADE_SCRATCH_ROOT".to_owned(),
-                "CARGO_TARGET_DIR".to_owned(),
-                "XTASK_TOOL_SUITES_REQUIRE_REAL".to_owned(),
-            ])
-        );
-        let args: Vec<_> = command.get_args().collect();
-        assert_eq!(args, ["-B", PAIR]);
-        assert_eq!(command.get_current_dir(), Some(Path::new("/r")));
+        assert_eq!(labels(FRONTEND_UNIT), unsharded, "unset runs unsharded");
+        let n = FRONTEND_UNIT_SHARDS;
+        let mut every: Vec<String> = Vec::new();
+        for i in 1..=n {
+            let s = frontend_unit_steps(&root(), Some((i, n)));
+            assert!(s.iter().all(|x| x.independent), "shard {i}");
+            let l: Vec<String> = s.into_iter().map(|s| s.label).collect();
+            assert_eq!(l[0], "vitest projects", "shard {i}: {l:?}");
+            let app = format!("app/node_modules/.bin/vitest run --allowOnly=false --shard={i}/{n}");
+            assert_eq!(
+                l.iter().filter(|s| s.ends_with(&app)).count(),
+                1,
+                "shard {i}: {l:?}"
+            );
+            let runs = l.iter().filter(|s| s.contains("/vitest ")).count();
+            let want = if i == 1 { VITEST_PROJECTS.len() } else { 1 };
+            assert_eq!(runs, want, "shard {i}: {l:?}");
+            every.extend(l.into_iter().skip(1));
+        }
+        // Beside app's slices, the shards run exactly the unsharded job's other steps.
+        let unsplit = |l: &[String]| -> Vec<String> {
+            l.iter()
+                .filter(|s| !s.contains("app/node_modules/.bin/vitest "))
+                .cloned()
+                .collect()
+        };
+        assert_eq!(unsplit(&every), unsplit(&unsharded[1..]));
+        assert_eq!(every.len() - unsplit(&every).len(), n as usize);
     }
 
-    const PAIR: &str = ".claude/tools/lanes_pair_test.py";
-
+    /// A malformed shard value fails the job naming it, never runs every suite on every shard.
     #[test]
-    fn a_lanes_suite_that_passed_every_case_is_clean() {
-        let out = "ok one\nSKIP the real-desktop tier (every real case): no root\nlanes_pair: 12 case(s), 0 failure(s)\n";
-        assert_eq!(lanes_suite_problems(PAIR, true, out), Vec::<String>::new());
-    }
-
-    #[test]
-    fn a_lanes_suite_that_skipped_anything_else_is_red() {
-        let out = "SKIP the shared tier (every real shared-build case): stale\nlanes_pair: 12 case(s), 0 failure(s)\n";
-        let p = lanes_suite_problems(PAIR, true, out);
-        assert_eq!(p.len(), 1, "{p:?}");
-        assert!(p[0].contains("skipped: SKIP the shared tier"), "{p:?}");
-    }
-
-    #[test]
-    fn a_lanes_suite_that_failed_or_never_summed_up_is_red() {
-        let failed = lanes_suite_problems(PAIR, false, "lanes_pair: 12 case(s), 0 failure(s)\n");
-        assert_eq!(failed, [format!("{PAIR} failed")]);
-        for out in [
-            "lanes_pair: 12 case(s), 1 failure(s)\n",
-            "lanes_declare: 12 case(s), 0 failure(s)\n",
-            "lanes_pair:  case(s), 0 failure(s)\n",
-            "",
-        ] {
-            let p = lanes_suite_problems(PAIR, true, out);
-            assert_eq!(p.len(), 1, "{out:?}: {p:?}");
-            assert!(p[0].contains("never said"), "{out:?}: {p:?}");
+    fn a_malformed_frontend_unit_shard_is_refused() {
+        let var = FRONTEND_UNIT_SHARD_ENV;
+        let error = frontend_unit_shard_refused(&root())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(var), "{error}");
+        assert_eq!(shard_value(var, None), Ok(None));
+        assert_eq!(shard_value(var, Some(" 2/3 ")), Ok(Some((2, 3))));
+        for bad in ["0/3", "4/3", "1", "a/3", "1/b"] {
+            let e = shard_value(var, Some(bad)).unwrap_err();
+            assert!(e.starts_with(var), "{bad}: {e}");
         }
     }
 
@@ -3202,7 +4069,6 @@ pub(crate) mod tests {
             "xtask/src/ci_job.rs",
             ".github/workflows/ci.yml",
             ".github/actions/language-servers/action.yml",
-            ".claude/tools/focus.py",
         ] {
             assert!(tauri(&[f]), "{f}");
         }

@@ -26,6 +26,8 @@ use hylla_work::{
 };
 use serde_json::{Value, json};
 
+#[path = "support/board_send_load.rs"]
+mod board_send_load;
 mod common;
 mod settings_rows;
 
@@ -43,6 +45,220 @@ const PERSON: &str = "developer";
 const INTERVAL_MS: u64 = 50;
 /// A column every `settings.db` declares from its first migration.
 const COLUMN: &str = "backlog";
+
+#[tokio::test]
+async fn delivery_policy_archived_pending_restores_without_receipts() {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    let original = card(&work, CARD).await;
+    let hidden = raw_comment(&work, CARD, "archived-unreceived", PERSON, &[ASKER]).await;
+    let archived = work
+        .archive_card(&original, author(PERSON))
+        .await
+        .expect("archive");
+    card(&work, OTHER_CARD).await;
+    let control = raw_comment(&work, OTHER_CARD, "visible-control", PERSON, &[ASKER]).await;
+
+    for _ in 0..2 {
+        let mut serve = Serve::spawn(&fixture.data_dir, true);
+        serve.initialize();
+        let (pending, events) = serve.call_with_events("hylla_board_pending", json!({}));
+        assert!(
+            events
+                .iter()
+                .all(|event| event["meta"]["item_id"] != hidden.id.to_string())
+        );
+        let items = pending["result"]["structuredContent"]["items"]
+            .as_array()
+            .unwrap_or_else(|| panic!("pending items missing: {pending}; events: {events:?}"));
+        assert!(
+            items
+                .iter()
+                .any(|item| item["item_id"] == control.id.to_string()),
+            "{pending}"
+        );
+        assert!(
+            !items
+                .iter()
+                .any(|item| item["item_id"] == hidden.id.to_string()),
+            "archived item is not due: {pending}"
+        );
+        serve.finish();
+    }
+    let head = work.head().await.expect("head");
+    assert!(head.receipts_of(&hidden.id).expect("receipts").is_empty());
+    work.unarchive_card(&archived, author(PERSON))
+        .await
+        .expect("restore");
+    let mut serve = Serve::spawn(&fixture.data_dir, true);
+    serve.initialize();
+    let (pending, _restored_events) = serve.call_with_events("hylla_board_pending", json!({}));
+    assert!(
+        pending["result"]["structuredContent"]["items"]
+            .as_array()
+            .expect("restored pending")
+            .iter()
+            .any(|item| item["item_id"] == hidden.id.to_string()),
+        "{pending}"
+    );
+    serve.finish();
+}
+
+#[tokio::test]
+async fn delivery_policy_live_skip_and_settings_only_restore() {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    let original = card(&work, CARD).await;
+    work.archive_card(&original, author(PERSON))
+        .await
+        .expect("archive");
+    card(&work, OTHER_CARD).await;
+    let hidden = raw_comment(&work, CARD, "live-hidden", PERSON, &[ASKER]).await;
+    let control = raw_comment(&work, OTHER_CARD, "live-control", PERSON, &[ASKER]).await;
+    let mut serve = Serve::spawn(&fixture.data_dir, true);
+    serve.initialize();
+    assert_eq!(
+        serve.next_event()["meta"]["item_id"],
+        control.id.to_string()
+    );
+    assert!(
+        work.head()
+            .await
+            .expect("head")
+            .receipts_of(&hidden.id)
+            .expect("receipts")
+            .is_empty()
+    );
+    fixture
+        .settings()
+        .await
+        .setting_set(
+            "board.delivery",
+            &json!({"skip_states":[],"skip_columns":[]}),
+        )
+        .await
+        .expect("allow all without a work write");
+    assert_eq!(serve.next_event()["meta"]["item_id"], hidden.id.to_string());
+    serve.finish();
+}
+
+#[tokio::test]
+async fn delivery_policy_column_excluded_prefix_keeps_pagination_and_move_restores() {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    let hidden_card = card(&work, CARD).await;
+    card(&work, OTHER_CARD).await;
+    let columns = DeclaredColumns::new([COLUMN, "done"]).expect("columns");
+    work.move_card(&hidden_card, author(PERSON), "done", &columns)
+        .await
+        .expect("move");
+    for index in 0..4 {
+        raw_comment(&work, CARD, &format!("a-hidden-{index}"), PERSON, &[ASKER]).await;
+    }
+    let visible = raw_comment(&work, OTHER_CARD, "z-visible", PERSON, &[ASKER]).await;
+    fixture
+        .settings()
+        .await
+        .setting_set(
+            "board.delivery",
+            &json!({"skip_states":[],"skip_columns":["done"]}),
+        )
+        .await
+        .expect("policy");
+    let mut serve = Serve::spawn(&fixture.data_dir, true);
+    serve.initialize();
+    let (pending, events) = serve.call_with_events("hylla_board_pending", json!({"limit":1}));
+    assert!(
+        events
+            .iter()
+            .all(|event| event["meta"]["item_id"] == visible.id.to_string()),
+        "only the visible item is due: {events:?}"
+    );
+    let output = &pending["result"]["structuredContent"];
+    assert_eq!(
+        output["items"]
+            .as_array()
+            .unwrap_or_else(|| panic!("pending items missing: {pending}"))
+            .len(),
+        1,
+        "{pending}"
+    );
+    assert_eq!(
+        output["items"][0]["item_id"],
+        visible.id.to_string(),
+        "{pending}"
+    );
+    assert_eq!(output["truncated"], false, "{pending}");
+    let hidden = raw_comment(&work, CARD, "restore-column-item", PERSON, &[ASKER]).await;
+    let current = work
+        .head()
+        .await
+        .expect("head")
+        .node(&hidden_card.id)
+        .expect("current card");
+    work.move_card(&current, author(PERSON), COLUMN, &columns)
+        .await
+        .expect("restore column");
+    let (pending, _restored_events) = serve.call_with_events("hylla_board_pending", json!({}));
+    assert!(
+        pending["result"]["structuredContent"]["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .any(|item| item["item_id"] == hidden.id.to_string()),
+        "{pending}"
+    );
+    serve.finish();
+}
+
+#[tokio::test]
+async fn delivery_policy_waiting_uses_unaddressed_question_and_answer() {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    card(&work, CARD).await;
+    card(&work, OTHER_CARD).await;
+    let question = ask(&work, "unaddressed-question", PERSON).await;
+    let hidden = raw_comment(&work, CARD, "waiting-comment", PERSON, &[ASKER]).await;
+    let control = raw_comment(&work, OTHER_CARD, "not-waiting-control", PERSON, &[ASKER]).await;
+    fixture
+        .settings()
+        .await
+        .setting_set(
+            "board.delivery",
+            &json!({"skip_states":["waiting"],"skip_columns":[]}),
+        )
+        .await
+        .expect("policy");
+    let mut serve = Serve::spawn(&fixture.data_dir, true);
+    serve.initialize();
+    assert_eq!(
+        serve.next_event()["meta"]["item_id"],
+        control.id.to_string()
+    );
+    let pending = serve.call("hylla_board_pending", json!({}));
+    assert!(
+        !pending["result"]["structuredContent"]["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .any(|item| item["item_id"] == hidden.id.to_string()),
+        "{pending}"
+    );
+    work.create(
+        NewWorkNode {
+            kind: WorkNodeKind::Answer,
+            key: "unaddressed-answer".into(),
+            author: author(PERSON),
+            body: "Answered".into(),
+            to: vec![],
+        },
+        &[(WorkEdgeKind::Answers, question.id)],
+    )
+    .await
+    .expect("answer");
+    assert_eq!(serve.next_event()["meta"]["item_id"], hidden.id.to_string());
+    serve.finish();
+}
 
 #[tokio::test]
 async fn live_delivery_during_delivered_only_replay() {
@@ -190,6 +406,161 @@ async fn pending_inventory_and_batch_ack_work_over_stdio() {
     serve.finish();
 }
 
+#[tokio::test]
+async fn stdio_eof_joins_held_board_batch_and_releases_durable_ownership() {
+    use hylla_test_support::fixture_server::{
+        EmbedHold, spawn_bag_of_words_embeddings_server_holding,
+    };
+    let fixture = Fixture::new();
+    let hold = EmbedHold::on("shutdown batch");
+    let provider =
+        spawn_bag_of_words_embeddings_server_holding(16, "provider-refuses", hold.clone());
+    let settings = fixture.settings().await;
+    settings
+        .setting_set(
+            "models.shutdown",
+            &json!({
+                "model": "fx/bag-of-words", "embedding_dim": 16,
+                "max_input_tokens": 8192, "tokenizer": "cl100k_base", "max_batch_tokens": 100000
+            }),
+        )
+        .await
+        .expect("fixture model");
+    settings
+        .setting_set(
+            "providers.fx",
+            &json!({
+                "base_url": format!("{}/v1", provider.base_url), "auth_mode": "none",
+                "timeout_ms": 5000, "connect_timeout_ms": 5000
+            }),
+        )
+        .await
+        .expect("fixture provider");
+    settings
+        .board_search_set(&hylla_settings::BoardSearchSettings {
+            embeddings: true,
+            embedding_model: Some("shutdown".into()),
+            similarity_threshold: Some(-1.0),
+            keyword_weight: 1.0,
+            vector_weight: 1.0,
+            search_deadline_ms: Some(5000),
+        })
+        .await
+        .expect("fixture search");
+    let mut serve = Serve::spawn(&fixture.data_dir, false);
+    serve.initialize();
+    let created = serve.call(
+        "hylla_card_create",
+        json!({
+            "card_id": "shutdown-batch", "author": ASKER,
+            "title": "shutdown batch", "column": COLUMN,
+            "body": "accepted before EOF", "to": []
+        }),
+    );
+    assert!(created.get("error").is_none(), "{created}");
+    assert_ne!(created["result"]["isError"], true, "{created}");
+    assert!(
+        tokio::task::spawn_blocking({
+            let hold = hold.clone();
+            move || hold.wait_held(Duration::from_secs(5))
+        })
+        .await
+        .expect("provider observation"),
+        "production consumer submitted a batch"
+    );
+    drop(serve.stdin.take());
+    // A live held request is the control: EOF must not abandon its accepted result.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let premature = serve.child.try_wait().expect("inspect owned serve");
+    hold.release();
+    assert!(
+        premature.is_none(),
+        "host exited before its provider batch completed: {premature:?}"
+    );
+    tokio::time::timeout(response_ceiling(), async {
+        loop {
+            if let Some(status) = serve.child.try_wait().expect("owned serve status") {
+                assert!(status.success(), "serve shutdown failed: {status:?}");
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("bounded EOF shutdown");
+    serve.io.remaining_after_exit();
+    serve.io.join();
+    let declared = fixture.cascade();
+    let work = fixture.work().await;
+    let node = work
+        .node(
+            &work
+                .id_for(WorkNodeKind::Card, "shutdown-batch")
+                .expect("id"),
+        )
+        .await
+        .expect("saved card");
+    let indexed = work
+        .with_vectors(&declared, std::num::NonZeroU32::new(16).unwrap())
+        .await
+        .expect("index");
+    let vectors = indexed
+        .storage()
+        .vector()
+        .expect("vectors")
+        .top_k(&[1.0; 16], std::num::NonZeroU32::new(10).unwrap(), None)
+        .await
+        .expect("read published vectors");
+    assert!(
+        vectors.iter().any(|hit| hit.id == node.id),
+        "EOF waited for durable publication"
+    );
+    let identity = settings.board_embedding_identity().await.expect("identity");
+    let declaration =
+        hylla_storage::WorkEmbeddingDeclarationId::parse(identity.declaration_digest())
+            .expect("digest");
+    let scope = hylla_model::ArtifactRef::new("hylla.work", "main").expect("scope");
+    let job = indexed
+        .storage()
+        .admit_work_embedding_job(&scope, &declaration)
+        .await
+        .expect("job");
+    let control = hylla_work::open_sqlite_at(&fixture.work_db, &declared)
+        .await
+        .expect("control");
+    control
+        .ensure_work_receipt_schema()
+        .await
+        .expect("work schema");
+    let now = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_millis(),
+    )
+    .expect("timestamp");
+    let fence = control
+        .claim_work_embedding_job(
+            &job.uuid,
+            "11111111-1111-4111-8111-111111111111",
+            hylla_storage::WorkEmbeddingJobLease {
+                now_ms: now,
+                lease_until_ms: now + 5000,
+            },
+        )
+        .await
+        .expect("EOF released ownership without waiting for lease expiry");
+    control
+        .release_work_embedding_job(&fence, now)
+        .await
+        .expect("release control");
+    assert_eq!(
+        provider.calls.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "publication did not resubmit accepted content"
+    );
+}
+
 struct Fixture {
     _dir: tempfile::TempDir,
     data_dir: PathBuf,
@@ -224,6 +595,10 @@ impl Fixture {
     fn cascade(&self) -> Cascade {
         let mut cascade = Cascade::new();
         cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("definition"));
+        cascade.push(
+            Layer::defaults(hylla_config::shipped::BOARD_WRITE_EMBEDDINGS_DEFAULTS_TOML)
+                .expect("board write bounds"),
+        );
         cascade.push(Layer::from_pairs(std::iter::once((
             "HYLLA_DATA_DIR".to_owned(),
             self.data_dir.to_str().expect("utf8").to_owned(),
@@ -238,6 +613,8 @@ impl Fixture {
             .await
             .expect("open work graph")
             .with_author_ids(self.settings().await)
+            .await
+            .expect("associate author settings")
     }
 
     /// A handle on `settings.db` opened as every Hylla host opens it, under
@@ -516,6 +893,25 @@ impl Serve {
         let msg = self.recv();
         assert_eq!(msg["id"], json!(id), "{msg}");
         msg
+    }
+
+    /// A pending read may race the live events whose eligibility it inspects.
+    fn call_with_events(&mut self, tool: &str, arguments: Value) -> (Value, Vec<Value>) {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send(&json!({
+            "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"name": tool, "arguments": arguments},
+        }));
+        let mut events = Vec::new();
+        loop {
+            let msg = self.recv();
+            if msg["id"] == json!(id) {
+                return (msg, events);
+            }
+            assert_eq!(msg["method"], json!(CHANNEL_METHOD), "{msg}");
+            events.push(msg["params"].clone());
+        }
     }
 
     /// `hylla_card_ack` for `item` on `card`.
@@ -1269,7 +1665,7 @@ async fn a_serve_whose_transport_dies_with_stdin_open_exits_and_frees_its_name()
 
     unread.try_send(&json!({"jsonrpc": "2.0"}));
     let status = unread.exit();
-    // rmcp 2.1.0 ends this loop as `Closed`, the reason stdin EOF gives too, so the serve
+    // rmcp 3.9 ends this loop as `Closed`, the reason stdin EOF gives too, so the serve
     // cannot tell it from the client leaving.
     assert!(status.success(), "{status:?}\n{}", unread.stderr());
 
@@ -1344,6 +1740,14 @@ impl Serve {
         if channel {
             command.args(["--board-channel", ASKER]);
         }
+        Self::spawn_command(command)
+    }
+
+    /// `hylla serve` with `RUST_LOG` unset, whatever this test's own environment holds, so a test
+    /// sees what the compiled default logs.
+    fn spawn_with_default_log(data_dir: &Path) -> Self {
+        let mut command = settings_rows::hylla(data_dir);
+        command.env_remove("RUST_LOG").arg("serve");
         Self::spawn_command(command)
     }
 
@@ -1431,6 +1835,47 @@ async fn a_serve_whose_work_db_fails_says_why_in_one_plain_line() {
     assert!(line.ends_with("reconnect (/mcp)"), "{line}");
 }
 
+/// A row that cannot be read reaches the real serve's stderr by id, at the level a serve
+/// logs by default, and the reply over stdio holds no id.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_malformed_row_is_named_in_the_serve_log_and_not_in_the_reply() {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    let bad = card(&work, CARD).await;
+    let mut serve = Serve::spawn_with_default_log(&fixture.data_dir);
+    serve.initialize();
+
+    let corrupted: Vec<String> = rusqlite::Connection::open(fixture.work_db.as_std_path())
+        .expect("open work.db")
+        .prepare("UPDATE nodes SET content = 'not a payload' WHERE kind = ?1 RETURNING kind")
+        .expect("prepare the corruption")
+        .query_map([WorkNodeKind::Card.as_str()], |row| row.get(0))
+        .expect("corrupt the card")
+        .collect::<Result<_, _>>()
+        .expect("corrupted rows");
+    assert_eq!(corrupted, [WorkNodeKind::Card.as_str()]);
+
+    let reply = serve.call("hylla_board_get", json!({}));
+    assert_eq!(reply["error"]["code"], json!(-32603), "{reply}");
+    assert_eq!(
+        reply["error"]["data"]["hylla_error"],
+        json!("read-cannot-complete"),
+        "{reply}"
+    );
+    assert!(!reply.to_string().contains(bad.id.as_str()), "{reply}");
+
+    let deadline = Instant::now() + response_ceiling();
+    while !serve.io.stderr_so_far().contains(bad.id.as_str()) {
+        assert!(
+            Instant::now() < deadline,
+            "the log must name the row\n--- stderr ---\n{}",
+            serve.io.stderr_so_far()
+        );
+        std::thread::sleep(Duration::from_millis(INTERVAL_MS));
+    }
+    serve.finish();
+}
+
 /// A `settings.db` that fails while the session runs ends the serve with one plain line.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_serve_whose_settings_db_fails_says_why_in_one_plain_line() {
@@ -1474,9 +1919,10 @@ async fn a_serve_whose_start_fails_says_why_in_one_plain_line() {
         "the client closed the connection",
     );
 
-    // The client's first message asks for something else.
+    // The client's first message is not a request at all. (A first request of another kind is
+    // answered with an error and the serve waits for the start.)
     let mut serve = Serve::spawn_logged(&fixture.data_dir, true);
-    serve.send(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}));
+    serve.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
     let stderr = serve.failed_stderr();
     the_one_error_line(
         &stderr,
@@ -2945,6 +3391,10 @@ async fn what_a_session_and_the_person_write_stores_each_writers_id() {
     assert_eq!(row.author.id(), Some(orch.as_str()), "{row:?}");
 
     let from_person = fixture.comment(CARD, "c-person", "thanks", &[ASKER]).await;
+    let mark = work
+        .high_water()
+        .await
+        .expect("mark after the person's comment");
     serve.next_event();
     await_receipt(&work, &from_person, ReceiptStage::Delivered).await;
     let person = work
@@ -2963,8 +3413,39 @@ async fn what_a_session_and_the_person_write_stores_each_writers_id() {
         .into_values()
         .next()
         .expect("one item")[0];
-    let receipt_row = work.node(&receipt.id).await.expect("receipt row");
-    assert_eq!(receipt_row.author.id(), Some(orch.as_str()));
+    let scope = hylla_model::Scope::Artifact(
+        hylla_model::ArtifactRef::new("hylla.work", "main").expect("work scope"),
+    );
+    let metadata = work
+        .storage()
+        .work_current_metadata(&scope)
+        .await
+        .expect("persisted current receipt metadata");
+    let item_id = hylla_fe_api::parse_node_id(&from_person).expect("item id");
+    let matching = metadata
+        .receipts
+        .iter()
+        .filter(|row| {
+            row.id == receipt.id
+                && row.item == item_id
+                && row.recipient == ASKER
+                && row.stage == ReceiptStage::Delivered
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(matching.len(), 1, "{matching:?}");
+    assert_eq!(matching[0].author_id.as_deref(), Some(orch.as_str()));
+    assert!(matches!(
+        work.node(&receipt.id).await,
+        Err(hylla_work::WorkError::Storage(
+            hylla_storage::StorageError::NodeNotFound { .. }
+        ))
+    ));
+    assert_eq!(
+        work.high_water()
+            .await
+            .expect("receipt leaves the graph pin unchanged"),
+        mark
+    );
     serve.finish();
 }
 

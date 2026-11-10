@@ -11,8 +11,9 @@
 //!    and the guard then moves into ONE blocking-pool closure: a store
 //!    occupies at most one blocking thread however many callers queue.
 //! 3. The closure cannot await, so a transaction cannot span a yield. One that
-//!    is still open when the closure returns is rolled back, and a success
-//!    reported over it is refused.
+//!    is still open when the closure returns is rolled back. [`Conn::with_conn`]
+//!    refuses success over it; outcome-preserving operations report the cleanup
+//!    fault separately so an earlier committed write is not replayed.
 //! 4. Dropping a caller before its turn runs nothing. Dropping it after its
 //!    turn began lets the closure finish and only then frees the connection,
 //!    so cancellation never leaves half an operation behind.
@@ -53,6 +54,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use admission::{AdmissionError, OperationPermit, RootAdmission};
 use rusqlite::Connection;
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
@@ -64,6 +66,10 @@ pub enum Fault {
     /// or the rollback of a transaction an operation left open.
     #[error(transparent)]
     Driver(#[from] rusqlite::Error),
+
+    /// The explicit data root refused this operation before SQLite ran.
+    #[error(transparent)]
+    Admission(#[from] AdmissionError),
 
     /// An operation returned success while its transaction was still open.
     /// The transaction was rolled back, so nothing it wrote is stored: a
@@ -79,6 +85,34 @@ pub enum Fault {
     /// came, so none of it ran.
     #[error("the runtime shut down before the database operation ran; nothing was read or written")]
     OperationNeverRan,
+
+    /// Without a driver-reported identity, association cannot be checked safely.
+    #[error("SQLite did not expose the database file identity")]
+    DatabaseIdentityUnavailable,
+
+    /// File association must use a real canonical path, not a guessed filename.
+    #[error("could not resolve the SQLite database file identity: {0}")]
+    DatabaseIdentityIo(#[source] std::io::Error),
+}
+
+/// A token comparable only on the same connection or its clones.
+/// External commits and local row writes invalidate separate counters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChangeToken {
+    data_version: i64,
+    total_changes: u64,
+}
+
+/// Sample inside the caller's connection turn and retry/fencing policy.
+/// Keep the observation only after its dependent reads or repairs succeed.
+///
+/// # Errors
+/// Returns the driver's error if the data-version query fails.
+pub fn change_token(conn: &Connection) -> rusqlite::Result<ChangeToken> {
+    Ok(ChangeToken {
+        data_version: conn.pragma_query_value(None, "data_version", |row| row.get(0))?,
+        total_changes: conn.total_changes(),
+    })
 }
 
 /// One store's connection. Clones share the connection and its turn order.
@@ -86,6 +120,61 @@ pub enum Fault {
 pub struct Conn {
     gate: Arc<Mutex<Connection>>,
     timing: Arc<OperationTiming>,
+    canonical_file: Option<Arc<std::path::PathBuf>>,
+    admission: Option<AdmissionBinding>,
+}
+
+#[derive(Clone)]
+struct AdmissionBinding {
+    root: RootAdmission,
+    wait: Duration,
+    retry: Duration,
+}
+
+impl AdmissionBinding {
+    async fn permit(&self, supplied: Option<&OperationPermit>) -> Result<OperationPermit, Fault> {
+        Ok(match supplied {
+            Some(permit) => self.root.nested(permit)?,
+            None => self.root.operation(self.wait, self.retry).await?,
+        })
+    }
+}
+
+/// Admission failures stay separate from existing single-connection faults.
+#[derive(Debug, thiserror::Error)]
+pub enum PairError<E> {
+    #[error("a paired database operation requires two distinct connections")]
+    SameConnection,
+    #[error(transparent)]
+    Operation(E),
+}
+
+impl<E: From<Fault>> From<Fault> for PairError<E> {
+    fn from(fault: Fault) -> Self {
+        Self::Operation(E::from(fault))
+    }
+}
+
+/// A successful closure and the independent cleanup of its connection.
+///
+/// Success does not imply a commit: the closure owns that decision. A caller
+/// that committed must keep `value` even if cleanup failed, rather than replay
+/// a write that is already durable.
+#[derive(Debug)]
+pub struct ConnOutcome<T> {
+    pub value: T,
+    pub cleanup: Result<(), Fault>,
+}
+
+/// A successful paired closure and the independent cleanup of each connection.
+///
+/// Success does not imply a commit: the closure owns that decision. A caller
+/// that committed must keep `value` even if cleanup failed, rather than replay
+/// a write that is already durable. Entries follow the caller's gate order.
+#[derive(Debug)]
+pub struct PairOutcome<T> {
+    pub value: T,
+    pub cleanup: [Result<(), Fault>; 2],
 }
 
 #[derive(Default)]
@@ -136,31 +225,231 @@ impl Conn {
         }
     }
 
-    /// Opens the connection `open` builds, on the blocking pool.
+    /// Opens an unbound compatibility connection on the blocking pool.
+    ///
+    /// This does not participate in root admission. Use [`Self::open_admitted`]
+    /// when a root copy must drain this connection's operations.
     ///
     /// `open` is where a store registers what belongs to the connection rather
     /// than the file, such as a scalar function.
     ///
     /// # Errors
-    /// [`Fault::Driver`] if SQLite refuses the open, or
+    /// [`Fault::Driver`] if SQLite refuses the open;
+    /// [`Fault::DatabaseIdentityUnavailable`] or [`Fault::DatabaseIdentityIo`]
+    /// if its file identity cannot be established;
     /// [`Fault::OperationNeverRan`] if the runtime shut down first.
     pub async fn open<F>(open: F) -> Result<Self, Fault>
     where
         F: FnOnce() -> rusqlite::Result<Connection> + Send + 'static,
     {
+        Self::open_inner(None, None, open).await
+    }
+
+    /// Opens under the declared root and binds later turns to its admission budget.
+    ///
+    /// The root is explicit because a corpus path may be outside the data root.
+    /// A supplied logical-operation token bypasses the turnstile only for that root.
+    /// An idle handle retains no operation permit.
+    ///
+    /// # Errors
+    /// [`Fault::Admission`] if admission fails or the supplied token belongs to
+    /// another root; otherwise the same failures as [`Self::open`].
+    pub async fn open_admitted<F>(
+        root: RootAdmission,
+        wait: Duration,
+        retry: Duration,
+        permit: Option<&OperationPermit>,
+        open: F,
+    ) -> Result<Self, Fault>
+    where
+        F: FnOnce() -> rusqlite::Result<Connection> + Send + 'static,
+    {
+        let binding = AdmissionBinding { root, wait, retry };
+        let permit = binding.permit(permit).await?;
+        Self::open_inner(Some(binding), Some(permit), open).await
+    }
+
+    async fn open_inner<F>(
+        admission: Option<AdmissionBinding>,
+        permit: Option<OperationPermit>,
+        open: F,
+    ) -> Result<Self, Fault>
+    where
+        F: FnOnce() -> rusqlite::Result<Connection> + Send + 'static,
+    {
         let conn = join(tokio::task::spawn_blocking(move || {
+            // Cancellation must not release admission while the opener still runs.
+            let _permit = permit;
             let conn = open()?;
             // The driver gives every new connection a lock wait of its own
             // choosing. A store waits only as long as its host DECLARED, so an
             // undeclared one must not wait at all.
             conn.busy_timeout(Duration::ZERO)?;
-            Ok::<_, Fault>(conn)
+            let canonical_file = match conn.path() {
+                Some("") => None,
+                Some(path) => Some(Arc::new(
+                    std::fs::canonicalize(path).map_err(Fault::DatabaseIdentityIo)?,
+                )),
+                None => return Err(Fault::DatabaseIdentityUnavailable),
+            };
+            Ok::<_, Fault>((conn, canonical_file))
         }))
         .await?;
         Ok(Self {
-            gate: Arc::new(Mutex::new(conn)),
+            gate: Arc::new(Mutex::new(conn.0)),
             timing: Arc::new(OperationTiming::default()),
+            canonical_file: conn.1,
+            admission,
         })
+    }
+
+    /// The real database file recorded at open, absent for memory or temporary stores.
+    #[must_use]
+    pub fn canonical_file(&self) -> Option<&std::path::Path> {
+        self.canonical_file
+            .as_deref()
+            .map(std::path::PathBuf::as_path)
+    }
+
+    /// File-backed handles share a source by canonical path; anonymous stores
+    /// share a source only when they share the same connection gate.
+    #[must_use]
+    pub fn same_source(&self, other: &Self) -> bool {
+        match (self.canonical_file(), other.canonical_file()) {
+            (Some(left), Some(right)) => left == right,
+            (None, None) => Arc::ptr_eq(&self.gate, &other.gate),
+            _ => false,
+        }
+    }
+
+    /// Holds both gates for one synchronous operation, in caller-specified order.
+    ///
+    /// Every participant must use the same order (for example settings, then
+    /// work). This does not make commits to two database files atomic.
+    /// Transactions must end inside the closure. Cleanup faults accompany a
+    /// successful value so a durable write cannot be mistaken for a refusal.
+    ///
+    /// # Errors
+    /// Refuses a shared gate before waiting. Entry cleanup and runtime faults
+    /// prevent execution; otherwise the closure's own error takes precedence.
+    ///
+    /// # Panics
+    /// Resumes the closure's panic after attempting cleanup on both connections.
+    pub async fn with_pair<T, E, F>(
+        &self,
+        second: &Self,
+        operation: F,
+    ) -> Result<PairOutcome<T>, PairError<E>>
+    where
+        F: FnOnce(&mut Connection, &mut Connection) -> Result<T, E> + Send + 'static,
+        T: Send + 'static,
+        E: From<Fault> + Send + 'static,
+    {
+        if Arc::ptr_eq(&self.gate, &second.gate) {
+            return Err(PairError::SameConnection);
+        }
+        let started = std::time::Instant::now();
+        let mut first = Arc::clone(&self.gate).lock_owned().await;
+        self.timing
+            .gate_ns
+            .fetch_add(elapsed_ns(started), Ordering::Relaxed);
+        let started = std::time::Instant::now();
+        let mut second_conn = Arc::clone(&second.gate).lock_owned().await;
+        second
+            .timing
+            .gate_ns
+            .fetch_add(elapsed_ns(started), Ordering::Relaxed);
+        let timings = [Arc::clone(&self.timing), Arc::clone(&second.timing)];
+        let queued = std::time::Instant::now();
+        join(tokio::task::spawn_blocking(move || {
+            for timing in &timings {
+                timing
+                    .queue_ns
+                    .fetch_add(elapsed_ns(queued), Ordering::Relaxed);
+            }
+            // Both checks run even if one fails, so neither connection inherits
+            // a transaction merely because the other connection was unusable.
+            let first_entry = end_stray_transaction(&first);
+            let second_entry = end_stray_transaction(&second_conn);
+            first_entry?;
+            second_entry?;
+            let started = std::time::Instant::now();
+            let outcome =
+                catch_unwind(AssertUnwindSafe(|| operation(&mut first, &mut second_conn)));
+            for timing in &timings {
+                timing
+                    .operation_ns
+                    .fetch_add(elapsed_ns(started), Ordering::Relaxed);
+                if let Some(intervals) = timing
+                    .intervals
+                    .lock()
+                    .expect("operation observation lock")
+                    .as_mut()
+                {
+                    intervals.push((started, std::time::Instant::now()));
+                }
+            }
+            let cleanup = [pair_cleanup(&first), pair_cleanup(&second_conn)];
+            match outcome {
+                Err(panic) => resume_unwind(panic),
+                Ok(Err(failure)) => Err(PairError::Operation(failure)),
+                Ok(Ok(value)) => Ok(PairOutcome { value, cleanup }),
+            }
+        }))
+        .await
+    }
+
+    /// Runs one operation, preserving its successful value beside cleanup faults.
+    ///
+    /// A transaction must begin and end inside `operation`. A cleanup fault
+    /// does not undo an earlier commit and must not be treated as a refusal
+    /// of that commit. An open transaction is rolled back when possible.
+    ///
+    /// # Errors
+    /// Entry cleanup and runtime faults prevent execution; otherwise the
+    /// operation's own error takes precedence over cleanup faults.
+    ///
+    /// # Panics
+    /// Resumes the operation's panic after attempting cleanup.
+    pub async fn with_conn_outcome<T, E, F>(&self, operation: F) -> Result<ConnOutcome<T>, E>
+    where
+        F: FnOnce(&mut Connection) -> Result<T, E> + Send + 'static,
+        T: Send + 'static,
+        E: From<Fault> + Send + 'static,
+    {
+        let started = std::time::Instant::now();
+        let mut conn = Arc::clone(&self.gate).lock_owned().await;
+        self.timing
+            .gate_ns
+            .fetch_add(elapsed_ns(started), Ordering::Relaxed);
+        let queued = std::time::Instant::now();
+        let timing = Arc::clone(&self.timing);
+        join(tokio::task::spawn_blocking(move || {
+            timing
+                .queue_ns
+                .fetch_add(elapsed_ns(queued), Ordering::Relaxed);
+            end_stray_transaction(&conn)?;
+            let started = std::time::Instant::now();
+            let outcome = catch_unwind(AssertUnwindSafe(|| operation(&mut conn)));
+            timing
+                .operation_ns
+                .fetch_add(elapsed_ns(started), Ordering::Relaxed);
+            if let Some(intervals) = timing
+                .intervals
+                .lock()
+                .expect("operation observation lock")
+                .as_mut()
+            {
+                intervals.push((started, std::time::Instant::now()));
+            }
+            let cleanup = pair_cleanup(&conn);
+            match outcome {
+                Err(panic) => resume_unwind(panic),
+                Ok(Err(failure)) => Err(failure),
+                Ok(Ok(value)) => Ok(ConnOutcome { value, cleanup }),
+            }
+        }))
+        .await
     }
 
     /// Runs `operation` on the connection once every earlier caller is done.
@@ -182,6 +471,50 @@ impl Conn {
         T: Send + 'static,
         E: From<Fault> + Send + 'static,
     {
+        let permit = match &self.admission {
+            Some(binding) => Some(binding.permit(None).await.map_err(E::from)?),
+            None => None,
+        };
+        self.with_conn_inner(permit, operation).await
+    }
+
+    /// Runs nested work with an accepted token, without re-entering admission.
+    ///
+    /// # Errors
+    /// [`Fault::Admission`] with [`AdmissionError::WrongRoot`] if this handle
+    /// is unbound or the token belongs to another root; otherwise the same
+    /// failures as [`Self::with_conn`].
+    ///
+    /// # Panics
+    /// Resumes a panic raised inside `operation`.
+    pub async fn with_conn_admitted<T, E, F>(
+        &self,
+        permit: &OperationPermit,
+        operation: F,
+    ) -> Result<T, E>
+    where
+        F: FnOnce(&mut Connection) -> Result<T, E> + Send + 'static,
+        T: Send + 'static,
+        E: From<Fault> + Send + 'static,
+    {
+        let binding = self
+            .admission
+            .as_ref()
+            .ok_or_else(|| E::from(Fault::Admission(AdmissionError::WrongRoot)))?;
+        let permit = binding.permit(Some(permit)).await.map_err(E::from)?;
+        self.with_conn_inner(Some(permit), operation).await
+    }
+
+    async fn with_conn_inner<T, E, F>(
+        &self,
+        permit: Option<OperationPermit>,
+        operation: F,
+    ) -> Result<T, E>
+    where
+        F: FnOnce(&mut Connection) -> Result<T, E> + Send + 'static,
+        T: Send + 'static,
+        E: From<Fault> + Send + 'static,
+    {
         let started = std::time::Instant::now();
         let mut conn = Arc::clone(&self.gate).lock_owned().await;
         self.timing
@@ -190,6 +523,8 @@ impl Conn {
         let queued = std::time::Instant::now();
         let timing = Arc::clone(&self.timing);
         join(tokio::task::spawn_blocking(move || {
+            // The blocking owner must cover rollback even if its waiter is dropped.
+            let _permit = permit;
             timing
                 .queue_ns
                 .fetch_add(elapsed_ns(queued), Ordering::Relaxed);
@@ -242,9 +577,18 @@ impl Conn {
     /// A store over a connection the test built, in whatever state it left it.
     #[must_use]
     pub fn from_connection(conn: Connection) -> Self {
+        let canonical_file = match conn.path() {
+            Some("") => None,
+            Some(path) => Some(Arc::new(
+                std::fs::canonicalize(path).expect("raw fixture database path must resolve"),
+            )),
+            None => panic!("raw fixture database identity is unavailable"),
+        };
         Self {
             gate: Arc::new(Mutex::new(conn)),
             timing: Arc::new(OperationTiming::default()),
+            canonical_file,
+            admission: None,
         }
     }
 }
@@ -257,6 +601,14 @@ fn end_stray_transaction(conn: &Connection) -> Result<bool, Fault> {
     }
     conn.execute_batch("ROLLBACK")?;
     Ok(true)
+}
+
+fn pair_cleanup(conn: &Connection) -> Result<(), Fault> {
+    if end_stray_transaction(conn)? {
+        Err(Fault::TransactionLeftOpen)
+    } else {
+        Ok(())
+    }
 }
 
 /// Waits for a blocking closure, handing its panic on to the caller.
@@ -276,6 +628,12 @@ where
 }
 
 #[cfg(test)]
+mod outcome_tests;
+
+#[cfg(test)]
+mod paired_tests;
+
+#[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::mpsc;
@@ -283,6 +641,99 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+
+    #[tokio::test]
+    async fn change_token_detects_external_and_clone_writes() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("tokens.db");
+        let first_path = path.clone();
+        let first = Conn::open(move || {
+            let conn = Connection::open(first_path)?;
+            conn.execute_batch("CREATE TABLE values_for_token(value TEXT)")?;
+            Ok(conn)
+        })
+        .await
+        .unwrap();
+        let second = Conn::open(move || Connection::open(path)).await.unwrap();
+        let before = first
+            .with_conn(|conn| change_token(conn).map_err(Fault::from))
+            .await
+            .unwrap();
+        assert_eq!(
+            before,
+            first
+                .with_conn(|conn| change_token(conn).map_err(Fault::from))
+                .await
+                .unwrap()
+        );
+        second
+            .with_conn(|conn| {
+                conn.execute("INSERT INTO values_for_token VALUES('external')", [])?;
+                Ok::<_, Fault>(())
+            })
+            .await
+            .unwrap();
+        let external = first
+            .with_conn(|conn| change_token(conn).map_err(Fault::from))
+            .await
+            .unwrap();
+        assert_ne!(before, external);
+        let clone = first.clone();
+        clone
+            .with_conn(|conn| {
+                conn.execute("INSERT INTO values_for_token VALUES('local')", [])?;
+                Ok::<_, Fault>(())
+            })
+            .await
+            .unwrap();
+        let local = first
+            .with_conn(|conn| change_token(conn).map_err(Fault::from))
+            .await
+            .unwrap();
+        assert_eq!(external.data_version, local.data_version);
+        assert_ne!(external.total_changes, local.total_changes);
+        assert_eq!(
+            local,
+            clone
+                .with_conn(|conn| change_token(conn).map_err(Fault::from))
+                .await
+                .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn database_source_uses_canonical_file_or_shared_memory_gate() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("settings.db");
+        let first_path = path.clone();
+        let first = Conn::open(move || Connection::open(first_path))
+            .await
+            .unwrap();
+        let second = Conn::open(move || Connection::open(path)).await.unwrap();
+        let other_path = dir.path().join("other.db");
+        let other = Conn::open(move || Connection::open(other_path))
+            .await
+            .unwrap();
+        assert!(first.same_source(&second));
+        assert!(!first.same_source(&other));
+        assert_eq!(
+            first.canonical_file(),
+            Some(
+                dir.path()
+                    .join("settings.db")
+                    .canonicalize()
+                    .unwrap()
+                    .as_path()
+            )
+        );
+
+        let memory = Conn::open(Connection::open_in_memory).await.unwrap();
+        let distinct = Conn::open(Connection::open_in_memory).await.unwrap();
+        assert_eq!(memory.canonical_file(), None);
+        assert!(memory.same_source(&memory.clone()));
+        assert!(!memory.same_source(&distinct));
+        assert!(!memory.same_source(&first));
+    }
 
     /// A store's error, as the seam sees one: its own failures, and the
     /// seam's faults arriving through `From`.
@@ -392,7 +843,7 @@ mod tests {
             .with_conn(|conn| text(conn, "SELECT sqlite_version()"))
             .await
             .unwrap();
-        assert_eq!(version, "3.53.2");
+        assert_eq!(version, "3.54.1");
 
         let err = store
             .with_conn(|conn| text(conn, "SELECT libsql_version()"))
@@ -639,6 +1090,8 @@ mod tests {
         let store = Conn {
             gate: Arc::new(Mutex::new(conn)),
             timing: Arc::new(OperationTiming::default()),
+            canonical_file: None,
+            admission: None,
         };
 
         store.with_conn(|conn| insert(conn, "next")).await.unwrap();

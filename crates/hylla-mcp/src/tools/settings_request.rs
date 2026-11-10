@@ -33,6 +33,7 @@ use serde::Deserialize;
 
 use crate::HyllaServer;
 use crate::registry::{self, ToolCategory};
+use crate::tools::card::{ToAgent, log_raw_cas_refusal};
 
 /// The tool that asks for several settings changes as one request.
 pub const REQUEST_TOOL: &str = "hylla_settings_request";
@@ -83,6 +84,26 @@ pub struct SettingsRequestParams {
     pub reason: Option<String>,
 }
 
+/// A failure doing `what`, tagged for a client to branch on.
+fn failed(what: &str, e: &dyn std::fmt::Display) -> rmcp::ErrorData {
+    rmcp::ErrorData::internal_error(
+        format!("{what}: {e}; nothing was changed"),
+        Some(serde_json::json!({ "hylla_error": "settings-request-failed" })),
+    )
+}
+
+/// A board write of this request that failed, in the words an agent reads.
+pub(crate) fn board_failed(what: &str, e: &hylla_work::WorkError) -> rmcp::ErrorData {
+    log_raw_cas_refusal(REQUEST_TOOL, e);
+    if e.is_raw_cas_fault() {
+        return rmcp::ErrorData::internal_error(
+            format!("{what}: {}; nothing was changed", ToAgent(e)),
+            Some(serde_json::json!({ "hylla_error": "read-cannot-complete" })),
+        );
+    }
+    failed(what, &ToAgent(e))
+}
+
 /// A refusal before anything was asked, tagged for a client to branch on.
 fn refused(code: &str, message: impl Into<String>) -> rmcp::ErrorData {
     rmcp::ErrorData::invalid_params(
@@ -108,9 +129,13 @@ fn shortened(value: Option<&str>, absent: &str) -> String {
 /// The question's text: the reason, then one line per change, within the
 /// declared body limit. Lines that do not fit are counted, never dropped
 /// silently; the request itself carries every one.
+///
+/// `shape` says each shape row as one setting. This text goes to the phone's push
+/// and to the agent, where the reader's clock is unknown, so its end says UTC.
 fn question_body(
     reason: Option<&str>,
     shown: &[hylla_settings::ShownChange],
+    shape: &[hylla_settings::ChannelShapeAskWords],
     max_chars: usize,
 ) -> String {
     let mut body = String::new();
@@ -118,31 +143,45 @@ fn question_body(
         body.push_str(reason);
         body.push_str("\n\n");
     }
+    let counted = hylla_settings::changes_counted(shown);
     body.push_str(&format!(
-        "{} {} would change. Nothing changes until you approve.\n",
-        shown.len(),
-        if shown.len() == 1 {
-            "setting"
-        } else {
-            "settings"
-        }
+        "{counted} {} would change. Nothing changes until you approve.\n",
+        if counted == 1 { "setting" } else { "settings" }
     ));
-    for (i, line) in shown.iter().enumerate() {
-        let words = line.words();
-        let next = format!(
-            "\n- {}{}: {} → {}",
-            words.name,
-            words.place.map(|p| format!(" ({p})")).unwrap_or_default(),
-            shortened(words.from.as_deref(), "not set"),
-            shortened(words.to.as_deref(), "removed")
-        );
-        let rest = shown.len() - i;
+    let mut lines: Vec<String> = shape
+        .iter()
+        .map(|words| {
+            let timed = words
+                .timed
+                .as_ref()
+                .map(|timed| format!("\n  {}", timed.line_in_utc()))
+                .unwrap_or_default();
+            format!("\n- {}: {}{timed}", words.name, words.sentence())
+        })
+        .collect();
+    lines.extend(
+        shown
+            .iter()
+            .filter(|line| !shape.iter().any(|words| words.setting == line.setting))
+            .map(|line| {
+                let words = line.words();
+                format!(
+                    "\n- {}{}: {} → {}",
+                    words.name,
+                    words.place.map(|p| format!(" ({p})")).unwrap_or_default(),
+                    shortened(words.from.as_deref(), "not set"),
+                    shortened(words.to.as_deref(), "removed")
+                )
+            }),
+    );
+    for (i, next) in lines.iter().enumerate() {
+        let rest = lines.len() - i;
         let tail = format!("\n\n…and {rest} more. Open the request to see every one.");
         if body.chars().count() + next.chars().count() + tail.chars().count() > max_chars {
             body.push_str(&tail);
             return body;
         }
-        body.push_str(&next);
+        body.push_str(next);
     }
     body
 }
@@ -287,12 +326,6 @@ impl HyllaServer {
             .work_limits()
             .ok_or_else(|| refused("settings-request-refused", "this serve has no declared board limits, so a settings change cannot be asked; nothing was changed"))?;
         let asker = self.settings_asker(&context, &settings).await?;
-        let failed = |what: &str, e: &dyn std::fmt::Display| {
-            rmcp::ErrorData::internal_error(
-                format!("{what}: {e}; nothing was changed"),
-                Some(serde_json::json!({ "hylla_error": "settings-request-failed" })),
-            )
-        };
 
         let copy = settings
             .scratch_copy()
@@ -309,7 +342,7 @@ impl HyllaServer {
             }
             let tcc =
                 rmcp::handler::server::tool::ToolCallContext::new(&trial, request, context.clone());
-            let tried = Self::combined_tool_router().call(tcc).await?;
+            let tried = Self::route_call(tcc).await?;
             if tried.is_error == Some(true) {
                 return Ok(tried);
             }
@@ -336,6 +369,19 @@ impl HyllaServer {
                 })
                 .to_string(),
             )]));
+        }
+
+        let seconds = hylla_work::settings_request::asked_seconds(&calls);
+        let mut shape = Vec::new();
+        for ask in hylla_settings::channel_shape_asks(&changes)
+            .map_err(|e| failed("could not read back the channel shape asked for", &e))?
+        {
+            shape.push(
+                settings
+                    .channel_shape_ask_words_now(&ask, seconds)
+                    .await
+                    .map_err(|e| failed("could not read the channel shape that holds", &e))?,
+            );
         }
 
         let columns = hylla_work::board_columns(&settings)
@@ -377,7 +423,8 @@ impl HyllaServer {
                 None,
             )
             .await
-            .map_err(|e| failed("could not put the request on the board", &e))?;
+            // Written into the column that asks the person, so it can lose that column's row.
+            .map_err(|e| board_failed("could not put the request on the board", &e))?;
         let asked = work
             .ask_settings(
                 &card.id,
@@ -385,7 +432,7 @@ impl HyllaServer {
                     key: key.clone(),
                     author: asker,
                     title: one_line(&question_title(&shown), max),
-                    body: question_body(reason.as_deref(), &shown, limits.body_max_chars()),
+                    body: question_body(reason.as_deref(), &shown, &shape, limits.body_max_chars()),
                     refs: Vec::new(),
                     to: Vec::new(),
                     terminal: self.terminal_identity().map(str::to_owned),
@@ -398,7 +445,7 @@ impl HyllaServer {
                 &limits,
             )
             .await
-            .map_err(|e| failed("could not ask the person on the board", &e))?;
+            .map_err(|e| board_failed("could not ask the person on the board", &e))?;
         let pushed = match self.notify() {
             Some(notify) => serde_json::to_value(self.push_question(work, notify, &asked).await)
                 .unwrap_or(serde_json::Value::Null),
@@ -544,7 +591,7 @@ mod tests {
             to: None,
         };
         let shown: Vec<_> = (0..50).map(line).collect();
-        let body = question_body(Some("Because."), &shown, 1_000);
+        let body = question_body(Some("Because."), &shown, &[], 1_000);
         assert!(body.chars().count() <= 1_000, "{}", body.chars().count());
         assert!(body.starts_with("Because.\n\n50 settings would change."));
         assert!(body.contains("(shortened; open the request for all of it)"));
@@ -552,10 +599,56 @@ mod tests {
             body.contains("more. Open the request to see every one."),
             "{body}"
         );
-        let small = question_body(None, &shown[..1], 10_000);
+        let small = question_body(None, &shown[..1], &[], 10_000);
         assert!(small.starts_with("1 setting would change."), "{small}");
         assert!(small.contains("Agent routes: r0 · argv: "), "{small}");
         assert!(small.ends_with("→ removed"), "{small}");
+    }
+
+    /// A shape row is one setting in one line, and its end says UTC, as this text
+    /// reaches a reader whose clock is not known. Lines of any other setting read
+    /// as they do without one.
+    #[test]
+    fn the_question_says_a_shape_as_one_setting_and_its_end_in_utc() {
+        const ROW: &str = "settings · board.channel_shape.orch";
+        let line = |setting: &str, field: &str, to: &str| hylla_settings::ShownChange {
+            setting: setting.to_owned(),
+            field: field.to_owned(),
+            from: None,
+            to: Some(to.to_owned()),
+        };
+        let shown = vec![
+            line(ROW, "value.timed.mode", "preview"),
+            line(ROW, "value.timed.preview_chars", "200"),
+            line(ROW, "value.timed.until", "2026-11-01T19:49:55Z"),
+        ];
+        let shape = [hylla_settings::ChannelShapeAskWords {
+            setting: ROW.to_owned(),
+            name: "How board items reach orch".to_owned(),
+            now: "whole items".to_owned(),
+            would_be: "first line only, up to 200 characters".to_owned(),
+            timed: Some(hylla_settings::TimedAskWords {
+                session: "orch".to_owned(),
+                length: "10 minutes".to_owned(),
+                until: "2026-11-01T19:49:55Z".to_owned(),
+                returns_to: "whole items".to_owned(),
+            }),
+        }];
+        assert_eq!(
+            question_body(None, &shown, &shape, 10_000),
+            "1 setting would change. Nothing changes until you approve.\n\n- How board items \
+             reach orch: Now: whole items. Would be: first line only, up to 200 characters.\n  \
+             For 10 minutes from when orch asked, until 2026-11-01 19:49:55 UTC. Then it goes \
+             back to whole items."
+        );
+        let mut beside = shown.clone();
+        beside.push(line("settings · board.sessions", "value.shown_days", "9"));
+        let both = question_body(None, &beside, &shape, 10_000);
+        assert!(both.starts_with("2 settings would change."), "{both}");
+        assert!(
+            both.ends_with("\n- Sessions listed for (Settings › Board): not set → 9 days"),
+            "{both}"
+        );
     }
 
     /// The question pushed to the phone and the card's title name each
@@ -591,7 +684,7 @@ mod tests {
             ),
             line("settings · board.sessions", "value.shown_days", None, "9"),
         ];
-        let body = question_body(None, &shown, 10_000);
+        let body = question_body(None, &shown, &[], 10_000);
         assert!(
             body.contains("\n- Largest attachment (Settings › Board): 20 MB → 7 MB"),
             "{body}"

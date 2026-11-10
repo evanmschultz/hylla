@@ -9,6 +9,7 @@ use std::process::Stdio;
 
 use serde_json::{Value, json};
 
+mod serve_embed;
 mod settings_approval;
 mod settings_rows;
 
@@ -80,8 +81,7 @@ fn serve(data_dir: &Path, calls: &[(&str, Value)]) -> Vec<Value> {
         .collect()
 }
 
-/// The `mode` choices the listed `hylla_board_search` schema allows, in either
-/// shape a schema generator writes a string enum in.
+/// Read the offered choices from the served property, not an unused definition.
 fn advertised_modes(list: &Value) -> Vec<String> {
     let tool = list["result"]["tools"]
         .as_array()
@@ -89,16 +89,86 @@ fn advertised_modes(list: &Value) -> Vec<String> {
         .iter()
         .find(|t| t["name"] == json!("hylla_board_search"))
         .expect("hylla_board_search is listed");
-    let def = &tool["inputSchema"]["$defs"]["BoardSearchMode"];
-    let strings = |v: &Value| v.as_str().map(str::to_owned);
-    match def.get("enum").and_then(Value::as_array) {
-        Some(names) => names.iter().filter_map(strings).collect(),
-        None => def["oneOf"]
-            .as_array()
-            .expect("enum or oneOf")
-            .iter()
-            .filter_map(|arm| arm.get("const").and_then(strings))
-            .collect(),
+    fn choices(schema: &Value) -> Vec<String> {
+        if let Some(arms) = schema.get("anyOf").and_then(Value::as_array) {
+            let non_null: Vec<_> = arms.iter().filter(|arm| arm["type"] != "null").collect();
+            assert_eq!(non_null.len(), 1, "expected nullable mode: {schema}");
+            return choices(non_null[0]);
+        }
+        let names: Vec<_> = match schema.get("enum").and_then(Value::as_array) {
+            Some(names) => names
+                .iter()
+                .map(|name| {
+                    name.as_str()
+                        .expect("mode enum member is a string")
+                        .to_owned()
+                })
+                .collect(),
+            None => schema["oneOf"]
+                .as_array()
+                .expect("inline mode enum or oneOf")
+                .iter()
+                .map(|arm| {
+                    arm["const"]
+                        .as_str()
+                        .expect("mode const is a string")
+                        .to_owned()
+                })
+                .collect(),
+        };
+        assert!(
+            !names.is_empty(),
+            "mode choices must not be empty: {schema}"
+        );
+        names
+    }
+    choices(&tool["inputSchema"]["properties"]["mode"])
+}
+
+#[test]
+fn advertised_modes_reads_inline_choices_not_stale_definitions() {
+    for mode in [
+        json!({"type": "string", "enum": ["keyword"]}),
+        json!({"oneOf": [{"const": "keyword"}]}),
+        json!({"anyOf": [{"type": "string", "enum": ["keyword"]}, {"type": "null"}]}),
+        json!({"anyOf": [{"type": "null"}, {"oneOf": [{"const": "keyword"}]}]}),
+    ] {
+        let list = json!({"result": {"tools": [{"name": "hylla_board_search", "inputSchema": {
+            "$defs": {"BoardSearchMode": {"enum": ["keyword", "vector", "mixed"]}},
+            "properties": {"mode": mode}
+        }}]}});
+        assert_eq!(advertised_modes(&list), ["keyword"], "{list}");
+    }
+}
+
+#[test]
+fn advertised_modes_retains_every_inline_choice() {
+    let list = json!({"result": {"tools": [{"name": "hylla_board_search", "inputSchema": {
+        "properties": {"mode": {"anyOf": [
+            {"enum": ["keyword", "vector", "mixed"]}, {"type": "null"}
+        ]}}
+    }}]}});
+    assert_eq!(advertised_modes(&list), ["keyword", "vector", "mixed"]);
+}
+
+#[test]
+fn advertised_modes_refuses_missing_or_malformed_inline_choices() {
+    for mode in [
+        Value::Null,
+        json!({"$ref": "#/$defs/BoardSearchMode"}),
+        json!({"enum": []}),
+        json!({"enum": ["keyword", 7]}),
+        json!({"oneOf": [{"const": "keyword"}, {"type": "string"}]}),
+        json!({"anyOf": [{"enum": ["keyword"]}, {"enum": ["vector"]}]}),
+    ] {
+        let list = json!({"result": {"tools": [{"name": "hylla_board_search", "inputSchema": {
+            "$defs": {"BoardSearchMode": {"enum": ["keyword"]}},
+            "properties": {"mode": mode}
+        }}]}});
+        assert!(
+            std::panic::catch_unwind(|| advertised_modes(&list)).is_err(),
+            "malformed inline choices must fail: {list}"
+        );
     }
 }
 
@@ -124,7 +194,8 @@ fn turn_on_embeddings(data_dir: &Path) -> Value {
         (
             "hylla_settings_board_search_set",
             json!({"embeddings": true, "embedding_model": "embed_board",
-                "similarity_threshold": 0.3, "keyword_weight": 1.0, "vector_weight": 1.0}),
+                "similarity_threshold": 0.3, "keyword_weight": 1.0, "vector_weight": 1.0,
+                "search_deadline_ms": 30_000}),
         ),
     )
 }
@@ -163,7 +234,13 @@ fn with_embeddings_off_the_live_list_offers_keyword_alone_and_vector_is_refused(
     assert_eq!(found["filtered"]["not_matched"], json!(1));
 
     // Typed a letter at a time: the last word begins "herons".
-    let typing = ok(dir, ("hylla_board_search", json!({"query": "hero"})));
+    let typing = ok(
+        dir,
+        (
+            "hylla_board_search",
+            json!({"query": "hero", "fields": ["card_id", "reasons"]}),
+        ),
+    );
     let typing = &typing["result"]["structuredContent"];
     assert_eq!(typing["cards"][0]["card_id"], json!("heron"), "{typing}");
     let mut terms: Vec<&str> = typing["cards"][0]["reasons"]
@@ -231,6 +308,93 @@ fn turning_embeddings_on_offers_and_serves_vector_and_mixed() {
         advertised_modes(&listed),
         vec!["keyword", "vector", "mixed"]
     );
+    let (tool, mut params) = create("write-vector", "a newly saved pelican");
+    params["column"] = json!("running");
+    let written = ok(dir, (tool, params));
+    let written = &written["result"]["structuredContent"];
+    assert!(written["embedding"].is_object(), "{written}");
+    assert!(
+        written["embedding"]["failure"].is_null()
+            || written["embedding"]["failure"]["kind"] == json!("pending"),
+        "{written}"
+    );
+    let comment = ok(
+        dir,
+        (
+            "hylla_card_comment",
+            json!({
+                "card_key": "write-vector", "author": "orchestrator",
+                "body": "The pelican count is saved.", "notify": false,
+            }),
+        ),
+    );
+    let comment = &comment["result"]["structuredContent"];
+    assert!(comment["embedding"].is_object(), "{comment}");
+    assert!(
+        comment["embedding"]["failure"].is_null()
+            || comment["embedding"]["failure"]["kind"] == json!("pending"),
+        "{comment}"
+    );
+    let edited = ok(
+        dir,
+        (
+            "hylla_card_edit",
+            json!({
+                "card_key": "write-vector", "author": "orchestrator",
+                "body": "The revised pelican survey is saved.",
+            }),
+        ),
+    );
+    let edited = &edited["result"]["structuredContent"];
+    assert!(edited["embedding"].is_object(), "{edited}");
+    assert!(
+        edited["embedding"]["failure"].is_null()
+            || edited["embedding"]["failure"]["kind"] == json!("pending"),
+        "{edited}"
+    );
+    assert_eq!(edited["node_id"], written["node_id"]);
+    serve_embed::wait_for_vector(
+        dir,
+        None,
+        json!({"query":"pelicans", "mode":"vector", "columns":["running"]}),
+        "write-vector",
+    );
+    tokio::runtime::Runtime::new()
+        .expect("runtime")
+        .block_on(async {
+            let mut cascade = hylla_config::Cascade::new();
+            hylla_config::push_shipped_defaults(&mut cascade).expect("defaults");
+            let path = camino::Utf8PathBuf::from_path_buf(dir.join("work.db")).expect("path");
+            let work = hylla_work::WorkGraph::open_at(&path, &cascade)
+                .await
+                .expect("saved work");
+            let indexed = work
+                .reading_vectors(&cascade, std::num::NonZeroU32::new(8).expect("width"))
+                .await
+                .expect("write created index");
+            let hits = indexed
+                .storage()
+                .vector()
+                .expect("vectors")
+                .top_k(&[1.0; 8], std::num::NonZeroU32::new(100).expect("k"), None)
+                .await
+                .expect("persisted vector rows before search");
+            for output in [edited, comment] {
+                assert!(
+                    hits.iter()
+                        .any(|hit| hit.id.as_str()
+                            == output["node_id"].as_str().expect("written id")),
+                    "real stdio write must persist its vector before search: {hits:?}"
+                );
+            }
+            assert_eq!(
+                hits.iter()
+                    .filter(|hit| hit.id.as_str() == edited["node_id"].as_str().expect("edited id"))
+                    .count(),
+                1,
+                "edit must leave one open vector for the card"
+            );
+        });
 
     // In the backlog: the person's yes to turning it on is a card too, in the
     // column that waits on them, and the fixture model scores every text alike.
@@ -244,18 +408,19 @@ fn turning_embeddings_on_offers_and_serves_vector_and_mixed() {
     let vector = &vector["result"]["structuredContent"];
     assert_eq!(vector["cards"][0]["card_id"], json!("heron"), "{vector}");
     assert_eq!(vector["matched"], json!(1), "{vector}");
-    // The first meaning search embeds what was not yet embedded; the next
-    // embeds nothing.
-    assert!(
-        vector["filtered"]["embedded_now"].as_u64() >= Some(1),
-        "{vector}"
+    assert_eq!(
+        vector["filtered"]["embedded_now"],
+        json!(0),
+        "search must not embed: {vector}"
     );
+    assert_eq!(vector["filtered"]["not_yet_embedded"], json!(0), "{vector}");
 
     let mixed = ok(
         dir,
         (
             "hylla_board_search",
-            json!({"query": "herons", "mode": "mixed", "columns": ["backlog"]}),
+            json!({"query": "herons", "mode": "mixed", "columns": ["backlog"],
+                "fields": ["card_id", "reasons"]}),
         ),
     );
     let mixed = &mixed["result"]["structuredContent"];

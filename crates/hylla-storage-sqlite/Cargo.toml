@@ -14,6 +14,8 @@ test-support = []
 
 [dependencies]
 hylla-model = { path = "../hylla-model" }
+hylla-config = { path = "../hylla-config" }
+hylla-llm = { path = "../hylla-llm" }
 hylla-storage = { path = "../hylla-storage" }
 hylla-sqlite = { path = "../hylla-sqlite" }
 rusqlite = { workspace = true }

@@ -5,11 +5,13 @@
  * the words show at once without it (DL-560); this adds the rest after the
  * pause, so what is already on screen never waits.
  *
- * It asks again when the words, the mode or the board read change, so a card
- * or comment written since is found. Only the answer for the words now in the
- * box counts; an older one arriving late, answer or failure, is dropped. A
- * refusal or failure is said in the person's words, and adds nothing rather
- * than pretending to a match.
+ * It asks again when the words or the mode change, or a board read lands past
+ * a moved mark, so a card or comment written since is found. A card opened
+ * while words are in the box reads only its thread, which moves no mark, so it
+ * asks nothing. Only the answer for the words now in the box counts; an older
+ * one arriving late, answer or failure, is dropped. A refusal or failure is
+ * said in the person's words, and adds nothing rather than pretending to a
+ * match.
  *
  * What the host offers can change while the board is open: search by meaning
  * turned off in Settings. A search refused for that reason, or the window
@@ -26,7 +28,7 @@
  * asks it to try again.
  */
 
-import type { BoardSearchMode, HyllaClient, KanbanBoard } from "@/lib/hylla";
+import type { BoardSearchMode, HyllaClient } from "@/lib/hylla";
 import {
   boardSearchFailure,
   boardSearchRefusal,
@@ -63,6 +65,8 @@ export interface BoardSearchState {
    * tries again until {@link BoardSearchState.retryMeaning}.
    */
   meaningFailed: PlainWords | null;
+  /** Items prepared now and items meaning search could not reach. */
+  embeddingNotice: PlainWords | null;
   /** Asks the host to try again to get search by meaning ready. */
   retryMeaning: () => void;
 }
@@ -74,12 +78,15 @@ const NO_ANSWER: SearchAnswer = { rank: new Map(), reasons: new Map() };
 /**
  * @param mode the mode the person chose; one the host no longer offers is
  *   searched as words, never asked for.
+ * @param reads the board reader's count of reads that landed. It moves only
+ *   when the board's mark moved or a read was forced, so a card opened, its
+ *   thread arriving, or a failed poll never searches again.
  */
 export function useBoardSearch(
   client: HyllaClient,
   text: string,
   mode: BoardSearchMode,
-  board: KanbanBoard | null,
+  reads: number,
 ): BoardSearchState {
   const [modes, setModes] = useState<BoardSearchMode[]>(KEYWORD_ONLY);
   const asking: BoardSearchMode = modes.includes(mode) ? mode : "keyword";
@@ -113,10 +120,11 @@ export function useBoardSearch(
     setModes(now);
   }, []);
 
-  // What this host offers. One card is enough to carry the answer.
+  // What this host offers, read from its settings alone: asked on every
+  // focus, so it must never read the board.
   const readOffer = useCallback(() => {
     const ticket = ++offerAsked.current;
-    client.boardSearch({ limit: 1 }).then(
+    client.boardSearchOffer().then(
       (answer) => offered(ticket, answer.modes),
       () => {
         // The search itself says why when it runs; what was offered stays
@@ -134,7 +142,7 @@ export function useBoardSearch(
     return () => window.removeEventListener("focus", readOffer);
   }, [readOffer]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a board re-read searches again, so text written since is found; so does each try while meaning gets ready.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a read past a moved mark searches again, so text written since is found; so does each try while meaning gets ready.
   useEffect(() => {
     const ask = ++asked.current;
     if (key === "") {
@@ -166,6 +174,33 @@ export function useBoardSearch(
                 reasons: new Map(found.cards.map((c) => [c.id, c.reasons])),
               },
               error: null,
+              embeddingNotice:
+                found.filtered &&
+                (found.filtered.not_yet_embedded === null ||
+                  (found.filtered.not_yet_embedded ?? 0) > 0 ||
+                  found.filtered.not_embedded.length > 0)
+                  ? {
+                      said:
+                        found.filtered.not_yet_embedded === null
+                          ? "Meaning search readiness is unavailable."
+                          : `${found.filtered.not_yet_embedded ?? found.filtered.not_embedded.length} ${(found.filtered.not_yet_embedded ?? found.filtered.not_embedded.length) === 1 ? "item" : "items"} not yet searchable by meaning.`,
+                      detail: [
+                        found.filtered.embedding_status ??
+                          "Saved items remain available by keyword. Meaning search preparation is pending.",
+                        ...(found.filtered.embedded_now > 0
+                          ? [
+                              `${found.filtered.embedded_now} items prepared during this search.`,
+                            ]
+                          : []),
+                        ...(found.filtered.not_embedded.length > 0
+                          ? [
+                              "Items without a current meaning-search vector:",
+                              ...found.filtered.not_embedded,
+                            ]
+                          : []),
+                      ].join("\n"),
+                    }
+                  : null,
             });
           },
           (err: unknown) => {
@@ -191,13 +226,14 @@ export function useBoardSearch(
             setSettled({
               key,
               answer: NO_ANSWER,
+              embeddingNotice: null,
               error: ready || notReady ? null : said,
             });
           },
         );
     }, SEARCH_PAUSE_MS);
     return () => clearTimeout(timer);
-  }, [client, key, words, asking, board, offered, readOffer, tries]);
+  }, [client, key, words, asking, reads, offered, readOffer, tries]);
 
   const current = key !== "" && settled?.key === key ? settled : null;
   const meaningAsked = asking !== "keyword" && key !== "";
@@ -246,6 +282,7 @@ export function useBoardSearch(
     error: current?.error ?? null,
     gettingReady,
     meaningFailed,
+    embeddingNotice: current?.embeddingNotice ?? null,
     retryMeaning,
   };
 }
@@ -253,6 +290,7 @@ export function useBoardSearch(
 /** One answered search: what it was for and what it said. */
 interface Settled {
   key: string;
+  embeddingNotice: PlainWords | null;
   answer: SearchAnswer;
   error: PlainWords | null;
 }

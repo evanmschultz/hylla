@@ -35,6 +35,7 @@ hylla-config = { path = "../hylla-config" }
 # and this host is the one that may not log on stdout.
 hylla-log = { path = "../hylla-log" }
 hylla-settings = { path = "../hylla-settings" }
+hylla-sqlite = { path = "../hylla-sqlite" }
 # `WorkflowDefinition::load` is the ONLY gated read of a `workflow_defs` row;
 # resolving the raw row instead would trust an envelope nothing checked.
 hylla-workflow = { path = "../hylla-workflow" }
@@ -67,6 +68,7 @@ tracing-subscriber = { workspace = true }
 insta = { workspace = true }
 tempfile = { workspace = true }
 pretty_assertions = { workspace = true }
+gix = { workspace = true, features = ["revision", "status", "sha1"] }
 # EMB2-C: the embeddings fixture server must be reachable from BOTH `src/**` `#[cfg(test)]` and
 # `tests/*.rs` — a `#[cfg(test)] mod` inside `src/` is invisible to integration targets, and
 # duplicating it is the copy-paste divergence this drop exists to kill. No new external crate.

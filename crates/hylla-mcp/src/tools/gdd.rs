@@ -14772,6 +14772,8 @@ mod tests {
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
                 split_max_chars: None,
+                request_trace_path: None,
+                request_trace_capacity: None,
             })
             .await
             .expect("ingest the markdown checkout");

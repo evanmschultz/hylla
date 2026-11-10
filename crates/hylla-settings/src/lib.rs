@@ -33,14 +33,21 @@ mod artifact_root;
 mod artifact_type;
 mod attachment_folders;
 mod attachment_limits;
+mod board_catchup;
+mod board_channel_shape;
 mod board_claim;
 mod board_control;
+mod board_delivery;
+mod board_embedding;
 mod board_names;
+mod board_queue;
 mod board_recipients;
 mod board_search;
+pub use board_embedding::{BoardEmbeddingIdentity, BoardEmbeddingPublicationError};
 mod board_sessions;
 mod board_sync;
 mod change_set;
+mod command;
 mod composite;
 mod concept_analogy;
 mod db;
@@ -99,6 +106,13 @@ pub use attachment_folders::{
     OPEN_PROJECT_KEY, attachment_folder_key, shipped_attachment_folder_default,
 };
 pub use attachment_limits::{ATTACHMENT_LIMITS_KEY, AttachmentLimits, shipped_attachment_limits};
+pub use board_catchup::{BOARD_CATCHUP_KEY, BoardCatchupSettings, shipped_board_catchup};
+pub use board_channel_shape::{
+    BOARD_CHANNEL_SHAPE_KEY, BOARD_CHANNEL_SHAPE_KEY_PREFIX, BoardChannelShape, ChannelShape,
+    ChannelShapeAsk, ChannelShapeAskWords, ChannelShapeKind, ChannelShapeNow, ChannelShapeSource,
+    ChannelShapeWrite, TIMED_ASK_ENDED, TimedAskWords, TimedShape, changes_counted,
+    channel_shape_asks, shipped_board_channel_shape, timed_ask_refused,
+};
 pub use board_claim::{
     BoardNameClaim, BoardNameClaimError, BoardNameHold, BoardNameHolder, claim_board_name,
     hold_free_board_name,
@@ -107,9 +121,16 @@ pub use board_control::{
     ArchivedLane, BOARD_ARCHIVED_LANE_KEY, BOARD_SUB_CARDS_KEY, BoardColourDecl, BoardTagDecl,
     BoardTags, ESCALATION_ENTRY_LABEL, SubCards, shown_column,
 };
+pub use board_delivery::{
+    BOARD_DELIVERY_KEY, BoardDeliverySettings, BoardDeliveryState, BoardDeliveryToken,
+    shipped_board_delivery,
+};
 pub use board_names::{
     BOARD_ALIASES_KEY, BOARD_AUTHOR_KEY_PREFIX, BOARD_IDENTITY_KEY_PREFIX, BoardAliases,
     BoardIdentity, BoardNames, shipped_board_aliases,
+};
+pub use board_queue::{
+    BOARD_QUEUE_KEY, BoardQueue, QueueState, QueueStateMeans, QueueTrigger, shipped_board_queue,
 };
 pub use board_recipients::{BOARD_RECIPIENTS_KEY, BoardRecipients, shipped_board_recipients};
 pub use board_search::{BOARD_SEARCH_KEY, BoardSearchSettings, shipped_board_search};
@@ -118,6 +139,12 @@ pub use board_sync::{BOARD_SYNC_KEY, BoardSync, shipped_board_sync};
 pub use change_set::{
     DecidedRequest, RowChange, ScratchCopy, SettingsChangeSet, SettingsDecision, ShownChange,
     SqlRow, SqlValue,
+};
+pub use command::{
+    CommandAction, CommandAttemptId, CommandBinding, CommandContinuation, CommandControllerId,
+    CommandError, CommandEventId, CommandFingerprint, CommandOutboxEntry, CommandPrincipal,
+    CommandRequestId, CommandRunId, CommandState, CommandStepId, CommandTerminalEvidence,
+    CommandTerminalOutcome,
 };
 pub use composite::{COMPOSITE_SEED_SET, CompositeRow, CompositeSeedReport};
 pub use enrich_claim::{
@@ -138,6 +165,7 @@ pub use harness::{
     SEED_HARNESS_PROFILES, shipped_harness_profiles,
 };
 pub use hylla_sqlite::LockPolicy;
+pub use hylla_sqlite::admission::AdmissionError;
 use hylla_sqlite::contention::RetryCounters;
 pub use hylla_sqlite::contention::RetrySnapshot;
 pub use labels::{
@@ -283,7 +311,7 @@ use crate::db::Connection;
 /// inside one operation, so two callers of one handle never meet inside one.
 #[derive(Clone)]
 pub struct SettingsDb {
-    conn: Connection,
+    conn: Box<Connection>,
     /// The declared `storage.write.*` budget this handle was opened under, for
     /// a read that must outlast a rival's lock rather than report it as a
     /// fault. `None` for a handle opened without a declaration.
@@ -296,11 +324,7 @@ pub struct SettingsDb {
 ///
 /// File commits from other connections and writes through this handle each
 /// invalidate it, including a write that restores the previous value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SettingsChangeToken {
-    data_version: i64,
-    total_changes: u64,
-}
+pub use hylla_sqlite::ChangeToken as SettingsChangeToken;
 
 impl SettingsDb {
     /// Samples external commits and this handle's writes in one connection turn.
@@ -325,16 +349,7 @@ impl SettingsDb {
             .with_conn(move |conn| {
                 // Both counters belong to one turn, including a fresh sample
                 // after a refusal. No partial token can leave the retry budget.
-                retry::run_in_turn_with_lock_retry(
-                    || {
-                        Ok(SettingsChangeToken {
-                            data_version: conn
-                                .pragma_query_value(None, "data_version", |row| row.get(0))?,
-                            total_changes: conn.total_changes(),
-                        })
-                    },
-                    on_retry,
-                )
+                retry::run_in_turn_with_lock_retry(|| hylla_sqlite::change_token(conn), on_retry)
             })
             .await
     }
@@ -351,7 +366,7 @@ impl SettingsDb {
         let conn = Connection::open(path.as_ref().as_std_path()).await.seal()?;
         migrate::migrate(&conn).await?;
         Ok(Self {
-            conn,
+            conn: Box::new(conn),
             lock_budget: None,
             enrichment_claim_retry_counters: RetryCounters::default(),
         })
@@ -389,9 +404,68 @@ impl SettingsDb {
         .await?;
         conn.busy_timeout(budget.busy_timeout()).await.seal()?;
         Ok(Self {
-            conn,
+            conn: Box::new(conn),
             lock_budget: Some(budget),
             enrichment_claim_retry_counters: RetryCounters::default(),
+        })
+    }
+
+    /// Opens and migrates under an explicit data-root authority.
+    ///
+    /// One accepted operation covers every SQL retry and setup turn. The idle
+    /// handle keeps only the root binding; later calls acquire their own permits.
+    ///
+    /// # Errors
+    /// [`SettingsError::Admission`] before opening when the root refuses work
+    /// or a supplied token belongs to another root. SQL failures follow
+    /// [`Self::open_with_lock_budget`], without retrying admission failures.
+    pub async fn open_admitted(
+        path: impl AsRef<Utf8Path>,
+        budget: OpenLockBudget,
+        root: hylla_sqlite::admission::RootAdmission,
+        wait: std::time::Duration,
+        retry: std::time::Duration,
+        permit: Option<&hylla_sqlite::admission::OperationPermit>,
+    ) -> Result<Self, SettingsError> {
+        let accepted = match permit {
+            Some(permit) => root.nested(permit)?,
+            None => root.operation(wait, retry).await?,
+        };
+        let path = path.as_ref().as_std_path();
+        let mut conn = retry::open_with_lock_budget(&budget, |pause| {
+            let root = root.clone();
+            let accepted = accepted.clone();
+            async move {
+                let conn = Connection::open_admitted(path, root, wait, retry, &accepted)
+                    .await
+                    .seal()?;
+                conn.busy_timeout(pause).await.seal()?;
+                migrate::migrate(&conn).await?;
+                Ok(conn)
+            }
+        })
+        .await?;
+        conn.busy_timeout(budget.busy_timeout()).await.seal()?;
+        conn.finish_open();
+        Ok(Self {
+            conn: Box::new(conn),
+            lock_budget: Some(budget),
+            enrichment_claim_retry_counters: RetryCounters::default(),
+        })
+    }
+
+    fn scoped_admission(
+        &self,
+        permit: &hylla_sqlite::admission::OperationPermit,
+    ) -> Result<Self, SettingsError> {
+        Ok(Self {
+            conn: Box::new(
+                self.conn
+                    .scoped_admission(permit)
+                    .map_err(SettingsError::from_fault)?,
+            ),
+            lock_budget: self.lock_budget,
+            enrichment_claim_retry_counters: self.enrichment_claim_retry_counters.clone(),
         })
     }
 
@@ -404,16 +478,31 @@ impl SettingsDb {
         let conn = Connection::open_in_memory().await.seal()?;
         migrate::migrate(&conn).await?;
         Ok(Self {
-            conn,
+            conn: Box::new(conn),
             lock_budget: None,
             enrichment_claim_retry_counters: RetryCounters::default(),
         })
     }
 
+    /// Legacy fixtures need the pre-command schema before they rewind older fields.
+    #[cfg(test)]
+    pub(crate) async fn open_before_command_step(path: &Utf8Path) -> Result<Self, SettingsError> {
+        let conn = Connection::open(path.as_std_path()).await.seal()?;
+        migrate::before_command_step(&conn).await?;
+        Ok(Self::over(conn))
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn memory_before_command_step() -> Result<Self, SettingsError> {
+        let conn = Connection::open_in_memory().await.seal()?;
+        migrate::before_command_step(&conn).await?;
+        Ok(Self::over(conn))
+    }
+
     /// A handle over `conn`, which is already at [`SCHEMA_VERSION`].
     pub(crate) fn over(conn: Connection) -> Self {
         Self {
-            conn,
+            conn: Box::new(conn),
             lock_budget: None,
             enrichment_claim_retry_counters: RetryCounters::default(),
         }
@@ -521,7 +610,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 62);
+        assert_eq!(v, 65);
 
         for table in [
             "settings",

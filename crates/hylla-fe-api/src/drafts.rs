@@ -109,6 +109,16 @@ pub enum DraftSaveOutcome {
         /// What the person reads.
         message: String,
     },
+    /// The text is longer than a draft may hold. Nothing was written; the
+    /// device keeps its text and saves again once it is short enough. An
+    /// answer, not an error, so no device reads it as a board it could not
+    /// reach.
+    TooLong {
+        /// The text's length, in characters.
+        chars: usize,
+        /// The most characters a draft may hold.
+        max: usize,
+    },
 }
 
 /// What a removal did.
@@ -244,11 +254,12 @@ pub async fn kanban_draft_get(
 
 /// Saves the person's draft over the version the device read; a card
 /// deleted since is answered [`DraftSaveOutcome::Gone`], an archived one
-/// [`DraftSaveOutcome::Archived`].
+/// [`DraftSaveOutcome::Archived`], text over `limits`
+/// [`DraftSaveOutcome::TooLong`].
 ///
 /// # Errors
 /// [`DraftApiError::Refused`] for a target that is no card, a question not
-/// on it, text over `limits` or a bad name; storage failure.
+/// on it, or a bad name; storage failure.
 pub async fn kanban_draft_save(
     work: &WorkGraph,
     limits: &WorkLimits,
@@ -272,6 +283,11 @@ pub async fn kanban_draft_save(
         Err(archived @ DraftError::Archived) => Ok(DraftSaveOutcome::Archived {
             message: archived.to_string(),
         }),
+        Err(DraftError::Work(WorkError::TooLong {
+            field: "draft",
+            chars,
+            max,
+        })) => Ok(DraftSaveOutcome::TooLong { chars, max }),
         Err(DraftError::Work(e)) => Err(e.into()),
     }
 }
@@ -501,6 +517,30 @@ mod tests {
             .await
             .expect("answered");
         assert!(matches!(saved, DraftSaveOutcome::Saved { .. }), "{saved:?}");
+    }
+
+    /// Text over the declared limit is answered with its length and the
+    /// limit, never as an error a device would read as an unreached board,
+    /// and nothing is written.
+    #[tokio::test]
+    async fn a_save_over_the_limit_is_answered_too_long() {
+        let work = work().await;
+        let limits = limits();
+        let card = card(&work).await;
+        let max = limits.body_max_chars();
+        let long = "a".repeat(max + 1);
+        let refused = kanban_draft_save(&work, &limits, save(&card, &long, None))
+            .await
+            .expect("answered");
+        assert_eq!(
+            serde_json::to_value(&refused).expect("wire"),
+            serde_json::json!({ "outcome": "too_long", "chars": max + 1, "max": max }),
+        );
+        let target = DraftTargetRequest {
+            card_id: card.clone(),
+            question_id: None,
+        };
+        assert_eq!(kanban_draft_get(&work, &target).await.expect("read"), None);
     }
 
     /// A target that is no card, a question not on the card, or a version

@@ -44,11 +44,13 @@ import {
   MATCH_MARK,
   type MatchMark,
   NO_FILTER,
+  openQuestions,
   viewBoard,
 } from "./boardView";
 import { type Box, ghostBox } from "./cardDrag";
 import { unseenOn } from "./seen";
 import { type Dragging, type MoveCard, useCardMover } from "./useCardMover";
+import { WrittenTime } from "./WrittenTime";
 
 /** Opens a card's detail; the button is handed back so focus can return to it. */
 export type OpenCard = (cardId: string, opener: HTMLButtonElement) => void;
@@ -129,10 +131,8 @@ function StepCard({
   mark?: MatchMark;
   onOpenCard?: OpenCard;
 }): ReactElement {
-  const comments = card.comments.length;
-  const openQuestions = card.questions.filter(
-    (q) => q.answers.length === 0,
-  ).length;
+  const comments = card.header?.comment_count ?? card.comments.length;
+  const openCount = openQuestions(card);
   const authorId = useId();
   return (
     <button
@@ -161,12 +161,9 @@ function StepCard({
             {comments}c
           </Badge>
         )}
-        {openQuestions > 0 && (
-          <Badge
-            variant="secondary"
-            aria-label={`${openQuestions} open questions`}
-          >
-            {openQuestions}?
+        {openCount > 0 && (
+          <Badge variant="secondary" aria-label={`${openCount} open questions`}>
+            {openCount}?
           </Badge>
         )}
       </span>
@@ -264,7 +261,7 @@ function cardMarks(
   return {
     pinned: card.pinned === true,
     mark,
-    open: card.questions.filter((q) => q.answers.length === 0).length,
+    open: openQuestions(card),
     files: attachmentCount(card),
     kind,
     colour: card.colour ?? null,
@@ -407,6 +404,7 @@ function BoardCard({
         </span>
       )}
       <CardAuthor id={authorId} author={card.author} />
+      <WrittenTime at={card.sent_at} />
       {counts.length > 0 && <ChildBubble counts={counts} />}
       {mover && (
         <span id={hintId} className="sr-only">

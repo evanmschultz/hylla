@@ -86,6 +86,7 @@ async fn entry(work: &WorkGraph, node: WorkNode) -> Result<KanbanEntry, KanbanBo
     Ok(KanbanEntry {
         attachments: attachments(work, &node.id).await?,
         receipts: receipts(work, &node.id).await?,
+        receipts_unavailable: false,
         id: node.id.as_str().to_owned(),
         kind: entry_kind(&node).to_owned(),
         label: node.label,
@@ -115,7 +116,8 @@ async fn receipts(work: &WorkGraph, item: &NodeId) -> Result<Vec<KanbanReceipt>,
         .collect())
 }
 
-/// `item`'s own version and every file and receipt hung on it, node by node.
+/// `item`'s own version and every file hung on it, node by node. A receipt
+/// records who read, so it never touches what it is on.
 async fn own_touched(
     work: &WorkGraph,
     scope: &Scope,
@@ -123,10 +125,8 @@ async fn own_touched(
     at: Snapshot,
 ) -> Result<Snapshot, KanbanBoardError> {
     let mut latest = at;
-    for kind in [WorkEdgeKind::AttachedTo, WorkEdgeKind::ReceiptOf] {
-        for source in incoming(work, scope, item, kind).await? {
-            latest = latest.max(work.node_version(&source).await?.window.version_start);
-        }
+    for source in incoming(work, scope, item, WorkEdgeKind::AttachedTo).await? {
+        latest = latest.max(work.node_version(&source).await?.window.version_start);
     }
     Ok(latest)
 }
@@ -161,8 +161,14 @@ async fn card_thread(
             WorkNodeKind::Outcome => thread.outcomes.push(entry(work, node).await?),
             WorkNodeKind::Question => {
                 let mut answers = Vec::new();
+                let mut answered_at = None;
                 for answer in incoming(work, scope, &node.id, WorkEdgeKind::Answers).await? {
                     let read = work.node_version(&answer).await?;
+                    answered_at = Some(
+                        answered_at.map_or(read.window.version_start, |at: Snapshot| {
+                            at.min(read.window.version_start)
+                        }),
+                    );
                     latest = latest.max(Some(read.window.version_start));
                     touched = touched.max(Some(
                         own_touched(work, scope, &answer, read.window.version_start).await?,
@@ -170,16 +176,57 @@ async fn card_thread(
                     answers.push(entry(work, read.node).await?);
                 }
                 let caused_by = followed_up(work, &node.id).await?;
+                let edges = work.edges_from(&node.id).await?;
+                let causes: Vec<_> = edges
+                    .iter()
+                    .filter(|edge| edge.kind == WorkEdgeKind::CausedBy)
+                    .collect();
+                if causes.len() > 1 {
+                    return Err(corrupt(&node.id, "question has more than one cause"));
+                }
+                let automatic = causes.first().is_some_and(|edge| edge.to == *card);
+                if automatic
+                    && !edges
+                        .iter()
+                        .any(|edge| edge.kind == WorkEdgeKind::On && edge.to == *card)
+                {
+                    return Err(corrupt(
+                        &node.id,
+                        "automatic question is not on its causing card",
+                    ));
+                }
+                let (title, body) = if automatic {
+                    let current = match answered_at {
+                        Some(at) => {
+                            let before = at
+                                .value()
+                                .checked_sub(1)
+                                .filter(|value| *value >= 0)
+                                .ok_or_else(|| {
+                                    corrupt(&node.id, "answer has no preceding snapshot")
+                                })?;
+                            work.head_at(Snapshot::new(before)).await?.node(card)?
+                        }
+                        None => work.node(card).await?,
+                    };
+                    let (title, body) =
+                        hylla_work::card_question_text(current.title.as_deref(), &current.body)?;
+                    (Some(title), body)
+                } else {
+                    (node.title, node.body)
+                };
                 thread.questions.push(KanbanQuestion {
+                    error: None,
                     settings_request: crate::work_board::settings_request(
                         node.settings_approval.as_ref(),
                     ),
                     attachments: attachments(work, &node.id).await?,
                     receipts: receipts(work, &node.id).await?,
+                    receipts_unavailable: false,
                     id: node.id.as_str().to_owned(),
                     author: node.author.as_str().to_owned(),
-                    title: node.title,
-                    body: node.body,
+                    title,
+                    body,
                     label: node.label,
                     notify: node.notify,
                     caused_by,
@@ -322,6 +369,7 @@ async fn read_board_entry(
                 archived,
                 attachments: attachments(work, &id).await?,
                 receipts: receipts(work, &id).await?,
+                receipts_unavailable: false,
                 writers: card_writers(
                     &author,
                     &thread.comments,

@@ -9,10 +9,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use hylla_audit::{AdmissionRecord, AuditDb};
-use hylla_config::{
-    Cascade, DataDirs, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORKFLOW_RUN_DEFAULTS_TOML,
-    resolve_data_dirs,
-};
+use hylla_config::{Cascade, DataDirs, Layer, resolve_data_dirs};
 use hylla_runtime::RuntimeError;
 use hylla_runtime::admission::{AdmissionError, mint_and_record_root};
 use hylla_runtime::run::{
@@ -152,8 +149,7 @@ fn definition(id: &str, name: &str, gate_timeout_ms: u64) -> WorkflowDefinition 
 /// Every declaration a run resolves from the cascade: data dir under `root` and run bounds.
 fn cascade(root: &Path) -> Cascade {
     let mut cascade = Cascade::new();
-    cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("shipped definition"));
-    cascade.push(Layer::defaults(WORKFLOW_RUN_DEFAULTS_TOML).expect("shipped definition"));
+    hylla_config::push_shipped_defaults(&mut cascade).expect("shipped definitions");
     cascade.push(Layer::from_pairs(std::iter::once((
         "HYLLA_DATA_DIR".to_owned(),
         root.join("data").to_str().expect("utf8 tempdir").to_owned(),
@@ -648,6 +644,51 @@ async fn an_unminted_capability_is_refused_before_the_declaration_is_read_or_any
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn declared_run_projection_requires_write_embedding_bounds() {
+    const RUN: &str = "projection-embedding-bounds";
+    let fixture = Fixture::declare(HOUR_MS).await;
+    let minted = mint_and_record_root(
+        &fixture.audit().await,
+        RUN,
+        WF_ID,
+        ARTIFACT,
+        BRANCH,
+        SNAPSHOT,
+        1,
+    )
+    .await
+    .expect("mint the grant");
+    let mut invalid = cascade(fixture.tmp.path());
+    invalid.push(
+        Layer::defaults("[board.write_embeddings]\nconcurrency = 0\ntimeout_ms = 500\n")
+            .expect("invalid bound is valid TOML"),
+    );
+    let host = DeclaredRunHost::new(
+        fixture.settings().await,
+        fixture.audit().await,
+        resolve_data_dirs(&invalid, None).expect("data dirs"),
+        invalid,
+        hylla_work::Author::new("dev-resume-test").expect("author"),
+        hylla_runtime::GateProgram::new("/opt/hylla/bin/hylla").expect("absolute"),
+    );
+    let result = run_declared(
+        &host,
+        &minted.token,
+        WF_ID,
+        ARTIFACT,
+        BRANCH,
+        SNAPSHOT,
+        HOOK_SEED,
+    )
+    .await;
+    assert!(
+        matches!(&result, Err(DeclaredRunError::Config(hylla_config::ConfigError::Deserialize { key, .. }))
+            if key == "board.write_embeddings.concurrency"),
+        "the projection host must validate its write-embedding declaration: {result:?}"
+    );
+}
+
 /// A run that completes on its first drive is audited by that drive, over its one agent.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_run_that_completes_on_its_first_drive_is_audited_by_it() {
@@ -890,6 +931,7 @@ async fn an_errored_run_whose_audit_fails_names_both_failures() {
         .expect_err("the predicate throws and the audit is refused");
     let DeclaredRunError::FailedUnaudited {
         run_id,
+        report,
         drive,
         source,
     } = &err
@@ -897,6 +939,7 @@ async fn an_errored_run_whose_audit_fails_names_both_failures() {
         panic!("expected both failures, got {err:?}");
     };
     assert_eq!(run_id, RUN_ID);
+    assert!(report.is_none(), "the drive itself ended on the error");
     assert!(
         matches!(
             **drive,
@@ -1098,15 +1141,13 @@ async fn a_failing_drive_is_audited_when_the_log_holds_an_event_from_a_later_clo
     assert_eq!(credited(&row), spawned(&audit, RUN_ID).await);
 }
 
-/// A run that FINISHES is audited even when its board projection fails: the projection is a view
-/// of the run, and its failure does not un-spend the agents. The caller gets the projection's
-/// error. The projection is made to fail by declaring the run-scoped `workflow_completed` with a
-/// board column, which it refuses because that event names no step to move.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_finished_run_is_audited_when_its_projection_fails() {
-    const VIEWLESS_WF: &str = "wf-dev-audit-viewless-5c1e";
-    const VIEWLESS_RUN: &str = "run-dev-audit-viewless-5c1e";
-    let fixture = Fixture::declare(HOUR_MS).await;
+const VIEWLESS_WF: &str = "wf-dev-audit-viewless-5c1e";
+const VIEWLESS_RUN: &str = "run-dev-audit-viewless-5c1e";
+
+/// Declares a one-step run whose board projection fails once it finishes, and returns its token.
+/// The projection is made to fail by declaring the run-scoped `workflow_completed` with a board
+/// column, which it refuses because that event names no step to move.
+async fn viewless_run(fixture: &Fixture) -> String {
     let settings = fixture.settings().await;
     let mut direct = definition(VIEWLESS_WF, "Viewless", HOUR_MS);
     direct.graph.nodes.truncate(1);
@@ -1142,10 +1183,20 @@ async fn a_finished_run_is_audited_when_its_projection_fails() {
     )
     .await
     .expect("mint the grant");
+    minted.token
+}
+
+/// A run that FINISHES is audited even when its board projection fails: the projection is a view
+/// of the run, and its failure does not un-spend the agents. The caller gets the projection's
+/// error and the run's report.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_finished_run_is_audited_when_its_projection_fails() {
+    let fixture = Fixture::declare(HOUR_MS).await;
+    let token = viewless_run(&fixture).await;
 
     let err = run_declared(
         &fixture.host().await,
-        &minted.token,
+        &token,
         VIEWLESS_WF,
         ARTIFACT,
         BRANCH,
@@ -1154,9 +1205,13 @@ async fn a_finished_run_is_audited_when_its_projection_fails() {
     )
     .await
     .expect_err("the projection refuses the completion event");
+    let DeclaredRunError::Unprojected(unprojected) = &err else {
+        panic!("a run that ended keeps its report: {err:?}");
+    };
+    assert_eq!(unprojected.report.run_id, VIEWLESS_RUN);
     assert!(
         matches!(
-            runtime_refusal(&err),
+            &unprojected.error,
             RuntimeError::Projection(projection) if matches!(
                 **projection,
                 hylla_runtime::work_projection::ProjectionError::ColumnWithoutStep { .. }
@@ -1173,6 +1228,57 @@ async fn a_finished_run_is_audited_when_its_projection_fails() {
     let agents = spawned(&audit, VIEWLESS_RUN).await;
     assert_eq!(agents.len(), 1, "the one step ran");
     assert_eq!(credited(&row), agents);
+}
+
+/// A run that FINISHES keeps its report when its projection and its audit both fail: the drive is
+/// over, whatever else failed, and a caller told only "failed" could run finished work again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_finished_run_whose_projection_and_audit_both_fail_keeps_its_report() {
+    let fixture = Fixture::declare(HOUR_MS).await;
+    let token = viewless_run(&fixture).await;
+    fixture
+        .audit()
+        .await
+        .record_workflow_audit(&hylla_audit::WorkflowAudit {
+            workflow_run_id: VIEWLESS_RUN.to_owned(),
+            workflow_id: VIEWLESS_WF.to_owned(),
+            created_ms: 1,
+            report_json: r#"{"placed":"before the run"}"#.to_owned(),
+        })
+        .await
+        .expect("place the row");
+
+    let err = run_declared(
+        &fixture.host().await,
+        &token,
+        VIEWLESS_WF,
+        ARTIFACT,
+        BRANCH,
+        SNAPSHOT,
+        HOOK_SEED,
+    )
+    .await
+    .expect_err("the projection refuses the completion event and the audit is refused");
+    let DeclaredRunError::FailedUnaudited {
+        report: Some(report),
+        drive,
+        ..
+    } = &err
+    else {
+        panic!("a run that ended keeps its report when both fail: {err:?}");
+    };
+    assert_eq!(report.run_id, VIEWLESS_RUN);
+    assert_eq!(report.status, RunStatus::Completed, "{:?}", report.error);
+    assert!(
+        matches!(
+            &**drive,
+            RuntimeError::Projection(projection) if matches!(
+                **projection,
+                hylla_runtime::work_projection::ProjectionError::ColumnWithoutStep { .. }
+            )
+        ),
+        "{err:?}"
+    );
 }
 
 /// Every upstream a declared run starts for itself, on the first drive and on the resume, runs

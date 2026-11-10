@@ -1134,6 +1134,411 @@ async fn a_board_batch_refused_for_a_link_leaves_nothing() {
     assert!(card.comments.is_empty() && card.outcomes.is_empty() && card.attachments.is_empty());
 }
 
+/// A default recipient who has never written has no board id until a mention makes one. So a
+/// comment to them can link them, and a refused batch must not leave that id behind.
+fn comment_to_planner(card_key: &str) -> BoardBatchItem {
+    batch_note(card_key, &["planner"], link_to_planner())
+}
+
+fn link_to_planner() -> Vec<LinkWire> {
+    vec![link(
+        "p",
+        LinkTargetWire::Person {
+            name: "planner".into(),
+        },
+    )]
+}
+
+fn batch_note(card_key: &str, to: &[&str], links: Vec<LinkWire>) -> BoardBatchItem {
+    BoardBatchItem::Comment {
+        card_key: card_key.into(),
+        body: "[planner](./ref/p)".into(),
+        escalate: false,
+        label: None,
+        notify: None,
+        to: to.iter().map(|name| (*name).to_owned()).collect(),
+        links,
+    }
+}
+
+impl World {
+    /// A comment sent to them puts them on the card, and makes them no id.
+    async fn planner_is_on_the_card(&self) {
+        self.orch()
+            .await
+            .run_card_comment(CardCommentParams {
+                to: vec!["planner".into()],
+                ..comment("for the planner", Vec::new())
+            })
+            .await
+            .expect("a comment to the planner");
+        assert!(self.planners_id().await.is_none(), "still no id");
+    }
+
+    /// The refusal of a link to the planner, off the card: at item 0, with no row kept.
+    async fn assert_refused_off_the_card(
+        &self,
+        refused: &CardToolError,
+        authors: &[(String, String)],
+    ) {
+        let said = refused.to_string();
+        assert!(
+            said.contains("item 0") && said.contains("not on this card"),
+            "{said}"
+        );
+        assert_eq!(
+            self.settings.board_authors().await.expect("authors"),
+            authors,
+            "the refused batch left a settings row"
+        );
+        assert!(self.planners_id().await.is_none(), "no id was made");
+    }
+
+    async fn planner_is_a_default_with_no_id(&self) {
+        self.settings
+            .board_recipients_set(&hylla_settings::BoardRecipients {
+                default: vec!["planner".to_owned()],
+            })
+            .await
+            .expect("recipients");
+        assert!(self.planners_id().await.is_none(), "no id yet");
+    }
+
+    async fn planners_id(&self) -> Option<String> {
+        self.settings
+            .board_authors()
+            .await
+            .expect("authors")
+            .into_iter()
+            .find_map(|(name, id)| (name == "planner").then_some(id))
+    }
+}
+
+/// One bad item writes nothing: item 0 links a person with no id, item 1 names a key by its
+/// start and refuses, and the id item 0 would have made is not in `settings.db`.
+#[tokio::test]
+async fn a_board_batch_refused_at_a_later_item_leaves_no_id_for_a_person_it_links() {
+    let w = World::new().await;
+    w.planner_is_a_default_with_no_id().await;
+    let orch = w.orch().await;
+    let authors = w.settings.board_authors().await.expect("authors");
+    let refused = orch
+        .run_board_batch(BoardBatchParams {
+            author: "orchestrator".into(),
+            items: vec![comment_to_planner(CARD), comment_to_planner("lin")],
+        })
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("item 1"), "{refused}");
+    assert_eq!(
+        w.settings.board_authors().await.expect("authors"),
+        authors,
+        "the refused batch left a settings row"
+    );
+    assert!(w.card(&orch).await.comments.is_empty(), "nothing landed");
+}
+
+/// The same for the pinned agent's batch, which refuses an empty item.
+#[tokio::test]
+async fn a_card_batch_refused_at_a_later_item_leaves_no_id_for_a_person_it_links() {
+    let w = World::new().await;
+    w.planner_is_a_default_with_no_id().await;
+    w.planner_is_on_the_card().await;
+    let agent = w.serve(Some(World::agent_pin())).await;
+    let authors = w.settings.board_authors().await.expect("authors");
+    let refused = agent
+        .run_card_batch(CardBatchParams {
+            card_id: CARD.into(),
+            agent_id: "builder".into(),
+            items: vec![
+                CardBatchItem::Comment {
+                    body: "[planner](./ref/p)".into(),
+                    links: vec![link(
+                        "p",
+                        LinkTargetWire::Person {
+                            name: "planner".into(),
+                        },
+                    )],
+                },
+                CardBatchItem::Comment {
+                    body: " ".into(),
+                    links: Vec::new(),
+                },
+            ],
+        })
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("item 1"), "{refused}");
+    assert_eq!(
+        w.settings.board_authors().await.expect("authors"),
+        authors,
+        "the refused batch left a settings row"
+    );
+}
+
+/// A link to someone the write would find off the card, in the pinned agent's batch: refused
+/// while checking, with no id made for them.
+#[tokio::test]
+async fn a_card_batch_linking_a_person_off_the_card_writes_nothing() {
+    let w = World::new().await;
+    w.planner_is_a_default_with_no_id().await;
+    let agent = w.serve(Some(World::agent_pin())).await;
+    let orch = w.orch().await;
+    let authors = w.settings.board_authors().await.expect("authors");
+    let refused = agent
+        .run_card_batch(CardBatchParams {
+            card_id: CARD.into(),
+            agent_id: "builder".into(),
+            items: vec![CardBatchItem::Comment {
+                body: "[planner](./ref/p)".into(),
+                links: link_to_planner(),
+            }],
+        })
+        .await
+        .unwrap_err();
+    w.assert_refused_off_the_card(&refused, &authors).await;
+    assert!(w.card(&orch).await.comments.is_empty(), "nothing landed");
+}
+
+/// The same in the board batch, whose comment is sent to no one who would put them there.
+#[tokio::test]
+async fn a_board_batch_linking_a_person_off_the_card_writes_nothing() {
+    let w = World::new().await;
+    w.planner_is_a_default_with_no_id().await;
+    let orch = w.orch().await;
+    let authors = w.settings.board_authors().await.expect("authors");
+    let refused = orch
+        .run_board_batch(BoardBatchParams {
+            author: "orchestrator".into(),
+            items: vec![batch_note(CARD, &[], link_to_planner())],
+        })
+        .await
+        .unwrap_err();
+    w.assert_refused_off_the_card(&refused, &authors).await;
+    assert!(w.card(&orch).await.comments.is_empty(), "nothing landed");
+}
+
+/// A known person off the card refuses while checking too, so the id an earlier item of the
+/// batch owes is never made, and that earlier item never lands.
+#[tokio::test]
+async fn a_batch_linking_a_known_person_off_the_card_keeps_no_id_an_earlier_item_owes() {
+    let w = World::new().await;
+    w.planner_is_a_default_with_no_id().await;
+    w.settings
+        .board_identity_bind("stranger", "00000000-0000-4000-8000-00000000abcd")
+        .await
+        .expect("stranger bound");
+    let orch = w.orch().await;
+    let authors = w.settings.board_authors().await.expect("authors");
+    let refused = orch
+        .run_board_batch(BoardBatchParams {
+            author: "orchestrator".into(),
+            items: vec![
+                comment_to_planner(CARD),
+                batch_note(
+                    CARD,
+                    &[],
+                    vec![link(
+                        "s",
+                        LinkTargetWire::Person {
+                            name: "stranger".into(),
+                        },
+                    )],
+                ),
+            ],
+        })
+        .await
+        .unwrap_err();
+    let said = refused.to_string();
+    assert!(
+        said.contains("item 1") && said.contains("not on this card"),
+        "{said}"
+    );
+    assert_eq!(
+        w.settings.board_authors().await.expect("authors"),
+        authors,
+        "the refused batch left a settings row"
+    );
+    assert!(w.card(&orch).await.comments.is_empty(), "nothing landed");
+}
+
+/// A link key the text could not name refuses while checking, with no id kept for the same
+/// item's person.
+#[tokio::test]
+async fn a_batch_with_a_bad_link_key_keeps_no_id() {
+    let w = World::new().await;
+    w.planner_is_a_default_with_no_id().await;
+    let orch = w.orch().await;
+    let authors = w.settings.board_authors().await.expect("authors");
+    let mut links = link_to_planner();
+    links.push(link(
+        "not a key",
+        LinkTargetWire::Person {
+            name: "planner".into(),
+        },
+    ));
+    let refused = orch
+        .run_board_batch(BoardBatchParams {
+            author: "orchestrator".into(),
+            items: vec![batch_note(CARD, &["planner"], links)],
+        })
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("item 0"), "{refused}");
+    assert_eq!(
+        w.settings.board_authors().await.expect("authors"),
+        authors,
+        "the refused batch left a settings row"
+    );
+}
+
+/// The controls: an earlier item of the batch puts its recipient on the card, so a later item
+/// may link them, on a card the batch itself makes as well as one already there.
+#[tokio::test]
+async fn a_batch_links_a_person_an_earlier_item_put_on_the_card() {
+    let w = World::new().await;
+    w.planner_is_a_default_with_no_id().await;
+    let orch = w.orch().await;
+    let link_only = |card_key: &str| batch_note(card_key, &[], link_to_planner());
+    let addressed = batch_note(CARD, &["planner"], Vec::new());
+    let made = BoardBatchItem::Create {
+        card_key: Some("made-here".into()),
+        column: "backlog".into(),
+        title: "made".into(),
+        body: "b".into(),
+        refs: Vec::new(),
+        work_refs: Vec::new(),
+        parent_card_key: None,
+        to: vec!["planner".into()],
+        links: Vec::new(),
+    };
+    orch.run_board_batch(BoardBatchParams {
+        author: "orchestrator".into(),
+        items: vec![addressed, link_only(CARD), made, link_only("made-here")],
+    })
+    .await
+    .expect("every item lands");
+    let id = w.planners_id().await.expect("the id is made");
+    let card = w.card(&orch).await;
+    let said = card
+        .comments
+        .iter()
+        .find(|said| !said.links.is_empty())
+        .expect("the comment that links");
+    let LinkTargetDto::Person { id: linked, .. } = &said.links[0].target else {
+        panic!("a person: {:?}", said.links);
+    };
+    assert_eq!(linked, &id);
+}
+
+/// The pinned agent's batch likewise: its own earlier item puts it on the card, so a later
+/// item may link it.
+#[tokio::test]
+async fn a_card_batch_links_the_writer_of_an_earlier_item() {
+    let w = World::new().await;
+    w.planner_is_a_default_with_no_id().await;
+    let pin = CardPin::from_optional_parts(Some(CARD.into()), Some("planner".into()))
+        .expect("pin")
+        .expect("bound");
+    let agent = w.serve(Some(pin)).await;
+    agent
+        .run_card_batch(CardBatchParams {
+            card_id: CARD.into(),
+            agent_id: "planner".into(),
+            items: vec![
+                CardBatchItem::Comment {
+                    body: "first".into(),
+                    links: Vec::new(),
+                },
+                CardBatchItem::Comment {
+                    body: "[planner](./ref/p)".into(),
+                    links: link_to_planner(),
+                },
+            ],
+        })
+        .await
+        .expect("both items land");
+    let orch = w.orch().await;
+    assert_eq!(w.card(&orch).await.comments.len(), 2);
+}
+
+/// A single comment takes the same check, so its refusal leaves no id either.
+#[tokio::test]
+async fn a_single_comment_linking_a_person_off_the_card_keeps_no_id() {
+    let w = World::new().await;
+    w.planner_is_a_default_with_no_id().await;
+    let orch = w.orch().await;
+    let authors = w.settings.board_authors().await.expect("authors");
+    let refused = orch
+        .run_card_comment(comment("[planner](./ref/p)", link_to_planner()))
+        .await
+        .unwrap_err();
+    assert!(
+        refused.to_string().contains("not on this card"),
+        "{refused}"
+    );
+    assert_eq!(
+        w.settings.board_authors().await.expect("authors"),
+        authors,
+        "the refused comment left a settings row"
+    );
+}
+
+/// The control: a batch that passes makes the id once, and both items link by it, so holding
+/// the id back loses no link.
+#[tokio::test]
+async fn a_board_batch_that_passes_makes_the_id_once_and_links_by_it() {
+    let w = World::new().await;
+    w.planner_is_a_default_with_no_id().await;
+    let orch = w.orch().await;
+    orch.run_board_batch(BoardBatchParams {
+        author: "orchestrator".into(),
+        items: vec![comment_to_planner(CARD), comment_to_planner(CARD)],
+    })
+    .await
+    .expect("both items land");
+    let id = w.planners_id().await.expect("the id is made");
+    let card = w.card(&orch).await;
+    assert_eq!(card.comments.len(), 2, "{:?}", card.comments);
+    for said in &card.comments {
+        let [only] = said.links.as_slice() else {
+            panic!("one link: {:?}", said.links);
+        };
+        let LinkTargetDto::Person { id: linked, .. } = &only.target else {
+            panic!("a person: {:?}", only.target);
+        };
+        assert_eq!(linked, &id);
+    }
+}
+
+/// A single write makes the id too, with no batch to wait for.
+#[tokio::test]
+async fn a_single_comment_makes_the_id_of_a_person_it_links() {
+    let w = World::new().await;
+    w.planner_is_a_default_with_no_id().await;
+    let orch = w.orch().await;
+    orch.run_card_comment(CardCommentParams {
+        to: vec!["planner".into()],
+        ..comment(
+            "[planner](./ref/p)",
+            vec![link(
+                "p",
+                LinkTargetWire::Person {
+                    name: "planner".into(),
+                },
+            )],
+        )
+    })
+    .await
+    .expect("the comment");
+    let id = w.planners_id().await.expect("the id is made");
+    let card = w.card(&orch).await;
+    let LinkTargetDto::Person { id: linked, .. } = &card.comments[0].links[0].target else {
+        panic!("a person: {:?}", card.comments[0].links);
+    };
+    assert_eq!(linked, &id);
+}
+
 /// Each card batch item carries links: a comment, a question and an outcome.
 #[tokio::test]
 async fn card_batch_items_carry_links() {
@@ -1219,9 +1624,21 @@ async fn line_zero_is_refused_and_the_schema_says_lines_start_at_one() {
         .find(|t| t.name == "hylla_card_comment")
         .expect("the comment tool is routed");
     let schema = serde_json::Value::Object((*tool.input_schema).clone());
-    let span = &schema["$defs"]["LinkSpan"]["properties"];
-    assert_eq!(span["start"]["minimum"], 1, "{schema:#}");
-    assert_eq!(span["end"]["minimum"], 1, "{schema:#}");
+    let targets = schema["properties"]["links"]["items"]["properties"]["target"]["oneOf"]
+        .as_array()
+        .expect("tagged link targets");
+    let file = targets
+        .iter()
+        .find(|target| target["properties"]["kind"]["const"] == "file")
+        .expect("file target");
+    let span = file["properties"]["lines"]["anyOf"]
+        .as_array()
+        .expect("optional line span")
+        .iter()
+        .find(|span| span["type"] == "object")
+        .expect("line span object");
+    assert_eq!(span["properties"]["start"]["minimum"], 1, "{schema:#}");
+    assert_eq!(span["properties"]["end"]["minimum"], 1, "{schema:#}");
 
     let w = World::new().await;
     let orch = w.orch().await;
@@ -1402,6 +1819,28 @@ async fn a_batch_whose_audit_cannot_start_leaves_no_copy() {
     assert_eq!(files_under(&w.project), before, "no copy is left");
     let card = w.card(&orch).await;
     assert!(card.comments.is_empty() && card.attachments.is_empty());
+}
+
+/// A serve whose audit has no live run refuses a batch before any item runs, so no item's
+/// copy stays.
+#[tokio::test]
+async fn a_batch_with_no_live_audit_run_leaves_no_copy() {
+    let w = World::new().await;
+    let audit = hylla_audit::AuditDb::open_in_memory()
+        .await
+        .expect("audit.db");
+    let orch = w.orch().await.with_audit(audit);
+    let first = w.outside().await;
+    let before = files_under(&w.project);
+    let err = orch
+        .run_board_batch(BoardBatchParams {
+            author: "orchestrator".into(),
+            items: vec![batch_comment(first)],
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "audit-write-failed", "{err:?}");
+    assert_eq!(files_under(&w.project), before, "no copy is left");
 }
 
 /// A card links itself once it is made, as the tool text says; a card being made cannot, since

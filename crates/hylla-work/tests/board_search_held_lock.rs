@@ -33,6 +33,7 @@ const GIVE_UP: Duration = Duration::from_secs(15);
 fn declared(fixture: &BagOfWordsServer) -> Cascade {
     let mut cascade = Cascade::new();
     cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("storage definition"));
+    hylla_config::push_shipped_defaults(&mut cascade).expect("shipped resource bounds");
     cascade.push(Layer::defaults(WEIGHTS_DEFAULTS_TOML).expect("weights definition"));
     cascade.push(Layer::defaults(hylla_config::EMBED_FLOW_DEFAULTS_TOML).expect("flow definition"));
     cascade.push(
@@ -80,6 +81,7 @@ async fn world() -> World {
             similarity_threshold: Some(0.1),
             keyword_weight: 1.0,
             vector_weight: 1.0,
+            search_deadline_ms: Some(30_000),
         })
         .await
         .expect("meaning search on");
@@ -89,6 +91,42 @@ async fn world() -> World {
             .expect("index"),
         "the index is made here"
     );
+    settings
+        .setting_set(
+            "models.embed_board",
+            &serde_json::json!({
+                "model": "fx/fixture-bag-of-words", "embedding_dim": DIM,
+                "max_input_tokens": 8192, "tokenizer": "cl100k_base", "max_batch_tokens": 100000,
+            }),
+        )
+        .await
+        .expect("accepted model");
+    settings
+        .setting_set(
+            "providers.fx",
+            &serde_json::json!({
+                "base_url": format!("{}/v1", fixture.base_url), "auth_mode": "none",
+                "timeout_ms": 5000, "connect_timeout_ms": 5000,
+            }),
+        )
+        .await
+        .expect("accepted provider");
+    let mut cascade = cascade;
+    cascade.push(
+        settings
+            .declared_layer()
+            .await
+            .expect("accepted declarations"),
+    );
+    let work = work
+        .with_board_write_embeddings(settings.clone(), cascade.clone())
+        .expect("durable consumer");
+    work.prepare_board_embeddings()
+        .await
+        .expect("publish fixture vectors");
+    work.stop_board_write_embeddings()
+        .await
+        .expect("join consumer");
     World {
         _dir: dir,
         work_db,
@@ -125,6 +163,7 @@ fn asking(mode: SearchMode, words: &str) -> BoardSearchRequest {
 
 /// One search, timed; a search still waiting at [`GIVE_UP`] fails the test.
 async fn timed(w: &World, mode: SearchMode, words: &str) -> (Vec<String>, Duration) {
+    let calls = w._fixture.calls.load(std::sync::atomic::Ordering::SeqCst);
     let asked = Instant::now();
     let answer = tokio::time::timeout(
         GIVE_UP,
@@ -138,6 +177,12 @@ async fn timed(w: &World, mode: SearchMode, words: &str) -> (Vec<String>, Durati
     .await
     .unwrap_or_else(|_| panic!("a {mode:?} search waited past {GIVE_UP:?} on the held lock"))
     .unwrap_or_else(|e| panic!("a {mode:?} search failed under the held lock: {e}"));
+    assert_eq!(answer.filtered.embedded_now, 0, "search prepares no items");
+    assert_eq!(
+        w._fixture.calls.load(std::sync::atomic::Ordering::SeqCst) - calls,
+        usize::from(mode != SearchMode::Keyword),
+        "only the query reaches the provider"
+    );
     let mut keys: Vec<String> = answer.cards.into_iter().map(|c| c.key).collect();
     keys.sort();
     (keys, asked.elapsed())
@@ -151,8 +196,7 @@ async fn a_meaning_search_answers_at_once_while_work_db_is_held() {
     let w = world().await;
     let mut unlocked = Vec::new();
     for mode in [SearchMode::Vector, SearchMode::Mixed] {
-        // Saves every card's vector, so the held-lock searches below have
-        // nothing to write.
+        // Published coverage makes these query-only controls independent of writes.
         unlocked.push(timed(&w, mode, "plover").await.0);
     }
     let all: Vec<String> = ["c0", "c1", "c2"].map(str::to_owned).to_vec();
@@ -187,9 +231,8 @@ fn f32_score(query: &[f32], piece: &[f32]) -> f32 {
     dot / (left.sqrt() * right.sqrt())
 }
 
-/// A card added since the last search by meaning has no saved vector. Under
-/// a held lock the search still answers at once and finds it: its vector is
-/// made and scored now, and saved by a later search once the lock is gone.
+/// Pending cards stay keyword-searchable under a write lock. Meaning search
+/// excludes them until the durable consumer publishes their current generation.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_card_with_no_saved_vector_is_found_at_once_while_work_db_is_held() {
     let w = world().await;
@@ -206,7 +249,11 @@ async fn a_card_with_no_saved_vector_is_found_at_once_while_work_db_is_held() {
             took < AT_ONCE,
             "a {mode:?} search took {took:?} under the held lock"
         );
-        assert!(keys.contains(&"fresh".to_owned()), "{mode:?}: {keys:?}");
+        assert_eq!(
+            keys.contains(&"fresh".to_owned()),
+            mode == SearchMode::Mixed,
+            "only the keyword leg may include pending text: {mode:?}: {keys:?}"
+        );
     }
     let in_hand = search_board_as_declared(
         &w.work,
@@ -216,10 +263,23 @@ async fn a_card_with_no_saved_vector_is_found_at_once_while_work_db_is_held() {
     )
     .await
     .expect("search");
-    assert_eq!(in_hand.filtered.embedded_now, 1, "nothing was saved");
+    assert!(!in_hand.cards.iter().any(|card| card.key == "fresh"));
+    assert_eq!(
+        in_hand.filtered.embedded_now, 0,
+        "search never prepares items"
+    );
     lock.release();
-    // Unlocked, the next search saves it, scored as it was in hand; the one
-    // after embeds nothing.
+    let work = w
+        .work
+        .clone()
+        .with_board_write_embeddings(w.settings.clone(), w.cascade.clone())
+        .expect("fresh durable consumer");
+    work.prepare_board_embeddings()
+        .await
+        .expect("publish pending card");
+    work.stop_board_write_embeddings()
+        .await
+        .expect("join consumer");
     let saved = search_board_as_declared(
         &w.work,
         Some(&w.settings),
@@ -228,7 +288,7 @@ async fn a_card_with_no_saved_vector_is_found_at_once_while_work_db_is_held() {
     )
     .await
     .expect("search");
-    assert_eq!(saved.filtered.embedded_now, 1, "{:?}", saved.filtered);
+    assert_eq!(saved.filtered.embedded_now, 0, "{:?}", saved.filtered);
     let score = |answer: &hylla_work::BoardSearchAnswer| {
         answer
             .cards
@@ -246,10 +306,9 @@ async fn a_card_with_no_saved_vector_is_found_at_once_while_work_db_is_held() {
         score(&saved).to_bits(),
         "precondition: the scan's score for the fresh card differs from f32 arithmetic's"
     );
-    assert_eq!(
-        score(&in_hand).to_bits(),
-        score(&saved).to_bits(),
-        "the score made in hand is the index's own"
+    assert!(
+        score(&saved) > 0.1,
+        "published meaning score passes the declared threshold"
     );
     let after = search_board_as_declared(
         &w.work,

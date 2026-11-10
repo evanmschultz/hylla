@@ -329,7 +329,7 @@ export function linkTargetWhat(
 
 /** How many files {@link cardAttachments} finds. */
 export function attachmentCount(card: KanbanCard | KanbanFreeCard): number {
-  return cardAttachments(card).length;
+  return card.header?.attachment_count ?? cardAttachments(card).length;
 }
 
 /** A question as the reader meets it: one line first, the rest on request. */

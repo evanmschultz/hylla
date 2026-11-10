@@ -72,6 +72,7 @@ where
     at_predicate_returns_closed_history_row(&mk_fresh_store).await;
     working_band_hidden_from_ranges_visible_to_exact_at(&mk_fresh_store).await;
     node_ids_match_the_row_read_at_head_committed_and_working(&mk_fresh_store).await;
+    an_id_prefix_read_returns_only_the_open_rows_under_it(&mk_fresh_store).await;
     snapshot_version_mapping_roundtrip_and_conflict(&mk_fresh_store).await;
     node_veracity_round_trips_through_the_port(&mk_fresh_store).await;
     concept_mutation_global_membership_blocks_retirement_through_the_port(&mk_fresh_store).await;
@@ -6343,6 +6344,53 @@ where
         vec!["committed-v1"],
         "At(committed) beyond the working end-stamp still resolves the committed original (P1 no-vanish)"
     );
+}
+
+/// Port invariant: [`Storage::open_nodes_with_id_prefix`] answers with the open
+/// rows under the prefix, in id order, and nothing else. A row just past the
+/// range's end and one a shorter id than the prefix are the neighbours a wrong
+/// bound would take, and a closed row is what a range missing the open-window
+/// filter would.
+async fn an_id_prefix_read_returns_only_the_open_rows_under_it<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let committed_1 = Snapshot::committed(1).expect("committed(1)");
+    let committed_2 = Snapshot::committed(2).expect("committed(2)");
+    let gone = make_located_node(&artifact, "pfx-gone", committed_1.value(), REGION_HEX);
+    let first = make_node(&artifact, "pfx-a", committed_1.value());
+    let second = make_node(&artifact, "pfx-b", committed_1.value());
+    store
+        .apply(make_changeset(
+            scope.clone(),
+            vec![
+                gone,
+                first.clone(),
+                second.clone(),
+                make_node(&artifact, "pfx.", committed_1.value()),
+                make_node(&artifact, "pfx", committed_1.value()),
+            ],
+        ))
+        .await
+        .expect("seed");
+    let later = make_node(&artifact, "pfx-c", committed_2.value());
+    let mut evict = make_changeset(scope.clone(), vec![later.clone()]);
+    evict.evict_file_paths.push("src/lib.rs".into());
+    store.apply(evict).await.expect("evict one, mint one");
+
+    let read: Vec<NodeId> = store
+        .open_nodes_with_id_prefix(&scope, &format!("{artifact}/pfx-"))
+        .map(|r| r.expect("node row").core.id)
+        .collect()
+        .await;
+    assert_eq!(read, [first.core.id, second.core.id, later.core.id]);
 }
 
 /// Port invariant: [`Storage::node_ids`] answers with EXACTLY the ids

@@ -176,6 +176,12 @@ export interface BoardDraft {
   /** Why the last save did not reach the board, while it is retried. */
   unsaved: string | null;
   /**
+   * The board refused the last save as longer than a draft may hold: the
+   * text's length and the most it may be. The text stays in this device's
+   * box, and is saved once it is short enough.
+   */
+  tooLong: { chars: number; max: number } | null;
+  /**
    * The card was deleted, so the board keeps no draft for it and none is
    * tried again; the text stays in this device's box.
    */
@@ -222,6 +228,7 @@ export function useBoardDraft({
 }): BoardDraft {
   const [clash, setClash] = useState<DraftClash | null>(null);
   const [unsaved, setUnsaved] = useState<string | null>(null);
+  const [tooLong, setTooLong] = useState<BoardDraft["tooLong"]>(null);
   const [gone, setGone] = useState(false);
   const [archived, setArchived] = useState<string | null>(null);
   // Read by the saves themselves, which outlive the render that began them.
@@ -399,6 +406,7 @@ export function useBoardDraft({
       if (!alive()) return;
       if (!removed) {
         setUnsaved(null);
+        setTooLong(null);
         return;
       }
       // Sent meanwhile: `now` is the sent text, and no draft.
@@ -428,6 +436,7 @@ export function useBoardDraft({
         archivedRef.current = false;
         setArchived(null);
         setUnsaved(null);
+        setTooLong(null);
         return;
       }
       const mine = signature(now);
@@ -444,6 +453,19 @@ export function useBoardDraft({
       // these words as this device's own if the board took them.
       if (!alive()) return;
       const after = readMeta(key);
+      setTooLong(
+        out.outcome === "too_long" ? { chars: out.chars, max: out.max } : null,
+      );
+      if (out.outcome === "too_long") {
+        // Nothing was written: the save before this one stays the one whose
+        // answer may be lost. No retry: the same words would be refused
+        // again, and the next change typed saves anew.
+        writeMeta(key, { ...after, pending: lost });
+        archivedRef.current = false;
+        setArchived(null);
+        setUnsaved(null);
+        return;
+      }
       if (out.outcome === "gone") {
         // Nothing of it is on the board, so nothing is left to remove.
         writeMeta(key, NO_META);
@@ -536,6 +558,8 @@ export function useBoardDraft({
       // Kept here all the same; tried again until the board takes it. A
       // question to the board stays one when tried again, its answer owed.
       if (ask) probe.current = true;
+      // Unanswered, the board has not judged the words now in the box.
+      setTooLong(null);
       setUnsaved(e instanceof Error ? e.message : String(e));
       timer.current = setTimeout(() => void save(), RETRY_AFTER_MS);
     } finally {
@@ -583,6 +607,7 @@ export function useBoardDraft({
     opened.current = false;
     showClash(null);
     setUnsaved(null);
+    setTooLong(null);
     goneRef.current = false;
     setGone(false);
     archivedRef.current = false;
@@ -732,6 +757,8 @@ export function useBoardDraft({
   const sent = useCallback(async (): Promise<void> => {
     stopTimer();
     showClash(null);
+    // The sent words leave the box: no draft is left to be too long.
+    setTooLong(null);
     sends.current += 1;
     const meta = readMeta(key);
     const version = meta.base ?? meta.sent;
@@ -767,14 +794,24 @@ export function useBoardDraft({
     }
   }, [key, awake, follow, removeSent, save, showClash, stopTimer, take]);
 
-  return { clash, unsaved, gone, archived, keepMine, takeTheirs, sent };
+  return {
+    clash,
+    unsaved,
+    tooLong,
+    gone,
+    archived,
+    keepMine,
+    takeTheirs,
+    sent,
+  };
 }
 
 /**
  * Says where the board's copy stands when it needs the person, each notice
  * as a card's box says it: another device wrote on since, with its text
  * beside this one's; the board keeps none of the words, as the card is
- * deleted or archived; or the board could not be reached yet.
+ * deleted or archived; the text is too long to keep there; or the board
+ * could not be reached yet.
  */
 export function DraftConflict({ draft }: { draft: BoardDraft }): ReactElement {
   return (
@@ -898,17 +935,30 @@ export function DraftNotKeptNotice({
 }
 
 /**
- * The board could not be reached for the last save, while the card still
- * keeps drafts: the text is kept here and saved once it can be. `null`
- * otherwise.
+ * Why the last save is not on the board, while the card still keeps drafts:
+ * the text is longer than a draft may hold, or the board could not be
+ * reached. Either way the text is kept here. `null` otherwise.
  */
 export function DraftUnreachedNotice({
   draft,
 }: {
   draft: BoardDraft;
 }): ReactElement | null {
-  const { unsaved } = draft;
+  const { unsaved, tooLong } = draft;
   if (notKept(draft)) return null;
+  // The board answered: saying it could not be reached would be false.
+  if (tooLong !== null) {
+    return (
+      <p
+        role="status"
+        data-testid="draft-too-long"
+        className="text-small text-muted-foreground"
+      >
+        This draft is {tooLong.chars} characters. The most it can hold is{" "}
+        {tooLong.max}. It stays on this device until it is short enough.
+      </p>
+    );
+  }
   if (unsaved !== null) {
     return (
       <p

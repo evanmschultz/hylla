@@ -155,7 +155,8 @@
             "attachments": [],
             "to": [],
             "sent_at": "time-2",
-            "receipts": []
+            "receipts": [],
+            "receipts_unavailable": false
           }
         ],
         "questions": [],
@@ -167,6 +168,7 @@
         "to": [],
         "sent_at": "time-3",
         "receipts": [],
+        "receipts_unavailable": false,
         "pinned": false,
         "kind": null,
         "colour": null,
@@ -200,7 +202,8 @@
             "attachments": [],
             "to": [],
             "sent_at": "time-5",
-            "receipts": []
+            "receipts": [],
+            "receipts_unavailable": false
           }
         ],
         "questions": [
@@ -226,13 +229,15 @@
                   "orch"
                 ],
                 "sent_at": "time-6",
-                "receipts": []
+                "receipts": [],
+                "receipts_unavailable": false
               }
             ],
             "attachments": [],
             "to": [],
             "sent_at": "time-7",
-            "receipts": []
+            "receipts": [],
+            "receipts_unavailable": false
           }
         ],
         "outcomes": [
@@ -247,7 +252,8 @@
             "attachments": [],
             "to": [],
             "sent_at": null,
-            "receipts": []
+            "receipts": [],
+            "receipts_unavailable": false
           }
         ],
         "writers": [
@@ -257,6 +263,7 @@
         "to": [],
         "sent_at": "time-8",
         "receipts": [],
+        "receipts_unavailable": false,
         "pinned": false,
         "kind": null,
         "colour": null,
@@ -286,6 +293,7 @@
         "to": [],
         "sent_at": "time-10",
         "receipts": [],
+        "receipts_unavailable": false,
         "pinned": false,
         "kind": null,
         "colour": null,
@@ -414,7 +422,8 @@
             "attachments": [],
             "to": [],
             "sent_at": "time-2",
-            "receipts": []
+            "receipts": [],
+            "receipts_unavailable": false
           }
         ],
         "questions": [],
@@ -426,6 +435,7 @@
         "to": [],
         "sent_at": "time-3",
         "receipts": [],
+        "receipts_unavailable": false,
         "pinned": false,
         "kind": null,
         "colour": null,
@@ -459,7 +469,8 @@
             "attachments": [],
             "to": [],
             "sent_at": "time-5",
-            "receipts": []
+            "receipts": [],
+            "receipts_unavailable": false
           }
         ],
         "questions": [
@@ -485,13 +496,15 @@
                   "orch"
                 ],
                 "sent_at": "time-6",
-                "receipts": []
+                "receipts": [],
+                "receipts_unavailable": false
               }
             ],
             "attachments": [],
             "to": [],
             "sent_at": "time-7",
-            "receipts": []
+            "receipts": [],
+            "receipts_unavailable": false
           }
         ],
         "outcomes": [
@@ -506,7 +519,8 @@
             "attachments": [],
             "to": [],
             "sent_at": null,
-            "receipts": []
+            "receipts": [],
+            "receipts_unavailable": false
           }
         ],
         "writers": [
@@ -516,6 +530,7 @@
         "to": [],
         "sent_at": "time-8",
         "receipts": [],
+        "receipts_unavailable": false,
         "pinned": false,
         "kind": null,
         "colour": null,
@@ -545,6 +560,7 @@
         "to": [],
         "sent_at": "time-10",
         "receipts": [],
+        "receipts_unavailable": false,
         "pinned": false,
         "kind": null,
         "colour": null,
@@ -736,7 +752,36 @@
       "sessions": [],
       "aliases": {}
     },
+    "receipt_metadata": {
+      "hylla.work@main/answer/v-first-q": [],
+      "hylla.work@main/card/v-child": [],
+      "hylla.work@main/card/v-first": [],
+      "hylla.work@main/card/v-moved": [],
+      "hylla.work@main/card/v-run:step%3A0": [],
+      "hylla.work@main/comment/uuid-1": [],
+      "hylla.work@main/comment/v-first-c": [],
+      "hylla.work@main/outcome/v-first-o": [],
+      "hylla.work@main/question/v-first-q": []
+    },
     "held": {
+      "metadata_revision": 0,
+      "receipt_items": {
+        "hylla.work@main/answer/v-first-q": "cbf29ce484222325",
+        "hylla.work@main/card/v-child": "cbf29ce484222325",
+        "hylla.work@main/card/v-first": "cbf29ce484222325",
+        "hylla.work@main/card/v-moved": "cbf29ce484222325",
+        "hylla.work@main/card/v-run:step%3A0": "cbf29ce484222325",
+        "hylla.work@main/comment/uuid-1": "cbf29ce484222325",
+        "hylla.work@main/comment/v-first-c": "cbf29ce484222325",
+        "hylla.work@main/outcome/v-first-o": "cbf29ce484222325",
+        "hylla.work@main/question/v-first-q": "cbf29ce484222325"
+      },
+      "receipt_cards": {
+        "hylla.work@main/card/v-child": "identities:hylla.work@main/card/v-child",
+        "hylla.work@main/card/v-first": "identities:hylla.work@main/card/v-first",
+        "hylla.work@main/card/v-moved": "identities:hylla.work@main/card/v-moved",
+        "hylla.work@main/card/v-run:step%3A0": "identities:hylla.work@main/card/v-run:step%3A0"
+      },
       "columns": "b9a1d8fb70fea42e",
       "orders": {
         "backlog": "cbf29ce484222325",

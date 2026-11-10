@@ -25,7 +25,7 @@ pub(crate) use rusqlite::types::Value;
 pub(crate) use rusqlite::{Transaction, TransactionBehavior};
 
 use crate::SettingsError;
-use crate::error::BackendError;
+use hylla_sqlite::admission::{OperationPermit, RootAdmission};
 
 /// One value bound to a statement.
 pub(crate) trait IntoValue {
@@ -216,11 +216,7 @@ impl Query for rusqlite::Connection {
         let mut statement = self.prepare(sql)?;
         let columns = statement.column_count();
         #[cfg(test)]
-        let names: std::sync::Arc<[String]> = statement
-            .column_names()
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
+        let names: std::sync::Arc<[String]> = statement.column_names().map(str::to_owned).collect();
         let mut rows = statement.query(rusqlite::params_from_iter(params.into_values()))?;
         let mut fetched = VecDeque::new();
         while let Some(row) = rows.next()? {
@@ -248,7 +244,7 @@ struct Turn<E>(E);
 
 impl<E: From<SettingsError>> From<Error> for Turn<E> {
     fn from(fault: Error) -> Self {
-        Self(E::from(SettingsError::Backend(BackendError::new(fault))))
+        Self(E::from(SettingsError::from_fault(fault)))
     }
 }
 
@@ -257,9 +253,15 @@ impl<E: From<SettingsError>> From<Error> for Turn<E> {
 pub(crate) struct Connection {
     seam: hylla_sqlite::Conn,
     queries: Arc<AtomicU64>,
+    opening_permit: Option<OperationPermit>,
+    admission_root: Option<RootAdmission>,
 }
 
 impl Connection {
+    pub(crate) fn publication_seam(&self) -> &hylla_sqlite::Conn {
+        &self.seam
+    }
+
     /// Opens (creating if absent) the database file at `path`.
     ///
     /// # Errors
@@ -270,7 +272,57 @@ impl Connection {
         Ok(Self {
             seam,
             queries: Arc::new(AtomicU64::new(0)),
+            opening_permit: None,
+            admission_root: None,
         })
+    }
+
+    pub(crate) async fn open_admitted(
+        path: &Path,
+        root: RootAdmission,
+        wait: Duration,
+        retry: Duration,
+        permit: &OperationPermit,
+    ) -> Result<Self, Error> {
+        let path = path.to_path_buf();
+        let seam =
+            hylla_sqlite::Conn::open_admitted(root.clone(), wait, retry, Some(permit), move || {
+                rusqlite::Connection::open(path)
+            })
+            .await?;
+        Ok(Self {
+            seam,
+            queries: Arc::new(AtomicU64::new(0)),
+            opening_permit: Some(permit.clone()),
+            admission_root: Some(root),
+        })
+    }
+
+    pub(crate) fn scoped_admission(&self, permit: &OperationPermit) -> Result<Self, Error> {
+        let root = self
+            .admission_root
+            .as_ref()
+            .ok_or_else(|| Error::Admission(hylla_sqlite::admission::AdmissionError::WrongRoot))?;
+        let accepted = root.nested(permit)?;
+        let mut scoped = self.clone();
+        scoped.opening_permit = Some(accepted);
+        Ok(scoped)
+    }
+
+    pub(crate) fn finish_open(&mut self) {
+        self.opening_permit = None;
+    }
+
+    async fn turn<T, E, F>(&self, operation: F) -> Result<T, E>
+    where
+        F: FnOnce(&mut rusqlite::Connection) -> Result<T, E> + Send + 'static,
+        T: Send + 'static,
+        E: From<Error> + Send + 'static,
+    {
+        match &self.opening_permit {
+            Some(permit) => self.seam.with_conn_admitted(permit, operation).await,
+            None => self.seam.with_conn(operation).await,
+        }
     }
 
     /// Opens a database that lives only as long as this handle and its clones.
@@ -282,6 +334,8 @@ impl Connection {
         Ok(Self {
             seam,
             queries: Arc::new(AtomicU64::new(0)),
+            opening_permit: None,
+            admission_root: None,
         })
     }
 
@@ -302,8 +356,7 @@ impl Connection {
         T: Send + 'static,
         E: From<SettingsError> + Send + 'static,
     {
-        self.seam
-            .with_conn(move |conn| operation(conn).map_err(Turn))
+        self.turn(move |conn| operation(conn).map_err(Turn))
             .await
             .map_err(|Turn(error)| error)
     }
@@ -316,9 +369,7 @@ impl Connection {
     pub(crate) async fn execute(&self, sql: &str, params: impl IntoParams) -> Result<u64, Error> {
         let sql = sql.to_owned();
         let params = params.into_values();
-        self.seam
-            .with_conn(move |conn| Ok(conn.run(&sql, params)?))
-            .await
+        self.turn(move |conn| Ok(conn.run(&sql, params)?)).await
     }
 
     /// Runs one statement on its own turn and hands back every row it produced.
@@ -329,14 +380,13 @@ impl Connection {
         let sql = sql.to_owned();
         let params = params.into_values();
         let counter = Arc::clone(&self.queries);
-        self.seam
-            .with_conn(move |conn| {
-                let _previous = counter.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-                    Some(n.saturating_add(1))
-                });
-                Ok(Query::query(&*conn, &sql, params)?)
-            })
-            .await
+        self.turn(move |conn| {
+            let _previous = counter.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                Some(n.saturating_add(1))
+            });
+            Ok(Query::query(&*conn, &sql, params)?)
+        })
+        .await
     }
 
     pub(crate) fn query_count(&self) -> u64 {
@@ -348,9 +398,7 @@ impl Connection {
     /// # Errors
     /// The driver's refusal of the wait.
     pub(crate) async fn busy_timeout(&self, wait: Duration) -> Result<(), Error> {
-        self.seam
-            .with_conn(move |conn| Ok(conn.busy_timeout(wait)?))
-            .await
+        self.turn(move |conn| Ok(conn.busy_timeout(wait)?)).await
     }
 }
 
@@ -367,9 +415,7 @@ impl Connection {
     /// when the batch begins a transaction it does not end.
     pub(crate) async fn execute_batch(&self, sql: &str) -> Result<(), Error> {
         let sql = sql.to_owned();
-        self.seam
-            .with_conn(move |conn| Ok(conn.execute_batch(&sql)?))
-            .await
+        self.turn(move |conn| Ok(conn.execute_batch(&sql)?)).await
     }
 
     /// Runs every statement in `sql`, leaving any transaction it opens open.

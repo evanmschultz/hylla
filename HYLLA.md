@@ -133,9 +133,14 @@ it before touching its subsystem.**
     assumes one engine's FTS5 or free-transaction semantics (SPEC INV-030). Production corpus
     adapters MUST expose vectors; ingest rejects a vector-less adapter before mutation.
 - **Versioning = REAL time-travel**: atomic window-closing `apply()`, typed temporal predicates,
-  forward-only ingest. `Snapshot` ≠ `Version` ≠ git hash, joined by a persisted mapping (DL-496
-  item 2). **"AT VERSION X" OF CODE IS THE EARLIEST GIT HASH CARRYING X**; a reconciliation tool
-  keeps the windows true (DL-496 item 3). `ArtifactRef{artifact_id,branch}` is mandatory; one db,
+  forward-only ingest. **VERSION, GIT AND SNAPSHOT ARE THREE SEPARATE AXES, EACH WITH ITS OWN
+  TOP-LEVEL INTEGER START AND END ON EVERY NODE AND EDGE, SO `<`, `<=`, `>`, `>=` AND `=` LOOK THEM UP
+  FAST (DL-754, amending DL-219; DL-496 item 3; DL-515):** version = packed semver; git = commit
+  ordinal; snapshot = a count of ingests. An open end is effectively infinity. One version holds many
+  snapshots and commits. **The code does not yet do this: today one pair holds the snapshot, and a
+  table holds the rest. That is a defect, never the design.** **"AT VERSION X" OF CODE IS THE EARLIEST
+  GIT HASH CARRYING X**; a reconciliation tool keeps the windows true (DL-496 item 3).
+  `ArtifactRef{artifact_id,branch}` is mandatory; one db,
   branch filterable, never a copy per branch.
   - **A QUERY CARRYING NO VERSION, SNAPSHOT OR GIT INFORMATION RETURNS ONLY OPEN WINDOWS** — on
     every surface.
@@ -212,7 +217,7 @@ it before touching its subsystem.**
 - **SEVEN INVARIANTS**: NO SILENT CAPS · SEARCH-FIRST · AGENT-DRIVEN ENRICHMENT · PER-MODEL
   THRESHOLDS · GENERATED TOOL DOCS (SPEC INV-003, INV-124, INV-095, INV-116, INV-141, in that
   order) · **ENFORCE-THE-DECLARATION** · **EMBEDDINGS ALWAYS** (except a labelled structural-only
-  ingest, DL-320 item 4).
+  ingest, DL-320 item 4; embedded after the write, never before it answers, DL-766).
 - **EMBEDDINGS ARE SIZED SO SEARCH WORKS AND NOTHING IS LOST (DL-319, DL-320)**: split size is
   user-declared in characters (settings.db via Tauri AND MCP, global AND per ingest); a size the model
   cannot take fails loud, never clamps; an oversized unit splits into `_N` nodes that carry edges.
@@ -227,8 +232,12 @@ it before touching its subsystem.**
 - **EMBEDDINGS REQUIRED is a GRAPH-VALIDITY invariant, not a provider policy (DL-161)**: users
   declare provider, model, dimension, guards and fallback; Hylla chooses NONE. A missing declaration
   on an embedding-enabled ingest is rejected before publication; code embeds by declared mode and the
-  language's declared unit rule (DL-328, DL-348 item 6); an ingest with eligible content never
-  publishes vector-less, unless a declared loud override publishes it labelled limited (DL-625 item 4).
+  language's declared unit rule (DL-328, DL-348 item 6); every eligible item gets its vector.
+  **A WRITE NEVER WAITS FOR ITS EMBEDDING (DL-766 item 1)**: board writes, ingest and GDD writes
+  publish at once and queue the embedding job; until it lands the item is keyword-only, never a
+  vector match, loudly "embedding pending", and every search reply counts the unembedded items; the
+  edited item's old vector closes in the same write; a failed job is loud and stops that artifact's
+  work. A declared loud override may still publish an ingest labelled limited (DL-625 item 4).
   - **VERIFY BY READING ROWS**, never a success report, never `sqlite3` `count(*)` on
     `node_embeddings` (DL-192, §11).
   - **WHEN EMBEDDINGS FAIL, THEY FAIL LOUDLY AND THE PROCESS STOPS** (dev-ruled 2026-09-10). A hang
@@ -300,11 +309,16 @@ what hosted CI does and does not run.
 - **WORK LANDS ON MAIN THROUGH ONE PULL REQUEST PER BATCH, NEVER A DIRECT PUSH (DL-675)**, merged
   only when green, through `land.py pr`. No route falls back to pushing main; hosted CI on the pull
   request is watched at its exact SHA (`docs/constitution/gate.md`, "LAND THROUGH A PULL REQUEST").
-- **THE LOCAL GATE IS LIGHT; THE PULL REQUEST'S CI RUNS THE HEAVY TIERS (DL-676).** **Until
-  release, a batch runs only the browser specs the gate map links to its changed paths, in WebKit;
-  the full set runs every other night in hosted CI (DL-741), and a red night is a card at once.
-  Before MVP an automated accessibility finding is a card, never a block. At release every pull
-  request runs the full set and accessibility findings block again (DL-732, amending DL-683).**
+- **UNTIL RELEASE, BOTH LOCAL CHECKPOINTS GATE THE MERGE (DL-768, amending DL-676 and
+  DL-741):** the recipe's exact-head PASS and `cargo xtask ci-job changed --base origin/main`'s
+  distinct completion receipt. Both must cover
+  the current resolved base and selected scope on a quiet tree. Selected job skips, shard variables
+  and package-narrowing overrides refuse merge proof. GitHub runs the dependency guard; `land.py pr`
+  waits only for required checks. Temporary ruling: [GitHub CI cut to almost nothing until release;
+  tests run on this Mac](hylla://card/ci-practically-nothing-2026-11-06). Restore hosted workflows
+  and required checks at [release step](hylla://card/release-turn-github-ci-back-on).
+  Before MVP an automated accessibility finding is a card, never a block. At release the full
+  browser set and accessibility checks block again (DL-732).
 - Quiet tree only. `GATE_TARGET` is ONE standing path, reused, never `mktemp -d` (DL-167), exported
   to every Cargo step including `xtask`; `PATH` starts with `$HOME/.cargo/bin`.
 - **`GATE_RESULT: PASS` with exit 0 is the ONLY pass.** Never `|| echo`, never pipe to `tail`.
@@ -366,7 +380,7 @@ Workflow design is Claude Code's own best practice (DL-355, DL-368). What is our
 - **A mutating agent works in its own lane and build dir** — never the live tree or another's lane.
 - **LANES POOL FREELY; HEAVY RUNS GO THROUGH THE ONE LOAD-AWARE QUEUE (DL-704, amending DL-431 and
   DL-600).** Builds, tests, real-app, simulator and e2e runs wait their turn in `lanes.py run`; its
-  threshold and admission are declared data. **The load limit is 108 (DL-747, amending DL-745)**;
+  threshold and admission are declared data. **The load limit is 76 (DL-755, amending DL-747)**;
   72 only once every load fix has landed and load is still the limit. A front-end-only lane runs no cargo tests, after a check
   that no Rust file changed, and still proves itself on the real app and a simulator, seen.
 - **UNTIL MVP, SPEED FIRST (DL-436).** Each lane brings **every package it touches, whole,** up to

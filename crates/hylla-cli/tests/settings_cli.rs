@@ -57,6 +57,36 @@ fn refused(data_dir: &Path, key: &str, value: &str) -> String {
     stderr
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn phone_link_reset_removes_only_the_whole_row() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    let key = hylla_settings::PHONE_LINK_KEY;
+    let link = hylla_settings::shipped_phone_link().expect("shipped declaration");
+    let value = serde_json::to_string(&link).expect("json");
+    settings_set(data, key, &value);
+    let before = stored(data, key).await.expect("stored phone link");
+    let reset = json_out(data, &["reset", key]);
+    assert_eq!(reset["removed"], json!(true), "{reset}");
+    assert_eq!(stored(data, key).await, None);
+    settings_set(data, key, &value);
+    for field in ["enabled", "not_a_field"] {
+        let out = hylla(data)
+            .args(["settings", "reset", key, field])
+            .output()
+            .expect("run field reset");
+        assert!(!out.status.success(), "field reset must refuse");
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(error.contains("whole"), "{error}");
+        assert_eq!(stored(data, key).await, Some(before.clone()));
+    }
+    let reset = json_out(data, &["reset", key]);
+    assert_eq!(reset["removed"], json!(true), "{reset}");
+    assert_eq!(stored(data, key).await, None);
+    let again = json_out(data, &["reset", key]);
+    assert_eq!(again["removed"], json!(false), "{again}");
+}
+
 #[test]
 fn list_on_a_fresh_root_reads_shipped_and_mints_nothing() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -928,6 +958,133 @@ fn an_unknown_key_is_refused() {
     let dir = tempfile::tempdir().expect("tempdir");
     let stderr = refused(dir.path(), "notfy", "{}");
     assert!(stderr.contains("not a settings row"), "{stderr}");
+}
+
+/// The channel shape rows are shown and reset through the operator door a
+/// serve's refusal names: a fresh root reads the shipped default and mints
+/// nothing; `set` stays refused and says which verbs they take; the default's
+/// reset returns it to the shipped row, never to no row; a session's reset
+/// removes the row under each of its names.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_channel_shape_rows_are_shown_and_reset_and_set_stays_refused() {
+    const DEFAULT: &str = "board.channel_shape";
+    const ORCH: &str = "board.channel_shape.orch";
+    const OLD: &str = "board.channel_shape.orchestrator";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+
+    let got = json_out(data, &["get", DEFAULT]);
+    let base = field(&got, "board.channel_shape.base");
+    assert_eq!(base["value"], json!({"mode": "full"}), "{got}");
+    assert_eq!(base["source"], json!("shipped"), "{got}");
+    let listed = json_out(data, &["list"]);
+    let keys = |report: &Value| -> Vec<String> {
+        report["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .map(|r| r["key"].as_str().expect("key").to_owned())
+            .collect()
+    };
+    assert!(keys(&listed).iter().any(|k| k == DEFAULT), "{listed}");
+    assert!(
+        !settings_db(data).exists(),
+        "a read verb created settings.db"
+    );
+
+    let stderr = refused(data, DEFAULT, r#"{"base":{"mode":"full"}}"#);
+    assert!(stderr.contains("take get and reset only"), "{stderr}");
+
+    let db = SettingsDb::open(&settings_db(data))
+        .await
+        .expect("open settings.db");
+    let cut = json!({"base": {"mode": "preview", "preview_chars": 9}});
+    for key in [DEFAULT, ORCH, OLD] {
+        db.setting_set(key, &cut).await.expect("write a row");
+    }
+    let got = json_out(data, &["get", ORCH]);
+    let base = field(&got, "board.channel_shape.orch.base");
+    assert_eq!(base["value"], cut["base"], "{got}");
+    assert_eq!(base["source"], json!(format!("settings:{ORCH}")), "{got}");
+    assert_eq!(
+        field(&got, "board.channel_shape.orch.timed")["value"],
+        Value::Null,
+        "{got}"
+    );
+    let listed = keys(&json_out(data, &["list"]));
+    for key in [DEFAULT, ORCH, OLD] {
+        assert!(listed.iter().any(|k| k == key), "{key}: {listed:?}");
+    }
+
+    let reset_field = hylla(data)
+        .args(["settings", "reset", DEFAULT, "base"])
+        .output()
+        .expect("run hylla settings");
+    assert!(!reset_field.status.success(), "a field is not reset alone");
+
+    json_out(data, &["reset", DEFAULT]);
+    assert_eq!(
+        stored(data, DEFAULT).await,
+        Some(json!({"base": {"mode": "full"}})),
+        "back to the shipped row, never to no row"
+    );
+
+    let reset = json_out(data, &["reset", ORCH]);
+    assert_eq!(reset["removed"], json!(true), "{reset}");
+    assert_eq!(stored(data, ORCH).await, None);
+    assert_eq!(
+        stored(data, OLD).await,
+        None,
+        "an older name's row goes too"
+    );
+    let again = json_out(data, &["reset", ORCH]);
+    assert_eq!(again["removed"], json!(false), "{again}");
+    let unset = json_out(data, &["get", ORCH]);
+    assert_eq!(
+        field(&unset, "board.channel_shape.orch.base")["value"],
+        Value::Null,
+        "{unset}"
+    );
+
+    // A row that does not parse names the reset, and the reset it names works.
+    db.setting_set(ORCH, &json!({"bogus": 1}))
+        .await
+        .expect("a corrupt row");
+    let out = hylla(data)
+        .args(["settings", "get", ORCH])
+        .output()
+        .expect("run hylla settings");
+    assert!(!out.status.success(), "a corrupt row is refused");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(&format!("hylla settings reset {ORCH}")),
+        "{stderr}"
+    );
+    json_out(data, &["reset", ORCH]);
+    assert_eq!(stored(data, ORCH).await, None);
+
+    // Both verbs name the row too, for an end no stored date can say and for an
+    // array, and the reset they name works.
+    for row in [
+        json!({"timed": {"mode": "full", "until": "0000-01-01T00:00:00+23:59"}}),
+        json!([{"mode": "preview", "preview_chars": 5}]),
+    ] {
+        db.setting_set(ORCH, &row).await.expect("a corrupt row");
+        for verb in [vec!["settings", "get", ORCH], vec!["settings", "list"]] {
+            let out = hylla(data)
+                .args(&verb)
+                .output()
+                .expect("run hylla settings");
+            assert!(!out.status.success(), "{verb:?} over {row}");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                stderr.contains(&format!("hylla settings reset {ORCH}")),
+                "{verb:?} over {row}: {stderr}"
+            );
+        }
+        json_out(data, &["reset", ORCH]);
+        assert_eq!(stored(data, ORCH).await, None);
+    }
 }
 
 /// The language-server session bounds are read, set field by field and reset

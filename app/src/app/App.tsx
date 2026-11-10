@@ -140,7 +140,11 @@ import {
 } from "@/modules/terminal/lib/useTerminalSession";
 import { ThemeProvider, useThemeFileEditing } from "@/modules/theme";
 import { adoptFeatureTabs } from "@/modules/workbench/adoptTabs";
-import { KeptView } from "@/modules/workbench/keepAlive";
+import {
+  DisplacedView,
+  KeptView,
+  ViewSlot,
+} from "@/modules/workbench/keepAlive";
 import {
   closeView,
   DEFAULT_MAIN,
@@ -169,6 +173,7 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -216,6 +221,7 @@ import { openCardFile as openCardFileIn } from "./openCardFile";
 import { useTabTrail } from "./tabTrail";
 import { PhoneTerminalName, useTerminalOnScreen } from "./terminalOnScreen";
 import {
+  COMPACT_QUERY,
   type DockedSidebar,
   useBothSidebarsFit,
   useCompactLayout,
@@ -294,7 +300,6 @@ export default function App() {
     focusPane,
     focusNextPaneInTab,
     splitActivePane,
-    closeActivePane,
     closePaneByLeaf,
     resetWorkspace,
   } = useTabs(getLaunchDir() ? { cwd: getLaunchDir() } : undefined);
@@ -580,6 +585,16 @@ export default function App() {
     [],
   );
   const [announcement, setAnnouncement] = useState("");
+  const [boardCardOpen, setBoardCardOpen] = useState(false);
+  const [narrowCardWindow, setNarrowCardWindow] = useState(
+    () => window.matchMedia(COMPACT_QUERY).matches,
+  );
+  useEffect(() => {
+    const query = window.matchMedia(COMPACT_QUERY);
+    const changed = () => setNarrowCardWindow(query.matches);
+    query.addEventListener("change", changed);
+    return () => query.removeEventListener("change", changed);
+  }, []);
 
   const inMain = useCallback(
     (kind: FeatureKind) => !compact && isOpen(mainViews, FEATURE_VIEW[kind]),
@@ -775,6 +790,30 @@ export default function App() {
   const { hasComposer, keysLoaded } = useAiBootstrap();
 
   const activeTab = tabs.find((t) => t.id === activeId);
+  const boardShown = boardOnScreen({
+    compact,
+    activeTabKind: activeTab?.kind,
+    main: mainViews,
+    view: FEATURE_VIEW.kanban,
+    inSidebar: LIVE_IN_SIDEBAR.kanban && isViewShowing(FEATURE_VIEW.kanban),
+  });
+  const fullWidthCard =
+    !compact && narrowCardWindow && boardShown && boardCardOpen;
+  const hiddenWorkspaceRow = useRef<HTMLDivElement | null>(null);
+  const fullWidthCardHost = useRef<HTMLDivElement | null>(null);
+  const focusedBeforeTakeover =
+    fullWidthCard &&
+    hiddenWorkspaceRow.current?.contains(document.activeElement) &&
+    !(
+      document.activeElement instanceof Element &&
+      document.activeElement.closest('[data-testid="kanban-card-detail"]')
+    );
+  useLayoutEffect(() => {
+    if (!focusedBeforeTakeover) return;
+    fullWidthCardHost.current
+      ?.querySelector<HTMLElement>('[data-testid="kanban-card-back"]')
+      ?.focus({ preventScroll: true });
+  }, [focusedBeforeTakeover]);
   const isTerminalTab = activeTab?.kind === "terminal";
   // A terminal on screen has been seen: what it said is read, so its count
   // leaves the phone's bar and the bell (DL-556 item 3).
@@ -800,13 +839,6 @@ export default function App() {
   // desktop the board is a view: one already on screen, in the main area or
   // its sidebar, opens the question where it is, and one that is not is
   // shown where it lives, never moved.
-  const boardShown = boardOnScreen({
-    compact,
-    activeTabKind: activeTab?.kind,
-    main: mainViews,
-    view: FEATURE_VIEW.kanban,
-    inSidebar: LIVE_IN_SIDEBAR.kanban && isViewShowing(FEATURE_VIEW.kanban),
-  });
   // On the desktop the board is a view, so the way back undoes where the
   // push brought it forward, and focus goes back where the person was.
   const boardPlace = (): BoardPlace => {
@@ -913,6 +945,8 @@ export default function App() {
   );
 
   const {
+    terminalCloseError,
+    handleClosePane,
     pendingCloseTab,
     pendingTerminalCloseTab,
     pendingDeleteTabs,
@@ -924,7 +958,7 @@ export default function App() {
     confirmDeleteClose,
     cancelDeleteClose,
     handlePathDeleted,
-  } = useTabCloseGuards({ tabs, disposeTab });
+  } = useTabCloseGuards({ tabs, disposeTab, disposePane: closePaneByLeaf });
 
   const { pendingAppClose, appCloseError, confirmAppClose, cancelAppClose } =
     // The phone has no quit to ask about: iOS ends the app without asking.
@@ -1255,11 +1289,11 @@ export default function App() {
   const handleCloseTabOrPane = useCallback(() => {
     const t = tabsRef.current.find((x) => x.id === activeId);
     if (t?.kind === "terminal" && leafIds(t.paneTree).length > 1) {
-      closeActivePane(activeId);
+      void handleClosePane(t.activeLeafId);
       return;
     }
     void handleClose(activeId);
-  }, [activeId, closeActivePane, handleClose]);
+  }, [activeId, handleClosePane, handleClose]);
 
   const [zenMode, setZenMode] = useState(false);
 
@@ -1900,6 +1934,9 @@ export default function App() {
               kind={kind}
               actions={actions}
               focusKey={focusKeyFor(view, "view")}
+              onCardOpenChange={
+                kind === "kanban" ? setBoardCardOpen : undefined
+              }
               onOpenFile={openCardFile}
             />
           </KeptView>
@@ -2043,112 +2080,138 @@ export default function App() {
             />
           )}
 
-          <main className="flex min-h-0 flex-1 flex-col">
-            <WorkspaceLayout
-              compact={compact}
-              drawerOpen={drawerOpen}
-              onDrawerOpenChange={setDrawerOpen}
-              docked={dockedSidebars}
-              // The phone gets ONE drawer listing every panel, never one per side.
-              drawer={
-                <PhoneDrawer
-                  primary={sidebarGroups.primary}
-                  secondary={sidebarGroups.secondary}
-                  lead={
-                    isPhoneBuild()
-                      ? [
-                          terminalsPanel({
-                            terminals: tabs.filter(
-                              (t) => t.kind === "terminal",
-                            ),
-                            activeId,
-                            onPick: closeDrawerAfter(jumpToTab),
-                            onNew: closeDrawerAfter(openNewTab),
-                            desktop: desktopSessions,
-                            shells: TERMINAL_SHELLS,
-                          }),
-                        ]
-                      : []
-                  }
-                  ctx={sidebarCtx}
-                  pick={phoneDrawer.view}
-                  onPick={phoneDrawer.pick}
-                  onSelectView={cycleSidebarView}
-                  footer={
-                    isPhoneBuild() ? (
-                      <PhoneDrawerFoot
-                        filePath={activeFilePath ?? null}
-                        onWorkspaceChange={handleWorkspaceChange}
-                        hasComposer={hasComposer}
-                        onOpenCommandPalette={closeDrawerAfter(() =>
-                          openCommandPalette("commands"),
-                        )}
-                        onOpenSettings={closeDrawerAfter(
-                          () => void openSettingsWindow(),
-                        )}
-                        bell={
-                          <NotificationBell
-                            touch
-                            onActivate={onActivateAgent}
-                            onActivateLocal={onActivateLocalAgent}
-                            onOpenElsewhere={onOpenNoticeElsewhere}
-                            onWent={() => setDrawerOpen(false)}
+          <main className="relative flex min-h-0 flex-1 flex-col">
+            <DisplacedView.Provider
+              value={fullWidthCard ? FEATURE_VIEW.kanban : null}
+            >
+              <div
+                ref={hiddenWorkspaceRow}
+                className="flex min-h-0 flex-1 flex-col"
+                inert={fullWidthCard}
+                aria-hidden={fullWidthCard || undefined}
+                style={fullWidthCard ? { visibility: "hidden" } : undefined}
+              >
+                <WorkspaceLayout
+                  compact={compact}
+                  drawerOpen={drawerOpen}
+                  onDrawerOpenChange={setDrawerOpen}
+                  docked={dockedSidebars}
+                  // The phone gets ONE drawer listing every panel, never one per side.
+                  drawer={
+                    <PhoneDrawer
+                      primary={sidebarGroups.primary}
+                      secondary={sidebarGroups.secondary}
+                      lead={
+                        isPhoneBuild()
+                          ? [
+                              terminalsPanel({
+                                terminals: tabs.filter(
+                                  (t) => t.kind === "terminal",
+                                ),
+                                activeId,
+                                onPick: closeDrawerAfter(jumpToTab),
+                                onNew: closeDrawerAfter(openNewTab),
+                                desktop: desktopSessions,
+                                shells: TERMINAL_SHELLS,
+                              }),
+                            ]
+                          : []
+                      }
+                      ctx={sidebarCtx}
+                      pick={phoneDrawer.view}
+                      onPick={phoneDrawer.pick}
+                      onSelectView={cycleSidebarView}
+                      footer={
+                        isPhoneBuild() ? (
+                          <PhoneDrawerFoot
+                            filePath={activeFilePath ?? null}
+                            onWorkspaceChange={handleWorkspaceChange}
+                            hasComposer={hasComposer}
+                            onOpenCommandPalette={closeDrawerAfter(() =>
+                              openCommandPalette("commands"),
+                            )}
+                            onOpenSettings={closeDrawerAfter(
+                              () => void openSettingsWindow(),
+                            )}
+                            bell={
+                              <NotificationBell
+                                touch
+                                onActivate={onActivateAgent}
+                                onActivateLocal={onActivateLocalAgent}
+                                onOpenElsewhere={onOpenNoticeElsewhere}
+                                onWent={() => setDrawerOpen(false)}
+                              />
+                            }
                           />
-                        }
-                      />
-                    ) : undefined
+                        ) : undefined
+                      }
+                    />
                   }
-                />
-              }
-              workspace={withMainViews(
-                <div className="flex h-full min-h-0 flex-col">
-                  {isPhoneBuild() && isTerminalTab ? (
-                    <PhoneTerminalName name={activeName} />
-                  ) : null}
-                  <div className="relative min-h-0 flex-1">
-                    <CardFileHome.Provider value={showBoard}>
-                      <WorkspaceSurface
-                        tabs={tabs}
-                        activeId={activeId}
-                        activeTab={activeTab}
-                        registerTerminalHandle={registerTerminalHandle}
-                        onSearchReady={handleSearchReady}
-                        onCwd={handleTerminalCwd}
-                        onExit={handleLeafExit}
-                        onFocusLeaf={handleFocusLeaf}
-                        onSplitSized={setSplitSizes}
-                        registerEditorHandle={registerEditorHandle}
-                        onEditorDirtyChange={handleEditorDirty}
-                        onEditorCloseTab={disposeTab}
-                        registerPreviewHandle={registerPreviewHandle}
-                        onPreviewUrlChange={handlePreviewUrl}
-                        onAiDiffAccept={(id) => respondToApproval(id, true)}
-                        onAiDiffReject={(id) => respondToApproval(id, false)}
-                        onOpenCommitFile={openCommitFileDiffTab}
-                        onGitHistorySearchHandle={setGitHistoryHandle}
-                        onSetMarkdownView={setMarkdownView}
-                        onOpenGraph={openGraphFeature}
-                        onOpenTerminal={focusTerminalTab}
-                        onOpenFile={openCardFile}
-                      />
-                    </CardFileHome.Provider>
-                  </div>
+                  workspace={withMainViews(
+                    <div className="flex h-full min-h-0 flex-col">
+                      {isPhoneBuild() && isTerminalTab ? (
+                        <PhoneTerminalName name={activeName} />
+                      ) : null}
+                      <div className="relative min-h-0 flex-1">
+                        <CardFileHome.Provider value={showBoard}>
+                          <WorkspaceSurface
+                            tabs={tabs}
+                            activeId={activeId}
+                            activeTab={activeTab}
+                            registerTerminalHandle={registerTerminalHandle}
+                            onSearchReady={handleSearchReady}
+                            onCwd={handleTerminalCwd}
+                            onExit={handleLeafExit}
+                            onFocusLeaf={handleFocusLeaf}
+                            onSplitSized={setSplitSizes}
+                            registerEditorHandle={registerEditorHandle}
+                            onEditorDirtyChange={handleEditorDirty}
+                            onEditorCloseTab={disposeTab}
+                            registerPreviewHandle={registerPreviewHandle}
+                            onPreviewUrlChange={handlePreviewUrl}
+                            onAiDiffAccept={(id) => respondToApproval(id, true)}
+                            onAiDiffReject={(id) =>
+                              respondToApproval(id, false)
+                            }
+                            onOpenCommitFile={openCommitFileDiffTab}
+                            onGitHistorySearchHandle={setGitHistoryHandle}
+                            onSetMarkdownView={setMarkdownView}
+                            onOpenGraph={openGraphFeature}
+                            onOpenTerminal={focusTerminalTab}
+                            onOpenFile={openCardFile}
+                          />
+                        </CardFileHome.Provider>
+                      </div>
 
-                  <WorkspaceInputBar
-                    isBlockTab={isBlockTab}
-                    isTerminalTab={isTerminalTab}
-                    activeLeafId={activeLeafId}
-                    cwd={activeCwd}
-                    home={home}
-                    hasComposer={hasComposer}
-                    panelOpen={panelOpen}
-                    keysLoaded={keysLoaded}
-                    onConnect={() => void openSettingsWindow("models")}
-                  />
-                </div>,
-              )}
-            />
+                      <WorkspaceInputBar
+                        isBlockTab={isBlockTab}
+                        isTerminalTab={isTerminalTab}
+                        activeLeafId={activeLeafId}
+                        cwd={activeCwd}
+                        home={home}
+                        hasComposer={hasComposer}
+                        panelOpen={panelOpen}
+                        keysLoaded={keysLoaded}
+                        onConnect={() => void openSettingsWindow("models")}
+                      />
+                    </div>,
+                  )}
+                />
+              </div>
+            </DisplacedView.Provider>
+            {fullWidthCard && (
+              <div
+                ref={fullWidthCardHost}
+                className="absolute inset-0"
+                data-full-width-card=""
+              >
+                <ViewSlot id={FEATURE_VIEW.kanban} />
+              </div>
+            )}
             {keptViews}
+            {hasComposer && miniPresence.mounted ? (
+              <AiMiniWindow state={miniPresence.state} />
+            ) : null}
             <div role="status" aria-live="polite" className="sr-only">
               {announcement}
             </div>
@@ -2214,6 +2277,14 @@ export default function App() {
               loadBoard={loadNoticeBoard}
             />
           )}
+          {terminalCloseError !== null && (
+            <div
+              role="alert"
+              className="border-destructive text-destructive border p-3"
+            >
+              {terminalCloseError}
+            </div>
+          )}
           <Toaster position="bottom-right" />
           <SettingsSheet />
           {/* The desktop answers phones; the phone build runs this App too. */}
@@ -2240,9 +2311,6 @@ export default function App() {
             </>
           ) : null}
 
-          {hasComposer && miniPresence.mounted ? (
-            <AiMiniWindow state={miniPresence.state} />
-          ) : null}
           {askPresence.mounted ? (
             <SelectionAskAi
               state={askPresence.state}

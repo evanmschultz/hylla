@@ -8,6 +8,20 @@
       "tab": "board",
       "value": "bytes"
     },
+    "boardDeliveryStates": {
+      "key": "board.delivery",
+      "field": "value.skip_states",
+      "name": "Skip card states",
+      "tab": "board",
+      "value": "plain"
+    },
+    "boardDeliveryColumns": {
+      "key": "board.delivery",
+      "field": "value.skip_columns",
+      "name": "Skip columns",
+      "tab": "board",
+      "value": "plain"
+    },
     "boardSessions": {
       "key": "board.sessions",
       "field": "value.shown_days",

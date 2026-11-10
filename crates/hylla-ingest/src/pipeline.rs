@@ -230,6 +230,14 @@ where
     /// is nothing to cut at. Raised before the first write.
     #[error(transparent)]
     PlainTextNeedsSplitSize(#[from] crate::unparseable::PlainTextNeedsSplitSize),
+    #[error(transparent)]
+    RequestTrace(#[from] crate::lsp::trace::TraceError),
+    #[error("{primary}; additionally, {trace}")]
+    IngestAndRequestTrace {
+        #[source]
+        primary: Box<Self>,
+        trace: crate::lsp::trace::TraceError,
+    },
     /// Reading the artifact's prior recorded version failed for a reason
     /// other than "no such artifact yet" — that expected first-ingest case
     /// is handled without erroring, see [`IngestPipeline::ingest`].
@@ -619,6 +627,22 @@ struct IngestRunOptions<'a> {
     /// Caller-owned idempotency dimension folded into the request digest —
     /// distinct from, and never a substitute for, `publication_mapping`.
     operation_identity: Option<&'a [u8]>,
+    request_trace: Option<&'a crate::lsp::trace::TraceDeclaration>,
+}
+
+fn finish_trace_outcome<T, E: std::error::Error + Send + Sync + 'static>(
+    outcome: Result<T, IngestError<E>>,
+    trace: Result<(), crate::lsp::trace::TraceError>,
+) -> Result<T, IngestError<E>> {
+    match (outcome, trace) {
+        (Err(primary), Err(trace)) => Err(IngestError::IngestAndRequestTrace {
+            primary: Box::new(primary),
+            trace,
+        }),
+        (Err(primary), Ok(())) => Err(primary),
+        (Ok(_), Err(trace)) => Err(IngestError::RequestTrace(trace)),
+        (Ok(value), Ok(())) => Ok(value),
+    }
 }
 
 /// A guarded embed that failed, as the ingest reports it: the user's cancel
@@ -1169,6 +1193,7 @@ where
                 concurrency: default_concurrency(),
                 publication_mapping: None,
                 operation_identity: None,
+                request_trace: None,
             },
         )
         .await
@@ -1199,6 +1224,7 @@ where
                 concurrency: default_concurrency(),
                 publication_mapping: None,
                 operation_identity: Some(operation_identity),
+                request_trace: None,
             },
         )
         .await
@@ -1234,6 +1260,37 @@ where
                 concurrency: default_concurrency(),
                 publication_mapping,
                 operation_identity: None,
+                request_trace: None,
+            },
+        )
+        .await
+    }
+
+    /// Ingests with a caller-owned request trace destination and channel bound.
+    ///
+    /// # Errors
+    /// Trace open, saturation and persistence errors refuse publication.
+    pub async fn ingest_with_publication_and_trace(
+        &self,
+        repo: &Utf8Path,
+        artifact: ArtifactRef,
+        version: Snapshot,
+        publication_mapping: Option<SnapshotVersion>,
+        request_trace: Option<&crate::lsp::trace::TraceDeclaration>,
+    ) -> Result<IngestReport, IngestError<L::Error>>
+    where
+        S: 'static,
+    {
+        self.ingest_inner(
+            repo,
+            artifact,
+            version,
+            IngestRunOptions {
+                cancel: &CancelToken::new(),
+                concurrency: default_concurrency(),
+                publication_mapping,
+                operation_identity: None,
+                request_trace,
             },
         )
         .await
@@ -1257,6 +1314,8 @@ where
     where
         S: 'static,
     {
+        let request_trace_path = options.request_trace.map(|declared| declared.path.clone());
+        let mut trace = crate::lsp::trace::RunTrace::open(None)?;
         let mut lease = None;
         let mut left_out = LeftOut::default();
         let timings = Timings::default();
@@ -1269,6 +1328,7 @@ where
                 &mut lease,
                 &mut left_out,
                 &timings,
+                &mut trace,
             )
             .await;
         if let Some(lease) = lease {
@@ -1283,8 +1343,11 @@ where
             };
             warn_close_failures(failures);
         }
-        timings.log(&artifact, outcome.is_ok());
+        let trace_outcome = trace.finish().await;
+        timings.log(&artifact, outcome.is_ok() && trace_outcome.is_ok());
+        let outcome = finish_trace_outcome(outcome, trace_outcome);
         outcome.map(|mut report| {
+            report.request_trace_path = request_trace_path;
             report.ignore_patterns = self.call_ignore.patterns().to_vec();
             report.files_ignored_by_call = left_out.ignored_by_call;
             report.not_read = left_out.not_read;
@@ -1306,6 +1369,7 @@ where
         lease: &mut Option<SessionLease>,
         left_out: &mut LeftOut,
         timings: &Timings,
+        trace: &mut crate::lsp::trace::RunTrace,
     ) -> Result<IngestReport, IngestError<L::Error>>
     where
         S: 'static,
@@ -1315,6 +1379,7 @@ where
             concurrency,
             publication_mapping,
             operation_identity,
+            request_trace,
         } = options;
         if self.structural_only && self.content_embedding.is_some() {
             return Err(IngestError::StructuralOnlyWithEmbedding);
@@ -1970,6 +2035,10 @@ where
         }
         phase.finish(walked.len());
 
+        if request_trace.is_some() {
+            *trace = crate::lsp::trace::RunTrace::open(request_trace)?;
+        }
+
         // Spawned only now that the plan has passed, so a refused ingest buys
         // no process; the servers load their projects while the graph is
         // assembled below.
@@ -1977,7 +2046,7 @@ where
             let phase = PhaseClock::start(timings, &artifact, "lsp.start");
             *lease = Some(
                 self.session_pool
-                    .acquire(
+                    .acquire_traced(
                         key,
                         &source,
                         &workspace_root,
@@ -1985,6 +2054,7 @@ where
                         bounds,
                         policy,
                         &project_dirs,
+                        trace.sink("lsp.start"),
                     )
                     .await?,
             );
@@ -2337,6 +2407,8 @@ where
             // asked as soon as it has loaded its project, so a slow one never
             // holds back the rest (DL-603 item 2). The wall time until the
             // last one was ready is the warm-up; the rest is the pass's own.
+            trace.check()?;
+            lease.sessions().set_trace(trace.sink("lsp.calls"));
             let phase = PhaseClock::start(timings, &artifact, "lsp.calls");
             let (warm_up, calls) = lsp_calls::build(
                 lease.sessions(),
@@ -2410,6 +2482,8 @@ where
             );
             cs.edges.extend(calls.edges);
 
+            trace.check()?;
+            lease.sessions().set_trace(trace.sink("lsp.imports"));
             let phase = PhaseClock::start(timings, &artifact, "lsp.imports");
             let imports = lsp_imports::build(
                 lease.sessions(),
@@ -2465,6 +2539,8 @@ where
             unresolved_imports = imports.unresolved;
             cs.edges.extend(imports.edges);
 
+            trace.check()?;
+            lease.sessions().set_trace(trace.sink("lsp.implements"));
             let phase = PhaseClock::start(timings, &artifact, "lsp.implements");
             let implements = lsp_implements::build(
                 lease.sessions(),
@@ -2524,6 +2600,8 @@ where
             implements_gaps = implements.gaps();
             cs.edges.extend(implements.edges);
 
+            trace.check()?;
+            lease.sessions().set_trace(trace.sink("lsp.re_exports"));
             let phase = PhaseClock::start(timings, &artifact, "lsp.re_exports");
             let re_exports = lsp_re_exports::build(
                 lease.sessions(),
@@ -2568,6 +2646,10 @@ where
             re_export_gaps = re_exports.gaps;
             cs.edges.extend(re_exports.edges);
 
+            trace.check()?;
+            lease
+                .sessions()
+                .set_trace(trace.sink("lsp.declared_bodies"));
             let phase = PhaseClock::start(timings, &artifact, "lsp.declared_bodies");
             let bodies = lsp_bodies::build(
                 lease.sessions(),
@@ -2620,6 +2702,12 @@ where
         if incomplete_pass {
             incomplete_outbound.extend(cs.nodes.iter().map(|node| node.core.id.clone()));
         }
+
+        if let Some(mut finished) = lease.take() {
+            finished.sessions().set_trace(trace.sink("lsp.close"));
+            warn_close_failures(finished.release().await);
+        }
+        trace.finish().await?;
 
         // After the last edge lands, so the dependency graph the carry-over
         // reads is the complete one, and before the request digest, so a
@@ -2785,17 +2873,60 @@ where
             }
         };
         let written: HashSet<_> = cs.nodes.iter().map(|node| &node.core.id).collect();
-        let mut retained_summary_invalidations: Vec<_> = restated
+        let mut retained_summary_invalidations = Vec::new();
+        for node in restated
             .iter()
             .filter(|id| !written.contains(id))
             .filter_map(|id| reader.nodes.get(id))
             .filter(|node| node.enrichment.is_some())
-            .map(|node| hylla_storage::RetainedSummaryInvalidation {
+        {
+            let base = request_base.ok_or_else(|| IngestError::CheckpointDigest {
+                detail: "retained summary invalidation requires a published base".into(),
+            })?;
+            let expected_uuid = match authoritative_outbound_sources
+                .iter()
+                .find(|guard| guard.node_id == node.core.id)
+            {
+                Some(guard) => guard.expected_uuid.clone(),
+                None => {
+                    let windows = self
+                        .storage
+                        .node_windows(&node.core.scope, &node.core.id)
+                        .await
+                        .map_err(crate::unchanged::CandidatePlanError::from)?;
+                    let visible: Vec<_> = windows
+                        .iter()
+                        .filter(|row| {
+                            row.scope == node.core.scope
+                                && row.kind == hylla_storage::VersionedRowKind::Node
+                                && row.start.snapshot <= base
+                                && row.end.as_ref().is_none_or(|end| end.snapshot > base)
+                        })
+                        .collect();
+                    match visible.as_slice() {
+                        [row]
+                            if row.start.snapshot == node.version.version_start
+                                && !row.uuid.is_empty() =>
+                        {
+                            row.uuid.clone()
+                        }
+                        _ => {
+                            return Err(crate::unchanged::CandidatePlanError::Generation {
+                                node_id: node.core.id.clone(),
+                                base,
+                            }
+                            .into());
+                        }
+                    }
+                }
+            };
+            retained_summary_invalidations.push(hylla_storage::RetainedSummaryInvalidation {
                 node_id: node.core.id.clone(),
+                expected_uuid,
                 expected_version_start: node.version.version_start,
                 expected_content_fingerprint: node.core.content_fingerprint(),
-            })
-            .collect();
+            });
+        }
         retained_summary_invalidations.sort_by(|a, b| a.node_id.cmp(&b.node_id));
         drop(restated);
         drop(prior_edges);
@@ -4253,10 +4384,163 @@ mod tests {
         );
     }
 
-    /// E2 ACCEPTANCE: a parallel run (concurrency 8) produces a byte-identical
-    /// [`IngestReport`] to a forced-serial baseline (concurrency 1) on the same
-    /// multi-file fixture — proving the walk-order reassembly makes fan-out
-    /// observationally equivalent to the serial for-loop.
+    #[test]
+    fn request_trace_failure_keeps_primary_ingest_error_in_its_source_chain() {
+        let primary = IngestError::<std::io::Error>::Cancelled;
+        let trace = crate::lsp::trace::TraceError {
+            path: "declared-trace.jsonl".into(),
+            kind: crate::lsp::trace::TraceFailureKind::Write,
+            cause: "disk refused write".to_owned(),
+        };
+        let error = finish_trace_outcome::<(), _>(Err(primary), Err(trace))
+            .expect_err("both failures remain visible");
+        let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(&error);
+        let mut found = false;
+        while let Some(current) = cause {
+            found |= current
+                .downcast_ref::<IngestError<std::io::Error>>()
+                .is_some_and(|error| matches!(error, IngestError::Cancelled));
+            found |= current
+                .downcast_ref::<Box<IngestError<std::io::Error>>>()
+                .is_some_and(|error| matches!(error.as_ref(), IngestError::Cancelled));
+            cause = current.source();
+        }
+        assert!(found, "primary ingest error was hidden: {error}");
+        assert!(error.to_string().contains("disk refused write"));
+    }
+
+    #[tokio::test]
+    async fn existing_request_trace_refuses_before_ingest_publication() {
+        let repo = fixture_repo();
+        let root = utf8_root(&repo);
+        let artifact = ArtifactRef::new("trace-existing", "main").unwrap();
+        let storage = store().await;
+        let (blobs, _blob_dir) = blob_store();
+        let pipeline = pipeline(storage.clone(), blobs);
+        let evidence = tempfile::tempdir().expect("evidence");
+        let path = Utf8PathBuf::from_path_buf(evidence.path().join("trace.jsonl")).unwrap();
+        std::fs::write(&path, b"retained evidence").expect("existing evidence");
+        let declaration = crate::lsp::trace::TraceDeclaration {
+            path: path.clone(),
+            capacity: std::num::NonZeroUsize::MIN,
+        };
+        let error = pipeline
+            .ingest_with_publication_and_trace(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+                None,
+                Some(&declaration),
+            )
+            .await
+            .expect_err("existing destination refuses");
+        assert!(matches!(error, IngestError::RequestTrace(ref error) if error.path == path));
+        assert_eq!(std::fs::read(&path).unwrap(), b"retained evidence");
+        assert!(matches!(
+            Storage::get_artifact(&storage, &artifact).await,
+            Err(StorageError::ArtifactNotFound(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn saturated_request_trace_refuses_at_the_pipeline_publication_fence() {
+        let repo = fixture_repo();
+        let root = utf8_root(&repo);
+        let artifact = ArtifactRef::new("trace-saturated", "main").unwrap();
+        let storage = embedding_store().await;
+        let (blobs, _blob_dir) = blob_store();
+        let pipeline = embedding_pipeline(storage.clone(), blobs);
+        let path = Utf8PathBuf::from("declared-saturated.jsonl");
+        let mut trace = crate::lsp::trace::RunTrace::saturated(path.clone());
+        let mut lease = None;
+        let cancel = CancelToken::new();
+        let outcome = pipeline
+            .ingest_in_sessions(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+                IngestRunOptions {
+                    cancel: &cancel,
+                    concurrency: 1,
+                    publication_mapping: None,
+                    operation_identity: None,
+                    request_trace: None,
+                },
+                &mut lease,
+                &mut LeftOut::default(),
+                &Timings::default(),
+                &mut trace,
+            )
+            .await;
+        if let Some(lease) = lease {
+            warn_close_failures(lease.release().await);
+        }
+        let drained = trace.finish().await;
+        let error = outcome.expect_err("lost trace events must prevent publication");
+        assert!(
+            matches!(&error, IngestError::RequestTrace(error) if error.path == path),
+            "{error}"
+        );
+        // Early phase checks may refuse before the final drain; either path must preserve failure.
+        if let Err(error) = drained {
+            assert_eq!(error.path, path);
+        }
+        assert!(matches!(
+            Storage::get_artifact(&storage, &artifact).await,
+            Err(StorageError::ArtifactNotFound(_))
+        ));
+        assert!(
+            storage
+                .ingest_checkpoint(&artifact)
+                .await
+                .expect("checkpoint")
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn cancelled_request_trace_drains_without_publication() {
+        let repo = fixture_repo();
+        let root = utf8_root(&repo);
+        let artifact = ArtifactRef::new("trace-cancelled", "main").unwrap();
+        let storage = store().await;
+        let (blobs, _blob_dir) = blob_store();
+        let pipeline = pipeline(storage.clone(), blobs);
+        let evidence = tempfile::tempdir().expect("evidence");
+        let path = Utf8PathBuf::from_path_buf(evidence.path().join("trace.jsonl")).unwrap();
+        let declaration = crate::lsp::trace::TraceDeclaration {
+            path: path.clone(),
+            capacity: std::num::NonZeroUsize::MIN,
+        };
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        let error = pipeline
+            .ingest_inner(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+                IngestRunOptions {
+                    cancel: &cancel,
+                    concurrency: 1,
+                    publication_mapping: None,
+                    operation_identity: None,
+                    request_trace: Some(&declaration),
+                },
+            )
+            .await
+            .expect_err("cancelled ingest refuses");
+        assert!(matches!(error, IngestError::Cancelled));
+        assert!(
+            !path.exists(),
+            "pre-cancelled ingest must not create trace evidence"
+        );
+        assert!(matches!(
+            Storage::get_artifact(&storage, &artifact).await,
+            Err(StorageError::ArtifactNotFound(_))
+        ));
+    }
+
+    /// Parallel assembly must preserve the serial result and walk order.
     #[tokio::test]
     async fn parallel_run_report_is_identical_to_serial_baseline() {
         let repo = fixture_repo();
@@ -4276,6 +4560,7 @@ mod tests {
                     concurrency: 1,
                     publication_mapping: None,
                     operation_identity: None,
+                    request_trace: None,
                 },
             )
             .await
@@ -4293,6 +4578,7 @@ mod tests {
                     concurrency: 8,
                     publication_mapping: None,
                     operation_identity: None,
+                    request_trace: None,
                 },
             )
             .await
@@ -6416,6 +6702,7 @@ mod tests {
             let timings = Timings::default();
             let cancel = CancelToken::new();
             let mut lease = None;
+            let mut trace = crate::lsp::trace::RunTrace::open(None).expect("trace disabled");
             let outcome = pipeline
                 .ingest_in_sessions(
                     &root,
@@ -6426,10 +6713,12 @@ mod tests {
                         concurrency: 1,
                         publication_mapping: None,
                         operation_identity: None,
+                        request_trace: None,
                     },
                     &mut lease,
                     &mut LeftOut::default(),
                     &timings,
+                    &mut trace,
                 )
                 .await;
             if let Some(lease) = lease {
@@ -10793,6 +11082,7 @@ while True:
                     concurrency: BOUND,
                     publication_mapping: None,
                     operation_identity: None,
+                    request_trace: None,
                 },
             )
             .await

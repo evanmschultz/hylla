@@ -1124,6 +1124,31 @@ mod tests {
         }
     }
 
+    /// The durable row UUID of `node`'s open generation: an invalidation names
+    /// the exact row, since a path id alone cannot tell generations apart.
+    async fn open_row_uuid(s: &SqliteStorage, node: &Node) -> String {
+        let mut rows = s
+            .conn
+            .query(
+                "SELECT uuid FROM nodes WHERE scope_kind='artifact' AND artifact_id=?1 \
+                 AND branch=?2 AND node_id=?3 AND version_start=?4 AND version_end IS NULL",
+                (
+                    artifact().artifact_id.as_str(),
+                    artifact().branch.as_str(),
+                    node.core.id.as_str(),
+                    node.version.version_start.value(),
+                ),
+            )
+            .await
+            .unwrap();
+        rows.next()
+            .await
+            .unwrap()
+            .expect("an open row")
+            .get(0)
+            .unwrap()
+    }
+
     async fn finalize(s: &SqliteStorage, pin: Snapshot) {
         s.finalize_ingest_candidate(hylla_storage::IngestFinalize {
             artifact: artifact(),
@@ -1243,6 +1268,7 @@ mod tests {
             request.retained_summary_invalidations.push(
                 hylla_storage::RetainedSummaryInvalidation {
                     node_id: prior.core.id.clone(),
+                    expected_uuid: open_row_uuid(&s, &prior).await,
                     expected_version_start: prior.version.version_start,
                     expected_content_fingerprint: prior.core.content_fingerprint(),
                 },

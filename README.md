@@ -74,6 +74,8 @@ resolved to exactly one sense refuses and returns the candidates rather than gue
 
 ## Build and connect
 
+**Developer setup.** The steps below build a separate developer CLI and register its MCP server. They do not describe connecting from an installed app. Do not use the `hylla` command that the app installs as a stand-in for that connection: that route is not settled.
+
 Build the CLI from the repository:
 
 ```sh
@@ -281,7 +283,9 @@ Two sinks. Declare one or both; every alert goes to each one you declare.
 - **`ntfy` — Deprecated.** It still works, and stays on beside `apns` until Apple push is proven
   on the phone. Then it is removed (DL-549). Do not set it up.
 
-Setup, step by step: [`docs/BOARD_SETUP.md`](docs/BOARD_SETUP.md).
+The CLI commands here and in [`docs/BOARD_SETUP.md`](docs/BOARD_SETUP.md) are for contributors who run agents on the board. Installing Hylla does not require the CLI.
+
+This command sets the `notify` row, which says where alerts go. Settings > General > Notices chooses which notices reach each device. It does not set that row.
 
 ```sh
 hylla settings set notify '{"enabled":true,"kind":"apns","apns_topic":"io.hylla.mobile","apns_team_id_env_var":"APPLE_DEVELOPMENT_TEAM","apns_key_id_env_var":"APNS_KEY_ID","apns_key_path_env_var":"APNS_KEY_PATH","timeout_ms":5000,"connect_timeout_ms":2000}'

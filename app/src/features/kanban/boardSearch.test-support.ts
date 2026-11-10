@@ -1,5 +1,19 @@
-import type { BoardSearchAnswer, BoardSearchRequest } from "@/lib/hylla";
+import type {
+  BoardSearchAnswer,
+  BoardSearchMode,
+  BoardSearchRequest,
+} from "@/lib/hylla";
 import type { Answer } from "./desktop.test-support";
+
+/**
+ * The desktop's `hylla_board_search_offer`: the modes it offers, keyword
+ * alone unless the test says otherwise.
+ */
+export function offering(
+  modes: readonly BoardSearchMode[] = ["keyword"],
+): Answer {
+  return () => ({ modes: [...modes] });
+}
 
 /**
  * The desktop's `hylla_board_search` for a test whose subject is not the

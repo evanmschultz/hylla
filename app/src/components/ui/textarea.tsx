@@ -172,13 +172,20 @@ function Textarea({
     // Text re-wraps when the box changes width, and the cap follows the
     // keyboard and the window.
     let width = el.offsetWidth;
+    let frame = 0;
     const observer =
       typeof ResizeObserver === "undefined"
         ? null
         : new ResizeObserver(() => {
             if (el.offsetWidth === width) return;
             width = el.offsetWidth;
-            refit();
+            // Refitting changes this observed box's height. Leave delivery
+            // before writing it so WebKit can finish the current resize batch.
+            if (frame === 0)
+              frame = requestAnimationFrame(() => {
+                frame = 0;
+                refit();
+              });
           });
     observer?.observe(el);
     const vv = window.visualViewport;
@@ -191,6 +198,7 @@ function Textarea({
     if (!controlled) el.addEventListener("input", refit);
     return () => {
       observer?.disconnect();
+      cancelAnimationFrame(frame);
       vv?.removeEventListener("resize", refit);
       window.removeEventListener("resize", refit);
       el.removeEventListener("input", refit);

@@ -29,13 +29,18 @@ function contentSeq(card: unknown): number {
  * its text waits for `hylla_kanban_card`.
  */
 function withheld<T extends KanbanFreeCard | KanbanCard>(card: T): T {
-  const entry = (e: KanbanEntry): KanbanEntry => ({ ...e, body: "" });
+  const entry = (e: KanbanEntry): KanbanEntry => ({
+    ...e,
+    receipts_unavailable: e.receipts_unavailable ?? false,
+    body: "",
+  });
   return {
     ...card,
     comments: card.comments.map(entry),
     outcomes: card.outcomes.map(entry),
     questions: card.questions.map((q) => ({
       ...q,
+      receipts_unavailable: q.receipts_unavailable ?? false,
       body: "",
       answers: q.answers.map(entry),
     })),
@@ -47,6 +52,7 @@ function withheld<T extends KanbanFreeCard | KanbanCard>(card: T): T {
 export const TEST_BOARD_SYNC = {
   mark_poll_ms: 1000,
   archived_page_bytes: 262144,
+  comment_timeout_ms: 60_000,
 };
 
 /** Not one of the board's lazy reads: the test's own switch answers it. */
@@ -98,7 +104,13 @@ export function wholeChanges(
   });
   const board: KanbanBoard = {
     ...given,
-    free_cards: given.free_cards.map(touched).map(withheld),
+    free_cards: given.free_cards
+      .map((card) => ({
+        ...card,
+        receipts_unavailable: card.receipts_unavailable ?? false,
+      }))
+      .map(touched)
+      .map(withheld),
     cards: given.cards.map(touched).map(withheld),
   };
   const orders: Record<string, string[]> = {};
@@ -109,6 +121,33 @@ export function wholeChanges(
       .map((c) => c.id);
     orders[column.name] = column.order ?? placed;
   }
+  const receiptMetadata = Object.fromEntries(
+    [...board.free_cards, ...board.cards]
+      .flatMap((card) => [
+        { id: card.id, receipts: "run_id" in card ? [] : card.receipts },
+        ...card.comments,
+        ...card.outcomes,
+        ...card.questions.flatMap((question) => [
+          question,
+          ...question.answers,
+        ]),
+      ])
+      .map((item) => [item.id, item.receipts ?? []]),
+  );
+  const receiptItems = Object.fromEntries(
+    Object.entries(receiptMetadata).map(([id, rows]) => {
+      let hash = 0xcbf29ce484222325n;
+      for (const row of rows) {
+        for (const field of [row.to, row.stage, row.at]) {
+          for (const byte of [...new TextEncoder().encode(field), 0]) {
+            hash =
+              ((hash ^ BigInt(byte)) * 0x100000001b3n) & ((1n << 64n) - 1n);
+          }
+        }
+      }
+      return [id, hash.toString(16).padStart(16, "0")];
+    }),
+  );
   return {
     at,
     since: 0,
@@ -142,6 +181,7 @@ export function wholeChanges(
       sessions: board.sessions ?? [],
       aliases: board.aliases ?? {},
     },
-    held: {},
+    receipt_metadata: receiptMetadata,
+    held: { metadata_revision: 0, receipt_items: receiptItems },
   };
 }

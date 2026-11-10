@@ -20,6 +20,18 @@ export type SettingEntry = {
 };
 
 export const SETTINGS_INDEX: readonly SettingEntry[] = [
+  {
+    tab: "general",
+    title: "Clock",
+    description: "Card and comment times, in your zone.",
+    keywords: ["time", "timestamps", "24-hour", "12-hour"],
+  },
+  {
+    tab: "board",
+    title: "Board delivery",
+    description: "Cards excluded from agent delivery.",
+    keywords: ["archived", "acknowledgement", "skip", "states", "columns"],
+  },
   // General
   {
     tab: "general",

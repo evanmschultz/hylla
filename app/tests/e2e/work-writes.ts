@@ -1,9 +1,8 @@
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { spawn, spawnSync } from "node:child_process";
 import path from "node:path";
 import { refuseDataDirInCheckout, refuseInCheckout } from "../checkout-own";
 import { HYLLA_CLI, pinnedBinary } from "../e2e-bins";
+import { takeServeFolder } from "../serve-folder";
 import embeddingsDeclarationEnv from "./fixtures/embedding-declaration.json" with {
   type: "json",
 };
@@ -42,11 +41,21 @@ interface RpcAnswer {
  * dir: serve refuses to start with no embedding route declared, and no call
  * made through it embeds.
  */
-export function cliEnv(): NodeJS.ProcessEnv {
+export interface OwnedBoardRoute {
+  dataDir: string;
+  providerBase: string;
+}
+
+export function cliEnv(owned?: OwnedBoardRoute): NodeJS.ProcessEnv {
+  const dir = owned?.dataDir ?? dataDir();
+  refuseDataDirInCheckout(dir, "the data dir the CLI writes");
   return {
     PATH: process.env.PATH ?? "",
     ...embeddingsDeclarationEnv,
-    HYLLA_DATA_DIR: dataDir(),
+    ...(owned
+      ? { HYLLA_PROVIDERS__FIXTURE__BASE_URL: owned.providerBase }
+      : {}),
+    HYLLA_DATA_DIR: dir,
   };
 }
 
@@ -66,34 +75,22 @@ function dataDir(): string {
   return dir;
 }
 
-let ownFolder: string | undefined;
-
 /**
- * The folder a `hylla serve` starts in when the test names none: an empty
- * folder of this process's own, in no repository, so it is no project and
- * nothing is copied anywhere. It sits in the run's open folder when there is
- * one (`HYLLA_E2E_OPEN_DIR`), which the run's sweep removes, else in the
- * system's temporary folder; a process that ends normally removes it.
- *
- * WHY not the data dir: the e2e data dir sits in this checkout, and serve
- * takes the nearest repository above the folder it starts in as its project.
+ * The folder a `hylla serve` starts in when the test names none
+ * (`takeServeFolder`), refused if it is in this checkout.
  */
 export function serveFolder(): string {
-  if (ownFolder === undefined) {
-    const open = process.env.HYLLA_E2E_OPEN_DIR;
-    const base = open !== undefined && open !== "" ? open : tmpdir();
-    const made = mkdtempSync(path.join(realpathSync(base), "hylla-serve-"));
-    process.once("exit", () => rmSync(made, { recursive: true, force: true }));
-    ownFolder = made;
-  }
-  refuseInCheckout(ownFolder, "the folder hylla serve starts in");
-  return ownFolder;
+  const folder = takeServeFolder();
+  refuseInCheckout(folder, "the folder hylla serve starts in");
+  return folder;
 }
 
 /**
- * Runs `calls` in order in one serve session and returns each structured
- * result. A refused call throws with the server's own message, and a `cwd` in
- * this checkout is refused before serve starts (`refuseInCheckout`).
+ * Runs `calls` in one serve session, strictly in order: each call starts only
+ * once the one before it has answered, because a later call may name what an
+ * earlier one created. Returns each structured result. A refused call throws
+ * with the server's own message, and a `cwd` in this checkout is refused
+ * before serve starts (`refuseInCheckout`).
  */
 export function workWrites(
   calls: readonly WorkCall[],
@@ -101,18 +98,21 @@ export function workWrites(
   pin?: { cardKey: string; agentId: string },
   /** The folder serve starts in: the project an orchestrator works in. */
   cwd: string = serveFolder(),
+  owned?: OwnedBoardRoute,
 ): unknown[] {
-  return workResults(calls, pin, cwd).map((r) => r.structuredContent);
+  return workResults(calls, pin, cwd, owned).map((r) => r.structuredContent);
 }
 
 /**
  * {@link workWrites}, returning each call's whole result: a settings call
- * answers in its text alone, saying it waits for the person.
+ * answers in its text alone, saying it waits for the person. Calls run one
+ * after another in one session, as {@link workWrites}' do.
  */
 export function workResults(
   calls: readonly WorkCall[],
   pin?: { cardKey: string; agentId: string },
   cwd: string = serveFolder(),
+  owned?: OwnedBoardRoute,
 ): CallResult[] {
   refuseInCheckout(cwd, "the folder hylla serve starts in");
   const lines = [
@@ -138,13 +138,13 @@ export function workResults(
     pin === undefined
       ? ["serve"]
       : ["serve", "--card-id", pin.cardKey, "--agent-id", pin.agentId];
-  // Through `serve-session.ts`, which closes serve's input only once every
-  // call has answered: closed early, serve drops answers still in flight.
+  // Through `serve-session.ts`, which sends each call only once the one
+  // before it has answered, and closes serve's input only once every call has
+  // answered: closed early, serve drops answers still in flight.
   const session = {
     bin: pinnedBinary(HYLLA_CLI),
     args,
-    input: `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`,
-    ids: [1, ...calls.map((_, i) => i + 2)],
+    lines: lines.map((l) => JSON.stringify(l)),
   };
   const run = spawnSync(process.execPath, [SERVE_SESSION], {
     input: JSON.stringify(session),
@@ -153,7 +153,7 @@ export function workResults(
     // Node keeps 1 MiB of a child's output by default and cuts the rest; a
     // board read late in a full suite runs past that.
     maxBuffer: SERVE_OUTPUT_BYTES,
-    env: cliEnv(),
+    env: cliEnv(owned),
     cwd,
   });
   // A cut-off, timed-out or unstarted serve says so, never a half-read line.
@@ -222,14 +222,11 @@ export function connectSession(name: string): void {
   const session = {
     bin: pinnedBinary(HYLLA_CLI),
     args: ["serve", "--board-channel", name],
-    input: [
+    lines: [
       initialize,
       { jsonrpc: "2.0", method: "notifications/initialized" },
       read,
-    ]
-      .map((l) => `${JSON.stringify(l)}\n`)
-      .join(""),
-    ids: [1, 2],
+    ].map((l) => JSON.stringify(l)),
   };
   const run = spawnSync(process.execPath, [SERVE_SESSION], {
     input: JSON.stringify(session),
@@ -245,11 +242,80 @@ export function connectSession(name: string): void {
     );
 }
 
+/** Leaves the event loop free for an owned loopback provider to answer. */
+export async function ownedWorkWrite(
+  tool: string,
+  args: Record<string, unknown>,
+  owned: OwnedBoardRoute,
+): Promise<unknown> {
+  const input = [
+    {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-11-25",
+        capabilities: {},
+        clientInfo: { name: "hylla-e2e-owned-write", version: "0.1.0" },
+      },
+    },
+    { jsonrpc: "2.0", method: "notifications/initialized" },
+    {
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: { name: tool, arguments: args },
+    },
+  ];
+  const cwd = serveFolder();
+  refuseInCheckout(cwd, "the folder hylla serve starts in");
+  const child = spawn(process.execPath, [SERVE_SESSION], {
+    env: cliEnv(owned),
+    cwd,
+    timeout: 120_000,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+    stdout += chunk;
+  });
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+    stderr += chunk;
+  });
+  const closed = new Promise<void>((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", (code) =>
+      code === 0
+        ? resolve()
+        : reject(new Error(`owned serve exited ${code}: ${stderr}`)),
+    );
+  });
+  child.stdin.end(
+    JSON.stringify({
+      bin: pinnedBinary(HYLLA_CLI),
+      args: ["serve"],
+      input: `${input.map((line) => JSON.stringify(line)).join("\n")}\n`,
+      ids: [1, 2],
+    }),
+  );
+  await closed;
+  const answer = stdout
+    .split("\n")
+    .filter((line) => line.startsWith("{"))
+    .map((line) => JSON.parse(line) as RpcAnswer)
+    .find((row) => row.id === 2);
+  if (!answer || answer.error || answer.result?.isError)
+    throw new Error(`${tool} failed: ${JSON.stringify(answer)}; ${stderr}`);
+  return answer.result?.structuredContent;
+}
+
 /** One call, for the common case; `cwd` as {@link workWrites}'. */
 export function workWrite(
   tool: string,
   args: Record<string, unknown>,
   cwd?: string,
+  owned?: OwnedBoardRoute,
 ): unknown {
-  return workWrites([[tool, args]], undefined, cwd)[0];
+  return workWrites([[tool, args]], undefined, cwd, owned)[0];
 }

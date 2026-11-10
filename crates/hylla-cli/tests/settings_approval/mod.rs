@@ -58,8 +58,8 @@ pub fn waiting(response: &Value) -> Waiting {
     }
 }
 
-/// The desktop's answer runner over the root `data_dir`, built as the app
-/// builds it.
+/// The answer runner the desktop hosts, over the root `data_dir`: its stores
+/// opened as the app opens them, under [`rows_cascade`].
 pub async fn runner(data_dir: &Path) -> CardAnswerRunner {
     runner_under(data_dir, None).await
 }
@@ -84,7 +84,7 @@ pub async fn runner_under(data_dir: &Path, last: Option<Layer>) -> CardAnswerRun
     let settings = SettingsDb::open_with_lock_budget(&dirs.settings_db.path, budget)
         .await
         .expect("open settings.db");
-    let mut cascade = app_cascade(data_dir, &settings).await;
+    let mut cascade = rows_cascade(data_dir, &settings).await;
     if let Some(last) = last {
         cascade.push(last);
     }
@@ -106,10 +106,13 @@ pub async fn runner_under(data_dir: &Path, last: Option<Layer>) -> CardAnswerRun
     .expect("open the desktop's answer runner")
 }
 
-/// The desktop's governing cascade over `data_dir`: shipped definitions,
-/// then the rows `settings` declares, so an approved setting is made ready,
-/// and searched, under the same model declarations the app uses it by.
-pub async fn app_cascade(data_dir: &Path, settings: &SettingsDb) -> Cascade {
+/// Shipped definitions, then the rows `settings` declares, at `data_dir`, so
+/// an approved setting is made ready, and searched, under the model
+/// declarations those rows make. It is the desktop's layer order less its
+/// environment layer, written here because the desktop's own startup cascade
+/// lives in the app crate, which this package cannot call; what the desktop's
+/// cascade itself reads is proven by the app crate's own tests.
+pub async fn rows_cascade(data_dir: &Path, settings: &SettingsDb) -> Cascade {
     let mut cascade = Cascade::new();
     hylla_config::push_shipped_defaults(&mut cascade).expect("shipped definitions");
     cascade.push(settings.declared_layer().await.expect("declared rows"));

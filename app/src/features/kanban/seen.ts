@@ -102,20 +102,69 @@ function save(next: ReadonlySet<string>): void {
   for (const l of listeners) l();
 }
 
-/** Marks these questions and comments seen. */
-export function markSeen(ids: readonly string[]): void {
-  const was = seenQuestions();
-  if (ids.every((id) => was.has(id))) return;
-  save(new Set([...was, ...ids]));
+type WatermarkKind = "card-shown" | "card-comment-baseline";
+
+function watermark(card: DetailCard, kind: WatermarkKind, seq: number): string {
+  return `${kind}:${encodeURIComponent(card.id)}:${seq}`;
 }
 
-/**
- * Forgets every seen id that can no longer wear a bubble, so the store holds
- * only what is still on the board and never grows with its history.
- */
-export function forgetClosed(open: ReadonlySet<string>): void {
+function readWatermark(id: string) {
+  const match = /^(card-shown|card-comment-baseline):([^:]+):(\d+)$/.exec(id);
+  if (match === null) return null;
+  const seq = Number(match[3]);
+  if (!Number.isSafeInteger(seq)) return null;
+  return { key: `${match[1]}:${match[2]}`, card: match[2], seq };
+}
+
+const watermarkIndexes = new WeakMap<
+  ReadonlySet<string>,
+  Map<string, number>
+>();
+function watermarkIndex(seen: ReadonlySet<string>): Map<string, number> {
+  let index = watermarkIndexes.get(seen);
+  if (index !== undefined) return index;
+  index = new Map();
+  for (const id of seen) {
+    const mark = readWatermark(id);
+    if (mark !== null)
+      index.set(mark.key, Math.max(index.get(mark.key) ?? -1, mark.seq));
+  }
+  watermarkIndexes.set(seen, index);
+  return index;
+}
+
+/** Local watermarks never replace the real entry ids used by delivery. */
+export function markSeen(ids: readonly string[]): void {
   const was = seenQuestions();
-  const kept = [...was].filter((id) => open.has(id));
+  const next = new Set(was);
+  const maxima = new Map(watermarkIndex(was));
+  for (const id of ids) {
+    const mark = readWatermark(id);
+    if (mark === null) next.add(id);
+    else maxima.set(mark.key, Math.max(maxima.get(mark.key) ?? -1, mark.seq));
+  }
+  for (const id of next) {
+    const mark = readWatermark(id);
+    if (mark !== null && mark.seq !== maxima.get(mark.key)) next.delete(id);
+  }
+  for (const [key, seq] of maxima) next.add(`${key}:${seq}`);
+  if (next.size === was.size && [...next].every((id) => was.has(id))) return;
+  save(next);
+}
+
+/** Full board membership bounds the device's local watermarks. */
+export function forgetClosed(cards: readonly DetailCard[]): void {
+  const was = seenQuestions();
+  const current = new Set(cards.map((card) => encodeURIComponent(card.id)));
+  const open = new Set(cards.flatMap(openOn));
+  const kept = [...was].filter((id) => {
+    const mark = readWatermark(id);
+    if (mark !== null) return current.has(mark.card);
+    // General activity is not evidence that a relevant entry was shown.
+    if (id.startsWith("card-seq:")) return false;
+    // Header-only cards cannot tell which compatibility entry ids remain open.
+    return open.has(id);
+  });
   if (kept.length === was.size) return;
   save(new Set(kept));
 }
@@ -127,20 +176,75 @@ export function othersCommentsOn(card: DetailCard): string[] {
     .map((c) => c.id);
 }
 
-/**
- * The ids on a card that can wear a bubble: its questions still waiting for an
- * answer, and the comments others wrote on it.
- */
+/** Relevant maxima are evidence only for the matching, fully loaded detail. */
+function shownSeq(card: DetailCard): number | null {
+  const h = card.header;
+  if (
+    h === undefined ||
+    card.header_only ||
+    card.thread_held === false ||
+    card.thread_stale === true ||
+    card.touched_seq !== h.touched_seq ||
+    ("version" in card && card.version !== h.version)
+  )
+    return null;
+  const other = h.last_other_comment_seq ?? -1;
+  const question =
+    h.open_question_count > 0 ? (h.last_open_question_seq ?? -1) : -1;
+  const seq = Math.max(other, question);
+  return seq < 0 ? null : seq;
+}
+
+export function cardWatermark(card: DetailCard): string {
+  return watermark(card, "card-shown", shownSeq(card) ?? -1);
+}
+
+/** Local seen tokens, never item ids for the delivery viewed API. */
 export function openOn(card: DetailCard): string[] {
+  if (
+    card.header_only ||
+    (card.header !== undefined && card.thread_held === false)
+  )
+    return [];
+  const seq = shownSeq(card);
   return [
+    ...(seq === null ? [] : [watermark(card, "card-shown", seq)]),
     ...card.questions.filter((q) => q.answers.length === 0).map((q) => q.id),
     ...othersCommentsOn(card),
   ];
 }
 
+/** Relevant news tokens also let the Board dot ignore unrelated activity. */
+export function unseenIdsOn(
+  card: DetailCard,
+  seen: ReadonlySet<string>,
+): string[] {
+  const h = card.header;
+  if (h === undefined) return openOn(card).filter((id) => !seen.has(id));
+  const key = encodeURIComponent(card.id);
+  const index = watermarkIndex(seen);
+  const shown = index.get(`card-shown:${key}`) ?? -1;
+  const baseline = index.get(`card-comment-baseline:${key}`) ?? -1;
+  const ids: string[] = [];
+  if (
+    h.last_other_comment_seq != null &&
+    h.last_other_comment_seq > Math.max(shown, baseline)
+  )
+    ids.push(`card-other-comment:${key}:${h.last_other_comment_seq}`);
+  if (
+    h.open_question_count > 0 &&
+    h.last_open_question_seq != null &&
+    h.last_open_question_seq > shown
+  )
+    ids.push(`card-open-question:${key}:${h.last_open_question_seq}`);
+  // A linked entry attached below an existing maximum needs its own coverage;
+  // card board-seen-watermark-linked-entry-hole-2026-11-08 tracks that rare hole.
+  return ids;
+}
+
 /** Whether a card holds a question or a comment this reader has not seen. */
 export function unseenOn(card: DetailCard, seen: ReadonlySet<string>): boolean {
-  return openOn(card).some((id) => !seen.has(id));
+  return unseenIdsOn(card, seen).length > 0;
 }
 
 /**
@@ -149,7 +253,15 @@ export function unseenOn(card: DetailCard, seen: ReadonlySet<string>): boolean {
  */
 export function countCommentsOnce(board: KanbanBoard): void {
   if (counted()) return;
-  markSeen([...board.cards, ...board.free_cards].flatMap(othersCommentsOn));
+  markSeen(
+    [...board.cards, ...board.free_cards].flatMap((card) => {
+      const seq = card.header?.last_other_comment_seq;
+      return [
+        ...othersCommentsOn(card),
+        ...(seq == null ? [] : [watermark(card, "card-comment-baseline", seq)]),
+      ];
+    }),
+  );
   try {
     const store = storage();
     if (store === null) throw new Error("this device has no local storage");

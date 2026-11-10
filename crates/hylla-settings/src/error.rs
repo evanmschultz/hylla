@@ -98,7 +98,16 @@ pub(crate) trait SealDriverError<T> {
 /// A statement that took its own turn.
 impl<T> SealDriverError<T> for Result<T, crate::db::Error> {
     fn seal(self) -> Result<T, SettingsError> {
-        self.map_err(|source| SettingsError::Backend(BackendError::new(source)))
+        self.map_err(SettingsError::from_fault)
+    }
+}
+
+impl SettingsError {
+    pub(crate) fn from_fault(source: crate::db::Error) -> Self {
+        match source {
+            crate::db::Error::Admission(source) => Self::from(source),
+            source => Self::Backend(BackendError::new(source)),
+        }
     }
 }
 
@@ -121,7 +130,7 @@ impl<T> SealDriverError<T> for Result<T, rusqlite::Error> {
 #[cfg(test)]
 impl From<crate::db::Error> for SettingsError {
     fn from(source: crate::db::Error) -> Self {
-        Self::Backend(BackendError::new(source))
+        Self::from_fault(source)
     }
 }
 
@@ -136,6 +145,16 @@ impl From<rusqlite::Error> for SettingsError {
 /// Everything a `settings.db` repo call can fail with.
 #[derive(Debug, Error)]
 pub enum SettingsError {
+    /// Alias writes must update board delivery summaries through their owner.
+    #[error("setting {key:?} requires the coordinated board_aliases_set entry point")]
+    CoordinatedBoardAliasesRequired {
+        /// The protected setting key.
+        key: String,
+    },
+    /// The explicit data root refused the operation before SQLite ran.
+    #[error("root admission refused: {0}")]
+    Admission(#[from] hylla_sqlite::admission::AdmissionError),
+
     /// `prompt_get(group, node_type, action)` found no row. There is
     /// deliberately NO generic fallback template (HYLLA.md §1: "missing type =
     /// fail-loud"), so a miss is a hard, typed error carrying the exact lookup
@@ -201,6 +220,12 @@ pub enum SettingsError {
         /// The setting, as the request shows it.
         setting: String,
     },
+
+    /// A yes came after the end of the timed shape it would write. Nothing of
+    /// the request was applied. Its decision is recorded with these words, so the
+    /// session that asked is told.
+    #[error("{}", crate::TIMED_ASK_ENDED)]
+    TimedAskEnded,
 
     /// A settings request takes one decision, and it has one.
     #[error("this settings request was already {decision}; nothing more was done")]
@@ -368,6 +393,21 @@ pub enum SettingsError {
     InvalidBoardSessions {
         /// What is wrong.
         reason: &'static str,
+    },
+
+    /// A board channel shape with a length it cannot use, or a time it cannot
+    /// hold for.
+    #[error("board channel shape refused: {reason}")]
+    InvalidBoardChannelShape {
+        /// What is wrong.
+        reason: String,
+    },
+
+    /// A `board.queue` declaration the queue could not act on.
+    #[error("board queue declaration refused: {reason}")]
+    InvalidBoardQueue {
+        /// What is wrong.
+        reason: String,
     },
 
     /// A concept-link thresholds row that is incomplete, names a blank model,
@@ -851,6 +891,8 @@ impl SettingsError {
             | Self::InvalidBoardRecipients { .. }
             | Self::InvalidBoardNames { .. }
             | Self::InvalidBoardSessions { .. }
+            | Self::InvalidBoardChannelShape { .. }
+            | Self::InvalidBoardQueue { .. }
             | Self::InvalidConceptAnalogyPolicy { .. }
             | Self::EnvValuesNotPersistable { .. }
             | Self::InvalidApiKeyEnvVar { .. }
@@ -862,7 +904,8 @@ impl SettingsError {
             | Self::UnknownLagomAsset { .. }
             | Self::InvalidBoardSearch { .. }
             | Self::InvalidBoardDeclaration { .. } => true,
-            Self::LagomAssetInUse { .. }
+            Self::CoordinatedBoardAliasesRequired { .. }
+            | Self::LagomAssetInUse { .. }
             | Self::UnknownBoardDeclaration { .. }
             | Self::BoardDeclarationInUse { .. }
             | Self::PromptNotFound { .. }
@@ -870,6 +913,7 @@ impl SettingsError {
             | Self::CorruptRow(_)
             // The person's decision, not a value the caller declared.
             | Self::ChangeStale { .. }
+            | Self::TimedAskEnded
             | Self::RequestDecided { .. }
             | Self::ChangeSetRefused(_)
             // A STORED row, refused on read: no write of the caller's caused it.
@@ -889,6 +933,7 @@ impl SettingsError {
             | Self::DeleteRaceExhausted { .. }
             | Self::LockRetryExhausted { .. }
             | Self::OpenLockContended { .. }
+            | Self::Admission(_)
             | Self::Backend(_)
             | Self::Json(_) => false,
         }

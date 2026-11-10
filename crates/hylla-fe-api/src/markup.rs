@@ -45,6 +45,7 @@ pub fn markup_copy_refusal(e: &MarkupCopyError) -> AttachmentSaveRefusal {
                 choose_folder_for: None,
                 open_folder: None,
                 choose_project: false,
+                ..Default::default()
             }
         }
         MarkupCopyError::Save(inner) => attachment_save_refusal(inner),
@@ -54,6 +55,7 @@ pub fn markup_copy_refusal(e: &MarkupCopyError) -> AttachmentSaveRefusal {
             choose_folder_for: None,
             open_folder: None,
             choose_project: false,
+            ..Default::default()
         },
     }
 }

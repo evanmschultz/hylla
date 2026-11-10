@@ -10,6 +10,9 @@
 
 import type {
   KanbanBoard,
+  KanbanBoardHeader,
+  KanbanBoardHeaders,
+  KanbanBoardHeaderCursor,
   KanbanBoardChanges,
   KanbanBoardHeld,
   KanbanBoardLooks,
@@ -19,10 +22,15 @@ import type {
   KanbanColumn,
   KanbanFreeCard,
   KanbanRun,
+  KanbanReceipt,
 } from "@/lib/hylla";
 
 /** What a reader keeps between asks; plain JSON, so it can be saved as is. */
 export interface BoardCopy {
+  /** Raw graph headers; settings overlays never change these. */
+  headers?: Record<string, KanbanBoardHeader>;
+  headerCursor?: KanbanBoardHeaderCursor;
+  headerReply?: KanbanBoardHeaders;
   /** The `work.db` this copy came from. */
   storeId: string;
   /** The write the copy is as of: the next ask's `since`. */
@@ -44,6 +52,165 @@ export interface BoardCopy {
   archivedCount: number;
   /** The desktop's digest at `at`, which this copy matched when it was made. */
   digest: string;
+  receiptMetadata?: Record<string, KanbanReceipt[]>;
+}
+
+/** Merge graph deltas by the server cursor, then replace the settings overlay. */
+export function applyHeaders(
+  copy: BoardCopy | null,
+  reply: KanbanBoardHeaders,
+): BoardCopy {
+  if (!reply.reset && copy?.headerCursor?.store_id !== reply.cursor.store_id)
+    throw new Error("Board header delta does not belong to the held store.");
+  const headers = { ...(reply.reset ? {} : (copy?.headers ?? {})) };
+  for (const id of reply.removed) delete headers[id];
+  for (const header of reply.headers) headers[header.id] = header;
+  const shown = new Map(Object.values(headers).map((h) => [h.id, { ...h }]));
+  for (const overlay of reply.settings_overlay) {
+    const h = shown.get(overlay.id);
+    if (h === undefined) continue;
+    h.open_question_count = Math.max(
+      0,
+      h.open_question_count - overlay.answered_question_count,
+    );
+    if (h.run_id === null && !h.archived && overlay.column !== null)
+      h.column = overlay.column;
+  }
+  const orders: Record<string, string[]> = {};
+  const groups = new Map<string, KanbanBoardHeader[]>();
+  for (const h of shown.values()) {
+    if (h.archived) continue;
+    const column = h.column ?? "";
+    const group = groups.get(column) ?? [];
+    group.push(h);
+    groups.set(column, group);
+  }
+  const byId = (a: KanbanBoardHeader, b: KanbanBoardHeader) =>
+    a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  for (const [column, group] of groups) {
+    const sorted: KanbanBoardHeader[] = [];
+    for (const pinned of [true, false]) {
+      const cards = group.filter((h) => h.pinned === pinned);
+      const manual = cards.filter(
+        (h) =>
+          h.manual_order_key !== null &&
+          h.manual_order_seq !== null &&
+          h.activity_seq <= h.manual_order_seq,
+      );
+      const kept = new Set(manual.map((h) => h.id));
+      const ordered = cards
+        .filter((h) => !kept.has(h.id))
+        .sort((a, b) => b.activity_seq - a.activity_seq || byId(a, b));
+      manual.sort(
+        (a, b) => a.manual_order_key! - b.manual_order_key! || byId(a, b),
+      );
+      for (const h of manual)
+        ordered.splice(Math.min(h.manual_order_key!, ordered.length), 0, h);
+      sorted.push(...ordered);
+    }
+    orders[column] = sorted.map((h) => h.id);
+  }
+  // Each move inserts at the top, in the server's BTreeSet order.
+  for (const overlay of reply.settings_overlay) {
+    const h = shown.get(overlay.id);
+    const raw = headers[overlay.id];
+    if (
+      h === undefined ||
+      raw === undefined ||
+      h.archived ||
+      h.run_id !== null ||
+      overlay.column === null ||
+      raw.column === overlay.column
+    )
+      continue;
+    const order = orders[overlay.column] ?? [];
+    const without = order.filter((id) => id !== h.id);
+    const first = h.pinned
+      ? 0
+      : without.findIndex((id) => !shown.get(id)?.pinned);
+    without.splice(first < 0 ? without.length : first, 0, h.id);
+    orders[overlay.column] = without;
+  }
+  const free: Record<string, KanbanFreeCard> = {};
+  const runCards: Record<string, KanbanCard> = {};
+  for (const h of shown.values()) {
+    const common = {
+      id: h.id,
+      column: h.column ?? "",
+      author: h.author,
+      created_seq: h.created_seq,
+      topped_seq: h.topped_seq,
+      updated_seq: h.updated_seq,
+      touched_seq: h.touched_seq,
+      position: h.archived
+        ? null
+        : (orders[h.column ?? ""]?.indexOf(h.id) ?? null),
+      comments: [],
+      questions: [],
+      outcomes: [],
+      thread_held: false,
+      header_only: true,
+      header: h,
+    };
+    if (h.run_id === null)
+      free[h.id] = {
+        ...common,
+        title: h.title ?? h.id,
+        branch: null,
+        body: "",
+        version: h.version,
+        pinned: h.pinned,
+        kind: h.kind,
+        colour: h.colour,
+        archived: h.archived,
+        ...(h.parent === null ? {} : { parent: h.parent }),
+      };
+    else if (!h.archived)
+      runCards[h.id] = {
+        ...common,
+        run_id: h.run_id,
+        step_key: h.step_key ?? h.id,
+      };
+  }
+  return {
+    headers,
+    headerCursor: reply.cursor,
+    headerReply: reply,
+    storeId: reply.cursor.store_id,
+    at: reply.at,
+    held: {},
+    person: reply.person,
+    free,
+    runCards,
+    columns: reply.columns,
+    orders,
+    runs: reply.runs ?? (reply.reset ? [] : (copy?.runs ?? [])),
+    recipients: reply.recipients_default,
+    looks: reply.looks,
+    people: reply.people,
+    archivedCount: Object.values(headers).filter((h) => h.archived).length,
+    digest: "",
+  };
+}
+
+/** Apply only delivery state, preserving held thread text and graph revisions. */
+export function withReceiptMetadata<T extends KanbanFreeCard | KanbanCard>(
+  card: T,
+  metadata: Record<string, KanbanReceipt[]>,
+): T {
+  const receipts = <E extends { id: string }>(entry: E) =>
+    Object.prototype.hasOwnProperty.call(metadata, entry.id)
+      ? { ...entry, receipts: metadata[entry.id], receipts_unavailable: false }
+      : entry;
+  return {
+    ...receipts(card),
+    comments: card.comments.map(receipts),
+    outcomes: card.outcomes.map(receipts),
+    questions: card.questions.map((question) => ({
+      ...receipts(question),
+      answers: question.answers.map(receipts),
+    })),
+  };
 }
 
 /** The ask a reader holding `copy` sends; nothing held asks for everything. */
@@ -82,6 +249,29 @@ export function applyChanges(
   }
   for (const card of changes.free_cards) free[card.id] = card;
   for (const card of changes.cards) runCards[card.id] = card;
+  const mergedReceipts = {
+    ...(base?.receiptMetadata ?? {}),
+    ...(changes.receipt_metadata ?? {}),
+  };
+  const heldItems = new Set<string>();
+  for (const card of [...Object.values(free), ...Object.values(runCards)]) {
+    heldItems.add(card.id);
+    for (const entry of [...card.comments, ...card.outcomes])
+      heldItems.add(entry.id);
+    for (const question of card.questions) {
+      heldItems.add(question.id);
+      for (const answer of question.answers) heldItems.add(answer.id);
+    }
+  }
+  const receiptMetadata = Object.fromEntries(
+    Object.entries(mergedReceipts).filter(([id]) => heldItems.has(id)),
+  );
+  if (Object.keys(receiptMetadata).length > 0) {
+    for (const [id, card] of Object.entries(free))
+      free[id] = withReceiptMetadata(card, receiptMetadata);
+    for (const [id, card] of Object.entries(runCards))
+      runCards[id] = withReceiptMetadata(card, receiptMetadata);
+  }
   return {
     storeId: changes.store_id,
     at: changes.at,
@@ -97,6 +287,7 @@ export function applyChanges(
     people: changes.people ?? base?.people,
     archivedCount: changes.archived_count,
     digest: changes.ids_digest,
+    receiptMetadata,
   };
 }
 
@@ -110,6 +301,7 @@ export function boardOf(copy: BoardCopy): KanbanBoard {
     return at < 0 ? null : at;
   };
   const free_cards = Object.values(copy.free)
+    .filter((c) => !c.archived)
     .map((c) => ({ ...c, position: position(c.column, c.id) }))
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const cards = Object.values(copy.runCards)
@@ -143,7 +335,7 @@ export function boardOf(copy: BoardCopy): KanbanBoard {
           sessions: copy.people.sessions,
           aliases: copy.people.aliases,
         }),
-    archived_cards: [],
+    archived_cards: Object.values(copy.free).filter((c) => c.archived === true),
     archived_count: copy.archivedCount,
     archived_lane_shown: copy.looks.archived_lane_shown,
     sub_cards_separate: copy.looks.sub_cards_separate === true,

@@ -1,0 +1,25 @@
+{
+  "packageManager": "pnpm",
+  "plugins": ["@stryker-mutator/vitest-runner"],
+  "testRunner": "vitest",
+  "vitest": {
+    "configFile": "vite.config.ts",
+    "related": true
+  },
+  "checkers": [],
+  "inPlace": true,
+  "incremental": false,
+  "dryRunTimeoutMinutes": 30,
+  "tempDirName": ".stryker/tmp",
+  "reporters": ["clear-text", "progress", "html", "json"],
+  "htmlReporter": { "fileName": ".stryker/report.html" },
+  "jsonReporter": { "fileName": ".stryker/report.json" },
+  "thresholds": { "high": 80, "low": 60, "break": null },
+  "mutate": [
+    "src/demo/openui/ipc.ts",
+    "src/demo/openui/scene.ts",
+    "src/demo/openui/kept.ts",
+    "src/demo/openui/notice.ts",
+    "src/demo/openui/helper.ts"
+  ]
+}

@@ -32,6 +32,7 @@ import { RemovableChip } from "@/components/ui/removable-chip";
 import { GROW_SHARE, Textarea } from "@/components/ui/textarea";
 import { AddFiles } from "@/features/attachments/AddFiles";
 import {
+  alreadySavedAs,
   type HyllaClient,
   HyllaClientError,
   type KanbanLink,
@@ -81,7 +82,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { flushSync } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { formatSize, LinkMark } from "./Attachments";
 import { useBoardNames, useBoardSessions } from "./boardNames";
 import { CardText, ShownAsSwitch } from "./CardText";
@@ -259,7 +260,7 @@ export function heldFoot(box: HTMLElement, area: HTMLElement): number {
  * the line under it: the room the line has is counted from where the row
  * stops, not from where it is drawn.
  */
-function stuckHeldFoot(box: HTMLElement, area: HTMLElement): number {
+export function stuckHeldFoot(box: HTMLElement, area: HTMLElement): number {
   const areaTop = area.getBoundingClientRect().top + area.clientTop;
   const stuckAt = areaTop + px(getComputedStyle(area).paddingTop);
   let foot = areaTop;
@@ -288,12 +289,16 @@ export function revealTyping(
   send: HTMLElement | null,
   area: HTMLElement,
 ): void {
+  if (box.closest("[data-phone-send-warning]") !== null) return;
   const style = getComputedStyle(box);
   const r = box.getBoundingClientRect();
-  const lineTop =
-    r.bottom -
-    (Number.parseFloat(style.paddingBottom) || 0) -
-    (Number.parseFloat(style.lineHeight) || 0);
+  const lineHeight = Number.parseFloat(style.lineHeight) || 0;
+  const oneLine = lineHeight + edgeAt(box, "Top") + edgeAt(box, "Bottom");
+  // A one-line editor needs its whole target, not only its painted caret line.
+  const wholeTarget = r.bottom - r.top <= oneLine + 1;
+  const lineTop = wholeTarget
+    ? r.top
+    : r.bottom - (Number.parseFloat(style.paddingBottom) || 0) - lineHeight;
   const foot = Math.max(r.bottom, send?.getBoundingClientRect().bottom ?? 0);
   const top = heldFoot(box, area);
   const bottom =
@@ -306,7 +311,10 @@ export function revealTyping(
   if (foot > bottom)
     area.scrollTop += Math.min(
       foot - bottom,
-      lineTop - stuckHeldFoot(box, area),
+      lineTop -
+        (wholeTarget
+          ? Math.max(top, stuckHeldFoot(box, area))
+          : stuckHeldFoot(box, area)),
     );
   else if (lineTop < top) area.scrollTop -= top - lineTop;
 }
@@ -358,6 +366,26 @@ export function revealRefusal(
         : top - saidTop;
   else if (foot > bottom)
     area.scrollTop += Math.min(foot - bottom, saidTop - top);
+  // A revealed editor keeps its whole target clear when Send leaves room.
+  const boxRect = box.getBoundingClientRect();
+  const clearance = heldFoot(box, area) - boxRect.top;
+  const shownFoot = Math.max(
+    boxRect.bottom,
+    send !== null && send.offsetHeight > 0
+      ? send.getBoundingClientRect().bottom
+      : 0,
+  );
+  const oneLine =
+    px(getComputedStyle(box).lineHeight) +
+    edgeAt(box, "Top") +
+    edgeAt(box, "Bottom");
+  if (
+    boxRect.height <= oneLine + 1 &&
+    boxRect.bottom > heldFoot(box, area) &&
+    clearance > 0 &&
+    bottom > shownFoot
+  )
+    area.scrollTop -= Math.min(clearance, bottom - shownFoot);
 }
 
 /**
@@ -423,6 +451,20 @@ export function saidLeastOf(m: {
     m.titleFoot > 0
       ? m.edgeTop + m.titleFoot + m.gap + m.lastBottom + m.edgeBottom
       : m.whoRoom,
+  );
+}
+
+/** Optional detail yields room to the kept text and send controls first. */
+export function detailRoom(p: {
+  room: number;
+  reserved: number;
+  essential: number;
+  detail: number;
+  least: number;
+}): number {
+  return Math.min(
+    p.detail,
+    Math.max(p.least, p.room - p.reserved - p.essential),
   );
 }
 
@@ -562,18 +604,30 @@ export interface SendFailure {
   detail?: string;
   /** No reply came, so it may have been saved. */
   unsure: boolean;
+  /**
+   * The desktop refused the key because it already holds this node. Whether
+   * that means this content was saved only the sender can tell.
+   */
+  savedAs?: string;
+  retryRefused?: string;
 }
 
 export function sendFailure(err: unknown): SendFailure {
   if (err instanceof HyllaClientError) {
     const detail = err.body?.detail;
     const unsure =
-      err.timeoutMs !== undefined ||
-      (isLinkFailure(err.cause) && !neverSent(err.cause));
+      err.beforeSend !== true &&
+      !neverSent(err.cause) &&
+      (err.timeoutMs !== undefined ||
+        err.kind === "network" ||
+        err.kind === "decode" ||
+        isLinkFailure(err.cause));
+    const savedAs = alreadySavedAs(err);
     return {
       message: err.message,
       ...(typeof detail === "string" ? { detail } : {}),
       unsure,
+      ...(savedAs !== null ? { savedAs } : {}),
     };
   }
   return {
@@ -587,6 +641,32 @@ export function sendFailure(err: unknown): SendFailure {
  * what was sent: "Comment", "Card". `kept` says what is still there to send
  * again, where more than the text is.
  */
+export function scrollSafetyLine(e: KeyboardEvent<HTMLElement>): void {
+  const region = e.currentTarget;
+  if (
+    e.target !== region ||
+    e.defaultPrevented ||
+    e.nativeEvent.isComposing ||
+    e.altKey ||
+    e.ctrlKey ||
+    e.metaKey ||
+    e.shiftKey ||
+    (e.key !== "ArrowDown" && e.key !== "ArrowUp") ||
+    region.scrollHeight <= region.clientHeight
+  )
+    return;
+  const line = px(getComputedStyle(region).lineHeight);
+  if (line <= 0) return;
+  e.preventDefault();
+  region.scrollTop = Math.max(
+    0,
+    Math.min(
+      region.scrollHeight - region.clientHeight,
+      region.scrollTop + (e.key === "ArrowDown" ? line : -line),
+    ),
+  );
+}
+
 export function SendRefused({
   what,
   failure,
@@ -598,12 +678,18 @@ export function SendRefused({
   onDismiss: () => void;
   kept?: string;
 }): ReactElement {
-  const more = failure.unsure ? failure.message : failure.detail;
+  const more = failure.unsure
+    ? [...new Set([failure.message, failure.detail].filter(Boolean))].join(
+        "\n",
+      ) || undefined
+    : failure.detail;
   const dismissTap = useTap(onDismiss);
   return (
     <Alert
       variant="destructive"
       data-tone="error"
+      data-composer-whole={failure.unsure ? "" : undefined}
+      data-composer-uncertain={failure.unsure ? "" : undefined}
       className="flex flex-col gap-0.5"
     >
       {/* Dismiss beside the title only, so the words below take the alert's
@@ -627,13 +713,48 @@ export function SendRefused({
           <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} />
         </Button>
       </div>
-      <div className="min-w-0">
+      <section
+        data-composer-safety={failure.unsure ? "" : undefined}
+        aria-label={
+          failure.unsure ? "Send safety guidance; scroll for more" : undefined
+        }
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: a scrolling region must take keyboard focus to scroll
+        tabIndex={failure.unsure ? 0 : undefined}
+        onKeyDown={failure.unsure ? scrollSafetyLine : undefined}
+        style={
+          failure.unsure
+            ? { maxHeight: "var(--composer-safety-room)" }
+            : undefined
+        }
+        className={
+          failure.unsure
+            ? "min-h-0 min-w-0 overflow-y-auto overscroll-contain border-b border-dashed border-current focus-visible:outline-2 focus-visible:outline-ring"
+            : "min-w-0"
+        }
+      >
         <AlertDescription>
           {failure.unsure ? (
             <>
-              Hylla cannot tell if it was saved.
-              <br />
-              {kept} Sending again never saves it twice.
+              {failure.retryRefused !== undefined ? (
+                <>
+                  <span
+                    data-composer-first-safety=""
+                    data-composer-long-reason=""
+                  >
+                    Retry refused: {failure.retryRefused}
+                  </span>
+                  <br />
+                  Earlier try may be saved. Check before editing.
+                </>
+              ) : (
+                <>
+                  <span data-composer-first-safety="">
+                    Edit first: both may be saved.
+                  </span>
+                  <br />
+                  Retry unchanged: saved once.
+                </>
+              )}
             </>
           ) : (
             <>
@@ -642,9 +763,36 @@ export function SendRefused({
               {kept}
             </>
           )}
-          {more !== undefined && <More title="More">{more}</More>}
+          {more !== undefined && (
+            <More title="More">
+              {failure.unsure ? (
+                <section
+                  aria-label="Send confirmation details"
+                  data-composer-detail=""
+                  // biome-ignore lint/a11y/noNoninteractiveTabindex: a scrolling region must take keyboard focus to scroll
+                  tabIndex={0}
+                  className="max-h-24 overflow-y-auto overscroll-contain focus-visible:outline-2 focus-visible:outline-ring"
+                >
+                  {kept}
+                  <br />
+                  {more}
+                </section>
+              ) : (
+                more
+              )}
+            </More>
+          )}
         </AlertDescription>
-      </div>
+      </section>
+      {failure.unsure && (
+        <span
+          data-composer-scroll-cue=""
+          hidden
+          className="text-small text-muted-foreground"
+        >
+          Scroll for more
+        </span>
+      )}
     </Alert>
   );
 }
@@ -1420,9 +1568,23 @@ function ToLine({
   disabled: boolean;
 }): ReactElement {
   const { picked } = recipients;
-  const full = picked.length === 0 ? "To: no one yet" : toWords(picked);
+  const button = useRef<HTMLButtonElement>(null);
+  const [warning, setWarning] = useState(false);
+  useLayoutEffect(() => {
+    const form = button.current?.closest("form");
+    if (form === null || form === undefined) return;
+    const read = () => setWarning(form.hasAttribute("data-phone-send-warning"));
+    const observer = new MutationObserver(read);
+    observer.observe(form, {
+      attributes: true,
+      attributeFilter: ["data-phone-send-warning"],
+    });
+    read();
+    return () => observer.disconnect();
+  }, []);
   return picker.menu(
     <Button
+      ref={button}
       type="button"
       variant="outline"
       size="touch"
@@ -1442,7 +1604,13 @@ function ToLine({
         data-composer-to-words=""
         className="min-w-0 flex-1 text-left [overflow-wrap:anywhere]"
       >
-        {full}
+        {picked.length === 0 ? (
+          "To: no one yet"
+        ) : warning ? (
+          <ToNames picked={picked} said />
+        ) : (
+          toWords(picked)
+        )}
       </span>
       <HugeiconsIcon
         icon={ArrowDown01Icon}
@@ -1593,9 +1761,9 @@ export interface ComposerProps {
   boxRef?: Ref<HTMLTextAreaElement>;
   className?: string;
   /**
-   * The key the comment or card is sent under: its files are saved for it,
-   * so one taken out before sending is removed from the project once it
-   * lands.
+   * The key this box's files are saved for, which its first send goes under:
+   * one taken out before sending is removed from the project once that send
+   * lands, or once its keep has passed. Stays the same while the person types.
    */
   sendKey?: string;
   /**
@@ -1658,7 +1826,7 @@ export function Composer({
   const box = useRef<HTMLTextAreaElement | null>(null);
   const phone = isPhoneBuild();
   // A keyboard shortcut is no use where there is no keyboard to press it on.
-  const shortcutHint = !phone;
+  const shortcutHint = !phone && heldWhy === undefined;
   const attachBox = useCallback(
     (el: HTMLTextAreaElement | null) => {
       box.current = el;
@@ -2026,6 +2194,12 @@ export function Composer({
   // A compact "+" says on the line under Send where files go and how to
   // change it, or why it is held back, never squeezed to a word a line.
   const [note, setNote] = useState<HTMLDivElement | null>(null);
+  const [detailHelp, setDetailHelp] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    setDetailHelp(
+      alerts?.querySelector<HTMLElement>("[data-composer-detail]") ?? null,
+    );
+  }, [alerts, refused]);
   const addFiles = withoutFiles ? null : (
     <AddFiles
       client={client}
@@ -2035,6 +2209,7 @@ export function Composer({
       compact={!filesInFull}
       alertsIn={alerts}
       noteIn={note}
+      helpIn={detailHelp}
       dropRegion={dropRegion === undefined ? formEl : dropRegion}
       dropSays={`Drop files to send with ${previewOf}`}
       send={sendKey}
@@ -2227,6 +2402,71 @@ export function Composer({
         const edgeTop = edgeAt(said.parentElement, "Top");
         const edgeBottom = edgeAt(said.parentElement, "Bottom");
         const lastBottom = edgeAt(said.lastElementChild, "Bottom");
+        const detail = said.querySelector<HTMLElement>(
+          "[data-composer-detail]",
+        );
+        if (detail !== null && detail.offsetHeight > 0) {
+          const essential =
+            said.scrollHeight + edgeTop + edgeBottom - detail.offsetHeight;
+          const reserved =
+            whoRoom +
+            gap +
+            (boxRoom.current - gap) +
+            sendFoot(form, gap) +
+            px(getComputedStyle(area).paddingBottom);
+          const least = Math.ceil(px(getComputedStyle(detail).lineHeight));
+          const available = detailRoom({
+            room,
+            reserved,
+            essential,
+            detail: detail.scrollHeight,
+            least,
+          });
+          detail.style.maxHeight = `${available}px`;
+        }
+        const safety = said.querySelector<HTMLElement>(
+          "[data-composer-safety]",
+        );
+        if (safety !== null) {
+          const first = safety.querySelector<HTMLElement>(
+            "[data-composer-first-safety]",
+          );
+          const firstHeight =
+            first === null
+              ? 0
+              : first.hasAttribute("data-composer-long-reason")
+                ? px(getComputedStyle(first).lineHeight)
+                : first.getBoundingClientRect().height;
+          const cue = said.querySelector<HTMLElement>(
+            "[data-composer-scroll-cue]",
+          );
+          const cueWas = cue !== null && !cue.hidden ? cue.offsetHeight + 2 : 0;
+          const chrome =
+            said.scrollHeight +
+            edgeTop +
+            edgeBottom -
+            safety.offsetHeight -
+            cueWas;
+          const reserved =
+            whoRoom +
+            gap +
+            (boxRoom.current - gap) +
+            sendFoot(form, gap) +
+            px(getComputedStyle(area).paddingBottom);
+          let available = Math.max(firstHeight, room - reserved - chrome);
+          if (cue !== null) {
+            cue.hidden = safety.scrollHeight <= available;
+            if (!cue.hidden)
+              available = Math.max(
+                firstHeight,
+                available - cue.offsetHeight - 2,
+              );
+          }
+          safety.style.setProperty(
+            "--composer-safety-room",
+            `${Math.floor(available)}px`,
+          );
+        }
         const saidWhole = said.scrollHeight + edgeTop + edgeBottom;
         fit = fitPinned({
           room,
@@ -2493,7 +2733,12 @@ export function Composer({
     const observer = new ResizeObserver(fitList);
     observer.observe(shown);
     observer.observe(area);
-    return () => observer.disconnect();
+    // A scroll can move the picker under the keyboard without resizing it.
+    area.addEventListener("scroll", fitList);
+    return () => {
+      area.removeEventListener("scroll", fitList);
+      observer.disconnect();
+    };
   }, [pinned, linkOpen, mentionOpen, top, held, heldHeight]);
   // A refused send is said over the box: in the pinned area both show, or
   // the box with the kept text is pushed out of sight under the words. Again
@@ -2510,7 +2755,13 @@ export function Composer({
       saidMax !== null && alerts.parentElement !== null
         ? alerts.parentElement
         : alerts;
-    const reveal = () => revealRefusal(b, shown, area, sendRow);
+    const reveal = () => {
+      if (b.closest("[data-phone-send-warning]") !== null) {
+        area.scrollTop = 0;
+        return;
+      }
+      revealRefusal(b, shown, area, sendRow);
+    };
     reveal();
     const observer =
       typeof ResizeObserver === "undefined" ? null : new ResizeObserver(reveal);
@@ -2909,7 +3160,12 @@ export function Composer({
                 // press acts on nothing then (`onSend` waits on `sendable`).
                 aria-disabled={!sendable || undefined}
                 aria-describedby={
-                  heldWhy === undefined ? undefined : `${boxId}-held`
+                  [
+                    heldWhy !== undefined && `${boxId}-held`,
+                    shortcutHint && `${boxId}-hint`,
+                  ]
+                    .filter(Boolean)
+                    .join(" ") || undefined
                 }
                 // A press keeps focus where it is, in the box being written
                 // in: taken, the bar over the keyboard went from under the
@@ -2941,11 +3197,22 @@ export function Composer({
                 className="flex min-w-0 flex-[1_1_8rem] flex-wrap items-center gap-x-1 empty:hidden has-[[data-add-files-change]]:basis-full group-data-[composer-line]/composer:[&:not(:has([data-add-files-error],[data-testid=add-files-held]))]:sr-only group-data-[composer-line]/composer:[&_[data-add-files-change]]:hidden"
               />
             )}
-            {shortcutHint && (
+            {shortcutHint &&
+              detailHelp !== null &&
+              createPortal(
+                <p
+                  id={`${boxId}-hint`}
+                  className={squeezed ? "sr-only" : undefined}
+                >
+                  {shortcutLine}
+                </p>,
+                detailHelp,
+              )}
+            {shortcutHint && detailHelp === null && (
               <p
                 id={`${boxId}-hint`}
                 data-composer-hint=""
-                className="min-w-0 flex-[1_1_10rem] text-small text-muted-foreground group-data-[composer-line]/composer:sr-only"
+                className={`min-w-0 flex-[1_1_10rem] text-small text-muted-foreground group-data-[composer-line]/composer:sr-only ${squeezed ? "sr-only" : ""}`}
               >
                 {shortcutLine}
               </p>

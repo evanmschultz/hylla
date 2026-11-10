@@ -9,7 +9,7 @@
 //! recipients as the app's do.
 
 use anyhow::Context;
-use clap::{Args, Subcommand};
+use clap::{Args, Subcommand, ValueEnum};
 use hylla_settings::{BoardTags, SettingsDb};
 use hylla_work::{Author, Board, WorkGraph, WorkLimits, WorkNode, WorkNodeKind};
 use serde::Serialize;
@@ -28,6 +28,8 @@ pub struct BoardArgs {
 /// `hylla board` actions.
 #[derive(Debug, Subcommand)]
 pub enum BoardAction {
+    /// Searches or lists the board, as `hylla_board_search` does.
+    Search(BoardSearchArgs),
     /// Lists the board's declarations: columns, card kinds, entry labels,
     /// colours, and whether the Archived lane shows.
     Columns,
@@ -69,6 +71,68 @@ pub enum BoardAction {
     },
     /// "Your order": every column's cards, top first, and the archived cards.
     Order,
+}
+
+/// How `hylla board search` matches its words.
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum BoardSearchModeArg {
+    /// Any word in the text, ranked by relevance.
+    Keyword,
+    /// Nearest meaning, through board embeddings.
+    Vector,
+    /// Both rankings, fused by their declared weights.
+    Mixed,
+}
+
+/// A state `hylla board search` keeps.
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum BoardSearchStateArg {
+    /// Not archived.
+    Active,
+    /// Archived.
+    Archived,
+    /// Carries a question nobody has answered.
+    Waiting,
+}
+
+/// `hylla board search` arguments.
+#[derive(Debug, Args)]
+pub struct BoardSearchArgs {
+    /// Words to search for. Omitted: a listing by card id, which `--listing`
+    /// can read again at the same write.
+    query: Option<String>,
+    /// How the words match; keyword when omitted.
+    #[arg(long, value_enum)]
+    mode: Option<BoardSearchModeArg>,
+    /// A keyword match needs every word somewhere on the card or its thread.
+    #[arg(long)]
+    every_word: bool,
+    /// Keep cards in any of these columns, comma separated.
+    #[arg(long, value_delimiter = ',')]
+    columns: Option<Vec<String>>,
+    /// Keep cards in any of these states, comma separated.
+    #[arg(long, value_delimiter = ',', value_enum)]
+    states: Option<Vec<BoardSearchStateArg>>,
+    /// The fields each card returns, comma separated: card_id, node_id, kind,
+    /// title, column, states, score, reasons, updated_seq. Omitted: card_id,
+    /// title, column, updated_seq, and score with a query.
+    #[arg(long, value_delimiter = ',')]
+    fields: Option<Vec<String>>,
+    /// The most cards one page returns.
+    #[arg(long)]
+    limit: Option<u32>,
+    /// The `next_cursor` of the page before.
+    #[arg(long)]
+    cursor: Option<String>,
+    /// A `listing.token`: reads that listing at the write it pins.
+    #[arg(long)]
+    listing: Option<String>,
+    /// Where in `--listing` a range starts.
+    #[arg(long)]
+    offset: Option<usize>,
+    /// Counts per column and per state, and no cards. State counts overlap.
+    #[arg(long)]
+    count_only: bool,
 }
 
 /// One column change.
@@ -281,7 +345,9 @@ async fn stores(env: &common::HostEnv) -> anyhow::Result<Stores> {
     let work = WorkGraph::open(&dirs, &cascade)
         .await
         .with_context(|| format!("open work db at {path}"))?
-        .with_author_ids(settings.clone());
+        .with_author_ids(settings.clone())
+        .await?
+        .with_board_write_embeddings(settings.clone(), cascade.clone())?;
     let limits = WorkLimits::resolve(&cascade).context("resolve the work.limits declaration")?;
     Ok(Stores {
         work,
@@ -349,6 +415,64 @@ fn tags(what: &str) -> BoardTags {
     }
 }
 
+/// One search, through the service and the row shape agents get over MCP, with
+/// the same columns withheld, so a listing made on either surface reads on both.
+async fn run_search(
+    env: &common::HostEnv,
+    s: &Stores,
+    args: BoardSearchArgs,
+) -> anyhow::Result<BoardReport> {
+    use hylla_mcp::tools::board_search::{board_search_fields, board_search_output};
+    use hylla_work::{BoardSearchRequest, CardState, SearchMode};
+
+    let fields = board_search_fields(
+        args.fields.as_deref(),
+        args.query.is_some(),
+        args.count_only,
+    )?;
+    let request = BoardSearchRequest {
+        query: args.query,
+        mode: args.mode.map(|mode| match mode {
+            BoardSearchModeArg::Keyword => SearchMode::Keyword,
+            BoardSearchModeArg::Vector => SearchMode::Vector,
+            BoardSearchModeArg::Mixed => SearchMode::Mixed,
+        }),
+        every_word: args.every_word,
+        columns: args.columns,
+        states: args.states.map(|states| {
+            states
+                .into_iter()
+                .map(|state| match state {
+                    BoardSearchStateArg::Active => CardState::Active,
+                    BoardSearchStateArg::Archived => CardState::Archived,
+                    BoardSearchStateArg::Waiting => CardState::Waiting,
+                })
+                .collect()
+        }),
+        limit: args.limit,
+        cursor: args.cursor,
+        listing: args.listing,
+        offset: args.offset,
+        count_only: args.count_only,
+    };
+    let withheld = hylla_work::board_columns(&s.settings).await?.private();
+    let cascade = common::build_cascade_with_settings(env).await?;
+    let answer = hylla_work::search_board_withholding(
+        &s.work,
+        Some(&s.settings),
+        Some(&cascade),
+        request,
+        withheld,
+    )
+    .await?;
+    let line = format!("{} matching cards", answer.matched);
+    Ok(BoardReport::new(
+        "search",
+        line,
+        serde_json::to_value(board_search_output(answer, &fields))?,
+    ))
+}
+
 /// Runs one `hylla board` action.
 ///
 /// # Errors
@@ -356,8 +480,24 @@ fn tags(what: &str) -> BoardTags {
 /// failure.
 pub async fn run(env: &common::HostEnv, args: BoardArgs) -> anyhow::Result<BoardReport> {
     let s = stores(env).await?;
+    let result = run_on(env, &s, args).await;
+    let stopped = s
+        .work
+        .stop_board_write_embeddings()
+        .await
+        .context("stop board embeddings after the board command");
+    if let Err(error) = &stopped {
+        tracing::error!(%error, "board embedding shutdown failed");
+    }
+    let report = result?;
+    stopped?;
+    Ok(report)
+}
+
+async fn run_on(env: &common::HostEnv, s: &Stores, args: BoardArgs) -> anyhow::Result<BoardReport> {
     let board = Board::new(&s.work, &s.settings);
     match args.action {
+        BoardAction::Search(search) => run_search(env, s, search).await,
         BoardAction::Columns => {
             let columns = s.settings.vocab_column_list(None).await?.items;
             let tag_json = |list: Vec<hylla_settings::BoardTagDecl>| {
@@ -404,7 +544,7 @@ pub async fn run(env: &common::HostEnv, args: BoardArgs) -> anyhow::Result<Board
                 }),
             ))
         }
-        BoardAction::Column { action } => column(&s, &board, action).await,
+        BoardAction::Column { action } => column(s, &board, action).await,
         BoardAction::Archived { shown } => {
             let lane = s.settings.board_archived_lane_set(shown == "show").await?;
             Ok(BoardReport::new(
@@ -442,9 +582,9 @@ pub async fn run(env: &common::HostEnv, args: BoardArgs) -> anyhow::Result<Board
                 ))
             }
         },
-        BoardAction::Kind { action } => tag(&s, "kind", action).await,
-        BoardAction::Label { action } => tag(&s, "label", action).await,
-        BoardAction::Card { action } => card_change(&s, &board, action).await,
+        BoardAction::Kind { action } => tag(s, "kind", action).await,
+        BoardAction::Label { action } => tag(s, "label", action).await,
+        BoardAction::Card { action } => card_change(s, &board, action).await,
         BoardAction::Order => {
             let order = board.order().await?;
             let mut line = String::new();
@@ -600,6 +740,18 @@ async fn card_change(
     let done = |action: &str, key: &str, line: String, after: &WorkNode| {
         BoardReport::new(action, line, card_json(key, after))
     };
+    let archive_report =
+        |action: &str, key: &str, mut line: String, outcome: &hylla_work::MoveOutcome| {
+            let mut result = card_json(key, &outcome.card);
+            if let Some(failed) = &outcome.queue_push_failed {
+                result["queue_push_failed"] = json!(failed);
+                line.push_str(&format!(
+                    "; what it released was not pushed, so each agent it held waits for its \
+                     next event: {failed}"
+                ));
+            }
+            BoardReport::new(action, line, result)
+        };
     Ok(match action {
         CardAction::Move {
             card: key,
@@ -614,11 +766,18 @@ async fn card_change(
             let mut result = card_json(&key, &outcome.card);
             result["actor"] = json!(outcome.actor.as_str());
             result["changed"] = json!(outcome.changed);
-            let line = if outcome.changed {
+            let mut line = if outcome.changed {
                 format!("{key} is in {column}")
             } else {
                 format!("{key} is unchanged in {column}")
             };
+            if let Some(failed) = &outcome.queue_push_failed {
+                result["queue_push_failed"] = json!(failed);
+                line.push_str(&format!(
+                    "; what it released was not pushed, so each agent it held waits for its \
+                     next event: {failed}"
+                ));
+            }
             BoardReport::new("card move", line, result)
         }
         CardAction::Pin {
@@ -642,16 +801,16 @@ async fn card_change(
             author: by,
         } => {
             let read = card(&s.work, &key).await?;
-            let after = board.archive(&read, &author(&by)?, true).await?;
-            done("card archive", &key, format!("{key} is archived"), &after)
+            let outcome = board.archive_outcome(&read, &author(&by)?, true).await?;
+            archive_report("card archive", &key, format!("{key} is archived"), &outcome)
         }
         CardAction::Restore {
             card: key,
             author: by,
         } => {
             let read = card(&s.work, &key).await?;
-            let after = board.archive(&read, &author(&by)?, false).await?;
-            done("card restore", &key, format!("{key} is restored"), &after)
+            let outcome = board.archive_outcome(&read, &author(&by)?, false).await?;
+            archive_report("card restore", &key, format!("{key} is restored"), &outcome)
         }
         CardAction::Edit {
             card: key,
@@ -667,7 +826,18 @@ async fn card_change(
             let after = board
                 .edit(&read, &author(&by)?, title, body, &s.limits)
                 .await?;
-            done("card edit", &key, format!("{key} is edited"), &after)
+            let embedding = s.work.board_write_embedding(&after).await?;
+            let mut result = card_json(&key, &after);
+            result["embedding"] = serde_json::to_value(&embedding)?;
+            let mut line = format!("{key} is edited");
+            if let Some(report) = &embedding
+                && let Some(failure) = &report.failure
+            {
+                line.push_str(&format!(
+                    "\nSaved. Its meaning search is not ready: {failure}"
+                ));
+            }
+            BoardReport::new("card edit", line, result)
         }
         CardAction::Style {
             card: key,
@@ -718,4 +888,72 @@ async fn card_change(
             )
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use camino::Utf8PathBuf;
+    use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML};
+    use hylla_work::{DeclaredColumns, NewCard};
+
+    use super::*;
+
+    /// Named limit: `hylla board card move` keeps the person's words whoever calls it, so
+    /// a stale card names its row, its version and what the other writer did, a private
+    /// column included. `--author` is a name the caller chooses, so it cannot tell an agent
+    /// from the person, and a shell reader has `hylla board card history` anyway. This stands
+    /// until the card cli-card-history-no-reader-2026-10-31 decides that route.
+    ///
+    /// The command takes no version: its one stale read is a write landing between its
+    /// read and its move. So the stale card goes straight to the call the command makes,
+    /// and the error goes out through the printer the command's errors use.
+    #[tokio::test]
+    async fn a_card_move_on_a_stale_version_names_the_row_and_the_private_column_limit() {
+        let dir = tempfile::tempdir().expect("fixture");
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("definition"));
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8");
+        let work = WorkGraph::open_at(&path, &cascade).await.expect("work.db");
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        hylla_work::board_columns(&settings).await.expect("columns");
+        settings
+            .vocab_column_declare("secret", 99)
+            .await
+            .expect("column");
+        settings
+            .board_column_set_private("secret", true)
+            .await
+            .expect("private");
+        let cols = DeclaredColumns::new(["backlog", "secret"]).expect("columns");
+        let read = work
+            .create_card(
+                NewCard {
+                    key: "held".into(),
+                    author: author("rival").expect("name"),
+                    title: "Held".into(),
+                    column: "backlog".into(),
+                    body: "body".into(),
+                    to: Vec::new(),
+                },
+                &cols,
+            )
+            .await
+            .expect("card");
+        work.move_card(&read, author("rival").expect("name"), "secret", &cols)
+            .await
+            .expect("the other writer lands first");
+
+        let err = Board::new(&work, &settings)
+            .place_outcome(&read, &author("agent").expect("name"), "ready", None)
+            .await
+            .map(|_| ())
+            .expect_err("the card differs from what was read");
+        assert_eq!(
+            crate::failure::Failure::from_error(&anyhow::Error::from(err)).message,
+            format!(
+                "work node {} is no longer at version {}: another writer moved it to secret first",
+                read.id, read.uuid
+            )
+        );
+    }
 }

@@ -2820,6 +2820,31 @@ mod tests {
                 label: None,
                 git_hash: Some(format!("{:040x}", candidate.value())),
             };
+            // An invalidation names the exact row of the generation it retires,
+            // since a path id alone cannot tell generations apart.
+            let mut retained_summary_invalidations = Vec::new();
+            for target in invalidations {
+                let windows = storage
+                    .node_windows(&target.core.scope, &target.core.id)
+                    .await
+                    .unwrap();
+                let expected_uuid = windows
+                    .iter()
+                    .find(|row| {
+                        row.kind == hylla_storage::VersionedRowKind::Node
+                            && row.start.snapshot == c1
+                            && row.end.is_none()
+                    })
+                    .expect("the open c1 row")
+                    .uuid
+                    .clone();
+                retained_summary_invalidations.push(hylla_storage::RetainedSummaryInvalidation {
+                    node_id: target.core.id.clone(),
+                    expected_uuid,
+                    expected_version_start: c1,
+                    expected_content_fingerprint: target.core.content_fingerprint(),
+                });
+            }
             storage
                 .apply_ingest_candidate(hylla_storage::IngestCandidateApply {
                     artifact: artifact.clone(),
@@ -2846,14 +2871,7 @@ mod tests {
                     retained_nodes: Vec::new(),
                     geometry_effects: Vec::new(),
                     authoritative_outbound_sources: Vec::new(),
-                    retained_summary_invalidations: invalidations
-                        .into_iter()
-                        .map(|target| hylla_storage::RetainedSummaryInvalidation {
-                            node_id: target.core.id.clone(),
-                            expected_version_start: c1,
-                            expected_content_fingerprint: target.core.content_fingerprint(),
-                        })
-                        .collect(),
+                    retained_summary_invalidations,
                     payload_version: hylla_storage::INGEST_RECEIPT_PAYLOAD_VERSION,
                     receipt_seed: vec![1],
                 })
@@ -5457,6 +5475,42 @@ mod tests {
                 .expect("submit");
             assert!(out.outcomes[0].accepted, "{:?}", out.outcomes[0]);
             assert_eq!(w.holder(&w.leaves[0]).await, None);
+        }
+
+        #[tokio::test]
+        async fn a_foreign_submit_after_lease_lapse_is_accepted_when_declared() {
+            let w = world(1, 600_000).await;
+            let foreign = w.server().await;
+            let leaf = &w.leaves[0];
+            let claimed_at = super::super::now_ms().expect("clock") - 60_000;
+            let expires = w
+                .settings()
+                .await
+                .enrichment_claim_unit(
+                    w.artifact.artifact_id.as_str(),
+                    w.artifact.branch.as_str(),
+                    &hylla_settings::ClaimCaller::new("a").expect("caller"),
+                    std::slice::from_ref(leaf),
+                    claimed_at,
+                    NonZeroU64::new(1_000).expect("non-zero lease"),
+                )
+                .await
+                .expect("persist claim")
+                .expect("the unclaimed node is claimed");
+            assert!(expires < super::super::now_ms().expect("clock"));
+            assert_eq!(
+                w.holder(leaf).await,
+                None,
+                "the claim has no live holder before the foreign submit"
+            );
+
+            let out = foreign
+                .run_submit_summary(w.submit(Some("b"), leaf))
+                .await
+                .expect("submit");
+            assert_eq!(out.outcomes.len(), 1);
+            assert!(out.outcomes[0].accepted, "{:?}", out.outcomes[0]);
+            assert_eq!(w.holder(leaf).await, None);
         }
 
         #[tokio::test]

@@ -27,9 +27,9 @@ use std::{future::Future, num::NonZeroU32, time::Duration};
 
 use hylla_config::{ConfigError, StorageWriteContention, storage_write::MAX_ATTEMPTS_KEY};
 
+use crate::SettingsError;
 use crate::db::{self, Row, Rows, Transaction, TransactionBehavior};
 use crate::error::SqliteCode;
-use crate::{BackendError, SettingsError};
 
 /// Attempt ceiling for one atomic autocommit statement.
 ///
@@ -70,7 +70,8 @@ fn backoff_delay_ms(retry_number: u32) -> u64 {
 /// wait before a fresh attempt; `Err` is what the caller is told instead.
 ///
 /// Only a rival's lock is retried. Every other failure is deterministic, so a
-/// retry repeats it, and it surfaces at once as [`SettingsError::Backend`].
+/// retry repeats it. Admission faults retain their typed source; driver faults
+/// surface as [`SettingsError::Backend`].
 ///
 /// A failure cannot arrive carrying a non-error code (`SQLITE_OK`,
 /// `SQLITE_ROW`, `SQLITE_DONE`): the driver builds a failed call's error from
@@ -87,7 +88,7 @@ fn backoff_delay_ms(retry_number: u32) -> u64 {
 fn after_refusal(attempt: u32, error: db::Error) -> Result<Duration, SettingsError> {
     let code = SqliteCode::of(&error);
     let Some(code) = code.filter(|code| is_busy_or_locked(Some(*code))) else {
-        return Err(SettingsError::Backend(BackendError::new(error)));
+        return Err(SettingsError::from_fault(error));
     };
     if attempt >= LOCK_RETRY_MAX_ATTEMPTS {
         return Err(SettingsError::LockRetryExhausted {
@@ -496,6 +497,16 @@ impl OpenLockBudget {
     #[must_use]
     pub fn max_attempts(&self) -> NonZeroU32 {
         self.max_attempts
+    }
+
+    pub(crate) fn publication_policy(&self) -> hylla_sqlite::LockPolicy {
+        hylla_sqlite::LockPolicy::new(
+            self.busy_timeout,
+            self.max_attempts,
+            self.base_backoff,
+            self.max_backoff,
+        )
+        .expect("validated settings lock budget")
     }
 
     fn backoff_after(&self, attempt: u32) -> Duration {

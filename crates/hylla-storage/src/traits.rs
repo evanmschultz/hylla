@@ -51,6 +51,101 @@ pub struct WorkCardFacts {
     pub thread_latest: Snapshot,
 }
 
+/// Where one card sits at a pin and nothing of its thread, so a read that must place
+/// every card pays nothing for what any thread holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkCardPlace {
+    /// Stable card identity.
+    pub id: NodeId,
+    /// Caller-facing key.
+    pub key: String,
+    /// Explicit board column.
+    pub column: Option<String>,
+    /// Run-card column, only when a step edge supplies its meaning.
+    pub step_column: Option<String>,
+    /// Whether the card is archived.
+    pub archived: bool,
+}
+
+/// The cards one compact facts read covers, so its cost follows those cards and
+/// a bad row anywhere else neither costs it nor fails it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkCardSelection {
+    /// The cards with these ids; an id with no card at the pin is left out.
+    Ids(Vec<NodeId>),
+    /// The cards whose id starts with this text.
+    IdsStarting(String),
+    /// The open cards each of these columns holds. A row that holds no such
+    /// column as text is in none of them, and an archived card has no place in
+    /// a column's order, so neither is read.
+    Columns(Vec<String>),
+}
+
+/// A current board card projection. Graph sequence fields use packed snapshots;
+/// `last_change` uses the existing Work metadata revision, not a graph clock.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkBoardHeader {
+    pub uuid: String,
+    pub card_id: NodeId,
+    /// UUID of the current graph card version, used by edit preconditions.
+    pub card_version: String,
+    pub title: Option<String>,
+    pub run_id: Option<NodeId>,
+    pub step_key: Option<String>,
+    pub column_name: Option<String>,
+    pub parent_id: Option<NodeId>,
+    /// The first version's author, not the last editor.
+    pub author: String,
+    pub pinned: bool,
+    pub archived: bool,
+    pub deleted: bool,
+    pub kind: Option<String>,
+    pub colour: Option<String>,
+    pub created_seq: Snapshot,
+    pub topped_seq: Snapshot,
+    pub updated_seq: Snapshot,
+    pub touched_seq: Snapshot,
+    pub activity_seq: Snapshot,
+    /// Usable only while `activity_seq <= manual_order_seq`.
+    pub manual_order_key: Option<i64>,
+    pub manual_order_seq: Option<Snapshot>,
+    pub comment_count: i64,
+    pub open_question_count: i64,
+    /// Latest current comment not written by the developer; card edits are not news.
+    pub last_other_comment_seq: Option<Snapshot>,
+    /// Latest current question with no current answers; answers are not independent news.
+    pub last_open_question_seq: Option<Snapshot>,
+    pub attachment_count: i64,
+    /// Outstanding recipients across card/comments/questions/answers; excludes outcomes.
+    pub unreceived_count: i64,
+    pub last_change: i64,
+}
+
+/// One fully drained current-header delta. Tombstones remain in storage so a
+/// client can remove cards without fetching graph bodies. No server seen state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkBoardHeaderFeed {
+    pub store_id: String,
+    pub graph_pin: Snapshot,
+    pub revision: i64,
+    pub headers: Vec<WorkBoardHeader>,
+    pub tombstones: Vec<WorkBoardHeader>,
+    pub runs_revision: i64,
+    /// Complete current run replacement: (path id, escaped key, stored payload).
+    pub runs: Option<Vec<(NodeId, String, String)>>,
+}
+
+/// One indexed card header and the clocks captured in the same fenced read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkBoardHeaderCapture {
+    pub store_id: String,
+    pub graph_pin: Snapshot,
+    pub revision: i64,
+    pub header: Option<WorkBoardHeader>,
+    /// Settings state, including selected decision values and alias identity.
+    pub settings_digest: String,
+}
+
 /// Metadata about an artifact tracked by storage, separate from the graph
 /// content itself.
 ///
@@ -1637,10 +1732,14 @@ pub struct IngestCheckpoint {
 }
 
 /// A retained generation whose summary no longer describes its dependencies.
+/// Accepted prose and vectors stay intact until the replacement lands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RetainedSummaryInvalidation {
     /// Path identity within the candidate artifact.
     pub node_id: NodeId,
+    /// Exact durable version-row UUID; a path identity alone cannot name the
+    /// generation whose summary is invalidated.
+    pub expected_uuid: String,
     /// Exact retained generation; invalidation must never reach a replacement.
     pub expected_version_start: Snapshot,
     /// Own-content anchor from the planning read.
@@ -1699,7 +1798,8 @@ pub struct IngestCandidateApply {
     pub geometry_effects: Vec<crate::CandidatePlacementEffect>,
     /// Existing sources whose complete ingest-owned outbound set is in `changes.edges`.
     pub authoritative_outbound_sources: Vec<CandidateGenerationGuard>,
-    /// Summary invalidations on generations retained by the structural batch.
+    /// Summary invalidations on generations retained by the structural batch:
+    /// durable replacement obligations; accepted prose and vectors stay intact.
     pub retained_summary_invalidations: Vec<RetainedSummaryInvalidation>,
     /// Complete terminal embedding fanout; empty is explicitly vectorless.
     pub embeddings: Vec<EmbeddingWrite>,
@@ -2974,15 +3074,50 @@ pub trait Storage: Send + Sync {
         Err(StorageError::WorkBoardReadUnsupported)
     }
 
-    /// Reads compact card ordering facts at one pin, with activity grouped per card.
+    /// Reads compact card ordering facts of the selected cards alone, at one pin, with
+    /// activity grouped per card.
     ///
     /// # Errors
-    /// Storage failure or an adapter without the compact projection.
-    async fn work_card_facts(
+    /// A selected row that cannot be read, storage failure or an adapter without
+    /// the compact projection.
+    async fn work_card_facts_of(
         &self,
         _scope: &Scope,
+        _cards: &WorkCardSelection,
         _at: Snapshot,
     ) -> Result<Vec<WorkCardFacts>, StorageError> {
+        Err(StorageError::WorkBoardReadUnsupported)
+    }
+
+    /// Reads where the selected cards sit at one pin: the cards
+    /// [`work_card_facts_of`](Self::work_card_facts_of) selects, with no thread read.
+    ///
+    /// # Errors
+    /// A selected row that cannot be read, storage failure or an adapter without
+    /// the compact projection.
+    async fn work_card_places_of(
+        &self,
+        _scope: &Scope,
+        _cards: &WorkCardSelection,
+        _at: Snapshot,
+    ) -> Result<Vec<WorkCardPlace>, StorageError> {
+        Err(StorageError::WorkBoardReadUnsupported)
+    }
+
+    /// The newest opening, at one pin, of a file edge hung on each card, on an entry of
+    /// its thread or on an answer to one of its questions: one number per card, so a
+    /// poll learns what changed without mapping any edge. `None` when none hangs there.
+    /// One entry per requested card, in request order. A read receipt is not counted: it
+    /// records who read, not a change to the card.
+    ///
+    /// # Errors
+    /// Storage failure or an adapter without the work board read.
+    async fn work_cards_files_latest(
+        &self,
+        _scope: &Scope,
+        _cards: &[NodeId],
+        _at: Snapshot,
+    ) -> Result<Vec<(NodeId, Option<Snapshot>)>, StorageError> {
         Err(StorageError::WorkBoardReadUnsupported)
     }
 
@@ -2999,8 +3134,49 @@ pub trait Storage: Send + Sync {
         Err(StorageError::NodeIdentityReadUnsupported)
     }
 
+    /// Reads exactly the requested identity/pin pairs, preserving input order and duplicates.
+    /// Each pair retains its own read error; a failed batch never returns partial success.
+    async fn get_node_pairs(
+        &self,
+        _scope: &Scope,
+        _pairs: &[(NodeId, Snapshot)],
+    ) -> Result<Vec<Result<Node, StorageError>>, StorageError> {
+        Err(StorageError::NodeIdentityReadUnsupported)
+    }
+
+    /// The committed row of `kind` opened earliest at or before `at`, closed rows
+    /// included, ties broken by id; `None` when there is none. It is the first
+    /// version of its node, and no later write can open an earlier one, so it
+    /// names what a scope held first without reading any node's history.
+    ///
+    /// # Errors
+    /// A malformed row, storage failure, or an unsupported adapter.
+    async fn first_opened_node_at(
+        &self,
+        _scope: &Scope,
+        _kind: &str,
+        _at: Snapshot,
+    ) -> Result<Option<Node>, StorageError> {
+        Err(StorageError::NodeIdentityReadUnsupported)
+    }
+
     /// Streams pinned identities as a set; absent identities are omitted.
     fn nodes_by_ids_at(
+        &self,
+        _scope: &Scope,
+        _ids: &[NodeId],
+        _at: Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        Box::pin(futures::stream::once(async {
+            Err(StorageError::NodeIdentityReadUnsupported)
+        }))
+    }
+
+    /// Streams every committed version of `ids` opened at or before `at`, closed or
+    /// open, in id then `version_start` order; absent identities are omitted. This is
+    /// the read for what became of a few named nodes, which never pays for the rest of
+    /// the history.
+    fn node_versions_by_ids_at(
         &self,
         _scope: &Scope,
         _ids: &[NodeId],
@@ -3034,6 +3210,202 @@ pub trait Storage: Send + Sync {
         Box::pin(futures::stream::once(async {
             Err(StorageError::WorkBoardReadUnsupported)
         }))
+    }
+
+    /// Atomically admits durable pending work, coalesced by artifact, branch and
+    /// resolved non-secret declaration identity within this adapter's store.
+    /// Repeated and concurrent admissions return the same persisted job UUID.
+    /// Requires Work schema initialization; never launches a worker or marks coverage ready.
+    async fn admit_work_embedding_job(
+        &self,
+        _scope: &ArtifactRef,
+        _declaration: &crate::WorkEmbeddingDeclarationId,
+    ) -> Result<crate::WorkEmbeddingJob, StorageError> {
+        Err(StorageError::WorkEmbeddingJobUnsupported)
+    }
+
+    /// Claims unowned or expired pending intent. Every claim advances the epoch,
+    /// including an expired claim by the same owner. Active owners must renew with
+    /// their current token instead of claiming again.
+    async fn claim_work_embedding_job(
+        &self,
+        _job_uuid: &str,
+        _owner_uuid: &str,
+        _lease: crate::WorkEmbeddingJobLease,
+    ) -> Result<crate::WorkEmbeddingJobFence, StorageError> {
+        Err(StorageError::WorkEmbeddingJobUnsupported)
+    }
+
+    /// Renews a live exact token with a strictly later expiry and a new epoch.
+    /// Old tokens cease to authorize work, even for the same owner.
+    async fn renew_work_embedding_job(
+        &self,
+        _fence: &crate::WorkEmbeddingJobFence,
+        _lease: crate::WorkEmbeddingJobLease,
+    ) -> Result<crate::WorkEmbeddingJobFence, StorageError> {
+        Err(StorageError::WorkEmbeddingJobUnsupported)
+    }
+
+    /// Checks an exact live ownership token at the adapter's write lock.
+    /// This check alone cannot authorize a later write: a future checkpoint or
+    /// publication operation must repeat it inside its own write transaction.
+    async fn validate_work_embedding_job_fence(
+        &self,
+        _fence: &crate::WorkEmbeddingJobFence,
+        _now_ms: i64,
+    ) -> Result<(), StorageError> {
+        Err(StorageError::WorkEmbeddingJobUnsupported)
+    }
+
+    /// Checkpoints accepted provider outcomes without publishing vectors. The exact live
+    /// fence is checked inside the checkpoint transaction, including on retries.
+    async fn checkpoint_work_embedding_result(
+        &self,
+        _fence: &crate::WorkEmbeddingJobFence,
+        _batch: crate::WorkEmbeddingAcceptedBatch,
+        _now_ms: i64,
+    ) -> Result<crate::WorkEmbeddingJobResult, StorageError> {
+        Err(StorageError::WorkEmbeddingJobUnsupported)
+    }
+
+    /// Publishes a durable accepted attempt atomically with its terminal state.
+    /// The captured declaration must match admission; callers still owe a paired
+    /// settings-freshness bridge. Content anchors do not authorize summary writes.
+    async fn publish_work_embedding_accepted_attempt(
+        &self,
+        _fence: &crate::WorkEmbeddingJobFence,
+        _attempt_uuid: &str,
+        _scope: &ArtifactRef,
+        _declaration: &crate::WorkEmbeddingDeclarationId,
+        _now_ms: i64,
+    ) -> Result<crate::WorkEmbeddingJobResult, StorageError> {
+        Err(StorageError::WorkEmbeddingJobUnsupported)
+    }
+
+    /// Internal recovery only. Requires the job's current live fence, not the owner
+    /// that originally accepted the batch. Never expose payloads in public status.
+    async fn work_embedding_result(
+        &self,
+        _fence: &crate::WorkEmbeddingJobFence,
+        _attempt_uuid: &str,
+        _now_ms: i64,
+    ) -> Result<Option<crate::WorkEmbeddingJobResult>, StorageError> {
+        Err(StorageError::WorkEmbeddingJobUnsupported)
+    }
+
+    /// Narrow delivery state for selected items and literal recipient names.
+    async fn work_receipts_metadata(
+        &self,
+        _scope: &Scope,
+        _items: &[NodeId],
+        _recipients: &[String],
+    ) -> Result<Vec<crate::WorkReceiptMetadata>, StorageError> {
+        Err(StorageError::WorkReceiptProjectionUnsupported)
+    }
+
+    /// Returns validated `(item, card)` pairs for server-selected cards at a pin.
+    /// Implementations must seek by held identity, not enumerate every card's thread.
+    async fn work_board_receipt_members_at(
+        &self,
+        _scope: &Scope,
+        _cards: &[NodeId],
+        _held: &[NodeId],
+        _at: Snapshot,
+    ) -> Result<Vec<(NodeId, NodeId)>, StorageError> {
+        Err(StorageError::WorkReceiptProjectionUnsupported)
+    }
+
+    /// Captures the graph pin and delivery state in one committed view.
+    /// A supplied stale pin returns no metadata. No item selection means all
+    /// current items; an empty selection means none. No recipients means all.
+    async fn work_receipts_metadata_at_current_pin(
+        &self,
+        _scope: &Scope,
+        _at: Option<Snapshot>,
+        _items: Option<&[NodeId]>,
+        _recipients: &[String],
+    ) -> Result<(Snapshot, Option<crate::WorkCurrentMetadata>), StorageError> {
+        Err(StorageError::WorkReceiptProjectionUnsupported)
+    }
+
+    /// Bell state without unrelated delivery receipts.
+    async fn work_notices_metadata(
+        &self,
+        _scope: &Scope,
+    ) -> Result<Vec<crate::WorkNoticeMetadata>, StorageError> {
+        Err(StorageError::WorkReceiptProjectionUnsupported)
+    }
+
+    /// Drains current headers with `last_change > after_revision` through the
+    /// captured metadata revision. `None` requests all retained rows, including
+    /// revision-zero backfill. Future or negative cursors fail, never truncate.
+    async fn work_board_header_feed(
+        &self,
+        _scope: &Scope,
+        _after_revision: Option<i64>,
+    ) -> Result<WorkBoardHeaderFeed, StorageError> {
+        Err(StorageError::WorkReceiptProjectionUnsupported)
+    }
+
+    /// Captures headers and the conditional current-run replacement in one read transaction.
+    async fn work_board_header_feed_with_runs(
+        &self,
+        _scope: &Scope,
+        _after_revision: Option<i64>,
+        _runs_revision: Option<i64>,
+    ) -> Result<WorkBoardHeaderFeed, StorageError> {
+        Err(StorageError::WorkReceiptProjectionUnsupported)
+    }
+
+    /// Reads only the named current header under the settings participant fence.
+    async fn work_board_header_capture(
+        &self,
+        _scope: &Scope,
+        _card: &NodeId,
+    ) -> Result<WorkBoardHeaderCapture, StorageError> {
+        Err(StorageError::WorkReceiptProjectionUnsupported)
+    }
+
+    /// Cheap invalidation token for delivery queues; never a graph snapshot.
+    async fn work_metadata_revision(&self, _scope: &Scope) -> Result<i64, StorageError> {
+        Err(StorageError::WorkReceiptProjectionUnsupported)
+    }
+
+    /// Current Work state, read atomically and never interpreted at a graph pin.
+    async fn work_current_metadata(
+        &self,
+        _scope: &Scope,
+    ) -> Result<crate::WorkCurrentMetadata, StorageError> {
+        Err(StorageError::WorkReceiptProjectionUnsupported)
+    }
+
+    /// Validates all receipt targets before an atomic first-write-wins batch.
+    async fn write_work_receipt_metadata(
+        &self,
+        _scope: &Scope,
+        _rows: &[crate::WorkReceiptMetadata],
+    ) -> Result<Vec<crate::WorkReceiptMetadataWrite>, StorageError> {
+        Err(StorageError::WorkReceiptProjectionUnsupported)
+    }
+
+    /// Person-view receipts: membership and trusted recipient names are checked in the write transaction.
+    async fn write_work_viewed_receipts(
+        &self,
+        _scope: &Scope,
+        _card: &NodeId,
+        _rows: &[crate::WorkReceiptMetadata],
+        _accepted: &[String],
+    ) -> Result<Vec<crate::WorkReceiptMetadataWrite>, StorageError> {
+        Err(StorageError::WorkReceiptProjectionUnsupported)
+    }
+
+    /// Mutates only current bell state, without a graph write or snapshot change.
+    async fn mutate_work_notice_metadata(
+        &self,
+        _scope: &Scope,
+        _mutation: crate::WorkNoticeMutation,
+    ) -> Result<usize, StorageError> {
+        Err(StorageError::WorkReceiptProjectionUnsupported)
     }
 
     /// Initializes derived receipt storage only for a Work store.
@@ -3078,6 +3450,18 @@ pub trait Storage: Send + Sync {
         _routes: &[WorkAddressedRoute],
     ) -> Result<ApplyReport, StorageError> {
         Err(StorageError::WorkReceiptProjectionUnsupported)
+    }
+
+    /// Commits a Work forward CAS, addressed metadata and embedding intent atomically.
+    /// An adapter without durable admission must refuse before writing the item.
+    async fn apply_work_embedding_forward(
+        &self,
+        _cs: ChangeSet,
+        _expect: CasExpectation,
+        _routes: &[WorkAddressedRoute],
+        _declaration: &crate::WorkEmbeddingDeclarationId,
+    ) -> Result<ApplyReport, StorageError> {
+        Err(StorageError::WorkEmbeddingJobUnsupported)
     }
 
     /// Reads the addressed-metadata source generation and readiness.
@@ -3132,6 +3516,32 @@ pub trait Storage: Send + Sync {
         Box::pin(futures::StreamExt::map(self.nodes(q), |r| {
             r.map(|n| n.core.id)
         }))
+    }
+
+    /// Streams every open row of `scope` whose id starts with `prefix`, in id
+    /// order, with the same cursor-drained no-cap contract as [`Storage::nodes`].
+    ///
+    /// An id can say what its row is, and no index leads with a row's kind, so
+    /// asking by id is how a small kind is read on a large graph without paying
+    /// for the graph.
+    ///
+    /// The DEFAULT filters a whole-scope drain, so every adapter answers
+    /// truthfully by construction. An adapter that can seek the id range
+    /// overrides this; the override owes the same rows, which the shared
+    /// contract suite holds it to.
+    fn open_nodes_with_id_prefix(
+        &self,
+        scope: &Scope,
+        prefix: &str,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        let prefix = prefix.to_owned();
+        Box::pin(futures::TryStreamExt::try_filter(
+            self.nodes(NodeQuery {
+                scope: Some(scope.clone()),
+                ..NodeQuery::default()
+            }),
+            move |node| std::future::ready(node.core.id.as_str().starts_with(prefix.as_str())),
+        ))
     }
 
     /// Reads one bounded page of nodes matching `q`.
@@ -3229,7 +3639,7 @@ pub trait Storage: Send + Sync {
 }
 
 /// One terminal result from the provider-authoritative embedding guard.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum EmbeddingOutcome {
     /// Persist this exact provider-produced vector and clear a prior reject.
     Embedded(Vec<f32>),
@@ -3242,7 +3652,7 @@ pub enum EmbeddingOutcome {
 /// `expected_version_start` closes forward/ABA drift. The content fingerprint
 /// additionally catches an in-place re-apply at the same snapshot, so a vector
 /// computed from stale bytes can never be filed under a changed open row.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EmbeddingWrite {
     /// Caller-known target identity within the batch's single `scope`.
     pub node_id: NodeId,
@@ -3360,6 +3770,20 @@ pub trait VectorIndex: Send + Sync {
         scope: &Scope,
         writes: Vec<EmbeddingWrite>,
     ) -> Result<EmbeddingApplyReport, StorageError>;
+
+    /// Admits an atomic batch only if `deadline` has not passed after the
+    /// adapter acquires its actual write lock. `None` means no writes were
+    /// admitted. Once admitted, callers must await the authoritative outcome,
+    /// even if the commit finishes after the deadline.
+    async fn apply_embedding_outcomes_before(
+        &self,
+        scope: &Scope,
+        writes: Vec<EmbeddingWrite>,
+        deadline: std::time::Instant,
+    ) -> Result<Option<EmbeddingApplyReport>, StorageError> {
+        let _ = (scope, writes, deadline); // Unsupported adapters must not publish unguarded.
+        Err(StorageError::EmbeddingDeadlineUnsupported)
+    }
 }
 
 #[cfg(test)]
@@ -3732,6 +4156,23 @@ mod tests {
             store.doi_bindings("10.1/a").await,
             Err(StorageError::ExternalFactsUnsupported)
         ));
+    }
+
+    /// An adapter without the place list says so: an empty list would read as an empty
+    /// board.
+    #[tokio::test]
+    async fn the_place_list_refuses_on_an_adapter_without_it() {
+        let refused = DefaultOnlyStore
+            .work_card_places_of(
+                &Scope::Corpus,
+                &WorkCardSelection::Ids(Vec::new()),
+                Snapshot::new(1),
+            )
+            .await;
+        assert!(
+            matches!(refused, Err(StorageError::WorkBoardReadUnsupported)),
+            "{refused:?}"
+        );
     }
 
     /// A partial adapter must never silently opt into only one checkpoint leg:

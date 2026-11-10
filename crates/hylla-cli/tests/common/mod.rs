@@ -220,10 +220,19 @@ impl ServeIo {
     /// slow-but-live startup is not punished for the machine being busy.
     #[allow(dead_code)]
     pub fn recv_response(&self, child: &mut Child, ceiling: Duration) -> Value {
+        let line = self.recv_line(child, ceiling);
+        serde_json::from_str(&line)
+            .unwrap_or_else(|e| panic!("response line is not valid JSON: {line:?}: {e}"))
+    }
+
+    /// [`Self::recv_response`], as the line the child wrote, with its line end
+    /// removed: only a measure of what crossed the pipe needs the bytes.
+    #[allow(dead_code)]
+    pub fn recv_line(&self, child: &mut Child, ceiling: Duration) -> String {
         let started = Instant::now();
-        let line = loop {
+        loop {
             match self.rx.recv_timeout(LIVENESS_SLICE) {
-                Ok(line) => break line,
+                Ok(line) => return line,
                 // Reader thread ended: the child closed stdout without answering.
                 Err(RecvTimeoutError::Disconnected) => panic!(
                     "hylla serve's stdout closed without answering (exit status: {:?})\n\
@@ -238,7 +247,7 @@ impl ServeIo {
                     // as "exited without answering" is a false RED naming the
                     // wrong cause.
                     if let Ok(line) = self.rx.try_recv() {
-                        break line;
+                        return line;
                     }
                     if let Some(status) = child.try_wait().expect("poll hylla serve") {
                         panic!(
@@ -256,9 +265,7 @@ impl ServeIo {
                     );
                 }
             }
-        };
-        serde_json::from_str(&line)
-            .unwrap_or_else(|e| panic!("response line is not valid JSON: {line:?}: {e}"))
+        }
     }
 
     /// Receives within one caller-declared deadline across all response and event lines.

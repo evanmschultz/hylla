@@ -34,6 +34,66 @@ use crate::{
     scope_columns,
 };
 
+/// Process-isolated test support. Samples stay in memory until the caller has
+/// taken its final byte count; no measured stage writes diagnostic output.
+pub mod placed_move_diagnostics {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[derive(Debug)]
+    pub struct Sample {
+        pub stage: &'static str,
+        pub bytes: u64,
+        pub detail: String,
+    }
+
+    struct Capture {
+        counter: fn() -> u64,
+        samples: Vec<Sample>,
+    }
+
+    static CAPTURE: Mutex<Option<Capture>> = Mutex::new(None);
+    static ENABLED: AtomicBool = AtomicBool::new(false);
+
+    /// The counter is process-wide, so only an isolated test may enable capture.
+    pub fn begin(counter: fn() -> u64) {
+        let mut capture = CAPTURE.lock().expect("placed-move diagnostics lock");
+        assert!(capture.is_none(), "placed-move capture already active");
+        *capture = Some(Capture {
+            counter,
+            samples: Vec::new(),
+        });
+        ENABLED.store(true, Ordering::Relaxed);
+    }
+
+    /// Disabled capture takes no sample and builds no detail payload.
+    pub fn record(stage: &'static str, detail: impl FnOnce() -> String) {
+        if !ENABLED.load(Ordering::Relaxed) {
+            return;
+        }
+        let mut capture = CAPTURE.lock().expect("placed-move diagnostics lock");
+        if let Some(capture) = capture.as_mut() {
+            let bytes = (capture.counter)();
+            capture.samples.push(Sample {
+                stage,
+                bytes,
+                detail: detail(),
+            });
+        }
+    }
+
+    /// Call only after the final measured counter read, before printing samples.
+    pub fn finish() -> Vec<Sample> {
+        ENABLED.store(false, Ordering::Relaxed);
+        CAPTURE
+            .lock()
+            .expect("placed-move diagnostics lock")
+            .take()
+            .expect("placed-move capture active")
+            .samples
+    }
+}
+
 /// One structurally retired node plus the exact snapshot that closes its
 /// durable embedding window.
 ///
@@ -54,10 +114,11 @@ pub(crate) struct RetiredNodeEmbeddingWindow {
 struct BatchWriteOutcome {
     windows_closed: u64,
     retired_embedding_windows: Vec<RetiredNodeEmbeddingWindow>,
-    /// The committed-band snapshot of every node window this batch ACTUALLY
-    /// closed — the per-node fact a summary over the batch's inputs cannot
-    /// express, since a working-band sibling out-ranks a committed close.
-    committed_node_closes: Vec<Snapshot>,
+    /// The identity of every node window this batch ACTUALLY closed in the
+    /// committed band — the per-node fact a summary over the batch's inputs
+    /// cannot express, since a working-band sibling out-ranks a committed
+    /// close. The embedding sweep reads exactly these identities.
+    committed_node_closes: Vec<NodeId>,
 }
 
 /// Renders a [`ConfidenceTier`] as the string stored in the `edges.
@@ -165,41 +226,51 @@ impl SqliteStorage {
         expected_mutation_epoch: Option<u64>,
     ) -> Result<ApplyReport, SqliteError> {
         let batch_version = prevalidate_apply_batch(&cs)?;
-        self.conn
-            .with_conn(move |conn| {
-                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                let artifact = match &cs.scope {
-                    Scope::Artifact(artifact) => Some(artifact),
-                    Scope::Corpus => None,
+        self.with_header_settings(move |conn, aliases| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let artifact = match &cs.scope {
+                Scope::Artifact(artifact) => Some(artifact),
+                Scope::Corpus => None,
+            };
+            if let Some(artifact) = artifact {
+                reject_applied_checkpoint(&tx, artifact, "apply")?;
+            }
+            if let Some(expected) = expected_mutation_epoch {
+                let actual = match artifact {
+                    Some(artifact) => Some(mutation_epoch_in_transaction(&tx, artifact)?),
+                    None => None,
                 };
-                if let Some(artifact) = artifact {
-                    reject_applied_checkpoint(&tx, artifact, "apply")?;
+                if actual != Some(expected) {
+                    return Err(SqliteError::MutationEpochDrift {
+                        scope: cs.scope.clone(),
+                        expected,
+                        actual,
+                    });
                 }
-                if let Some(expected) = expected_mutation_epoch {
-                    let actual = match artifact {
-                        Some(artifact) => Some(mutation_epoch_in_transaction(&tx, artifact)?),
-                        None => None,
-                    };
-                    if actual != Some(expected) {
-                        return Err(SqliteError::MutationEpochDrift {
-                            scope: cs.scope.clone(),
-                            expected,
-                            actual,
-                        });
-                    }
-                }
-                if landing == Landing::AboveHighWater {
-                    let (scope_kind, artifact_id, branch) = scope_columns(&cs.scope);
-                    reject_stale_landing(&tx, scope_kind, artifact_id, branch, &cs)?;
-                }
-                let report = write_prevalidated_batch(&tx, &cs, batch_version)?;
-                if let Some(artifact) = artifact {
-                    bump_mutation_epoch(&tx, artifact)?;
-                }
-                tx.commit()?;
-                Ok(report)
-            })
-            .await
+            }
+            if landing == Landing::AboveHighWater {
+                let (scope_kind, artifact_id, branch) = scope_columns(&cs.scope);
+                reject_stale_landing(&tx, scope_kind, artifact_id, branch, &cs)?;
+            }
+            let publication = crate::work_board_header_graph::begin_publication(
+                &tx,
+                &cs.scope,
+                aliases.as_ref(),
+            )?;
+            let report = write_prevalidated_batch_with_aliases(
+                &tx,
+                &cs,
+                batch_version,
+                aliases.as_ref(),
+                publication,
+            )?;
+            if let Some(artifact) = artifact {
+                bump_mutation_epoch(&tx, artifact)?;
+            }
+            tx.commit()?;
+            Ok(report)
+        })
+        .await
     }
 
     /// The shared compare-and-set write: applies `cs` only when the selected
@@ -525,7 +596,7 @@ impl SqliteStorage {
 
         let mut report = ApplyReport::default();
         let mut versions = versioned.iter();
-        let mut swept_corpus = false;
+        let mut corpus_closes: Vec<NodeId> = Vec::new();
 
         if let Some(corpus) = &write.corpus {
             let batch_version = *versions.next().expect("one version per batch");
@@ -535,7 +606,7 @@ impl SqliteStorage {
             report.nodes_written += attempt.nodes.len() as u64;
             report.edges_written += attempt.edges.len() as u64;
             report.windows_closed += outcome.windows_closed;
-            swept_corpus = !outcome.committed_node_closes.is_empty();
+            corpus_closes = outcome.committed_node_closes;
         }
 
         for batch in &write.memberships {
@@ -562,9 +633,7 @@ impl SqliteStorage {
         // had any member at all.
         gate_retirements_have_no_members(&tx, &write.retirements)?;
 
-        if swept_corpus {
-            crate::vector::sweep_orphan_embedding_windows(&tx, "corpus", "", "")?;
-        }
+        crate::vector::sweep_orphan_embedding_windows(&tx, "corpus", "", "", &corpus_closes)?;
         for batch in &write.memberships {
             if let Scope::Artifact(artifact) = &batch.scope {
                 bump_mutation_epoch(&tx, artifact)?;
@@ -603,7 +672,37 @@ impl SqliteStorage {
             None,
             Landing::AboveHighWater,
             None,
-            Some(routes.to_vec()),
+            Some(WorkAddressedPublication {
+                routes: routes.to_vec(),
+                embedding_declaration: None,
+            }),
+        )
+        .await
+    }
+
+    pub async fn apply_work_embedding_forward(
+        &self,
+        cs: ChangeSet,
+        expect: CasExpectation,
+        routes: &[hylla_storage::WorkAddressedRoute],
+        declaration: &hylla_storage::WorkEmbeddingDeclarationId,
+    ) -> Result<ApplyReport, SqliteError> {
+        if !self
+            .work_projection_schema
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err(SqliteError::WorkEmbeddingJobSchemaRequired);
+        }
+        self.apply_cas_with_summary_vector(
+            cs,
+            expect,
+            None,
+            Landing::AboveHighWater,
+            None,
+            Some(WorkAddressedPublication {
+                routes: routes.to_vec(),
+                embedding_declaration: Some(declaration.clone()),
+            }),
         )
         .await
     }
@@ -615,7 +714,7 @@ impl SqliteStorage {
         summary_vector: Option<EmbeddingWrite>,
         landing: Landing,
         receipt_routes: Option<Vec<hylla_storage::WorkReceiptRoute>>,
-        addressed_routes: Option<Vec<hylla_storage::WorkAddressedRoute>>,
+        addressed_publication: Option<WorkAddressedPublication>,
     ) -> Result<ApplyReport, SqliteError> {
         let expect = expect.with_strict_summary_gate();
         let batch_version = validate_batch(&cs)?;
@@ -842,22 +941,27 @@ impl SqliteStorage {
         // Every step of an attempt, BEGIN and COMMIT included, is inside the
         // retry: a lock failure anywhere leaves the attempt's outcome unknown.
         let this = self.clone();
-        self.conn
-            .with_conn(move |conn| {
-                this.apply_cas_attempt(
-                    conn,
-                    &cs,
-                    &expect,
-                    batch_version,
-                    CasAttemptOptions {
-                        summary_vector: summary_vector.as_ref(),
-                        landing,
-                        receipt_routes: receipt_routes.as_deref(),
-                        addressed_routes: addressed_routes.as_deref(),
-                    },
-                )
-            })
-            .await
+        self.with_header_settings(move |conn, aliases| {
+            this.apply_cas_attempt(
+                conn,
+                &cs,
+                &expect,
+                batch_version,
+                CasAttemptOptions {
+                    summary_vector: summary_vector.as_ref(),
+                    landing,
+                    receipt_routes: receipt_routes.as_deref(),
+                    addressed_routes: addressed_publication
+                        .as_ref()
+                        .map(|publication| publication.routes.as_slice()),
+                    embedding_declaration: addressed_publication
+                        .as_ref()
+                        .and_then(|publication| publication.embedding_declaration.as_ref()),
+                    header_aliases: aliases.as_ref(),
+                },
+            )
+        })
+        .await
     }
 
     fn publish_summary_replacement(
@@ -1000,6 +1104,8 @@ impl SqliteStorage {
             landing,
             receipt_routes,
             addressed_routes,
+            header_aliases,
+            embedding_declaration,
         } = options;
         let (scope_kind, artifact_id, branch) = scope_columns(&cs.scope);
         let artifact = match &cs.scope {
@@ -1074,6 +1180,8 @@ impl SqliteStorage {
             }
         }
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let publication =
+            crate::work_board_header_graph::begin_publication(&tx, &cs.scope, header_aliases)?;
         let addressed_projection_ready = addressed_routes.is_some()
             && crate::work_receipts::addressed_state(&tx, scope_kind, artifact_id, branch)?.ready;
         let receipt_projection_ready = receipt_routes.is_some()
@@ -1228,12 +1336,19 @@ impl SqliteStorage {
                     Some(mint.node.version.version_start),
                     true,
                 )?;
-                if !mint_outcome.committed_node_closes.is_empty() {
-                    crate::vector::sweep_orphan_embedding_windows(&tx, "corpus", "", "")?;
-                }
+                // The gates admit only an open mint at its own start, so this list
+                // is empty today and the sweep reads nothing. Kept so a change
+                // that lets this leg close a node window still retires its vector.
+                crate::vector::sweep_orphan_embedding_windows(
+                    &tx,
+                    "corpus",
+                    "",
+                    "",
+                    &mint_outcome.committed_node_closes,
+                )?;
             }
 
-            let write_outcome = write_batch(
+            let write_outcome = write_batch_with_aliases(
                 &tx,
                 &cs_attempt,
                 scope_kind,
@@ -1241,6 +1356,8 @@ impl SqliteStorage {
                 branch,
                 batch_version,
                 true,
+                header_aliases,
+                publication,
             )?;
 
             // After the batch, never before: its own closes are what clear the
@@ -1291,17 +1408,16 @@ impl SqliteStorage {
             // over what it was HANDED: a Structural batch may legitimately mix a
             // committed close with a working-band mint, and any aggregate over
             // the input ranks the working sibling highest, hiding the close.
-            // Whether to sweep is all this decides — each orphan's ENDPOINT is
-            // its own node's close, read by the sweep itself, because one batch
-            // may close many identities at many snapshots.
-            if !write_outcome.committed_node_closes.is_empty() {
-                crate::vector::sweep_orphan_embedding_windows(
-                    &tx,
-                    scope_kind,
-                    artifact_id,
-                    branch,
-                )?;
-            }
+            // Which identities to sweep is all this decides — each orphan's
+            // ENDPOINT is its own node's close, read by the sweep itself, because
+            // one batch may close many identities at many snapshots.
+            crate::vector::sweep_orphan_embedding_windows(
+                &tx,
+                scope_kind,
+                artifact_id,
+                branch,
+                &write_outcome.committed_node_closes,
+            )?;
 
             let mut report = ApplyReport::for_changeset(&cs_attempt);
             report.windows_closed = write_outcome.windows_closed;
@@ -1332,7 +1448,34 @@ impl SqliteStorage {
             }
             report
         };
+        if scope_kind == "artifact"
+            && artifact_id == "hylla.work"
+            && self
+                .work_projection_schema
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
+            let closed_ids = cs_attempt
+                .nodes
+                .iter()
+                .filter(|row| row.version.version_end.is_some())
+                .map(|row| row.core.id.clone())
+                .collect::<Vec<_>>();
+            crate::work_metadata::prune_closed_targets(
+                &tx,
+                scope_kind,
+                artifact_id,
+                branch,
+                &closed_ids,
+            )?;
+        }
+        placed_move_diagnostics::record("sqlite.cas.before_commit", String::new);
+        if let Some(declaration) = embedding_declaration {
+            let artifact =
+                artifact.ok_or(hylla_storage::WorkEmbeddingJobError::AdmissionMismatch)?;
+            crate::work_embedding_jobs::admit_in_transaction(&tx, artifact, declaration)?;
+        }
         tx.commit()?;
+        placed_move_diagnostics::record("sqlite.cas.after_commit", String::new);
         self.cas_commits
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(report)
@@ -2426,21 +2569,46 @@ pub(crate) fn prevalidate_apply_batch_at(
 /// Writes a batch already accepted by [`prevalidate_apply_batch`] into the
 /// caller-owned transaction and returns the exact ordinary-apply report.
 ///
-/// This is deliberately the same [`write_batch`] body ordinary `apply` uses;
-/// the ingest checkpoint composes it with vector writes and journal insertion
-/// before committing.
+/// This is deliberately the same [`write_batch`] body ordinary `apply` uses.
+/// Only tests write a bare prevalidated batch: production ingest goes through
+/// [`write_candidate_batch`], which carries the candidate's guards.
+#[cfg(test)]
 pub(crate) fn write_prevalidated_batch(
     tx: &Connection,
     cs: &ChangeSet,
     batch_version: Option<Snapshot>,
 ) -> Result<ApplyReport, SqliteError> {
-    write_candidate_batch(tx, cs, batch_version, &[], &[])
+    write_prevalidated_batch_with_aliases(tx, cs, batch_version, None, None)
 }
 
+fn write_prevalidated_batch_with_aliases(
+    tx: &Connection,
+    cs: &ChangeSet,
+    batch_version: Option<Snapshot>,
+    aliases: Option<&crate::board_header_settings::Aliases>,
+    publication: Option<i64>,
+) -> Result<ApplyReport, SqliteError> {
+    write_prevalidated_guarded(tx, cs, batch_version, aliases, publication, &[], &[])
+}
+
+/// An ingest candidate never carries board header aliases: those belong to
+/// the work graph's own writes.
 pub(crate) fn write_candidate_batch(
     tx: &Connection,
     cs: &ChangeSet,
     batch_version: Option<Snapshot>,
+    retained: &[hylla_storage::RetainedCandidateNode],
+    authoritative: &[hylla_storage::CandidateGenerationGuard],
+) -> Result<ApplyReport, SqliteError> {
+    write_prevalidated_guarded(tx, cs, batch_version, None, None, retained, authoritative)
+}
+
+fn write_prevalidated_guarded(
+    tx: &Connection,
+    cs: &ChangeSet,
+    batch_version: Option<Snapshot>,
+    aliases: Option<&crate::board_header_settings::Aliases>,
+    publication: Option<i64>,
     retained: &[hylla_storage::RetainedCandidateNode],
     authoritative: &[hylla_storage::CandidateGenerationGuard],
 ) -> Result<ApplyReport, SqliteError> {
@@ -2465,6 +2633,8 @@ pub(crate) fn write_candidate_batch(
         branch,
         batch_version,
         true,
+        aliases,
+        publication,
         retained,
         authoritative,
     )?;
@@ -2477,12 +2647,17 @@ pub(crate) fn write_candidate_batch(
     )?;
     // Retirement is an invariant of this transaction, not of the eviction
     // route: any other way a node window closes here would otherwise leave the
-    // embedding row open, and `top_k` filters the EMBEDDING window. Gated on
-    // what this batch actually CLOSED; the endpoint is per node and belongs to
-    // the sweep, so the batch version stays out of the retirement decision.
-    if !outcome.committed_node_closes.is_empty() {
-        crate::vector::sweep_orphan_embedding_windows(tx, scope_kind, artifact_id, branch)?;
-    }
+    // embedding row open, and `top_k` filters the EMBEDDING window. Reads only
+    // the identities this batch actually CLOSED; the endpoint is per node and
+    // belongs to the sweep, so the batch version stays out of the retirement
+    // decision.
+    crate::vector::sweep_orphan_embedding_windows(
+        tx,
+        scope_kind,
+        artifact_id,
+        branch,
+        &outcome.committed_node_closes,
+    )?;
     let mut report = ApplyReport::for_changeset(cs);
     report.edges_written -= preserved_edges;
     report.windows_closed = outcome.windows_closed;
@@ -2513,6 +2688,31 @@ fn write_batch(
     batch_version: Option<Snapshot>,
     enforce_non_overlap: bool,
 ) -> Result<BatchWriteOutcome, SqliteError> {
+    write_batch_with_aliases(
+        tx,
+        cs,
+        scope_kind,
+        artifact_id,
+        branch,
+        batch_version,
+        enforce_non_overlap,
+        None,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_batch_with_aliases(
+    tx: &Connection,
+    cs: &ChangeSet,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+    batch_version: Option<Snapshot>,
+    enforce_non_overlap: bool,
+    aliases: Option<&crate::board_header_settings::Aliases>,
+    publication: Option<i64>,
+) -> Result<BatchWriteOutcome, SqliteError> {
     write_batch_guarded(
         tx,
         cs,
@@ -2521,6 +2721,8 @@ fn write_batch(
         branch,
         batch_version,
         enforce_non_overlap,
+        aliases,
+        publication,
         &[],
         &[],
     )
@@ -2535,9 +2737,57 @@ fn write_batch_guarded(
     branch: &str,
     batch_version: Option<Snapshot>,
     enforce_non_overlap: bool,
+    aliases: Option<&crate::board_header_settings::Aliases>,
+    publication: Option<i64>,
     retained: &[hylla_storage::RetainedCandidateNode],
     authoritative: &[hylla_storage::CandidateGenerationGuard],
 ) -> Result<BatchWriteOutcome, SqliteError> {
+    let headers = enforce_non_overlap && crate::work_board_header_graph::installed(tx, &cs.scope)?;
+    if scope_kind == "artifact"
+        && artifact_id == "hylla.work"
+        && branch == "main"
+        && aliases.is_none()
+    {
+        for node in &cs.nodes {
+            if matches!(
+                node.core.kind.as_str(),
+                "work.card" | "work.comment" | "work.question" | "work.answer"
+            ) {
+                let raw: Option<String> = node.core.content.clone();
+                if let Some(raw) = raw {
+                    let payload: serde_json::Value = serde_json::from_str(&raw)?;
+                    if payload
+                        .get("to")
+                        .and_then(serde_json::Value::as_array)
+                        .is_some_and(|to| !to.is_empty())
+                    {
+                        return Err(SqliteError::BoardHeaderFenceRequired);
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(test)]
+    let header_started = std::time::Instant::now();
+    let header_seeds = if headers {
+        crate::work_board_header_graph::batch_seeds(tx, cs)?
+    } else {
+        BTreeSet::new()
+    };
+    let header_roots = if headers {
+        crate::work_board_header_graph::roots(tx, &cs.scope, &header_seeds)?
+    } else {
+        BTreeSet::new()
+    };
+    #[cfg(test)]
+    if header_seeds.len() > 1_000 {
+        eprintln!(
+            "header write before seeds={} roots={} elapsed={:?}",
+            header_seeds.len(),
+            header_roots.len(),
+            header_started.elapsed()
+        );
+    }
     let mut outcome = BatchWriteOutcome::default();
     let geometry_owners =
         crate::placement::open_geometry_owners(tx, scope_kind, artifact_id, branch)?;
@@ -2564,8 +2814,8 @@ fn write_batch_guarded(
             eviction
                 .retired_embedding_windows
                 .iter()
-                .map(|retired| retired.close_at)
-                .filter(|close_at| !is_gdd_working_band(*close_at)),
+                .filter(|retired| !is_gdd_working_band(retired.close_at))
+                .map(|retired| retired.node_id.clone()),
         );
         outcome
             .retired_embedding_windows
@@ -2600,12 +2850,20 @@ fn write_batch_guarded(
                 .version_end
                 .unwrap_or(node.version.version_start);
             if !is_gdd_working_band(close_at) {
-                outcome.committed_node_closes.push(close_at);
+                outcome.committed_node_closes.push(node.core.id.clone());
             }
         }
     }
     crate::placement::close_newly_retired_geometry(tx, artifact_id, branch, &geometry_owners)?;
-    for edge in &cs.edges {
+    // The same holds for a scope holding no edge row. Such a scope has no
+    // unchanged edge for an authoritative source to keep, so every edge is fresh.
+    let probed_edges: &[Edge] = if probes.edges {
+        &cs.edges
+    } else {
+        insert_fresh_edges(tx, scope_kind, artifact_id, branch, &cs.edges)?;
+        &[]
+    };
+    for edge in probed_edges {
         let authoritative_source = authoritative.iter().any(|guard| guard.node_id == edge.from);
         let endpoint_replaced = cs
             .nodes
@@ -2628,6 +2886,25 @@ fn write_batch_guarded(
         )?;
     }
 
+    if headers {
+        let ids: Vec<_> = header_seeds.iter().cloned().collect();
+        let receipt_changed = crate::work_metadata::prune_closed_targets_changed(
+            tx,
+            scope_kind,
+            artifact_id,
+            branch,
+            &ids,
+        )?;
+        crate::work_board_header_graph::finish(
+            tx,
+            &cs.scope,
+            header_roots,
+            &header_seeds,
+            receipt_changed,
+            aliases,
+            publication,
+        )?;
+    }
     Ok(outcome)
 }
 
@@ -2677,10 +2954,12 @@ impl ProbePlan {
     }
 }
 
-/// Distinct statement texts this module prepares through the connection's
-/// statement cache. The cache is sized to hold every one at once, so a large
-/// batch never re-prepares a statement the cache evicted between rows.
-pub(crate) const APPLY_STATEMENTS: usize = 28;
+/// Distinct statement texts a write prepares through the connection's
+/// statement cache: this module's, plus the embedding sweep's two
+/// per-identity reads (`crate::vector`). The cache is sized to hold every one
+/// at once, so a large batch never re-prepares a statement the cache evicted
+/// between rows.
+pub(crate) const APPLY_STATEMENTS: usize = 31;
 
 /// Closes the version windows an eviction retires (AF7(a)/(b)/(e), WG1): the
 /// still-open NODE windows under each evicted `file_path` AND the incident EDGE
@@ -3259,6 +3538,13 @@ fn close_incident_edges(tx: &Connection, ctx: IncidentCloseCtx<'_>) -> Result<u6
     Ok(windows_closed)
 }
 
+/// The open-row read [`graft_open_carryforward`] makes for every intent but
+/// `EnrichmentSubmit`, once per batch node.
+pub(crate) const GRAFT_CARRYFORWARD_SQL: &str =
+    "SELECT enrichment_json, veracity, embedding_rejected, structural_only FROM nodes
+                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
+                   AND version_end IS NULL";
+
 /// For every intent except [`CasIntent::EnrichmentSubmit`], replaces every batch
 /// node's `enrichment` (and, under [`CasIntent::Structural`], its `veracity`)
 /// with its identity's CURRENTLY open-row values, read inside the caller's
@@ -3356,11 +3642,7 @@ fn graft_open_carryforward(
         return Ok(());
     }
 
-    let mut stmt = tx.prepare_cached(
-        "SELECT enrichment_json, veracity, embedding_rejected, structural_only FROM nodes
-                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-                   AND version_end IS NULL",
-    )?;
+    let mut stmt = tx.prepare_cached(GRAFT_CARRYFORWARD_SQL)?;
     for node in nodes {
         // The nodes whose caller-supplied veracity is authoritative under
         // VeracityWrite: EVERY id keyed in the anchor map (the gated root AND
@@ -4323,11 +4605,18 @@ fn reject_dangling_edges<'a>(
     Ok(())
 }
 
+struct WorkAddressedPublication {
+    routes: Vec<hylla_storage::WorkAddressedRoute>,
+    embedding_declaration: Option<hylla_storage::WorkEmbeddingDeclarationId>,
+}
+
 struct CasAttemptOptions<'a> {
     summary_vector: Option<&'a EmbeddingWrite>,
     landing: Landing,
     receipt_routes: Option<&'a [hylla_storage::WorkReceiptRoute]>,
     addressed_routes: Option<&'a [hylla_storage::WorkAddressedRoute]>,
+    header_aliases: Option<&'a crate::board_header_settings::Aliases>,
+    embedding_declaration: Option<&'a hylla_storage::WorkEmbeddingDeclarationId>,
 }
 
 /// Where a CAS batch may land relative to what its scope already recorded.
@@ -4878,6 +5167,19 @@ impl OpenCasRow {
     }
 }
 
+/// The open-row read every [`open_cas_row`] anchor check makes.
+///
+/// Every raw-text column the anchors cover casts to BLOB so they see the bytes
+/// that were written: `kind`, `name` (a tier-2 node's is its whole source
+/// expression) and `content` may each legally contain U+0000 (`crate::text`).
+pub(crate) const OPEN_CAS_ROW_SQL: &str = "SELECT version_start, locator_json,
+                    CAST(kind AS BLOB) AS kind,
+                    CAST(name AS BLOB) AS name,
+                    CAST(CASE WHEN content_source_version IS NULL THEN content ELSE (SELECT source.content FROM nodes source WHERE source.scope_kind=nodes.scope_kind AND source.artifact_id=nodes.artifact_id AND source.branch=nodes.branch AND source.node_id=nodes.node_id AND source.version_start=nodes.content_source_version) END AS BLOB) AS content, enrichment_json
+             FROM nodes
+             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
+               AND version_end IS NULL";
+
 /// Reads the SINGLE currently-open row for `node_id` inside the caller's
 /// `IMMEDIATE` transaction — the shared read every [`cas_gate`] anchor check is
 /// grounded in. A missing open row (evicted / never ingested) OR a duplicated
@@ -4894,19 +5196,7 @@ fn open_cas_row(
     branch: &str,
     node_id: &NodeId,
 ) -> Result<OpenCasRow, SqliteError> {
-    let mut stmt = tx.prepare_cached(
-        // Every raw-text column the anchors cover casts to BLOB so they see
-        // the bytes that were written: `kind`, `name` (a tier-2 node's is its
-        // whole source expression) and `content` may each legally contain
-        // U+0000 (`crate::text`).
-        "SELECT version_start, locator_json,
-                    CAST(kind AS BLOB) AS kind,
-                    CAST(name AS BLOB) AS name,
-                    CAST(CASE WHEN content_source_version IS NULL THEN content ELSE (SELECT source.content FROM nodes source WHERE source.scope_kind=nodes.scope_kind AND source.artifact_id=nodes.artifact_id AND source.branch=nodes.branch AND source.node_id=nodes.node_id AND source.version_start=nodes.content_source_version) END AS BLOB) AS content, enrichment_json
-             FROM nodes
-             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-               AND version_end IS NULL",
-    )?;
+    let mut stmt = tx.prepare_cached(OPEN_CAS_ROW_SQL)?;
     let mut rows = stmt.query((scope_kind, artifact_id, branch, node_id.as_str()))?;
 
     let Some(row) = rows.next()? else {
@@ -4951,6 +5241,16 @@ fn describe_window(start: i64, end: Option<i64>) -> String {
     )
 }
 
+/// The closed-history read [`reject_closed_window_overlap`] makes.
+pub(crate) const CLOSED_WINDOW_OVERLAP_SQL: &str = "SELECT version_start, version_end FROM nodes
+             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
+               AND version_end IS NOT NULL
+               AND version_start <> ?5
+               AND ?5 < version_end
+               AND (?6 IS NULL OR version_start < ?6)
+             ORDER BY version_start
+             LIMIT 1";
+
 /// Refuses an incoming node window that INTERSECTS an already-CLOSED window of
 /// the same identity.
 ///
@@ -4978,16 +5278,7 @@ fn reject_closed_window_overlap(
     new_start: i64,
     new_end: Option<i64>,
 ) -> Result<(), SqliteError> {
-    let mut stmt = tx.prepare_cached(
-        "SELECT version_start, version_end FROM nodes
-             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-               AND version_end IS NOT NULL
-               AND version_start <> ?5
-               AND ?5 < version_end
-               AND (?6 IS NULL OR version_start < ?6)
-             ORDER BY version_start
-             LIMIT 1",
-    )?;
+    let mut stmt = tx.prepare_cached(CLOSED_WINDOW_OVERLAP_SQL)?;
     let mut rows = stmt.query((
         scope_kind,
         artifact_id,
@@ -5057,7 +5348,7 @@ const EDGE_UPSERT_SQL: &str = "INSERT INTO edges
             span_end = excluded.span_end";
 
 /// The open-window read every node row of a scope holding rows makes first.
-const OPEN_NODE_WINDOW_SQL: &str = "SELECT version_start FROM nodes
+pub(crate) const OPEN_NODE_WINDOW_SQL: &str = "SELECT version_start FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                AND version_end IS NULL";
 
@@ -5421,34 +5712,113 @@ fn apply_edge(
         0
     };
 
-    let version_end = edge.version.version_end.map(Snapshot::value);
-    // Durable external-fact weight (DL-33 OQ2). The field exists NOW so the
-    // column + wire shape are fixed, but production code leaves it `None`
-    // (stored SQL NULL) until EG1 — round-tripped faithfully regardless.
-    let veracity = edge.veracity.map(f64::from);
-    let (span_ordinal, span_start, span_end) = span_columns(edge)?;
-
     tx.prepare_cached(EDGE_UPSERT_SQL)?
-        .execute(rusqlite::params![
+        .execute(rusqlite::params_from_iter(edge_row(
             scope_kind,
             artifact_id,
             branch,
-            from_id,
-            to_id,
-            edge_family,
-            relation_kind,
-            edge.algo_provenance.as_str(),
-            f64::from(edge.confidence),
-            confidence_tier_str(edge.confidence_tier),
-            veracity,
-            new_start,
-            version_end,
-            span_ordinal,
-            span_start,
-            span_end,
-        ])?;
+            edge,
+        )?))?;
 
     Ok(closed)
+}
+
+/// Rows per statement when a scope that holds no edge row is written. The
+/// statement binds every column of every row, so this times the column count
+/// stays inside SQLite's bound-parameter limit, as [`FRESH_NODE_ROWS`] does.
+const FRESH_EDGE_ROWS: usize = 500;
+
+/// The columns of one edge row, as [`EDGE_UPSERT_SQL`] binds them.
+const EDGE_COLUMNS: usize = 16;
+
+/// The edge row write for `rows` rows in one statement: the same columns and
+/// the same conflict rule as [`EDGE_UPSERT_SQL`], whose text it is built from.
+fn edge_upsert_rows_sql(rows: usize) -> String {
+    let (head, rest) = EDGE_UPSERT_SQL
+        .split_once("VALUES (")
+        .expect("the edge write names its values");
+    let (_, conflict) = rest
+        .split_once(')')
+        .expect("the edge write closes its values");
+    let row = format!("({})", vec!["?"; EDGE_COLUMNS].join(", "));
+    format!("{head}VALUES {}{conflict}", vec![row; rows].join(", "))
+}
+
+/// Writes every edge of a scope that holds no edge row, [`FRESH_EDGE_ROWS`]
+/// to a statement.
+///
+/// One statement per edge makes a large fresh batch pay statement overhead
+/// once per edge. SQLite runs a multi-row `INSERT` row by row, in `VALUES`
+/// order: rowids, the `ON CONFLICT` rule (a later row meeting an earlier one
+/// of the same statement takes the `DO UPDATE`) and every row trigger behave
+/// as in the row-by-row write. With no edge row in the scope, the row-by-row
+/// write closes no window either, so the batch's close count is unchanged.
+fn insert_fresh_edges(
+    tx: &Connection,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+    edges: &[Edge],
+) -> Result<(), SqliteError> {
+    for chunk in edges.chunks(FRESH_EDGE_ROWS) {
+        let mut values = Vec::with_capacity(chunk.len() * EDGE_COLUMNS);
+        for edge in chunk {
+            values.extend(edge_row(scope_kind, artifact_id, branch, edge)?);
+        }
+        let params = rusqlite::params_from_iter(values);
+        if chunk.len() == FRESH_EDGE_ROWS {
+            tx.prepare_cached(&FULL_FRESH_EDGE_SQL)?.execute(params)?;
+        } else {
+            // The last chunk's length differs batch to batch, so it is never
+            // kept in the cache, where it would evict a statement in use.
+            tx.prepare(&edge_upsert_rows_sql(chunk.len()))?
+                .execute(params)?;
+        }
+    }
+    Ok(())
+}
+
+/// [`edge_upsert_rows_sql`] for a full chunk, built once.
+static FULL_FRESH_EDGE_SQL: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| edge_upsert_rows_sql(FRESH_EDGE_ROWS));
+
+/// One edge's row, in [`EDGE_UPSERT_SQL`]'s column order. Both the row-by-row
+/// and the many-row write bind this, so the two cannot store different values.
+fn edge_row(
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+    edge: &Edge,
+) -> Result<[rusqlite::types::Value; EDGE_COLUMNS], SqliteError> {
+    use rusqlite::types::Value;
+    let text = |s: &str| Value::Text(s.to_owned());
+    let opt_int = |i: Option<i64>| i.map_or(Value::Null, Value::Integer);
+
+    // Empty-string sentinel for `relation_kind = None`; see [`apply_edge`].
+    let relation_kind = edge.relation_kind.as_deref().unwrap_or("");
+    // Durable external-fact weight (DL-33 OQ2). `None` stores SQL NULL, so an
+    // edge with no weight never reads back as one weighted zero.
+    let veracity = edge.veracity.map(f64::from);
+    let (span_ordinal, span_start, span_end) = span_columns(edge)?;
+
+    Ok([
+        text(scope_kind),
+        text(artifact_id),
+        text(branch),
+        text(edge.from.as_str()),
+        text(edge.to.as_str()),
+        text(edge.edge_family.as_str()),
+        text(relation_kind),
+        text(edge.algo_provenance.as_str()),
+        Value::Real(f64::from(edge.confidence)),
+        text(confidence_tier_str(edge.confidence_tier)),
+        veracity.map_or(Value::Null, Value::Real),
+        Value::Integer(edge.version.version_start.value()),
+        opt_int(edge.version.version_end.map(Snapshot::value)),
+        opt_int(span_ordinal),
+        opt_int(span_start),
+        opt_int(span_end),
+    ])
 }
 
 /// Looks up the single open row (if any) for a node identity and, when the
@@ -5752,6 +6122,87 @@ mod tests {
         assert_eq!(
             end, None,
             "a mint closing no node must not sweep unrelated corpus history"
+        );
+    }
+
+    /// The refine route's corpus batch closes a concept's node window (a
+    /// prune), and the same write closes the concept's open vector at that
+    /// close. Nothing else on this route retires a corpus vector, so the
+    /// batch's own closed ids are the only thing that can.
+    #[tokio::test]
+    async fn a_refine_prune_closes_the_concept_vector_in_the_same_write() {
+        use hylla_storage::traits::ConceptMutationAnchor;
+
+        let storage = vector_store().await;
+        let live = Snapshot::committed(1).expect("c1");
+        let close_at = Snapshot::committed(2).expect("c2");
+        let concept = race_concept(live);
+        let concept_id = concept.core.id.clone();
+        storage
+            .apply(ChangeSet {
+                scope: Scope::Corpus,
+                evict_file_paths: Vec::new(),
+                nodes: vec![concept.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("seed the live concept");
+        let stored_id = concept_id.clone();
+        storage
+            .conn
+            .with_conn(move |conn| {
+                conn.execute(
+                    "INSERT INTO node_embeddings (scope_kind,artifact_id,branch,node_id,facet,embedding,version_start) VALUES ('corpus','','',?,'content',zeroblob(32),?)",
+                    (stored_id.as_str(), live.value()),
+                )?;
+                Ok(())
+            })
+            .await
+            .expect("the concept's open vector");
+
+        let mut retired = concept;
+        retired.version = SnapshotWindow::open(live)
+            .close(close_at)
+            .expect("close concept");
+        storage
+            .apply_concept_refine(ConceptRefineWrite {
+                corpus: Some(ChangeSet {
+                    scope: Scope::Corpus,
+                    evict_file_paths: Vec::new(),
+                    nodes: vec![retired],
+                    edges: Vec::new(),
+                }),
+                memberships: Vec::new(),
+                anchors: BTreeMap::from([(
+                    concept_id.clone(),
+                    ConceptMutationAnchor {
+                        expected_version_start: live,
+                        expected_aliases: BTreeSet::new(),
+                    },
+                )]),
+                retirements: BTreeSet::from([concept_id.clone()]),
+                gated: concept_id.clone(),
+            })
+            .await
+            .expect("the prune lands");
+
+        let read_id = concept_id.clone();
+        let end: Option<i64> = storage
+            .conn
+            .with_read(move |conn| {
+                conn.query_row(
+                    "SELECT version_end FROM node_embeddings WHERE scope_kind='corpus' AND node_id=?",
+                    [read_id.as_str()],
+                    |row| row.get(0),
+                )
+                .map_err(SqliteError::from)
+            })
+            .await
+            .expect("embedding window");
+        assert_eq!(
+            end,
+            Some(close_at.value()),
+            "the write that closed the concept closed its vector at the same close"
         );
     }
 
@@ -6078,10 +6529,10 @@ mod tests {
     }
 
     /// Every row of a batch runs on a statement the connection caches: a fresh
-    /// scope's nodes on the full-chunk statement, and on a scope holding rows
+    /// scope's nodes and edges on their full-chunk statements, and on a scope holding rows
     /// each node's open-window read and write, and every edge write. Each node
-    /// written also fires its two insert triggers, keyword index and snapshot
-    /// time, which SQLite counts as runs of the statement that fired them.
+    /// written also enters the keyword-index, snapshot-time and run-selection
+    /// insert triggers, which SQLite counts even when a WHEN predicate is false.
     #[tokio::test]
     async fn every_row_of_a_batch_runs_on_one_cached_statement() {
         const ROWS: usize = 2 * FRESH_NODE_ROWS + 3;
@@ -6096,13 +6547,23 @@ mod tests {
             .expect("fresh scope at v1");
         assert_eq!(
             cached_runs(&storage, &FULL_FRESH_NODE_SQL).await,
-            2 + 4 * chunk,
-            "two full chunks, each row firing its two triggers"
+            2 + 6 * chunk,
+            "two full chunks, each row entering three insert trigger programs"
         );
         assert_eq!(
             cached_runs(&storage, NODE_UPSERT_SQL).await,
             0,
             "a fresh scope takes no row-by-row write"
+        );
+        assert_eq!(
+            cached_runs(&storage, &FULL_FRESH_EDGE_SQL).await,
+            2 + 2 * chunk,
+            "two full edge chunks, each row firing its snapshot-time trigger"
+        );
+        assert_eq!(
+            cached_runs(&storage, EDGE_UPSERT_SQL).await,
+            0,
+            "a fresh scope takes no row-by-row edge write"
         );
 
         let again = storage
@@ -6114,9 +6575,9 @@ mod tests {
             2 * ROWS as u64,
             "every v1 window closed"
         );
-        // Each node upsert also fires the keyword-index and snapshot-time
-        // triggers, and each edge upsert the snapshot-time one.
-        assert_eq!(cached_runs(&storage, NODE_UPSERT_SQL).await, 3 * rows);
+        // Run-selection trigger entries count even when their WHEN is false;
+        // they do not indicate another prepare or revision write.
+        assert_eq!(cached_runs(&storage, NODE_UPSERT_SQL).await, 4 * rows);
         assert_eq!(cached_runs(&storage, EDGE_UPSERT_SQL).await, 4 * rows);
         assert_eq!(
             cached_runs(&storage, OPEN_NODE_WINDOW_SQL).await,
@@ -6417,6 +6878,181 @@ mod tests {
             )
             .await
             .expect("the index matches the rows it covers");
+    }
+
+    /// Every stored edge row, every column but its uuid, in the order the rows
+    /// were written, then each scope's receipt-projection generation, which a
+    /// row trigger bumps once per `receipt_of` edge, then every snapshot row
+    /// but its time and uuid, which the snapshot-time trigger writes.
+    async fn stored_edge_rows(storage: &SqliteStorage) -> Vec<Vec<rusqlite::types::Value>> {
+        let mut names = storage
+            .conn
+            .query(
+                "SELECT group_concat(name, ', ') FROM pragma_table_info('edges') \
+                 WHERE name <> 'uuid'",
+                (),
+            )
+            .await
+            .expect("column names");
+        let columns: String = names
+            .next()
+            .await
+            .expect("names row")
+            .expect("one row")
+            .get(0)
+            .expect("names");
+        let mut stored = Vec::new();
+        for read in [
+            format!("SELECT rowid, {columns} FROM edges ORDER BY rowid"),
+            "SELECT scope_kind, artifact_id, branch, generation \
+             FROM work_receipt_projection_state ORDER BY scope_kind, artifact_id, branch"
+                .to_owned(),
+            "SELECT scope_kind, artifact_id, branch, snapshot, backfilled \
+             FROM snapshots ORDER BY scope_kind, artifact_id, branch, snapshot"
+                .to_owned(),
+        ] {
+            let mut rows = storage.conn.query(&read, ()).await.expect("edge rows");
+            let width = rows.column_count();
+            while let Some(row) = rows.next().await.expect("edge row") {
+                stored.push(
+                    (0..width)
+                        .map(|i| row.get::<rusqlite::types::Value>(i).expect("column"))
+                        .collect(),
+                );
+            }
+        }
+        stored
+    }
+
+    /// A fresh scope's edges, written many to a statement, are stored exactly
+    /// as the row-by-row write stores them: same rows, same columns, same
+    /// rowids, and the same trigger effects. Large enough for two full chunks
+    /// and a tail, and varied in every column the row carries.
+    #[tokio::test]
+    async fn the_chunked_fresh_edge_write_stores_exactly_what_the_row_write_stores() {
+        use hylla_model::ContainsSpan;
+        const ROWS: usize = 2 * FRESH_EDGE_ROWS + 9;
+        let mut cs = chain_on(&artifact(), 1, ROWS, "alpha");
+        for (i, edge) in cs.edges.iter_mut().enumerate() {
+            match i % 4 {
+                0 => {
+                    edge.edge_family = EdgeFamily::Contains;
+                    edge.relation_kind = None;
+                    edge.span = Some(ContainsSpan {
+                        ordinal: u32::try_from(i).expect("small"),
+                        start: (i * 10) as u64,
+                        end: (i * 10 + 7) as u64,
+                    });
+                }
+                1 => {
+                    edge.edge_family = EdgeFamily::DefinesValueOf;
+                    edge.relation_kind = None;
+                }
+                2 => edge.relation_kind = Some("receipt_of".into()),
+                _ => edge.relation_kind = Some("calls".into()),
+            }
+            if i % 3 == 0 {
+                edge.veracity = Some(0.25);
+                edge.confidence = 0.5;
+                edge.confidence_tier = ConfidenceTier::Inferred;
+                edge.algo_provenance = "lsp@0.2.0".into();
+            }
+            if i % 5 == 0 {
+                edge.version = SnapshotWindow::open(Snapshot::new(1))
+                    .close(Snapshot::new(3))
+                    .expect("close edge window");
+            }
+        }
+
+        // The receipt schema installs the edge row triggers whose effect is
+        // compared below.
+        let chunked = store().await;
+        chunked
+            .ensure_work_receipt_schema()
+            .await
+            .expect("receipt triggers");
+        chunked.apply(cs.clone()).await.expect("chunked write");
+        assert_eq!(
+            cached_runs(&chunked, EDGE_UPSERT_SQL).await,
+            0,
+            "the chunked store wrote no edge row by row"
+        );
+        // The test-only raw seed always probes, so it writes row by row.
+        let row_by_row = store().await;
+        row_by_row
+            .ensure_work_receipt_schema()
+            .await
+            .expect("receipt triggers");
+        row_by_row.seed_raw(cs).await.expect("row-by-row write");
+
+        let stored = stored_edge_rows(&chunked).await;
+        // Every edge row, then at least the batch scope's receipt generation.
+        assert!(stored.len() > ROWS, "{}", stored.len());
+        assert_eq!(stored, stored_edge_rows(&row_by_row).await);
+
+        // Both stores bind one row builder, so the comparison above cannot see
+        // two of its columns swapped. Known edges, read back as literals, can.
+        use rusqlite::types::Value::{Integer, Null, Real, Text};
+        let text = |s: &str| Text(s.to_owned());
+        let id = |i: usize| text(&format!("github.com/me/foo@main/n{i}"));
+        let scope = || [text("artifact"), text("github.com/me/foo"), text("main")];
+        let row = |rowid: i64, cells: [rusqlite::types::Value; 13]| {
+            let mut row = vec![Integer(rowid)];
+            row.extend(scope());
+            row.extend(cells);
+            row
+        };
+        // A span, a weight and a closed window, with every span value distinct.
+        let spanned = [
+            id(60),
+            id(61),
+            text("contains"),
+            text(""),
+            text("lsp@0.2.0"),
+            Real(0.5),
+            text("INFERRED"),
+            Real(0.25),
+            Integer(1),
+            Integer(3),
+            Integer(60),
+            Integer(600),
+            Integer(607),
+        ];
+        assert_eq!(stored[60], row(61, spanned));
+        // A relation kind, a weight and a closed window.
+        let related = [
+            id(15),
+            id(16),
+            text("depends_on"),
+            text("calls"),
+            text("lsp@0.2.0"),
+            Real(0.5),
+            text("INFERRED"),
+            Real(0.25),
+            Integer(1),
+            Integer(3),
+            Null,
+            Null,
+            Null,
+        ];
+        assert_eq!(stored[15], row(16, related));
+        // No relation kind, no weight, an open window.
+        let bare = [
+            id(1),
+            id(2),
+            text("defines_value_of"),
+            text(""),
+            text("tree-sitter@0.1.0"),
+            Real(f64::from(0.9_f32)),
+            text("EXTRACTED"),
+            Null,
+            Integer(1),
+            Null,
+            Null,
+            Null,
+            Null,
+        ];
+        assert_eq!(stored[1], row(2, bare));
     }
 
     /// The per-row probes are skipped only for a scope holding no row. A

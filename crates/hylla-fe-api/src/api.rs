@@ -1871,6 +1871,21 @@ mod tests {
         ) -> Result<Node, StorageError> {
             self.inner.get_node_at(scope, id, at).await
         }
+        async fn first_opened_node_at(
+            &self,
+            scope: &Scope,
+            kind: &str,
+            at: Snapshot,
+        ) -> Result<Option<Node>, StorageError> {
+            self.inner.first_opened_node_at(scope, kind, at).await
+        }
+        async fn get_node_pairs(
+            &self,
+            scope: &Scope,
+            pairs: &[(NodeId, Snapshot)],
+        ) -> Result<Vec<Result<Node, StorageError>>, StorageError> {
+            self.inner.get_node_pairs(scope, pairs).await
+        }
         async fn work_recipient_removals(
             &self,
             scope: &Scope,
@@ -1879,12 +1894,29 @@ mod tests {
         ) -> Result<Vec<Vec<String>>, StorageError> {
             self.inner.work_recipient_removals(scope, card, at).await
         }
-        async fn work_card_facts(
+        async fn work_card_facts_of(
             &self,
             scope: &Scope,
+            cards: &hylla_storage::WorkCardSelection,
             at: Snapshot,
         ) -> Result<Vec<hylla_storage::WorkCardFacts>, StorageError> {
-            self.inner.work_card_facts(scope, at).await
+            self.inner.work_card_facts_of(scope, cards, at).await
+        }
+        async fn work_card_places_of(
+            &self,
+            scope: &Scope,
+            cards: &hylla_storage::WorkCardSelection,
+            at: Snapshot,
+        ) -> Result<Vec<hylla_storage::WorkCardPlace>, StorageError> {
+            self.inner.work_card_places_of(scope, cards, at).await
+        }
+        async fn work_cards_files_latest(
+            &self,
+            scope: &Scope,
+            cards: &[NodeId],
+            at: Snapshot,
+        ) -> Result<Vec<(NodeId, Option<Snapshot>)>, StorageError> {
+            self.inner.work_cards_files_latest(scope, cards, at).await
         }
         fn work_pending_request_ids(
             &self,
@@ -1901,6 +1933,15 @@ mod tests {
         ) -> BoxStream<'_, Result<Node, StorageError>> {
             self.node_streams.fetch_add(1, Ordering::SeqCst);
             self.inner.nodes_by_ids_at(scope, ids, at)
+        }
+        fn node_versions_by_ids_at(
+            &self,
+            scope: &Scope,
+            ids: &[NodeId],
+            at: Snapshot,
+        ) -> BoxStream<'_, Result<Node, StorageError>> {
+            self.node_streams.fetch_add(1, Ordering::SeqCst);
+            self.inner.node_versions_by_ids_at(scope, ids, at)
         }
         fn edges_by_ids_at(
             &self,

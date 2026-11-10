@@ -916,6 +916,12 @@ export interface KanbanRun {
 
 /** One card at its current column — mirror of `hylla_fe_api::KanbanCard`. */
 export interface KanbanCard {
+  /** List counts remain authoritative even while an older detail is shown. */
+  header?: KanbanBoardHeader;
+  /** Empty thread arrays on a header projection mean not loaded, never no entries. */
+  header_only?: boolean;
+  /** Whole-card read warnings, absent from the light board list. */
+  embedding_warnings?: BoardWriteEmbedding[];
   /** Work-graph node id. */
   id: string;
   run_id: string;
@@ -997,6 +1003,8 @@ export interface KanbanEntry {
   sent_at?: string | null;
   /** How far it has got with each recipient, in the order recorded. */
   receipts?: KanbanReceipt[];
+  /** No current receipt state was captured for this graph version. */
+  receipts_unavailable?: boolean;
   /** On the answer to a settings request, the person's decision. */
   settings_decision?: KanbanSettingsDecision;
   /** What its text links to, by key; the text is never read for them. */
@@ -1360,6 +1368,8 @@ export interface FileTrustRow {
 /** One question with the answers that settle it — mirror of
  * `hylla_fe_api::KanbanQuestion`. Open while `answers` is empty. */
 export interface KanbanQuestion {
+  /** A scoped read failure; no question words may stand in for it. */
+  error?: string;
   /** Work-graph node id, the `question_id` an answer names. */
   id: string;
   author: string;
@@ -1381,6 +1391,8 @@ export interface KanbanQuestion {
   sent_at?: string | null;
   /** As {@link KanbanEntry.receipts}. */
   receipts?: KanbanReceipt[];
+  /** No current receipt state was captured for this graph version. */
+  receipts_unavailable?: boolean;
   /**
    * The settings change this question asks the person to approve; absent on
    * every other question. Only Approve or Deny answers it.
@@ -1399,6 +1411,21 @@ export interface KanbanSettingsRequest {
   tools: string[];
   /** Every setting the request changes. */
   changes: KanbanSettingChange[];
+  /** How long a timed shape asked for holds, on an open request. In parts, so
+   * each screen says the end in its own reader's time. */
+  how_long?: KanbanHowLong | null;
+}
+
+/** How long a timed shape holds — mirror of `hylla_fe_api::KanbanHowLong`. */
+export interface KanbanHowLong {
+  /** The session that asked. */
+  session: string;
+  /** The length in plain words: "10 minutes". */
+  length: string;
+  /** The end, RFC 3339 in UTC. */
+  until: string;
+  /** The shape that returns at the end, in words. */
+  returns_to: string;
 }
 
 /** One setting a request changes — mirror of
@@ -1435,6 +1462,9 @@ export interface KanbanSettingWords {
   from?: string | null;
   /** What it will read; `null` where it is removed. */
   to?: string | null;
+  /** The whole change as one sentence, shown in place of from and to, for a
+   * setting whose parts mean nothing read alone. */
+  sentence?: string | null;
 }
 
 /** The person's decision on a settings request — mirror of
@@ -1454,11 +1484,14 @@ export type CardDecision = "approve" | "deny";
  * `hylla_fe_api::CardAnswerOutcome`. The run fields are all `null` for a
  * board card, which resumes no run. */
 export interface CardAnswerOutcome {
+  embedding?: BoardWriteEmbedding;
   answer_id: string;
   run_id: string | null;
   step_key: string | null;
   /** `completed`, `failed`, `cancelled` or `suspended`. */
   run_status: string | null;
+  /** Why what the answer released was not pushed to the agents it held. */
+  queue_push_failed?: string;
 }
 
 /**
@@ -1491,13 +1524,15 @@ export interface KanbanDraft extends DraftTarget {
  * nothing was written; `current` is what is there now. `gone`: the card was
  * deleted, so no draft for it is kept; nothing was written. `archived`: the
  * card is archived, so nothing is written until it is unarchived; `message`
- * is what the person reads.
+ * is what the person reads. `too_long`: the text is `chars` characters, over
+ * the `max` a draft may hold; nothing was written.
  */
 export type DraftSaveOutcome =
   | { outcome: "saved"; draft: KanbanDraft }
   | { outcome: "stale"; current?: KanbanDraft }
   | { outcome: "gone" }
-  | { outcome: "archived"; message: string };
+  | { outcome: "archived"; message: string }
+  | { outcome: "too_long"; chars: number; max: number };
 
 /** What a draft removal did — mirror of `hylla_fe_api::drafts::DraftClearOutcome`. */
 export type DraftClearOutcome =
@@ -1509,6 +1544,7 @@ export type DraftClearOutcome =
  * `hylla_fe_api::CardChangeOutcome`.
  */
 export interface CardChangeOutcome {
+  embedding?: BoardWriteEmbedding;
   card_id: string;
   /** The card's version now. */
   version: string;
@@ -1524,6 +1560,8 @@ export interface CardChangeOutcome {
   kind?: string | null;
   /** Its colour now. */
   colour?: string | null;
+  /** Why what a move, an archive or a restore released was not pushed to the agents it held. */
+  queue_push_failed?: string;
 }
 
 /** A move preserves the card fields even when no new version is written. */
@@ -1534,8 +1572,21 @@ export interface CardMoveOutcome extends CardChangeOutcome {
   changed: boolean;
 }
 
+/** Meaning-search preparation does not change whether an item was saved. */
+export interface BoardWriteEmbedding {
+  node_id: string;
+  version: number | null;
+  failure:
+    | { kind: "pending" }
+    | { kind: "declaration" | "failed" | "status"; reason: string }
+    | { kind: "timeout"; timeout_ms: number }
+    | { kind: "over_cap" }
+    | null;
+}
+
 /** What a card or comment the person wrote became — mirror of `hylla_fe_api::CardWriteOutcome`. */
 export interface CardWriteOutcome {
+  embedding?: BoardWriteEmbedding;
   /** The card or comment written. */
   node_id: string;
   /** The card it is, or is on. */
@@ -1549,6 +1600,10 @@ export interface CardDeleteOutcome {
   card_id: string;
   /** The card and every node of its thread. */
   nodes_closed: number;
+  /** Each duty left naming the card, which a delete does not close. */
+  assignments_left?: string[];
+  /** Why what the delete stopped could not be settled on the queue. */
+  queue_push_failed?: string;
 }
 
 /**
@@ -1649,6 +1704,7 @@ export interface KanbanBoard {
  */
 export interface KanbanBoardMark {
   mark: string;
+  embedding_revision?: string | null;
 }
 
 /**
@@ -1656,6 +1712,7 @@ export interface KanbanBoardMark {
  * At most one half is set; both are null when the card is not on the board.
  */
 export interface KanbanCardRead {
+  embedding_warnings?: BoardWriteEmbedding[];
   card: KanbanCard | null;
   free_card: KanbanFreeCard | null;
 }
@@ -1714,6 +1771,13 @@ export interface BoardSearchHit {
 /** One page of a board search — mirror of `hylla_work::BoardSearchAnswer`. */
 export interface BoardSearchAnswer {
   at_seq: number;
+  filtered?: {
+    embedded_now: number;
+    not_embedded: string[];
+    not_yet_embedded?: number | null;
+    embedding_status?: string | null;
+    changed_while_embedding?: string[];
+  };
   cards: BoardSearchHit[];
   /** Every card that matched, across all pages. */
   matched: number;
@@ -1740,10 +1804,24 @@ export interface BoardSearchSettings {
   keyword_weight: number;
   /** How much the meaning ranking counts in a mixed search, 0 to 1. */
   vector_weight: number;
+  /** How long one board search may run, in milliseconds, before it is cut off. */
+  search_deadline_ms: number;
+}
+
+/** Card eligibility controls delivery, not durable acknowledgement receipts. */
+export interface BoardDeliverySettings {
+  skip_states: ("active" | "archived" | "waiting")[];
+  skip_columns: string[];
 }
 
 /** One card tied to no run — mirror of `hylla_fe_api::KanbanFreeCard`. */
 export interface KanbanFreeCard {
+  /** List counts remain authoritative even while an older detail is shown. */
+  header?: KanbanBoardHeader;
+  /** Empty body and thread arrays mean not loaded, never empty detail. */
+  header_only?: boolean;
+  /** Whole-card read warnings, absent from the light board list. */
+  embedding_warnings?: BoardWriteEmbedding[];
   /** Work-graph node id. */
   id: string;
   title: string;
@@ -1785,6 +1863,8 @@ export interface KanbanFreeCard {
   sent_at?: string | null;
   /** As {@link KanbanEntry.receipts}. */
   receipts?: KanbanReceipt[];
+  /** No current receipt state was captured for this graph version. */
+  receipts_unavailable?: boolean;
   /** Pinned to the top of its column in every sort. */
   pinned?: boolean;
   /** Its declared kind; `null` for none. */
@@ -1796,9 +1876,9 @@ export interface KanbanFreeCard {
   /** Off the board, in the Archived lane. */
   archived?: boolean;
   /**
-   * The latest `work.db` write to anything the card shows, files and receipts
-   * included. A reader holding the card as of a write has missed a change to
-   * it exactly when this is later.
+   * The latest `work.db` write that changed the card, its files included. A
+   * reader holding the card as of a write has missed a change to it exactly
+   * when this is later. A read receipt is not a change, so it never moves this.
    */
   touched_seq?: number;
   /**
@@ -1818,8 +1898,79 @@ export interface KanbanFreeCard {
   parent?: string;
 }
 
+export interface KanbanBoardHeader {
+  id: string;
+  title: string | null;
+  step_key: string | null;
+  run_id: string | null;
+  column: string | null;
+  parent: string | null;
+  author: string;
+  version: string;
+  pinned: boolean;
+  manual_order_key: number | null;
+  manual_order_seq: number | null;
+  activity_seq: number;
+  created_seq: number;
+  topped_seq: number;
+  updated_seq: number;
+  touched_seq: number;
+  kind: string | null;
+  colour: string | null;
+  archived: boolean;
+  comment_count: number;
+  last_other_comment_seq: number | null;
+  open_question_count: number;
+  last_open_question_seq: number | null;
+  attachment_count: number;
+  unreceived_count: number;
+  last_change: number;
+}
+
+export interface KanbanBoardHeaderCursor {
+  store_id: string;
+  revision: number;
+  runs_revision?: number;
+}
+export interface KanbanBoardHeadersRequest {
+  cursor?: KanbanBoardHeaderCursor | null;
+}
+export interface KanbanBoardHeaderOverlay {
+  id: string;
+  column: string | null;
+  answered_question_count: number;
+}
+export interface KanbanBoardHeaders {
+  reset: boolean;
+  cursor: KanbanBoardHeaderCursor;
+  runs?: KanbanRun[];
+  at: number;
+  headers: KanbanBoardHeader[];
+  removed: string[];
+  settings_overlay: KanbanBoardHeaderOverlay[];
+  columns: KanbanColumn[];
+  recipients_default: string[];
+  looks: KanbanBoardLooks;
+  people: KanbanBoardPeople;
+  person: string | null;
+}
+export interface KanbanCardDetailRequest {
+  id: string;
+  if_none_match?: string | null;
+}
+export type KanbanCardDetailResponse =
+  | { status: "unchanged"; token: string }
+  | { status: "missing" }
+  | { status: "fresh"; token: string; detail: KanbanCardRead };
+
 /** The fingerprints of the board's declarations a reader holds. */
 export interface KanbanBoardHeld {
+  /** Independent current receipt/notice clock; never a graph write. */
+  metadata_revision?: number | null;
+  /** Per-item receipt fingerprints, limited to the current board copy. */
+  receipt_items?: Record<string, string>;
+  /** Public per-card identity digests detect accidental loss, not forgery. */
+  receipt_cards?: Record<string, string>;
   columns?: string | null;
   /** Each column's "Your order", by column name. */
   orders?: Record<string, string>;
@@ -1886,6 +2037,8 @@ export interface KanbanBoardChanges {
   looks: KanbanBoardLooks | null;
   /** Absent from a desktop that sends none. */
   people?: KanbanBoardPeople | null;
+  /** Changed-item replacements; [] clears one item, absent items stay unchanged. */
+  receipt_metadata?: Record<string, KanbanReceipt[]> | null;
   held: KanbanBoardHeld;
 }
 
@@ -1905,6 +2058,8 @@ export interface BoardSyncDecl {
   /** How often an open board asks whether anything moved, in ms. */
   mark_poll_ms: number;
   archived_page_bytes: number;
+  /** Confirmation wait for a comment send, in milliseconds. */
+  comment_timeout_ms: number;
 }
 
 /** One declared card kind or entry label — mirror of `hylla_fe_api::KanbanTag`. */
@@ -1919,6 +2074,8 @@ export interface KanbanTag {
 
 /** One stored version of a card — mirror of `hylla_fe_api::KanbanCardVersion`. */
 export interface KanbanCardVersion {
+  /** Delivery metadata is current only, never inferred from a graph version. */
+  delivery_metadata?: "unavailable";
   version: string;
   author: string;
   title: string | null;

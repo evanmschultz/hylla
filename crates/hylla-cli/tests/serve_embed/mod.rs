@@ -125,6 +125,7 @@ pub fn declare_board_embedding(data_dir: &Path) {
             "similarity_threshold": 0.3,
             "keyword_weight": 1.0,
             "vector_weight": 1.0,
+            "search_deadline_ms": 30_000,
         }),
     );
     crate::settings_approval::approve(data_dir, &asked);
@@ -215,6 +216,68 @@ pub fn serve_with_env(
         stderr,
     }
 }
+
+/// Keeps the real host alive until its independent consumer publishes the requested card.
+pub fn wait_for_vector(data_dir: &Path, key: Option<&str>, args: Value, card: &str) -> Value {
+    let mut command = settings_rows::hylla(data_dir);
+    command.arg("serve").env_remove(KEY_VAR);
+    if let Some(key) = key {
+        command.env(KEY_VAR, key);
+    }
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn live serve");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let io = live_io::ServeIo::attach(&mut child);
+    live_io::send_line(
+        &mut stdin,
+        &json!({"jsonrpc":"2.0","id":0,"method":"initialize",
+        "params":{"protocolVersion":"2025-11-25","capabilities":{},
+            "clientInfo":{"name":"board-consumer-control","version":"0.1.0"}}}),
+    );
+    io.recv_response(&mut child, live_io::response_ceiling());
+    live_io::send_line(
+        &mut stdin,
+        &json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+    );
+    let deadline = std::time::Instant::now() + live_io::response_ceiling();
+    let mut id = 1;
+    let found = loop {
+        live_io::send_line(
+            &mut stdin,
+            &json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+            "params":{"name":"hylla_board_search","arguments":args}}),
+        );
+        let response = io.recv_response(&mut child, live_io::response_ceiling());
+        let value = &response["result"]["structuredContent"];
+        if value["filtered"]["not_yet_embedded"] == json!(0)
+            && value["cards"]
+                .as_array()
+                .is_some_and(|cards| cards.iter().any(|row| row["card_id"] == card))
+        {
+            break value.clone();
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "consumer did not publish {card}: {response}; {}",
+            io.stderr_so_far()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        id += 1;
+    };
+    drop(stdin);
+    let status = child.wait().expect("join live serve");
+    assert!(status.success(), "live serve: {}", io.stderr_so_far());
+    io.remaining_after_exit();
+    io.join();
+    found
+}
+
+#[path = "../common/mod.rs"]
+mod live_io;
 
 /// Writes `value` into settings.db under `key` as it stands, past every
 /// settings surface's validation: how a row an older build wrote, or a hand

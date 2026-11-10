@@ -214,7 +214,6 @@ impl SqliteStorage {
                 vector_validation?;
                 validate_candidate_guards(&tx, &request)?;
                 crate::placement::validate(&tx, &request)?;
-                invalidate_retained_summaries(&tx, &request)?;
                 let apply_report = write_candidate_batch(
                     &tx,
                     &request.changes,
@@ -222,6 +221,7 @@ impl SqliteStorage {
                     &request.retained_nodes,
                     &request.authoritative_outbound_sources,
                 )?;
+                record_retained_summary_replacements(&tx, &request)?;
                 crate::placement::write(&tx, &request)?;
                 let embedding_report = this.write_prevalidated_embedding_outcomes(
                     &tx,
@@ -907,76 +907,86 @@ fn validate_candidate_guards(
     Ok(())
 }
 
-fn invalidate_retained_summaries(
-    tx: &rusqlite::Transaction<'_>,
+fn record_retained_summary_replacements(
+    tx: &Connection,
     request: &IngestCandidateApply,
 ) -> Result<(), SqliteError> {
     let mut seen = std::collections::HashSet::new();
-    for invalidation in &request.retained_summary_invalidations {
-        if !seen.insert(&invalidation.node_id)
+    for target in &request.retained_summary_invalidations {
+        if !seen.insert(&target.node_id)
             || request
                 .expected_base
-                .is_none_or(|base| invalidation.expected_version_start > base)
-            || invalidation.expected_version_start >= request.candidate
+                .is_none_or(|base| target.expected_version_start > base)
+            || target.expected_version_start >= request.candidate
             || request
                 .changes
                 .nodes
                 .iter()
-                .any(|node| node.core.id == invalidation.node_id)
+                .any(|node| node.core.id == target.node_id)
         {
             return Err(corrupt(
                 &request.artifact,
                 "invalid retained summary target",
             ));
         }
-        let stored: (String, String, Option<String>, Option<String>) = tx.query_row(
+        let stored: (
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            String,
+            Option<String>,
+        ) = tx.query_row(
             "SELECT kind, name, CASE WHEN content_source_version IS NULL THEN content ELSE \
              (SELECT source.content FROM nodes source WHERE source.scope_kind=nodes.scope_kind \
               AND source.artifact_id=nodes.artifact_id AND source.branch=nodes.branch \
               AND source.node_id=nodes.node_id AND source.version_start=nodes.content_source_version) END, \
-             locator_json FROM nodes WHERE scope_kind='artifact' \
-             AND artifact_id=?1 AND branch=?2 AND node_id=?3 AND version_start=?4 AND version_end IS NULL",
-            rusqlite::params![request.artifact.artifact_id.as_str(), request.artifact.branch.as_str(),
-                invalidation.node_id.as_str(), invalidation.expected_version_start.value()],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+             locator_json, uuid, enrichment_json FROM nodes \
+             WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2 AND node_id=?3 \
+             AND version_start=?4 AND version_end IS NULL",
+            rusqlite::params![
+                request.artifact.artifact_id.as_str(),
+                request.artifact.branch.as_str(),
+                target.node_id.as_str(),
+                target.expected_version_start.value()
+            ],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            },
         )?;
         let locator = stored
             .3
             .map(|json| serde_json::from_str::<hylla_model::Locator>(&json))
             .transpose()?;
-        if hylla_model::content_fingerprint(
-            &stored.0,
-            &stored.1,
-            stored.2.as_deref(),
-            locator.as_ref(),
-        ) != invalidation.expected_content_fingerprint
+        if stored.4 != target.expected_uuid
+            || stored.5.is_none()
+            || hylla_model::content_fingerprint(
+                &stored.0,
+                &stored.1,
+                stored.2.as_deref(),
+                locator.as_ref(),
+            ) != target.expected_content_fingerprint
         {
             return Err(corrupt(
                 &request.artifact,
-                "retained summary content anchor drifted",
+                "retained summary generation or content drifted",
             ));
         }
-        let preserved = tx.execute(
+        tx.execute(
             "INSERT INTO summary_replacements_due \
-             (scope_kind, artifact_id, branch, node_id, version_start, invalidated_at) \
-             SELECT scope_kind, artifact_id, branch, node_id, version_start, ?5 FROM nodes \
-             WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2 AND node_id=?3 \
-             AND version_start=?4 AND version_end IS NULL AND enrichment_json IS NOT NULL",
-            rusqlite::params![
-                request.artifact.artifact_id.as_str(),
-                request.artifact.branch.as_str(),
-                invalidation.node_id.as_str(),
-                invalidation.expected_version_start.value(),
-                request.candidate.value()
-            ],
+             (scope_kind, artifact_id, branch, node_id, version_start, generation_uuid, invalidated_at) \
+             VALUES ('artifact', ?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![request.artifact.artifact_id.as_str(), request.artifact.branch.as_str(),
+                target.node_id.as_str(), target.expected_version_start.value(), target.expected_uuid,
+                request.candidate.value()],
         )?;
-        if preserved != 1 {
-            return Err(corrupt(
-                &request.artifact,
-                "retained summary completion drifted",
-            ));
-        }
-        // The accepted predecessor and its vectors remain visible until replacement publication.
     }
     Ok(())
 }
@@ -3121,6 +3131,24 @@ mod tests {
     /// after the schema step on purpose: that step rebuilds any table it finds
     /// to the declared shape, so a permissive table only survives one written
     /// behind its back.
+    #[tokio::test]
+    async fn replacement_due_schema_exists_on_fresh_and_reopened_store() {
+        let dir = tempfile::tempdir().expect("fixture");
+        let path = dir.path().join("corpus.db");
+        for _ in 0..2 {
+            let storage = SqliteStorage::open_local(&path).await.expect("open");
+            storage.ensure_schema().await.expect("schema");
+            storage.conn.with_conn(|conn| {
+                let present: i64 = conn.query_row(
+                    "SELECT count(name) FROM sqlite_master WHERE type='table' AND name='summary_replacements_due'",
+                    [], |row| row.get(0),
+                )?;
+                assert_eq!(present, 1, "replacement obligations need durable storage");
+                Ok(())
+            }).await.expect("read schema");
+        }
+    }
+
     async fn permissive_storage() -> SqliteStorage {
         let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
@@ -4093,6 +4121,7 @@ mod tests {
             .retained_summary_invalidations
             .push(hylla_storage::RetainedSummaryInvalidation {
                 node_id: node.core.id.clone(),
+                expected_uuid: candidate_generation(storage, node).await.expected_uuid,
                 expected_version_start: node.version.version_start,
                 expected_content_fingerprint: node.core.content_fingerprint(),
             });
@@ -4179,6 +4208,7 @@ mod tests {
             .retained_summary_invalidations
             .push(hylla_storage::RetainedSummaryInvalidation {
                 node_id: node.core.id.clone(),
+                expected_uuid: candidate_generation(&storage, &node).await.expected_uuid,
                 expected_version_start: first,
                 expected_content_fingerprint: node.core.content_fingerprint(),
             });
@@ -4371,6 +4401,7 @@ mod tests {
             request.retained_summary_invalidations.push(
                 hylla_storage::RetainedSummaryInvalidation {
                     node_id: node.core.id.clone(),
+                    expected_uuid: candidate_generation(storage, node).await.expected_uuid,
                     expected_version_start: node.version.version_start,
                     expected_content_fingerprint: node.core.content_fingerprint(),
                 },
@@ -4559,6 +4590,7 @@ mod tests {
             next.retained_summary_invalidations
                 .push(hylla_storage::RetainedSummaryInvalidation {
                     node_id: prior.core.id.clone(),
+                    expected_uuid: candidate_generation(&storage, &prior).await.expected_uuid,
                     expected_version_start: prior.version.version_start,
                     expected_content_fingerprint: prior.core.content_fingerprint(),
                 });
@@ -4929,6 +4961,7 @@ mod tests {
         next.retained_summary_invalidations
             .push(hylla_storage::RetainedSummaryInvalidation {
                 node_id: node.core.id.clone(),
+                expected_uuid: candidate_generation(&storage, &node).await.expected_uuid,
                 expected_version_start: c1,
                 expected_content_fingerprint: node.core.content_fingerprint(),
             });
@@ -5089,6 +5122,7 @@ mod tests {
             .retained_summary_invalidations
             .push(hylla_storage::RetainedSummaryInvalidation {
                 node_id: node.core.id.clone(),
+                expected_uuid: candidate_generation(&storage, &node).await.expected_uuid,
                 expected_version_start: c1,
                 expected_content_fingerprint: node.core.content_fingerprint(),
             });
@@ -5895,6 +5929,7 @@ mod tests {
             .retained_summary_invalidations
             .push(hylla_storage::RetainedSummaryInvalidation {
                 node_id: node.core.id.clone(),
+                expected_uuid: candidate_generation(&storage, &node).await.expected_uuid,
                 expected_version_start: c1,
                 expected_content_fingerprint: node.core.content_fingerprint(),
             });
@@ -6040,6 +6075,7 @@ mod tests {
             .retained_summary_invalidations
             .push(hylla_storage::RetainedSummaryInvalidation {
                 node_id: node.core.id.clone(),
+                expected_uuid: candidate_generation(&recovered, &node).await.expected_uuid,
                 expected_version_start: c1,
                 expected_content_fingerprint: node.core.content_fingerprint(),
             });
@@ -6233,6 +6269,7 @@ mod tests {
         invalidation.retained_summary_invalidations.push(
             hylla_storage::RetainedSummaryInvalidation {
                 node_id: node.core.id.clone(),
+                expected_uuid: candidate_generation(&storage, &node).await.expected_uuid,
                 expected_version_start: c1,
                 expected_content_fingerprint: node.core.content_fingerprint(),
             },
@@ -6435,6 +6472,7 @@ mod tests {
             request.retained_summary_invalidations.push(
                 hylla_storage::RetainedSummaryInvalidation {
                     node_id: node.core.id.clone(),
+                    expected_uuid: candidate_generation(&storage, &prior).await.expected_uuid,
                     expected_version_start: prior.version.version_start,
                     expected_content_fingerprint: prior.core.content_fingerprint(),
                 },
@@ -6640,6 +6678,9 @@ mod tests {
                 request.retained_summary_invalidations.push(
                     hylla_storage::RetainedSummaryInvalidation {
                         node_id: original.core.id.clone(),
+                        expected_uuid: candidate_generation(&storage, &original)
+                            .await
+                            .expected_uuid,
                         expected_version_start: c1,
                         expected_content_fingerprint: original.core.content_fingerprint(),
                     },
@@ -6928,6 +6969,237 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn replacement_due_apply_replay_and_abandon_preserve_accepted_summary() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("replacement.db");
+        let storage = SqliteStorage::open_local(&path).await.unwrap();
+        storage
+            .configure_embedding_dim(NonZeroU32::new(3).unwrap())
+            .unwrap();
+        storage.ensure_schema().await.unwrap();
+        let c1 = Snapshot::committed(1).unwrap();
+        let c2 = Snapshot::committed(2).unwrap();
+        let mut node = eligible_node("retained", c1);
+        node.enrichment = Some(hylla_model::Enrichment {
+            summary: "accepted predecessor".into(),
+            algo_provenance: "fixture@0.1.0".into(),
+            algo_version: "v1".into(),
+            review_due: false,
+            last_reviewed_at: None,
+            review_pass: 1,
+            status: hylla_model::EnrichmentStatus::Enriched,
+        });
+        let content_vector = embedding_write(&node, vec![0.2, 0.3, 0.4]);
+        let mut summary_vector = embedding_write(&node, vec![0.4, 0.3, 0.2]);
+        summary_vector.facet = EmbeddingFacet::Summary;
+        storage
+            .apply_ingest_candidate(candidate_request(
+                None,
+                c1,
+                vec![node.clone()],
+                vec![content_vector, summary_vector],
+                digest('a'),
+                digest('b'),
+            ))
+            .await
+            .unwrap();
+        storage
+            .finalize_ingest_candidate(finalize_request(c1, digest('a'), vec![1]))
+            .await
+            .unwrap();
+        let node_id = node.core.id.clone();
+        let uuid: String = storage
+            .conn
+            .with_conn(move |conn| {
+                Ok(conn.query_row(
+                    "SELECT uuid FROM nodes WHERE node_id=?1 AND version_end IS NULL",
+                    [node_id.as_str()],
+                    |row| row.get(0),
+                )?)
+            })
+            .await
+            .unwrap();
+        let accepted_rows = database_dump(&storage).await;
+        let mut request = candidate_request(Some(c1), c2, vec![], vec![], digest('c'), digest('d'));
+        request.expected_mutation_epoch =
+            storage.artifact_mutation_epoch(&artifact()).await.unwrap();
+        request
+            .retained_summary_invalidations
+            .push(hylla_storage::RetainedSummaryInvalidation {
+                node_id: node.core.id.clone(),
+                expected_uuid: uuid,
+                expected_version_start: c1,
+                expected_content_fingerprint: node.core.content_fingerprint(),
+            });
+        for fault in ["uuid", "fingerprint", "duplicate", "future", "rewritten"] {
+            let mut invalid = request.clone();
+            match fault {
+                "uuid" => invalid.retained_summary_invalidations[0].expected_uuid = "wrong".into(),
+                "fingerprint" => {
+                    invalid.retained_summary_invalidations[0].expected_content_fingerprint =
+                        eligible_node("other", c1).core.content_fingerprint()
+                }
+                "duplicate" => invalid
+                    .retained_summary_invalidations
+                    .push(invalid.retained_summary_invalidations[0].clone()),
+                "future" => invalid.retained_summary_invalidations[0].expected_version_start = c2,
+                "rewritten" => {
+                    let mut rewritten = node.clone();
+                    rewritten.version = SnapshotWindow::open(c2);
+                    invalid.changes.nodes.push(rewritten);
+                }
+                _ => unreachable!(),
+            }
+            assert!(
+                storage.apply_ingest_candidate(invalid).await.is_err(),
+                "{fault}"
+            );
+            storage
+                .conn
+                .with_conn(|conn| {
+                    let due: i64 = conn.query_row(
+                        "SELECT count(uuid) FROM summary_replacements_due",
+                        [],
+                        |row| row.get(0),
+                    )?;
+                    assert_eq!(due, 0, "refused candidate must roll back all due rows");
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                storage
+                    .get_node(&Scope::Artifact(artifact()), &node.core.id)
+                    .await
+                    .unwrap(),
+                node
+            );
+        }
+        storage.conn.execute_batch("CREATE TRIGGER refuse_due_checkpoint BEFORE INSERT ON ingest_checkpoints BEGIN SELECT RAISE(ABORT, 'due rollback control'); END;").await.unwrap();
+        assert!(
+            storage
+                .apply_ingest_candidate(request.clone())
+                .await
+                .is_err()
+        );
+        storage
+            .conn
+            .with_conn(|conn| {
+                let due: i64 = conn.query_row(
+                    "SELECT count(uuid) FROM summary_replacements_due",
+                    [],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(due, 0, "checkpoint failure rolls back due insertion");
+                Ok(())
+            })
+            .await
+            .unwrap();
+        storage
+            .conn
+            .execute_batch("DROP TRIGGER refuse_due_checkpoint")
+            .await
+            .unwrap();
+        let applied = storage
+            .apply_ingest_candidate(request.clone())
+            .await
+            .unwrap();
+        assert!(applied.newly_applied);
+        drop(storage);
+        let storage = SqliteStorage::open_local(&path).await.unwrap();
+        storage
+            .configure_embedding_dim(NonZeroU32::new(3).unwrap())
+            .unwrap();
+        storage.ensure_schema().await.unwrap();
+        let replay = storage
+            .apply_ingest_candidate(request.clone())
+            .await
+            .unwrap();
+        assert!(!replay.newly_applied);
+        let due_rows = database_dump(&storage).await;
+        for table in ["nodes", "node_embeddings"] {
+            assert_eq!(
+                table_rows(&accepted_rows, table),
+                table_rows(&due_rows, table),
+                "{table}"
+            );
+        }
+        storage
+            .conn
+            .with_conn(|conn| {
+                let count: i64 = conn.query_row(
+                    "SELECT count(uuid) FROM summary_replacements_due",
+                    [],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(count, 1);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            storage
+                .get_node(&Scope::Artifact(artifact()), &node.core.id)
+                .await
+                .unwrap()
+                .enrichment,
+            node.enrichment
+        );
+        storage
+            .abandon_ingest_candidate(&artifact(), c2)
+            .await
+            .unwrap();
+        storage
+            .conn
+            .with_conn(|conn| {
+                let count: i64 = conn.query_row(
+                    "SELECT count(uuid) FROM summary_replacements_due",
+                    [],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(count, 0);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            storage
+                .get_node(&Scope::Artifact(artifact()), &node.core.id)
+                .await
+                .unwrap()
+                .enrichment,
+            node.enrichment
+        );
+        request.expected_mutation_epoch =
+            storage.artifact_mutation_epoch(&artifact()).await.unwrap();
+        storage
+            .apply_ingest_candidate(request.clone())
+            .await
+            .unwrap();
+        storage
+            .finalize_ingest_candidate(finalize_request(c2, digest('c'), vec![2]))
+            .await
+            .unwrap();
+        let c3 = Snapshot::committed(3).unwrap();
+        request.expected_base = Some(c2);
+        request.candidate = c3;
+        request.request_digest = digest('e');
+        request.expected_mutation_epoch =
+            storage.artifact_mutation_epoch(&artifact()).await.unwrap();
+        storage.apply_ingest_candidate(request).await.unwrap();
+        storage
+            .abandon_ingest_candidate(&artifact(), c3)
+            .await
+            .unwrap();
+        storage.conn.with_conn(move |conn| {
+            let due: Vec<i64> = conn.prepare("SELECT invalidated_at FROM summary_replacements_due ORDER BY invalidated_at")?
+                .query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?;
+            assert_eq!(due, vec![c2.value()], "abandon preserves earlier published obligations");
+            Ok(())
+        }).await.unwrap();
     }
 
     #[tokio::test]
@@ -7842,6 +8114,65 @@ mod tests {
                 "{table}: closed at the candidate"
             );
         }
+    }
+
+    /// The candidate route's re-version close: a candidate restating a node
+    /// with new content closes its prior window, and the candidate's sweep
+    /// closes that window's vector at the candidate. No eviction plan covers
+    /// this close, so only the sweep can retire the vector.
+    #[tokio::test]
+    async fn a_reversioning_candidate_closes_the_prior_generation_vector() {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        storage
+            .configure_embedding_dim(NonZeroU32::new(2).expect("dim"))
+            .expect("configure");
+        storage.ensure_schema().await.expect("schema");
+        let c1 = Snapshot::committed(1).expect("c1");
+        let c2 = Snapshot::committed(2).expect("c2");
+        let prior = eligible_node("changed", c1);
+        let first = digest('a');
+        storage
+            .apply_ingest_candidate(candidate_request(
+                None,
+                c1,
+                vec![prior.clone()],
+                vec![embedding_write(&prior, vec![1.0, 0.0])],
+                first.clone(),
+                digest('b'),
+            ))
+            .await
+            .expect("apply c1");
+        storage
+            .finalize_ingest_candidate(finalize_request(c1, first, vec![1]))
+            .await
+            .expect("publish c1");
+
+        let mut next = eligible_node("changed", c2);
+        next.core.content = Some("changed content for c2".into());
+        storage
+            .apply_ingest_candidate(at_epoch(
+                candidate_request(
+                    Some(c1),
+                    c2,
+                    vec![next],
+                    Vec::new(),
+                    digest('c'),
+                    digest('d'),
+                ),
+                2,
+            ))
+            .await
+            .expect("a re-versioning candidate applies");
+        assert_eq!(
+            node_windows(&storage, "nodes", prior.core.id.as_str()).await,
+            vec![(c1.value(), Some(c2.value())), (c2.value(), None)],
+            "nodes: the candidate re-versioned the node"
+        );
+        assert_eq!(
+            node_windows(&storage, "node_embeddings", prior.core.id.as_str()).await,
+            vec![(c1.value(), Some(c2.value()))],
+            "node_embeddings: the candidate that closed the window closed its vector"
+        );
     }
 
     #[tokio::test]
@@ -8911,7 +9242,11 @@ mod tests {
     /// Every table an ingest candidate can write, in a deterministic order so two
     /// dumps compare exactly. `SELECT *` deliberately: a column added later joins
     /// the residue lock without touching this list.
-    const DUMPED_TABLES: [(&str, &str); 7] = [
+    const DUMPED_TABLES: [(&str, &str); 8] = [
+        (
+            "summary_replacements_due",
+            "SELECT * FROM summary_replacements_due ORDER BY artifact_id, branch, node_id, version_start, invalidated_at",
+        ),
         (
             "snapshots",
             "SELECT * FROM snapshots ORDER BY scope_kind, artifact_id, branch, snapshot",

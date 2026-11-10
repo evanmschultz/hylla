@@ -8,10 +8,18 @@
 //! exact kind-prefix-string / stringly-sentinel duplication the Go MVP paid
 //! for repeatedly.
 
+/// Whether a persisted timestamp names an RFC 3339 instant.
+#[must_use]
+pub fn is_rfc3339_timestamp(value: &str) -> bool {
+    time::OffsetDateTime::parse(value, &time::format_description::well_known::Rfc3339).is_ok()
+}
+
 pub mod artifact;
 pub mod blob;
+pub mod board_embedding;
 pub mod changeset;
 pub mod cursor;
+pub use board_embedding::BoardEmbeddingIdentity;
 pub mod drift;
 pub mod edge;
 pub mod enrichment;
@@ -44,7 +52,7 @@ pub use edge::{
     RE_EXPORTS_VERB,
 };
 pub use enrichment::{Enrichment, EnrichmentStatus};
-pub use ids::{NodeId, NodeIdBuilder, escape_name_segment, unescape_name_segment};
+pub use ids::{NodeId, NodeIdBuilder, escape_name_segment, unescape_name_segment, work_order_key};
 pub use locator::{HashHex, HashHexError, Locator, LocatorError};
 pub use never_ingested::{ENV_TEMPLATE_NAME, NEVER_INGESTED_NAME, is_never_ingested};
 pub use node::{

@@ -43,6 +43,7 @@ import {
   KanbanCardDetail,
   keptOn,
   lostThread,
+  questionShown,
   refusalReason,
   threadIds,
   threadSummary,
@@ -229,6 +230,7 @@ function renderPanel(
   answer: AnswerDesk,
   shown: DetailCard = card(),
   remove: DeleteDesk = vi.fn(),
+  gone = false,
 ) {
   const onAnswered = vi.fn();
   const onClose = vi.fn();
@@ -236,6 +238,7 @@ function renderPanel(
   render(
     <KanbanCardDetail
       card={shown}
+      gone={gone}
       person={PERSON}
       recipientsDefault={DEFAULT_TO}
       client={clientWith(answer, remove)}
@@ -250,6 +253,33 @@ function renderPanel(
   openPinnedBox();
   return { onAnswered, onClose, onDeleted };
 }
+
+describe("saved meaning-search warnings", () => {
+  it("keeps the saved card visible and exposes the recorded reason on request", () => {
+    const shown = boardCard();
+    shown.embedding_warnings = [
+      {
+        node_id: shown.id,
+        version: 12,
+        failure: {
+          kind: "failed",
+          reason: "The declared provider is unavailable.",
+        },
+      },
+    ];
+    renderPanel(vi.fn(), shown);
+    const warning = screen.getByRole("alert");
+    expect(warning.getAttribute("data-tone")).toBe("error");
+    expect(warning.textContent).toContain("Saved. Meaning search is not ready");
+    const details = warning.querySelector("details");
+    expect(details?.open).toBe(false);
+    fireEvent.click(within(warning).getByText("Show meaning-search status"));
+    expect(details?.open).toBe(true);
+    expect(warning.textContent).toContain(
+      "The declared provider is unavailable.",
+    );
+  });
+});
 
 describe("KanbanCardDetail with the keyboard up", () => {
   /** The nearest ancestor that scrolls, by the classes that make it scroll. */
@@ -377,13 +407,42 @@ describe("the card's header opens and folds only at the person's press (DL-605, 
     expect(screen.getByTestId("kanban-card-body").contains(header)).toBe(false);
   });
 
-  it("a press on the title never takes focus from the box being written in", () => {
-    const { title } = opened();
+  it("a plain title click restores typing focus and toggles the fold; Enter and Space still work", () => {
+    const { head, title } = opened();
     const box = screen.getByLabelText(Q_BOX);
     act(() => box.focus());
-    expect(fireEvent.mouseDown(title)).toBe(false);
-    fireEvent.click(title);
-    expect(document.activeElement).toBe(box);
+    expect(head()).toBe("hidden");
+    for (const next of ["shown", "hidden"]) {
+      expect(fireEvent.mouseDown(title, { button: 0 })).toBe(true);
+      // jsdom does not move focus for a mouse press. Give it the browser's
+      // default focus change, so a click that fails to restore it is caught.
+      act(() => title.focus());
+      expect(document.activeElement).toBe(title);
+      fireEvent.mouseUp(title, { button: 0 });
+      fireEvent.click(title, { button: 0, detail: 1 });
+      expect(document.activeElement).toBe(box);
+      expect(head()).toBe(next);
+      expect(title.getAttribute("aria-expanded")).toBe(
+        String(next === "shown"),
+      );
+    }
+    // jsdom does not generate a native button's click from a key either.
+    // Supply that default activation only when both key events allow it.
+    expect(title.tagName).toBe("BUTTON");
+    act(() => title.focus());
+    for (const [key, next] of [
+      ["Enter", "shown"],
+      [" ", "hidden"],
+    ]) {
+      expect(fireEvent.keyDown(title, { key })).toBe(true);
+      expect(fireEvent.keyUp(title, { key })).toBe(true);
+      fireEvent.click(title, { detail: 0 });
+      expect(head()).toBe(next);
+      expect(title.getAttribute("aria-expanded")).toBe(
+        String(next === "shown"),
+      );
+      expect(document.activeElement).toBe(title);
+    }
   });
 
   it("shows where the card is only while open, and the status line either way", () => {
@@ -901,6 +960,123 @@ describe("a card shows its header and its details once", () => {
       ],
     };
   }
+
+  it("shows an unreadable question as a named alert without substitute words", () => {
+    const card = askedInItsOwnWords();
+    Object.assign(card.questions[0], {
+      title: null,
+      body: "",
+      error: `Cannot read question ${FIRST_Q}.`,
+    });
+    renderPanel(vi.fn(), card);
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain(FIRST_Q);
+    expect(alert.textContent).not.toContain(BODY);
+    expect(screen.getByText(/Question · Unreadable/)).toBeTruthy();
+    expect(
+      document.querySelector(`[data-question-id="${FIRST_Q}"] h3`),
+    ).toBeNull();
+    expect(screen.queryByTestId("kanban-answer-form")).toBeNull();
+  });
+
+  it("keeps a draft on an unreadable question without offering to send it", () => {
+    const card = askedInItsOwnWords();
+    Object.assign(card.questions[0], {
+      error: `Cannot read question ${FIRST_Q}.`,
+    });
+    const key = `hylla:field-draft:${answerDraftKey(card.id, FIRST_Q)}`;
+    kept.setItem(key, "Keep this answer until the question can be read.");
+    renderPanel(vi.fn(), card);
+    expect(screen.getByRole("alert").textContent).toContain(FIRST_Q);
+    expect(screen.queryByTestId("kanban-answer-form")).toBeNull();
+    expect(kept.getItem(key)).toBe(
+      "Keep this answer until the question can be read.",
+    );
+  });
+
+  it.each([
+    { unreadable: true, answered: false, otherOpen: false, canReply: false },
+    { unreadable: false, answered: true, otherOpen: false, canReply: false },
+    { unreadable: true, answered: false, otherOpen: true, canReply: true },
+  ])("names reply availability on a gone card: %j", (state) => {
+    const card = askedInItsOwnWords();
+    if (state.unreadable)
+      card.questions[0].error = "Cannot read this question.";
+    if (state.answered) {
+      card.questions[0].answers = [
+        {
+          id: "hylla.work@main/answer/done",
+          author: "developer",
+          body: "Yes.",
+        },
+      ];
+    }
+    if (state.otherOpen) {
+      card.questions.push({
+        ...card.questions[0],
+        id: "hylla.work@main/question/other-open",
+        title: "Another choice?",
+        body: "Another choice?",
+        error: undefined,
+        answers: [],
+      });
+    }
+    renderPanel(vi.fn(), card, vi.fn(), true);
+    expect(
+      screen
+        .getByTestId("kanban-card-gone")
+        .textContent?.includes("An archived card can still save a reply."),
+    ).toBe(state.canReply);
+  });
+
+  it("suppresses both words of an unreadable question even when stale words remain", () => {
+    const card = askedInItsOwnWords();
+    Object.assign(card.questions[0], {
+      title: "Unreadable old title",
+      body: "Unreadable old body",
+      error: "Cannot read this question.",
+    });
+    expect(questionShown(card.questions[0], card)).toEqual({
+      headline: null,
+      detail: null,
+    });
+  });
+
+  it("does not add an empty question heading when the card carries its words", () => {
+    renderPanel(vi.fn(), askedInItsOwnWords());
+    expect(
+      document.querySelector(`[data-question-id="${FIRST_Q}"] h3`),
+    ).toBeNull();
+  });
+
+  it("suppresses an untitled question whose whole body is the card body", () => {
+    const card = askedInItsOwnWords();
+    card.questions[0].title = null;
+    expect(questionShown(card.questions[0], card)).toEqual({
+      headline: null,
+      detail: null,
+    });
+  });
+
+  it("uses the title fallback for whitespace-only card bodies", () => {
+    const card = askedInItsOwnWords();
+    card.body = " \n\t ";
+    card.questions[0].body = TITLE;
+    expect(questionShown(card.questions[0], card)).toEqual({
+      headline: null,
+      detail: null,
+    });
+  });
+
+  it("draws a blank-body automatic question title once", async () => {
+    const card = askedInItsOwnWords();
+    card.body = "";
+    card.questions[0].body = TITLE;
+    renderPanel(vi.fn(), card);
+    const panel = screen.getByRole("region", { name: TITLE });
+    expect(within(panel).getAllByText(TITLE)).toHaveLength(1);
+    expect(within(panel).queryByText("Full question")).toBeNull();
+  });
 
   it("draws one header, one title and one Details", async () => {
     renderPanel(vi.fn(), askedInItsOwnWords());
@@ -2144,7 +2320,7 @@ describe("an answer just sent", () => {
           name: "Replies",
         }),
       ),
-    ).toBe("developerFjord");
+    ).toBe("developerTime not keptFjord");
   });
 });
 
@@ -2238,6 +2414,48 @@ describe("opening a card on the phone build", () => {
     const panel = open();
     await waitFor(() => expect(document.activeElement).toBe(panel));
     expect(document.activeElement).not.toBe(screen.getByLabelText(Q_BOX));
+  });
+
+  it.each([
+    "mobile",
+    "test",
+  ])("a linked answer unfolds its question and takes focus in %s", async (mode) => {
+    vi.stubEnv("MODE", mode);
+    const props = {
+      card: boardCard(),
+      client: clientWith(vi.fn()),
+      onAnswered: vi.fn(),
+      onClose: vi.fn(),
+      onDeleted: vi.fn(),
+      onArchived: vi.fn(),
+      onMoved: vi.fn(),
+    };
+    const view = render(<KanbanCardDetail {...props} />);
+    const before = document.querySelector('[data-entry-id="a9"]');
+    expect(before?.closest("[hidden]")).not.toBeNull();
+    // A browser does not focus what a hidden fold holds, though jsdom does:
+    // the answer must already show when focus is sent to it.
+    const hiddenWhenFocused: boolean[] = [];
+    const realFocus = HTMLElement.prototype.focus;
+    const focus = vi
+      .spyOn(HTMLElement.prototype, "focus")
+      .mockImplementation(function (this: HTMLElement, options) {
+        if (this === before)
+          hiddenWhenFocused.push(this.closest("[hidden]") !== null);
+        realFocus.call(this, options);
+      });
+    view.rerender(<KanbanCardDetail {...props} focusQuestionId="a9" />);
+    const answer = document.querySelector('[data-entry-id="a9"]');
+    expect(answer).not.toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(answer));
+    focus.mockRestore();
+    expect(hiddenWhenFocused).toContain(false);
+    expect(hiddenWhenFocused).not.toContain(true);
+    expect(
+      within(answer as HTMLElement)
+        .getByText("yes")
+        .closest("[hidden]"),
+    ).toBeNull();
   });
 
   it("a tapped push lands on its question, not in the question's box", async () => {
@@ -2348,7 +2566,7 @@ describe("touching the card's text while an answer is typed, on a phone", () => 
     }
   });
 
-  it("a tap on the header, its arrow, the box, the box's own line or Send keeps the box", async () => {
+  it("a tap on the header, its arrow, the box, the box's own line or Send keeps the box; a title click restores focus and toggles the fold", async () => {
     const { box, panel } = await typing("mobile");
     const header = panel.querySelector(
       '[data-slot="card-header"]',
@@ -2363,11 +2581,22 @@ describe("touching the card's text while an answer is typed, on a phone", () => 
       tap(el);
       expect(document.activeElement, el.outerHTML.slice(0, 60)).toBe(box);
     }
-    // WebKit's press after the tap would focus the panel, which takes focus
-    // itself; on the header it is stopped.
-    expect(fireEvent.mouseDown(within(header).getByText("Release name"))).toBe(
-      false,
-    );
+    const title = screen.getByTestId("kanban-card-head-toggle");
+    expect(panel.getAttribute("data-card-head")).toBe("hidden");
+    for (const next of ["shown", "hidden"]) {
+      // The title allows native selection. A plain click returns to typing
+      // after the browser's default focus transfer, absent from jsdom.
+      expect(fireEvent.mouseDown(title, { button: 0 })).toBe(true);
+      act(() => title.focus());
+      expect(document.activeElement).toBe(title);
+      fireEvent.mouseUp(title, { button: 0 });
+      fireEvent.click(title, { button: 0, detail: 1 });
+      expect(document.activeElement).toBe(box);
+      expect(panel.getAttribute("data-card-head")).toBe(next);
+      expect(title.getAttribute("aria-expanded")).toBe(
+        String(next === "shown"),
+      );
+    }
   });
 
   it("a tap on a key of the bar above the keyboard keeps the box", async () => {
@@ -2772,6 +3001,68 @@ describe("retained thread freshness", () => {
     expect(keptTexts()).toBe(0);
   });
 
+  it("says nothing waits on the thread after a decision that left the box empty", async () => {
+    const answer = vi.fn().mockResolvedValue(DECIDED);
+    const desk = desktop({ hylla_card_answer: answer });
+    const props = {
+      client: desk.client,
+      person: PERSON,
+      recipientsDefault: DEFAULT_TO,
+      onAnswered: vi.fn(),
+      onClose: vi.fn(),
+      onDeleted: vi.fn(),
+      onArchived: vi.fn(),
+      onMoved: vi.fn(),
+    };
+    const fresh = { ...settingsCard(), thread_held: true };
+    const view = render(<KanbanCardDetail card={fresh} {...props} />);
+    openPinnedBox();
+    const form = screen.getByTestId("kanban-answer-form");
+    await act(async () => {
+      fireEvent.click(within(form).getByRole("button", { name: "Approve" }));
+    });
+    expect(answer).toHaveBeenCalledTimes(1);
+    // The board's next read finds the thread moved on since it was held.
+    view.rerender(
+      <KanbanCardDetail
+        card={{ ...fresh, updated_seq: 2, thread_stale: true }}
+        {...props}
+      />,
+    );
+    expect(screen.queryByTestId("kanban-thread-stale")).toBeNull();
+  });
+
+  it("says a stale thread holds back the comment box only while it holds words", () => {
+    const props = {
+      client: desktop({}).client,
+      person: PERSON,
+      recipientsDefault: DEFAULT_TO,
+      onAnswered: vi.fn(),
+      onClose: vi.fn(),
+      onDeleted: vi.fn(),
+      onArchived: vi.fn(),
+      onMoved: vi.fn(),
+    };
+    const fresh = { ...card(), thread_held: true };
+    const view = render(<KanbanCardDetail card={fresh} {...props} />);
+    openPinnedBox();
+    fireEvent.click(screen.getByRole("button", { name: "Comment instead" }));
+    view.rerender(
+      <KanbanCardDetail
+        card={{ ...fresh, updated_seq: 5, thread_stale: true }}
+        {...props}
+      />,
+    );
+    expect(screen.queryByTestId("kanban-thread-stale")).toBeNull();
+    const box = screen.getByRole("textbox", { name: "Comment" });
+    fireEvent.change(box, { target: { value: "Words to send" } });
+    expect(screen.getByTestId("kanban-thread-stale").textContent).toContain(
+      "Sending waits for the latest thread",
+    );
+    fireEvent.change(box, { target: { value: "  " } });
+    expect(screen.queryByTestId("kanban-thread-stale")).toBeNull();
+  });
+
   it("keeps the question and draft visible but blocks a stale retained thread's send until its read lands", async () => {
     const answer = vi.fn().mockResolvedValue(outcome);
     const props = {
@@ -2800,6 +3091,14 @@ describe("retained thread freshness", () => {
     expect(screen.getByTestId("kanban-thread-stale").textContent).toContain(
       "Sending waits for the latest thread",
     );
+    expect(
+      screen.getByTestId("kanban-thread-stale").closest("[hidden]"),
+    ).toBeNull();
+    expect(
+      screen
+        .getByRole("button", { name: "Send reply" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
     expect(screen.getByLabelText(BOX)).toBe(box);
     expect(box.value).toBe("Keep this draft");
     await act(async () => {
@@ -3048,6 +3347,23 @@ describe("card text as Markdown (DL-464)", () => {
     }
   });
 
+  it("offers a title-only question's raw switch only while unfolded", async () => {
+    const c = markdownCard();
+    c.questions[0].body = "Use **Fjord**?";
+    renderPanel(vi.fn(), c);
+    expect(
+      screen.queryByRole("group", { name: "Show question by orchestrator as" }),
+    ).toBeNull();
+    unfold("question by orchestrator");
+    const sw = screen.getByRole("group", {
+      name: "Show question by orchestrator as",
+    });
+    fireEvent.click(within(sw).getByRole("button", { name: "Raw" }));
+    expect(
+      document.querySelector(`[data-question-id="${FIRST_Q}"] h3`)?.textContent,
+    ).toBe("Use **Fjord**?");
+  });
+
   it("switches one piece to its raw text and back, leaving the others rendered", async () => {
     renderPanel(vi.fn(), markdownCard());
     unfoldAll();
@@ -3125,9 +3441,26 @@ describe("card text as Markdown (DL-464)", () => {
 describe("a growing dock keeps the thread's reading place", () => {
   for (const question of [true, false]) {
     for (const away of [false, true]) {
-      it(`${question ? "question" : "comment end"}, ${away ? "scrolled away" : "visible"}`, () => {
+      it.each(
+        away
+          ? ["resize only"]
+          : [
+              "resize only",
+              "same-position resize scroll before observer",
+              "mechanical clamp with scroll event",
+              "mechanical clamp without scroll event",
+              "programmatic reveal with scroll event",
+              "programmatic reveal without scroll event",
+              "body unchanged while dock grows",
+              "body grows while dock grows",
+              "body shrinks while dock unchanged",
+              "body shrinks while dock shrinks",
+            ],
+      )(`${question ? "question" : "comment end"}, ${away ? "scrolled away" : "visible"}: %s`, (change) => {
         let height = 101;
         let dockHeight = 167;
+        let scrollHeight = 603;
+        let headingOffset = 89;
         let body: HTMLElement | null = null;
         const callbacks: (() => void)[] = [];
         vi.stubGlobal(
@@ -3161,7 +3494,7 @@ describe("a growing dock keeps the thread's reading place", () => {
             if (this.hasAttribute("data-card-dock"))
               return rect(45 + height, dockHeight);
             if (this.matches("[data-question-id] h3"))
-              return rect(134 - (body?.scrollTop ?? 0), 40);
+              return rect(45 + headingOffset - (body?.scrollTop ?? 0), 40);
             return rect(0, 0);
           });
         const client = vi
@@ -3172,7 +3505,9 @@ describe("a growing dock keeps the thread's reading place", () => {
         const scroll = vi
           .spyOn(HTMLElement.prototype, "scrollHeight", "get")
           .mockImplementation(function (this: HTMLElement) {
-            return this.dataset.testid === "kanban-card-body" ? 603 : 0;
+            return this.dataset.testid === "kanban-card-body"
+              ? scrollHeight
+              : 0;
           });
         try {
           renderPanel(vi.fn(), {
@@ -3180,20 +3515,93 @@ describe("a growing dock keeps the thread's reading place", () => {
             questions: question ? boardCard().questions : [],
           });
           body = screen.getByTestId("kanban-card-body");
+          let scrollTop = 0;
+          Object.defineProperty(body, "scrollTop", {
+            configurable: true,
+            get: () => scrollTop,
+            set: (top: number) => {
+              scrollTop = Math.max(0, Math.min(top, scrollHeight - height));
+            },
+          });
           body.scrollTop = question ? (away ? 200 : 28) : away ? 120 : 502;
           fireEvent.scroll(body);
           const before = body.scrollTop;
-          height = 81;
-          dockHeight = 187;
+          const noCorrection = change.startsWith("body ");
+          height = change.startsWith("body unchanged")
+            ? 101
+            : change.startsWith("body grows")
+              ? 121
+              : 81;
+          dockHeight = change.endsWith("dock unchanged")
+            ? 167
+            : change.endsWith("dock shrinks")
+              ? 147
+              : 187;
+          if (
+            change.startsWith("body unchanged") ||
+            change.startsWith("body grows")
+          ) {
+            // Reflow leaves room for a wrong correction, not a clamped no-op.
+            headingOffset += 40;
+            scrollHeight += 40;
+          }
+          const revealBeforeDelivery = change.startsWith("programmatic reveal");
+          const clamped = change.startsWith("mechanical clamp");
+          if (revealBeforeDelivery) {
+            body.scrollTop = 120;
+          } else if (clamped) {
+            // Reflow shortens content above and below the visible heading.
+            // The heading remains inside the content, but its first line is
+            // clipped after the browser clamps to the shorter scroll range.
+            scrollHeight = question ? 99 : 550;
+            if (question) headingOffset = 10;
+            body.scrollTop = before;
+            expect(body.scrollTop).toBe(question ? 18 : 469);
+          }
+          if (
+            change === "same-position resize scroll before observer" ||
+            ((revealBeforeDelivery || clamped) &&
+              change.endsWith("with scroll event"))
+          ) {
+            fireEvent.scroll(body);
+          }
+          const expected = noCorrection
+            ? before
+            : revealBeforeDelivery
+              ? 120
+              : clamped
+                ? question
+                  ? 10
+                  : 469
+                : away
+                  ? before
+                  : question
+                    ? 48
+                    : 522;
           act(() => {
             for (const callback of callbacks) callback();
           });
-          expect(body.scrollTop).toBe(away ? before : question ? 48 : 522);
-          // A repeated resize delivery must not walk farther past the question.
+          expect(body.scrollTop).toBe(expected);
+          if (!away && !revealBeforeDelivery && !noCorrection) {
+            if (question) {
+              const heading = body.querySelector("[data-question-id] h3");
+              if (heading === null) throw new Error("no question heading");
+              const visible = body.getBoundingClientRect();
+              const accepted = heading.getBoundingClientRect();
+              expect(accepted.top).toBeGreaterThanOrEqual(visible.top);
+              expect(accepted.bottom).toBeLessThanOrEqual(visible.bottom);
+              if (clamped) expect(accepted.top).toBe(visible.top);
+            } else {
+              expect(body.scrollTop + body.clientHeight).toBe(
+                body.scrollHeight,
+              );
+            }
+          }
+          // A repeated delivery must keep the same reading place.
           act(() => {
             for (const callback of callbacks) callback();
           });
-          expect(body.scrollTop).toBe(away ? before : question ? 48 : 522);
+          expect(body.scrollTop).toBe(expected);
         } finally {
           bounds.mockRestore();
           client.mockRestore();
@@ -3265,6 +3673,518 @@ describe("a comment arriving while the card is open", () => {
   const entry = (body: string) =>
     screen.getByText(body).closest("li") as HTMLElement;
 
+  describe("light-card thread hydration", () => {
+    const hydratedComments = Array.from({ length: 12 }, (_, index) => ({
+      id: `hylla.work@main/comment/hydrated-${index}`,
+      author: "builder",
+      body: `Thread note ${index + 1}: ${"The checked result is ready for review. ".repeat(12).trim()}`,
+    }));
+    const newest = hydratedComments[hydratedComments.length - 1];
+
+    function openLightCard(height = 400) {
+      const light: KanbanFreeCard = {
+        ...withComments(),
+        questions: [],
+      };
+      const hydrated: KanbanFreeCard = {
+        ...light,
+        updated_seq: light.updated_seq + 1,
+        comments: hydratedComments,
+      };
+      const view = render(
+        <KanbanCardDetail card={light} threadLoaded={false} {...props} />,
+      );
+      const body = screen.getByTestId("kanban-card-body");
+      scrolledTo(body, 0, height);
+      shown = [];
+      return {
+        body,
+        arrive: () =>
+          view.rerender(
+            <KanbanCardDetail
+              card={{ ...hydrated, comments: [...hydratedComments, ARRIVED] }}
+              threadLoaded
+              {...props}
+            />,
+          ),
+        hydrate: () => {
+          Object.defineProperty(body, "scrollHeight", {
+            configurable: true,
+            value: 2400,
+          });
+          view.rerender(
+            <KanbanCardDetail card={hydrated} threadLoaded {...props} />,
+          );
+          expect(body.querySelectorAll("[data-entry-new]")).toHaveLength(0);
+          expect(
+            screen.queryByRole("button", { name: "New comment" }),
+          ).toBeNull();
+          expect(screen.getByTestId("kanban-card-body")).toBe(body);
+          expect(body.querySelectorAll("[data-entry-id]")).toHaveLength(
+            hydratedComments.length,
+          );
+        },
+      };
+    }
+
+    it.each([
+      ["pointerdown", (body: HTMLElement) => fireEvent.pointerDown(body)],
+      ["wheel", (body: HTMLElement) => fireEvent.wheel(body, { deltaY: -80 })],
+      ["touchstart", (body: HTMLElement) => fireEvent.touchStart(body)],
+      [
+        "keydown",
+        (body: HTMLElement) => fireEvent.keyDown(body, { key: "ArrowUp" }),
+      ],
+    ] as const)("does not auto-scroll after %s intent on the short bottom-pinned card", (_kind, interact) => {
+      const { body, hydrate } = openLightCard();
+      const scrollEvents = vi.fn();
+      body.addEventListener("scroll", scrollEvents);
+      try {
+        expect(body.scrollHeight - body.clientHeight - body.scrollTop).toBe(0);
+        interact(body);
+        expect(body.scrollTop).toBe(0);
+        expect(scrollEvents).not.toHaveBeenCalled();
+
+        hydrate();
+
+        expect(scrollEvents).not.toHaveBeenCalled();
+        expect(body.scrollTop).toBe(0);
+        expect(shown).toEqual([]);
+        expect(
+          screen.queryByRole("button", { name: "New comment" }),
+        ).toBeNull();
+      } finally {
+        body.removeEventListener("scroll", scrollEvents);
+      }
+    });
+
+    function openCachedThreadWithFoldGeometry(
+      delayedScroll = false,
+      client = props.client,
+    ) {
+      const cached = { ...withComments(...hydratedComments), questions: [] };
+      const shared = {
+        ...props,
+        client,
+        person: PERSON,
+        recipientsDefault: DEFAULT_TO,
+      };
+      const view = render(
+        <KanbanCardDetail card={cached} threadLoaded={false} {...shared} />,
+      );
+      const body = screen.getByTestId("kanban-card-body");
+      const details = screen.getByTestId("kanban-card-details");
+      const detailsText = within(details).getByText(cached.body);
+      let top = 0;
+      const total = () =>
+        (detailsText.closest("[hidden]") === null ? 2064 : 1196) +
+        (body.querySelector(`[data-entry-id="${ARRIVED.id}"]`) === null
+          ? 0
+          : 250);
+      const clamp = (value: number) =>
+        Math.max(0, Math.min(value, total() - body.clientHeight));
+      Object.defineProperties(body, {
+        clientHeight: { configurable: true, value: 385 },
+        scrollHeight: { configurable: true, get: total },
+        // jsdom has no layout: the real Details fold drives the browser's clamp.
+        scrollTop: {
+          configurable: true,
+          get: () => {
+            top = clamp(top);
+            return top;
+          },
+          set: (value: number) => {
+            top = clamp(value);
+          },
+        },
+      });
+      Object.defineProperty(entry(newest.body), "offsetHeight", {
+        configurable: true,
+        value: 700,
+      });
+      Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+        configurable: true,
+        value(this: HTMLElement) {
+          shown.push(this);
+          body.scrollTop =
+            this.dataset.entryId === ARRIVED.id
+              ? body.scrollHeight - body.clientHeight
+              : 253;
+          // Native reveals dispatch scroll too; they are not reader input.
+          if (!delayedScroll) fireEvent.scroll(body);
+        },
+      });
+      shown = [];
+      return {
+        body,
+        details,
+        ready: () =>
+          view.rerender(
+            <KanbanCardDetail card={cached} threadLoaded {...shared} />,
+          ),
+        ownArrives: () =>
+          view.rerender(
+            <KanbanCardDetail
+              card={{ ...cached, comments: [...hydratedComments, OWN] }}
+              threadLoaded
+              {...shared}
+            />,
+          ),
+        arrive: () =>
+          view.rerender(
+            <KanbanCardDetail
+              card={{ ...cached, comments: [...hydratedComments, ARRIVED] }}
+              threadLoaded
+              {...props}
+            />,
+          ),
+        readerScrollToEnd: () => {
+          body.scrollTop = body.scrollHeight - body.clientHeight;
+          fireEvent.scroll(body);
+        },
+      };
+    }
+
+    it("cancels deferred opening reveal on a reader scroll before readiness and keeps the bottom through Details shrink", () => {
+      const { body, details, ready, readerScrollToEnd } =
+        openCachedThreadWithFoldGeometry();
+      expect(body.scrollHeight).toBe(2064);
+      readerScrollToEnd();
+      expect(body.scrollTop).toBe(1679);
+
+      ready();
+
+      expect(
+        within(details).getByRole("button", { name: "Show details" }),
+      ).toBeTruthy();
+      expect(body.scrollHeight).toBe(1196);
+      expect(shown).toEqual([]);
+      expect(body.scrollTop).toBe(811);
+      expect(body.scrollTop + body.clientHeight).toBe(body.scrollHeight);
+      expect(body.querySelectorAll("[data-entry-new]")).toHaveLength(0);
+      ready();
+      expect(shown).toEqual([]);
+      expect(body.scrollTop).toBe(811);
+    });
+
+    it("a no-op dock pin cannot claim a reader's delayed scroll before readiness", () => {
+      const callbacks: (() => void)[] = [];
+      vi.stubGlobal(
+        "ResizeObserver",
+        class {
+          constructor(callback: ResizeObserverCallback) {
+            callbacks.push(() =>
+              callback([], this as unknown as ResizeObserver),
+            );
+          }
+          observe() {}
+          disconnect() {}
+        },
+      );
+      let height = 385;
+      let dockHeight = 100;
+      vi.spyOn(
+        HTMLElement.prototype,
+        "getBoundingClientRect",
+      ).mockImplementation(function (this: HTMLElement) {
+        return {
+          top: 0,
+          bottom: 0,
+          left: 0,
+          right: 0,
+          width: 0,
+          x: 0,
+          y: 0,
+          height: this.hasAttribute("data-card-dock") ? dockHeight : height,
+          toJSON() {},
+        };
+      });
+      const { body, details, ready } = openCachedThreadWithFoldGeometry(true);
+      const text = within(details).getByText(boardCard().body);
+      let top = 0;
+      const total = () =>
+        (text.closest("[hidden]") === null ? 2064 : 1196) - (dockHeight - 100);
+      const clamp = (value: number) =>
+        Math.max(0, Math.min(value, total() - height));
+      const writes: number[] = [];
+      Object.defineProperties(body, {
+        clientHeight: { configurable: true, get: () => height },
+        scrollHeight: { configurable: true, get: total },
+        scrollTop: {
+          configurable: true,
+          get: () => (top = clamp(top)),
+          set: (value: number) => {
+            top = clamp(value);
+            writes.push(top);
+          },
+        },
+      });
+      // The reader's native write precedes its queued scroll event.
+      body.scrollTop = total() - height;
+      act(() => {
+        for (const callback of callbacks) callback();
+      });
+      // A simultaneous layout change leaves the bottom at the same position.
+      height -= 85;
+      dockHeight += 85;
+      act(() => {
+        for (const callback of callbacks) callback();
+      });
+      expect(writes).toEqual([1679, 1679]);
+      fireEvent.scroll(body);
+
+      ready();
+
+      expect(shown).toEqual([]);
+      expect(body.scrollTop).toBe(811);
+      expect(body.scrollTop + body.clientHeight).toBe(body.scrollHeight);
+      ready();
+      expect(shown).toEqual([]);
+      expect(body.scrollTop).toBe(811);
+    });
+
+    it("still reveals the tall initial comment once with no reader input when its own reveal dispatches scroll", () => {
+      const { body, ready } = openCachedThreadWithFoldGeometry();
+      expect(body.scrollTop).toBe(0);
+
+      ready();
+
+      expect(shown).toEqual([entry(newest.body)]);
+      expect(body.scrollTop).toBe(253);
+      expect(body.querySelectorAll("[data-entry-new]")).toHaveLength(0);
+      expect(screen.queryByRole("button", { name: "New comment" })).toBeNull();
+      ready();
+      expect(shown).toEqual([entry(newest.body)]);
+      expect(body.scrollTop).toBe(253);
+    });
+
+    it("follows a genuine later arrival after the readiness fold without another reader scroll to repin", () => {
+      const { body, ready, arrive, readerScrollToEnd } =
+        openCachedThreadWithFoldGeometry();
+      readerScrollToEnd();
+      ready();
+      shown = [];
+
+      arrive();
+
+      expect(shown).toEqual([entry(ARRIVED.body)]);
+      expect(entry(ARRIVED.body).hasAttribute("data-entry-new")).toBe(true);
+      expect(screen.queryByRole("button", { name: "New comment" })).toBeNull();
+      expect(body.scrollTop + body.clientHeight).toBe(body.scrollHeight);
+    });
+
+    it("allows an own-comment reveal after the opening reveal's delayed scroll", async () => {
+      const frames: FrameRequestCallback[] = [];
+      vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) => {
+        frames.push(run);
+        return frames.length;
+      });
+      vi.stubGlobal("cancelAnimationFrame", vi.fn());
+      const desk = desktop({
+        hylla_card_comment: () => ({ node_id: OWN.id }),
+      });
+      const { body, ready, ownArrives } = openCachedThreadWithFoldGeometry(
+        true,
+        desk.client,
+      );
+      ready();
+      expect(shown).toEqual([entry(newest.body)]);
+      expect(body.scrollTop).toBe(253);
+      openPinnedBox();
+      fireEvent.change(screen.getByLabelText("Comment"), {
+        target: { value: OWN.body },
+      });
+      await act(async () => {
+        fireEvent.submit(screen.getByTestId("kanban-comment-form"));
+      });
+      fireEvent.scroll(body);
+      shown = [];
+      ownArrives();
+      act(() => {
+        for (const run of frames.splice(0)) run(0);
+      });
+      expect(shown).toEqual([entry(OWN.body)]);
+      expect(entry(OWN.body).hasAttribute("data-entry-new")).toBe(false);
+    });
+
+    it("adopts the Details hydration baseline without replacing its body", () => {
+      const { hydrate } = openLightCard();
+      const details = screen.getByTestId("kanban-card-details");
+      const text = within(details).getByText(boardCard().body);
+      expect(
+        within(details).getByRole("button", { name: "Hide details" }),
+      ).toBeTruthy();
+      hydrate();
+      expect(screen.getByTestId("kanban-card-details")).toBe(details);
+      expect(within(details).getByText(boardCard().body)).toBe(text);
+      expect(
+        within(details).getByRole("button", { name: "Show details" }),
+      ).toBeTruthy();
+    });
+
+    it.each([
+      false,
+      true,
+    ])("preserves an intentional Details fold through readiness: %s", (reopen) => {
+      const { hydrate } = openLightCard();
+      const details = screen.getByTestId("kanban-card-details");
+      fireEvent.click(
+        within(details).getByRole("button", { name: "Hide details" }),
+      );
+      if (reopen)
+        fireEvent.click(
+          within(details).getByRole("button", { name: "Show details" }),
+        );
+      hydrate();
+      expect(screen.getByTestId("kanban-card-details")).toBe(details);
+      expect(
+        within(details).getByRole("button", {
+          name: reopen ? "Hide details" : "Show details",
+        }),
+      ).toBeTruthy();
+    });
+
+    it.each([
+      "none",
+      "wheel",
+      "open",
+      "fold",
+    ] as const)("adopts cached history baseline, preserving explicit folds: %s", (input) => {
+      const cached = { ...withComments(...hydratedComments), questions: [] };
+      const view = render(
+        <KanbanCardDetail card={cached} threadLoaded={false} {...props} />,
+      );
+      const old = entry(hydratedComments[0].body);
+      const latest = entry(newest.body);
+      if (input === "wheel")
+        fireEvent.wheel(screen.getByTestId("kanban-card-body"));
+      if (input === "open") {
+        fireEvent.click(
+          within(old).getByRole("button", { name: "Hide comment by builder" }),
+        );
+        fireEvent.click(
+          within(old).getByRole("button", { name: "Show comment by builder" }),
+        );
+      }
+      if (input === "fold")
+        fireEvent.click(
+          within(latest).getByRole("button", {
+            name: "Hide comment by builder",
+          }),
+        );
+      view.rerender(<KanbanCardDetail card={cached} threadLoaded {...props} />);
+      expect(entry(hydratedComments[0].body)).toBe(old);
+      expect(entry(newest.body)).toBe(latest);
+      expect(
+        within(old).getByRole("button", {
+          name:
+            input === "open"
+              ? "Hide comment by builder"
+              : "Show comment by builder",
+        }),
+      ).toBeTruthy();
+      expect(
+        within(latest).getByRole("button", {
+          name:
+            input === "fold"
+              ? "Show comment by builder"
+              : "Hide comment by builder",
+        }),
+      ).toBeTruthy();
+    });
+
+    it("reveals the first full thread once before any animation frame, without marking history New", () => {
+      const frames = vi.fn();
+      vi.stubGlobal("requestAnimationFrame", frames);
+      const { hydrate, arrive } = openLightCard();
+      hydrate();
+      expect(shown).toEqual([entry(newest.body)]);
+      expect(entry(newest.body).hasAttribute("data-entry-new")).toBe(false);
+      expect(
+        within(entry(hydratedComments[0].body)).getByRole("button", {
+          name: "Show comment by builder",
+        }),
+      ).toBeTruthy();
+      expect(
+        within(entry(newest.body)).getByRole("button", {
+          name: "Hide comment by builder",
+        }),
+      ).toBeTruthy();
+      shown = [];
+      arrive();
+      expect(shown).not.toContain(entry(newest.body));
+    });
+
+    it("sets the history fold baseline even after body input before readiness", () => {
+      const { body, hydrate } = openLightCard();
+      fireEvent.wheel(body);
+      hydrate();
+      expect(
+        within(entry(hydratedComments[0].body)).getByRole("button", {
+          name: "Show comment by builder",
+        }),
+      ).toBeTruthy();
+      expect(shown).toEqual([]);
+    });
+
+    it("follows a true later arrival only after the full-thread baseline, when pinned", () => {
+      const { body, hydrate, arrive } = openLightCard();
+      hydrate();
+      scrolledTo(body, 2000, 2400);
+      shown = [];
+      arrive();
+      expect(shown).toContain(entry(ARRIVED.body));
+      expect(entry(ARRIVED.body).hasAttribute("data-entry-new")).toBe(true);
+    });
+
+    it.each([
+      ["pointerdown", (body: HTMLElement) => fireEvent.pointerDown(body)],
+      ["wheel", (body: HTMLElement) => fireEvent.wheel(body)],
+      ["touchstart", (body: HTMLElement) => fireEvent.touchStart(body)],
+      [
+        "keydown",
+        (body: HTMLElement) => fireEvent.keyDown(body, { key: "ArrowUp" }),
+      ],
+    ] as const)("follows a true later arrival after %s when the reader repins", (_kind, interact) => {
+      const { body, hydrate, arrive } = openLightCard();
+      hydrate();
+      interact(body);
+      scrolledTo(body, 2000, 2400);
+      shown = [];
+      arrive();
+      expect(shown).toContain(entry(ARRIVED.body));
+      expect(entry(ARRIVED.body).hasAttribute("data-entry-new")).toBe(true);
+      expect(screen.queryByRole("button", { name: "New comment" })).toBeNull();
+    });
+
+    it("does not follow hydration when the reader is already unpinned", () => {
+      const { body, hydrate } = openLightCard(1000);
+      fireEvent.wheel(body);
+      expect(body.scrollHeight - body.clientHeight - body.scrollTop).toBe(600);
+
+      hydrate();
+
+      expect(body.scrollTop).toBe(0);
+      expect(shown).toEqual([]);
+      expect(screen.queryByRole("button", { name: "New comment" })).toBeNull();
+    });
+
+    it("still lets the reader explicitly jump to a true later comment when unpinned", () => {
+      const { body, hydrate, arrive } = openLightCard(1000);
+      fireEvent.wheel(body);
+      hydrate();
+      arrive();
+      expect(shown).toEqual([]);
+
+      fireEvent.click(screen.getByRole("button", { name: "New comment" }));
+
+      const arrived = entry(ARRIVED.body);
+      expect(shown).toContain(arrived);
+      expect(document.activeElement).toBe(arrived);
+      expect(screen.queryByRole("button", { name: "New comment" })).toBeNull();
+    });
+  });
+
   it("shows it marked New and brings it into view when the reader was at the end", () => {
     const view = render(
       <KanbanCardDetail card={withComments(EARLIER)} {...props} />,
@@ -3294,6 +4214,428 @@ describe("a comment arriving while the card is open", () => {
     expect(screen.getByTestId("kanban-answer-status").textContent).toBe(
       "New comment from builder.",
     );
+  });
+
+  it("keeps following the end while a stale held thread adds temporary room", () => {
+    const view = render(
+      <KanbanCardDetail card={withComments(EARLIER)} {...props} />,
+    );
+    const body = screen.getByTestId("kanban-card-body");
+    scrolledTo(body, 600, 1000);
+    shown = [];
+    Object.defineProperty(body, "scrollHeight", {
+      configurable: true,
+      value: 1104,
+    });
+    view.rerender(
+      <KanbanCardDetail
+        card={{ ...withComments(EARLIER), thread_stale: true }}
+        {...props}
+      />,
+    );
+    view.rerender(
+      <KanbanCardDetail card={withComments(EARLIER, ARRIVED)} {...props} />,
+    );
+    expect(shown).toContain(entry(ARRIVED.body));
+    expect(screen.queryByRole("button", { name: "New comment" })).toBeNull();
+  });
+
+  it("remeasures the end after a fresh thread's layout changes", () => {
+    const view = render(
+      <KanbanCardDetail card={withComments(EARLIER)} {...props} />,
+    );
+    const body = screen.getByTestId("kanban-card-body");
+    scrolledTo(body, 600, 1000);
+    Object.defineProperty(body, "scrollHeight", {
+      configurable: true,
+      value: 1104,
+    });
+    view.rerender(<KanbanCardDetail card={withComments(EARLIER)} {...props} />);
+    shown = [];
+    view.rerender(
+      <KanbanCardDetail card={withComments(EARLIER, ARRIVED)} {...props} />,
+    );
+    expect(shown).toEqual([]);
+    expect(screen.getByRole("button", { name: "New comment" })).toBeTruthy();
+  });
+
+  it.each([
+    "comment",
+    "reply",
+  ] as const)("a dock pin's delayed scroll preserves a pending %s reveal", async (action) => {
+    let height = 500;
+    let dockHeight = 100;
+    const callbacks: (() => void)[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: ResizeObserverCallback) {
+          callbacks.push(() => callback([], this as unknown as ResizeObserver));
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) => {
+      frames.push(run);
+      return frames.length;
+    });
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    const rect = (top: number, size: number) => ({
+      top,
+      bottom: top + size,
+      height: size,
+      left: 0,
+      right: 300,
+      width: 300,
+      x: 0,
+      y: top,
+      toJSON() {},
+    });
+    const bounds = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.dataset.testid === "kanban-card-body") return rect(0, height);
+        if (this.hasAttribute("data-card-dock"))
+          return rect(height, dockHeight);
+        if (this.matches("[data-question-id] h3"))
+          return rect(
+            960 - (screen.queryByTestId("kanban-card-body")?.scrollTop ?? 0),
+            40,
+          );
+        return rect(0, 0);
+      });
+    const client = vi
+      .spyOn(HTMLElement.prototype, "clientHeight", "get")
+      .mockImplementation(function (this: HTMLElement) {
+        return this.dataset.testid === "kanban-card-body" ? height : 0;
+      });
+    const scroll = vi
+      .spyOn(HTMLElement.prototype, "scrollHeight", "get")
+      .mockImplementation(function (this: HTMLElement) {
+        return this.dataset.testid === "kanban-card-body" ? 1000 : 0;
+      });
+    let resolveComment!: (value: { node_id: string }) => void;
+    let resolveReply!: (value: CardAnswerOutcome) => void;
+    const comment = vi.fn(
+      () =>
+        new Promise<{ node_id: string }>((resolve) => {
+          resolveComment = resolve;
+        }),
+    );
+    const reply = vi.fn(
+      () =>
+        new Promise<CardAnswerOutcome>((resolve) => {
+          resolveReply = resolve;
+        }),
+    );
+    const desk = desktop({
+      hylla_card_comment: comment,
+      hylla_card_answer: reply,
+    });
+    const initial =
+      action === "comment"
+        ? { ...withComments(EARLIER), questions: [] }
+        : boardCard();
+    const shared = {
+      ...props,
+      client: desk.client,
+      person: PERSON,
+      recipientsDefault: DEFAULT_TO,
+    };
+    try {
+      const view = render(<KanbanCardDetail card={initial} {...shared} />);
+      const body = screen.getByTestId("kanban-card-body");
+      body.scrollTop = 500;
+      fireEvent.scroll(body);
+      openPinnedBox();
+      fireEvent.change(
+        screen.getByLabelText(
+          action === "comment"
+            ? "Comment"
+            : "Your reply to: Which name should the release use?",
+        ),
+        {
+          target: { value: OWN.body },
+        },
+      );
+      await act(async () => {
+        fireEvent.click(
+          screen.getByRole("button", {
+            name: action === "comment" ? "Send comment" : "Send reply",
+          }),
+        );
+      });
+      expect(action === "comment" ? comment : reply).toHaveBeenCalledOnce();
+      height = 400;
+      dockHeight = 200;
+      act(() => {
+        for (const callback of callbacks) callback();
+      });
+      expect(body.scrollTop).toBe(600);
+      fireEvent.scroll(body);
+      shown = [];
+      if (action === "comment") {
+        await act(async () => resolveComment({ node_id: OWN.id }));
+        view.rerender(
+          <KanbanCardDetail
+            card={{ ...initial, comments: [EARLIER, OWN] }}
+            {...shared}
+          />,
+        );
+      } else {
+        await act(async () => resolveReply(boardOutcome));
+      }
+      act(() => {
+        for (const run of frames.splice(0)) run(0);
+      });
+      expect(shown).toContain(
+        action === "comment"
+          ? entry(OWN.body)
+          : screen.getByTestId("kanban-answer-sent"),
+      );
+    } finally {
+      bounds.mockRestore();
+      client.mockRestore();
+      scroll.mockRestore();
+    }
+  });
+
+  it.each([
+    false,
+    true,
+  ])("a queued own-comment reveal respects later body intent: %s", async (interact) => {
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) => {
+      frames.push(run);
+      return frames.length;
+    });
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    const desk = desktop({
+      hylla_card_comment: () => ({ node_id: OWN.id }),
+    });
+    const shared = {
+      ...props,
+      client: desk.client,
+      person: PERSON,
+      recipientsDefault: DEFAULT_TO,
+    };
+    const initial = { ...withComments(EARLIER), questions: [] };
+    const view = render(<KanbanCardDetail card={initial} {...shared} />);
+    openPinnedBox();
+    fireEvent.change(screen.getByLabelText("Comment"), {
+      target: { value: OWN.body },
+    });
+    await act(async () => {
+      fireEvent.submit(screen.getByTestId("kanban-comment-form"));
+    });
+    view.rerender(
+      <KanbanCardDetail
+        card={{ ...initial, comments: [EARLIER, OWN] }}
+        {...shared}
+      />,
+    );
+    const body = screen.getByTestId("kanban-card-body");
+    shown = [];
+    if (interact) fireEvent.pointerDown(body);
+    act(() => {
+      for (const run of frames.splice(0)) run(0);
+    });
+    expect(shown.includes(entry(OWN.body))).toBe(!interact);
+  });
+
+  it.each([
+    "none",
+    "pointerdown",
+    "wheel",
+    "touchstart",
+    "keydown",
+  ] as const)("a pending own-comment save preserves action-start intent: %s", async (input) => {
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) => {
+      frames.push(run);
+      return frames.length;
+    });
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    let resolveSave!: (value: { node_id: string }) => void;
+    const saved = new Promise<{ node_id: string }>((resolve) => {
+      resolveSave = resolve;
+    });
+    const save = vi.fn(() => saved);
+    const desk = desktop({ hylla_card_comment: save });
+    const shared = {
+      ...props,
+      client: desk.client,
+      person: PERSON,
+      recipientsDefault: DEFAULT_TO,
+    };
+    const initial = { ...withComments(EARLIER), questions: [] };
+    const view = render(<KanbanCardDetail card={initial} {...shared} />);
+    openPinnedBox();
+    fireEvent.change(screen.getByLabelText("Comment"), {
+      target: { value: OWN.body },
+    });
+    await act(async () => {
+      fireEvent.submit(screen.getByTestId("kanban-comment-form"));
+    });
+    expect(save).toHaveBeenCalledOnce();
+    const body = screen.getByTestId("kanban-card-body");
+    if (input !== "none") fireEvent(body, new Event(input, { bubbles: true }));
+    shown = [];
+    await act(async () => resolveSave({ node_id: OWN.id }));
+    view.rerender(
+      <KanbanCardDetail
+        card={{ ...initial, comments: [EARLIER, OWN] }}
+        {...shared}
+      />,
+    );
+    act(() => {
+      for (const run of frames.splice(0)) run(0);
+    });
+    expect(shown.includes(entry(OWN.body))).toBe(input === "none");
+    expect(entry(OWN.body).hasAttribute("data-entry-new")).toBe(false);
+  });
+
+  it.each(
+    (["reply", "approve", "deny"] as const).flatMap((action) =>
+      (["none", "pointerdown", "wheel", "touchstart", "keydown"] as const).map(
+        (input) => ({ action, input }),
+      ),
+    ),
+  )("a pending $action preserves action-start intent: $input", async ({
+    action,
+    input,
+  }) => {
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) => {
+      frames.push(run);
+      return frames.length;
+    });
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    let resolveSave!: (value: CardAnswerOutcome) => void;
+    const pending = new Promise<CardAnswerOutcome>((resolve) => {
+      resolveSave = resolve;
+    });
+    const save = vi.fn(() => pending);
+    const desk = desktop({
+      hylla_card_answer: save,
+      hylla_card_decide: save,
+    });
+    render(
+      <KanbanCardDetail
+        card={action === "reply" ? boardCard() : settingsCard()}
+        {...props}
+        client={desk.client}
+        person={PERSON}
+        recipientsDefault={DEFAULT_TO}
+      />,
+    );
+    openPinnedBox();
+    if (action === "reply")
+      fireEvent.change(
+        screen.getByLabelText(
+          "Your reply to: Which name should the release use?",
+        ),
+        { target: { value: "Fjord" } },
+      );
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole("button", {
+          name:
+            action === "reply"
+              ? "Send reply"
+              : action === "approve"
+                ? "Approve"
+                : "Deny",
+        }),
+      );
+    });
+    expect(save).toHaveBeenCalledOnce();
+    const body = screen.getByTestId("kanban-card-body");
+    if (input !== "none") fireEvent(body, new Event(input, { bubbles: true }));
+    shown = [];
+    await act(async () => resolveSave(boardOutcome));
+    const sentLine = screen.getByTestId("kanban-answer-sent");
+    act(() => {
+      for (const run of frames.splice(0)) run(0);
+    });
+    expect(shown.includes(sentLine), `${action}: ${input}`).toBe(
+      input === "none",
+    );
+  });
+
+  it("opens a ready card on its last comment before any animation frame", () => {
+    render(
+      <KanbanCardDetail card={withComments(EARLIER, ARRIVED)} {...props} />,
+    );
+    expect(shown).toContain(entry(ARRIVED.body));
+    expect(entry(EARLIER.body).hasAttribute("data-entry-new")).toBe(false);
+    expect(entry(ARRIVED.body).hasAttribute("data-entry-new")).toBe(false);
+  });
+
+  it("resets intent and the full-thread baseline when the same card closes and reopens", () => {
+    const view = render(
+      <KanbanCardDetail card={withComments(EARLIER)} {...props} />,
+    );
+    fireEvent.pointerDown(screen.getByTestId("kanban-card-body"));
+    view.rerender(
+      <KanbanCardDetail card={withComments(EARLIER, ARRIVED)} {...props} />,
+    );
+    expect(entry(ARRIVED.body).hasAttribute("data-entry-new")).toBe(true);
+    view.rerender(<KanbanCardDetail card={null} {...props} />);
+    shown = [];
+    view.rerender(
+      <KanbanCardDetail card={withComments(EARLIER, ARRIVED)} {...props} />,
+    );
+    expect(shown).toContain(entry(ARRIVED.body));
+    expect(entry(ARRIVED.body).hasAttribute("data-entry-new")).toBe(false);
+    expect(screen.queryByRole("button", { name: "New comment" })).toBeNull();
+    const body = screen.getByTestId("kanban-card-body");
+    scrolledTo(body, 600, 1000);
+    shown = [];
+    const later = {
+      ...ARRIVED,
+      id: "later-after-reopen",
+      body: "A later note.",
+    };
+    view.rerender(
+      <KanbanCardDetail
+        card={withComments(EARLIER, ARRIVED, later)}
+        {...props}
+      />,
+    );
+    expect(shown).toContain(entry(later.body));
+  });
+
+  it("releases the scroller when the card closes", () => {
+    const view = render(
+      <KanbanCardDetail card={withComments(EARLIER)} {...props} />,
+    );
+    scrolledTo(screen.getByTestId("kanban-card-body"), 600, 1000);
+    view.rerender(<KanbanCardDetail card={null} {...props} />);
+    expect(screen.queryByTestId("kanban-card-body")).toBeNull();
+  });
+
+  it("keeps a reader's upward scroll while the held thread is stale", () => {
+    const view = render(
+      <KanbanCardDetail card={withComments(EARLIER)} {...props} />,
+    );
+    const body = screen.getByTestId("kanban-card-body");
+    scrolledTo(body, 600, 1000);
+    view.rerender(
+      <KanbanCardDetail
+        card={{ ...withComments(EARLIER), thread_stale: true }}
+        {...props}
+      />,
+    );
+    scrolledTo(body, 0, 1104);
+    shown = [];
+    view.rerender(
+      <KanbanCardDetail card={withComments(EARLIER, ARRIVED)} {...props} />,
+    );
+    expect(shown).toEqual([]);
+    expect(screen.getByRole("button", { name: "New comment" })).toBeTruthy();
   });
 
   it("offers a New comment button to a reader higher up, and takes them there on a press", () => {

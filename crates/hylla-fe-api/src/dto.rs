@@ -583,6 +583,7 @@ impl SearchRequest {
             imports: self.imports.map(Into::into),
             language: self.language.map(Into::into),
             kind: self.kind.map(Into::into),
+            kinds: Vec::new(),
             scope: self.scope,
             snapshot: self.snapshot,
             after: self.after,
@@ -1102,6 +1103,10 @@ pub struct KanbanFreeCard {
     /// How far the card has got with each recipient, in the order recorded.
     #[serde(default)]
     pub receipts: Vec<KanbanReceipt>,
+    /// True when this graph version has no captured current delivery state.
+    /// Empty receipts then mean unavailable, not unread.
+    #[serde(default)]
+    pub receipts_unavailable: bool,
     /// Pinned to the top of its column in every sort.
     #[serde(default)]
     pub pinned: bool,
@@ -1118,9 +1123,10 @@ pub struct KanbanFreeCard {
     /// Off the board, in the Archived lane.
     #[serde(default)]
     pub archived: bool,
-    /// The latest `work.db` write to anything this card shows, files and
-    /// receipts included: a reader holding the card as of a write has missed
-    /// a change to it exactly when this is later.
+    /// The latest `work.db` write that changed this card, its files included:
+    /// a reader holding the card as of a write has missed a change to it
+    /// exactly when this is later. A read receipt is not a change, so it never
+    /// moves this; receipts reach a reader by their own route.
     #[serde(default)]
     pub touched_seq: i64,
     /// `false` when this read left the texts of the thread out: every entry
@@ -1326,6 +1332,10 @@ pub struct KanbanEntry {
     /// How far it has got with each recipient, in the order recorded.
     #[serde(default)]
     pub receipts: Vec<KanbanReceipt>,
+    /// True when this graph version has no captured current delivery state.
+    /// Empty receipts then mean unavailable, not unread.
+    #[serde(default)]
+    pub receipts_unavailable: bool,
     /// On the answer to a settings request, the person's decision.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings_decision: Option<KanbanSettingsDecision>,
@@ -1344,6 +1354,23 @@ pub struct KanbanSettingsRequest {
     pub tools: Vec<String>,
     /// Every setting the request changes, from and to.
     pub changes: Vec<KanbanSettingChange>,
+    /// How long a timed shape asked for holds, on an open request. Each screen
+    /// says the end in its own reader's time, so it comes in parts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub how_long: Option<KanbanHowLong>,
+}
+
+/// How long a timed shape holds, in parts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanHowLong {
+    /// The session that asked.
+    pub session: String,
+    /// The length in plain words: "10 minutes".
+    pub length: String,
+    /// The end, RFC 3339 in UTC.
+    pub until: String,
+    /// The shape that returns at the end, in words.
+    pub returns_to: String,
 }
 
 /// One setting a request changes.
@@ -1392,6 +1419,10 @@ pub struct KanbanSettingWords {
     /// What it will read; `None` where it is removed.
     #[serde(default)]
     pub to: Option<String>,
+    /// The whole change as one sentence, shown in place of from and to, for a
+    /// setting whose parts mean nothing read alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sentence: Option<String>,
 }
 
 /// The person's decision on a settings request.
@@ -1409,6 +1440,9 @@ pub struct KanbanSettingsDecision {
 /// One question on a card with the answers that settle it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KanbanQuestion {
+    /// A scoped read failure; absent only when the question was read successfully.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
     /// Work-graph node id, as [`CardAnswerRequest::question_id`] takes it.
     pub id: String,
     /// Who asked.
@@ -1440,6 +1474,10 @@ pub struct KanbanQuestion {
     /// As [`KanbanEntry::receipts`].
     #[serde(default)]
     pub receipts: Vec<KanbanReceipt>,
+    /// True when this graph version has no captured current delivery state.
+    /// Empty receipts then mean unavailable, not unread.
+    #[serde(default)]
+    pub receipts_unavailable: bool,
     /// The settings change this question asks the person to approve; `None`
     /// on every other question. Such a question is answered only by
     /// [`CardAnswerRequest::decision`].
@@ -1505,6 +1543,9 @@ impl CardAnswerRequest {
 /// an answer on a board card, which resumes nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardAnswerOutcome {
+    /// Meaning-search preparation is separate from the saved answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding: Option<BoardWriteEmbedding>,
     /// Work-graph node id of the answer.
     pub answer_id: String,
     /// The run the answer resumed.
@@ -1513,6 +1554,12 @@ pub struct CardAnswerOutcome {
     pub step_key: Option<String>,
     /// The resumed run's disposition: `completed`, `failed`, `cancelled` or `suspended`.
     pub run_status: Option<String>,
+    /// Why what the answer released was not pushed to the agents it held. The
+    /// answer stands, and each of them is handed its work by its next event. A
+    /// settings decision is pushed after its reply, so on one this says what an
+    /// earlier decision's push did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_push_failed: Option<String>,
 }
 
 /// The developer deletes one board card with its thread.
@@ -1535,6 +1582,9 @@ pub struct CardDeleteRequest {
 /// Opaque: a reader compares it and never takes it apart.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KanbanBoardMark {
+    /// Revision of persisted board meaning-search outcomes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding_revision: Option<String>,
     /// The latest `work.db` write and the declared columns, as one token.
     pub mark: String,
 }
@@ -1544,10 +1594,118 @@ pub struct KanbanBoardMark {
 /// flagged `archived`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KanbanCardRead {
+    /// Saved item versions on this card whose meaning search is not ready.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub embedding_warnings: Vec<BoardWriteEmbedding>,
     /// The card, when it is a run's step.
     pub card: Option<KanbanCard>,
     /// The card, when it is tied to no run.
     pub free_card: Option<KanbanFreeCard>,
+}
+
+/// Conditional detail is separate from the header list contract.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KanbanCardDetailRequest {
+    pub id: String,
+    #[serde(default)]
+    pub if_none_match: Option<String>,
+}
+
+/// A detail token covers the header's last change and the settings overlay.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum KanbanCardDetailResponse {
+    Unchanged {
+        token: String,
+    },
+    Missing,
+    Fresh {
+        token: String,
+        detail: Box<KanbanCardRead>,
+    },
+}
+
+/// A card list entry. Sequence numbers count writes, never packed snapshots.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanBoardHeader {
+    pub id: String,
+    pub title: Option<String>,
+    pub step_key: Option<String>,
+    pub run_id: Option<String>,
+    pub column: Option<String>,
+    pub parent: Option<String>,
+    pub author: String,
+    pub version: String,
+    pub pinned: bool,
+    pub manual_order_key: Option<i64>,
+    pub manual_order_seq: Option<i64>,
+    pub activity_seq: i64,
+    pub created_seq: i64,
+    pub topped_seq: i64,
+    pub updated_seq: i64,
+    pub touched_seq: i64,
+    pub kind: Option<String>,
+    pub colour: Option<String>,
+    pub archived: bool,
+    pub comment_count: i64,
+    pub open_question_count: i64,
+    pub last_other_comment_seq: Option<i64>,
+    pub last_open_question_seq: Option<i64>,
+    pub attachment_count: i64,
+    pub unreceived_count: i64,
+    pub last_change: i64,
+}
+
+/// Header cursors use the metadata clock, which also advances on receipts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KanbanBoardHeaderCursor {
+    pub store_id: String,
+    pub revision: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs_revision: Option<i64>,
+}
+
+/// No cursor asks for all current headers, including archived cards.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KanbanBoardHeadersRequest {
+    #[serde(default)]
+    pub cursor: Option<KanbanBoardHeaderCursor>,
+}
+
+/// A settings decision already recorded but not yet written to the graph.
+/// Replace the whole overlay on each reply; never persist it into held headers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanBoardHeaderOverlay {
+    pub id: String,
+    /// Only free cards take this column. Run cards keep their graph column.
+    pub column: Option<String>,
+    /// Subtract from the stored open count while this overlay is present.
+    pub answered_question_count: i64,
+}
+
+/// An indexed header delta and fresh settings declarations, without thread data.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanBoardHeaders {
+    /// A reset replaces the reader's entire header map.
+    pub reset: bool,
+    pub cursor: KanbanBoardHeaderCursor,
+    /// Complete replacement when present; omission preserves the held runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs: Option<Vec<KanbanRun>>,
+    pub at: i64,
+    pub headers: Vec<KanbanBoardHeader>,
+    pub removed: Vec<String>,
+    /// Complete replacement, also sent when the graph has not changed. Apply
+    /// moves in this order, to the top of the destination's pinned/unpinned group.
+    pub settings_overlay: Vec<KanbanBoardHeaderOverlay>,
+    pub columns: Vec<KanbanColumn>,
+    pub recipients_default: Vec<String>,
+    pub looks: KanbanBoardLooks,
+    pub people: KanbanBoardPeople,
+    pub person: Option<String>,
 }
 
 /// The fingerprints of the board's declarations a reader holds. Each one that
@@ -1556,6 +1714,17 @@ pub struct KanbanCardRead {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KanbanBoardHeld {
+    /// The independent current-metadata revision, never a graph write number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata_revision: Option<i64>,
+    /// Receipt fingerprints for the board items held by this reader.
+    #[serde(default)]
+    pub receipt_items: std::collections::BTreeMap<String, String>,
+    /// Per-card identity digests detect accidental token loss, not forgery.
+    /// These public, unkeyed hints grant no access. A malicious self-consistent
+    /// subset can hide only its own view; server membership still validates ids.
+    #[serde(default)]
+    pub receipt_cards: std::collections::BTreeMap<String, String>,
     /// The declared columns, their order lists aside.
     #[serde(default)]
     pub columns: Option<String>,
@@ -1635,7 +1804,8 @@ pub struct KanbanBoardChanges {
     /// from: the reader then drops what it holds and keeps this instead.
     pub since: i64,
     /// Which `work.db` this is: the first version id of the first card it
-    /// ever held, empty while it has held none. Kept with the reader's copy.
+    /// ever held, deleted or not, empty while it has held none. Deleting a
+    /// card never changes it. Kept with the reader's copy.
     pub store_id: String,
     /// The fingerprint of every card on the board at `at`, by id and
     /// `touched_seq` (`board_sync::board_digest`). A
@@ -1672,6 +1842,10 @@ pub struct KanbanBoardChanges {
     pub looks: Option<KanbanBoardLooks>,
     /// Who the pickers offer, when it differs.
     pub people: Option<KanbanBoardPeople>,
+    /// Replacements for changed items only. An empty list clears that item's
+    /// receipts; absent items and `None` leave held receipt state unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt_metadata: Option<std::collections::BTreeMap<String, Vec<KanbanReceipt>>>,
     /// The fingerprints of everything above, for the reader's next ask.
     pub held: KanbanBoardHeld,
 }
@@ -1693,6 +1867,8 @@ pub struct BoardSyncDecl {
     pub mark_poll_ms: u64,
     /// How many bytes of cards one Archived lane page carries at most.
     pub archived_page_bytes: u64,
+    /// How long a comment caller waits for confirmation, in milliseconds.
+    pub comment_timeout_ms: u64,
 }
 
 /// One page of the Archived lane, most recently archived first, each card
@@ -1812,6 +1988,8 @@ pub struct CardReparentRequest {
 /// One stored version of a card.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KanbanCardVersion {
+    /// Delivery metadata has no history and is unavailable on stored graph versions.
+    pub delivery_metadata: String,
     /// The version's id.
     pub version: String,
     /// Who wrote it.
@@ -1981,6 +2159,9 @@ pub struct CardArchiveRequest {
 /// change left it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardChangeOutcome {
+    /// Meaning-search preparation is separate from the saved change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding: Option<BoardWriteEmbedding>,
     /// Work-graph node id of the card.
     pub card_id: String,
     /// The card's version now, as [`KanbanFreeCard::version`].
@@ -2001,6 +2182,11 @@ pub struct CardChangeOutcome {
     /// Its colour now.
     #[serde(default)]
     pub colour: Option<String>,
+    /// Why what a move, an archive or a restore released was not pushed to the
+    /// agents it held. The write stands, and each of them is handed its work by
+    /// its next event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_push_failed: Option<String>,
 }
 
 /// A move keeps the card state separate from the person who requested it,
@@ -2286,9 +2472,41 @@ pub enum MarkupOriginal {
     },
 }
 
+/// Meaning-search preparation for one saved item version.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardWriteEmbedding {
+    /// The saved item.
+    pub node_id: String,
+    /// The version the attempt read.
+    pub version: Option<i64>,
+    /// Why meaning search is not ready.
+    pub failure: Option<BoardWriteEmbedFailure>,
+}
+
+/// A pending or failed meaning-search attempt does not undo the saved item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BoardWriteEmbedFailure {
+    /// The saved item is waiting for meaning-search preparation.
+    Pending,
+    /// The model declaration could not be used.
+    Declaration { reason: String },
+    /// The declared deadline expired.
+    Timeout { timeout_ms: u64 },
+    /// The provider or vector store refused the attempt.
+    Failed { reason: String },
+    /// The model refused the input size.
+    OverCap,
+    /// The outcome could not be recorded.
+    Status { reason: String },
+}
+
 /// What a card or a comment the person wrote became.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardWriteOutcome {
+    /// Meaning-search preparation is separate from the successful item write.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding: Option<BoardWriteEmbedding>,
     /// Work-graph node id of the card or the comment written.
     pub node_id: String,
     /// Work-graph node id of the card it is, or is on.
@@ -2304,6 +2522,14 @@ pub struct CardDeleteOutcome {
     pub card_id: String,
     /// How many nodes closed: the card and every node of its thread.
     pub nodes_closed: usize,
+    /// Each duty left naming the card, by node id: a delete does not close one,
+    /// so the person who deleted it hears what is still owed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assignments_left: Vec<String>,
+    /// Why what the delete stopped could not be settled on the queue. The delete
+    /// stands, and an agent holding that work may not be told when it is freed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_push_failed: Option<String>,
 }
 
 /// What the developer presents to start one DECLARED workflow at one corpus scope.

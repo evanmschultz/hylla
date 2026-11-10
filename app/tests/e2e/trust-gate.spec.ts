@@ -1,9 +1,8 @@
-import { rmSync } from "node:fs";
 import { BACKEND_ADDR, backendRoute } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
 import { pressOn } from "./press-on";
 import { expect, type Page, test } from "./protocol-capture";
-import { makeStandaloneRepo } from "./standalone-repo";
+import { makeStandaloneRepo, type StandaloneRepo } from "./standalone-repo";
 
 /**
  * Ingest has NO trust gate at MVP; the form says not to ingest untrusted code
@@ -38,7 +37,11 @@ async function allowCors(page: Page): Promise<void> {
 }
 
 test.describe("ingest needs no trust (live devserver)", () => {
+  /** The tree a test made, removed after it however it ended. */
+  let made: StandaloneRepo | undefined;
   test.afterEach(async ({ page }) => {
+    made?.remove();
+    made = undefined;
     await page.unrouteAll({ behavior: "ignoreErrors" });
   });
 
@@ -83,7 +86,8 @@ test.describe("ingest needs no trust (live devserver)", () => {
       if (/\/trust_(check|set)/.test(r.url())) trustCalls.push(r.url());
     });
     // Standalone by requirement — see `standalone-repo.ts`.
-    const repo = makeStandaloneRepo("no-trust-gate").path;
+    made = makeStandaloneRepo("no-trust-gate");
+    const repo = made.path;
 
     await page.addInitScript(() => {
       const fetch = window.fetch.bind(window);
@@ -170,7 +174,6 @@ test.describe("ingest needs no trust (live devserver)", () => {
         await page.request.get(`http://${BACKEND}/trust_list`)
       ).json()) as { path: string }[];
       expect(rows.some((r) => r.path === repo)).toBe(false);
-      rmSync(repo, { recursive: true, force: true });
     } finally {
       releaseChoices();
       await page.unrouteAll({ behavior: "wait" });

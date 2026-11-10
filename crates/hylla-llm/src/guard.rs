@@ -1964,10 +1964,17 @@ mod tests {
                 | LlmError::UnparseableRequestExtra { .. }
                 | LlmError::NonObjectRequestExtra { .. }
                 | LlmError::RequestExtraCollision { .. }
+                | LlmError::EmbeddingAdmission(_)
+                | LlmError::EmbeddingObserver { .. }
                 | LlmError::NoContent { .. }
                 | LlmError::DescriptorsExhausted { .. }
                 | LlmError::Cancelled
-                | LlmError::BackoffExhausted { .. }),
+                | LlmError::BackoffExhausted { .. }
+                | LlmError::InvalidConversation { .. }
+                | LlmError::DuplicateToolCallId { .. }
+                | LlmError::DuplicateToolResult { .. }
+                | LlmError::UnknownToolCall { .. }
+                | LlmError::InvalidToolArguments { .. }),
             ) => panic!("live embed against {endpoint} failed with a NON-transport error: {e}"),
         };
         assert_eq!(out.len(), 3);

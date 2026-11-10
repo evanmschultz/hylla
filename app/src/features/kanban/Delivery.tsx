@@ -34,6 +34,7 @@ import {
   type Sent,
   sentTo,
 } from "./recipients";
+import { WrittenTime as When } from "./WrittenTime";
 
 const ICON: Readonly<Record<Delivery, IconSvgElement>> = {
   pending: Clock01Icon,
@@ -41,22 +42,19 @@ const ICON: Readonly<Record<Delivery, IconSvgElement>> = {
   received: TickDouble01Icon,
 };
 
-/** A recorded time in the reader's own zone and words. */
-function When({ at }: { at: string }): ReactElement {
-  const date = new Date(at);
-  // A time that does not parse is shown as recorded rather than guessed at.
-  const shown = Number.isNaN(date.getTime())
-    ? at
-    : date.toLocaleString(undefined, {
-        dateStyle: "medium",
-        timeStyle: "medium",
-      });
-  return <time dateTime={at}>{shown}</time>;
-}
-
 export function DeliveryLine({ item }: { item: Sent }): ReactElement | null {
   const summaryId = useId();
   const { aliases } = useBoardNames();
+  if (item.receipts_unavailable) {
+    return (
+      <p
+        data-testid="delivery-unavailable"
+        className="text-small text-muted-foreground"
+      >
+        Delivery metadata is unavailable for this graph version.
+      </p>
+    );
+  }
   const groups = deliveryGroups(item, aliases);
   if (groups.length === 0) return null;
   return (

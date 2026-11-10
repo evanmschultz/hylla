@@ -824,7 +824,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf-8 path");
-        let db = SettingsDb::open(&path).await.expect("open");
+        let db = SettingsDb::open_before_command_step(&path)
+            .await
+            .expect("open");
         db.setting_set(PHONE_LINK_KEY, row)
             .await
             .expect("the old row is written");
@@ -978,7 +980,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf-8 path");
-        let db = SettingsDb::open(&path).await.expect("open");
+        let db = SettingsDb::open_before_command_step(&path)
+            .await
+            .expect("open");
         db.setting_set(PHONE_LINK_KEY, &serde_json::to_value(row).expect("json"))
             .await
             .expect("the old row is written");
@@ -1120,8 +1124,12 @@ mod tests {
             .collect();
         let distinct: BTreeSet<&BTreeSet<String>> = sets.iter().collect();
         let mut before_this = shipped.clone();
-        let added = ["hylla_draft_get", "hylla_draft_save", "hylla_draft_clear"]
-            .map(|c| before_this.remove(c));
+        let added = [
+            "hylla_board_search_offer",
+            "hylla_card_viewed",
+            "hylla_board_columns",
+        ]
+        .map(|c| before_this.remove(c));
         assert_eq!(
             (
                 sets.len(),
@@ -1130,7 +1138,7 @@ mod tests {
                 added,
                 sets.contains(&before_this),
             ),
-            (20, 20, true, [true; 3], true)
+            (22, 22, true, [true; 3], true)
         );
     }
 

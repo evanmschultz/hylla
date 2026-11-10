@@ -27,6 +27,7 @@ import type {
   AttachmentPlace,
   AttachmentTrust,
   BoardColumnRequest,
+  BoardDeliverySettings,
   BoardSearchAnswer,
   BoardSearchRequest,
   BoardSearchSettings,
@@ -65,6 +66,10 @@ import type {
   KanbanAttachment,
   KanbanBoard,
   KanbanBoardChanges,
+  KanbanBoardHeaders,
+  KanbanBoardHeadersRequest,
+  KanbanCardDetailRequest,
+  KanbanCardDetailResponse,
   KanbanBoardMark,
   KanbanBoardSinceRequest,
   KanbanCardRead,
@@ -190,10 +195,15 @@ function parseBoardSearchAnswer(raw: unknown): BoardSearchAnswer {
 function parseBoardSyncDecl(raw: unknown): BoardSyncDecl {
   const decl = raw as Partial<BoardSyncDecl> | null;
   const count = (n: unknown) => Number.isSafeInteger(n) && (n as number) > 0;
-  if (!count(decl?.mark_poll_ms) || !count(decl?.archived_page_bytes)) {
+  if (
+    !count(decl?.mark_poll_ms) ||
+    !count(decl?.archived_page_bytes) ||
+    !count(decl?.comment_timeout_ms) ||
+    (decl?.comment_timeout_ms as number) > 2_147_483_647
+  ) {
     throw new HyllaClientError(
       "decode",
-      `board.sync came back as ${JSON.stringify(raw) ?? String(raw)}, not {mark_poll_ms, archived_page_bytes} above 0`,
+      `board.sync came back as ${JSON.stringify(raw) ?? String(raw)}, not positive {mark_poll_ms, archived_page_bytes, comment_timeout_ms} with comment_timeout_ms in the timer range`,
     );
   }
   return raw as BoardSyncDecl;
@@ -268,6 +278,19 @@ export function asciiJson(value: unknown): string {
  */
 export function changedElsewhere(e: unknown): boolean {
   return e instanceof HyllaClientError && e.body?.changed_elsewhere === true;
+}
+
+/**
+ * The node a write's key already holds, when `e` refuses the write for that
+ * reason; otherwise `null`. A refusal that names no node is not this one: a
+ * caller cannot treat what it cannot point at as saved. Branches on the
+ * backend's fields, never its words.
+ */
+export function alreadySavedAs(e: unknown): string | null {
+  if (!(e instanceof HyllaClientError)) return null;
+  if (e.body?.already_saved !== true) return null;
+  const nodeId = e.body.node_id;
+  return typeof nodeId === "string" ? nodeId : null;
 }
 
 /**
@@ -888,6 +911,12 @@ export interface HyllaClient {
    * declared order.
    */
   kanbanBoard(): Promise<KanbanBoard>;
+  kanbanBoardHeaders(
+    request: KanbanBoardHeadersRequest,
+  ): Promise<KanbanBoardHeaders>;
+  kanbanCardDetail(
+    request: KanbanCardDetailRequest,
+  ): Promise<KanbanCardDetailResponse>;
   /**
    * What a board reader polls instead of the board: it moves whenever
    * {@link kanbanBoard} would read differently, and costs two small reads.
@@ -898,6 +927,10 @@ export interface HyllaClient {
    * board. The id of anything that is not a card is refused.
    */
   kanbanCard(cardId: string): Promise<KanbanCardRead>;
+  kanbanCardViewed(request: {
+    card_id: string;
+    item_ids: string[];
+  }): Promise<{ received: string[] }>;
   /**
    * What changed on the board after the reader's `since`: the light list
    * (threads' texts left for {@link kanbanCard}), then only changes. An
@@ -911,6 +944,11 @@ export interface HyllaClient {
   /** How a board view keeps up, as the desktop's `board.sync` declares it. */
   boardSyncSettings(): Promise<BoardSyncDecl>;
   /**
+   * The declared columns in declared order, read from settings alone and
+   * never from the board; `order` is always empty.
+   */
+  boardColumns(): Promise<KanbanColumn[]>;
+  /**
    * The one board search the MCP runs too: words matched by keyword, or by
    * meaning while board embeddings are on, over every card's text and its
    * comments, questions and answers. `modes` says what this host offers now;
@@ -918,12 +956,21 @@ export interface HyllaClient {
    */
   boardSearch(request: BoardSearchRequest): Promise<BoardSearchAnswer>;
   /**
+   * The modes a search would offer now, equal to a search answer's `modes`,
+   * read from settings alone and never from the board.
+   */
+  boardSearchOffer(): Promise<Pick<BoardSearchAnswer, "modes">>;
+  /**
    * The person's "Try again" after search by meaning failed to get ready.
    * Resolves at once; the next search says how the try went.
    */
   boardSearchRetry(): Promise<void>;
   /** The declared `board.search` setting; `null` when none is declared. */
   boardSearchSettingsGet(): Promise<BoardSearchSettings | null>;
+  boardDeliverySettingsGet(): Promise<BoardDeliverySettings | null>;
+  boardDeliverySettingsSet(
+    settings: BoardDeliverySettings,
+  ): Promise<BoardDeliverySettings>;
   /**
    * Declares the `board.search` setting, resolving to the row read back.
    * Turning embeddings on checks the named model first; a refusal names the
@@ -1785,6 +1832,24 @@ class HyllaTransportClient implements HyllaClient {
       : httpRequest(t.baseUrl, "/kanban_board");
   }
 
+  async kanbanBoardHeaders(
+    request: KanbanBoardHeadersRequest,
+  ): Promise<KanbanBoardHeaders> {
+    const t = this.transport;
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_kanban_board_headers", { request })
+      : httpRequest(t.baseUrl, "/kanban_board_headers", { body: request });
+  }
+
+  async kanbanCardDetail(
+    request: KanbanCardDetailRequest,
+  ): Promise<KanbanCardDetailResponse> {
+    const t = this.transport;
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_kanban_card_detail", { request })
+      : httpRequest(t.baseUrl, "/kanban_card_detail", { body: request });
+  }
+
   async kanbanBoardMark(): Promise<KanbanBoardMark> {
     const t = this.transport;
     return t.kind === "tauri"
@@ -1797,6 +1862,16 @@ class HyllaTransportClient implements HyllaClient {
     return t.kind === "tauri"
       ? tauriInvoke("hylla_kanban_card", { cardId })
       : httpRequest(t.baseUrl, "/kanban_card", { query: { id: cardId } });
+  }
+
+  async kanbanCardViewed(request: {
+    card_id: string;
+    item_ids: string[];
+  }): Promise<{ received: string[] }> {
+    const t = this.transport;
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_card_viewed", { request })
+      : httpRequest(t.baseUrl, "/card_viewed", { body: request });
   }
 
   async kanbanBoardSince(
@@ -1825,6 +1900,18 @@ class HyllaTransportClient implements HyllaClient {
     );
   }
 
+  // Settings asks this when a section needs only the column names, so that
+  // opening it never costs a whole-board read.
+  async boardColumns(): Promise<KanbanColumn[]> {
+    const t = this.transport;
+    return expectList<KanbanColumn>(
+      "the board's declared columns",
+      await (t.kind === "tauri"
+        ? tauriInvoke<unknown>("hylla_board_columns")
+        : httpRequest<unknown>(t.baseUrl, "/board_columns")),
+    );
+  }
+
   // A refusal carries the desktop's words as the message and its typed kind
   // on `body`, on either leg (`boardSearchWords`).
   async boardSearch(request: BoardSearchRequest): Promise<BoardSearchAnswer> {
@@ -1838,6 +1925,24 @@ class HyllaTransportClient implements HyllaClient {
     );
   }
 
+  // The modes a search would offer, read from settings alone: the finder asks
+  // this on every focus, so it must never cost a board read.
+  async boardSearchOffer(): Promise<Pick<BoardSearchAnswer, "modes">> {
+    const t = this.transport;
+    const raw = await refusedInWords(() =>
+      t.kind === "tauri"
+        ? tauriInvoke<unknown>("hylla_board_search_offer")
+        : httpRequest<unknown>(t.baseUrl, "/board_search_offer"),
+    );
+    const offer = raw as Partial<BoardSearchAnswer> | null;
+    return {
+      modes: expectList<BoardSearchAnswer["modes"][number]>(
+        "the board search's offered modes",
+        offer?.modes,
+      ),
+    };
+  }
+
   async boardSearchRetry(): Promise<void> {
     const t = this.transport;
     await (t.kind === "tauri"
@@ -1845,6 +1950,40 @@ class HyllaTransportClient implements HyllaClient {
       : httpRequest<unknown>(t.baseUrl, "/board_search_retry", {
           method: "POST",
         }));
+  }
+
+  async boardDeliverySettingsGet(): Promise<BoardDeliverySettings | null> {
+    const t = this.transport;
+    return refusedInWords(async () =>
+      t.kind === "tauri"
+        ? tauriInvoke<BoardDeliverySettings | null>(
+            "hylla_board_delivery_settings_get",
+          )
+        : (
+            await httpRequest<{ settings: BoardDeliverySettings | null }>(
+              t.baseUrl,
+              "/board_delivery_settings",
+            )
+          ).settings,
+    );
+  }
+
+  async boardDeliverySettingsSet(
+    settings: BoardDeliverySettings,
+  ): Promise<BoardDeliverySettings> {
+    const t = this.transport;
+    return refusedInWords(() =>
+      t.kind === "tauri"
+        ? tauriInvoke<BoardDeliverySettings>(
+            "hylla_board_delivery_settings_set",
+            { settings },
+          )
+        : httpRequest<BoardDeliverySettings>(
+            t.baseUrl,
+            "/board_delivery_settings",
+            { body: settings },
+          ),
+    );
   }
 
   async boardSearchSettingsGet(): Promise<BoardSearchSettings | null> {
@@ -2355,6 +2494,20 @@ class HyllaTransportClient implements HyllaClient {
     markups: MarkupCopySend[] = [],
     links: LinkRequest[] = [],
   ): Promise<CardWriteOutcome> {
+    let timeoutMs: number;
+    try {
+      timeoutMs = (await this.boardSyncSettings()).comment_timeout_ms;
+    } catch (error) {
+      if (error instanceof HyllaClientError) {
+        throw new HyllaClientError(error.kind, error.message, {
+          status: error.status,
+          cause: error,
+          body: error.body,
+          beforeSend: true,
+        });
+      }
+      throw error;
+    }
     const t = this.transport;
     // Each list absent rather than empty, as the backend writes it.
     const request = {
@@ -2368,9 +2521,14 @@ class HyllaTransportClient implements HyllaClient {
     };
     return refusedInWords(() =>
       t.kind === "tauri"
-        ? tauriInvoke<CardWriteOutcome>("hylla_card_comment", { request })
+        ? tauriInvoke<CardWriteOutcome>(
+            "hylla_card_comment",
+            { request },
+            timeoutMs,
+          )
         : httpRequest<CardWriteOutcome>(t.baseUrl, "/card_comment", {
             body: request,
+            timeoutMs,
           }),
     );
   }

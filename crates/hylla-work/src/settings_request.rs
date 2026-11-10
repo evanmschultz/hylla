@@ -78,6 +78,20 @@ pub struct Decided {
     pub answer: WorkNode,
     /// What `settings.db` recorded.
     pub decision: DecidedRequest,
+    /// Why what the decision released was not pushed to the agents it held.
+    /// The decision stands, and each of them is handed its work by its next
+    /// event.
+    pub queue_push_failed: Option<String>,
+}
+
+/// What a catch-up pass over recorded decisions did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FinishedDecisions {
+    /// The questions it answered.
+    pub answered: Vec<NodeId>,
+    /// Why what those answers released was not pushed to the agents it held.
+    /// The answers stand, and each agent is handed its work by its next event.
+    pub queue_push_failed: Option<String>,
 }
 
 impl WorkGraph {
@@ -240,6 +254,9 @@ const DENIAL_NAMES: usize = 5;
 /// agent that asked has the whole of it in the answer.
 #[must_use]
 pub fn decision_words(decided: &DecidedRequest, shown: &[ShownChange]) -> String {
+    if hylla_settings::timed_ask_refused(decided, shown) {
+        return hylla_settings::TIMED_ASK_ENDED.to_owned();
+    }
     if decided.approved {
         return format!("Approved. {} applied.", changes_count(shown));
     }
@@ -323,7 +340,9 @@ pub async fn decided_column(settings: &SettingsDb) -> Result<String, WorkError> 
 /// answer could not reach the board, which [`finish_decided`] writes later;
 /// [`WorkError::SettingsDecision`] carrying
 /// [`SettingsError::ChangeStale`] when a setting changed since the request,
-/// with nothing applied and no answer written.
+/// with nothing applied and no answer written; or carrying
+/// [`SettingsError::TimedAskEnded`] when a yes came after the end of the timed
+/// shape it asks for, with nothing applied and the refusal answered.
 pub async fn decide(
     work: &WorkGraph,
     settings: &SettingsDb,
@@ -332,13 +351,24 @@ pub async fn decide(
     decision: SettingsDecision,
     to: Vec<String>,
 ) -> Result<Decided, WorkError> {
+    let recording = record(work, settings, question, developer, decision, Some(to)).await;
     let Recorded {
         asked,
         decision: recorded,
         own,
         same,
         ..
-    } = record(work, settings, question, developer, decision, Some(to)).await?;
+    } = match recording {
+        // The refusal is recorded as the decision, and the session that asked
+        // hears it only once its answer is on the board.
+        Err(WorkError::SettingsDecision(refused))
+            if matches!(*refused, SettingsError::TimedAskEnded) =>
+        {
+            finish_decided(work, settings, developer).await?;
+            return Err(WorkError::SettingsDecision(refused));
+        }
+        other => other?,
+    };
     let to = answer_to(work, settings, &recorded, &asked).await?;
     let Some(SettingsApproval::Request { shown, .. }) = &asked.settings_approval else {
         return Err(WorkError::NotASettingsRequest {
@@ -386,10 +416,37 @@ pub async fn decide(
             answer,
         });
     }
+    let queue_push_failed = push_decided(work, settings, question, developer)
+        .await
+        .err()
+        .map(|e| e.to_string());
     Ok(Decided {
         answer: work.node(&answer).await?,
         decision: recorded,
+        queue_push_failed,
     })
+}
+
+/// Hands over what a landed decision released: its question, now answered, and
+/// the card the question is on, now in the column a decision leaves it. One
+/// failing keeps nothing from the other, and the first failure is the one said.
+async fn push_decided(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    question: &NodeId,
+    developer: &Author,
+) -> Result<(), crate::board::BoardControlError> {
+    let board = crate::board::Board::new(work, settings);
+    let mut failed = board.release(question, developer).await.err();
+    for edge in work.edges_from(question).await? {
+        if edge.kind == crate::WorkEdgeKind::On
+            && let Err(error) = board.release(&edge.to, developer).await
+            && failed.is_none()
+        {
+            failed = Some(error);
+        }
+    }
+    failed.map_or(Ok(()), Err)
 }
 
 /// A decision `settings.db` holds on a settings request, as [`record`] found
@@ -536,11 +593,14 @@ async fn write_answer(
                 "{} Moved to {}.",
                 if recorded.approved {
                     "Approved."
+                } else if hylla_settings::timed_ask_refused(recorded, shown) {
+                    "The time had ended."
                 } else {
                     "Denied."
                 },
                 settle.columns.shown(settle.done)
             ),
+            private: settle.columns.private(),
             body: outcome_words(recorded, shown),
         }),
         crate::ItemLinks::none(),
@@ -575,6 +635,30 @@ pub struct DecidedAhead {
     pub outcome: String,
 }
 
+/// The card the settings request `id` is on in `head`, if its edge is open there.
+async fn request_card(
+    work: &WorkGraph,
+    head: &WorkHead,
+    id: &NodeId,
+) -> Result<Option<NodeId>, WorkError> {
+    use futures::TryStreamExt;
+
+    let edges: Vec<hylla_model::Edge> = work
+        .storage
+        .edges(hylla_model::EdgeQuery {
+            scope: Some(work.scope.clone()),
+            from: Some(id.clone()),
+            snapshot: Some(hylla_model::SnapshotPredicate::At(head.at())),
+            ..hylla_model::EdgeQuery::default()
+        })
+        .try_collect()
+        .await?;
+    Ok(edges
+        .into_iter()
+        .find(|e| e.relation_kind.as_deref() == Some(WorkEdgeKind::On.as_str()))
+        .map(|e| e.to))
+}
+
 /// Every [`DecidedAhead`] on one view of the board.
 #[derive(Debug, Clone, Default)]
 pub struct DecisionsAhead {
@@ -598,6 +682,32 @@ impl DecisionsAhead {
         head: &WorkHead,
         settings: &SettingsDb,
     ) -> Result<Self, WorkError> {
+        Self::read_where(work, head, settings, None).await
+    }
+
+    /// [`Self::read`] of the decisions on `cards` alone. A decision's row is keyed by
+    /// its request and the request's own edge names its card, so a call touching one
+    /// card never reads, and never fails on, a decision about another. A declared
+    /// column is read only when one of `cards` holds a decision.
+    ///
+    /// # Errors
+    /// As [`Self::read`], for a decision on one of `cards`; a request's edge row that
+    /// cannot be read, which no card can be blamed for.
+    pub async fn read_on_cards(
+        work: &WorkGraph,
+        head: &WorkHead,
+        settings: &SettingsDb,
+        cards: &BTreeSet<NodeId>,
+    ) -> Result<Self, WorkError> {
+        Self::read_where(work, head, settings, Some(cards)).await
+    }
+
+    async fn read_where(
+        work: &WorkGraph,
+        head: &WorkHead,
+        settings: &SettingsDb,
+        only: Option<&BTreeSet<NodeId>>,
+    ) -> Result<Self, WorkError> {
         use futures::TryStreamExt;
 
         let mut ahead = Self::default();
@@ -607,6 +717,13 @@ impl DecisionsAhead {
             .try_collect()
             .await?;
         for id in ids {
+            if let Some(cards) = only
+                && !request_card(work, head, &id)
+                    .await?
+                    .is_some_and(|card| cards.contains(&card))
+            {
+                continue;
+            }
             let Some(decision) = settings
                 .settings_request_decision(id.as_str())
                 .await
@@ -614,33 +731,18 @@ impl DecisionsAhead {
             else {
                 continue;
             };
-            let question = crate::decode(
-                &work
-                    .storage
-                    .get_node_at(&work.scope, &id, head.at())
-                    .await?,
-            )?;
+            let row = work
+                .storage
+                .get_node_at(&work.scope, &id, head.at())
+                .await?;
+            let question = crate::decode(&row)?;
             let Some(SettingsApproval::Request { shown, .. }) = &question.settings_approval else {
                 continue;
             };
             if !head.sources_into(&id, WorkEdgeKind::Answers).is_empty() {
                 continue;
             }
-            let question_edges: Vec<hylla_model::Edge> = work
-                .storage
-                .edges(hylla_model::EdgeQuery {
-                    scope: Some(work.scope.clone()),
-                    from: Some(id.clone()),
-                    snapshot: Some(hylla_model::SnapshotPredicate::At(head.at())),
-                    ..hylla_model::EdgeQuery::default()
-                })
-                .try_collect()
-                .await?;
-            let Some(card) = question_edges
-                .into_iter()
-                .find(|e| e.relation_kind.as_deref() == Some(WorkEdgeKind::On.as_str()))
-                .map(|e| e.to)
-            else {
+            let Some(card) = request_card(work, head, &id).await? else {
                 continue;
             };
             if ahead.column.is_none() {
@@ -649,15 +751,14 @@ impl DecisionsAhead {
             ahead.by_question.insert(
                 id.clone(),
                 DecidedAhead {
-                    answer_id: work.id_for(
-                        WorkNodeKind::Answer,
-                        work.storage
-                            .get_node_at(&work.scope, &id, head.at())
-                            .await?
-                            .core
-                            .name
-                            .as_str(),
-                    )?,
+                    // The name is the store's, so `id_for` refusing it is damage
+                    // on this row and not a mistake a caller can fix.
+                    answer_id: work
+                        .id_for(WorkNodeKind::Answer, row.core.name.as_str())
+                        .map_err(|error| WorkError::Corrupt {
+                            id: id.clone(),
+                            reason: format!("the stored name makes no answer id: {error}"),
+                        })?,
                     answer: decision_words(&decision, shown),
                     outcome: outcome_words(&decision, shown),
                     to: answer_to_at(work, head, settings, &decision, &question, &card).await?,
@@ -793,7 +894,8 @@ impl DecisionsAhead {
 /// ([`DecisionsAhead`]).
 ///
 /// Returns the questions it answered. Another process finishing the same
-/// request first is no failure: its answer is the one.
+/// request first is no failure: its answer is the one. A push that fails once
+/// its answer has landed fails nothing the answer did, so the outcome says it.
 ///
 /// # Errors
 /// A board that declares no column for [`DECIDED_EVENT`]; storage or
@@ -803,15 +905,21 @@ pub async fn finish_decided(
     work: &WorkGraph,
     settings: &SettingsDb,
     developer: &Author,
-) -> Result<Vec<NodeId>, WorkError> {
-    let head = work.head().await?;
+) -> Result<FinishedDecisions, WorkError> {
+    // It runs after every decision and answer, so it reads only the pending
+    // requests' ids and settings.db; a request's own row is read only once a
+    // decision is found on it. The pending-id read already leaves out every
+    // answered request at the pin, so a head holding no answer edge is enough.
+    let at = work.high_water().await?;
+    let head = work.recipient_items_head_at(Vec::new(), at).await?;
     let ahead = DecisionsAhead::read(work, &head, settings).await?;
     if ahead.is_empty() {
-        return Ok(Vec::new());
+        return Ok(FinishedDecisions::default());
     }
     let mut unfinished = Vec::new();
     for (id, decided) in ahead.by_question {
-        unfinished.push((head.node(&id)?, decided.decision, decided.to));
+        let question = crate::decode(&work.storage.get_node_at(&work.scope, &id, at).await?)?;
+        unfinished.push((question, decided.decision, decided.to));
     }
     let columns = crate::board_columns(settings)
         .await
@@ -824,13 +932,20 @@ pub async fn finish_decided(
         declared: &declared,
         done: &done,
     };
-    let mut finished = Vec::new();
+    let mut finished = FinishedDecisions::default();
     for (question, recorded, to) in unfinished {
         let Some(SettingsApproval::Request { shown, .. }) = &question.settings_approval else {
             continue;
         };
         match write_answer(work, &question, shown, developer, &recorded, to, &settle).await {
-            Ok(_) => finished.push(question.id.clone()),
+            Ok(_) => {
+                finished.answered.push(question.id.clone());
+                if let Err(e) = push_decided(work, settings, &question.id, developer).await {
+                    finished
+                        .queue_push_failed
+                        .get_or_insert_with(|| e.to_string());
+                }
+            }
             Err(e) => {
                 if work.answer_of(&question.id).await?.is_none() {
                     return Err(e);
@@ -843,14 +958,27 @@ pub async fn finish_decided(
 
 /// How many changes, as the person was shown them.
 fn changes_count(shown: &[ShownChange]) -> String {
-    let n = shown.len();
+    let n = hylla_settings::changes_counted(shown);
     format!("{n} {}", if n == 1 { "change" } else { "changes" })
+}
+
+/// How long `calls` asked a timed change to hold. The stored row holds only the
+/// end, and the length a person reads must not be worked out by subtraction.
+#[must_use]
+pub fn asked_seconds(calls: &[SettingsCall]) -> Option<u64> {
+    calls
+        .iter()
+        .rev()
+        .find_map(|call| call.arguments.get("for_seconds")?.as_u64())
 }
 
 /// What a decided request's card says from then on, in place of the ask,
 /// counting the changes as the request showed them.
 #[must_use]
 pub fn outcome_words(decided: &DecidedRequest, shown: &[ShownChange]) -> String {
+    if hylla_settings::timed_ask_refused(decided, shown) {
+        return hylla_settings::TIMED_ASK_ENDED.to_owned();
+    }
     if decided.approved {
         format!("Approved: {} applied.", changes_count(shown))
     } else {

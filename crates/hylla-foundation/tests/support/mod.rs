@@ -407,6 +407,8 @@ impl Foundation {
                 release_label: None,
                 doi: None,
                 split_max_chars: None,
+                request_trace_path: None,
+                request_trace_capacity: None,
                 artifact_type: ARTIFACT_TYPE.to_owned(),
                 prompt_profile: PROMPT_SET.to_owned(),
                 ignore: FIXTURE_IGNORE.iter().map(|p| (*p).to_owned()).collect(),

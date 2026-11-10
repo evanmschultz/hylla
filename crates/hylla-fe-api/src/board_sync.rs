@@ -24,7 +24,7 @@ use crate::dto::{
     KanbanQuestion, KanbanRun,
 };
 use crate::work_board::{
-    BoardEntry, BoardPeople, BoardView, KanbanBoardError, board_looks, board_people,
+    BoardEntry, BoardFacts, BoardPeople, KanbanBoardError, board_looks, board_people,
     columns_fingerprint, declared_columns, default_recipients, looks_fingerprint,
     names_fingerprint, write_number,
 };
@@ -117,23 +117,6 @@ fn people_fingerprint(people: &BoardPeople) -> u64 {
     names_fingerprint(&names)
 }
 
-/// Which `work.db` a view reads: the first version id of the earliest card it
-/// ever held. Rows are never removed, only closed, so this never changes for
-/// one store, and another store (a new data dir) has another. Empty while no
-/// card was ever made.
-fn store_id(view: &BoardView) -> String {
-    view.created
-        .values()
-        .min_by_key(|first| {
-            (
-                first.window.version_start,
-                first.node.id.as_str().to_owned(),
-            )
-        })
-        .map(|first| first.node.uuid.to_string())
-        .unwrap_or_default()
-}
-
 /// Everything on the board that changed after `request.since`: the cards on
 /// the board touched since, with their threads' texts left out; the cards
 /// archived or deleted since, by id; and each declaration whose fingerprint
@@ -151,14 +134,35 @@ pub async fn kanban_board_since(
     person: Option<&Author>,
     request: &KanbanBoardSinceRequest,
 ) -> Result<KanbanBoardChanges, KanbanBoardError> {
+    kanban_board_since_observed(work, settings, person, request, || {}).await
+}
+
+async fn kanban_board_since_observed(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    person: Option<&Author>,
+    request: &KanbanBoardSinceRequest,
+    mut identity_discovery: impl FnMut(),
+) -> Result<KanbanBoardChanges, KanbanBoardError> {
+    let diagnostics = work.read_diagnostics();
+    let _total_phase = diagnostics
+        .as_ref()
+        .and_then(|d| d.phase("kanban_board_since_total"));
+    let facts_phase = diagnostics.as_ref().and_then(|d| d.phase("board_read_now"));
     snapshot_of(request.since)?;
-    let view = BoardView::read_now(work, settings).await?;
+    // Every card's compact facts, never every thread: a poll that finds a few
+    // cards changed reads those cards' threads and nothing else's.
+    let board = BoardFacts::read_now(work, settings).await?;
+    drop(facts_phase);
+    let selection_phase = diagnostics
+        .as_ref()
+        .and_then(|d| d.phase("board_select_and_store_identity"));
     // A card a decision is ahead on reads differently from the copy the
     // reader holds, though `work.db` did not change it: it travels until its
     // answer lands, which then moves its seq.
-    let ahead = view.ahead.cards();
-    let at = view.head.at();
-    let store = store_id(&view);
+    let ahead = board.ahead.cards();
+    let at = board.at;
+    let store = board.store_id(work).await?;
     let whole = request.since == 0
         || request.since > write_number(at)
         || request.store_id.as_deref() != Some(store.as_str());
@@ -168,29 +172,63 @@ pub async fn kanban_board_since(
     let nothing_held = KanbanBoardHeld::default();
     let held = if whole { &nothing_held } else { &request.held };
 
-    let mut cards = Vec::new();
-    let mut free_cards = Vec::new();
+    // Answered whole, every card travels and carries its own seq; otherwise
+    // each card's seq is read from its thread's shape, without its text.
+    let touched = if whole {
+        BTreeMap::new()
+    } else {
+        work.cards_touched_at(&board.facts, at).await?
+    };
+    let touched_of = |id: &NodeId| -> Result<Snapshot, KanbanBoardError> {
+        touched
+            .get(id)
+            .copied()
+            .ok_or_else(|| KanbanBoardError::Corrupt {
+                id: id.as_str().to_owned(),
+                reason: "card at the pin has no touched seq".to_owned(),
+            })
+    };
+    let mut reached = Vec::new();
     let mut archived = Vec::new();
     let mut archived_count = 0;
     let mut open = BTreeSet::new();
     let mut on_board: Vec<(NodeId, i64)> = Vec::new();
-    let names = settings.board_names().await?;
-    for id in view.head.ids_of(WorkNodeKind::Card) {
-        open.insert(id.clone());
-        let touched = view.head.card_touched(&id)?;
-        if !view.head.node(&id)?.archived {
-            on_board.push((id.clone(), write_number(touched)));
-        }
-        if touched <= since && !ahead.contains(&id) {
-            // Counted without being built: an unchanged card costs one
-            // in-memory walk of its thread and nothing more.
-            if view.head.node(&id)?.archived {
-                archived_count += 1;
+    for fact in &board.facts {
+        open.insert(fact.id.clone());
+        let changed = whole || touched_of(&fact.id)? > since || ahead.contains(&fact.id);
+        // An archived card off any run is only counted, and named when it left
+        // since the reader's copy: its thread is read when its lane is opened.
+        if fact.archived && fact.column.is_some() {
+            archived_count += 1;
+            // A reader answered whole holds nothing to take off; one sent it
+            // already because a decision is ahead on it holds it off.
+            if !whole && touched_of(&fact.id)? > since {
+                archived.push(fact.id.as_str().to_owned());
             }
             continue;
         }
-        match view.entry(&id)? {
+        if changed {
+            reached.push(fact);
+        } else if fact.archived {
+            archived_count += 1;
+        } else {
+            on_board.push((fact.id.clone(), write_number(touched_of(&fact.id)?)));
+        }
+    }
+    let mut cards = Vec::new();
+    let mut free_cards = Vec::new();
+    let names = settings.board_names().await?;
+    drop(selection_phase);
+    let entries = board.entries(work, &reached).await?;
+    let finishing_phase = diagnostics
+        .as_ref()
+        .and_then(|d| d.phase("board_entry_finishing"));
+    for (fact, entry) in reached.iter().zip(entries) {
+        match entry {
             Some(BoardEntry::Run(mut card)) => {
+                if !fact.archived {
+                    on_board.push((fact.id.clone(), card.touched_seq));
+                }
                 withhold_run(&mut card);
                 crate::work_board::settings_requests_now(work, settings, &mut card.questions)
                     .await?;
@@ -198,6 +236,7 @@ pub async fn kanban_board_since(
                 cards.push(card);
             }
             Some(BoardEntry::Free(mut card)) => {
+                on_board.push((fact.id.clone(), card.touched_seq));
                 withhold_free(&mut card);
                 crate::work_board::settings_requests_now(work, settings, &mut card.questions)
                     .await?;
@@ -206,15 +245,17 @@ pub async fn kanban_board_since(
             }
             Some(BoardEntry::Archived(card)) => {
                 archived_count += 1;
-                // A reader answered whole holds nothing to take off; one sent
-                // it already because a decision is ahead on it holds it off.
-                if !whole && touched > since {
+                if !whole && touched_of(&fact.id)? > since {
                     archived.push(card.id);
                 }
             }
             None => {}
         }
     }
+    drop(finishing_phase);
+    let _response_phase = diagnostics
+        .as_ref()
+        .and_then(|d| d.phase("board_response_finishing"));
     // A reader answered whole has nothing to remove, and the cards deleted
     // over the board's whole life are no news to it.
     let removed: Vec<String> = if whole {
@@ -236,7 +277,7 @@ pub async fn kanban_board_since(
     let mut orders = BTreeMap::new();
     let mut orders_now = BTreeMap::new();
     for column in &mut columns {
-        let order: Vec<String> = view
+        let order: Vec<String> = board
             .order
             .columns
             .get(&column.name)
@@ -251,7 +292,7 @@ pub async fn kanban_board_since(
         // the columns.
         column.order = Vec::new();
     }
-    let mut runs: Vec<KanbanRun> = view.runs.into_values().map(|(_, run)| run).collect();
+    let mut runs: Vec<KanbanRun> = board.runs.into_values().map(|(_, run)| run).collect();
     runs.sort_by(|a, b| a.run_id.cmp(&b.run_id));
     let runs_now = runs_fingerprint(&runs);
     let recipients = default_recipients(settings).await?;
@@ -261,6 +302,174 @@ pub async fn kanban_board_since(
     let people = board_people(settings).await?;
     let people_now = fingerprint(people_fingerprint(&people));
 
+    // Only server-validated membership contributes to a card's completeness.
+    let board_cards: Vec<NodeId> = on_board.iter().map(|(id, _)| id.clone()).collect();
+    let held_ids: Vec<NodeId> = held
+        .receipt_items
+        .keys()
+        .filter_map(|id| serde_json::from_value(serde_json::Value::String(id.clone())).ok())
+        .collect();
+    let mut by_card: BTreeMap<NodeId, BTreeSet<NodeId>> = board_cards
+        .iter()
+        .map(|id| (id.clone(), BTreeSet::new()))
+        .collect();
+    let membership_phase = diagnostics
+        .as_ref()
+        .and_then(|d| d.phase("board_receipt_membership"));
+    if membership_phase.is_some() {
+        eprintln!(
+            "board receipt membership start: held_items={} cards={}",
+            held_ids.len(),
+            board_cards.len()
+        );
+    }
+    let membership = work
+        .board_receipt_members_at(&board_cards, &held_ids, at)
+        .await?;
+    if membership_phase.is_some() {
+        eprintln!(
+            "board receipt membership complete: pairs={}",
+            membership.len()
+        );
+    }
+    drop(membership_phase);
+    for (item, card) in membership {
+        if let Some(items) = by_card.get_mut(&card) {
+            items.insert(item);
+        }
+    }
+    let hydrated: BTreeSet<NodeId> = reached.iter().map(|fact| fact.id.clone()).collect();
+    let mut receipt_cards = BTreeMap::new();
+    let mut items = BTreeSet::new();
+    let digest_phase = diagnostics
+        .as_ref()
+        .and_then(|d| d.phase("board_receipt_card_digests"));
+    if digest_phase.is_some() {
+        eprintln!("board receipt card digests start: cards={}", by_card.len());
+    }
+    let identity_digest =
+        |members: &BTreeSet<NodeId>| board_digest(members.iter().map(|id| (id.as_str(), 0)));
+    let incomplete: Vec<NodeId> = by_card
+        .iter()
+        .filter(|(card, members)| {
+            hydrated.contains(*card)
+                || !members.contains(*card)
+                || held.receipt_cards.get(card.as_str()) != Some(&identity_digest(members))
+        })
+        .map(|(card, _)| card.clone())
+        .collect();
+    let discovery_calls = usize::from(!incomplete.is_empty());
+    if !incomplete.is_empty() {
+        if digest_phase.is_some() {
+            eprintln!("board receipt card discovery start");
+        }
+        identity_discovery();
+        let discovered = work.board_receipt_items_by_card_at(&incomplete, at).await?;
+        for (card, found) in discovered {
+            if let Some(members) = by_card.get_mut(&card) {
+                members.extend(found);
+            }
+        }
+    }
+    for (card, members) in &mut by_card {
+        // Roots come from the current server selection, never the held token.
+        members.insert(card.clone());
+        receipt_cards.insert(card.to_string(), identity_digest(members));
+        items.extend(members.iter().cloned());
+    }
+    if digest_phase.is_some() {
+        eprintln!(
+            "board receipt card digests complete: cards={} discovery_calls={} items={}",
+            receipt_cards.len(),
+            discovery_calls,
+            items.len()
+        );
+    }
+    drop(digest_phase);
+    let mut metadata_revision = work.metadata_revision().await?;
+    let revision_changed = held.metadata_revision != Some(metadata_revision);
+    let selected: Vec<NodeId> = items
+        .iter()
+        .filter(|id| revision_changed || !held.receipt_items.contains_key(id.as_str()))
+        .cloned()
+        .collect();
+    let mut receipt_items: BTreeMap<String, String> = items
+        .iter()
+        .filter_map(|id| {
+            held.receipt_items
+                .get(id.as_str())
+                .map(|print| (id.to_string(), print.clone()))
+        })
+        .collect();
+    let receipt_metadata = if revision_changed || !selected.is_empty() {
+        // The revision and selected receipts share one storage capture. A later
+        // receipt write remains above this token even with a still graph clock.
+        let capture_phase = diagnostics
+            .as_ref()
+            .and_then(|d| d.phase("board_receipt_metadata_capture"));
+        if capture_phase.is_some() {
+            eprintln!(
+                "board receipt metadata capture start: selected={}",
+                selected.len()
+            );
+        }
+        let metadata = work.receipt_metadata_at(at, &selected).await?;
+        if capture_phase.is_some() {
+            eprintln!(
+                "board receipt metadata capture complete: rows={}",
+                metadata.receipts.len()
+            );
+        }
+        drop(capture_phase);
+        let mut current: BTreeMap<String, Vec<crate::dto::KanbanReceipt>> = selected
+            .iter()
+            .map(|id| (id.to_string(), Vec::new()))
+            .collect();
+        for row in metadata.receipts {
+            current
+                .entry(row.item.to_string())
+                .or_default()
+                .push(crate::dto::KanbanReceipt {
+                    to: row.recipient,
+                    stage: row.stage.as_str().to_owned(),
+                    at: row.at,
+                });
+        }
+        let mut changed = BTreeMap::new();
+        for (id, receipts) in current {
+            let names: Vec<String> = receipts
+                .iter()
+                .flat_map(|receipt| {
+                    [
+                        receipt.to.clone(),
+                        receipt.stage.clone(),
+                        receipt.at.to_string(),
+                    ]
+                })
+                .collect();
+            let print = fingerprint(names_fingerprint(&names));
+            if held.receipt_items.get(&id) != Some(&print) {
+                changed.insert(id.clone(), receipts);
+            }
+            receipt_items.insert(id, print);
+        }
+        // When only new items were selected, do not acknowledge a concurrent
+        // revision change for existing items whose receipts were not captured.
+        if revision_changed || selected.len() == items.len() {
+            metadata_revision = metadata.revision;
+        }
+        (!changed.is_empty() || whole).then_some(changed)
+    } else {
+        None
+    };
+    if _total_phase.is_some() {
+        eprintln!(
+            "board read complete: cards={} receipt_cards={} receipt_items={}",
+            on_board.len(),
+            receipt_cards.len(),
+            receipt_items.len()
+        );
+    }
     let differs = |held: &Option<String>, now: &String| held.as_ref() != Some(now);
     Ok(KanbanBoardChanges {
         at: write_number(at),
@@ -290,7 +499,11 @@ pub async fn kanban_board_since(
             sessions: people.sessions,
             aliases: people.aliases,
         }),
+        receipt_metadata,
         held: KanbanBoardHeld {
+            metadata_revision: Some(metadata_revision),
+            receipt_items,
+            receipt_cards,
             columns: Some(columns_now),
             orders: orders_now,
             runs: Some(runs_now),
@@ -298,6 +511,167 @@ pub async fn kanban_board_since(
             looks: Some(looks_now),
             people: Some(people_now),
         },
+    })
+}
+
+impl From<hylla_storage::WorkBoardHeader> for crate::dto::KanbanBoardHeader {
+    fn from(header: hylla_storage::WorkBoardHeader) -> Self {
+        Self {
+            id: header.card_id.to_string(),
+            title: header.title,
+            step_key: header.step_key,
+            run_id: header.run_id.map(|id| id.to_string()),
+            column: header.column_name,
+            parent: header.parent_id.map(|id| id.to_string()),
+            author: header.author,
+            version: header.card_version,
+            pinned: header.pinned,
+            manual_order_key: header.manual_order_key,
+            manual_order_seq: header.manual_order_seq.map(write_number),
+            activity_seq: write_number(header.activity_seq),
+            created_seq: write_number(header.created_seq),
+            topped_seq: write_number(header.topped_seq),
+            updated_seq: write_number(header.updated_seq),
+            touched_seq: write_number(header.touched_seq),
+            kind: header.kind,
+            colour: header.colour,
+            archived: header.archived,
+            comment_count: header.comment_count,
+            open_question_count: header.open_question_count,
+            last_other_comment_seq: header.last_other_comment_seq.map(write_number),
+            last_open_question_seq: header.last_open_question_seq.map(write_number),
+            attachment_count: header.attachment_count,
+            unreceived_count: header.unreceived_count,
+            last_change: header.last_change,
+        }
+    }
+}
+
+/// Current headers, or only the indexed changes after a held metadata revision.
+/// Settings are read on every call because their changes need no graph write.
+///
+/// # Errors
+/// A negative revision, malformed pending decision, or store/settings read failure.
+pub async fn kanban_board_headers(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    person: Option<&Author>,
+    request: &crate::dto::KanbanBoardHeadersRequest,
+) -> Result<crate::dto::KanbanBoardHeaders, KanbanBoardError> {
+    use crate::dto::{KanbanBoardHeaderCursor, KanbanBoardHeaderOverlay, KanbanBoardHeaders};
+    use hylla_work::settings_request::DecisionsAhead;
+
+    if let Some(cursor) = &request.cursor
+        && cursor.revision < 0
+    {
+        return Err(KanbanBoardError::BadSince {
+            since: cursor.revision,
+        });
+    }
+    if let Some(runs_revision) = request
+        .cursor
+        .as_ref()
+        .and_then(|cursor| cursor.runs_revision)
+        && runs_revision < 0
+    {
+        return Err(KanbanBoardError::BadSince {
+            since: runs_revision,
+        });
+    }
+    let revision = work.metadata_revision().await?;
+    let mut reset = request
+        .cursor
+        .as_ref()
+        .is_none_or(|cursor| cursor.revision > revision);
+    let after = if reset {
+        None
+    } else {
+        request.cursor.as_ref().map(|c| c.revision)
+    };
+    let held_runs_revision = if reset {
+        None
+    } else {
+        request
+            .cursor
+            .as_ref()
+            .and_then(|cursor| cursor.runs_revision)
+    };
+    let mut feed = work
+        .board_header_feed_with_runs(after, held_runs_revision)
+        .await?;
+    // Identity and the run revision belong to the same captured transaction.
+    let mut store_id = feed.store_id.clone();
+    if !reset
+        && request
+            .cursor
+            .as_ref()
+            .is_some_and(|c| c.store_id != store_id)
+    {
+        reset = true;
+        feed = work.board_header_feed_with_runs(None, None).await?;
+        store_id = feed.store_id.clone();
+    }
+
+    // Only pending settings requests are inspected, never the board's card facts.
+    let pin = work
+        .recipient_items_head_at(Vec::new(), feed.graph_pin)
+        .await?;
+    let ahead = DecisionsAhead::read(work, &pin, settings).await?;
+    let mut settings_overlay = Vec::new();
+    for id in ahead.cards() {
+        let answered_question_count = i64::try_from(
+            ahead
+                .by_question
+                .values()
+                .filter(|decision| decision.card == id)
+                .count(),
+        )
+        .map_err(|e| KanbanBoardError::Corrupt {
+            id: id.to_string(),
+            reason: e.to_string(),
+        })?;
+        settings_overlay.push(KanbanBoardHeaderOverlay {
+            id: id.to_string(),
+            column: ahead.column.clone(),
+            answered_question_count,
+        });
+    }
+    let looks = board_looks(settings).await?;
+    let people = board_people(settings).await?;
+    Ok(KanbanBoardHeaders {
+        reset,
+        cursor: KanbanBoardHeaderCursor {
+            store_id,
+            revision: feed.revision,
+            runs_revision: Some(feed.runs_revision),
+        },
+        runs: feed.runs.map(crate::work_board::header_runs).transpose()?,
+        at: write_number(feed.graph_pin),
+        headers: feed.headers.into_iter().map(Into::into).collect(),
+        removed: if reset {
+            Vec::new()
+        } else {
+            feed.tombstones
+                .into_iter()
+                .map(|header| header.card_id.to_string())
+                .collect()
+        },
+        settings_overlay,
+        columns: declared_columns(settings).await?,
+        recipients_default: default_recipients(settings).await?,
+        looks: KanbanBoardLooks {
+            archived_lane_shown: looks.archived_lane_shown,
+            sub_cards_separate: looks.sub_cards_separate,
+            card_kinds: looks.card_kinds,
+            entry_labels: looks.entry_labels,
+            colours: looks.colours,
+        },
+        people: KanbanBoardPeople {
+            participants: people.participants,
+            sessions: people.sessions,
+            aliases: people.aliases,
+        },
+        person: person.map(|p| p.as_str().to_owned()),
     })
 }
 
@@ -314,6 +688,7 @@ pub async fn board_sync_decl(settings: &SettingsDb) -> Result<BoardSyncDecl, Kan
     Ok(BoardSyncDecl {
         mark_poll_ms: declared.mark_poll_ms.get(),
         archived_page_bytes: declared.archived_page_bytes.get(),
+        comment_timeout_ms: declared.comment_timeout_ms.get(),
     })
 }
 
@@ -351,7 +726,7 @@ pub async fn kanban_archived(
 /// knows what it has not read yet.
 ///
 /// Every card reads as the board shows it: a settings request `settings.db`
-/// has decided reads decided ([`BoardView::read_now`]), and an open one says
+/// has decided reads decided, as on the board, and an open one says
 /// what each setting holds now.
 ///
 /// # Errors
@@ -363,14 +738,23 @@ pub async fn kanban_archived_page(
     budget_bytes: usize,
 ) -> Result<KanbanArchivedPage, KanbanBoardError> {
     let after = cursor.map(parse_cursor).transpose()?;
-    let view = BoardView::read_now(work, settings).await?;
-    let at = write_number(view.head.at());
-    let lane = &view.order.archived;
+    // Every card's facts order the lane; only the page's cards' threads are read.
+    let board = BoardFacts::read_now(work, settings).await?;
+    let at = write_number(board.at);
+    let lane = &board.order.archived;
+    let facts: BTreeMap<&NodeId, &hylla_storage::WorkCardFacts> =
+        board.facts.iter().map(|fact| (&fact.id, fact)).collect();
+    let fact_of = |id: &NodeId| {
+        facts
+            .get(id)
+            .copied()
+            .ok_or_else(|| KanbanBoardError::Corrupt {
+                id: id.as_str().to_owned(),
+                reason: "archived card has no compact facts at the pin".to_owned(),
+            })
+    };
     let key_of = |id: &NodeId| -> Result<(i64, String), KanbanBoardError> {
-        Ok((
-            view.head.version(id)?.window.version_start.value(),
-            id.as_str().to_owned(),
-        ))
+        Ok((fact_of(id)?.current_start.value(), id.as_str().to_owned()))
     };
     // The lane's order: newest archive first, then id.
     let comes_after = |key: &(i64, String), after: &(i64, String)| {
@@ -388,7 +772,8 @@ pub async fn kanban_archived_page(
         {
             continue;
         }
-        let Some(BoardEntry::Archived(mut card)) = view.entry(id)? else {
+        let entry = board.entries(work, &[fact_of(id)?]).await?.pop().flatten();
+        let Some(BoardEntry::Archived(mut card)) = entry else {
             continue;
         };
         crate::work_board::settings_requests_now(work, settings, &mut card.questions).await?;

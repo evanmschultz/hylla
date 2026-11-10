@@ -4,7 +4,13 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { cliEnv, serveFolder, workWrite, workWrites } from "../e2e/work-writes";
+import {
+  cliEnv,
+  serveFolder,
+  type WorkCall,
+  workWrite,
+  workWrites,
+} from "../e2e/work-writes";
 import { type PagePoint, WebDriver } from "./webdriver";
 
 /**
@@ -318,9 +324,39 @@ describe.skipIf(!declared)(
     }
 
     async function send(): Promise<void> {
-      await wd.click(
-        await wd.until("Send", () => wd.find(`${FORM} button[type="submit"]`)),
-      );
+      const hold = () =>
+        wd.run(
+          `const f = document.querySelector(arguments[0]);
+           const b = f?.querySelector('button[type="submit"]');
+           return {
+             disabled: b?.disabled ?? null,
+             ariaDisabled: b?.getAttribute('aria-disabled') ?? null,
+             describedBy: b?.getAttribute('aria-describedby') ?? null,
+             notices: [...(f?.querySelectorAll('[role="alert"], [role="status"], [data-composer-alerts]') ?? [])].map(e => e.textContent),
+             threadNotices: [...document.querySelectorAll('[data-testid="kanban-thread-loading"], [data-testid="kanban-thread-stale"]')].map(e => e.textContent),
+           };`,
+          FORM,
+        );
+      console.log(`comment Send before wait: ${JSON.stringify(await hold())}`);
+      try {
+        await wd.click(
+          await wd.until("Send sendable", () =>
+            wd.find(
+              `${FORM} button[type="submit"]:not([aria-disabled="true"]):not(:disabled)`,
+            ),
+          ),
+        );
+      } catch (error) {
+        try {
+          console.log(`comment Send failed: ${JSON.stringify(await hold())}`);
+        } catch (diagnosticError) {
+          throw new AggregateError(
+            [error, diagnosticError],
+            "Send failed and its hold state could not be read",
+          );
+        }
+        throw error;
+      }
     }
 
     /** The thread entry holding `words`, marked, or null until it shows. */
@@ -429,17 +465,34 @@ describe.skipIf(!declared)(
       return (read.ok as { free_card: never }).free_card;
     }
 
-    function mint(what: string, to: string[]): { key: string; id: string } {
-      const key = `realapp-at-${what}-${stamp}`;
-      const made = workWrite("hylla_card_create", {
-        card_id: key,
+    const mintKey = (what: string) => `realapp-at-${what}-${stamp}`;
+
+    /** The call that makes {@link mint}'s card, for a session sending more. */
+    const mintCall = (what: string, to: string[]): WorkCall => [
+      "hylla_card_create",
+      {
+        card_id: mintKey(what),
         author: ORCH,
         column: "backlog",
         title: `At picker ${what} ${stamp}`,
         body: "Minted by atpicker.test.ts.",
         to,
-      }) as { node_id: string };
-      return { key, id: made.node_id };
+      },
+    ];
+
+    /**
+     * A card to the developer and `to`; `after` goes in the same serve
+     * session, for writes the app is first asked about once all are in.
+     */
+    function mint(
+      what: string,
+      to: string[],
+      after: readonly WorkCall[] = [],
+    ): { key: string; id: string } {
+      const [made] = workWrites([mintCall(what, to), ...after]) as [
+        { node_id: string },
+      ];
+      return { key: mintKey(what), id: made.node_id };
     }
 
     beforeAll(async () => {
@@ -543,6 +596,8 @@ describe.skipIf(!declared)(
       await wd.until("the session told", async () =>
         peer.about(card.key).length > 0 ? true : null,
       );
+      // An absence, which no event shows: a second telling would come on a
+      // later check of the channel, so the channel is given several.
       await new Promise((r) => setTimeout(r, 4 * POLL_MS));
       expect(peer.about(card.key)).toHaveLength(1);
     }, 240_000);
@@ -585,19 +640,29 @@ describe.skipIf(!declared)(
     }, 240_000);
 
     it("[[ shows one kind at a time from a tab row; a comment is picked inside its card, and the link names both", async () => {
-      const rule = workWrite("hylla_card_create", {
-        card_id: `realapp-at-rule-${stamp}`,
-        author: ORCH,
-        column: "backlog",
-        title: `Attachments ride ${stamp}`,
-        body: "The rule every file follows.",
-      }) as { node_id: string };
-      workWrite("hylla_card_comment", {
-        card_key: `realapp-at-rule-${stamp}`,
-        author: ORCH,
-        body: "A linked file is a pointer.",
-      });
-      const card = mint("modes", ["developer"]);
+      // One serve session: the picker is first opened once all three are in.
+      const [rule, , made] = workWrites([
+        [
+          "hylla_card_create",
+          {
+            card_id: `realapp-at-rule-${stamp}`,
+            author: ORCH,
+            column: "backlog",
+            title: `Attachments ride ${stamp}`,
+            body: "The rule every file follows.",
+          },
+        ],
+        [
+          "hylla_card_comment",
+          {
+            card_key: `realapp-at-rule-${stamp}`,
+            author: ORCH,
+            body: "A linked file is a pointer.",
+          },
+        ],
+        mintCall("modes", ["developer"]),
+      ]) as [{ node_id: string }, unknown, { node_id: string }];
+      const card = { key: mintKey("modes"), id: made.node_id };
       await openCard(card.id);
       await typeKeys("see [[");
       const tabs = await wd.until("the tab row", () =>
@@ -796,6 +861,8 @@ describe.skipIf(!declared)(
       await wd.until("the added session told", async () =>
         peer.about(card.key).length > 0 ? true : null,
       );
+      // An absence, which no event shows: a second telling would come on a
+      // later check of the channel, so the channel is given several.
       await new Promise((r) => setTimeout(r, 4 * POLL_MS));
       const told = peer.about(card.key);
       expect(told).toHaveLength(1);
@@ -819,6 +886,8 @@ describe.skipIf(!declared)(
         to: after,
       });
       await wd.until("the later comment", () => entry("After the removal."));
+      // An absence, which no event shows: a telling of the later comment
+      // would come on a later check of the channel, so it is given several.
       await new Promise((r) => setTimeout(r, 4 * POLL_MS));
       expect(peer.about(card.key)).toHaveLength(1);
       await shot("to-3-removed");
@@ -943,6 +1012,31 @@ describe.skipIf(!declared)(
         await wd.click(await wd.until("the box", () => wd.find(BOX)));
         await typeKeys("in my order.");
         await send();
+        const afterSend = await wd.run<{
+          draft: string | null;
+          busy: string | null;
+          card: string | null;
+          button: { disabled: boolean | null; ariaDisabled: string | null };
+        }>(
+          `const box = document.querySelector(arguments[0]);
+           const button = document.querySelector(arguments[1] + ' button[type="submit"]');
+           return {
+             draft: box?.value ?? null,
+             busy: box?.getAttribute('aria-busy') ?? null,
+             card: document.querySelector(arguments[2])?.dataset.cardId ?? null,
+             button: {
+               disabled: button?.disabled ?? null,
+               ariaDisabled: button?.getAttribute('aria-disabled') ?? null,
+             },
+           };`,
+          BOX,
+          FORM,
+          DETAIL,
+        );
+        expect(
+          afterSend.draft === "" || afterSend.busy === "true",
+          `Send must clear the draft or start sending: ${JSON.stringify(afterSend)}`,
+        ).toBe(true);
         await wd.until("the comment sent", () => entry("in my order."));
         expect((await cardRead(card.id)).comments.at(-1)?.to).toEqual([
           ORCH,
@@ -1078,6 +1172,13 @@ describe.skipIf(!declared)(
         BOX,
       );
 
+    const undoGeometry = () =>
+      wd.run(
+        `const b = document.querySelector(arguments[0]); const r = b.getBoundingClientRect(); const s = getComputedStyle(b); return { value: b.value, rect: { x: r.x, y: r.y, width: r.width, height: r.height }, scroll: [b.scrollLeft, b.scrollTop, b.scrollWidth, b.scrollHeight], selection: [b.selectionStart, b.selectionEnd, b.selectionDirection], styles: Object.fromEntries(["font-family", "font-size", "font-weight", "font-style", "font-stretch", "font-variant-caps", "line-height", "letter-spacing", "word-spacing", "padding-top", "padding-right", "padding-bottom", "padding-left", "border-top-width", "border-right-width", "border-bottom-width", "border-left-width", "box-sizing", "direction", "width", "text-align", "text-indent", "white-space-collapse", "text-wrap-mode", "overflow-wrap", "tab-size"].map(k => { const value = s.getPropertyValue(k); if (value === "") throw new Error("INVALID undo geometry: empty computed style " + k); return [k, value]; })) };`,
+        BOX,
+      );
+    let pickedClick: { at: PagePoint; geometry: unknown } | undefined;
+
     it("Edit > Undo that brings back a pick's @name edited off brings back its recipient and its link, and the send carries both", async () => {
       const card = mint("undo-pick", ["developer"]);
       await openCard(card.id);
@@ -1095,14 +1196,37 @@ describe.skipIf(!declared)(
         BOX,
       );
       const boxEdits = () => wd.run<unknown[]>("return window.__boxEdits;");
+      const selection = () =>
+        wd.run(
+          `const b = document.querySelector(arguments[0]); return { value: b.value, start: b.selectionStart, end: b.selectionEnd, direction: b.selectionDirection, active: document.activeElement === b };`,
+          BOX,
+        );
+      const nativeReceipts: unknown[] = [];
       const undoSeen: Record<string, unknown> = {};
       const native = async (label: string, input: Record<string, unknown>) => {
+        const beforeSelection = await selection();
         const r = await wd.nativeInput(NATIVE_REPORT, input);
+        const afterSelection = await selection();
         undoSeen[label] = { before: r.undo_before, after: r.undo_after };
+        nativeReceipts.push({
+          label,
+          input,
+          result: r,
+          beforeSelection,
+          afterSelection,
+        });
+        console.log(
+          "undo-pick-native-receipt",
+          JSON.stringify(nativeReceipts.at(-1)),
+        );
         return r;
       };
       const said = async () => {
-        const told = JSON.stringify({ undoSeen, edits: await boxEdits() });
+        const told = JSON.stringify({
+          undoSeen,
+          nativeReceipts,
+          edits: await boxEdits(),
+        });
         if (SHOTS) {
           mkdirSync(SHOTS, { recursive: true });
           writeFileSync(path.join(SHOTS, "undo-pick-edits.json"), told);
@@ -1156,6 +1280,14 @@ describe.skipIf(!declared)(
          return { x: r.right - 1, y: (r.top + r.bottom) / 2, dpr: devicePixelRatio };`,
         FORM,
       );
+      pickedClick = undefined;
+      try {
+        pickedClick = { at, geometry: await undoGeometry() };
+        console.log("undo-pick-click-geometry", JSON.stringify(pickedClick));
+      } catch (error) {
+        // A control prerequisite must not replace the original Undo verdict.
+        console.log("undo-pick-click-geometry-invalid", String(error));
+      }
       for (const phase of ["down", "up"] as const)
         await native(`click ${phase}`, {
           kind: "left_mouse",
@@ -1255,6 +1387,117 @@ describe.skipIf(!declared)(
       ]);
     }, 240_000);
 
+    it("Edit > Undo after an ordinary typed name uses the picked case's same measured click", async () => {
+      if (pickedClick === undefined)
+        throw new Error(
+          "INVALID typed control: picked geometry could not be read or was not recorded; run after the picked case in the same file and same run",
+        );
+      const card = mint("undo-typed-control", ["developer"]);
+      await openCard(card.id);
+      await typeKeys(`ask @${PEER} `);
+      await wd.until("the ordinary name typed", async () =>
+        (await boxValue()) === `ask @${PEER} ` ? true : null,
+      );
+      const geometry = await undoGeometry();
+      expect(
+        await mentionsShown(),
+        "INVALID typed control: the ordinary name became a marked mention",
+      ).toEqual([]);
+      expect(
+        await offered(),
+        "INVALID typed control: the mention picker is still open",
+      ).toBeNull();
+      expect(
+        await toRowNow(),
+        "INVALID typed control: ordinary typing changed the original To recipients",
+      ).toEqual([ORCH]);
+      console.log(
+        "undo-typed-click-geometry",
+        JSON.stringify({ picked: pickedClick, typed: geometry }),
+      );
+      expect(
+        geometry,
+        "INVALID typed control: textarea/text layout differs from the picked case",
+      ).toEqual(pickedClick.geometry);
+      const receipts: unknown[] = [];
+      const selection = () =>
+        wd.run(
+          `const b = document.querySelector(arguments[0]); return { value: b.value, start: b.selectionStart, end: b.selectionEnd, direction: b.selectionDirection, active: document.activeElement === b };`,
+          BOX,
+        );
+      const native = async (label: string, input: Record<string, unknown>) => {
+        const beforeSelection = await selection();
+        const result = await wd.nativeInput(NATIVE_REPORT, input);
+        const afterSelection = await selection();
+        const receipt = {
+          label,
+          input,
+          result,
+          beforeSelection,
+          afterSelection,
+        };
+        receipts.push(receipt);
+        console.log("undo-typed-native-receipt", JSON.stringify(receipt));
+        return result;
+      };
+      await wd.run(
+        `window.__typedUndoEdits = []; window.__typedUndoListener = e => { if (e.target.matches?.(arguments[0])) window.__typedUndoEdits.push({ kind: e.type, type: e.inputType, value: e.target.value }); }; for (const k of ["beforeinput", "input"]) document.addEventListener(k, window.__typedUndoListener, true); return true;`,
+        BOX,
+      );
+      try {
+        const at = pickedClick.at;
+        for (const phase of ["down", "up"] as const)
+          await native(`click ${phase}`, {
+            kind: "left_mouse",
+            phase,
+            x: at.x,
+            y: at.y,
+            device_pixel_ratio: at.dpr,
+          });
+        expect(
+          await caretAt(),
+          "INVALID typed control: same click did not reach the same caret",
+        ).toBe(`ask @${PEER}`.length);
+        await native("delete", {
+          kind: "key",
+          chars: "\u007f",
+          key_code: KVK_DELETE,
+          window: "main",
+        });
+        const edited = `ask @${PEER.slice(0, -1)} `;
+        await wd.until("the ordinary name edited", async () =>
+          (await boxValue()) === edited ? true : null,
+        );
+        const result = await native("check undo", {
+          kind: "menu_item",
+          chars: "z",
+          shift: false,
+        });
+        expect(result).toEqual(
+          expect.objectContaining({ action: "undo:", sent: true }),
+        );
+        const value = await wd.until("the ordinary edit undone", async () => {
+          const value = await boxValue();
+          return value !== edited ? value : null;
+        });
+        const edits = await wd.run<unknown[]>(
+          "return window.__typedUndoEdits;",
+        );
+        console.log(
+          "undo-typed-result",
+          JSON.stringify({ value, receipts, edits }),
+        );
+        expect(
+          value,
+          `one Undo took back more than the ordinary Delete: ${JSON.stringify({ receipts, edits })}`,
+        ).toBe(`ask @${PEER} `);
+      } finally {
+        await wd.run(
+          `for (const k of ["beforeinput", "input"]) document.removeEventListener(k, window.__typedUndoListener, true); delete window.__typedUndoListener; delete window.__typedUndoEdits; return true;`,
+        );
+      }
+    }, 240_000);
+
     /** The reply box's To row, by name, in order; null while it is not drawn. */
     const replyRowNow = () =>
       wd.run<string[] | null>(
@@ -1265,21 +1508,30 @@ describe.skipIf(!declared)(
 
     /** A card by `WRITER` to the developer and both defaults, asking one question. */
     function mintAsked(what: string): { key: string; id: string } {
-      const key = `realapp-at-${what}-${stamp}`;
-      const made = workWrite("hylla_card_create", {
-        card_id: key,
-        author: WRITER,
-        column: "backlog",
-        title: `At picker ${what} ${stamp}`,
-        body: "Minted by atpicker.test.ts.",
-        to: ["developer", ORCH, PEER],
-      }) as { node_id: string };
-      workWrite("hylla_question_ask", {
-        card_id: key,
-        author: WRITER,
-        title: "Ship it?",
-        body: "Say yes or no.",
-      });
+      const key = mintKey(what);
+      // One serve session: the card is first opened once it holds its question.
+      const [made] = workWrites([
+        [
+          "hylla_card_create",
+          {
+            card_id: key,
+            author: WRITER,
+            column: "backlog",
+            title: `At picker ${what} ${stamp}`,
+            body: "Minted by atpicker.test.ts.",
+            to: ["developer", ORCH, PEER],
+          },
+        ],
+        [
+          "hylla_question_ask",
+          {
+            card_id: key,
+            author: WRITER,
+            title: "Ship it?",
+            body: "Say yes or no.",
+          },
+        ],
+      ]) as [{ node_id: string }];
       return { key, id: made.node_id };
     }
 
@@ -1407,7 +1659,9 @@ describe.skipIf(!declared)(
         await typeKeys("yes ship");
         await wd.click(
           await wd.until("Send reply", () =>
-            wd.find(`${ANSWER_FORM} button[type="submit"]`),
+            wd.find(
+              `${ANSWER_FORM} button[type="submit"]:not([aria-disabled="true"])`,
+            ),
           ),
         );
         const answer = await wd.until("the reply on the card", async () => {
@@ -1474,18 +1728,40 @@ describe.skipIf(!declared)(
     }, 240_000);
 
     it("an arrow key brings the chosen name into a long @ list's view", async () => {
-      const card = mint("long-list", ["developer"]);
       const many = Array.from(
         { length: 14 },
         (_, i) => `realapp-m${String(i).padStart(2, "0")}`,
       );
-      workWrites(
+      const card = mint(
+        "long-list",
+        ["developer"],
         many.map((author) => [
           "hylla_card_comment",
-          { card_key: card.key, author, body: `From ${author}.`, to: [ORCH] },
+          {
+            card_key: mintKey("long-list"),
+            author,
+            body: `From ${author}.`,
+            to: [ORCH],
+          },
         ]),
       );
       await openCard(card.id);
+      // Respond all exposes the card writers without opening another picker.
+      await wd.until(
+        "all fourteen writers in the rendered recipient choices",
+        () =>
+          wd.run<boolean | null>(
+            `const detail = document.querySelector(arguments[0]);
+           const ready = [...(detail?.querySelectorAll('button[aria-label^="Respond all: "]') ?? [])]
+             .some((b) => {
+               const names = b.getAttribute("aria-label").slice("Respond all: ".length).split(", ");
+               return arguments[1].every((name) => names.includes(name));
+             });
+           return ready || null;`,
+            DETAIL,
+            many,
+          ),
+      );
       await typeKeys("@realapp-m");
       await wd.until("the long list", async () => {
         const o = await offered();
@@ -1578,8 +1854,9 @@ describe.skipIf(!declared)(
           () =>
             wd.run<string | null>(
               `const q = document.querySelector(arguments[0]);
+               const list = document.querySelector('[data-link-picker] [role="listbox"]');
                const o = q && document.getElementById(q.getAttribute("aria-activedescendant") ?? "");
-               return o && o.textContent.includes(arguments[1]) ? o.textContent : null;`,
+               return list && list.getAttribute('aria-busy') !== 'true' && o && o.textContent.includes(arguments[1]) ? o.textContent : null;`,
               query,
               name,
             ),
