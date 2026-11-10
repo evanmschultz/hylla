@@ -93,6 +93,27 @@ fn render(scans: &[ArtifactScan]) -> String {
         .join(" | ")
 }
 
+/// Scans every artifact and asserts the control IS found and the sentinel is
+/// NOT, naming `when` in the failure. Answers the rendered scan.
+///
+/// Run twice per test: once while the handle is open, when WAL's `-wal` and
+/// `-shm` sidecars exist and hold the newest pages, and once after the close,
+/// when the last connection has checkpointed them into the main file and
+/// removed them. Either scan alone leaves one place a byte could sit unseen.
+fn assert_sentinel_absent(dir: &Path, sentinel: &str, control: &str, when: &str) -> String {
+    let scans = scan_artifacts(dir, sentinel, control);
+    let rendered = render(&scans);
+    assert!(
+        scans.iter().any(|s| s.control),
+        "{when}: POSITIVE CONTROL absent — the byte search itself does not work: {rendered}"
+    );
+    assert!(
+        !scans.iter().any(|s| s.sentinel),
+        "{when}: env VALUE reached disk: {rendered}"
+    );
+    rendered
+}
+
 /// An env value ≥100 KB with `sentinel` embedded MID-value, so it cannot sit in
 /// whatever page a scrub happens to touch: 50 000 filler bytes each side push it
 /// into overflow pages. A short fixture passes for the wrong reason.
@@ -192,18 +213,9 @@ async fn fresh_v10_refuses_seed_env_value_and_leaves_no_byte_on_disk() {
         "value leaked: Debug"
     );
 
-    drop(db); // close BEFORE the grep: pending journal state must be settled.
-
-    let scans = scan_artifacts(dir.path(), &sentinel, &control);
-    let rendered = render(&scans);
-    assert!(
-        scans.iter().any(|s| s.control),
-        "POSITIVE CONTROL absent — the byte search itself does not work: {rendered}"
-    );
-    assert!(
-        !scans.iter().any(|s| s.sentinel),
-        "seed env VALUE reached disk: {rendered}"
-    );
+    assert_sentinel_absent(dir.path(), &sentinel, &control, "open, WAL sidecars live");
+    drop(db);
+    assert_sentinel_absent(dir.path(), &sentinel, &control, "closed, checkpointed");
 }
 
 /// Case (A) — FRESH v10, the write-path lock: a profile carrying a non-empty
@@ -264,25 +276,17 @@ async fn fresh_v10_refuses_env_value_and_leaves_no_byte_on_disk() {
         "value leaked: Debug"
     );
 
-    drop(db); // close BEFORE the grep: pending journal state must be settled.
+    assert_sentinel_absent(dir.path(), &sentinel, &control, "open, WAL sidecars live");
+    drop(db);
+    let rendered = assert_sentinel_absent(dir.path(), &sentinel, &control, "closed, checkpointed");
 
-    let scans = scan_artifacts(dir.path(), &sentinel, &control);
-    let rendered = render(&scans);
-    assert!(
-        scans.iter().any(|s| s.control),
-        "POSITIVE CONTROL absent — the byte search itself does not work: {rendered}"
-    );
-    assert!(
-        !scans.iter().any(|s| s.sentinel),
-        "env VALUE reached disk: {rendered}"
-    );
-
-    // Co-located with the grep on purpose: a future switch to WAL would relocate
-    // bytes into sidecars, and a stale artifact list would turn "not found" into
-    // a vacuous pass. Re-audit the scan set before changing this expectation.
+    // Co-located with the grep on purpose: WAL puts bytes in the `-wal` and
+    // `-shm` sidecars ARTIFACTS scans, and another mode's sidecars would turn
+    // "not found" into a vacuous pass. Re-audit the scan set before changing
+    // this expectation.
     assert_eq!(
         journal_mode(&path),
-        "delete",
+        "wal",
         "shipped journal mode changed; re-audit ARTIFACTS: {rendered}"
     );
 }

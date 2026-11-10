@@ -2182,6 +2182,9 @@ impl IntoResponse for SettingsHttpError {
                     // Storage could not enforce referential integrity — same
                     // class: a backend condition no request can cause or fix.
                     | SettingsError::ForeignKeysUnavailable { .. }
+                    // Storage could not keep reads apart from writes — same
+                    // class again.
+                    | SettingsError::WriteAheadLogUnavailable { .. }
                     // A migration refused a pre-existing on-disk row. No live
                     // request supplied it, so a 4xx would blame the wrong actor
                     // and the operator — not the client — must repair the row.
