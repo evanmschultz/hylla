@@ -5380,7 +5380,7 @@ mod tests {
             std::fs::write(path, lockfile_fixture(fixture)).expect("write lockfile");
         }
         std::fs::create_dir_all(p.join("vendor")).expect("mkdir vendor");
-        std::fs::write(p.join("vendor/lib.c"), "int x;\n").expect("vendored file");
+        std::fs::write(p.join("vendor/lib.go"), "package lib\n").expect("vendored file");
         std::fs::write(p.join("logo.png"), [0x89, b'P', b'N', b'G']).expect("binary");
         std::fs::write(p.join("lib.rs"), "pub fn f() -> i32 {\n    1\n}\n").expect("lib.rs");
         let root = utf8_root(&dir);
@@ -5417,7 +5417,7 @@ mod tests {
 
         assert_eq!(
             not_read_as(&report, crate::not_read::NotReadReason::SkipList),
-            ["logo.png", "vendor/lib.c"]
+            ["logo.png", "vendor/lib.go"]
         );
         assert_eq!(
             not_read_as(&report, crate::not_read::NotReadReason::DependencyData),
@@ -6510,13 +6510,16 @@ mod tests {
 
     /// A walk that finds a format Hylla cannot parse, code in an undeclared
     /// language AND code no server could load refuses ONCE, naming all three
-    /// and one ignore list that leaves every file out: the run before this
-    /// refused for one, then the next, then the next.
+    /// and one ignore list that leaves every file out, so fixing one refusal
+    /// never reveals the next.
     #[tokio::test]
     async fn every_refusal_a_walk_finds_is_reported_in_one_pass() {
         let dir = repo_with(&[
             ("solver.jl", "x = 1\n"),
-            ("native/util.c", "int f(void) { return 1; }\n"),
+            (
+                "native/util.go",
+                "package native\n\nfunc F() int { return 1 }\n",
+            ),
             ("LICENSE", "MIT\n"),
             ("tools/y.rs", "pub fn y() -> i32 {\n    1\n}\n"),
         ]);
@@ -6525,9 +6528,13 @@ mod tests {
         let storage = store().await;
         let (blobs, _bd) = blob_store();
         let markers = vec!["Cargo.toml".to_owned()];
+        // Go is left undeclared here, so its file is the undeclared-language leg.
+        let mut requirements = shipped_requirements();
+        requirements.remove("go");
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
             .with_language_servers(
                 server("sleep", &["3600"])
+                    .with_language_requirements(requirements)
                     .with_root_markers([("rust".to_owned(), markers)])
                     .with_session_bounds(session_bounds(std::time::Duration::from_secs(60)))
                     .with_session_pool_policy(warm(std::time::Duration::from_secs(60))),
@@ -6544,13 +6551,13 @@ mod tests {
         assert_eq!(refused.unserved.len(), 1, "{refused:?}");
         assert_eq!(
             refused.ignore,
-            ["*.jl", "LICENSE", "*.c", "tools/y.rs"],
+            ["*.jl", "LICENSE", "*.go", "tools/y.rs"],
             "one list leaves every refused file out"
         );
         let text = error.to_string();
         assert!(
             text.ends_with(
-                "Ready to paste: --ignore '*.jl' --ignore 'LICENSE' --ignore '*.c' --ignore \
+                "Ready to paste: --ignore '*.jl' --ignore 'LICENSE' --ignore '*.go' --ignore \
                  'tools/y.rs'"
             ),
             "{text}"
@@ -10161,7 +10168,7 @@ while True:
     }
 
     /// The shipped language declaration with Rust needing no server, so the
-    /// MVP-language half of a repo can ingest here with no server installed.
+    /// declared half of a repo can ingest here with no server installed.
     fn shipped_languages_serverless_rust() -> LanguageServers {
         let mut requirements =
             hylla_settings::shipped_language_requirements().expect("shipped seed parses");
@@ -10169,24 +10176,20 @@ while True:
         LanguageServers::default().with_language_requirements(requirements)
     }
 
-    const C_FAMILY_REPO: &[(&str, &str)] = &[
+    /// Declared code and prose beside a code-looking file bage has no
+    /// grammar for, so that file is an unknown format like any other.
+    const UNPARSED_CODE_REPO: &[(&str, &str)] = &[
         ("lib.rs", "pub fn f() -> u32 {\n    1\n}\n"),
-        ("README.md", "# Mixed\n\nNative code.\n"),
-        ("native/add.c", "int add(int a, int b) { return a + b; }\n"),
-        ("native/add.h", "int add(int a, int b);\n"),
-        ("native/vec.cpp", "struct Vec { int x; };\n"),
-        ("App.cs", "class App { }\n"),
+        ("README.md", "# Mixed\n\nSome code.\n"),
         ("src/Main.java", "class Main { void run() {} }\n"),
-        ("lib/tool.rb", "def tool\n  1\nend\n"),
     ];
 
-    /// C, C++, C#, Java and Ruby are outside the shipped declaration, so an
-    /// ingest holding them refuses whole before any write, naming each
-    /// language and file.
+    /// Code in a format bage does not parse refuses the whole ingest through
+    /// the unparseable path, before any write, naming the file and the fix.
     #[tokio::test]
-    async fn non_mvp_code_refuses_the_whole_ingest_before_any_write() {
-        let repo = repo_with(C_FAMILY_REPO);
-        let artifact = ArtifactRef::new("github.com/me/c-family", "main").unwrap();
+    async fn code_bage_does_not_parse_refuses_the_whole_ingest_before_any_write() {
+        let repo = repo_with(UNPARSED_CODE_REPO);
+        let artifact = ArtifactRef::new("github.com/me/unparsed-code", "main").unwrap();
         let storage = embedding_store().await;
         let observer = storage.clone();
         let (blobs, _bd) = blob_store();
@@ -10198,54 +10201,44 @@ while True:
                 Snapshot::committed(1).unwrap(),
             )
             .await
-            .expect_err("C-family code is undeclared");
-        let IngestError::UnsupportedLanguage(refusal) = &err else {
-            panic!("expected UnsupportedLanguage, got {err:?}");
+            .expect_err("bage has no grammar for a .java file");
+        let IngestError::Unparseable(refusal) = &err else {
+            panic!("expected Unparseable, got {err:?}");
         };
-        let named: Vec<(&str, Vec<&str>)> = refusal
-            .languages
-            .iter()
-            .map(|l| {
-                (
-                    l.language.as_str(),
-                    l.files.iter().map(|f| f.as_str()).collect(),
-                )
-            })
-            .collect();
+        assert_eq!(refusal.formats.len(), 1, "{refusal:?}");
+        assert_eq!(refusal.formats[0].format, "java");
         assert_eq!(
-            named,
-            [
-                ("c", vec!["native/add.c", "native/add.h"]),
-                ("cpp", vec!["native/vec.cpp"]),
-                ("csharp", vec!["App.cs"]),
-                ("java", vec!["src/Main.java"]),
-                ("ruby", vec!["lib/tool.rb"]),
-            ]
+            refusal.formats[0].reason,
+            crate::unparseable::UnparseableReason::NotSupported
         );
         assert_eq!(
-            refusal.supported,
-            ["go", "javascript", "python", "tsx", "typescript"],
-            "rust is declared serverless here, so it is not in the server-backed set"
+            refusal.formats[0].files,
+            [Utf8PathBuf::from("src/Main.java")]
         );
+        let text = err.to_string();
+        for part in [
+            "Hylla cannot parse 1 file. Nothing was ingested.",
+            "- .java: 1 file, e.g. src/Main.java. Not supported.",
+            "Ready to paste: --ignore '*.java'",
+        ] {
+            assert!(text.contains(part), "{part:?} missing from {text}");
+        }
         assert_untouched(&observer, &artifact).await;
         assert!(node_paths(&observer, &artifact).await.is_empty());
     }
 
-    /// The same repo with the non-MVP files ignored is MVP-language code and
-    /// ingests: the refusal is about those files and nothing else.
+    /// The same repo with that file ignored ingests: the refusal is about
+    /// that file and nothing else.
     #[tokio::test]
-    async fn the_mvp_language_half_of_the_same_repo_ingests() {
-        let repo = repo_with(C_FAMILY_REPO);
-        let artifact = ArtifactRef::new("github.com/me/c-family-ignored", "main").unwrap();
+    async fn the_parsed_half_of_the_same_repo_ingests() {
+        let repo = repo_with(UNPARSED_CODE_REPO);
+        let artifact = ArtifactRef::new("github.com/me/unparsed-code-ignored", "main").unwrap();
         let storage = embedding_store().await;
         let observer = storage.clone();
         let (blobs, _bd) = blob_store();
         embedding_pipeline(storage, blobs)
             .with_language_servers(shipped_languages_serverless_rust())
-            .with_call_ignore(
-                CallIgnore::new(&["*.c", "*.h", "*.cpp", "*.cs", "*.java", "*.rb"])
-                    .expect("patterns"),
-            )
+            .with_call_ignore(CallIgnore::new(&["*.java"]).expect("patterns"))
             .ingest(
                 &utf8_root(&repo),
                 artifact.clone(),

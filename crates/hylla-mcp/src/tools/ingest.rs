@@ -943,6 +943,33 @@ impl Storage for StorageAdapter {
             .await
     }
 
+    async fn work_board_header_feed(
+        &self,
+        scope: &Scope,
+        after_revision: Option<i64>,
+    ) -> Result<hylla_storage::WorkBoardHeaderFeed, StorageError> {
+        self.0.work_board_header_feed(scope, after_revision).await
+    }
+
+    async fn work_board_header_feed_with_runs(
+        &self,
+        scope: &Scope,
+        after_revision: Option<i64>,
+        runs_revision: Option<i64>,
+    ) -> Result<hylla_storage::WorkBoardHeaderFeed, StorageError> {
+        self.0
+            .work_board_header_feed_with_runs(scope, after_revision, runs_revision)
+            .await
+    }
+
+    async fn work_board_header_capture(
+        &self,
+        scope: &Scope,
+        card: &NodeId,
+    ) -> Result<hylla_storage::WorkBoardHeaderCapture, StorageError> {
+        self.0.work_board_header_capture(scope, card).await
+    }
+
     async fn work_receipts_metadata(
         &self,
         scope: &Scope,
@@ -3661,7 +3688,7 @@ mod tests {
             files_ingested: 4,
             unserved_languages: vec![
                 hylla_ingest::UnservedLanguage {
-                    language: "ruby".to_owned(),
+                    language: "go".to_owned(),
                     files: 3,
                 },
                 hylla_ingest::UnservedLanguage {
@@ -3673,7 +3700,7 @@ mod tests {
         };
         let out: IngestOutput = report.into();
         let json = serde_json::to_value(&out).expect("serialize");
-        assert_eq!(json["unserved_languages"][0]["language"], "ruby");
+        assert_eq!(json["unserved_languages"][0]["language"], "go");
         assert_eq!(json["unserved_languages"][0]["files"], 3);
         assert_eq!(json["unserved_languages"][1]["language"], "zig");
         assert_eq!(json["unserved_languages"][1]["files"], 1);

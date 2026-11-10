@@ -2217,7 +2217,13 @@ impl IntoResponse for SettingsHttpError {
                     // badly, or one the board does not declare: the refusal
                     // lists what it does declare, and the caller picks again.
                     | SettingsError::InvalidBoardDeclaration { .. }
-                    | SettingsError::UnknownBoardDeclaration { .. } => StatusCode::BAD_REQUEST,
+                    | SettingsError::UnknownBoardDeclaration { .. }
+                    // Board aliases written through the generic setting route:
+                    // the caller must use the board alias entry point, which
+                    // keeps the delivery summaries in step.
+                    | SettingsError::CoordinatedBoardAliasesRequired { .. } => {
+                        StatusCode::BAD_REQUEST
+                    }
                     SettingsError::PromptNotFound { .. }
                     // A body written into a component nobody created: the
                     // component the request names is absent.

@@ -55,15 +55,6 @@ const FIXTURES: &[Fixture] = &[
         declarations: &["fn plain() {}", "fn outside() {}"],
     },
     Fixture {
-        path: "Modifiers.java",
-        source: "class Modifiers {\n    public @Deprecated static int value() { return 1; }\n    public static int plain() { return 0; }\n}\n",
-        attachments: &["@Deprecated"],
-        declarations: &[
-            "public @Deprecated static int value() { return 1; }",
-            "public static int plain() { return 0; }",
-        ],
-    },
-    Fixture {
         path: "member.ts",
         source: "class C {\n    @logged\n    value(): number { return 1; }\n    plain(): number { return 0; }\n}\n",
         attachments: &["@logged"],
@@ -138,7 +129,6 @@ fn visit(
         let relevant = attachment_kind(&node.kind)
             || declaration_kind(&node.kind)
             || node.kind.contains("comment")
-            || node.kind == "modifiers"
             || node.kind == "mod_item"
             || node.kind == "block"
             || node.kind == "declaration_list";
