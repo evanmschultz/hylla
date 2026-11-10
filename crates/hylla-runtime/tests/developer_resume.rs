@@ -9,10 +9,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use hylla_audit::{AdmissionRecord, AuditDb};
-use hylla_config::{
-    Cascade, DataDirs, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORKFLOW_RUN_DEFAULTS_TOML,
-    resolve_data_dirs,
-};
+use hylla_config::{Cascade, DataDirs, Layer, resolve_data_dirs};
 use hylla_runtime::RuntimeError;
 use hylla_runtime::admission::{AdmissionError, mint_and_record_root};
 use hylla_runtime::run::{
@@ -152,8 +149,7 @@ fn definition(id: &str, name: &str, gate_timeout_ms: u64) -> WorkflowDefinition 
 /// Every declaration a run resolves from the cascade: data dir under `root` and run bounds.
 fn cascade(root: &Path) -> Cascade {
     let mut cascade = Cascade::new();
-    cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("shipped definition"));
-    cascade.push(Layer::defaults(WORKFLOW_RUN_DEFAULTS_TOML).expect("shipped definition"));
+    hylla_config::push_shipped_defaults(&mut cascade).expect("shipped definitions");
     cascade.push(Layer::from_pairs(std::iter::once((
         "HYLLA_DATA_DIR".to_owned(),
         root.join("data").to_str().expect("utf8 tempdir").to_owned(),
@@ -645,6 +641,51 @@ async fn an_unminted_capability_is_refused_before_the_declaration_is_read_or_any
     assert!(
         work_db.exists(),
         "CONTROL: the driven run never opened work.db"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn declared_run_projection_requires_write_embedding_bounds() {
+    const RUN: &str = "projection-embedding-bounds";
+    let fixture = Fixture::declare(HOUR_MS).await;
+    let minted = mint_and_record_root(
+        &fixture.audit().await,
+        RUN,
+        WF_ID,
+        ARTIFACT,
+        BRANCH,
+        SNAPSHOT,
+        1,
+    )
+    .await
+    .expect("mint the grant");
+    let mut invalid = cascade(fixture.tmp.path());
+    invalid.push(
+        Layer::defaults("[board.write_embeddings]\nconcurrency = 0\ntimeout_ms = 500\n")
+            .expect("invalid bound is valid TOML"),
+    );
+    let host = DeclaredRunHost::new(
+        fixture.settings().await,
+        fixture.audit().await,
+        resolve_data_dirs(&invalid, None).expect("data dirs"),
+        invalid,
+        hylla_work::Author::new("dev-resume-test").expect("author"),
+        hylla_runtime::GateProgram::new("/opt/hylla/bin/hylla").expect("absolute"),
+    );
+    let result = run_declared(
+        &host,
+        &minted.token,
+        WF_ID,
+        ARTIFACT,
+        BRANCH,
+        SNAPSHOT,
+        HOOK_SEED,
+    )
+    .await;
+    assert!(
+        matches!(&result, Err(DeclaredRunError::Config(hylla_config::ConfigError::Deserialize { key, .. }))
+            if key == "board.write_embeddings.concurrency"),
+        "the projection host must validate its write-embedding declaration: {result:?}"
     );
 }
 

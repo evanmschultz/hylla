@@ -106,6 +106,7 @@ function backend() {
     poll: POLL,
     receipts: [] as KanbanReceipt[],
     metadataRevision: 0,
+    embeddingRevision: "initial",
   };
   const next: Record<string, Answer[]> = {};
   const once =
@@ -142,8 +143,12 @@ function backend() {
     };
   };
   const token = (id = ID("k")) =>
-    `${world.store}:${world.changed.get(id)}:metadata-${world.metadataRevision}:${JSON.stringify(world.overlays)}`;
+    `${world.store}:${world.changed.get(id)}:metadata-${world.metadataRevision}:embedding-${world.embeddingRevision}:${JSON.stringify(world.overlays)}`;
   const d = desktop({
+    hylla_kanban_board_mark: once("hylla_kanban_board_mark", () => ({
+      mark: `${world.revision}:${world.embeddingRevision}`,
+      embedding_revision: world.embeddingRevision,
+    })),
     hylla_kanban_board_headers: once("hylla_kanban_board_headers", (args) =>
       answer(args.request as KanbanBoardHeadersRequest),
     ),
@@ -752,6 +757,161 @@ describe("BoardReader", () => {
       "the words of First",
     );
     reopened();
+  });
+
+  it("rereads an open warning when only meaning-search status changes", async () => {
+    const b = backend();
+    const reader = new BoardReader(b.client);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    const warning = {
+      node_id: ID("k"),
+      version: 1,
+      failure: { kind: "failed", reason: "Provider unavailable" },
+    };
+    b.nextAnswer("hylla_kanban_card_detail", () =>
+      fresh(
+        {
+          card: null,
+          free_card: { ...light("k", "First", 1), thread_held: true },
+          embedding_warnings: [warning],
+        },
+        b.token(),
+      ),
+    );
+    const letGo = reader.hold(ID("k"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.last().board?.free_cards[0].embedding_warnings).toEqual([warning]);
+    b.world.embeddingRevision = "repaired";
+    await vi.advanceTimersByTimeAsync(POLL);
+    expect(b.cardReads()).toBe(2);
+    expect(b.details()[1]).toEqual({ id: ID("k"), if_none_match: null });
+    expect(b.asks()).toEqual([null, 1]);
+    expect([b.world.at, b.world.revision]).toEqual([1, 1]);
+    expect(w.last().board?.free_cards[0].embedding_warnings).toEqual([]);
+    expect(w.last().board?.free_cards[0].version).toBe("v1");
+    letGo();
+    w.stop();
+  });
+
+  // The stub isolates scheduling; the paired Rust measurement owns adapter evidence.
+  it("rereads both held warnings on the next revision-only cadence, then polls headers without refetching details", async () => {
+    const b = backend();
+    b.world.cards.set(ID("m"), light("m", "Second", 1));
+    b.world.embeddingRevision = "failure-b";
+    const calls: string[] = [];
+    const warning = (key: string) => ({
+      node_id: ID(key),
+      version: 1,
+      failure: { kind: "declaration", reason: "Missing model declaration" },
+    });
+    const catchups: KanbanBoardHeaders[] = [];
+    for (let turn = 0; turn < 6; turn += 1) {
+      b.nextAnswer("hylla_kanban_board_mark", () => {
+        calls.push("mark");
+        return {
+          mark: `${b.world.revision}:${b.world.embeddingRevision}`,
+          embedding_revision: b.world.embeddingRevision,
+        };
+      });
+      b.nextAnswer("hylla_kanban_board_headers", (args) => {
+        calls.push("headers");
+        const reply = b.answer(args.request as KanbanBoardHeadersRequest);
+        catchups.push(reply);
+        return reply;
+      });
+    }
+    for (let read = 0; read < 4; read += 1) {
+      b.nextAnswer("hylla_kanban_card_detail", (args) => {
+        const request = args.request as KanbanCardDetailRequest;
+        const card = b.world.cards.get(request.id);
+        if (!card) throw new Error("missing held fixture card");
+        calls.push(`detail:${request.id}`);
+        const token = b.token(request.id);
+        if (request.if_none_match === token)
+          return { status: "unchanged", token };
+        if (request.id === ID("k"))
+          b.world.embeddingRevision = "failure-a-and-b";
+        return fresh(
+          {
+            card: null,
+            free_card: { ...card, thread_held: true },
+            embedding_warnings: [warning(request.id === ID("k") ? "k" : "m")],
+          },
+          token,
+        );
+      });
+    }
+    const reader = new BoardReader(b.client);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    const baseline = catchups[0];
+    expect(calls).toEqual(["mark", "headers"]);
+    const releaseA = reader.hold(ID("k"));
+    const releaseB = reader.hold(ID("m"));
+    await vi.advanceTimersByTimeAsync(0);
+    const heldBefore = w.last().board?.free_cards;
+    expect(heldBefore?.map((card) => card.embedding_warnings)).toEqual([
+      [warning("k")],
+      [warning("m")],
+    ]);
+    expect([b.world.at, b.world.revision]).toEqual([1, 1]);
+    expect([b.asks(), b.cardReads()]).toEqual([[null], 2]);
+    expect(calls).toEqual([
+      "mark",
+      "headers",
+      `detail:${ID("k")}`,
+      `detail:${ID("m")}`,
+    ]);
+
+    // No write, refresh or link event drives this read: only the next timer does.
+    await vi.advanceTimersByTimeAsync(POLL - 1);
+    expect(calls).toHaveLength(4);
+    expect([b.asks(), b.cardReads()]).toEqual([[null], 2]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect([b.asks(), b.cardReads()]).toEqual([[null, 1], 4]);
+    expect(b.details().slice(2)).toEqual([
+      { id: ID("k"), if_none_match: null },
+      { id: ID("m"), if_none_match: null },
+    ]);
+    expect(calls.slice(4)).toEqual([
+      "mark",
+      "headers",
+      `detail:${ID("k")}`,
+      `detail:${ID("m")}`,
+    ]);
+    expect(catchups[1]).toMatchObject({
+      reset: false,
+      at: baseline.at,
+      cursor: baseline.cursor,
+      headers: [],
+      removed: [],
+    });
+    expect([b.world.at, b.world.revision]).toEqual([1, 1]);
+    expect(w.last().board?.free_cards).toEqual(heldBefore);
+    expect(w.last().board?.free_cards.map((card) => card.version)).toEqual([
+      "v1",
+      "v1",
+    ]);
+    expect(w.last().stale).toBe(false);
+    expect(w.last().error).toBeNull();
+
+    await vi.advanceTimersByTimeAsync(POLL * 4);
+    expect([b.asks(), b.cardReads()]).toEqual([[null, 1, 1, 1, 1, 1], 4]);
+    expect(calls.slice(8)).toEqual([
+      "mark",
+      "headers",
+      "mark",
+      "headers",
+      "mark",
+      "headers",
+      "mark",
+      "headers",
+    ]);
+    expect(w.last().board?.free_cards).toEqual(heldBefore);
+    releaseA();
+    releaseB();
+    w.stop();
   });
 
   it.each([

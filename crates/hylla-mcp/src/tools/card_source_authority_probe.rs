@@ -1918,6 +1918,93 @@ async fn private_era_search_person_report_counts_a_marked_line_and_an_agents_rep
     );
 }
 
+/// An agent's search report counts no metadata-only hit, since stored metadata can
+/// hold what the agent may not see, and a count of it would tell the agent the word
+/// is there. The MCP reply drops the field, but the library report is what every
+/// agent surface is built from, so it must hold nothing to drop. Fail closed: the
+/// count is zero for an agent. Two hidden matches: a recipient name on a comment of
+/// a card in private Drafts, and a dropped name on a marked recipients line of a
+/// card now in Ready. The person's read of each word counts it, which proves the
+/// index holds the word and the agent's zero is not a word the index never held.
+#[tokio::test]
+async fn an_agents_search_counts_no_metadata_hits_it_cannot_see() {
+    /// A name stored only in the `to` of a comment on a Drafts card.
+    const DRAFTS_NAME: &str = "draftsnamepangolin";
+    let mut rig = Rig::new().await;
+    let server = rig.server(None).await;
+    assert_drafts_private(&rig).await;
+    let person = Person::of(&rig);
+    person
+        .made("private", "Private", "drafts", "text", &[KEPT])
+        .await;
+    person
+        .comment("private", "named", "plain note", &[DRAFTS_NAME])
+        .await;
+    person
+        .made("marked", "Marked", "drafts", "text", &[DROPPED, KEPT])
+        .await;
+    person.send_to("marked", &[KEPT]).await;
+    person.move_to("marked", "ready").await;
+    let lines = lines_of(&rig, "marked", recipients_edit).await;
+    let [line] = lines.as_slice() else {
+        panic!("one recipients line: {lines:?}");
+    };
+    assert_eq!(
+        rig.witness.node(line).await.expect("the line").body,
+        CHANGED_WHO,
+        "the fixture's line hides the names it changed"
+    );
+
+    // Control: the person sees every row, so each word is counted once.
+    for word in [DRAFTS_NAME, DROPPED] {
+        assert_eq!(
+            report_of(&rig, word, &[]).await.metadata_only_hits,
+            1,
+            "{word}: the person's report counts it"
+        );
+    }
+
+    // The request the MCP tool builds for an agent: private columns withheld,
+    // read as an agent.
+    let private = hylla_work::board_columns(&rig.witness_settings)
+        .await
+        .expect("columns")
+        .private();
+    assert!(private.contains("drafts"), "{private:?}");
+    for word in [DRAFTS_NAME, DROPPED] {
+        let page = rig
+            .witness
+            .search_board(
+                &hylla_work::BoardSearch {
+                    query: Some(hylla_work::BoardQuery::Keyword(word.into())),
+                    withheld: private.clone(),
+                    agent: true,
+                    ..Default::default()
+                },
+                None,
+            )
+            .await
+            .expect("an agent's search");
+        assert!(page.cards.is_empty(), "{word}: {page:?}");
+        assert_eq!(page.matched, 0, "{word}: {page:?}");
+        assert_eq!(
+            page.report.metadata_only_hits, 0,
+            "{word}: an agent's report counts a hit it cannot see"
+        );
+
+        let reply = serde_json::to_value(search(&server, word).await).expect("json");
+        assert_eq!(reply["matched"], 0, "{word}: {reply}");
+        assert!(
+            reply["cards"].as_array().expect("cards").is_empty(),
+            "{word}: {reply}"
+        );
+        assert!(
+            reply["filtered"].get("metadata_only_hits").is_none(),
+            "{word}: {reply}"
+        );
+    }
+}
+
 /// Only a recipients line is a mark. A plain comment in the same words hides no name,
 /// so it keeps a real score and its index row counts on the person's report. The marked
 /// line beside it shows the two are told apart on one board, by score.

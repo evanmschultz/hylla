@@ -920,6 +920,8 @@ export interface KanbanCard {
   header?: KanbanBoardHeader;
   /** Empty thread arrays on a header projection mean not loaded, never no entries. */
   header_only?: boolean;
+  /** Whole-card read warnings, absent from the light board list. */
+  embedding_warnings?: BoardWriteEmbedding[];
   /** Work-graph node id. */
   id: string;
   run_id: string;
@@ -1464,6 +1466,7 @@ export type CardDecision = "approve" | "deny";
  * `hylla_fe_api::CardAnswerOutcome`. The run fields are all `null` for a
  * board card, which resumes no run. */
 export interface CardAnswerOutcome {
+  embedding?: BoardWriteEmbedding;
   answer_id: string;
   run_id: string | null;
   step_key: string | null;
@@ -1521,6 +1524,7 @@ export type DraftClearOutcome =
  * `hylla_fe_api::CardChangeOutcome`.
  */
 export interface CardChangeOutcome {
+  embedding?: BoardWriteEmbedding;
   card_id: string;
   /** The card's version now. */
   version: string;
@@ -1548,8 +1552,21 @@ export interface CardMoveOutcome extends CardChangeOutcome {
   changed: boolean;
 }
 
+/** Meaning-search preparation does not change whether an item was saved. */
+export interface BoardWriteEmbedding {
+  node_id: string;
+  version: number | null;
+  failure:
+    | { kind: "pending" }
+    | { kind: "declaration" | "failed" | "status"; reason: string }
+    | { kind: "timeout"; timeout_ms: number }
+    | { kind: "over_cap" }
+    | null;
+}
+
 /** What a card or comment the person wrote became — mirror of `hylla_fe_api::CardWriteOutcome`. */
 export interface CardWriteOutcome {
+  embedding?: BoardWriteEmbedding;
   /** The card or comment written. */
   node_id: string;
   /** The card it is, or is on. */
@@ -1667,6 +1684,7 @@ export interface KanbanBoard {
  */
 export interface KanbanBoardMark {
   mark: string;
+  embedding_revision?: string | null;
 }
 
 /**
@@ -1674,6 +1692,7 @@ export interface KanbanBoardMark {
  * At most one half is set; both are null when the card is not on the board.
  */
 export interface KanbanCardRead {
+  embedding_warnings?: BoardWriteEmbedding[];
   card: KanbanCard | null;
   free_card: KanbanFreeCard | null;
 }
@@ -1732,6 +1751,13 @@ export interface BoardSearchHit {
 /** One page of a board search — mirror of `hylla_work::BoardSearchAnswer`. */
 export interface BoardSearchAnswer {
   at_seq: number;
+  filtered?: {
+    embedded_now: number;
+    not_embedded: string[];
+    not_yet_embedded?: number | null;
+    embedding_status?: string | null;
+    changed_while_embedding?: string[];
+  };
   cards: BoardSearchHit[];
   /** Every card that matched, across all pages. */
   matched: number;
@@ -1774,6 +1800,8 @@ export interface KanbanFreeCard {
   header?: KanbanBoardHeader;
   /** Empty body and thread arrays mean not loaded, never empty detail. */
   header_only?: boolean;
+  /** Whole-card read warnings, absent from the light board list. */
+  embedding_warnings?: BoardWriteEmbedding[];
   /** Work-graph node id. */
   id: string;
   title: string;

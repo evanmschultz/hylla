@@ -513,13 +513,43 @@ impl WorkHead {
         Ok(title.is_some_and(|(_, marked)| marked) || body.is_some_and(|(_, marked)| marked))
     }
 
-    /// A question's own words, or `None` when its causing card supplies them.
-    fn explicit_question_words(
+    /// The words an agent reads for a question on `card`: an automatic
+    /// question shows the card's words as they are now, even once answered.
+    ///
+    /// Reads only stored nodes in this view, not prepared or caller-supplied
+    /// words, so a view a person's route prepared never hands an agent
+    /// answer-time words. Explicit questions keep their stored own words.
+    ///
+    /// # Errors
+    /// A missing or malformed question, card or edge.
+    pub fn card_question_words_now(
+        &self,
+        question: &WorkNode,
+        card: &NodeId,
+    ) -> Result<(Option<String>, String), WorkError> {
+        if !self.is_automatic_question(&question.id, card)? {
+            // The stored node, not the caller's copy, which a person's route
+            // may have filled with answer-time words.
+            let own = self.node_ref(&question.id)?;
+            return Ok((own.title.clone(), own.body.clone()));
+        }
+        let current = self.node_ref(card)?;
+        let (title, body) = super::card_question_text(current.title.as_deref(), &current.body)?;
+        Ok((Some(title), body))
+    }
+
+    /// Whether `question` is the one `card` raised about itself: its single
+    /// cause is the card it hangs on. Such a question stores the card's words
+    /// as they were when it was asked, not words of its own.
+    ///
+    /// # Errors
+    /// A question with more than one cause, or one caused by `card` but not
+    /// on it.
+    pub(crate) fn is_automatic_question(
         &self,
         question: &NodeId,
         card: &NodeId,
-    ) -> Result<Option<(Option<String>, String)>, WorkError> {
-        let node = self.node(question)?;
+    ) -> Result<bool, WorkError> {
         let edges = self.edges_from(question)?;
         let causes: Vec<_> = edges
             .iter()
@@ -532,7 +562,7 @@ impl WorkHead {
             });
         }
         if !causes.first().is_some_and(|cause| cause.to == *card) {
-            return Ok(Some((node.title, node.body)));
+            return Ok(false);
         }
         if !edges
             .iter()
@@ -543,7 +573,7 @@ impl WorkHead {
                 reason: "automatic question is not on its causing card".into(),
             });
         }
-        Ok(None)
+        Ok(true)
     }
 
     fn question_word_source(
@@ -551,8 +581,9 @@ impl WorkHead {
         question: &NodeId,
         card: &NodeId,
     ) -> Result<QuestionWords, WorkError> {
-        if let Some(words) = self.explicit_question_words(question, card)? {
-            return Ok(QuestionWords::Ready(words));
+        let node = self.node(question)?;
+        if !self.is_automatic_question(question, card)? {
+            return Ok(QuestionWords::Ready((node.title, node.body)));
         }
         let current = self.version(card)?;
         let mut answered = None;
@@ -1592,6 +1623,113 @@ impl WorkGraph {
         let threads: std::collections::HashSet<NodeId> = cards.iter().cloned().collect();
         self.support_head_at(cards.to_vec(), Some(&threads), at, None)
             .await
+    }
+
+    /// These cards' threads at one pin, holding only what a board search reads
+    /// of them: each card's row and its `step_of` edge, the entries `on` it,
+    /// the answers to its questions and each question's causes, and the files
+    /// on any of those. A search shows no receipt and follows no link, so
+    /// neither is read, and every edge is read once, in the one direction the
+    /// walk takes it. A row the search never reads, such as a malformed
+    /// receipt, then fails it on neither read: the whole board read leaves
+    /// such a row undecoded too. The full thread is
+    /// [`cards_thread_head_at`](Self::cards_thread_head_at).
+    ///
+    /// # Errors
+    /// Storage failure. An edge from a row with no open row here fails the
+    /// reader that follows it, as on the whole board read.
+    pub async fn cards_search_head_at(
+        &self,
+        cards: &[NodeId],
+        at: Snapshot,
+    ) -> Result<WorkHead, WorkError> {
+        let cards: Vec<NodeId> = cards
+            .iter()
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let mut edges = self
+            .edges_of_kinds_at(&cards, false, &[WorkEdgeKind::StepOf], at)
+            .await?;
+        let on_cards = self
+            .edges_of_kinds_at(
+                &cards,
+                true,
+                &[WorkEdgeKind::On, WorkEdgeKind::AttachedTo],
+                at,
+            )
+            .await?;
+        let sources = |edges: &[Edge], kind: WorkEdgeKind| -> BTreeSet<NodeId> {
+            edges
+                .iter()
+                .filter(|edge| edge.relation_kind.as_deref() == Some(kind.as_str()))
+                .map(|edge| edge.from.clone())
+                .collect()
+        };
+        let entries = sources(on_cards.as_slice(), WorkEdgeKind::On);
+        let (questions, others): (Vec<NodeId>, Vec<NodeId>) = entries
+            .iter()
+            .cloned()
+            .partition(|id| WorkNodeKind::of_id(id) == Some(WorkNodeKind::Question));
+        let on_questions = self
+            .edges_of_kinds_at(
+                &questions,
+                true,
+                &[WorkEdgeKind::Answers, WorkEdgeKind::AttachedTo],
+                at,
+            )
+            .await?;
+        // Only an agent's search asks whether a question is its card's own,
+        // but the causes are a few edges and keep one read for every reader.
+        let causes = self
+            .edges_of_kinds_at(&questions, false, &[WorkEdgeKind::CausedBy], at)
+            .await?;
+        let on_others = self
+            .edges_of_kinds_at(&others, true, &[WorkEdgeKind::AttachedTo], at)
+            .await?;
+        let answers: Vec<NodeId> = sources(on_questions.as_slice(), WorkEdgeKind::Answers)
+            .into_iter()
+            .collect();
+        let on_answers = self
+            .edges_of_kinds_at(&answers, true, &[WorkEdgeKind::AttachedTo], at)
+            .await?;
+        let mut ids: BTreeSet<NodeId> = cards.into_iter().collect();
+        ids.extend(entries);
+        ids.extend(answers);
+        for hung in [&on_cards, &on_questions, &on_others, &on_answers] {
+            ids.extend(sources(hung.as_slice(), WorkEdgeKind::AttachedTo));
+        }
+        let ids: Vec<NodeId> = ids.into_iter().collect();
+        let rows: Vec<Node> = self
+            .storage
+            .nodes_by_ids_at(&self.scope, &ids, at)
+            .try_collect()
+            .await?;
+        edges.extend(on_cards);
+        edges.extend(on_questions);
+        edges.extend(causes);
+        edges.extend(on_others);
+        edges.extend(on_answers);
+        Ok(self.view_of(rows.into_iter(), edges.into_iter(), at))
+    }
+
+    async fn edges_of_kinds_at(
+        &self,
+        ids: &[NodeId],
+        incoming: bool,
+        kinds: &[WorkEdgeKind],
+        at: Snapshot,
+    ) -> Result<Vec<Edge>, WorkError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let kinds: Vec<String> = kinds.iter().map(|kind| kind.as_str().to_owned()).collect();
+        Ok(self
+            .storage
+            .edges_by_ids_at(&self.scope, ids, incoming, &kinds, at)
+            .try_collect()
+            .await?)
     }
 
     /// Only the run rows at a pin: what names each run a board card is a step of.

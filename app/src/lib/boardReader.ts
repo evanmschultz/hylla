@@ -164,6 +164,7 @@ export class BoardReader {
   private copy: BoardCopy | null = null;
   /** The mark read before the copy held now, so a write after it shows. */
   private readonly detailTokens = new Map<string, string>();
+  private embeddingRevision: string | null = null;
   private running: Promise<Outcome> | null = null;
   /** A read was asked for while one ran, which may predate the change. */
   private forceAgain = false;
@@ -409,7 +410,12 @@ export class BoardReader {
                 card.touched_seq !== header.touched_seq))
           )
             throw new Error("Card detail does not match the requested header.");
-          this.whole.set(id, { ...card, header, header_only: false });
+          this.whole.set(id, {
+            ...card,
+            header,
+            header_only: false,
+            embedding_warnings: read.detail.embedding_warnings ?? [],
+          });
           this.detailTokens.set(id, read.token);
         }
       } else {
@@ -519,7 +525,10 @@ export class BoardReader {
     await this.loadSaved();
     await this.declared();
     try {
+      const { embedding_revision } = await this.client.kanbanBoardMark();
       const before = this.copy;
+      const embeddingChanged =
+        this.embeddingRevision !== (embedding_revision ?? null);
       const next = await this.caughtUp(this.copy);
       this.copy = next;
       if (before !== null && before.storeId !== next.storeId) {
@@ -536,15 +545,18 @@ export class BoardReader {
           this.detailTokens.delete(id);
         }
       }
+      this.embeddingRevision = embedding_revision ?? null;
       // A held card that changed is read whole again; until it arrives the
       // thread shown is the one read before.
       for (const id of this.held.keys()) {
+        if (embeddingChanged) this.detailTokens.delete(id);
         const was = before?.free[id] ?? before?.runCards[id];
         const now = next.free[id] ?? next.runCards[id];
         if (now === undefined) this.whole.delete(id);
         else if (
           was === undefined ||
           readsDifferently(was, now) ||
+          embeddingChanged ||
           !this.whole.has(id) ||
           this.wholeFailed.has(id)
         )

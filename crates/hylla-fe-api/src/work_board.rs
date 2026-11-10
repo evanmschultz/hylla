@@ -517,6 +517,26 @@ pub async fn kanban_card_now(
         });
     };
     let mut read = card_in(&view, card_id).await?;
+    if read.card.is_some() || read.free_card.is_some() {
+        let id = crate::parse_node_id(card_id).map_err(|_| KanbanBoardError::NotACard {
+            id: card_id.to_owned(),
+        })?;
+        let mut items = vec![id.clone()];
+        for item in view.head.sources_into(&id, WorkEdgeKind::On) {
+            if view.head.node(&item)?.kind == WorkNodeKind::Question {
+                items.extend(view.head.sources_into(&item, WorkEdgeKind::Answers));
+            }
+            items.push(item);
+        }
+        for id in items {
+            let node = view.head.node(&id)?;
+            if let Some(report) = crate::card_write::write_embedding_status(work, &node).await
+                && report.failure.is_some()
+            {
+                read.embedding_warnings.push(report);
+            }
+        }
+    }
     let names = settings.board_names().await?;
     if let Some(card) = read.card.as_mut() {
         settings_requests_now(work, settings, &mut card.questions).await?;
@@ -2251,16 +2271,24 @@ pub async fn kanban_board_mark(
     // decision recorded moves the mark as a write does.
     let (decisions, newest) = settings.settings_decisions_mark().await?;
     let (written, metadata_revision) = work.board_metadata_mark().await?;
+    let embedding_revision = settings
+        .setting_get("board.write_embedding_revision")
+        .await?
+        .map(|entry| serde_json::from_value::<String>(entry.value))
+        .transpose()
+        .map_err(hylla_settings::SettingsError::from)?;
     Ok(KanbanBoardMark {
+        embedding_revision: embedding_revision.clone(),
         mark: format!(
-            "{}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{decisions}.{newest}:m{metadata_revision}",
+            "{}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{decisions}.{newest}:m{metadata_revision}:{}",
             write_number(written),
             columns_fingerprint(&columns),
             names_fingerprint(&recipients),
             names_fingerprint(&people.participants),
             names_fingerprint(&people.sessions),
             names_fingerprint(&aliases),
-            looks_fingerprint(&looks)
+            looks_fingerprint(&looks),
+            embedding_revision.as_deref().unwrap_or_default()
         ),
     })
 }
@@ -2372,6 +2400,7 @@ async fn card_in(view: &BoardView, card_id: &str) -> Result<KanbanCardRead, Kanb
     };
     let id = crate::parse_node_id(card_id).map_err(|_| not_a_card())?;
     let mut read = KanbanCardRead {
+        embedding_warnings: Vec::new(),
         card: None,
         free_card: None,
     };
@@ -2849,8 +2878,9 @@ pub(crate) fn change_refused(card_id: &str, e: WorkError) -> CardChangeError {
     }
 }
 
-pub(crate) fn changed(card: &WorkNode) -> CardChangeOutcome {
+pub(crate) async fn changed(work: &WorkGraph, card: &WorkNode) -> CardChangeOutcome {
     CardChangeOutcome {
+        embedding: crate::card_write::write_embedding_status(work, card).await,
         card_id: card.id.as_str().to_owned(),
         version: card.uuid.to_string(),
         column: card.column.clone().unwrap_or_default(),
@@ -2897,7 +2927,7 @@ pub async fn kanban_card_move(
     Ok(CardMoveOutcome {
         card: CardChangeOutcome {
             queue_push_failed: moved.queue_push_failed,
-            ..changed(&moved.card)
+            ..changed(work, &moved.card).await
         },
         actor: moved.actor.as_str().to_owned(),
         changed: moved.changed,
@@ -2927,7 +2957,7 @@ pub async fn kanban_card_archive(
         .map_err(|e| CardChangeError::of(card_id, e))?;
     Ok(CardChangeOutcome {
         queue_push_failed: written.queue_push_failed,
-        ..changed(&written.card)
+        ..changed(work, &written.card).await
     })
 }
 

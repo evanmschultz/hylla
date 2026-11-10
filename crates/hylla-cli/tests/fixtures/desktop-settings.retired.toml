@@ -16,6 +16,12 @@ apns_key_path_env_var = "HYLLA_APNS_KEY_PATH"
 [board.channel]
 poll_interval_ms = 2000
 
+[board.write_embeddings]
+concurrency = 2
+timeout_ms = 15000
+batch_items = 64
+retry_interval_ms = 1000
+
 [doc]
 pdfium_lib_path = "@ROOT@/pdfium/lib"
 

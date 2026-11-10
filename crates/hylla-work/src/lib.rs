@@ -25,6 +25,8 @@ mod search;
 /// Settings changes an agent asks for, decided by the person.
 pub mod settings_request;
 mod sight;
+mod write_embed;
+pub use write_embed::{BoardWriteEmbedFailure, BoardWriteEmbedding};
 pub mod write_counter;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1569,6 +1571,12 @@ fn decided_words(approved: bool) -> &'static str {
 /// Work-graph failures.
 #[derive(Debug, thiserror::Error)]
 pub enum WorkError {
+    /// A committed item's embedding outcome could not be read.
+    #[error("board embedding status could not be read: {0}")]
+    BoardEmbeddingStatus(#[source] Box<hylla_settings::SettingsError>),
+    /// Current embedding identity could not be established from its declaration.
+    #[error("board embedding identity could not be read: {0}")]
+    BoardEmbeddingIdentity(#[source] Box<hylla_settings::BoardEmbeddingPublicationError>),
     /// The whole-search budget expired before publication was admitted.
     #[error(
         "board search exceeded search_deadline_ms: budget {budget_ms}ms, elapsed {elapsed_ms}ms"
@@ -2034,6 +2042,19 @@ pub enum WorkError {
         cursor_at: i64,
         /// The write the board is at now.
         board_at: i64,
+    },
+    /// The keyword index answered a page with no rows and a cursor saying
+    /// more follow. Asking again from that cursor would get the same answer
+    /// forever, and stopping quietly could leave matches out, so the search
+    /// fails.
+    #[error(
+        "the keyword index returned an empty page that says more rows follow (query {query:?}, cursor {cursor:?}); the board search stopped instead of asking again"
+    )]
+    KeywordPageStalled {
+        /// The words sent to the keyword index.
+        query: String,
+        /// The cursor the empty page returned.
+        cursor: String,
     },
     /// A search query longer than the embedding model's declared input cap.
     #[error("the search text is over the embedding model's input cap of {cap} tokens{}", tokens.map(|t| format!(" ({t} tokens)")).unwrap_or_default())]
@@ -2803,6 +2824,7 @@ struct ReceiptProjectionFailure {
 }
 
 /// The work graph over one storage handle.
+#[derive(Clone)]
 pub struct WorkGraph {
     storage: Arc<dyn Storage>,
     artifact: ArtifactRef,
@@ -2824,6 +2846,7 @@ pub struct WorkGraph {
     /// The retained concrete adapter enables settings association and adapter
     /// diagnostics without reopening or inspecting a storage trait object.
     file: Option<Arc<SqliteStorage>>,
+    write_embeddings: Option<Arc<write_embed::WriteEmbeddings>>,
     // One corrupt generation must not make every channel tick scan receipt history.
     receipt_projection_failure: Arc<tokio::sync::Mutex<Option<ReceiptProjectionFailure>>>,
     addressed_projection_failure: Arc<tokio::sync::Mutex<Option<ReceiptProjectionFailure>>>,
@@ -2835,6 +2858,150 @@ impl WorkGraph {
         &self,
     ) -> Option<Arc<hylla_storage_sqlite::read_diagnostics::ReadDiagnostics>> {
         self.file.as_ref().map(|store| store.read_diagnostics())
+    }
+
+    /// Attaches the host's declarations so every committed board item is prepared for meaning search.
+    ///
+    /// # Errors
+    /// Missing or invalid write-embedding resource bounds.
+    pub fn with_board_write_embeddings(
+        mut self,
+        settings: hylla_settings::SettingsDb,
+        cascade: Cascade,
+    ) -> Result<Self, ConfigError> {
+        let runtime = Arc::new(write_embed::WriteEmbeddings::new(settings, cascade)?);
+        self.write_embeddings = Some(Arc::clone(&runtime));
+        runtime.start(self.clone());
+        Ok(self)
+    }
+
+    /// Whether this host has wired the committed-write embedding path.
+    #[must_use]
+    pub fn board_write_embeddings_attached(&self) -> bool {
+        self.write_embeddings.is_some()
+    }
+
+    /// Reads the embedding outcome for exactly this committed version.
+    ///
+    /// # Errors
+    /// A status read or decode failure; never a refusal of the already committed item.
+    pub async fn board_write_embedding(
+        &self,
+        node: &WorkNode,
+    ) -> Result<Option<BoardWriteEmbedding>, WorkError> {
+        let Some(runtime) = &self.write_embeddings else {
+            return Ok(None);
+        };
+        let saved = runtime.outcome(node).await?;
+        let eligible = match node.kind {
+            WorkNodeKind::Card => node.column.is_some(),
+            WorkNodeKind::Comment
+            | WorkNodeKind::Question
+            | WorkNodeKind::Answer
+            | WorkNodeKind::Outcome => true,
+            _ => false,
+        };
+        if !eligible {
+            return Ok(saved);
+        }
+        let obsolete_declaration = saved.as_ref().is_some_and(|report| {
+            matches!(
+                report.failure,
+                Some(BoardWriteEmbedFailure::Declaration { .. })
+            )
+        });
+        match runtime.declaration().await {
+            Err(error) if write_embed::declaration_failure(&error) => {
+                if saved.as_ref().is_some_and(|report| {
+                    matches!(
+                        report.failure,
+                        Some(
+                            BoardWriteEmbedFailure::Timeout { .. }
+                                | BoardWriteEmbedFailure::Failed { .. }
+                                | BoardWriteEmbedFailure::OverCap
+                                | BoardWriteEmbedFailure::Status { .. }
+                        )
+                    )
+                }) {
+                    return Ok(saved);
+                }
+                let (version, _) = self.embedding_node_version(node).await?;
+                let report = BoardWriteEmbedding {
+                    node_id: node.id.clone(),
+                    version: Some(version),
+                    failure: Some(BoardWriteEmbedFailure::Declaration {
+                        reason: error.to_string(),
+                    }),
+                };
+                runtime.settle(node, saved.as_ref(), Some(&report)).await?;
+                Ok(Some(report))
+            }
+            Err(error) => Err(error),
+            Ok(None) => {
+                runtime.settle(node, saved.as_ref(), None).await?;
+                Ok(None)
+            }
+            Ok(Some(_)) => {
+                // A current receipt cannot establish readiness for a captured older UUID.
+                if saved
+                    .as_ref()
+                    .is_some_and(|report| report.failure.is_some())
+                {
+                    let (version, current) = self.embedding_node_version(node).await?;
+                    if current && self.current_board_embedding_node(&node.id).await? {
+                        let report = BoardWriteEmbedding {
+                            node_id: node.id.clone(),
+                            version: Some(version),
+                            failure: None,
+                        };
+                        runtime.settle(node, saved.as_ref(), Some(&report)).await?;
+                        return Ok(Some(report));
+                    }
+                }
+                if saved.is_some() && !obsolete_declaration {
+                    return Ok(saved);
+                }
+                let failure = if obsolete_declaration {
+                    BoardWriteEmbedFailure::Pending
+                } else {
+                    match runtime
+                        .failure
+                        .lock()
+                        .expect("embedding failure lock")
+                        .clone()
+                    {
+                        Some(reason) => BoardWriteEmbedFailure::Failed { reason },
+                        None => BoardWriteEmbedFailure::Pending,
+                    }
+                };
+                let report = BoardWriteEmbedding {
+                    node_id: node.id.clone(),
+                    version: None,
+                    failure: Some(failure),
+                };
+                if obsolete_declaration {
+                    runtime.settle(node, saved.as_ref(), Some(&report)).await?;
+                }
+                Ok(Some(report))
+            }
+        }
+    }
+
+    async fn embedding_node_version(&self, node: &WorkNode) -> Result<(i64, bool), WorkError> {
+        let head = self.node_version(&node.id).await?;
+        if head.node.uuid == node.uuid {
+            return Ok((head.window.version_start.value(), true));
+        }
+        let captured = self
+            .history(&node.id)
+            .await?
+            .into_iter()
+            .find(|version| version.node.uuid == node.uuid)
+            .ok_or_else(|| WorkError::Corrupt {
+                id: node.id.clone(),
+                reason: format!("committed work UUID {} was not found", node.uuid),
+            })?;
+        Ok((captured.window.version_start.value(), false))
     }
 
     /// Starts or drains adapter reader intervals for an owned measurement.
@@ -2861,6 +3028,15 @@ impl WorkGraph {
         self.file
             .as_ref()
             .map(|store| store.reader_payload_row_count())
+    }
+
+    /// Current-coverage fingerprint payload rows, excluding board hydration.
+    /// `None` means supplied storage has no observer here.
+    #[must_use]
+    pub fn reader_coverage_payload_row_count(&self) -> Option<u64> {
+        self.file
+            .as_ref()
+            .map(|store| store.reader_coverage_payload_row_count())
     }
 
     /// Edge rows mapped by the owned adapter, including buffered rows.
@@ -3024,37 +3200,6 @@ impl WorkGraph {
         self.over_held_index(storage, dim).await
     }
 
-    /// A handle on this graph's `work.db` index, `dim` wide, whose writes
-    /// try once and never wait: for saving what a read already holds in
-    /// hand, which a held lock leaves for a later try rather than holding
-    /// the person's wait.
-    ///
-    /// # Errors
-    /// As [`reading_vectors`](Self::reading_vectors).
-    pub(crate) async fn trying_vectors(&self, dim: NonZeroU32) -> Result<Self, WorkError> {
-        let path = self.path.as_deref().ok_or(WorkError::VectorsNeedAFile)?;
-        let mut storage = SqliteStorage::open_local(path.as_std_path())
-            .await
-            .map_err(StorageError::from)?;
-        if let Some(owner) = &self.file {
-            storage = storage.share_board_header_settings_from(owner);
-        }
-        // One attempt with no in-statement wait: the try is the whole point,
-        // so there is nothing here a declaration could tune.
-        let once = WriteContention::new(
-            std::time::Duration::ZERO,
-            NonZeroU32::MIN,
-            std::time::Duration::ZERO,
-            std::time::Duration::ZERO,
-        )
-        .map_err(StorageError::from)?;
-        storage
-            .configure_write_contention(once)
-            .await
-            .map_err(StorageError::from)?;
-        self.over_held_index(Arc::new(storage), dim).await
-    }
-
     /// This graph over `storage`, a fresh handle on the same file, carrying
     /// the index the file already holds at `dim`. The schema is not ensured
     /// again: that is a write, and this graph ensured it on open.
@@ -3088,6 +3233,7 @@ impl WorkGraph {
             author_ids: self.author_ids.clone(),
             lock: storage.write_contention(),
             file: Some(storage),
+            write_embeddings: None,
             receipt_projection_failure: Arc::clone(&self.receipt_projection_failure),
             addressed_projection_failure: Arc::clone(&self.addressed_projection_failure),
         })
@@ -3165,6 +3311,7 @@ impl WorkGraph {
             author_ids: self.author_ids.clone(),
             lock: self.lock,
             file: self.file.clone(),
+            write_embeddings: self.write_embeddings.clone(),
             receipt_projection_failure: Arc::clone(&self.receipt_projection_failure),
             addressed_projection_failure: Arc::clone(&self.addressed_projection_failure),
         }
@@ -3203,6 +3350,7 @@ impl WorkGraph {
             author_ids: None,
             lock: None,
             file: None,
+            write_embeddings: None,
             receipt_projection_failure: Arc::new(tokio::sync::Mutex::new(None)),
             addressed_projection_failure: Arc::new(tokio::sync::Mutex::new(None)),
         };
@@ -5340,6 +5488,10 @@ impl WorkGraph {
                     )
                 },
             );
+            let embedding_declaration = match &self.write_embeddings {
+                Some(runtime) => runtime.admission(&changes.nodes).await?,
+                None => None,
+            };
             let receipt_batch = !changes.nodes.is_empty()
                 && changes
                     .nodes
@@ -5384,15 +5536,21 @@ impl WorkGraph {
                     })
                     .map(addressed_route)
                     .collect::<Result<Vec<_>, _>>()?;
-                match self
-                    .storage
-                    .apply_work_addressed_forward(changes.clone(), expect.clone(), &routes)
-                    .await
-                {
-                    Err(StorageError::WorkReceiptProjectionUnsupported) => {
-                        self.storage.apply_cas_forward(changes, expect).await
+                if let Some(declaration) = embedding_declaration {
+                    self.storage
+                        .apply_work_embedding_forward(changes, expect, &routes, &declaration)
+                        .await
+                } else {
+                    match self
+                        .storage
+                        .apply_work_addressed_forward(changes.clone(), expect.clone(), &routes)
+                        .await
+                    {
+                        Err(StorageError::WorkReceiptProjectionUnsupported) => {
+                            self.storage.apply_cas_forward(changes, expect).await
+                        }
+                        result => result,
                     }
-                    result => result,
                 }
             };
             hylla_storage_sqlite::apply::placed_move_diagnostics::record(
@@ -5412,7 +5570,14 @@ impl WorkGraph {
                 }) if retry.again() => {
                     cas_retries += 1;
                 }
-                landed => return Ok((at, landed)),
+                landed => {
+                    if landed.is_ok()
+                        && let Some(runtime) = &self.write_embeddings
+                    {
+                        runtime.wake.notify_one();
+                    }
+                    return Ok((at, landed));
+                }
             }
         }
     }

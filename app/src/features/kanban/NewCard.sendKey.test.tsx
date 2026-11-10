@@ -363,7 +363,9 @@ describe("link helper readiness", () => {
       expect(
         within(form)
           .getAllByRole("status")
-          .some((status) => status.textContent?.includes("Searching…")),
+          .some((status) =>
+            status.textContent?.includes("Waiting for the list…"),
+          ),
       ).toBe(true);
     } catch (error) {
       failures.push(error);

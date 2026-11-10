@@ -244,6 +244,7 @@ function Row({
   return (
     <CommandItem
       value={rowValue(c)}
+      data-link-row={rowValue(c)}
       onSelect={() => onPick(c)}
       aria-busy={busy || undefined}
       className={`${phone ? "min-h-12" : "min-h-9 py-1"} aria-busy:cursor-progress`}
@@ -551,29 +552,54 @@ export function LinkPicker({
   // The list the last ask was of: a new list is asked at once, and only
   // typing in the same list waits for the query to rest.
   const askedOf = useRef<typeof ask | null>(null);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `listKey` changes with `ask`.
+  // The ask waiting for the query to rest, so a Return can send it at once.
+  const resting = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // The words and list the newest ask was for: a Return on a stale list
+  // asks again only when no ask for its own words is on its way.
+  const sentFor = useRef<{ q: string; k: string } | null>(null);
+  // A Return pressed before the list for its words landed. It picks once
+  // that list lands, and is dropped if the words or the list change first.
+  const [pendingReturn, setPendingReturn] = useState<{
+    q: string;
+    k: string;
+  } | null>(null);
+  const send = (q: string): void => {
+    if (resting.current !== null) {
+      clearTimeout(resting.current);
+      resting.current = null;
+    }
+    const n = ++asked.current;
+    const k = listKey;
+    sentFor.current = { q, k };
+    ask(q).then(
+      (p) => {
+        if (n !== asked.current) return;
+        setPage({ n, q, k, page: p });
+        setFailed(null);
+      },
+      (e: unknown) => {
+        if (n !== asked.current) return;
+        setFailed(wordsOf(e));
+        // The alert says why; a Return waiting on this list has none to pick.
+        setPendingReturn(null);
+      },
+    );
+  };
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `listKey` and `send` change with `ask`.
   useEffect(() => {
-    const send = (): void => {
-      const n = ++asked.current;
-      ask(query).then(
-        (p) => {
-          if (n !== asked.current) return;
-          setPage({ n, q: query, k: listKey, page: p });
-          setFailed(null);
-        },
-        (e: unknown) => {
-          if (n !== asked.current) return;
-          setFailed(wordsOf(e));
-        },
-      );
-    };
     if (askedOf.current !== ask) {
       askedOf.current = ask;
-      send();
+      send(query);
       return;
     }
-    const rest = setTimeout(send, QUERY_REST_MS);
-    return () => clearTimeout(rest);
+    resting.current = setTimeout(() => {
+      resting.current = null;
+      send(query);
+    }, QUERY_REST_MS);
+    return () => {
+      if (resting.current !== null) clearTimeout(resting.current);
+      resting.current = null;
+    };
   }, [ask, query]);
   const [loadingMore, setLoadingMore] = useState(false);
   const showMore = (): void => {
@@ -756,9 +782,10 @@ export function LinkPicker({
       onClose("");
     }
     // Return on a list the typed words did not ask for would link a row
-    // those words never named; it waits for the person to press again on
-    // the new list. The field's own value is read, not the last render's.
-    // cmdk's root skips Return once it is prevented here.
+    // those words never named. It asks for those words now, without the
+    // rest, and picks once their own list lands. The field's own value is
+    // read, not the last render's. cmdk's root skips Return once it is
+    // prevented here.
     if (
       e.key === "Enter" &&
       !e.nativeEvent.isComposing &&
@@ -766,6 +793,18 @@ export function LinkPicker({
       (shown === null || shown.q !== input.current.value || shown.k !== listKey)
     ) {
       e.preventDefault();
+      const q = input.current.value;
+      const was = sentFor.current;
+      if (
+        resting.current !== null ||
+        failed !== null ||
+        was === null ||
+        was.q !== q ||
+        was.k !== listKey
+      ) {
+        send(q);
+      }
+      setPendingReturn({ q, k: listKey });
     }
   };
 
@@ -800,6 +839,40 @@ export function LinkPicker({
       : mode === "file" && page !== null && page.project === undefined
         ? "Open a project to link its files."
         : (MODES.find((m) => m.mode === mode)?.empty ?? "Nothing matches.");
+
+  // A Return held for the list of its own words picks once that list is
+  // drawn, the row Return would: the chosen row if it is on this list, else
+  // the first, as the Home key above moves it. Never a row of an older list.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs as the list, the words or the held Return change.
+  useEffect(() => {
+    const want = pendingReturn;
+    const field = input.current;
+    if (want === null || field === null) return;
+    if (want.q !== field.value || want.k !== listKey) {
+      setPendingReturn(null);
+      return;
+    }
+    if (shown === null || shown.q !== want.q || shown.k !== want.k) return;
+    setPendingReturn(null);
+    const list = document.getElementById(
+      field.getAttribute("aria-controls") ?? "",
+    );
+    if (list === null) return;
+    const active = field.getAttribute("aria-activedescendant");
+    const chosen = active === null ? null : document.getElementById(active);
+    const row =
+      chosen !== null && list.contains(chosen)
+        ? chosen
+        : list.querySelector("[data-link-row]");
+    const value = row?.getAttribute("data-link-row") ?? null;
+    if (value === "this-card" && cardId !== undefined) {
+      openCard({ id: cardId, title: linking.cardTitle ?? "this card" });
+      return;
+    }
+    const c = items.find((x) => rowValue(x) === value);
+    if (c !== undefined) pick(c);
+  }, [shown, pendingReturn, listKey, query]);
+
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: Escape is the picker's from anywhere in it, and a swipe on the phone moves its mode.
     <div
@@ -892,8 +965,10 @@ export function LinkPicker({
               value={query}
               onValueChange={(q) => {
                 setQuery(q);
-                // A new query is a new list to pick from.
+                // A new query is a new list to pick from, and a Return
+                // pressed for the old words picks nothing from it.
                 setRefused(null);
+                setPendingReturn(null);
               }}
               placeholder="Search to link"
               // Brought into view clear of the composer's held label line,
@@ -920,6 +995,7 @@ export function LinkPicker({
           {thisCard && (
             <CommandItem
               value="this-card"
+              data-link-row="this-card"
               onSelect={() =>
                 openCard({
                   id: cardId,
@@ -961,11 +1037,19 @@ export function LinkPicker({
             Checking {labelOf(checking)} is still on the board…
           </p>
         )}
-        {file === null && checking === null && searching && (
+        {file === null && checking === null && pendingReturn !== null && (
           <p className="px-3 py-2 text-body text-muted-foreground">
-            Searching…
+            Waiting for the list…
           </p>
         )}
+        {file === null &&
+          checking === null &&
+          pendingReturn === null &&
+          searching && (
+            <p className="px-3 py-2 text-body text-muted-foreground">
+              Searching…
+            </p>
+          )}
       </div>
       {/* Outside cmdk, whose root takes Return for the chosen row. */}
       {file === null && page !== null && total > items.length && (

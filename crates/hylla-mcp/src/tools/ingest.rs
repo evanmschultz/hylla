@@ -988,6 +988,18 @@ impl Storage for StorageAdapter {
             .await
     }
 
+    async fn apply_work_embedding_forward(
+        &self,
+        cs: ChangeSet,
+        expect: hylla_storage::CasExpectation,
+        routes: &[hylla_storage::WorkAddressedRoute],
+        declaration: &hylla_storage::WorkEmbeddingDeclarationId,
+    ) -> Result<hylla_model::ApplyReport, StorageError> {
+        self.0
+            .apply_work_embedding_forward(cs, expect, routes, declaration)
+            .await
+    }
+
     async fn publish_work_receipt_routes(
         &self,
         scope: &Scope,

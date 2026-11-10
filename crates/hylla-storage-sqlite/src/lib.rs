@@ -1337,6 +1337,7 @@ pub struct SqliteStorage {
     /// Reader high-water aggregates only, not all SQL or write-side checks.
     reader_high_water_queries: Arc<AtomicU64>,
     reader_payload_rows: Arc<AtomicU64>,
+    reader_coverage_payload_rows: Arc<AtomicU64>,
     reader_edge_rows: Arc<AtomicU64>,
     pub(crate) read_diagnostics: Arc<read_diagnostics::ReadDiagnostics>,
     cas_commits: Arc<AtomicU64>,
@@ -1407,6 +1408,7 @@ impl SqliteStorage {
             embedding_dim: Arc::new(OnceLock::new()),
             reader_high_water_queries: Arc::new(AtomicU64::new(0)),
             reader_payload_rows: Arc::new(AtomicU64::new(0)),
+            reader_coverage_payload_rows: Arc::new(AtomicU64::new(0)),
             reader_edge_rows: Arc::new(AtomicU64::new(0)),
             read_diagnostics: Arc::new(read_diagnostics::ReadDiagnostics::default()),
             cas_commits: Arc::new(AtomicU64::new(0)),
@@ -1433,6 +1435,7 @@ impl SqliteStorage {
             embedding_dim: Arc::new(OnceLock::new()),
             reader_high_water_queries: Arc::new(AtomicU64::new(0)),
             reader_payload_rows: Arc::new(AtomicU64::new(0)),
+            reader_coverage_payload_rows: Arc::new(AtomicU64::new(0)),
             reader_edge_rows: Arc::new(AtomicU64::new(0)),
             read_diagnostics: Arc::new(read_diagnostics::ReadDiagnostics::default()),
             cas_commits: Arc::new(AtomicU64::new(0)),
@@ -1453,6 +1456,7 @@ impl SqliteStorage {
             embedding_dim: Arc::new(OnceLock::new()),
             reader_high_water_queries: Arc::new(AtomicU64::new(0)),
             reader_payload_rows: Arc::new(AtomicU64::new(0)),
+            reader_coverage_payload_rows: Arc::new(AtomicU64::new(0)),
             reader_edge_rows: Arc::new(AtomicU64::new(0)),
             read_diagnostics: Arc::new(read_diagnostics::ReadDiagnostics::default()),
             cas_commits: Arc::new(AtomicU64::new(0)),
@@ -1519,12 +1523,19 @@ impl SqliteStorage {
         self.conn.lock_retry_snapshot()
     }
 
-    /// Full node payload rows mapped by identity, stream and page reads.
+    /// Node payload rows mapped by identity, stream, page and current coverage reads.
     /// Includes buffered and page-lookahead rows; excludes id-only projections.
     /// Clones share a saturating count; independent opens do not.
     #[must_use]
     pub fn reader_payload_row_count(&self) -> u64 {
         self.reader_payload_rows.load(Ordering::Relaxed)
+    }
+
+    /// Current-coverage payload rows checked for content fingerprints.
+    /// Excludes ordinary board hydration; clones share a saturating count.
+    #[must_use]
+    pub fn reader_coverage_payload_row_count(&self) -> u64 {
+        self.reader_coverage_payload_rows.load(Ordering::Relaxed)
     }
 
     /// Edge rows mapped by the edge stream, page and endpoint-set reads.
@@ -2363,6 +2374,18 @@ impl Storage for SqliteStorage {
         routes: &[hylla_storage::WorkAddressedRoute],
     ) -> Result<ApplyReport, StorageError> {
         SqliteStorage::apply_work_addressed_forward(self, cs, expect, routes)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn apply_work_embedding_forward(
+        &self,
+        cs: ChangeSet,
+        expect: CasExpectation,
+        routes: &[hylla_storage::WorkAddressedRoute],
+        declaration: &hylla_storage::WorkEmbeddingDeclarationId,
+    ) -> Result<ApplyReport, StorageError> {
+        SqliteStorage::apply_work_embedding_forward(self, cs, expect, routes, declaration)
             .await
             .map_err(StorageError::from)
     }

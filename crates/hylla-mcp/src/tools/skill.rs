@@ -403,6 +403,18 @@ impl Storage for CommittedOnlyReads<'_> {
         self.0.snapshot_versions(r).await
     }
 
+    async fn apply_work_embedding_forward(
+        &self,
+        _cs: ChangeSet,
+        _expect: hylla_storage::CasExpectation,
+        _routes: &[hylla_storage::WorkAddressedRoute],
+        _declaration: &hylla_storage::WorkEmbeddingDeclarationId,
+    ) -> Result<ApplyReport, StorageError> {
+        Err(StorageError::ReadOnlyView {
+            method: "apply_work_embedding_forward",
+        })
+    }
+
     async fn apply(&self, _cs: ChangeSet) -> Result<ApplyReport, StorageError> {
         Err(StorageError::ReadOnlyView { method: "apply" })
     }
@@ -1839,6 +1851,18 @@ mod tests {
                         store.record_snapshot_version(artifact, &mapping).await,
                     ),
                     door("apply", store.apply(batch.clone()).await),
+                    door(
+                        "apply_work_embedding_forward",
+                        store
+                            .apply_work_embedding_forward(
+                                batch.clone(),
+                                expect.clone(),
+                                &[],
+                                &hylla_storage::WorkEmbeddingDeclarationId::parse("b".repeat(64))
+                                    .expect("declaration"),
+                            )
+                            .await,
+                    ),
                     door("apply_cas", store.apply_cas(batch, expect).await),
                     door(
                         "working_band_state",
@@ -1952,7 +1976,7 @@ mod tests {
         );
         assert_eq!(
             observed.doors.len(),
-            12,
+            13,
             "every write door the trait opens is under this loop"
         );
         for (name, outcome) in &observed.doors {
@@ -2089,6 +2113,12 @@ mod tests {
     /// two scans and holds this table to it — so this decides only what each
     /// inherited default is allowed to do.
     const INHERITED_DEFAULTS: &[(&str, Inherited)] = &[
+        // The board's store id: work-graph only, never a corpus read a skill
+        // makes, so the pinned view refuses it rather than answer off-pin.
+        (
+            "first_opened_node_at",
+            Inherited::Refuses("node-identity-read-unsupported"),
+        ),
         // DOI-keyed veracity: a corpus-wide fact store keyed by DOI, carrying
         // NO artifact or branch, so the view's pin has nothing to bind it to.
         // The write could not be held inside the pin and the read could not be
@@ -2660,6 +2690,14 @@ mod tests {
                         &[(probe.core.id.clone(), Snapshot::committed(9).unwrap())],
                     )
                     .await,
+                ),
+                "node-identity-read-unsupported",
+            ),
+            (
+                door(
+                    "first_opened_node_at",
+                    view.first_opened_node_at(&scope, "work.card", Snapshot::committed(9).unwrap())
+                        .await,
                 ),
                 "node-identity-read-unsupported",
             ),

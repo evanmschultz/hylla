@@ -890,6 +890,27 @@ pub mod run {
         /// `work.db` could not be opened for the run's projection.
         #[error(transparent)]
         Work(#[from] hylla_work::WorkError),
+        /// The owned projection's embedding consumer could not release cleanly.
+        #[error(transparent)]
+        BoardEmbeddingShutdown(#[from] hylla_work::BoardWriteEmbedFailure),
+        /// A completed drive must not be mistaken for work that can be rerun.
+        #[error("workflow run {} finished {:?}; board embedding shutdown failed: {shutdown}", .report.run_id, .report.status)]
+        ReportShutdown {
+            /// The completed and audited drive outcome.
+            report: Box<RunReport>,
+            /// Why its owned consumer did not release cleanly.
+            #[source]
+            shutdown: hylla_work::BoardWriteEmbedFailure,
+        },
+        /// Both the drive report and its owned consumer failed.
+        #[error("{primary}; board embedding shutdown also failed: {shutdown}")]
+        DriveAndShutdown {
+            /// The primary drive or audit failure.
+            #[source]
+            primary: Box<DeclaredRunError>,
+            /// The failure while joining the owned consumer.
+            shutdown: hylla_work::BoardWriteEmbedFailure,
+        },
         /// Composing or driving the run failed, including a gate that cannot take the answer.
         #[error(transparent)]
         Runtime(Box<RuntimeError>),
@@ -1033,7 +1054,9 @@ pub mod run {
         )
         .await?;
         // Opened before anything is driven: a run the board cannot follow is refused up front.
-        let work = hylla_work::WorkGraph::open(&host.dirs, &host.cascade).await?;
+        let work = hylla_work::WorkGraph::open(&host.dirs, &host.cascade)
+            .await?
+            .with_board_write_embeddings(host.settings.clone(), host.cascade.clone())?;
         let projection = WorkProjection::new(
             work,
             host.settings.clone(),
@@ -1103,8 +1126,9 @@ pub mod run {
         )
         .await?;
         let (composition, projection) = compose(host, &admitted, hook_seed).await?;
+        let owner = projection.work().clone();
         let drive = drive_projected(&admitted, composition, projection, CancelToken::new()).await;
-        audit_drive(host, &admitted, drive).await
+        finish_owned_drive(host, &admitted, drive, &owner).await
     }
 
     /// Audit the run a drive just ended — on a disposition, or on an error once the drive had
@@ -1267,6 +1291,7 @@ pub mod run {
             }
         };
         let (composition, projection) = compose(host, &admitted, hook_seed).await?;
+        let owner = projection.work().clone();
         let drive = resume_admitted_projected(
             &admitted,
             composition,
@@ -1276,7 +1301,29 @@ pub mod run {
             CancelToken::new(),
         )
         .await;
-        audit_drive(host, &admitted, drive).await
+        finish_owned_drive(host, &admitted, drive, &owner).await
+    }
+
+    async fn finish_owned_drive(
+        host: &DeclaredRunHost,
+        admitted: &AdmittedRun,
+        drive: ProjectedDrive,
+        owner: &hylla_work::WorkGraph,
+    ) -> Result<RunReport, DeclaredRunError> {
+        // compose opens a fresh consumer for this drive; caller-supplied projections can be shared.
+        let stopped = owner.stop_board_write_embeddings().await;
+        match (audit_drive(host, admitted, drive).await, stopped) {
+            (Ok(report), Ok(())) => Ok(report),
+            (Err(primary), Ok(())) => Err(primary),
+            (Ok(report), Err(shutdown)) => Err(DeclaredRunError::ReportShutdown {
+                report: Box::new(report),
+                shutdown,
+            }),
+            (Err(primary), Err(shutdown)) => Err(DeclaredRunError::DriveAndShutdown {
+                primary: Box::new(primary),
+                shutdown,
+            }),
+        }
     }
 
     /// Every pre-admission check of [`resume_run`] past the grant. Read-only, so a refusal costs

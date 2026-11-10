@@ -13,6 +13,121 @@ mod person;
 mod settings_approval;
 mod settings_rows;
 
+#[test]
+fn direct_cli_edit_keeps_saved_words_and_reports_embedding_failure() {
+    let env = env();
+    create(&env.data_dir, "edit-embed", None);
+    let off = cli(
+        &env.data_dir,
+        &[
+            "card",
+            "edit",
+            "edit-embed",
+            "--body",
+            "Saved with meaning off",
+            "--author",
+            ORCH,
+        ],
+        true,
+    );
+    assert!(off["embedding"].is_null(), "{off}");
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    runtime.block_on(async {
+        let path =
+            camino::Utf8PathBuf::from_path_buf(env.data_dir.join("settings.db")).expect("utf8");
+        let settings = hylla_settings::SettingsDb::open(&path)
+            .await
+            .expect("settings");
+        settings
+            .board_search_set(&hylla_settings::BoardSearchSettings {
+                embeddings: true,
+                embedding_model: Some("missing_edit_model".into()),
+                similarity_threshold: Some(0.3),
+                keyword_weight: 1.0,
+                vector_weight: 1.0,
+                search_deadline_ms: Some(5000),
+            })
+            .await
+            .expect("declare meaning search");
+    });
+    let saved = cli(
+        &env.data_dir,
+        &[
+            "card",
+            "edit",
+            "edit-embed",
+            "--body",
+            "Saved despite model failure",
+            "--author",
+            ORCH,
+        ],
+        true,
+    );
+    let read = ok(
+        &env.data_dir,
+        "hylla_card_get",
+        json!({"card_id": "edit-embed"}),
+    );
+    assert_eq!(read["body"], json!("Saved despite model failure"), "{read}");
+    assert_eq!(
+        saved["embedding"]["failure"]["kind"],
+        json!("declaration"),
+        "{saved}"
+    );
+    assert_eq!(saved["embedding"]["node_id"], saved["node_id"], "{saved}");
+    let version = runtime.block_on(async {
+        let mut cascade = hylla_config::Cascade::new();
+        hylla_config::push_shipped_defaults(&mut cascade).expect("defaults");
+        let path = camino::Utf8PathBuf::from_path_buf(env.data_dir.join("work.db")).expect("utf8");
+        let work = hylla_work::WorkGraph::open_at(&path, &cascade)
+            .await
+            .expect("work");
+        let id = work
+            .id_for(hylla_work::WorkNodeKind::Card, "edit-embed")
+            .expect("id");
+        work.node_version(&id).await.expect("persisted version")
+    });
+    assert_eq!(
+        saved["version"],
+        json!(version.node.uuid.to_string()),
+        "{saved}"
+    );
+    assert_eq!(
+        saved["embedding"]["version"],
+        json!(version.window.version_start.value()),
+        "{saved}"
+    );
+    let out = settings_rows::hylla(&env.data_dir)
+        .args([
+            "board",
+            "card",
+            "edit",
+            "edit-embed",
+            "--body",
+            "Saved human edit",
+            "--author",
+            ORCH,
+        ])
+        .output()
+        .expect("human edit");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let said = String::from_utf8(out.stdout).expect("utf8");
+    assert!(
+        said.contains("Saved.") && said.contains("meaning search"),
+        "{said}"
+    );
+    let read = ok(
+        &env.data_dir,
+        "hylla_card_get",
+        json!({"card_id": "edit-embed"}),
+    );
+    assert_eq!(read["body"], json!("Saved human edit"), "{read}");
+}
+
 const ORCH: &str = "orchestrator";
 const BOARD_STATE_WRITES: [&str; 9] = [
     "hylla_card_move",
@@ -1891,6 +2006,12 @@ fn answered_in_the_app(
                 cascade.push(
                     hylla_config::Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML)
                         .expect("shipped definition"),
+                );
+                cascade.push(
+                    hylla_config::Layer::defaults(
+                        hylla_config::shipped::BOARD_WRITE_EMBEDDINGS_DEFAULTS_TOML,
+                    )
+                    .expect("shipped board-write-embeddings layer"),
                 );
                 cascade.push(hylla_config::Layer::from_pairs(std::iter::once((
                     "HYLLA_DATA_DIR".to_owned(),

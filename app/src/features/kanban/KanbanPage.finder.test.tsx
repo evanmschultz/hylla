@@ -540,6 +540,65 @@ describe("the search box asks the one board search (DL-531)", () => {
     );
   }
 
+  it("shows meaning-search readiness and unreachable items without hiding search matches", async () => {
+    meaningWhile(() => true);
+    const ordinary = answer;
+    answer = async (request) => ({
+      ...(await ordinary(request)),
+      filtered: {
+        embedded_now: 0,
+        not_yet_embedded: request.query === undefined ? 0 : 1,
+        embedding_status:
+          "Meaning search preparation failed; saved items remain available by keyword. Durable work will retry.",
+        not_embedded:
+          request.query === undefined
+            ? []
+            : ["hylla.work@main/comment/too-long"],
+      },
+    });
+    page();
+    await chooseMeaning();
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search cards" }), {
+      target: { value: "bird watching" },
+    });
+    await screen.findByText("1 item not yet searchable by meaning.");
+    expect(shownIds()).toEqual(["c"]);
+    const dialog = await details();
+    expect(dialog.textContent).toContain(
+      "Meaning search preparation failed; saved items remain available by keyword. Durable work will retry.",
+    );
+    expect(dialog.textContent).toContain("hylla.work@main/comment/too-long");
+    expect(dialog.textContent).not.toContain(
+      "items prepared during this search",
+    );
+    expect(shownIds()).toEqual(["c"]);
+  });
+
+  it("keeps preparation counts and missing item details from an older search response", async () => {
+    meaningWhile(() => true);
+    const ordinary = answer;
+    answer = async (request) => ({
+      ...(await ordinary(request)),
+      filtered: {
+        embedded_now: request.query === undefined ? 0 : 3,
+        not_embedded:
+          request.query === undefined
+            ? []
+            : ["hylla.work@main/comment/too-long"],
+      },
+    });
+    page();
+    await chooseMeaning();
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search cards" }), {
+      target: { value: "bird watching" },
+    });
+    await screen.findByText("1 item not yet searchable by meaning.");
+    expect(shownIds()).toEqual(["c"]);
+    const dialog = await details();
+    expect(dialog.textContent).toContain("3 items prepared during this search");
+    expect(dialog.textContent).toContain("hylla.work@main/comment/too-long");
+  });
+
   const OFF_NOW =
     "Search by meaning is off now, so the board searches by words. Turn it on in Settings › General › Board.";
 

@@ -42,6 +42,8 @@ pub mod card_write;
 #[cfg(feature = "work-board")]
 pub mod drafts;
 pub mod dto;
+/// Host request admission and orderly producer draining.
+pub mod host_requests;
 /// What the `[[` picker offers and what a card's links read as today.
 #[cfg(feature = "work-board")]
 pub mod links;

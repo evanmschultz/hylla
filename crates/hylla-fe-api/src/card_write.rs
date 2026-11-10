@@ -591,6 +591,41 @@ pub async fn link_probe(
     })
 }
 
+impl From<hylla_work::BoardWriteEmbedding> for crate::dto::BoardWriteEmbedding {
+    fn from(report: hylla_work::BoardWriteEmbedding) -> Self {
+        use crate::dto::BoardWriteEmbedFailure as Wire;
+        use hylla_work::BoardWriteEmbedFailure as Core;
+        Self {
+            node_id: report.node_id.as_str().to_owned(),
+            version: report.version,
+            failure: report.failure.map(|failure| match failure {
+                Core::Pending => Wire::Pending,
+                Core::Declaration { reason } => Wire::Declaration { reason },
+                Core::Timeout { timeout_ms } => Wire::Timeout { timeout_ms },
+                Core::Failed { reason } => Wire::Failed { reason },
+                Core::OverCap => Wire::OverCap,
+                Core::Status { reason } => Wire::Status { reason },
+            }),
+        }
+    }
+}
+
+pub(crate) async fn write_embedding_status(
+    work: &WorkGraph,
+    node: &WorkNode,
+) -> Option<crate::dto::BoardWriteEmbedding> {
+    match work.board_write_embedding(node).await {
+        Ok(report) => report.map(Into::into),
+        Err(error) => Some(crate::dto::BoardWriteEmbedding {
+            node_id: node.id.as_str().to_owned(),
+            version: None,
+            failure: Some(crate::dto::BoardWriteEmbedFailure::Status {
+                reason: error.to_string(),
+            }),
+        }),
+    }
+}
+
 /// Removes the copies made for links of a write that did not land.
 pub(crate) fn remove_copies(copies: &[std::path::PathBuf]) {
     for copy in copies {
@@ -665,6 +700,7 @@ pub async fn card_create(
     let (card, attached) = written.map_err(|e| already_saved("card", &key, e))?;
     trust_all(settings, &attached).await?;
     Ok(CardWriteOutcome {
+        embedding: write_embedding_status(work, &card).await,
         node_id: card.id.as_str().to_owned(),
         card_id: card.id.as_str().to_owned(),
         attached: attached.len(),
@@ -785,6 +821,7 @@ pub(crate) async fn card_comment_at(
     let (comment, attached) = written.map_err(|e| already_saved("comment", &key, e))?;
     trust_all(settings, &attached).await?;
     Ok(CardWriteOutcome {
+        embedding: write_embedding_status(work, &comment).await,
         node_id: comment.id.as_str().to_owned(),
         card_id: card.id.as_str().to_owned(),
         attached: attached.len(),
@@ -858,6 +895,35 @@ mod tests {
     use super::*;
     use crate::dto::KanbanCopyOf;
     use crate::work_board::{attachment_trust, declared_columns, kanban_card};
+
+    #[test]
+    fn pending_embedding_status_serializes_without_failure_reason() {
+        for failure in [Some(hylla_work::BoardWriteEmbedFailure::Pending), None] {
+            let pending = failure.is_some();
+            let report = crate::dto::BoardWriteEmbedding::from(hylla_work::BoardWriteEmbedding {
+                node_id: serde_json::from_value(serde_json::json!("hylla.work@main/card/pending"))
+                    .expect("node id"),
+                version: Some(7),
+                failure,
+            });
+            let value = serde_json::to_value(&report).expect("serialize status");
+            assert_eq!(value["node_id"], "hylla.work@main/card/pending");
+            assert_eq!(value["version"], 7);
+            assert_eq!(
+                value["failure"],
+                if pending {
+                    serde_json::json!({ "kind": "pending" })
+                } else {
+                    serde_json::Value::Null
+                }
+            );
+            assert_eq!(
+                serde_json::from_value::<crate::dto::BoardWriteEmbedding>(value)
+                    .expect("deserialize status"),
+                report
+            );
+        }
+    }
 
     async fn work() -> WorkGraph {
         let storage = SqliteStorage::open_in_memory().await.expect("open");

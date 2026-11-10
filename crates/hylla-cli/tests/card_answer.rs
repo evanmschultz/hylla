@@ -528,6 +528,10 @@ async fn card_answer_on_a_board_card_needs_no_run_declaration() {
     let (card, question) = board_card_with_question(&fixture.work().await, "free").await;
     let mut undeclared = Cascade::new();
     undeclared.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("shipped definition"));
+    undeclared.push(
+        Layer::defaults(hylla_config::shipped::BOARD_WRITE_EMBEDDINGS_DEFAULTS_TOML)
+            .expect("board write bounds"),
+    );
     undeclared.push(Layer::from_pairs(std::iter::once((
         "HYLLA_DATA_DIR".to_owned(),
         data_dir(fixture.tmp.path())
@@ -551,6 +555,93 @@ async fn card_answer_on_a_board_card_needs_no_run_declaration() {
         .await
         .expect("no run declaration is needed");
     assert_eq!(outcome.run_id, None);
+    assert!(outcome.embedding.is_none(), "embeddings are off");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn board_answer_keeps_the_saved_answer_and_reports_a_missing_embedding_route() {
+    let fixture = Fixture::declare(HOUR_MS).await;
+    let work = fixture.work().await;
+    let (card, question) = board_card_with_question(&work, "embedding-failure").await;
+    fixture
+        .settings()
+        .await
+        .board_search_set(&hylla_settings::BoardSearchSettings {
+            embeddings: true,
+            embedding_model: Some("missing_board_model".to_owned()),
+            similarity_threshold: Some(0.3),
+            keyword_weight: 1.0,
+            vector_weight: 1.0,
+            search_deadline_ms: Some(5000),
+        })
+        .await
+        .expect("enable declared slot");
+    let outcome = fixture
+        .runner()
+        .await
+        .answer(&card, &question, ANSWER)
+        .await
+        .expect("embedding failure must not refuse the saved answer");
+    let saved = work
+        .node(&parse_node_id(&outcome.answer_id).expect("answer id"))
+        .await
+        .expect("saved answer");
+    assert_eq!(saved.body, ANSWER);
+    let embedding = outcome
+        .embedding
+        .expect("reply must report the failed attempt");
+    assert_eq!(embedding.node_id, outcome.answer_id);
+    assert!(embedding.failure.is_some(), "missing route cannot be ready");
+    let settings = fixture.settings().await;
+    let attached = work
+        .with_board_write_embeddings(settings.clone(), card_run::cascade(fixture.tmp.path()))
+        .expect("write runtime");
+    let read = hylla_fe_api::work_board::kanban_card_now(&attached, &settings, &card)
+        .await
+        .expect("persistent card warning");
+    assert!(
+        read.embedding_warnings
+            .iter()
+            .any(|report| report.node_id == outcome.answer_id),
+        "saved answer warning must survive a fresh card read"
+    );
+    let before = hylla_fe_api::work_board::kanban_board_mark(&attached, &settings)
+        .await
+        .expect("warning mark");
+    let revision = settings
+        .setting_get("board.write_embedding_revision")
+        .await
+        .expect("revision")
+        .expect("recorded revision");
+    assert_eq!(
+        before.embedding_revision.as_deref(),
+        revision.value.as_str()
+    );
+    settings
+        .setting_set(
+            "board.write_embedding_revision",
+            &serde_json::json!("repair-control"),
+        )
+        .await
+        .expect("change only the status revision");
+    let after = hylla_fe_api::work_board::kanban_board_mark(&attached, &settings)
+        .await
+        .expect("changed mark");
+    assert_ne!(
+        before.mark, after.mark,
+        "status-only change must reach the board poll"
+    );
+    assert_eq!(after.embedding_revision.as_deref(), Some("repair-control"));
+    settings
+        .setting_set("board.write_embedding_revision", &serde_json::json!(17))
+        .await
+        .expect("malformed revision fixture");
+    assert!(
+        hylla_fe_api::work_board::kanban_board_mark(&attached, &settings)
+            .await
+            .is_err(),
+        "malformed status revision must not silently hide invalidation"
+    );
 }
 
 /// An id that names no card, or a question that is not on the named card, is refused by name.

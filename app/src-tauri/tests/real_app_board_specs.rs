@@ -646,6 +646,18 @@ async fn real_app_details_fold_control() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_header_stays_open_after_title_press_and_typing() {
+    real_app::run_case_as(
+        "real_app_header_stays_open_after_title_press_and_typing",
+        "tests/real-app/board.test.ts",
+        "the board on the real desktop app keeps the same answer box, draft and selection through a native title press and continued typing",
+        Writer::Orchestrator,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_board_delivery_settings() {
     real_app::run_specs_as(
         "real_app_board_delivery_settings",

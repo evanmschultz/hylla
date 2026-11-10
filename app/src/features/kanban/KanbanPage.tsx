@@ -1014,6 +1014,7 @@ export default function KanbanPage({
                       searchError: search.error,
                       gettingReady: search.gettingReady,
                       meaningFailed: search.meaningFailed,
+                      embeddingNotice: search.embeddingNotice,
                       onRetryMeaning: search.retryMeaning,
                     }}
                     lead={

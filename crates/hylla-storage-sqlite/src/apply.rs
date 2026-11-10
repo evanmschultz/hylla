@@ -674,7 +674,37 @@ impl SqliteStorage {
             None,
             Landing::AboveHighWater,
             None,
-            Some(routes.to_vec()),
+            Some(WorkAddressedPublication {
+                routes: routes.to_vec(),
+                embedding_declaration: None,
+            }),
+        )
+        .await
+    }
+
+    pub async fn apply_work_embedding_forward(
+        &self,
+        cs: ChangeSet,
+        expect: CasExpectation,
+        routes: &[hylla_storage::WorkAddressedRoute],
+        declaration: &hylla_storage::WorkEmbeddingDeclarationId,
+    ) -> Result<ApplyReport, SqliteError> {
+        if !self
+            .work_projection_schema
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err(SqliteError::WorkEmbeddingJobSchemaRequired);
+        }
+        self.apply_cas_with_summary_vector(
+            cs,
+            expect,
+            None,
+            Landing::AboveHighWater,
+            None,
+            Some(WorkAddressedPublication {
+                routes: routes.to_vec(),
+                embedding_declaration: Some(declaration.clone()),
+            }),
         )
         .await
     }
@@ -686,7 +716,7 @@ impl SqliteStorage {
         summary_vector: Option<EmbeddingWrite>,
         landing: Landing,
         receipt_routes: Option<Vec<hylla_storage::WorkReceiptRoute>>,
-        addressed_routes: Option<Vec<hylla_storage::WorkAddressedRoute>>,
+        addressed_publication: Option<WorkAddressedPublication>,
     ) -> Result<ApplyReport, SqliteError> {
         let batch_version = validate_batch(&cs)?;
 
@@ -922,7 +952,12 @@ impl SqliteStorage {
                     summary_vector: summary_vector.as_ref(),
                     landing,
                     receipt_routes: receipt_routes.as_deref(),
-                    addressed_routes: addressed_routes.as_deref(),
+                    addressed_routes: addressed_publication
+                        .as_ref()
+                        .map(|publication| publication.routes.as_slice()),
+                    embedding_declaration: addressed_publication
+                        .as_ref()
+                        .and_then(|publication| publication.embedding_declaration.as_ref()),
                     header_aliases: aliases.as_ref(),
                 },
             )
@@ -951,6 +986,7 @@ impl SqliteStorage {
             receipt_routes,
             addressed_routes,
             header_aliases,
+            embedding_declaration,
         } = options;
         let (scope_kind, artifact_id, branch) = scope_columns(&cs.scope);
         let artifact = match &cs.scope {
@@ -1242,6 +1278,11 @@ impl SqliteStorage {
             )?;
         }
         placed_move_diagnostics::record("sqlite.cas.before_commit", String::new);
+        if let Some(declaration) = embedding_declaration {
+            let artifact =
+                artifact.ok_or(hylla_storage::WorkEmbeddingJobError::AdmissionMismatch)?;
+            crate::work_embedding_jobs::admit_in_transaction(&tx, artifact, declaration)?;
+        }
         tx.commit()?;
         placed_move_diagnostics::record("sqlite.cas.after_commit", String::new);
         self.cas_commits
@@ -4218,12 +4259,18 @@ fn reject_dangling_edges<'a>(
     Ok(())
 }
 
+struct WorkAddressedPublication {
+    routes: Vec<hylla_storage::WorkAddressedRoute>,
+    embedding_declaration: Option<hylla_storage::WorkEmbeddingDeclarationId>,
+}
+
 struct CasAttemptOptions<'a> {
     summary_vector: Option<&'a EmbeddingWrite>,
     landing: Landing,
     receipt_routes: Option<&'a [hylla_storage::WorkReceiptRoute]>,
     addressed_routes: Option<&'a [hylla_storage::WorkAddressedRoute]>,
     header_aliases: Option<&'a crate::board_header_settings::Aliases>,
+    embedding_declaration: Option<&'a hylla_storage::WorkEmbeddingDeclarationId>,
 }
 
 /// Where a CAS batch may land relative to what its scope already recorded.

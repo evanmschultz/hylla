@@ -254,6 +254,33 @@ function renderPanel(
   return { onAnswered, onClose, onDeleted };
 }
 
+describe("saved meaning-search warnings", () => {
+  it("keeps the saved card visible and exposes the recorded reason on request", () => {
+    const shown = boardCard();
+    shown.embedding_warnings = [
+      {
+        node_id: shown.id,
+        version: 12,
+        failure: {
+          kind: "failed",
+          reason: "The declared provider is unavailable.",
+        },
+      },
+    ];
+    renderPanel(vi.fn(), shown);
+    const warning = screen.getByRole("alert");
+    expect(warning.getAttribute("data-tone")).toBe("error");
+    expect(warning.textContent).toContain("Saved. Meaning search is not ready");
+    const details = warning.querySelector("details");
+    expect(details?.open).toBe(false);
+    fireEvent.click(within(warning).getByText("Show meaning-search status"));
+    expect(details?.open).toBe(true);
+    expect(warning.textContent).toContain(
+      "The declared provider is unavailable.",
+    );
+  });
+});
+
 describe("KanbanCardDetail with the keyboard up", () => {
   /** The nearest ancestor that scrolls, by the classes that make it scroll. */
   function scrollerOf(el: Element): Element | null {

@@ -1152,6 +1152,19 @@ impl HyllaServer {
         self.work.as_deref()
     }
 
+    /// Joins board embedding work when the owning host stops, not when a transport clone closes.
+    ///
+    /// # Errors
+    /// Returns a worker, publication or ownership-release failure.
+    pub async fn stop_board_write_embeddings(
+        &self,
+    ) -> Result<(), hylla_work::BoardWriteEmbedFailure> {
+        if let Some(work) = &self.work {
+            work.stop_board_write_embeddings().await?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn card_pin(&self) -> Option<&tools::card::CardPin> {
         self.card_pin.as_ref()
     }

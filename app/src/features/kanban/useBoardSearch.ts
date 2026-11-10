@@ -65,6 +65,8 @@ export interface BoardSearchState {
    * tries again until {@link BoardSearchState.retryMeaning}.
    */
   meaningFailed: PlainWords | null;
+  /** Items prepared now and items meaning search could not reach. */
+  embeddingNotice: PlainWords | null;
   /** Asks the host to try again to get search by meaning ready. */
   retryMeaning: () => void;
 }
@@ -172,6 +174,33 @@ export function useBoardSearch(
                 reasons: new Map(found.cards.map((c) => [c.id, c.reasons])),
               },
               error: null,
+              embeddingNotice:
+                found.filtered &&
+                (found.filtered.not_yet_embedded === null ||
+                  (found.filtered.not_yet_embedded ?? 0) > 0 ||
+                  found.filtered.not_embedded.length > 0)
+                  ? {
+                      said:
+                        found.filtered.not_yet_embedded === null
+                          ? "Meaning search readiness is unavailable."
+                          : `${found.filtered.not_yet_embedded ?? found.filtered.not_embedded.length} ${(found.filtered.not_yet_embedded ?? found.filtered.not_embedded.length) === 1 ? "item" : "items"} not yet searchable by meaning.`,
+                      detail: [
+                        found.filtered.embedding_status ??
+                          "Saved items remain available by keyword. Meaning search preparation is pending.",
+                        ...(found.filtered.embedded_now > 0
+                          ? [
+                              `${found.filtered.embedded_now} items prepared during this search.`,
+                            ]
+                          : []),
+                        ...(found.filtered.not_embedded.length > 0
+                          ? [
+                              "Items without a current meaning-search vector:",
+                              ...found.filtered.not_embedded,
+                            ]
+                          : []),
+                      ].join("\n"),
+                    }
+                  : null,
             });
           },
           (err: unknown) => {
@@ -197,6 +226,7 @@ export function useBoardSearch(
             setSettled({
               key,
               answer: NO_ANSWER,
+              embeddingNotice: null,
               error: ready || notReady ? null : said,
             });
           },
@@ -252,6 +282,7 @@ export function useBoardSearch(
     error: current?.error ?? null,
     gettingReady,
     meaningFailed,
+    embeddingNotice: current?.embeddingNotice ?? null,
     retryMeaning,
   };
 }
@@ -259,6 +290,7 @@ export function useBoardSearch(
 /** One answered search: what it was for and what it said. */
 interface Settled {
   key: string;
+  embeddingNotice: PlainWords | null;
   answer: SearchAnswer;
   error: PlainWords | null;
 }

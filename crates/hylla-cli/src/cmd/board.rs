@@ -282,7 +282,8 @@ async fn stores(env: &common::HostEnv) -> anyhow::Result<Stores> {
         .await
         .with_context(|| format!("open work db at {path}"))?
         .with_author_ids(settings.clone())
-        .await?;
+        .await?
+        .with_board_write_embeddings(settings.clone(), cascade.clone())?;
     let limits = WorkLimits::resolve(&cascade).context("resolve the work.limits declaration")?;
     Ok(Stores {
         work,
@@ -357,6 +358,21 @@ fn tags(what: &str) -> BoardTags {
 /// failure.
 pub async fn run(env: &common::HostEnv, args: BoardArgs) -> anyhow::Result<BoardReport> {
     let s = stores(env).await?;
+    let result = run_on(&s, args).await;
+    let stopped = s
+        .work
+        .stop_board_write_embeddings()
+        .await
+        .context("stop board embeddings after the board command");
+    if let Err(error) = &stopped {
+        tracing::error!(%error, "board embedding shutdown failed");
+    }
+    let report = result?;
+    stopped?;
+    Ok(report)
+}
+
+async fn run_on(s: &Stores, args: BoardArgs) -> anyhow::Result<BoardReport> {
     let board = Board::new(&s.work, &s.settings);
     match args.action {
         BoardAction::Columns => {
@@ -405,7 +421,7 @@ pub async fn run(env: &common::HostEnv, args: BoardArgs) -> anyhow::Result<Board
                 }),
             ))
         }
-        BoardAction::Column { action } => column(&s, &board, action).await,
+        BoardAction::Column { action } => column(s, &board, action).await,
         BoardAction::Archived { shown } => {
             let lane = s.settings.board_archived_lane_set(shown == "show").await?;
             Ok(BoardReport::new(
@@ -443,9 +459,9 @@ pub async fn run(env: &common::HostEnv, args: BoardArgs) -> anyhow::Result<Board
                 ))
             }
         },
-        BoardAction::Kind { action } => tag(&s, "kind", action).await,
-        BoardAction::Label { action } => tag(&s, "label", action).await,
-        BoardAction::Card { action } => card_change(&s, &board, action).await,
+        BoardAction::Kind { action } => tag(s, "kind", action).await,
+        BoardAction::Label { action } => tag(s, "label", action).await,
+        BoardAction::Card { action } => card_change(s, &board, action).await,
         BoardAction::Order => {
             let order = board.order().await?;
             let mut line = String::new();
@@ -687,7 +703,18 @@ async fn card_change(
             let after = board
                 .edit(&read, &author(&by)?, title, body, &s.limits)
                 .await?;
-            done("card edit", &key, format!("{key} is edited"), &after)
+            let embedding = s.work.board_write_embedding(&after).await?;
+            let mut result = card_json(&key, &after);
+            result["embedding"] = serde_json::to_value(&embedding)?;
+            let mut line = format!("{key} is edited");
+            if let Some(report) = &embedding
+                && let Some(failure) = &report.failure
+            {
+                line.push_str(&format!(
+                    "\nSaved. Its meaning search is not ready: {failure}"
+                ));
+            }
+            BoardReport::new("card edit", line, result)
         }
         CardAction::Style {
             card: key,

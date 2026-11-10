@@ -160,6 +160,7 @@ pub struct HyllaState {
     workflow_start: WorkflowStarter,
     /// Verified attachment bytes while a reader asks for them in parts.
     part_reads: crate::attachments::PartReads,
+    requests: hylla_fe_api::host_requests::HostRequests,
     /// New attachments arriving in parts, from this window or the phone.
     uploads: hylla_fe_api::attachment_save::Uploads,
     /// Where each live session holds its board name, so a connected session
@@ -168,6 +169,22 @@ pub struct HyllaState {
 }
 
 impl HyllaState {
+    /// Joins both independently opened consumers before the desktop runtime exits.
+    pub(crate) async fn stop_board_write_embeddings(&self) {
+        self.requests.drain().await;
+        if let Err(error) = self.card_answer.stop_board_write_embeddings().await {
+            log::error!("answer runner embedding shutdown failed: {error}");
+        }
+        if let Err(error) = self.work.stop_board_write_embeddings().await {
+            log::error!("board embedding shutdown failed: {error}");
+        }
+    }
+
+    /// Keeps a board-producing IPC or phone request ahead of consumer shutdown.
+    pub(crate) fn board_request(&self) -> Result<hylla_fe_api::host_requests::HostRequest, String> {
+        self.requests.admit().map_err(str::to_owned)
+    }
+
     /// Borrows the runner a card answer resumes through.
     pub(crate) fn card_answer(&self) -> &CardAnswerRunner {
         &self.card_answer
@@ -339,6 +356,9 @@ pub async fn hylla_ingest_start(
     state: State<'_, HyllaState>,
     request: IngestRequest,
 ) -> Result<IngestSummary, serde_json::Value> {
+    let _request = state
+        .board_request()
+        .map_err(|error| serde_json::json!({ "error": error }))?;
     ingest_start_impl(&state, request)
         .await
         .map_err(|err| err.wire_body())
@@ -423,6 +443,7 @@ pub async fn hylla_card_answer(
     registry: State<'_, WorkspaceRegistry>,
     request: CardAnswerRequest,
 ) -> Result<CardAnswerOutcome, String> {
+    let _request = state.board_request()?;
     card_answer_impl(state.card_answer(), &registry, request).await
 }
 
@@ -436,6 +457,7 @@ pub async fn hylla_workflow_run(
     state: State<'_, HyllaState>,
     request: WorkflowStartRequest,
 ) -> Result<WorkflowStartOutcome, String> {
+    let _request = state.board_request()?;
     state
         .workflow_start()
         .start(request)
@@ -676,7 +698,8 @@ async fn build_state_from(
         .map_err(|e| StoreOpenError::at(&work_path, e))?
         .with_author_ids(settings.clone())
         .await
-        .map_err(|e| StoreOpenError::at(&work_path, e))?;
+        .map_err(|e| StoreOpenError::at(&work_path, e))?
+        .with_board_write_embeddings(settings.clone(), cascade.clone())?;
     // A marked copy whose send never landed and has waited past its keep goes
     // at launch. The app opens whatever this finds; the next send sweeps again.
     if let Err(e) = hylla_fe_api::unsent_upload::sweep(&work, &settings).await {
@@ -728,6 +751,7 @@ async fn build_state_from(
         card_answer,
         workflow_start,
         part_reads: crate::attachments::PartReads::default(),
+        requests: hylla_fe_api::host_requests::HostRequests::default(),
         uploads: hylla_fe_api::attachment_save::Uploads::default(),
         board_sessions,
     })
@@ -1138,7 +1162,9 @@ pub(crate) async fn test_state(root: &std::path::Path) -> (HyllaState, Arc<Sqlit
         .expect("work.db")
         .with_author_ids(settings.clone())
         .await
-        .expect("associate author settings");
+        .expect("associate author settings")
+        .with_board_write_embeddings(settings.clone(), cascade.clone())
+        .expect("write-embedding bounds");
     let board_sessions = dirs.board_sessions().path.into_std_path_buf();
     let audit = AuditDb::open_in_memory().await.expect("audit");
     let gate = own_gate().expect("the test binary is the gate");
@@ -1171,6 +1197,7 @@ pub(crate) async fn test_state(root: &std::path::Path) -> (HyllaState, Arc<Sqlit
             card_answer,
             workflow_start,
             part_reads: crate::attachments::PartReads::default(),
+            requests: hylla_fe_api::host_requests::HostRequests::default(),
             uploads: hylla_fe_api::attachment_save::Uploads::default(),
             board_sessions,
         },
@@ -1203,6 +1230,262 @@ mod tests {
     use hylla_storage_sqlite::SqliteError;
 
     use super::*;
+
+    async fn admission_app() -> (tauri::App<tauri::test::MockRuntime>, tempfile::TempDir) {
+        use tauri::Manager;
+        let root = tempfile::tempdir().expect("root");
+        let (state, _) = test_state(root.path()).await;
+        let app = tauri::test::mock_app();
+        app.manage(state);
+        (app, root)
+    }
+
+    async fn admission_card(state: &HyllaState) -> String {
+        state
+            .work()
+            .create_card(
+                hylla_fe_api::NewCard {
+                    key: "update-admission".into(),
+                    author: hylla_fe_api::Author::new("planner").expect("author"),
+                    title: "Keep saved work".into(),
+                    column: "ready".into(),
+                    body: "A real card for the person's draft".into(),
+                    to: Vec::new(),
+                },
+                &hylla_fe_api::DeclaredColumns::new(["ready"]).expect("columns"),
+            )
+            .await
+            .expect("card")
+            .id
+            .to_string()
+    }
+
+    fn admission_refused<T: std::fmt::Debug>(result: Result<T, String>) {
+        let error = result.expect_err("a closed host must refuse before mutation");
+        assert!(error.contains("shutting down"), "wrong refusal: {error}");
+    }
+
+    #[tokio::test]
+    async fn update_admission_harness_upsert_refuses_before_mutation() {
+        use crate::settings_cmds::*;
+        use tauri::Manager;
+        let (app, _root) = admission_app().await;
+        let state = app.state::<HyllaState>();
+        let mut profile = hylla_harness_list(state.clone())
+            .await
+            .expect("profiles")
+            .remove(0);
+        profile.name = "update-admission-control".into();
+        hylla_harness_upsert(state.clone(), profile.clone())
+            .await
+            .expect("open control");
+        let before = hylla_harness_list(state.clone()).await.expect("before");
+        state.requests.drain().await;
+        profile.argv.push("must-not-land".into());
+        let result = hylla_harness_upsert(state.clone(), profile).await;
+        let after = hylla_harness_list(state.clone()).await.expect("after");
+        assert_eq!(
+            serde_json::to_value(after).unwrap(),
+            serde_json::to_value(before).unwrap(),
+            "closed upsert mutated settings.db"
+        );
+        admission_refused(result);
+    }
+
+    #[tokio::test]
+    async fn update_admission_harness_delete_refuses_before_mutation() {
+        use crate::settings_cmds::*;
+        use tauri::Manager;
+        let (app, _root) = admission_app().await;
+        let state = app.state::<HyllaState>();
+        let mut profile = hylla_harness_list(state.clone())
+            .await
+            .expect("profiles")
+            .remove(0);
+        profile.name = "update-admission-control".into();
+        hylla_harness_upsert(state.clone(), profile.clone())
+            .await
+            .expect("seed control");
+        assert!(hylla_harness_delete(state.clone(), profile.name.clone())
+            .await
+            .expect("open delete"));
+        hylla_harness_upsert(state.clone(), profile.clone())
+            .await
+            .expect("restore control");
+        let before = hylla_harness_list(state.clone()).await.expect("before");
+        state.requests.drain().await;
+        let result = hylla_harness_delete(state.clone(), profile.name).await;
+        let after = hylla_harness_list(state.clone()).await.expect("after");
+        assert_eq!(
+            serde_json::to_value(after).unwrap(),
+            serde_json::to_value(before).unwrap(),
+            "closed delete mutated settings.db"
+        );
+        admission_refused(result);
+    }
+
+    #[tokio::test]
+    async fn update_admission_draft_save_refuses_before_mutation() {
+        use crate::settings_cmds::*;
+        use hylla_fe_api::drafts::*;
+        use tauri::Manager;
+        let (app, _root) = admission_app().await;
+        let state = app.state::<HyllaState>();
+        let target = DraftTargetRequest {
+            card_id: admission_card(&state).await,
+            question_id: None,
+        };
+        let request = DraftSaveRequest {
+            target: target.clone(),
+            text: "Keep these words".into(),
+            to: Vec::new(),
+            links: Vec::new(),
+            base: None,
+        };
+        let DraftSaveOutcome::Saved { draft } = hylla_draft_save(state.clone(), request.clone())
+            .await
+            .expect("open save")
+        else {
+            panic!("control did not save")
+        };
+        state.requests.drain().await;
+        let result = hylla_draft_save(
+            state.clone(),
+            DraftSaveRequest {
+                text: "must not land".into(),
+                base: Some(draft.version),
+                ..request
+            },
+        )
+        .await;
+        let kept = hylla_draft_get(state.clone(), target)
+            .await
+            .expect("read")
+            .expect("kept");
+        assert_eq!(kept.text, "Keep these words", "closed save changed work.db");
+        admission_refused(result);
+    }
+
+    #[tokio::test]
+    async fn update_admission_draft_clear_refuses_before_mutation() {
+        use crate::settings_cmds::*;
+        use hylla_fe_api::drafts::*;
+        use tauri::Manager;
+        let (app, _root) = admission_app().await;
+        let state = app.state::<HyllaState>();
+        let target = DraftTargetRequest {
+            card_id: admission_card(&state).await,
+            question_id: None,
+        };
+        let request = DraftSaveRequest {
+            target: target.clone(),
+            text: "Keep these words".into(),
+            to: Vec::new(),
+            links: Vec::new(),
+            base: None,
+        };
+        let DraftSaveOutcome::Saved { draft } = hylla_draft_save(state.clone(), request.clone())
+            .await
+            .expect("open save")
+        else {
+            panic!("control did not save")
+        };
+        assert_eq!(
+            hylla_draft_clear(
+                state.clone(),
+                DraftClearRequest {
+                    target: target.clone(),
+                    base: draft.version
+                }
+            )
+            .await
+            .expect("open clear"),
+            DraftClearOutcome::Cleared
+        );
+        let DraftSaveOutcome::Saved { draft } = hylla_draft_save(state.clone(), request)
+            .await
+            .expect("restore draft")
+        else {
+            panic!("control did not save")
+        };
+        state.requests.drain().await;
+        let result = hylla_draft_clear(
+            state.clone(),
+            DraftClearRequest {
+                target: target.clone(),
+                base: draft.version,
+            },
+        )
+        .await;
+        assert!(
+            hylla_draft_get(state.clone(), target)
+                .await
+                .expect("read")
+                .is_some(),
+            "closed clear removed saved words"
+        );
+        admission_refused(result);
+    }
+
+    #[tokio::test]
+    async fn update_admission_ingest_refuses_before_mutation() {
+        use tauri::Manager;
+        let (app, _root) = admission_app().await;
+        let state = app.state::<HyllaState>();
+        let fixture = tempfile::tempdir().expect("fixture");
+        std::fs::write(fixture.path().join("lib.rs"), "fn saved() -> i32 { 1 }\n")
+            .expect("fixture bytes");
+        let artifact =
+            ArtifactRef::new("github.com/hylla-io/update-admission", "main").expect("artifact");
+        let request = |version: &str| IngestRequest {
+            repo: Utf8PathBuf::from_path_buf(fixture.path().to_path_buf()).expect("utf8"),
+            artifact: artifact.clone(),
+            version: version.into(),
+            artifact_type: "code".into(),
+            prompt_profile: "default".into(),
+            ignore: Vec::new(),
+        };
+        hylla_ingest_start(state.clone(), request("0.0.1"))
+            .await
+            .expect("open ingest control");
+        let scope = Some(Scope::Artifact(artifact.clone()));
+        let before = graph_head_impl(&state, scope.clone())
+            .await
+            .expect("before");
+        assert!(before.node_count > 0, "control published real rows");
+        state.requests.drain().await;
+        std::fs::write(fixture.path().join("lib.rs"), "fn changed() -> i32 { 2 }\n")
+            .expect("changed fixture");
+        let result = hylla_ingest_start(state.clone(), request("0.0.2")).await;
+        assert_eq!(
+            graph_head_impl(&state, scope).await.expect("after"),
+            before,
+            "closed ingest changed corpus rows"
+        );
+        let error = result.expect_err("closed ingest must refuse");
+        assert!(
+            error.to_string().contains("shutting down"),
+            "wrong refusal: {error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn desktop_shutdown_waits_for_admitted_board_requests() {
+        let root = tempfile::tempdir().expect("root");
+        let (state, _) = test_state(root.path()).await;
+        let request = state.board_request().expect("admit producer");
+        let shutdown = state.stop_board_write_embeddings();
+        tokio::pin!(shutdown);
+        assert!(futures_util::poll!(&mut shutdown).is_pending());
+        assert!(
+            state.board_request().is_err(),
+            "shutdown closes desktop and phone admission"
+        );
+        drop(request);
+        tokio::time::timeout(std::time::Duration::from_secs(30), shutdown)
+            .await
+            .expect("joined after producer finished");
+    }
 
     /// This host declares the board's queue as it declares its sessions, so a person's
     /// move on a fresh app hands work over, and a person's own declaration outlives a
@@ -1538,6 +1821,10 @@ mod tests {
         cascade.push(
             Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML)
                 .expect("shipped storage-write layer"),
+        );
+        cascade.push(
+            Layer::defaults(hylla_config::shipped::BOARD_WRITE_EMBEDDINGS_DEFAULTS_TOML)
+                .expect("shipped board-write-embeddings layer"),
         );
         cascade.push(Layer::defaults(toml).expect("valid toml"));
         cascade
