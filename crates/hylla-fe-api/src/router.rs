@@ -2015,6 +2015,14 @@ impl IntoResponse for SettingsHttpError {
             SettingsHttpError::Forbidden(m) => (StatusCode::FORBIDDEN, m),
             SettingsHttpError::Settings(e) => {
                 let status = match &e {
+                    SettingsError::Admission(source) => match source {
+                        hylla_settings::AdmissionError::Busy => StatusCode::SERVICE_UNAVAILABLE,
+                        hylla_settings::AdmissionError::WrongRoot
+                        | hylla_settings::AdmissionError::Io(_)
+                        | hylla_settings::AdmissionError::Join(_) => {
+                            StatusCode::INTERNAL_SERVER_ERROR
+                        }
+                    },
                     SettingsError::RelativeTrustPath { .. }
                     // Same class as the sibling above: a caller-supplied path
                     // that cannot anchor anything. The variant carries only the
@@ -6872,6 +6880,63 @@ mod tests {
             ))),
             StatusCode::INTERNAL_SERVER_ERROR
         );
+    }
+
+    #[tokio::test]
+    async fn admission_errors_preserve_their_source_and_retry_only_busy() {
+        use hylla_settings::AdmissionError;
+
+        let task = tokio::spawn(std::future::pending::<()>());
+        task.abort();
+        let join = task.await.expect_err("aborted admission task");
+        let cases = [
+            (
+                AdmissionError::Busy,
+                StatusCode::SERVICE_UNAVAILABLE,
+                Some("1"),
+            ),
+            (
+                AdmissionError::WrongRoot,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                None,
+            ),
+            (
+                AdmissionError::Io(std::io::Error::other("admission I/O sentinel")),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                None,
+            ),
+            (
+                AdmissionError::Join(join),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                None,
+            ),
+        ];
+        for (source, status, retry_after) in cases {
+            let source_message = source.to_string();
+            let error = SettingsError::from(source);
+            assert_eq!(
+                std::error::Error::source(&error)
+                    .expect("admission source is retained")
+                    .to_string(),
+                source_message
+            );
+            let message = error.to_string();
+            let response = SettingsHttpError::Settings(error).into_response();
+            assert_eq!(response.status(), status, "{message}");
+            assert_eq!(
+                response
+                    .headers()
+                    .get(header::RETRY_AFTER)
+                    .map(|value| value.to_str().expect("Retry-After is ASCII")),
+                retry_after,
+                "{message}"
+            );
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("error body");
+            let body: serde_json::Value = serde_json::from_slice(&body).expect("error JSON");
+            assert_eq!(body, serde_json::json!({ "error": message }));
+        }
     }
 
     /// An exhausted delete-race budget answers 503 with `Retry-After`

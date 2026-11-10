@@ -292,12 +292,36 @@ async fn compose_with_settings(
     let bootstrap = build_cascade(env)?;
     let dirs = resolve_data_dirs(&bootstrap, None).context("resolve hylla data directories")?;
     let path = &dirs.settings_db.path;
+    let policy = hylla_config::resolve_root_admission(&bootstrap)
+        .context("resolve the root admission bootstrap declaration")?;
+    let wait = std::time::Duration::from_millis(policy.wait_ms.value);
+    let retry = std::time::Duration::from_millis(policy.retry_ms.value);
+    // An absent root has no participating stores; do not mint one for a read.
+    let admitted = if dirs.root.path.try_exists()? {
+        let root = hylla_sqlite::admission::RootAdmission::open(&dirs.root.path)?;
+        let permit = root.operation(wait, retry).await?;
+        Some((root, permit))
+    } else {
+        None
+    };
 
-    let (rows, left_out) = if path.is_file() {
-        let db = open_settings_at(&bootstrap, path).await?;
+    let (rows, left_out) = if let Some((root, permit)) = &admitted
+        && path.is_file()
+    {
+        let declared = resolve_storage_write_contention(&bootstrap)?;
+        let budget = OpenLockBudget::from_declared(&declared)?;
+        let db = SettingsDb::open_admitted(path, budget, root.clone(), wait, retry, Some(permit))
+            .await
+            .with_context(|| format!("open settings db at {path}"))?;
         let read = match unreadable {
-            Unreadable::Refuse => db.declared_layer().await.map(|layer| (layer, Vec::new())),
-            Unreadable::LeaveOut => db.declared_layer_leaving_out_unreadable().await,
+            Unreadable::Refuse => db
+                .declared_layer_admitted(permit)
+                .await
+                .map(|layer| (layer, Vec::new())),
+            Unreadable::LeaveOut => {
+                db.declared_layer_leaving_out_unreadable_admitted(permit)
+                    .await
+            }
         };
         read.map_err(
             |e| match hylla_settings::BrokenRow::from_error(&dirs.root.path, &e) {
