@@ -119,7 +119,23 @@ function parseVariant(raw: unknown, path: string): ThemeVariant | string {
   if (typeof colors === "string") return colors;
   const terminal = parseTerminal(raw.terminal, `${path}.terminal`);
   if (typeof terminal === "string") return terminal;
-  return { colors, terminal };
+  let boardColours: Record<string, string> | undefined;
+  if (raw.boardColours !== undefined) {
+    if (!isObj(raw.boardColours))
+      return `${path}.boardColours must be an object`;
+    boardColours = {};
+    for (const [name, value] of Object.entries(raw.boardColours)) {
+      if (name.trim() === "" || !isStr(value) || value.trim() === "") {
+        return `${path}.boardColours must contain named, non-empty colour strings`;
+      }
+      boardColours[name] = value;
+    }
+  }
+  return {
+    colors,
+    terminal,
+    ...(boardColours === undefined ? {} : { boardColours }),
+  };
 }
 
 export function validateTheme(raw: unknown): ValidationResult {

@@ -7,10 +7,12 @@
 //! `atpicker.test.ts` ("@" picks who a text goes to, `[[` one kind at a time,
 //! a card's own recipients changed after it is made), `board-control.test.ts`
 //! (moves by key and by AppKit's mouse, pins, archives, the card's menu opened
-//! on the press) and `narrow-board.test.ts` (a window narrowed just after a
-//! wider one gave a sidebar back keeps the board open). An orchestrator changes
-//! the board beside the person through `hylla serve` on the app's own data
-//! dir, with the app binary as the CLI.
+//! on the press), `narrow-board.test.ts` (a window narrowed just after a
+//! wider one gave a sidebar back keeps the board open) and
+//! `draft-refused.test.ts` (what a comment box says when the board will not
+//! keep its draft), on a board seeded with a run's card. An orchestrator
+//! changes the board beside the person through `hylla serve` on the app's own
+//! data dir, with the app binary as the CLI.
 //!
 //! WHY one app per spec, one after another: vitest runs spec files in
 //! parallel, and two specs driving one app's board and windows at once leave
@@ -22,24 +24,28 @@
 //! fails it as NOT RUN. A spec's own SKIP fails it: it saw no app.
 
 mod real_app;
+mod run_card;
 
 use std::path::Path;
 
 use real_app::Writer;
+use run_card::seed_run_card;
 
 /// Each spec, and who besides the person writes on the board it reads.
-const SPECS: [(&str, Writer); 8] = [
+const SPECS: [(&str, Writer); 10] = [
     ("tests/real-app/board.test.ts", Writer::Orchestrator),
     ("tests/real-app/board-send.test.ts", Writer::Orchestrator),
     ("tests/real-app/compose.test.ts", Writer::None),
     ("tests/real-app/links.test.ts", Writer::Orchestrator),
     ("tests/real-app/atpicker.test.ts", Writer::Orchestrator),
     ("tests/real-app/board-control.test.ts", Writer::Orchestrator),
+    ("tests/real-app/board-nesting.test.ts", Writer::Orchestrator),
     ("tests/real-app/narrow-board.test.ts", Writer::None),
     (
         "tests/real-app/card-edited-question.test.ts",
         Writer::Orchestrator,
     ),
+    ("tests/real-app/notice-read-sync.test.ts", Writer::None),
 ];
 
 /// Specs never start on a page WebKit counts as hidden: they would fail one
@@ -159,12 +165,13 @@ async fn only_a_request_that_timed_out_is_a_bound_expiry() {
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_board_specs_pass_against_the_real_desktop() {
     let test = "real_app_board_specs_pass_against_the_real_desktop";
+    let _workspace = real_app::WorkspaceGuard::begin(test);
     // Before anything is seeded, so a missing binary is NOT RUN, not a seed.
     real_app::wdio_bin(test);
     for (spec, writer) in SPECS {
         let data = tempfile::tempdir().expect("data dir");
         declare_quick_board_sync(data.path()).await;
-        real_app::run_specs_on_as(test, &[spec], data.path(), writer).await;
+        real_app::run_specs_on_as(test, &[spec], data.path(), &[], writer).await;
     }
 }
 
@@ -205,6 +212,7 @@ async fn real_app_details_fold_control() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_board_delivery_settings() {
+    let _workspace = real_app::WorkspaceGuard::begin("real_app_board_delivery_settings");
     real_app::run_specs_as(
         "real_app_board_delivery_settings",
         &["tests/real-app/board-delivery.test.ts"],
@@ -216,6 +224,7 @@ async fn real_app_board_delivery_settings() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_long_refused_retry_reason() {
+    let _workspace = real_app::WorkspaceGuard::begin("real_app_long_refused_retry_reason");
     real_app::run_case_as(
         "real_app_long_refused_retry_reason",
         "tests/real-app/board-send.test.ts",
@@ -227,6 +236,8 @@ async fn real_app_long_refused_retry_reason() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_comment_held_thread_recovers_on_release() {
+    let _workspace =
+        real_app::WorkspaceGuard::begin("real_app_comment_held_thread_recovers_on_release");
     real_app::run_case_as(
         "real_app_comment_held_thread_recovers_on_release",
         "tests/real-app/board-send.test.ts",
@@ -239,6 +250,7 @@ async fn real_app_comment_held_thread_recovers_on_release() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_failed_held_thread_recovers() {
+    let _workspace = real_app::WorkspaceGuard::begin("real_app_failed_held_thread_recovers");
     real_app::run_case_as(
         "real_app_failed_held_thread_recovers",
         "tests/real-app/board-send.test.ts",
@@ -251,6 +263,9 @@ async fn real_app_failed_held_thread_recovers() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_failed_held_thread_recovers_across_fixture_notices() {
+    let _workspace = real_app::WorkspaceGuard::begin(
+        "real_app_failed_held_thread_recovers_across_fixture_notices",
+    );
     real_app::run_case_as(
         "real_app_failed_held_thread_recovers_across_fixture_notices",
         "tests/real-app/board-send.test.ts",
@@ -263,6 +278,9 @@ async fn real_app_failed_held_thread_recovers_across_fixture_notices() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_failed_held_thread_rejects_forbidden_committed_comment() {
+    let _workspace = real_app::WorkspaceGuard::begin(
+        "real_app_failed_held_thread_rejects_forbidden_committed_comment",
+    );
     real_app::run_case_as(
         "real_app_failed_held_thread_rejects_forbidden_committed_comment",
         "tests/real-app/board-send.test.ts",
@@ -275,6 +293,8 @@ async fn real_app_failed_held_thread_rejects_forbidden_committed_comment() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_failed_held_thread_recovers_with_channel() {
+    let _workspace =
+        real_app::WorkspaceGuard::begin("real_app_failed_held_thread_recovers_with_channel");
     real_app::run_case_as(
         "real_app_failed_held_thread_recovers_with_channel",
         "tests/real-app/board-send.test.ts",
@@ -287,6 +307,7 @@ async fn real_app_failed_held_thread_recovers_with_channel() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_long_definite_refusal_stays_capped() {
+    let _workspace = real_app::WorkspaceGuard::begin("real_app_long_definite_refusal_stays_capped");
     real_app::run_case_as(
         "real_app_long_definite_refusal_stays_capped",
         "tests/real-app/board-send.test.ts",
@@ -299,6 +320,7 @@ async fn real_app_long_definite_refusal_stays_capped() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_draft_clash_stays_whole() {
+    let _workspace = real_app::WorkspaceGuard::begin("real_app_draft_clash_stays_whole");
     real_app::run_case_as(
         "real_app_draft_clash_stays_whole",
         "tests/real-app/board-send.test.ts",
@@ -311,6 +333,9 @@ async fn real_app_draft_clash_stays_whole() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_board_column_readiness_passes_against_the_real_desktop() {
+    let _workspace = real_app::WorkspaceGuard::begin(
+        "real_app_board_column_readiness_passes_against_the_real_desktop",
+    );
     real_app::run_case_as(
         "real_app_board_column_readiness_passes_against_the_real_desktop",
         "tests/real-app/board-control.test.ts",
@@ -331,10 +356,44 @@ async fn real_app_mentions_pass_against_the_real_desktop() {
     .await;
 }
 
+/// `draft-refused.test.ts`: what a comment box says when the board will not
+/// keep its draft (a card deleted from outside, a run's card) and, as the
+/// control, when it does. Its own app, on a board seeded with a run's card.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_draft_refusal_said_on_the_real_desktop() {
+    let test = "real_app_draft_refusal_said_on_the_real_desktop";
+    // Before anything is seeded, so a missing binary is NOT RUN, not a seed.
+    real_app::wdio_bin(test);
+    let data = tempfile::tempdir().expect("data dir");
+    seed_run_card(data.path()).await;
+    real_app::run_specs_on_as(
+        test,
+        &["tests/real-app/draft-refused.test.ts"],
+        data.path(),
+        &[],
+        Writer::Orchestrator,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_nested_cards_pass_against_the_real_desktop() {
+    real_app::run_specs_as(
+        "real_app_nested_cards_pass_against_the_real_desktop",
+        &["tests/real-app/board-nesting.test.ts"],
+        Writer::Orchestrator,
+    )
+    .await;
+}
+
 /// A links regression can run alone without narrowing the gate's board coverage.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_links_pass_against_the_real_desktop() {
+    let _workspace =
+        real_app::WorkspaceGuard::begin("real_app_links_pass_against_the_real_desktop");
     real_app::run_specs_as(
         "real_app_links_pass_against_the_real_desktop",
         &["tests/real-app/links.test.ts"],
@@ -359,6 +418,8 @@ async fn real_app_column_approval_link_passes_against_the_real_desktop() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_links_show_more_passes_against_the_real_desktop() {
+    let _workspace =
+        real_app::WorkspaceGuard::begin("real_app_links_show_more_passes_against_the_real_desktop");
     real_app::run_case_as(
         "real_app_links_show_more_passes_against_the_real_desktop",
         "tests/real-app/links.test.ts",
@@ -366,6 +427,170 @@ async fn real_app_links_show_more_passes_against_the_real_desktop() {
         Writer::Orchestrator,
     )
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_missing_card_link_stays_readable_and_live_link_opens() {
+    use futures_util::TryStreamExt;
+    use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
+    use hylla_model::{ArtifactRef, ChangeSet, EdgeQuery, Scope, Snapshot};
+    use hylla_work::{
+        Author, DeclaredColumns, EntryMeta, ItemLinks, NewCard, NewLink, NewLinkTarget,
+        NewWorkNode, WorkEdgeKind, WorkGraph, WorkNodeKind,
+    };
+
+    let test = "real_app_missing_card_link_stays_readable_and_live_link_opens";
+    let bin = real_app::wdio_bin(test);
+    let data = tempfile::tempdir().expect("disposable board data");
+    let mut declaration = Cascade::new();
+    declaration.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("storage defaults"));
+    declaration.push(Layer::defaults(WORK_LIMITS_DEFAULTS_TOML).expect("work defaults"));
+    let path =
+        camino::Utf8PathBuf::from_path_buf(data.path().join("work.db")).expect("owned board path");
+    let work = WorkGraph::open_at(&path, &declaration)
+        .await
+        .expect("fixture board");
+    let columns = DeclaredColumns::new(["backlog"]).expect("columns");
+    let mut cards = Vec::new();
+    for (key, title) in [
+        ("missing-link-source", "Missing link source"),
+        ("missing-link-doomed", "Deleted target"),
+        ("missing-link-live", "Live link target"),
+    ] {
+        cards.push(
+            work.create_card(
+                NewCard {
+                    key: key.into(),
+                    author: Author::new("developer").expect("author"),
+                    title: title.into(),
+                    column: "backlog".into(),
+                    body: String::new(),
+                    to: Vec::new(),
+                },
+                &columns,
+            )
+            .await
+            .expect("fixture card"),
+        );
+    }
+    let source = &cards[0];
+    let doomed = &cards[1];
+    let live = &cards[2];
+    let (comment, _) = work
+        .entry_with_links(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: "missing-link-comment".into(),
+                author: Author::new("developer").expect("author"),
+                body: "Read [the deleted target](./ref/gone) and [the live target](./ref/here)."
+                    .into(),
+                to: Vec::new(),
+            },
+            &source.id,
+            Vec::new(),
+            EntryMeta {
+                notify: Some(false),
+                ..EntryMeta::default()
+            },
+            ItemLinks {
+                names: hylla_settings::BoardNames::default(),
+                links: vec![
+                    NewLink {
+                        key: "gone".into(),
+                        target: NewLinkTarget::Card(doomed.id.clone()),
+                    },
+                    NewLink {
+                        key: "here".into(),
+                        target: NewLinkTarget::Card(live.id.clone()),
+                    },
+                ],
+            },
+        )
+        .await
+        .expect("links accepted while both targets exist");
+
+    // Retire only this disposable fixture's reference, so deletion preserves the stored link text.
+    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
+    let storage = work.storage();
+    let mark = storage.high_water(&scope).await.expect("mark");
+    let at = Snapshot::committed(mark.value() / Snapshot::SCALE + 1).expect("next snapshot");
+    let mut edges: Vec<hylla_model::Edge> = storage
+        .edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            to: Some(doomed.id.clone()),
+            kinds: vec![WorkEdgeKind::RefersTo.as_str().into()],
+            ..EdgeQuery::default()
+        })
+        .try_collect()
+        .await
+        .expect("fixture references");
+    assert_eq!(
+        edges.len(),
+        1,
+        "one disposable reference to the doomed target"
+    );
+    for edge in &mut edges {
+        edge.version = edge.version.close(at).expect("close fixture reference");
+    }
+    storage
+        .apply(ChangeSet {
+            scope,
+            nodes: vec![],
+            edges,
+            evict_file_paths: vec![],
+        })
+        .await
+        .expect("retire fixture reference");
+    work.delete_card(doomed)
+        .await
+        .expect("delete disposable target");
+    assert!(matches!(
+        work.node(&doomed.id).await,
+        Err(hylla_work::WorkError::Storage(
+            hylla_storage::StorageError::NodeNotFound { .. }
+        ))
+    ));
+    let source_id = source.id.to_string();
+    let doomed_id = doomed.id.to_string();
+    let live_id = live.id.to_string();
+    let comment_id = comment.id.to_string();
+    drop(work);
+
+    let app = real_app::RealApp::launch(&bin, data.path()).await;
+    let base = app.base().to_owned();
+    let mut running = app.end().await;
+    let env = [
+        (
+            "HYLLA_MISSING_LINK_SOURCE",
+            std::path::Path::new(&source_id),
+        ),
+        (
+            "HYLLA_MISSING_LINK_DOOMED",
+            std::path::Path::new(&doomed_id),
+        ),
+        ("HYLLA_MISSING_LINK_LIVE", std::path::Path::new(&live_id)),
+        (
+            "HYLLA_MISSING_LINK_COMMENT",
+            std::path::Path::new(&comment_id),
+        ),
+    ];
+    let ran = real_app::Specs {
+        test,
+        specs: &["tests/real-app/missing-card-link.test.ts"],
+        bin: &bin,
+        data: data.path(),
+        env: &env,
+        writer: Writer::None,
+    }
+    .run(&base, running.home())
+    .await;
+    let gone = (!running.alive()).then(|| running.exit_report());
+    running.stop();
+    if let Some(gone) = gone {
+        panic!("while the missing-link spec ran, {gone}");
+    }
+    ran.check();
 }
 
 /// A comment's draft with a picked link survives an app relaunch (DL-576):
@@ -377,6 +602,7 @@ async fn real_app_links_show_more_passes_against_the_real_desktop() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_links_draft_survives_a_relaunch() {
+    let _workspace = real_app::WorkspaceGuard::begin("real_app_links_draft_survives_a_relaunch");
     relaunch_between(
         "real_app_links_draft_survives_a_relaunch",
         "tests/real-app/links-relaunch-before.test.ts",
@@ -395,6 +621,8 @@ async fn real_app_links_draft_survives_a_relaunch() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_quit_at_once_keeps_what_the_page_stored() {
+    let _workspace =
+        real_app::WorkspaceGuard::begin("real_app_quit_at_once_keeps_what_the_page_stored");
     quit_flush(
         "real_app_quit_at_once_keeps_what_the_page_stored",
         "storage",
@@ -408,6 +636,8 @@ async fn real_app_quit_at_once_keeps_what_the_page_stored() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_quit_after_a_wait_keeps_what_the_page_stored() {
+    let _workspace =
+        real_app::WorkspaceGuard::begin("real_app_quit_after_a_wait_keeps_what_the_page_stored");
     quit_flush(
         "real_app_quit_after_a_wait_keeps_what_the_page_stored",
         "storage",
@@ -422,6 +652,7 @@ async fn real_app_quit_after_a_wait_keeps_what_the_page_stored() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_quit_at_once_keeps_the_board_draft() {
+    let _workspace = real_app::WorkspaceGuard::begin("real_app_quit_at_once_keeps_the_board_draft");
     quit_flush("real_app_quit_at_once_keeps_the_board_draft", "board", "0").await;
 }
 
@@ -430,6 +661,8 @@ async fn real_app_quit_at_once_keeps_the_board_draft() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_quit_after_a_wait_keeps_the_board_draft() {
+    let _workspace =
+        real_app::WorkspaceGuard::begin("real_app_quit_after_a_wait_keeps_the_board_draft");
     quit_flush(
         "real_app_quit_after_a_wait_keeps_the_board_draft",
         "board",

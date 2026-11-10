@@ -57,10 +57,12 @@ pub fn generate_docs() -> String {
             } else {
                 String::new()
             };
+            let summary = crate::tools::card::opened_with_link_rule(tool.wire_name, tool.summary)
+                .unwrap_or_else(|| tool.summary.to_owned());
             let _ = writeln!(
                 out,
-                "| `{}` | {} | {} | {}{asks} |",
-                tool.wire_name, status, tool.mutating, tool.summary
+                "| `{}` | {} | {} | {summary}{asks} |",
+                tool.wire_name, status, tool.mutating
             );
         }
         out.push('\n');
@@ -148,6 +150,20 @@ mod tests {
                 "a summary splits its row: {row}"
             );
         }
+    }
+
+    #[test]
+    fn generated_docs_describe_node_history_as_read_only_complete_history() {
+        let docs = generate_docs();
+        let tool = REGISTRY
+            .iter()
+            .find(|tool| tool.wire_name == "hylla_node_history")
+            .expect("history registry entry");
+        assert!(!tool.mutating);
+        assert_eq!(tool.authority, crate::registry::AuthorityClass::RHistory);
+        assert!(docs.contains(tool.summary));
+        assert!(tool.summary.contains("persisted UUID"));
+        assert!(tool.summary.contains("No implicit cap"));
     }
 
     #[test]

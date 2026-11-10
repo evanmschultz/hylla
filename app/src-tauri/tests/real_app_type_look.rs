@@ -97,6 +97,8 @@ async fn seed(data_dir: &std::path::Path) {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_type_look_spec_passes_against_the_real_desktop() {
+    let _workspace =
+        real_app::WorkspaceGuard::begin("real_app_type_look_spec_passes_against_the_real_desktop");
     let test = "real_app_type_look_spec_passes_against_the_real_desktop";
     // Before anything is seeded, so a missing binary is NOT RUN, not a seed.
     real_app::wdio_bin(test);

@@ -285,8 +285,11 @@ async function searchByMeaning(page: Page, words: string): Promise<void> {
   await mode.click();
   await page.getByRole("option", { name: "Meaning", exact: true }).click();
   await expect(mode).toContainText("Meaning");
-  // Folded again, as the person leaves it.
-  await page.getByTestId("kanban-filters-toggle").click();
+  await page.keyboard.press("Escape");
+  await expect(
+    page.getByRole("dialog", { name: "Sort and filter" }),
+  ).toBeHidden();
+  await expect(page.getByTestId("kanban-filters-toggle")).toBeFocused();
   await page.getByTestId("kanban-search").fill(words);
 }
 

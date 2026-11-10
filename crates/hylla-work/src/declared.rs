@@ -248,9 +248,8 @@ impl BoardSearchRefusal {
     }
 }
 
-/// The modes `setting` lets a host holding `cascade` offer: every mode while
-/// embeddings are on and the host holds model declarations, keyword alone
-/// otherwise.
+/// Offers meaning search only when the declared embedding model resolves.
+/// Readiness needs no provider call or vector index; keyword always remains.
 #[must_use]
 pub fn offered_modes(
     setting: Option<&BoardSearchSettings>,
@@ -258,8 +257,8 @@ pub fn offered_modes(
 ) -> Vec<SearchMode> {
     if setting
         .and_then(BoardSearchSettings::embedding_algo)
-        .is_some()
-        && cascade.is_some()
+        .zip(cascade)
+        .is_some_and(|(algo, cascade)| BoardEmbedder::resolve(cascade, algo).is_ok())
     {
         SearchMode::ALL.to_vec()
     } else {
@@ -331,11 +330,12 @@ pub async fn search_board_as_declared(
     cascade: Option<&Cascade>,
     req: BoardSearchRequest,
 ) -> Result<BoardSearchAnswer, BoardSearchRefusal> {
-    search_board_withholding(work, settings, cascade, req, BTreeSet::new()).await
+    search_board_withholding(work, settings, cascade, req, None).await
 }
 
-/// [`search_board_as_declared`] reading none of the cards in `withheld`'s
-/// columns: what an agent searches, since the person's own columns are not
+/// [`search_board_as_declared`] reading, when `open` is set, only the cards in
+/// `open`'s columns, or on no column: what an agent searches, since the
+/// person's own columns, and any column the board does not declare, are not
 /// theirs to see (DL-574 item 3).
 ///
 /// # Errors
@@ -345,7 +345,7 @@ pub async fn search_board_withholding(
     settings: Option<&SettingsDb>,
     cascade: Option<&Cascade>,
     req: BoardSearchRequest,
-    withheld: BTreeSet<String>,
+    open: Option<BTreeSet<String>>,
 ) -> Result<BoardSearchAnswer, BoardSearchRefusal> {
     let started = std::time::Instant::now();
     let mode = req.mode.unwrap_or(SearchMode::Keyword);
@@ -381,11 +381,10 @@ pub async fn search_board_withholding(
         };
         // A mode this host does not offer is refused whether or not words came
         // with it, so no caller reads an unfiltered board as a search by meaning.
-        if !modes.contains(&mode) {
-            return Err(match embedding {
-                None => off(),
-                Some(_) => BoardSearchRefusal::ModelsNotWired,
-            });
+        if mode != SearchMode::Keyword {
+            let (algo, _) = embedding.ok_or_else(off)?;
+            let cascade = cascade.ok_or(BoardSearchRefusal::ModelsNotWired)?;
+            BoardEmbedder::resolve(cascade, algo)?;
         }
         let query: Option<BoardQuery> = match (req.query, &setting) {
             (None, _) => None,
@@ -408,7 +407,7 @@ pub async fn search_board_withholding(
             every_word: req.every_word,
             limit,
             after: req.cursor,
-            withheld,
+            open,
         };
         Ok::<_, BoardSearchRefusal>((search, vectors, modes))
     };

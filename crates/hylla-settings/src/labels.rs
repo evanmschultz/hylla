@@ -177,6 +177,16 @@ pub const SETTING_LABELS: &[SettingLabel] = &[
 /// names: a request names them in these words and gives no place for them.
 pub const UNSHOWN_SETTING_LABELS: &[(&str, &str, &[FieldLabel])] = &[
     (
+        crate::NOTICE_READ_SYNC_KEY,
+        "Read bubbles across devices",
+        &[FieldLabel {
+            id: "noticeReadSync",
+            field: "value.sync",
+            name: "Read bubbles across devices",
+            value: ValueWords::OnOff,
+        }],
+    ),
+    (
         crate::BOARD_SYNC_KEY,
         "Board updates",
         &[

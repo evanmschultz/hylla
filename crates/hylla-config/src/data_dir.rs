@@ -252,6 +252,20 @@ impl DataDirs {
         }
     }
 
+    /// Root of workflow command-step output (`command-output/` beneath
+    /// [`DataDirs::root`]): each command run's whole stdout and stderr.
+    ///
+    /// A sibling of [`DataDirs::agent_runs`], never inside it, because run-tree
+    /// cleanup deletes whole subtrees and a step's stored output outlives its
+    /// run. Derived from the root, so a corpus `storage.db_path` override does
+    /// not move it.
+    pub fn command_output(&self) -> ResolvedPath {
+        ResolvedPath {
+            path: self.root.path.join("command-output"),
+            provenance: PathProvenance::UnderRoot,
+        }
+    }
+
     /// Base dir an ingest materialises its language-server workspace under
     /// (`lsp-workspaces/` beneath [`DataDirs::root`]).
     ///
@@ -935,6 +949,30 @@ mod tests {
             "step cache {} followed the corpus override off-root",
             cache.path
         );
+    }
+
+    /// Command output lands under the resolved root, is not moved by a corpus
+    /// `storage.db_path` override, and sits outside the agent run tree, whose
+    /// cleanup deletes whole subtrees.
+    #[test]
+    fn command_output_is_under_root_outside_the_run_tree_and_ignores_corpus_override() {
+        let cascade = cascade_from(&[
+            ("HYLLA_DATA_DIR", "/root"),
+            ("HYLLA_STORAGE__DB_PATH", "/elsewhere/corpus.sqlite3"),
+        ]);
+        let dirs = resolve_data_dirs(&cascade, None).expect("ok");
+        let out = dirs.command_output();
+        assert!(out.path.starts_with(&dirs.root.path), "{}", out.path);
+        assert_eq!(out.provenance, PathProvenance::UnderRoot);
+        assert!(
+            !out.path
+                .starts_with(dirs.corpus_db.path.parent().expect("override has a parent")),
+            "{}",
+            out.path
+        );
+        let runs = dirs.agent_runs();
+        assert!(!out.path.starts_with(&runs.path), "{}", out.path);
+        assert_ne!(out.path, dirs.step_cache().path);
     }
 
     /// Guard: the step cache is a SIBLING of the agent run tree, never equal to

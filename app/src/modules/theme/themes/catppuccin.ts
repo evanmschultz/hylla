@@ -9,6 +9,17 @@ export const catppuccin: Theme = {
   editorTheme: { dark: "catppuccin-mocha", light: "catppuccin-latte" },
   variants: {
     dark: {
+      boardColours: {
+        red: "#f38ba8",
+        orange: "#fab387",
+        yellow: "#f9e2af",
+        green: "#a6e3a1",
+        teal: "#94e2d5",
+        blue: "#89b4fa",
+        purple: "#cba6f7",
+        pink: "#f5c2e7",
+        grey: "#9399b2",
+      },
       colors: {
         background: "#1e1e2e",
         foreground: "#cdd6f4",
@@ -63,6 +74,17 @@ export const catppuccin: Theme = {
       },
     },
     light: {
+      boardColours: {
+        red: "#d20f39",
+        orange: "#fe640b",
+        yellow: "#df8e1d",
+        green: "#40a02b",
+        teal: "#179299",
+        blue: "#1e66f5",
+        purple: "#8839ef",
+        pink: "#ea76cb",
+        grey: "#6c6f85",
+      },
       colors: {
         background: "#eff1f5",
         foreground: "#4c4f69",

@@ -6,6 +6,7 @@
 //! this file. That is the whole separation; there is no filter to forget.
 
 mod address;
+mod archive_purge;
 mod assignment;
 mod attachment;
 mod board;
@@ -25,6 +26,7 @@ mod search;
 /// Settings changes an agent asks for, decided by the person.
 pub mod settings_request;
 mod sight;
+mod user_read;
 pub mod write_counter;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -32,6 +34,10 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 pub use address::{AddressError, address};
+pub use archive_purge::{
+    ArchivePurgeKept, ArchivePurgePlan, ArchivePurgePolicy, ArchivePurgePolicyError,
+    ArchivePurgeResult, AttachmentCleanup, AttachmentCleanupError, AttachmentCleanupResult,
+};
 pub use assignment::{Assignment, AssignmentError, AssignmentRecord, AssignmentSet};
 pub use attachment::{AttachPolicy, AttachmentFile, plain_size, probe_all};
 pub use board::{
@@ -65,13 +71,16 @@ pub use queue_holes::{
     LastCardPlacement, MissingObservation, Observed, QueueHole, QueueHoles, QueueHolesError,
     UnknownEvidence, UnreceivedItem,
 };
-pub use queue_rows::{QueueCursor, QueueRow, QueueRows};
+pub use queue_rows::{
+    CardAssignments, CardAssignmentsRead, CardDuty, QueueCursor, QueueRow, QueueRows,
+};
 pub use search::{
     BoardQuery, BoardSearch, BoardSearchPage, BoardSearchReport, CardHit, CardKind, CardState,
     MatchField, MatchReason, MatchVia, MixedWeights, SearchMode,
 };
 pub use settings_request::{AskedChange, SettingsApproval, SettingsCall};
 pub use sight::{Place, Reader, Sight, Subject};
+pub use user_read::{ReadDevice, UserReadAction, UserReadRecord, UserReadState};
 
 use camino::Utf8Path;
 use futures::TryStreamExt;
@@ -118,6 +127,8 @@ pub enum WorkNodeKind {
     Attachment,
     /// One recipient's word that one item reached it, or that it read it.
     Receipt,
+    /// One device's user-read action, separate from agent delivery receipts.
+    UserRead,
     /// The order the person put one column's cards in ("Your order").
     Order,
     /// One board column's own node: every card written into the column
@@ -131,6 +142,8 @@ pub enum WorkNodeKind {
     /// with, so two such changes that would together put a card under
     /// itself cannot both succeed.
     Nesting,
+    /// A durable file-cleanup journal, never a user board item.
+    AttachmentCleanup,
     /// The person's unsent comment on one card, or answer to one question,
     /// kept so every device the person uses opens it (DL-738). No edge ties
     /// it to the card, so no thread, board or search read meets it.
@@ -145,7 +158,7 @@ pub enum WorkNodeKind {
 }
 
 impl WorkNodeKind {
-    const ALL: [Self; 16] = [
+    const ALL: [Self; 18] = [
         Self::Run,
         Self::Card,
         Self::Comment,
@@ -155,10 +168,12 @@ impl WorkNodeKind {
         Self::Branch,
         Self::Attachment,
         Self::Receipt,
+        Self::UserRead,
         Self::Order,
         Self::Column,
         Self::Notice,
         Self::Nesting,
+        Self::AttachmentCleanup,
         Self::Draft,
         Self::Assignment,
         Self::QueueEvent,
@@ -197,10 +212,12 @@ impl WorkNodeKind {
             Self::Branch => "work.branch",
             Self::Attachment => "work.attachment",
             Self::Receipt => "work.receipt",
+            Self::UserRead => "work.user_read",
             Self::Order => "work.order",
             Self::Column => "work.column",
             Self::Notice => "work.notice",
             Self::Nesting => "work.nesting",
+            Self::AttachmentCleanup => "work.attachment_cleanup",
             Self::Draft => "work.draft",
             Self::Assignment => "work.assignment",
             Self::QueueEvent => "work.queue_event",
@@ -264,13 +281,15 @@ pub enum WorkEdgeKind {
     AttachedTo,
     /// receipt -> card | comment | question | answer.
     ReceiptOf,
+    /// user read -> card | comment | question | answer | notice.
+    ReadOf,
     /// attachment -> attachment: a marked copy to the file it was made from,
     /// both on one card (DL-585 items 1-2).
     CopyOf,
 }
 
 impl WorkEdgeKind {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::StepOf,
         Self::On,
         Self::Answers,
@@ -280,6 +299,7 @@ impl WorkEdgeKind {
         Self::ChildOf,
         Self::AttachedTo,
         Self::ReceiptOf,
+        Self::ReadOf,
         Self::CopyOf,
     ];
 
@@ -296,6 +316,7 @@ impl WorkEdgeKind {
             Self::ChildOf => "child_of",
             Self::AttachedTo => "attached_to",
             Self::ReceiptOf => "receipt_of",
+            Self::ReadOf => "read_of",
             Self::CopyOf => "copy_of",
         }
     }
@@ -311,7 +332,7 @@ impl WorkEdgeKind {
             Self::StepOf => from == K::Card && to == K::Run,
             Self::On => matches!(from, K::Comment | K::Question | K::Outcome) && to == K::Card,
             Self::Answers => from == K::Answer && to == K::Question,
-            Self::CausedBy | Self::RefersTo => true,
+            Self::CausedBy | Self::RefersTo => !matches!(to, K::UserRead | K::Receipt),
             Self::OnBranch => from == K::Card && to == K::Branch,
             Self::ChildOf => from == K::Card && to == K::Card,
             Self::AttachedTo => {
@@ -322,6 +343,7 @@ impl WorkEdgeKind {
                     )
             }
             Self::ReceiptOf => from == K::Receipt && to.is_item(),
+            Self::ReadOf => from == K::UserRead && (to.is_item() || to == K::Notice),
             Self::CopyOf => from == K::Attachment && to == K::Attachment,
         }
     }
@@ -329,7 +351,11 @@ impl WorkEdgeKind {
 
 /// Edges whose source belongs to the node it points at: a card delete takes
 /// them along with each thread item rather than being held open by them.
-const SATELLITE_EDGES: [WorkEdgeKind; 2] = [WorkEdgeKind::AttachedTo, WorkEdgeKind::ReceiptOf];
+const SATELLITE_EDGES: [WorkEdgeKind; 3] = [
+    WorkEdgeKind::AttachedTo,
+    WorkEdgeKind::ReceiptOf,
+    WorkEdgeKind::ReadOf,
+];
 
 /// Who wrote a node: the name they had then, never blank, and the id that
 /// name meant then, so history stays true after the name moves to a new id
@@ -508,6 +534,7 @@ struct RetirePlan {
     rows: Vec<Node>,
     anchors: BTreeMap<NodeId, RetireAnchor>,
     edges: Vec<Edge>,
+    absent: BTreeSet<NodeId>,
     assignments: Vec<NodeId>,
 }
 
@@ -702,6 +729,8 @@ pub struct WorkNode {
     pub sent_at: Option<String>,
     /// What a receipt node records; `None` on every other kind.
     pub receipt: Option<ReceiptRecord>,
+    /// The person's device action; never an agent delivery receipt.
+    pub user_read: Option<UserReadRecord>,
     /// A board card the person pinned, which stays on top of its column in
     /// every sort (DL-452 item 1, DL-574 item 2). `false` on every other kind.
     pub pinned: bool,
@@ -776,6 +805,7 @@ impl WorkNode {
             to: Vec::new(),
             sent_at: None,
             receipt: None,
+            user_read: None,
             pinned: false,
             card_kind: None,
             colour: None,
@@ -1347,12 +1377,14 @@ pub struct NewQuestion {
     pub terminal: Option<String>,
 }
 
-/// Declared size limits, in characters, on what a board write carries.
+/// Declared limits on the board: in characters, what a write carries; in cards,
+/// how many one assignment read may name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkLimits {
     title_max_chars: usize,
     body_max_chars: usize,
     key_max_chars: usize,
+    assignment_read_max_cards: usize,
 }
 
 impl WorkLimits {
@@ -1366,7 +1398,14 @@ impl WorkLimits {
             title_max_chars: d.title_max_chars.value.get(),
             body_max_chars: d.body_max_chars.value.get(),
             key_max_chars: d.key_max_chars.value.get(),
+            assignment_read_max_cards: d.assignment_read_max_cards.value.get(),
         })
+    }
+
+    /// The most cards one assignment read may name.
+    #[must_use]
+    pub fn assignment_read_max_cards(&self) -> usize {
+        self.assignment_read_max_cards
     }
 
     fn within(field: &'static str, text: &str, max: usize) -> Result<(), WorkError> {
@@ -1375,6 +1414,18 @@ impl WorkLimits {
             return Err(WorkError::TooLong { field, chars, max });
         }
         Ok(())
+    }
+
+    /// These limits with no bound on a body's length; the title, key and
+    /// blank checks stay. For the person's own writes in the app, which are
+    /// never cut, and for text already stored that a write only carries over.
+    /// The declared body limit governs what an agent writes.
+    #[must_use]
+    pub fn without_body_limit(self) -> Self {
+        Self {
+            body_max_chars: usize::MAX,
+            ..self
+        }
     }
 
     /// The most characters a title may hold.
@@ -1418,6 +1469,20 @@ impl WorkLimits {
     /// [`WorkError::TooLong`].
     pub fn check_key(&self, key: &str) -> Result<(), WorkError> {
         Self::within("key", key, self.key_max_chars)
+    }
+}
+
+/// The setting that declares `field`'s limit. Titles and caller-chosen keys
+/// have their own; every other field is text a body limit governs, whatever
+/// the caller names it (body, answer, draft, note, scope, reason, ...).
+fn limit_setting(field: &str) -> &'static str {
+    use hylla_config::work_limits::{
+        WORK_BODY_MAX_CHARS_KEY, WORK_KEY_MAX_CHARS_KEY, WORK_TITLE_MAX_CHARS_KEY,
+    };
+    match field {
+        "title" => WORK_TITLE_MAX_CHARS_KEY,
+        "key" => WORK_KEY_MAX_CHARS_KEY,
+        _ => WORK_BODY_MAX_CHARS_KEY,
     }
 }
 
@@ -1767,8 +1832,12 @@ pub enum WorkError {
         /// The blank field.
         field: &'static str,
     },
-    /// A field was longer than its declared limit.
-    #[error("{field} is {chars} characters; the declared limit is {max}")]
+    /// A field was longer than its declared limit. The message names the
+    /// setting that declares it, so a caller knows what to raise.
+    #[error(
+        "{field} is {chars} characters; the declared limit is {max} (setting {setting})",
+        setting = limit_setting(.field)
+    )]
     TooLong {
         /// The field.
         field: &'static str,
@@ -1781,6 +1850,12 @@ pub enum WorkError {
     #[error("bad ref: {reason}")]
     InvalidRef {
         /// What was wrong.
+        reason: String,
+    },
+    /// A user-read record is incomplete or invalid.
+    #[error("invalid user read: {reason}")]
+    BadUserRead {
+        /// What prevents recording the action.
         reason: String,
     },
     /// A work ref named no work node.
@@ -2185,6 +2260,8 @@ struct Payload {
     sent_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     receipt: Option<ReceiptRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    user_read: Option<UserReadRecord>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pinned: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2236,6 +2313,7 @@ impl Payload {
             to: node.to.clone(),
             sent_at: node.sent_at.clone(),
             receipt: node.receipt.clone(),
+            user_read: node.user_read.clone(),
             pinned: node.pinned,
             card_kind: node.card_kind.clone(),
             colour: node.colour.clone(),
@@ -2621,6 +2699,12 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
         (None, true) => return Err(corrupt("receipt node carries no record".to_owned())),
         (Some(_), false) => return Err(corrupt(format!("{kind:?} node carries a receipt"))),
     }
+    match (&payload.user_read, kind == WorkNodeKind::UserRead) {
+        (Some(record), true) => record.check().map_err(|error| corrupt(error.to_string()))?,
+        (None, false) => {}
+        (None, true) => return Err(corrupt("user-read node carries no typed record".to_owned())),
+        (Some(_), false) => return Err(corrupt(format!("{kind:?} node carries a user read"))),
+    }
     if kind != WorkNodeKind::Card
         && (payload.pinned || payload.card_kind.is_some() || payload.colour.is_some())
     {
@@ -2721,6 +2805,7 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
         to: payload.to,
         sent_at: payload.sent_at,
         receipt: payload.receipt,
+        user_read: payload.user_read,
         pinned: payload.pinned,
         card_kind: payload.card_kind,
         colour: payload.colour,
@@ -2999,34 +3084,6 @@ impl WorkGraph {
         let path = self.path.as_deref().ok_or(WorkError::VectorsNeedAFile)?;
         let storage = Arc::new(open_sqlite_at(path, cascade).await?);
         self.over_held_index(storage, dim).await
-    }
-
-    /// A handle on this graph's `work.db` index, `dim` wide, whose writes
-    /// try once and never wait: for saving what a read already holds in
-    /// hand, which a held lock leaves for a later try rather than holding
-    /// the person's wait.
-    ///
-    /// # Errors
-    /// As [`reading_vectors`](Self::reading_vectors).
-    pub(crate) async fn trying_vectors(&self, dim: NonZeroU32) -> Result<Self, WorkError> {
-        let path = self.path.as_deref().ok_or(WorkError::VectorsNeedAFile)?;
-        let storage = SqliteStorage::open_local(path.as_std_path())
-            .await
-            .map_err(StorageError::from)?;
-        // One attempt with no in-statement wait: the try is the whole point,
-        // so there is nothing here a declaration could tune.
-        let once = WriteContention::new(
-            std::time::Duration::ZERO,
-            NonZeroU32::MIN,
-            std::time::Duration::ZERO,
-            std::time::Duration::ZERO,
-        )
-        .map_err(StorageError::from)?;
-        storage
-            .configure_write_contention(once)
-            .await
-            .map_err(StorageError::from)?;
-        self.over_held_index(Arc::new(storage), dim).await
     }
 
     /// This graph over `storage`, a fresh handle on the same file, carrying
@@ -3500,6 +3557,11 @@ impl WorkGraph {
         escalated: bool,
         meta: EntryMeta,
     ) -> Result<WorkNode, WorkError> {
+        if new.kind == WorkNodeKind::UserRead {
+            return Err(WorkError::BadUserRead {
+                reason: "a user-read action requires its typed record".to_owned(),
+            });
+        }
         let mut fresh = WorkNode::fresh(
             self.id_for(new.kind, &new.key)?,
             new.kind,
@@ -4040,7 +4102,10 @@ impl WorkGraph {
             terminal,
         };
         let caused_by = vec![(WorkEdgeKind::CausedBy, card.id.clone())];
-        self.insert_question(card.id.clone(), caused_by, new, limits, &[], None)
+        // The question carries the card's stored text over; the person may
+        // have written it at any length, and a move never cuts it.
+        let limits = limits.without_body_limit();
+        self.insert_question(card.id.clone(), caused_by, new, &limits, &[], None)
             .await
     }
 
@@ -4608,18 +4673,65 @@ impl WorkGraph {
             .0)
     }
 
+    /// Creates `fresh`, linked to nothing, only while every node in `under`
+    /// is still open when the write runs: a node that hangs on another by
+    /// what it records rather than by an edge is never created under one
+    /// closed since it was read. A closed one refuses as not found.
+    async fn insert_under(
+        &self,
+        fresh: WorkNode,
+        key: &str,
+        under: BTreeSet<NodeId>,
+    ) -> Result<WorkNode, WorkError> {
+        Ok(self
+            .insert_guarded(fresh, key, &[], Vec::new(), None, under)
+            .await?
+            .0)
+    }
+
     /// Creates `fresh` with its links and every rider with theirs, in one
     /// guarded write: all of them land, or none. With a `guard`, the write
     /// also lands the column node's next version by its author, anchored on
     /// the version the guard read, so it is refused once the column changed.
     async fn insert_with(
         &self,
+        fresh: WorkNode,
+        key: &str,
+        links: &[(WorkEdgeKind, NodeId)],
+        riders: Vec<Rider>,
+        guard: Option<(&ColumnGuard, &Author)>,
+    ) -> Result<(WorkNode, Vec<WorkNode>), WorkError> {
+        self.insert_guarded(fresh, key, links, riders, guard, BTreeSet::new())
+            .await
+    }
+
+    /// [`insert_with`](Self::insert_with), also requiring every node in
+    /// `under` still open when the write runs. `under` rides only a plain
+    /// create, with no rider and no guard.
+    async fn insert_guarded(
+        &self,
         mut fresh: WorkNode,
         key: &str,
         links: &[(WorkEdgeKind, NodeId)],
         mut riders: Vec<Rider>,
         guard: Option<(&ColumnGuard, &Author)>,
+        under: BTreeSet<NodeId>,
     ) -> Result<(WorkNode, Vec<WorkNode>), WorkError> {
+        if !under.is_empty() && (!riders.is_empty() || guard.is_some()) {
+            return Err(WorkError::Corrupt {
+                id: fresh.id.clone(),
+                reason: "a create under open nodes takes no rider and no guard".to_owned(),
+            });
+        }
+        match (&fresh.user_read, fresh.kind == WorkNodeKind::UserRead) {
+            (Some(record), true) => record.check()?,
+            (None, false) => {}
+            _ => {
+                return Err(WorkError::BadUserRead {
+                    reason: "the typed record belongs only on a user-read node".to_owned(),
+                });
+            }
+        }
         if !fresh.kind.takes_recipients() && !fresh.to.is_empty() {
             return Err(WorkError::RecipientsNotTaken { kind: fresh.kind });
         }
@@ -4713,6 +4825,7 @@ impl WorkGraph {
                         intent: if riders.is_empty() && guarded.is_none() {
                             CasIntent::InitializeContent {
                                 expected: InitializeContentExpected::Missing,
+                                requires_open: under.clone(),
                             }
                         } else {
                             CasIntent::CreateGroup {
@@ -4751,10 +4864,11 @@ impl WorkGraph {
                 id: drifted,
                 cause: CasDriftCause::TargetAbsent,
                 ..
-            }) if links
-                .iter()
-                .chain(riders.iter().flat_map(|r| r.links.iter()))
-                .any(|(_, target)| *target == drifted) =>
+            }) if under.contains(&drifted)
+                || links
+                    .iter()
+                    .chain(riders.iter().flat_map(|r| r.links.iter()))
+                    .any(|(_, target)| *target == drifted) =>
             {
                 return Err(WorkError::Storage(StorageError::NodeNotFound {
                     scope: self.scope.clone(),
@@ -5075,8 +5189,19 @@ impl WorkGraph {
         // The person's unsent comment and answers are written for this card
         // alone and no edge ties them to it, so they are found by what they
         // are for. Anchored like the rest, a save over one of them that lands
-        // meanwhile refuses the delete rather than being lost unseen.
-        doomed.extend(self.drafts_on(&expected.id, &questions).await?);
+        // meanwhile refuses the delete rather than being lost unseen; one
+        // with no row must still have none when the delete's write runs.
+        let mut absent = BTreeSet::new();
+        for target in draft::drafts_on(&expected.id, questions) {
+            let id = self.draft_id(&target)?;
+            match self.storage.get_node(&self.scope, &id).await {
+                Ok(_) => doomed.push(id),
+                Err(StorageError::NodeNotFound { .. }) => {
+                    absent.insert(id);
+                }
+                Err(other) => return Err(other.into()),
+            }
+        }
         let in_thread: std::collections::BTreeSet<&NodeId> = doomed.iter().collect();
 
         let mut edges = Vec::new();
@@ -5142,6 +5267,7 @@ impl WorkGraph {
             rows,
             anchors,
             edges,
+            absent,
             assignments,
         })
     }
@@ -5157,6 +5283,7 @@ impl WorkGraph {
             rows,
             anchors,
             edges,
+            absent,
             assignments,
         } = plan;
         let edges_closed = edges.len();
@@ -5196,6 +5323,8 @@ impl WorkGraph {
                         expected_version_start: anchors[&expected.id].expected_version_start,
                         intent: CasIntent::Retire {
                             anchors: anchors.clone(),
+                            absent: absent.clone(),
+                            creates: BTreeSet::new(),
                         },
                     },
                 ))
@@ -5485,6 +5614,11 @@ impl WorkGraph {
         let id = &expected.id;
         let current = self.storage.get_node(&self.scope, id).await?;
         let read = decode(&current)?;
+        if read.kind == WorkNodeKind::UserRead {
+            return Err(WorkError::BadUserRead {
+                reason: "a user-read action is immutable".to_owned(),
+            });
+        }
         if read.uuid != expected.uuid {
             return Err(WorkError::drift(expected, Some(&read)));
         }
@@ -7649,6 +7783,7 @@ mod tests {
                         expected_version_start: window.version_start,
                         intent: CasIntent::InitializeContent {
                             expected: InitializeContentExpected::Missing,
+                            requires_open: BTreeSet::new(),
                         },
                     },
                 ))
@@ -7723,6 +7858,31 @@ mod tests {
                 Err(WorkError::AuthorCharset { bad: got, .. }) => assert_eq!(got, bad, "{name:?}"),
                 other => panic!("{name:?} was not refused: {other:?}"),
             }
+        }
+    }
+
+    #[test]
+    fn user_read_edges_are_separate_from_agent_receipts() {
+        let edge = WorkEdgeKind::from_token("read_of").expect("typed user-read edge");
+        for target in [
+            WorkNodeKind::Card,
+            WorkNodeKind::Comment,
+            WorkNodeKind::Question,
+            WorkNodeKind::Answer,
+            WorkNodeKind::Notice,
+        ] {
+            assert!(edge.admits(WorkNodeKind::UserRead, target));
+            assert!(!edge.admits(WorkNodeKind::Receipt, target));
+        }
+        assert!(!WorkEdgeKind::ReceiptOf.admits(WorkNodeKind::Receipt, WorkNodeKind::Notice));
+        assert!(!WorkEdgeKind::ReceiptOf.admits(WorkNodeKind::UserRead, WorkNodeKind::Comment));
+        for target in [
+            WorkNodeKind::Run,
+            WorkNodeKind::Branch,
+            WorkNodeKind::Receipt,
+            WorkNodeKind::UserRead,
+        ] {
+            assert!(!edge.admits(WorkNodeKind::UserRead, target));
         }
     }
 
@@ -8155,6 +8315,7 @@ mod tests {
             title_max_chars: 10,
             body_max_chars: 20,
             key_max_chars: 5,
+            assignment_read_max_cards: 5,
         }
     }
 
@@ -8223,6 +8384,29 @@ mod tests {
         assert!(limits().check_key("ééééé").is_ok());
     }
 
+    /// A refusal names the setting to raise, so a CLI user can raise it;
+    /// every body-like field is governed by the body setting.
+    #[test]
+    fn a_field_over_its_limit_names_the_setting_that_declares_it() {
+        let title = limits().check_title("elevenchars").unwrap_err().to_string();
+        assert!(
+            title.contains("the declared limit is 10 (setting work.limits.title_max_chars)"),
+            "{title}"
+        );
+        for field in ["body", "answer", "draft", "note", "scope", "reason"] {
+            let body = limits()
+                .check_body(field, &"x".repeat(21))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                body.contains("the declared limit is 20 (setting work.limits.body_max_chars)"),
+                "{field}: {body}"
+            );
+        }
+        let key = limits().check_key("sixchr").unwrap_err().to_string();
+        assert!(key.contains("(setting work.limits.key_max_chars)"), "{key}");
+    }
+
     #[test]
     fn an_empty_body_is_refused() {
         for body in ["", "  \n"] {
@@ -8234,6 +8418,97 @@ mod tests {
                 "{body:?}"
             );
         }
+    }
+
+    /// The person's limits drop only the body bound: a title, key or blank
+    /// body is refused exactly as the declared limits refuse it.
+    #[test]
+    fn without_a_body_limit_only_the_body_bound_goes() {
+        let person = limits().without_body_limit();
+        assert!(person.check_body("body", &"x".repeat(60_000)).is_ok());
+        assert!(matches!(
+            person.check_body("body", " "),
+            Err(WorkError::EmptyBody { field: "body" })
+        ));
+        assert!(matches!(
+            person.check_title("elevenchars"),
+            Err(WorkError::TooLong {
+                field: "title",
+                max: 10,
+                ..
+            })
+        ));
+        assert!(matches!(
+            person.check_title("a\nb"),
+            Err(WorkError::BadTitle { .. })
+        ));
+        assert!(matches!(
+            person.check_key("sixchr"),
+            Err(WorkError::TooLong { field: "key", .. })
+        ));
+    }
+
+    /// A card moved into a column that asks carries its whole stored text
+    /// into its question, however long the person wrote it; its title is
+    /// still checked.
+    #[tokio::test]
+    async fn a_card_question_carries_a_body_over_the_limit_whole() {
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
+            .await
+            .expect("open");
+        let work = WorkGraph::from_storage(Arc::new(storage))
+            .await
+            .expect("schema");
+        let author = || Author::new("orch").expect("author");
+        let columns = DeclaredColumns::new(["todo", "ask"]).expect("columns");
+        let long = "x".repeat(60_000);
+        let card = work
+            .create_card(
+                NewCard {
+                    key: "c".into(),
+                    author: author(),
+                    title: "Pick one".into(),
+                    column: "todo".into(),
+                    body: long.clone(),
+                    to: Vec::new(),
+                },
+                &columns,
+            )
+            .await
+            .expect("card");
+        let moved = work
+            .move_card(&card, author(), "ask", &columns)
+            .await
+            .expect("move");
+        let asked = work
+            .ask_about_card(&moved, author(), &limits(), None)
+            .await
+            .expect("a long card is asked about");
+        assert_eq!(asked.body.chars().count(), 60_000);
+        assert_eq!(asked.body, long);
+
+        let titled = work
+            .create_card(
+                NewCard {
+                    key: "t".into(),
+                    author: author(),
+                    title: "a title over ten".into(),
+                    column: "todo".into(),
+                    body: "b".into(),
+                    to: Vec::new(),
+                },
+                &columns,
+            )
+            .await
+            .expect("card");
+        let moved = work
+            .move_card(&titled, author(), "ask", &columns)
+            .await
+            .expect("move");
+        assert!(matches!(
+            work.ask_about_card(&moved, author(), &limits(), None).await,
+            Err(WorkError::TooLong { field: "title", .. })
+        ));
     }
 
     /// A card's question about itself hangs on it and names it as its cause;

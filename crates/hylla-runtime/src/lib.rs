@@ -18,7 +18,7 @@
 //!
 //! Every module below RESOLVES and ENFORCES a user declaration; none may embed one. No workflow,
 //! route, fusion, judge, hook, isolation policy, or failure taxonomy may be compiled in. `judge`
-//! and `fusion` are shipped DEFINITIONS composed from the seven `hylla_workflow::def::Node`
+//! and `fusion` are shipped DEFINITIONS composed from the six `hylla_workflow::def::Node`
 //! variants — never primitives, never a match arm here. A missing or malformed declaration is a
 //! typed [`RuntimeError`] surfacing the real cause upward; never a default, never a fallback.
 
@@ -60,6 +60,10 @@ pub mod serve_binding;
 /// Owns the join of a route's row-derived half with each step instance's own task text, identity
 /// and spawn-time credentials.
 pub mod step;
+
+/// Command steps: each `command` step → the saved command it names, checked before the run and
+/// run through the harness command runner (DL-725 item 1).
+pub mod command_step;
 
 /// One-node dispatch: Hylla reads the ready feed and each node's context, and hands each agent
 /// ONE node with its grounding in its prompt and a write pinned to that node (DL-387 item 1).
@@ -520,6 +524,29 @@ pub mod run {
         run_admitted_started(admitted, composition, cancel).await.1
     }
 
+    /// The engine over `spawner`, with the command runner the spawner carries when the definition
+    /// has command steps.
+    fn engine_over(
+        spawner: StepSpawner,
+        step_cache_root: PathBuf,
+        emitter: Arc<EventEmitter>,
+        step_concurrency: usize,
+        retry: RetryPolicy,
+    ) -> Engine<StepSpawner> {
+        let commands = spawner.command_runner();
+        let engine = Engine::new(
+            spawner,
+            StepCache::new(step_cache_root),
+            emitter,
+            step_concurrency,
+            retry,
+        );
+        match commands {
+            Some(commands) => engine.with_commands(commands),
+            None => engine,
+        }
+    }
+
     /// [`run_admitted`], also reporting whether the drive logged the run's `run_started`.
     async fn run_admitted_started(
         admitted: &AdmittedRun,
@@ -539,9 +566,9 @@ pub mod run {
         {
             return (RunStart::NotStarted, Err(refused));
         }
-        let engine = Engine::new(
+        let engine = engine_over(
             composition.spawner,
-            StepCache::new(composition.step_cache_root),
+            composition.step_cache_root,
             composition.emitter,
             composition.step_concurrency,
             composition.retry,
@@ -777,9 +804,9 @@ pub mod run {
         }
         let (done_tx, done_rx) = tokio::sync::oneshot::channel();
         let drive = async {
-            let engine = Engine::new(
+            let engine = engine_over(
                 composition.spawner,
-                StepCache::new(composition.step_cache_root),
+                composition.step_cache_root,
                 composition.emitter,
                 composition.step_concurrency,
                 composition.retry,
@@ -1032,6 +1059,18 @@ pub mod run {
             },
         )
         .await?;
+        let spawner = match crate::command_step::resolve_commands(
+            &host.settings,
+            admitted.definition(),
+            host.audit.clone(),
+            host.dirs.command_output().path.into_string(),
+            bound(bounds.spawn_concurrency.value, "spawn_concurrency")?,
+        )
+        .await?
+        {
+            Some(commands) => spawner.with_commands(commands),
+            None => spawner,
+        };
         // Opened before anything is driven: a run the board cannot follow is refused up front.
         let work = hylla_work::WorkGraph::open(&host.dirs, &host.cascade).await?;
         let projection = WorkProjection::new(
@@ -1101,6 +1140,8 @@ pub mod run {
         )
         .await?;
         let (composition, projection) = compose(host, &admitted, hook_seed).await?;
+        // The drive holds this call until the run ends; a detached start and a run-end
+        // message are owed on card workflow-run-detached-start-2026-11-05.
         let drive = drive_projected(&admitted, composition, projection, CancelToken::new()).await;
         audit_drive(host, &admitted, drive).await
     }
@@ -1912,6 +1953,24 @@ pub enum RuntimeError {
         step: String,
         /// The agent kind nothing routes.
         agent_type: String,
+    },
+    /// A command step names a command `settings.db` does not hold. Only a saved command runs.
+    #[error("step {step:?}: no command is saved under {command:?}")]
+    UnsavedCommand {
+        /// Id of the first step, in declaration order, naming it.
+        step: String,
+        /// The id nothing is saved under.
+        command: String,
+    },
+    /// A command step's saved command runs a program the user's command policy denies.
+    #[error("step {step:?}: command {command:?} runs {program:?}, which the command policy denies")]
+    CommandDenied {
+        /// Id of the step.
+        step: String,
+        /// The saved command's id.
+        command: String,
+        /// The denied program, `argv[0]` as saved.
+        program: String,
     },
     /// Declared `argv` was empty — no program to exec, so no split can be produced.
     #[error("harness profile {name:?}: declared argv is empty")]

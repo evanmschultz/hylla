@@ -61,6 +61,8 @@ fn colour(n: u32) -> [u8; 3] {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "native: needs a wdio binary"]
 async fn a_parked_window_screenshot_shows_the_page_just_painted() {
+    let _workspace =
+        real_app::WorkspaceGuard::begin("a_parked_window_screenshot_shows_the_page_just_painted");
     let test = "a_parked_window_screenshot_shows_the_page_just_painted";
     let bin = real_app::wdio_bin(test);
     let data = tempfile::tempdir().expect("data dir");
