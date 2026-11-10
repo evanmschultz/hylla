@@ -322,8 +322,10 @@ impl SealedClient {
         ws.flush().await.map_err(ClientError::WebSocket)
     }
 
-    /// Sends anything still queued, the sealed CLOSE, then a bare 1000 WebSocket close; the
-    /// closing handshake is bounded by the desktop's declared handshake timeout.
+    /// Sends anything still queued, the sealed CLOSE, then a bare 1000 WebSocket close. The
+    /// desktop's declared handshake timeout bounds all of that and the closing handshake as one
+    /// budget, because a caller that has dropped the link has nothing else to end a peer that
+    /// stopped reading. Past the bound the socket drops with `self`, with no close finished.
     pub async fn close(mut self, code: u16, reason: &str) -> Result<(), ClientError> {
         let mut records = self
             .pacer
@@ -334,15 +336,15 @@ impl SealedClient {
                 .seal_close(code, reason)
                 .map_err(ClientError::Record)?,
         );
-        for record in records {
-            send_binary(&mut self.ws, record).await?;
-        }
         let bare = CloseFrame {
             code: CloseCode::Normal,
             reason: "".into(),
         };
         let bound = self.bounds.handshake_timeout;
         let finish = async {
+            for record in records {
+                send_binary(&mut self.ws, record).await?;
+            }
             self.ws
                 .close(Some(bare))
                 .await

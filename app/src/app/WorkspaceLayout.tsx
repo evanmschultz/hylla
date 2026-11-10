@@ -122,6 +122,7 @@ export type DockedSidebar = {
   /** Stable panel id — NOT the side, which the declaration may swap. */
   id: string;
   panelRef: RefObject<PanelImperativeHandle | null>;
+  /** The size it starts at; read only when the panel mounts. */
   defaultSize: string;
   /** The least it can be dragged to before it folds, px. */
   minPx: number;
@@ -218,6 +219,37 @@ function useSizesThePersonSet(
   );
 }
 
+/**
+ * One docked sidebar. Its start size is read once, when it mounts: the layout
+ * takes any change to a panel's props as the panel joining again, and lays
+ * the row it saved for the old window width out against the width now. A
+ * window narrowing just before that folds by the old shares, so the second
+ * sidebar folds where the first should, and nothing gives it back.
+ */
+function SidebarPanel({ dock }: { dock: DockedSidebar }) {
+  const [defaultSize] = useState(dock.defaultSize);
+  return (
+    <ResizablePanel
+      id={dock.id}
+      panelRef={dock.panelRef}
+      defaultSize={defaultSize}
+      minSize={`${dock.minPx}px`}
+      maxSize={dock.maxSize}
+      collapsible
+      collapsedSize={dock.collapsedSize}
+      // The window growing or shrinking moves the workspace's edge, never the
+      // sidebar's width.
+      groupResizeBehavior="preserve-pixel-size"
+      onResize={dock.onResize}
+    >
+      {/* The sidebars' own text size, when the person gave them one. */}
+      <div data-font-surface="sidebar" className="contents">
+        {dock.content}
+      </div>
+    </ResizablePanel>
+  );
+}
+
 type Props = {
   compact: boolean;
   drawerOpen: boolean;
@@ -261,26 +293,8 @@ export function WorkspaceLayout({
         groupRef={groupHandle}
         onLayoutChanged={onLayoutChanged}
       >
-        {compact ? null : (
-          <ResizablePanel
-            id={leading.id}
-            panelRef={leading.panelRef}
-            defaultSize={leading.defaultSize}
-            minSize={`${leading.minPx}px`}
-            maxSize={leading.maxSize}
-            collapsible
-            collapsedSize={leading.collapsedSize}
-            // The window growing or shrinking moves the workspace's edge,
-            // never the sidebar's width.
-            groupResizeBehavior="preserve-pixel-size"
-            onResize={leading.onResize}
-          >
-            {/* The sidebars' own text size, when the person gave them one. */}
-            <div data-font-surface="sidebar" className="contents">
-              {leading.content}
-            </div>
-          </ResizablePanel>
-        )}
+        {/* Keyed by id, so a swap of sides moves each sidebar whole. */}
+        {compact ? null : <SidebarPanel key={leading.id} dock={leading} />}
         {compact ? null : <ResizableHandle withHandle />}
         <ResizablePanel
           id={WORKSPACE_ID}
@@ -290,23 +304,7 @@ export function WorkspaceLayout({
           {workspace}
         </ResizablePanel>
         {compact ? null : <ResizableHandle withHandle />}
-        {compact ? null : (
-          <ResizablePanel
-            id={trailing.id}
-            panelRef={trailing.panelRef}
-            defaultSize={trailing.defaultSize}
-            minSize={`${trailing.minPx}px`}
-            maxSize={trailing.maxSize}
-            collapsible
-            collapsedSize={trailing.collapsedSize}
-            groupResizeBehavior="preserve-pixel-size"
-            onResize={trailing.onResize}
-          >
-            <div data-font-surface="sidebar" className="contents">
-              {trailing.content}
-            </div>
-          </ResizablePanel>
-        )}
+        {compact ? null : <SidebarPanel key={trailing.id} dock={trailing} />}
       </ResizablePanelGroup>
       {compact ? (
         <Sheet open={drawerOpen} onOpenChange={onDrawerOpenChange}>

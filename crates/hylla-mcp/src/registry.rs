@@ -2056,7 +2056,7 @@ mod tests {
                 SYNTHETIC_DESCRIPTION,
                 Arc::new(JsonObject::default()),
             ),
-            |_ctx| Box::pin(async { Ok(CallToolResult::default()) }),
+            |_ctx| Box::pin(async { Ok(CallToolResult::default().into()) }),
         ));
 
         let mut extended = REGISTRY.to_vec();

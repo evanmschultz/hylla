@@ -28,6 +28,7 @@ import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
 import { useEffect } from "react";
 import { SectionHeader } from "../components/SectionHeader";
 import { SettingRow } from "../components/SettingRow";
+import { ClockSetting } from "./ClockSetting";
 import {
   BoldStepSelect,
   FontFamilyInput,
@@ -118,6 +119,8 @@ export function GeneralSection() {
           Colours are in <span className="text-foreground">Themes</span>.
         </p>
       </div>
+
+      <ClockSetting />
 
       <ZoomSetting phone={phone} />
 

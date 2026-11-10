@@ -544,6 +544,181 @@ describe("BoardReader", () => {
     w.stop();
   });
 
+  it.each([
+    false,
+    true,
+  ])("publishes a thread receipt only after the full read, with empty comments %s", async (empty) => {
+    const b = backend();
+    if (empty) {
+      const card = b.world.cards.get(ID("k"));
+      if (!card) throw new Error("missing fixture card");
+      b.world.cards.set(ID("k"), { ...card, comments: [] });
+    }
+    const reader = new BoardReader(b.client);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.last().threadReads.has(ID("k"))).toBe(false);
+    let land = () => {};
+    b.nextAnswer(
+      "hylla_kanban_card",
+      () =>
+        new Promise((resolve) => {
+          land = () =>
+            resolve({
+              card: null,
+              free_card: { ...b.world.cards.get(ID("k")), thread_held: true },
+            });
+        }),
+    );
+    const release = reader.hold(ID("k"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.last().threadReads.has(ID("k"))).toBe(false);
+    land();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.last().threadReads.get(ID("k"))).toBeGreaterThan(0);
+    release();
+    expect(w.last().threadReads.has(ID("k"))).toBe(false);
+    w.stop();
+  });
+
+  it.each([
+    "failure",
+    "missing",
+    "stale",
+  ] as const)("does not publish a thread receipt for a %s full read", async (outcome) => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const b = backend();
+    const reader = new BoardReader(b.client);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    b.nextAnswer("hylla_kanban_card", () => {
+      if (outcome === "failure") throw new Error("thread unavailable");
+      const card = b.world.cards.get(ID("k"));
+      return {
+        card: null,
+        free_card:
+          outcome === "missing"
+            ? null
+            : {
+                ...card,
+                version: "older-version",
+                thread_held: true,
+              },
+      };
+    });
+    const release = reader.hold(ID("k"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.last().threadReads.has(ID("k"))).toBe(false);
+    if (outcome === "stale") {
+      expect(w.last().board?.free_cards[0].thread_stale).toBe(true);
+    }
+    release();
+    w.stop();
+  });
+
+  it("a completed hold must read again after close and reopen", async () => {
+    const b = backend();
+    const reader = new BoardReader(b.client);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    const first = reader.hold(ID("k"));
+    await vi.advanceTimersByTimeAsync(0);
+    const before = w.last().threadReads.get(ID("k"));
+    expect(before).toBeGreaterThan(0);
+    first();
+    expect(w.last().threadReads.has(ID("k"))).toBe(false);
+    let land = () => {};
+    b.nextAnswer(
+      "hylla_kanban_card",
+      () =>
+        new Promise((resolve) => {
+          land = () =>
+            resolve({
+              card: null,
+              free_card: { ...b.world.cards.get(ID("k")), thread_held: true },
+            });
+        }),
+    );
+    const second = reader.hold(ID("k"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.last().threadReads.has(ID("k"))).toBe(false);
+    land();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.last().threadReads.get(ID("k"))).toBeGreaterThan(before ?? 0);
+    second();
+    w.stop();
+  });
+
+  it("a reopened hold stays unread when a pending prior-open response lands first", async () => {
+    const b = backend();
+    const reader = new BoardReader(b.client);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    const lands: (() => void)[] = [];
+    for (let n = 0; n < 2; n += 1) {
+      b.nextAnswer(
+        "hylla_kanban_card",
+        () =>
+          new Promise((resolve) => {
+            const card = b.world.cards.get(ID("k"));
+            lands.push(() =>
+              resolve({
+                card: null,
+                free_card: { ...card, thread_held: true },
+              }),
+            );
+          }),
+      );
+    }
+    const first = reader.hold(ID("k"));
+    await vi.advanceTimersByTimeAsync(0);
+    first();
+    const second = reader.hold(ID("k"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(lands).toHaveLength(2);
+    expect(w.last().threadReads.has(ID("k"))).toBe(false);
+    lands[0]();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.last().threadReads.has(ID("k"))).toBe(false);
+    lands[1]();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.last().threadReads.get(ID("k"))).toBeGreaterThan(0);
+    second();
+    w.stop();
+  });
+
+  it("each new holder waits for a new receipt even when another view holds a complete thread", async () => {
+    const b = backend();
+    const reader = new BoardReader(b.client);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    const first = reader.hold(ID("k"));
+    await vi.advanceTimersByTimeAsync(0);
+    const before = w.last().threadReads.get(ID("k"));
+    expect(before).toBeGreaterThan(0);
+    let land = () => {};
+    b.nextAnswer(
+      "hylla_kanban_card",
+      () =>
+        new Promise((resolve) => {
+          land = () =>
+            resolve({
+              card: null,
+              free_card: { ...b.world.cards.get(ID("k")), thread_held: true },
+            });
+        }),
+    );
+    const second = reader.hold(ID("k"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.last().threadReads.get(ID("k"))).toBe(before);
+    land();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.last().threadReads.get(ID("k"))).toBeGreaterThan(before ?? 0);
+    second();
+    first();
+    w.stop();
+  });
+
   it("a released pending read cannot publish into a reopened hold", async () => {
     const b = backend();
     const reader = new BoardReader(b.client);
@@ -627,8 +802,10 @@ describe("BoardReader", () => {
       thread_stale: true,
     });
     expect(b.cardReads()).toBe(2);
+    expect(w.last().threadReads.has(ID("k"))).toBe(false);
     land();
     await vi.advanceTimersByTimeAsync(0);
+    expect(w.last().threadReads.get(ID("k"))).toBeGreaterThan(0);
     expect(w.last().board?.free_cards[0]).toMatchObject({
       title: "After new comment",
       column: "doing",
@@ -923,6 +1100,8 @@ describe("BoardReader", () => {
       "Third",
       "the words of Third",
     ]);
+    const receipt = w.last().threadReads.get(ID("k"));
+    expect(receipt).toBeGreaterThan(0);
     land();
     await vi.advanceTimersByTimeAsync(0);
     expect([
@@ -930,6 +1109,7 @@ describe("BoardReader", () => {
       shown()?.version,
       shown()?.comments[0].body,
     ]).toEqual(["Third", "v3", "the words of Third"]);
+    expect(w.last().threadReads.get(ID("k"))).toBe(receipt);
     letGo();
     w.stop();
   });

@@ -1660,7 +1660,7 @@ async fn a_serve_whose_transport_dies_with_stdin_open_exits_and_frees_its_name()
 
     unread.try_send(&json!({"jsonrpc": "2.0"}));
     let status = unread.exit();
-    // rmcp 2.1.0 ends this loop as `Closed`, the reason stdin EOF gives too, so the serve
+    // rmcp 3.9 ends this loop as `Closed`, the reason stdin EOF gives too, so the serve
     // cannot tell it from the client leaving.
     assert!(status.success(), "{status:?}\n{}", unread.stderr());
 
@@ -1914,9 +1914,10 @@ async fn a_serve_whose_start_fails_says_why_in_one_plain_line() {
         "the client closed the connection",
     );
 
-    // The client's first message asks for something else.
+    // The client's first message is not a request at all. (A first request of another kind is
+    // answered with an error and the serve waits for the start.)
     let mut serve = Serve::spawn_logged(&fixture.data_dir, true);
-    serve.send(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}));
+    serve.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
     let stderr = serve.failed_stderr();
     the_one_error_line(
         &stderr,
