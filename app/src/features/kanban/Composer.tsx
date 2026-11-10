@@ -82,7 +82,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { formatSize, LinkMark } from "./Attachments";
 import { useBoardNames, useBoardSessions } from "./boardNames";
 import { CardText, ShownAsSwitch } from "./CardText";
@@ -1474,6 +1474,117 @@ function ToRow({
 }
 
 /**
+ * The most letters of the first name a folded "To" keeps in sight, however
+ * narrow the line: enough to tell one name from another, and few enough that
+ * "To:", they and "+n" fit the line of the smallest window, 420 px wide with
+ * the sidebar open. A shorter name keeps all of it.
+ */
+export const FIRST_NAME_LEAST = 6;
+
+/**
+ * How the first name on a folded "To" gives way to a narrow line. A name of
+ * `FIRST_NAME_LEAST` letters or fewer never does: a least wider than the name
+ * would leave a gap after it. A longer one is cut short, never narrower than
+ * that many letters, in `ch`, with half a `ch` over for letters wider than
+ * the digit a `ch` is: with no least, the button's other words keep their
+ * width and the name alone gives way, down to nothing, "To: … +1".
+ */
+function firstNameFit(name: string): {
+  className: string;
+  style?: CSSProperties;
+} {
+  if ([...name].length <= FIRST_NAME_LEAST)
+    return { className: "shrink-0 whitespace-pre" };
+  return {
+    // A button centres its words: cut short, they start where the name does.
+    className: "truncate text-left",
+    style: { minWidth: `${FIRST_NAME_LEAST + 0.5}ch` },
+  };
+}
+
+/**
+ * Whether a first name held to its least (`firstNameFit`) is drawn no wider
+ * than that least, so the least, not the name, decides its width and leaves a
+ * gap before "+n". `scrollWidth` is the name's whole width, cut short or not,
+ * and never less than the least it is drawn at; whole pixels; 0 where nothing
+ * is laid out, as while it is hidden.
+ */
+function drawnNoWiderThanLeast(el: HTMLElement): boolean {
+  const least = px(getComputedStyle(el).minWidth);
+  return least > 0 && el.scrollWidth > 0 && el.scrollWidth <= Math.ceil(least);
+}
+
+/**
+ * What a folded "To" says: the first name and how many more, "orch +1".
+ * `said` puts "To: " before them, where no "To" is drawn beside it.
+ */
+function ToNames({
+  picked,
+  said,
+}: {
+  picked: readonly string[];
+  said: boolean;
+}): ReactElement {
+  const first = picked[0] ?? "";
+  // A name of more letters than the least that is still drawn no wider than
+  // it, as narrow letters are, "planner": a least in `ch`, the width of a
+  // digit, stood wider than the name and left a gap before "+n". Measured,
+  // since only the font knows; such a name never gives way, as a short one.
+  const [narrow, setNarrow] = useState<string | null>(null);
+  const firstRef = useRef<HTMLSpanElement>(null);
+  // Every render: drawn hidden at first, a name has no width to measure
+  // until it shows.
+  useLayoutEffect(() => {
+    const el = firstRef.current;
+    if (el !== null && narrow !== first && drawnNoWiderThanLeast(el))
+      setNarrow(first);
+  });
+  // And whenever it is laid out again with no render of its own: a line a
+  // phone's keyboard shows by a style alone (`phoneInputs.css`), and a font
+  // that loads late. Rendered at once, inside the observer's turn, so the
+  // frame it shows in is painted without the gap; that render lets the
+  // observer go before the name's new width can be observed.
+  useLayoutEffect(() => {
+    const el = firstRef.current;
+    if (
+      el === null ||
+      narrow === first ||
+      typeof ResizeObserver === "undefined"
+    )
+      return;
+    const observer = new ResizeObserver(() => {
+      if (!drawnNoWiderThanLeast(el)) return;
+      flushSync(() => setNarrow(first));
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [first, narrow]);
+  const fit =
+    narrow === first
+      ? { className: "shrink-0 whitespace-pre" }
+      : firstNameFit(first);
+  return (
+    <span className="flex min-w-0">
+      {picked.length === 0 ? (
+        <span className="min-w-0 truncate">To: no one yet</span>
+      ) : (
+        <>
+          {said && <span className="shrink-0 whitespace-pre">To: </span>}
+          <span data-composer-to-first="" ref={firstRef} {...fit}>
+            {picked[0]}
+          </span>
+          {picked.length > 1 && (
+            <span className="shrink-0 whitespace-pre">
+              {` +${picked.length - 1}`}
+            </span>
+          )}
+        </>
+      )}
+    </span>
+  );
+}
+
+/**
  * The compact recipient control keeps every name available while the
  * editor and Send keep their own room.
  */
@@ -1489,8 +1600,25 @@ function ToLine({
   maxHeight: number | null;
 }): ReactElement {
   const { picked } = recipients;
+  const button = useRef<HTMLButtonElement>(null);
+  // A sideways phone's send warning owns the short strip: whole names would
+  // push the warning and Send out of sight, so the line says "To: first +n".
+  const [warning, setWarning] = useState(false);
+  useLayoutEffect(() => {
+    const form = button.current?.closest("form");
+    if (form === null || form === undefined) return;
+    const read = () => setWarning(form.hasAttribute("data-phone-send-warning"));
+    const observer = new MutationObserver(read);
+    observer.observe(form, {
+      attributes: true,
+      attributeFilter: ["data-phone-send-warning"],
+    });
+    read();
+    return () => observer.disconnect();
+  }, []);
   const trigger = picker.menu(
     <Button
+      ref={button}
       type="button"
       variant="outline"
       size="touch"
@@ -1510,7 +1638,13 @@ function ToLine({
         data-composer-to-words=""
         className="min-w-0 flex-1 text-left [overflow-wrap:anywhere]"
       >
-        {picked.length === 0 ? "To: no one yet" : toWords(picked)}
+        {picked.length === 0 ? (
+          "To: no one yet"
+        ) : warning ? (
+          <ToNames picked={picked} said />
+        ) : (
+          toWords(picked)
+        )}
       </span>
       <HugeiconsIcon
         icon={ArrowDown01Icon}
