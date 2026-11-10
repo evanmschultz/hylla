@@ -38,10 +38,10 @@ const SPECS: [(&str, Writer); 11] = [
     ("tests/real-app/board.test.ts", Writer::Orchestrator),
     ("tests/real-app/board-send.test.ts", Writer::Orchestrator),
     ("tests/real-app/compose.test.ts", Writer::None),
+    ("tests/real-app/drafts.test.ts", Writer::Orchestrator),
     ("tests/real-app/links.test.ts", Writer::Orchestrator),
     ("tests/real-app/atpicker.test.ts", Writer::Orchestrator),
     ("tests/real-app/board-control.test.ts", Writer::Orchestrator),
-    ("tests/real-app/drafts.test.ts", Writer::Orchestrator),
     ("tests/real-app/board-nesting.test.ts", Writer::Orchestrator),
     ("tests/real-app/narrow-board.test.ts", Writer::None),
     (
@@ -186,6 +186,18 @@ async fn real_app_compose_passes_against_the_real_desktop() {
         "real_app_compose_passes_against_the_real_desktop",
         &["tests/real-app/compose.test.ts"],
         Writer::None,
+    )
+    .await;
+}
+
+/// Draft regressions can run alone without narrowing the gate's board coverage.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_drafts() {
+    real_app::run_specs_as(
+        "real_app_drafts",
+        &["tests/real-app/drafts.test.ts"],
+        Writer::Orchestrator,
     )
     .await;
 }
