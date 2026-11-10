@@ -2360,6 +2360,34 @@ describe("opening a card on the phone build", () => {
     expect(document.activeElement).not.toBe(screen.getByLabelText(Q_BOX));
   });
 
+  it.each([
+    "mobile",
+    "test",
+  ])("a linked answer unfolds its question and takes focus in %s", async (mode) => {
+    vi.stubEnv("MODE", mode);
+    const props = {
+      card: boardCard(),
+      client: clientWith(vi.fn()),
+      onAnswered: vi.fn(),
+      onClose: vi.fn(),
+      onDeleted: vi.fn(),
+      onArchived: vi.fn(),
+      onMoved: vi.fn(),
+    };
+    const view = render(<KanbanCardDetail {...props} />);
+    const before = document.querySelector('[data-entry-id="a9"]');
+    expect(before?.closest("[hidden]")).not.toBeNull();
+    view.rerender(<KanbanCardDetail {...props} focusQuestionId="a9" />);
+    const answer = document.querySelector('[data-entry-id="a9"]');
+    expect(answer).not.toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(answer));
+    expect(
+      within(answer as HTMLElement)
+        .getByText("yes")
+        .closest("[hidden]"),
+    ).toBeNull();
+  });
+
   it("a tapped push lands on its question, not in the question's box", async () => {
     vi.stubEnv("MODE", "mobile");
     open(FOLLOW_Q);
