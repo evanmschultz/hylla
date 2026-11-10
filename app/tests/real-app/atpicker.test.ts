@@ -619,10 +619,12 @@ describe.skipIf(!declared)(
       expect(sent.text).toContain(TEXT);
       expect(sent.marked).toEqual([]);
       // Plain words, the reader's own: no Respond and no Rendered and Raw
-      // switch, so its writer, details and fold arrow share one line.
+      // switch. The head also carries the written time, so in this narrow
+      // pane the controls may take the line under the writer, as the head's
+      // rule allows; the arrow still leads them and never stands alone.
       const head = await headAt800("evan@example");
-      expect(head?.withName, JSON.stringify(head)).toBe(true);
-      expect(head?.height, JSON.stringify(head)).toBe(head?.line);
+      expect(head?.alone, JSON.stringify(head)).toBe(false);
+      expect(head?.leads, JSON.stringify(head)).toBe(true);
       const read = await cardRead(card.id);
       const comment = read.comments.find((c) => c.body === TEXT);
       expect(comment?.links ?? []).toEqual([]);

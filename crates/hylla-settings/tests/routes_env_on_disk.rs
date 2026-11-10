@@ -230,7 +230,16 @@ async fn refused_route_env_name_reaches_no_byte_while_an_accepted_name_does() {
         ))
         .await;
 
-    drop(db); // close BEFORE the scan: pending journal state must be settled.
+    // Scanned while the handle is open too: in WAL the `-wal` and `-shm`
+    // sidecars hold the newest pages only until the last connection closes,
+    // checkpoints them into the main file and removes them.
+    let live = scan_artifacts(dir.path(), &pasted, &control_needle);
+    let live_rendered = render(&live);
+    assert!(
+        !live.iter().any(|s| s.placeholder || s.control),
+        "open, WAL sidecars live: a byte of the refused write reached disk: {live_rendered}"
+    );
+    drop(db);
 
     let refused = scan_artifacts(dir.path(), &pasted, &control_needle);
     let refused_rendered = render(&refused);
@@ -270,6 +279,16 @@ async fn refused_route_env_name_reaches_no_byte_while_an_accepted_name_does() {
     ))
     .await
     .expect("every element parses");
+    let live = scan_artifacts(dir.path(), &pasted, &control_needle);
+    let live_rendered = render(&live);
+    assert!(
+        live.iter().any(|s| s.control),
+        "open, WAL sidecars live: POSITIVE CONTROL absent: {live_rendered}"
+    );
+    assert!(
+        !live.iter().any(|s| s.placeholder),
+        "open, WAL sidecars live: refused element surfaced: {live_rendered}"
+    );
     drop(db);
 
     let accepted = scan_artifacts(dir.path(), &pasted, &control_needle);
@@ -294,14 +313,15 @@ async fn refused_route_env_name_reaches_no_byte_while_an_accepted_name_does() {
         "refused element surfaced after a later write: {accepted_rendered}"
     );
 
-    // Co-located with the scan on purpose: a switch to WAL would relocate bytes
-    // into sidecars, and a stale artifact list would turn "not found" into a
-    // vacuous pass. WAL is the one mode the file header records, so this bounds
-    // the header only — a writer-side switch to memory/off/truncate/persist is
-    // per-connection and invisible here. Re-audit ARTIFACTS before changing it.
+    // Co-located with the scan on purpose: WAL puts bytes in the `-wal` and
+    // `-shm` sidecars ARTIFACTS scans, and another mode's sidecars would turn
+    // "not found" into a vacuous pass. WAL is the one mode the file header
+    // records, so this bounds the header only — a writer-side switch to
+    // memory/off/truncate/persist is per-connection and invisible here.
+    // Re-audit ARTIFACTS before changing it.
     assert_eq!(
         journal_mode(&path),
-        "delete",
+        "wal",
         "shipped journal mode changed; re-audit ARTIFACTS: {accepted_rendered}"
     );
 }

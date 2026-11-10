@@ -119,7 +119,7 @@ function survey(page: Page, rootSelector: string): Promise<Survey> {
       const control = el.closest(CONTROL);
       // The title is both readable text and the header's one toggle.
       const titleToggle =
-        control?.matches("button[data-card-head-toggle]") === true &&
+        control?.matches('[role="button"][data-card-head-toggle]') === true &&
         control.parentElement?.matches('h2[data-slot="card-title"]') === true &&
         control.closest('[data-testid="kanban-card-detail"]') !== null;
       if (control !== null && !titleToggle) {
@@ -271,7 +271,7 @@ test.describe("phone: text selects and copies (live devserver)", () => {
       "other control labels do not select",
     ).toEqual([]);
     const titleToggle = detail.locator(
-      'h2[data-slot="card-title"] > button[data-card-head-toggle]',
+      'h2[data-slot="card-title"] > [role="button"][data-card-head-toggle]',
     );
     await expect(titleToggle).toHaveCount(1);
     expect(

@@ -430,6 +430,9 @@ fn prepare_inner(
                 .filter(|k| cards[*k].header.kind == "index")
                 .map(|k| cards[k].name.clone())
                 .collect(),
+            // The board's skill cards carry no role list; the document's own map is kept by
+            // whoever merges an export into it.
+            roles: Vec::new(),
             rules: leaf_rules,
         });
     }

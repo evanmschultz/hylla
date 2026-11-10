@@ -175,7 +175,33 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
     );
     expect(times.length).toBeGreaterThan(0);
     expect(times.every((at) => Number.isFinite(Date.parse(at)))).toBe(true);
-    await shot("timestamps-desktop");
+    // The written time is judged in both themes, as a person sees it.
+    const themeWas = await wd.run<string | null>(
+      "return window.localStorage.getItem('hylla-ui-theme-shadow');",
+    );
+    try {
+      for (const mode of ["light", "dark"] as const) {
+        const sent = await wd.invoke("plugin:event|emit", {
+          event: "hylla://prefs-changed",
+          payload: { key: "theme", value: mode },
+        });
+        expect(sent, `theme ${mode}`).toHaveProperty("ok");
+        await wd.until(`the ${mode} theme`, async () =>
+          (await wd.run<boolean>(
+            "return document.documentElement.classList.contains(arguments[0]);",
+            mode,
+          ))
+            ? true
+            : null,
+        );
+        await shot(`timestamps-desktop-${mode}`);
+      }
+    } finally {
+      await wd.invoke("plugin:event|emit", {
+        event: "hylla://prefs-changed",
+        payload: { key: "theme", value: themeWas ?? "system" },
+      });
+    }
     const cardId = await wd.run<string>(
       `return [...document.querySelectorAll('[data-board-card-id]')].find((e) => e.textContent.includes('Written times on the board')).getAttribute('data-board-card-id');`,
     );
@@ -218,18 +244,21 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
       );
       expect(clock).toBeTruthy();
       const report = path.join(DATA as string, "timestamp-clock-key.json");
-      await wd.nativeInput(report, {
+      const delivered = await wd.nativeInput(report, {
         kind: "key",
         window: "settings",
-        chars: "",
-        key_code: 125,
+        chars: "1",
+        key_code: 18,
       });
-      await wd.until("12-hour selected", async () =>
-        (await wd.run<string>(
-          "return document.querySelector('select[aria-label=\"Clock\"]').value;",
-        )) === "12"
-          ? true
-          : null,
+      // Typed, not the down-arrow key "": on macOS WebKit an arrow only opens a closed select's menu.
+      await wd.until(
+        `12-hour selected (AppKit: ${JSON.stringify(delivered)})`,
+        async () =>
+          (await wd.run<string>(
+            "return document.querySelector('select[aria-label=\"Clock\"]').value;",
+          )) === "12"
+            ? true
+            : null,
       );
       await shot("timestamps-clock-settings");
       expect(
@@ -258,6 +287,9 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
         }),
       ).toEqual({ ok: "12" });
     } finally {
+      // Every later case drives the main window: left on Settings, one red
+      // here would fail them all.
+      await wd.switchTo(await wd.windowShowing(/^\/(index\.html)?$/));
       if ("ok" in before) {
         if (before.ok === null)
           await wd.invoke("hylla_app_store_delete", {
@@ -1173,7 +1205,9 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
     } finally {
       await wd.setSize(was.width, was.height);
     }
-    const raw = await wd.until("the comment's Raw", () =>
+    // The window was just resized back, so the view switch may redraw under
+    // the click: a detached Raw is found again, never clicked stale.
+    await wd.findAndClick("the comment's Raw", () =>
       wd
         .run<boolean>(
           `const sw = [...document.querySelectorAll("fieldset[data-markdown-view]")]
@@ -1183,7 +1217,6 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
         )
         .then((found) => (found ? wd.find("[data-realapp-raw]") : null)),
     );
-    await wd.click(raw);
     const shown = await wd.until("the comment raw", () =>
       wd.run<string | null>(
         `return document.querySelector('[data-card-text="raw"]')?.textContent ?? null;`,

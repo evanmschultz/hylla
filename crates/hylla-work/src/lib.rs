@@ -6509,15 +6509,17 @@ impl WorkGraph {
     /// Missing node, malformed row, or storage failure.
     pub async fn history(&self, id: &NodeId) -> Result<Vec<WorkNodeVersion>, WorkError> {
         let kind = self.read_node(id).await?.kind;
+        // Every edit asks who made its card, so this read must cost one card's
+        // versions, never every version of every node of its kind. No upper pin:
+        // the history is every committed version there is.
         let rows: Vec<Node> = self
             .storage
-            .nodes(NodeQuery {
-                scope: Some(self.scope.clone()),
-                kinds: vec![kind.as_str().into()],
-                snapshot: Some(SnapshotPredicate::AtOrAfter(Snapshot::committed(0)?)),
-                ..NodeQuery::default()
-            })
-            .try_filter(|node| std::future::ready(&node.core.id == id))
+            .node_versions_by_ids_at(
+                &self.scope,
+                std::slice::from_ref(id),
+                Snapshot::new(i64::MAX),
+            )
+            .try_filter(|node| std::future::ready(node.core.kind.as_str() == kind.as_str()))
             .try_collect()
             .await?;
         let mut history = rows
