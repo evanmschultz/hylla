@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "d1023590b636bea9ac87dcdabe0b6627396a4d4431236d6ae7f37c5ac9ef5454",
+  "digest": "c5d3feefa21fdf2188b29f5a7bcec907161191877d5e495111d381d6a0e4c6ce",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -251,6 +251,81 @@
           "source": "card constitution-orch-effects-draft; DL-541, DL-543"
         }
       ]
+    },
+    {
+      "id": "builder",
+      "title": "Builder duties",
+      "shared": false,
+      "roles": [
+        "builder"
+      ],
+      "index": "Owner: planner. Type: constitution. The minimum builder rules, from rulings already made; the full part comes after stable with the skills decision (card skills-decision-per-task-2026-11-10).",
+      "rules": [
+        {
+          "id": "builder-work-only-in-your-own-lane",
+          "title": "Builder: work only in your own lane",
+          "body": "Work only in your assigned worktree and its own build dirs; never main or another lane. Git is read-only for you; orch commits. Run at most one heavy run (build or test suite) at a time. Where a skill says commit or push, hand back to orch with your report instead.",
+          "source": "process §6; DL-704 item 1; DL-725 item 3; skills-2026-11-10 section 3"
+        },
+        {
+          "id": "builder-prove-red-then-green-on-real-data",
+          "title": "Builder: prove red, then green, on real data",
+          "body": "Write the test first and watch it fail for the right reason, then make it pass. Use the real storage adapter, real bage and real data; a stand-in only at a true outside boundary.",
+          "source": "quality “Correctness”; DL-435; DL-566"
+        },
+        {
+          "id": "builder-prove-a-surface-in-the-real-app",
+          "title": "Builder: prove a surface in the real app",
+          "body": "A change a person sees is proven in the real app or simulator, used as a person would, and every screenshot is read. A green suite is not acceptance.",
+          "source": "Rule Zero item 3; skills-2026-11-10 question 7 (the must-keep line from the fe skill)"
+        }
+      ]
+    },
+    {
+      "id": "planner",
+      "title": "Planner duties",
+      "shared": false,
+      "roles": [
+        "planner"
+      ],
+      "index": "Owner: planner. Type: constitution. The minimum planner rules, from rulings already made; the full part comes after stable with the skills decision (card skills-decision-per-task-2026-11-10).",
+      "rules": [
+        {
+          "id": "planner-plan-do-not-build-product-code",
+          "title": "Planner: plan, do not build product code",
+          "body": "Plan, research, write cards and governance text, and check claims against bytes and git. Builders write production Rust and TS; orch commits. Git is read-only for you.",
+          "source": "orch rule “manage, do not build product code” (builders own product builds); process §6; DL-725 item 3"
+        },
+        {
+          "id": "planner-keep-dropped-work-intent-on-the-board",
+          "title": "Planner: keep dropped work's intent on the board",
+          "body": "When work is dropped to avoid a regression, keep its intent: what it was for, its card, the last commit to read for ideas, and why it was dropped. List it on the planning card the developer and the planner go through together.",
+          "source": "developer, 2026-11-10 06:5x on rd-ios-fast-then-reverted-2026-11-10 (no regression for cleanliness; dropped intent goes to p-an1's discussion card)"
+        }
+      ]
+    },
+    {
+      "id": "researcher",
+      "title": "Researcher duties",
+      "shared": false,
+      "roles": [
+        "researcher"
+      ],
+      "index": "Owner: planner. Type: constitution. The minimum researcher rules, from rulings already made; the full part comes after stable with the skills decision (card skills-decision-per-task-2026-11-10).",
+      "rules": [
+        {
+          "id": "researcher-stay-read-only",
+          "title": "Researcher: stay read-only",
+          "body": "Research changes no file, git state, app or user data. You write only your own report on the board. A research task never grants cleanup or delete authority.",
+          "source": "DL-707 (read-only research); shared rule “read-only work never waits for load”"
+        },
+        {
+          "id": "researcher-refute-before-you-report",
+          "title": "Researcher: refute before you report",
+          "body": "Every finding faces an independent refuter who tries to defeat it with a check of its own. Keep only what survives; say \"not proven\" where unsure, and name what was not covered. Report the model each agent actually ran on.",
+          "source": "DL-707; skills-2026-11-10 section 3 (the refuter rule moves into the researcher's constitution); DL-743"
+        }
+      ]
     }
   ],
   "skills": [
@@ -261,6 +336,9 @@
       "index": "Owner: planner. Type: skill. Trigger: before designing work or acceptance.\n\nRequired: shared constitution and applicable role limits. Read the children for this task; no skill grants authority. Use graphify, then current bytes, to locate consumers. Executable commands belong in declared components.\n\nChildren: establish premises; compare choices; define proof and handoff. Source: approved map 9aba3981; developer 1C/2B/3A on 31106d4e. PLANNING remains a developer/planner prototype; SPEC audit is separate owed work. No loaded source is removed.",
       "requires": [
         "shared"
+      ],
+      "roles": [
+        "planner"
       ],
       "rules": [
         {
@@ -291,6 +369,9 @@
       "requires": [
         "shared",
         "test"
+      ],
+      "roles": [
+        "builder"
       ],
       "rules": [
         {
@@ -352,6 +433,9 @@
         "shared",
         "test"
       ],
+      "roles": [
+        "orch"
+      ],
       "rules": [
         {
           "id": "review-rederive-claims-and-actual-effects",
@@ -380,6 +464,9 @@
       "index": "Owner: planner. Type: skill. Trigger: test design, execution, acceptance or test-resource cleanup.\n\nRequired: shared constitution and role limits; build for resources/dependencies, FE for surfaces. Children cover real boundaries, oracles, reached gates, flakes, G12 and cleanup. Use graphify to locate cross-surface consumers, then actual executable tier definitions. Source: approved map; quality/gate; DL-702/726. Special acceptance specs remain required references, not copied wholesale.",
       "requires": [
         "shared"
+      ],
+      "roles": [
+        "builder"
       ],
       "rules": [
         {
@@ -460,6 +547,9 @@
         "build",
         "test"
       ],
+      "roles": [
+        "builder"
+      ],
       "rules": [
         {
           "id": "fe-use-the-narrow-instrument-that-sees-the-property",
@@ -488,6 +578,10 @@
       "index": "Owner: planner. Type: skill. Trigger: before research/debate workflow design or investigation.\n\nRequired: shared constitution and role limits; plan/test where applicable. Use graphify and current bytes for source location. Children: bound the question, compare independent evidence, synthesize/refute. This is contributor method, not a Hylla product primitive or permission to launch a costly team without the applicable authorization.\n\nSource: approved research-and-debate addition on 31106d4e; DL-707; evidence/coverage map.",
       "requires": [
         "shared"
+      ],
+      "roles": [
+        "planner",
+        "researcher"
       ],
       "rules": [
         {
