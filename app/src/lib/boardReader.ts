@@ -165,6 +165,7 @@ export class BoardReader {
   /** The mark read before the copy held now, so a write after it shows. */
   private readonly detailTokens = new Map<string, string>();
   private embeddingRevision: string | null = null;
+  private mark: string | null = null;
   private running: Promise<Outcome> | null = null;
   /** A read was asked for while one ran, which may predate the change. */
   private forceAgain = false;
@@ -521,11 +522,24 @@ export class BoardReader {
     return applyHeaders(copy, reply);
   }
 
-  private async pass(_force: boolean): Promise<Outcome> {
+  private async pass(force: boolean): Promise<Outcome> {
     await this.loadSaved();
     await this.declared();
     try {
-      const { embedding_revision } = await this.client.kanbanBoardMark();
+      const { mark, embedding_revision } = await this.client.kanbanBoardMark();
+      if (
+        !force &&
+        this.copy !== null &&
+        this.mark === mark &&
+        this.embeddingRevision === (embedding_revision ?? null) &&
+        !this.state.stale &&
+        this.state.error === this.declError
+      ) {
+        for (const id of this.held.keys()) {
+          if (this.wholeFailed.has(id)) void this.readWhole(id);
+        }
+        return { ok: true };
+      }
       const before = this.copy;
       const embeddingChanged =
         this.embeddingRevision !== (embedding_revision ?? null);
@@ -545,6 +559,7 @@ export class BoardReader {
           this.detailTokens.delete(id);
         }
       }
+      this.mark = mark;
       this.embeddingRevision = embedding_revision ?? null;
       // A held card that changed is read whole again; until it arrives the
       // thread shown is the one read before.

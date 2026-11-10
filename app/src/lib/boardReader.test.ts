@@ -373,6 +373,38 @@ describe("BoardReader", () => {
     clearMocks();
   });
 
+  it("idle cadences do not fetch headers, publish or save the unchanged board", async () => {
+    const b = backend();
+    const save = vi.fn(async (_copy: BoardCopy, _savedAt: string) => {});
+    const reader = new BoardReader(b.client, {
+      load: async () => null,
+      save,
+    });
+    const w = watching(reader, POLL);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      const initial = w.last();
+      const publications = w.seen.length;
+      const headerReads = b.asks().length;
+      expect(save).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(POLL * 5);
+      expect({
+        headers: b.asks().length - headerReads,
+        publications: w.seen.length - publications,
+        saves: save.mock.calls.length - 1,
+      }).toEqual({ headers: 0, publications: 0, saves: 0 });
+      expect(w.last()).toBe(initial);
+
+      b.write("k", "Changed");
+      await vi.advanceTimersByTimeAsync(POLL);
+      expect(titles(w.last())).toEqual(["Changed"]);
+      expect(b.asks()).toHaveLength(headerReads + 1);
+      expect(save).toHaveBeenCalledTimes(2);
+    } finally {
+      w.stop();
+    }
+  });
+
   it("invalidates receipt-only detail conditionally on reopen without changing graph identity", async () => {
     const b = backend();
     const reader = new BoardReader(b.client);
