@@ -165,7 +165,18 @@ pub struct State {
     /// its own mint has succeeded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_dir: Option<Utf8PathBuf>,
+    /// The process id of the session the last start or spawn ran. It counts as live only while
+    /// that process still carries this agent's `--name=` argument, so a reused id is not taken
+    /// for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
 }
+
+/// The file in an agent's records a spawned session writes its process id to, before it becomes
+/// claude.
+pub const SPAWN_PID_FILE: &str = "spawn.pid";
+/// The script a spawn hands the terminal: it records its pid, enters the home and execs claude.
+pub const SPAWN_SCRIPT_FILE: &str = "spawn.sh";
 
 /// How loud one compaction's notice is. Each level fires once, on the compaction that reaches
 /// it, so the owner is told once per level and never on every compaction after.
@@ -227,6 +238,14 @@ pub(crate) fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), Lau
 pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), LaunchError> {
     write_with_mode(path, bytes, RECORDS_FILE_MODE)
 }
+
+/// Writes a records file the owner alone may read and run.
+pub(crate) fn write_owner_script(path: &Path, bytes: &[u8]) -> Result<(), LaunchError> {
+    write_with_mode(path, bytes, RECORDS_SCRIPT_MODE)
+}
+
+/// The mode of the spawn script in the records.
+const RECORDS_SCRIPT_MODE: u32 = 0o700;
 
 /// Writes a file in the home.
 pub(crate) fn write_file(path: &Path, bytes: &[u8]) -> Result<(), LaunchError> {
