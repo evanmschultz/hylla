@@ -4,12 +4,11 @@
 > here; "this file" below means the constitution. Read this before running the gate or any
 > Cargo command.
 
-> **Until release:** the two local checkpoints in “LAND THROUGH A PULL REQUEST” replace hosted
-> test execution. Other sections describe the declared workflow jobs and tier ownership, not
-> proof that disabled workflows run. The recipe remains light; `ci-job changed` runs the selected
-> CI jobs locally. [GitHub CI cut to almost nothing until release; tests run on this Mac](hylla://card/ci-practically-nothing-2026-11-06)
-> governs this temporary mode. [Release step](hylla://card/release-turn-github-ci-back-on) restores
-> hosted execution and required checks.
+> **No GitHub automation runs.** Workflows, composite actions, Dependabot configuration and the
+> upstream-advisory configuration are removed. The canonical recipe below and the distinct
+> `ci-job changed` receipt remain required merge proof. Neither is a hosted check.
+> Lost hosted, security and advisory duties remain owed; their replacement must be built and
+> proven. [Release step](hylla://card/release-turn-github-ci-back-on) tracks the hosted rebuild.
 
 ## Check commands
 
@@ -18,9 +17,9 @@ cargo xtask ci      # the local aggregate gate. Its steps and their order are `c
                     #   xtask/src/main.rs — read them there, never from a list here.
                     #   The last step is the size REPORT, which never fails (DL-401).
                     #   Coverage floor (70%) is NOT hard — degrades to a REPORTED SKIP when
-                    #   cargo-llvm-cov is absent (`coverage()` in xtask/src/main.rs). Nightly
-                    #   .github/workflows/coverage.yml IS blocking where it runs. This is the
-                    #   before-a-release run: the §2.1 push recipe never runs coverage (DL-591).
+                    #   cargo-llvm-cov is absent (`coverage()` in xtask/src/main.rs).
+                    #   This is the before-a-release run: the §2.1 push recipe never runs
+                    #   coverage (DL-591). Scheduled coverage is owed, not running.
 # EVERY cargo build lands under the declared scratch root. `.claude/hooks/cargo_target_guard.py`
 # REFUSES a Bash call that INVOKES cargo or a `cargo-<sub>` binary unless a target-dir override
 # (CARGO_TARGET_DIR, `--target-dir`, `--config build.target-dir`) or the cargo config cargo reads
@@ -38,17 +37,13 @@ cargo nextest run -p <crate>     # focused tests
 target dir — they write no artefacts, and the guard lets them through. Machine-specific paths live in `.hylla/MACHINE.md`
 (untracked), never here.
 
-## Python for the dev tooling (DL-533)
+## Remaining hooks and local tooling
 
-- The hooks under `.claude/hooks/` and `.githooks/` are Python. Its version is pinned exactly.
-- **CI and locally: `3.14.10`.** CI installs it with `actions/setup-python`; the WHY is in
-  `.github/workflows/ci.yml`'s header. Locally, `python3 --version` must print `Python 3.14.10`.
-- **Enforced:** `PYTHON` in `xtask/src/ci_job.rs` is the one pin. `cargo xtask ci-job lint` and
-  `cargo xtask doctor` refuse another interpreter, and a test fails when ci.yml installs a
-  different version.
-- **Where the suites run (DL-533 item 5):** the hook suites (`.claude/hooks`, `.githooks`) run in
-  `ci-job lint`, so hosted CI and the recipe's `lint` tier both run them.
-- Moving the pin follows §2's rule: the newest stable older than 72h, in CI and here together.
+- Old Python process helpers are gone. Do not invoke `.claude/tools/` helpers.
+- Hook removal requires scoped developer approval. Automation deletion does not prove that
+  a session's hook wiring changed. Check the active configuration before relying on a guard.
+- Read the current hook bytes and settings before relying on a hook. Local check ownership comes
+  from `xtask/src/ci_job.rs` and the recipe, not a removed workflow or setup action.
 
 ## Mutation testing (DL-581, DL-587) — never a gate
 
@@ -57,7 +52,7 @@ target dir — they write no artefacts, and the guard lets them through. Machine
   fault by hand in its own lane, to watch a guard fire, then remove it and show the restored code.
   A checker never repairs code.
 - **Neither tool is a gate.** No gate, `cargo xtask ci` or push step runs them, and a low score
-  never fails anything. They run on demand and nightly.
+  never fails anything. They run on demand. Scheduled mutation runs remain owed.
 - **Every finding is a claim.** A surviving mutant may be a weak test, or an equivalent mutant
   (a change no test can see, such as dropping a fast path). An agent checks which before writing a
   test or changing code, and says which in its report.
@@ -70,7 +65,7 @@ target dir — they write no artefacts, and the guard lets them through. Machine
   - `pnpm mutate:changed`: only the `app/src` files changed against `main` (committed since the
     merge base, plus uncommitted and untracked). `HYLLA_MUTATE_BASE=<ref>` sets another base;
     extra arguments go to `stryker run`, e.g. `pnpm mutate:changed -- --concurrency 2`.
-  - `pnpm mutate`: every source file. Hours; for the nightly run, not a lane.
+  - `pnpm mutate`: every source file. Use a separate full run, not a lane's changed-code check.
 - **It mutates IN PLACE.** Specs read files beside `app/` by relative path, which a copied sandbox
   breaks. Stryker keeps the originals in `app/.stryker/tmp/backup-*` and restores them when it
   ends. So: **no other agent edits the checkout while it runs**, and after a killed run, check
@@ -150,21 +145,17 @@ cd app/src-tauri && git status --short && CARGO_TARGET_DIR=<scratch root>/hylla-
   browser tier, because that tier's server sits on storage.
 - A docs-only change runs no test tier. A front-end-only change runs no cargo tests (DL-431 item 3).
 
-**ONE MAP, A LIGHT LOCAL GATE, THE HEAVY TIERS ON THE PULL REQUEST (DL-675, DL-676).**
+**ONE MAP, TWO LOCAL CHECKPOINTS.**
 
-- The local gate and hosted CI select their work from ONE map, `xtask/src/gate_map.rs`. Hosted
-  CI's `changes` job asks it with `cargo xtask gate-plan --github-output`. There is no second map.
-- The local gate is light: format, clippy and the unit tests of the changed crates, the changed
-  area's front-end unit tests, and the typecheck. Run it before anything goes remote.
-- The heavy tiers that a hosted job runs are skipped locally, each named "on the pull request's CI"
-  with the job that runs it: `tauri-test` and `mobile-test` (`tauri-suites`), `foundation`
-  (`test`), and `e2e` (`e2e`: on a pull request the Playwright project `webkit-1280x800` plus the
-  warm-entry setup controls, on Linux; the whole browser matrix runs every other night
-  in `e2e-full`, DL-716 item 3, DL-741). Coverage runs weekly.
-- `real-app` is heavy too, but it drives the macOS desktop app, which no hosted Linux job can run.
-  It stays in the local gate and says so, because a check no gate runs is not one.
-- To run a heavy tier locally on demand: `GATE_HEAVY=tauri-test,foundation` (or `all`) before the
-  recipe. `GATE_RESULT: PASS` stays the only pass.
+- Both commands select work from `xtask/src/gate_map.rs`. There is no second map.
+- The recipe runs format, clippy, reached Rust and front-end unit tests, typecheck and real-app.
+  Run it before anything goes remote.
+- The recipe's default plan can defer `tauri-test`, `mobile-test`, `foundation` and `e2e` to the
+  distinct local `ci-job changed` checkpoint. A skip naming pull-request CI is stale wording,
+  not evidence that a hosted job will run.
+- `real-app` stays in the recipe because it drives the macOS desktop app.
+- To include deferred tiers in the recipe: `GATE_HEAVY=tauri-test,foundation` (or `all`).
+  `GATE_RESULT: PASS` stays its only pass; it never replaces the changed-job receipt.
 - **A tree a passing gate already tested is not tested again (DL-676 item 4).** A passing run
   records the tiers it ran against HEAD's tree, in `<git common dir>/hylla-gate-stamps/<tree>.json`
   (`xtask/src/gate_stamp.rs`), so every worktree reads the same records. A later run on the SAME
@@ -187,16 +178,13 @@ vitest and Playwright each run with their own default. A caller sets none either
   re-run").
 - Every flake becomes a card at once and is fixed: made fast and deterministic. Never raise a
   timeout to hide it.
-- The pull request's CI runs one browser project, `webkit-1280x800`, in the hosted `e2e` job
-  (DL-676 item 3, DL-716 item 3), when the map selects the e2e tier. Chromium, the other WebKit
-  sizes and the quiet-board and stale-list runs are the whole matrix, in `e2e-full.yml`: every
-  other night (DL-741), on dispatch, and before a release publishes. **Until release, a batch runs only the browser specs the
-  gate map links to its changed paths; a change to shared code links to every spec (DL-732 item 3).**
-  A red night is a card at once (DL-732 item 4). **At release and after it, every pull request runs
-  the full set (DL-732 item 6).**
-  In hosted CI, a test that passes only on Playwright's CI retry fails the job and is named "flaky"
-  (`--fail-on-flaky-tests`, `E2E_FAIL_ON_FLAKY` in `xtask/src/ci_job.rs`); it is never green.
-  A change the map cannot place runs everything.
+- Local `ci-job e2e` uses `webkit-1280x800`; `ci-job e2e-full` runs the full matrix.
+  **Until release, a batch runs only the browser specs the gate map links to its changed paths;
+  shared code links to every spec (DL-732 item 3).** Unknown paths run everything.
+  Full browser and accessibility coverage remains required at release (DL-732).
+  Scheduled full-matrix execution and failure reporting are owed, not running.
+  A retry-only pass fails when the local producer sets `--fail-on-flaky-tests`
+  (`E2E_FAIL_ON_FLAKY` in `xtask/src/ci_job.rs`); it is not a clean first pass.
 - **The recipe does the re-run itself** for `vitest-app`, `vitest-mobile`, `e2e` and the real-app
   tier, through `cargo xtask gate-flakes` (`xtask/src/gate_flakes.rs`):
   - The failed tests come from the tool's own reports, never from console text: Playwright's
@@ -223,7 +211,7 @@ vitest and Playwright each run with their own default. A caller sets none either
   - **A Playwright re-run declares `E2E_PROTOCOL_CAPTURE=1`**, so a re-run that fails
     keeps its browser protocol capture beside its trace (`app/tests/e2e/README.md`). The first
     run declares nothing: the capture costs every test wall time, and a normal gate tier stays
-    off. The nightly `e2e-full.yml` declares it on its `Checks` step.
+    off. No hosted full-matrix run supplies this capture.
   - **Load is logged.** Every recipe step prints `gate-load: <step>: start|end: load1 … load5 …`,
     read by `cargo xtask gate-flakes load`. Each flake records the load at its first failure
     (sampled every 5 s through the first run) and at the start of each re-run, in the ledger, the
@@ -267,8 +255,8 @@ vitest and Playwright each run with their own default. A caller sets none either
 - Whether the recipe narrows a lane's e2e to its mapped specs (DL-602 item 1) is state: read
   `xtask/src/gate_map.rs` and the recipe below. Until it does, whoever runs the gate narrows by hand
   and names it in the result.
-- Every mapped e2e gate runs the warm-entry controls and expiry configs, locally and in hosted
-  CI. They run whole, with no browser-project, spec-path or shard filter. The expiry check waits
+- Every mapped local e2e gate runs the warm-entry controls and expiry configs.
+  They run whole, with no browser-project, spec-path or shard filter. The expiry check waits
   for the real **30-second** setup deadline; this cost is required, not an optional slow check.
 
 **THE MAP IS `cargo xtask gate-plan` (`xtask/src/gate_map.rs`).** The recipe below asks it once
@@ -290,10 +278,10 @@ and runs only what it selects.
   inherit it, and their dependents. Any other root `Cargo.toml` change (`[profile]`,
   `[workspace.lints]`, members, `[patch]`, `[workspace.package]`), `rust-toolchain.toml`, or a lock
   that cannot be compared selects everything, and says why. `owned-pins`, `lint` (cargo-deny bans)
-  and hosted `deps-security` still run on any lock change.
+  and local `deps-security` are still selected on any lock change.
 - **Unknown runs everything:** a path no rule names, `xtask/` and `.github/` run every tier.
 - **It says why:** each changed path, what it selected, every tier as RUN or SKIP with a reason,
-  and which hosted jobs a pull request with this change runs.
+  and which jobs the distinct local checkpoint selects.
 - **Guards that read every tracked file** (`lint`, the phone suite's team-id search) run for any
   change that is not prose. A change to this file runs `gate-tests`: xtask's tests read and run the
   recipe below. xtask's own suite (`gate-tests`) runs for any change that
@@ -303,9 +291,9 @@ and runs only what it selects.
   (`-E 'package(=a) | package(=b)'`). `doctests` take `-p` for the reached libraries.
   The app's vitest takes `vitest related` when only app code and tests changed.
 - **Coverage never runs on a push (DL-591 item 2):** it reruns every Rust test instrumented, so the
-  push gate would run them twice. The plan always names it SKIP, "weekly on GitHub and before a
-  release". It runs in `.github/workflows/coverage.yml` weekly (DL-716), and in `cargo xtask ci`, the
-  before-a-release run. `the_push_gate_runs_the_rust_tests_once` holds the map to this.
+  push gate would run them twice. It runs in `cargo xtask ci`, the before-a-release run.
+  Any plan reason saying "weekly on GitHub" is stale; scheduled coverage remains owed.
+  `the_push_gate_runs_the_rust_tests_once` holds the map to the no-repeat rule.
 - **A front-end-only change still runs real-app and e2e (DL-591 item 3).** DL-591 item 3 also
   asks that such a change compile no Rust, by running both tiers on the base's shared prebuilt
   binaries. **The recipe does not do that today.** The tooling that built and served those shared
@@ -327,7 +315,7 @@ and runs only what it selects.
   reader. `the_recipe_asks_the_map_about_exactly_its_tiers` holds this recipe to the map's tiers.
 - **What it cannot see:** a read built from a path the scan cannot resolve, and a front-end test's
   `fs` read, which `vitest related` does not follow. The rules route the ones in the tree today.
-`cargo xtask ci-job changed` runs, locally, the hosted jobs the same map selects.
+`cargo xtask ci-job changed` runs the local jobs the same map selects.
 
 **A lane runs this same recipe** in its own checkout, on its own build dirs:
 `GATE_NAME=hylla-gate-lane-<job> GATE_BASE=main`. `cargo xtask gate-plan --base main` alone
@@ -348,15 +336,16 @@ committed tree against `origin/main`: this recipe until `GATE_RESULT: PASS`, the
 **Only after both checkpoints pass, the orchestrator opens the pull request by hand**, with git
 and `gh`:
 - Check both records first. Missing, stale or narrow proof means no push and no `gh` call.
-- Push a batch branch, open one pull request, and wait for GitHub's required checks on its exact
-  head SHA.
+- Push a batch branch and open one pull request at the exact proven head SHA.
+  No hosted checks run; an empty checks list is not proof. If branch protection still requires a
+  deleted check, stop and report the blocker; never bypass it.
 - Merge with `gh pr merge --merge --match-head-commit <sha>`, never `--auto` or `--admin`.
 - Confirm the pull request is MERGED with no auto-merge left on, and that the remote holds the
   head, before main moves locally.
 - Nothing pushes main directly.
 
-Temporary authority: [GitHub CI cut to almost nothing until release; tests run on this Mac](hylla://card/ci-practically-nothing-2026-11-06).
-Restore workflows and required checks at [release step](hylla://card/release-turn-github-ci-back-on).
+Hosted automation must be rebuilt and proven before it can supply merge evidence.
+The owed rebuild is tracked at [release step](hylla://card/release-turn-github-ci-back-on).
 
 **AFTER A FIX:** refresh both exact-head local checkpoints. Until release, a gate-run chain or
 an old e2e waiver cannot replace either receipt. Reusable tier stamps still apply only to their
@@ -367,10 +356,9 @@ map serves both commands. The recipe keeps its existing `gate-plan --record` con
 reuse. `ci-job changed --base origin/main` executes the selected job set, including foundation,
 native Tauri suites and mapped browser tests when reached. It publishes its separate receipt
 only after every selected job actually passes; console PASS text alone is not evidence.
-GitHub runs only the dependency guard on pull requests. Weekly local security, advisory and
-coverage duties and restoration of hosted workflows belong to
-[release step](hylla://card/release-turn-github-ci-back-on). This temporary rule follows
-[GitHub CI cut to almost nothing until release; tests run on this Mac](hylla://card/ci-practically-nothing-2026-11-06).
+GitHub runs no dependency guard or other check. Scheduled security, advisory and coverage duties
+remain owed, as does the hosted rebuild at
+[release step](hylla://card/release-turn-github-ci-back-on).
 A lock change still selects only the crates whose resolved dependencies changed.
 
 Run the recipe on a quiet tree: no agent building and no other Cargo process.
@@ -454,8 +442,8 @@ step() { echo "=== $1 ==="; local s=$1; shift; "$GATE_XTASK" gate-flakes load "$
 # THE DL-440 MAP decides every tier below (`cargo xtask gate-plan`, §2.1 above). It prints each
 # changed path, what it selects, and every tier as RUN or SKIP with the reason. A plan that fails
 # or stops short fails the gate before anything runs.
-# The heavy tiers a hosted job runs are left to the pull request's CI and named as skipped;
-# GATE_HEAVY=<tier,...|all> runs them here as well (DL-676 items 2-3). A tier a passing gate already
+# Deferred heavy tiers run in the distinct local ci-job changed checkpoint;
+# GATE_HEAVY=<tier,...|all> runs them here as well. A tier a passing gate already
 # ran on this exact clean tree is skipped and names its stamp (DL-676 item 4); GATE_NO_STAMPS=1 runs
 # it anyway.
 GATE_PLAN="$(env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask gate-plan --shell ${GATE_BASE:+--base "$GATE_BASE"} ${GATE_HEAVY:+--heavy "$GATE_HEAVY"} ${GATE_NO_STAMPS:+--no-stamps})" || { echo "GATE_RESULT: FAIL (no plan)"; exit 1; }
@@ -478,10 +466,9 @@ runs() {
 # an unparseable tag, a `rev`/branch pin, or an empty owned set are all UNKNOWN, and unknown is not
 # a pass.
 runs owned-pins && step owned-pins env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask owned-pins
-# Hosted CI's lint job through its own entry point, minus its whole-workspace clippy: fmt,
-# env-guard, test-doubles-guard, exact pins, the hook suites, and the only tier that runs
-# cargo-deny's duplicate-version bans, so a lockfile that quietly gains a second generation of a
-# crate fails here and not first on GitHub. Hosted CI's lint keeps the workspace clippy.
+# Local lint through its own entry point, minus whole-workspace clippy: fmt,
+# env-guard, test-doubles-guard, exact pins and dependency hygiene. Read ci_job.rs for its
+# current steps. Duplicate-version bans must still fail locally; no hosted check catches them.
 runs lint && step lint env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask ci-job lint-no-clippy
 # clippy, discovery and the partitions build the whole workspace with every feature, one
 # configuration, so only what the change touched compiles. The partitions then run only the
@@ -504,14 +491,14 @@ runs gate-tests && step gate-tests env CARGO_TARGET_DIR="$GATE_TARGET" cargo nex
 # misused from outside the crate never executes in the partitions above. Doctests
 # compile as EXTERNAL crates, which is exactly why they are the right instrument
 # for a seam lock and exactly why they are invisible here without this step.
-# The rustdoc check rides the same scope, under the flags hosted CI's lint job uses
+# The rustdoc check rides the same scope, under the flags the local lint job uses
 # (`RUSTDOC_FLAGS` in xtask/src/ci_job.rs): every intra-doc link resolves, private ones included.
 # It reuses the check builds the clippy tier left in GATE_TARGET and writes only its `doc` dir.
 if runs doctests; then
   step doctests env CARGO_TARGET_DIR="$GATE_TARGET" cargo test --doc "${GATE_DOC_SCOPE[@]}"
   step rustdoc env CARGO_TARGET_DIR="$GATE_TARGET" RUSTDOCFLAGS="-D warnings --document-private-items -A rustdoc::private_intra_doc_links" cargo doc --locked --all-features --no-deps "${GATE_DOC_SCOPE[@]}"
 fi
-# The plan always skips coverage (DL-591): `cargo xtask ci` and the weekly workflow run it.
+# The plan always skips coverage (DL-591): `cargo xtask ci` runs it; the schedule is owed.
 runs coverage && step coverage env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask coverage
 runs size && step size env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask size
 runs feature-checks && step feature-checks env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask feature-checks
@@ -520,7 +507,7 @@ runs feature-checks && step feature-checks env CARGO_TARGET_DIR="$GATE_TARGET" c
 # passes, or an unlisted one that fails, is red. Needs the declared language servers on PATH.
 runs foundation && step foundation env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask foundation
 
-# `frontend-static` through the SAME entry point hosted CI calls: tsc over src and e2e, biome lint
+# `frontend-static` through its local entry point: tsc over src and e2e, biome lint
 # and format, and `licence lists current`. The vitest steps run each project's binary as
 # `ci-job frontend-unit` does, narrowed by the plan to `vitest related` where it can be, through
 # `gate-flakes`, which reads vitest's JSON report and re-runs only a timeout. All need
@@ -731,58 +718,26 @@ ordering exists to prevent.
 and why startup REFUSES without `models.embed_content`. Hylla ships no default embedding route (first
 rule), so the devserver cannot start undeclared and no compiled fallback may be added to make it.
 
-**⚠ HOSTED CI AND THIS GATE OVERLAP BUT NEITHER CONTAINS THE OTHER, SO A GREEN CI CONFIRMS ONLY WHAT IT RUNS.** Re-derived
-from `.github/workflows/{ci,coverage,security,dependency-guard,upstream-advisories,scheduled-failure}.yml` and `xtask/src/ci_job.rs`. **Every hosted job but `dependency-guard` and `scheduled-failure` keeps only
-runner setup plus ONE call to `cargo xtask ci-job <job>`**; the checks live in that entry point, and
-`ci-job lint` fails on drift between the YAML and the entry points (`xtask/src/workflow_drift.rs`).
-`ci.yml` runs on pull requests and on dispatch, never on a push. Its `changes` job asks the gate
-map (`cargo xtask gate-plan --github-output`), and `lint`, `test`, `frontend-static`,
-`frontend-unit`, `e2e` (Linux) and `tauri-suites` (macOS) each run unless the map said `false`. A
-selector that fails runs them all. The `test` job runs only the map's packages
-(`XTASK_CI_TEST_PACKAGES`), the whole workspace when everything is selected. Hosted, it runs as
-`TEST_SHARDS` shards (`XTASK_CI_TEST_SHARD`): each builds the whole workspace and runs its
-`--partition hash:<i>/<n>` of the tests, so each test runs on exactly one shard, and shard 1 also
-runs the foundation ratchet. Unset, `ci-job test` runs everything unsharded. `e2e` runs the
-Playwright project `webkit-1280x800` against the real devserver, seeded as the local tier seeds
-it (DL-716 item 3). `e2e-full.yml` runs the whole matrix of every config, split across shard jobs
-(`XTASK_CI_E2E_SHARD`): every other night (DL-741), on dispatch, and called by `release.yml`, whose every other job
-needs it, so nothing publishes past a red matrix.
-`ci-result` needs every job and fails on any failure or cancellation, a failed `changes` included:
-it is the one required check a skipped job cannot block (DL-676 item 6). `cache-warm.yml` is all a
-merge into `main` runs: one build of the test job's artifacts and of xtask, no test, so a pull
-request restores a warm main-scoped cache (DL-676 item 7); `cargo xtask ci-job lint` holds its
-cache key equal to that of every job restoring it (ci.yml's test, changes and e2e, and e2e-full). rust-cache's key hashes the lockfiles, manifests,
-toolchain and CARGO*/RUST* env, never a workflow file, so every rust-cache step under the warm's
-shared key carries `prefix-key: v0-rust-${{ hashFiles('.github/workflows/cache-warm.yml') }}`: a
-change to the warm workflow then starts a new key on both sides (DL-716). `ci-job lint` refuses a
-step under that shared key, in any workflow, without exactly that prefix. rust-cache also hashes the
-rustc of every toolchain in the rustup home, so each of those jobs installs the pin into its own
-home, `RUSTUP_HOME: /home/runner/.rustup-pinned` at job level, and the image's own `stable` never
-moves the key; `ci-job lint` refuses a job without it or a step that moves it. The warm builds the
-foundation ratchet's `-p hylla-foundation --all-features` as well, whose features differ from the
-workspace build's. The steps of `ci-job cache-warm` in `xtask/src/ci_job.rs` are not in the key. `security.yml` has its own `changes` job on the
-same map: `deps-security` runs on a pull request only when a path can change what it reads
-(`PATH_JOBS` in `xtask/src/gate_map.rs`: any `Cargo.toml`, `Cargo.lock`, `package.json`,
-`pnpm-lock.yaml` or `pnpm-workspace.yaml`, `osv-scanner.toml`, `deny.toml`, `.github/`, or a path
-the map cannot place), and daily whatever changed. It stays a required check: a job its `if:`
-skips reports success (GitHub docs, "Troubleshooting required status checks"). No workflow a pull
-request or the merge queue runs (`pull_request`, `pull_request_target`, `merge_group`) carries a
-workflow-level `paths:` or `paths-ignore:` filter, which would leave a required check pending;
-`ci-job lint` refuses one there. `cache-warm.yml` runs on every merge into `main`, weekly and on
-dispatch, with no path filter either: its first step looks up the cache key, and it builds only on
-a miss, so a merge that leaves the key's inputs alone builds nothing (DL-716 item 1); `ci-job lint`
-holds the lookup to the saving step's key and every later step to the miss. `coverage.yml` runs
-`coverage` weekly and on dispatch, blocking where it runs. `upstream-advisories.yml` runs
-`upstream-advisories` weekly and on dispatch: the repositories in `.github/upstream-advisories.toml`
-against our lockfiles, for advisories no database holds.
-- **A failed scheduled run reaches the maintainer through `scheduled-failure.yml`**: it opens or
-  comments on a `scheduled-failure` issue assigned to him. It runs no repository code, so it owes no
-  entry point, and its token may write issues and nothing else (`WRITE_WORKFLOWS` in
-  `xtask/src/action_pins.rs`). `ci-job lint` refuses a workflow with a `schedule:` that its watch
-  list does not name.
-- `.github/dependabot.yml` is a weekly staleness signal, never a merge path; why is in its header.
-**What each job runs is `steps()` in `xtask/src/ci_job.rs` — read it there, never from a list here.**
-What the code cannot say for itself:
+## Local check ownership and owed automation
+
+**No hosted check runs.** Read `steps()` in `xtask/src/ci_job.rs` for the local job bodies.
+Workflow YAML, action-pin validation, workflow drift checks, hosted cache keys and hosted shard
+matrices are not merge evidence. The local producers are being rewired; a reference to deleted
+configuration is a tooling defect, not permission to drop a local check or call it passed.
+
+The following duties lost their hosted implementation and remain owed:
+- Pull-request checks and their result roll-up, including dependency authorization.
+- Scheduled dependency-security scans, coverage and full browser runs.
+- Upstream-repository advisory review and dependency-staleness signals.
+- Scheduled-failure delivery to the maintainer.
+- Release automation and its full-matrix prerequisite.
+- Hosted build-cache warming, if retained by the rebuild.
+
+A local security job is not a replacement schedule. A local maintainer run is not independent
+pull-request dependency authorization. Rebuild these duties explicitly; no deletion proves them
+complete. Local checks remain required as selected by the map and the two-checkpoint rule.
+
+Local properties that need care:
 - `lint` runs cargo-shear and cargo-deny bans over all three Cargo graphs: an unused or a
   duplicated dependency fails it (DL-401 item 2). `cargo xtask ci` runs the same pair as
   `unused-deps` and `duplicate-deps`. cargo-shear is pinned `=1.14.0` (DL-418) and installed with
@@ -790,45 +745,27 @@ What the code cannot say for itself:
 - **A recorded WHY for a cargo-shear finding is cargo-shear's own metadata, never a comment:**
   the name in `[package.metadata.cargo-shear] ignored` (a file pattern in `ignored-paths`), and its
   reason in the same table's `reasons`, keyed by that name. A missing reason fails the gate.
-- `tauri-suites`: a PR runs it when the map reaches either Tauri crate.
+- `tauri-suites`: the distinct local checkpoint selects it when the map reaches either Tauri crate.
 - `frontend-static`: its binaries run from `app/node_modules/.bin`, **never through a `pnpm` script,
   because the script indirection has masked an exit status and this job's whole value is that a
-  non-zero status reaches the workflow conclusion.** The `src` project is there because nothing else
+  non-zero status reaches the local verdict.** The `src` project is there because nothing else
   reaches it: `test:e2e` checks only the e2e project, so a `src` module no spec imports is
   type-checked by no other step (DL-335).
 - `frontend-unit`: each vitest project runs independently, so a red project cannot hide the other's
-  verdict. Hosted, it runs as `FRONTEND_UNIT_SHARDS` shards (`XTASK_CI_FRONTEND_UNIT_SHARD`): each
-  runs its slice of app's spec files, and shard 1 also runs mobile's vitest.
-  Unset, `ci-job frontend-unit` runs everything unsharded.
-- `deps-security`: each scanner runs independently. No step of the §2.1 recipe runs it, so an open
-  advisory is caught by hosted CI: on a pull request that changes what it reads, and daily. The
-  answer is the dependency bump, never demoting the tier. A merge into `main` does not re-run it;
-  the daily run does.
-- `e2e-full`: `tsc -p tsconfig.e2e.json`, then `playwright test -c playwright.config.ts` and `-c
-  playwright.quiet.config.ts` and `-c playwright.stale.config.ts`, each run regardless of the
-  others' results, from `app/node_modules/.bin`
-  as `pnpm test:e2e` would run them. Nothing narrows the matrix: every Chromium and WebKit
-  project, the settled-summary ledger spec included. `ci-job lint` holds it to `pnpm test:e2e`.
-- `e2e` (the pull request's): the same type-check, then only `playwright test -c
-  playwright.config.ts --project=webkit-1280x800` (`E2E_PR_PROJECT`). An exact name, never a
-  wildcard: Playwright refuses an exact name no project carries, while a wildcard runs whatever
-  names match it, so a rename changes what runs with no error. `ci-job lint` holds the name to a
-  WebKit project of
-  `app/playwright.config.ts`.
-- `e2e-full` is split into `E2E_FULL_SHARDS` hosted jobs, because the whole matrix on one 2-core
-  runner does not fit in the 90-minute job limit. Each shard runs its part of every config
-  (`--shard=<i>/<n>`, from `XTASK_CI_E2E_SHARD`); together they run every test. `e2e` is one
-  shard (`E2E_SHARDS`): a total of one passes no `--shard`, so Playwright's "No tests found" stays
-  armed. `ci-result` needs `e2e`. `ci-job lint` holds each matrix and each shard's total to its
-  constant.
-- Without the variable, `ci-job e2e` runs the pull request's one project and `ci-job e2e-full`
-  the whole matrix, unsharded; `GATE_HEAVY=e2e` runs what `pnpm test:e2e` runs, the whole matrix,
-  through `gate-flakes e2e`.
-- `dependency-guard` (`dependency-guard.yml`, pull requests only): the one job that does NOT call
-  its entry point, because it must never run code from the branch it judges. Its inline script is
-  held to `xtask/src/dependency_guard.rs` by `ci-job lint` and by tests that run the script.
-  Locally it runs by name only and always passes: a local run stands as the maintainer.
-**The same entry points run locally:** `cargo xtask ci-job <job>` · `all` (every per-push job) ·
+  verdict. With no shard variable, `ci-job frontend-unit` runs everything unsharded.
+- `deps-security`: each scanner runs independently. No step of the §2.1 recipe runs it; the
+  distinct `ci-job changed` checkpoint must run it when selected. Scheduled scans remain owed.
+  An open advisory needs a dependency fix or a ruled, dated ignore, never a demoted tier.
+- `e2e-full`: the e2e type-check, then the main, quiet-board and stale-list Playwright configs,
+  each run regardless of the others' results, from `app/node_modules/.bin`.
+  With no shard or narrowing override it runs every Chromium and WebKit project.
+- `e2e`: the same type-check, then the exact `webkit-1280x800` project (`E2E_PR_PROJECT`).
+  Check `app/playwright.config.ts` and `xtask/src/ci_job.rs` together before changing its name.
+- `GATE_HEAVY=e2e` runs what `pnpm test:e2e` runs through `gate-flakes e2e`.
+  Shard variables are not valid merge proof, even if a diagnostic run accepts them.
+- Dependency authorization has no hosted implementation now. A local maintainer verdict does
+  not prove independent authorization of a pull request.
+**Local entry points:** `cargo xtask ci-job <job>` · `all` (every registered per-push job) ·
 `changed [--base <rev>]` (only the jobs the gate map selects) · `list`. The verdict is the
 `CI_JOB_RESULT` token; missing prerequisites refuse before anything runs, and a macOS job on another
 host is a NAMED SKIP.
@@ -836,18 +773,14 @@ host is a NAMED SKIP.
 the batch branch with `--no-verify` after both local checkpoints pass (DL-436 item 2); main is
 reached only by merging that pull request. Whether the hook is still
 in the tree is state: read `.githooks/` and `xtask/src/`.
-Process records live on the board, not in the tree, so CI has no records tier; do not add one.
-**HOSTED CI DOES NOT RUN doctests, `owned-pins`, `xtask size`, the real-app files tier
-(`real_app_files`), and coverage runs only nightly.** A `compile_fail` seam lock, the size report and every contract the real desktop
-app holds remain invisible to it. **Never treat a green CI as evidence for any of them — the local `GATE_RESULT: PASS`
-is the only thing that covers them.**
-**HOSTED CI REQUIRES PDFIUM WHERE THE WORKSPACE SUITE RUNS.** `ci.yml`'s `test` job and
-`coverage.yml` use `.github/actions/pdfium`: the release the code names, its Linux asset for the
-runner's architecture, pinned by URL and sha256 and checked before extraction. It exports
-`PDFIUM_TEST_LIB_DIR` and `PDFIUM_TEST_REQUIRED`, so a real-pdfium test there runs or fails, never
-skips. No other job sets them, so a real-pdfium test reached from any other job still skips green.
+Process records live on the board, not in the tree; do not add a records tier.
+**Local proof must cover doctests, `owned-pins`, size and the real-app tier when selected.**
+No hosted result covers them. Coverage remains in `cargo xtask ci`, outside the push recipe.
+**PDFIUM MUST BE REQUIRED WHERE REAL-PDFIUM TESTS SUPPLY PROOF.** The recipe exports
+`PDFIUM_TEST_LIB_DIR` and `PDFIUM_TEST_REQUIRED`; missing setup must not become a green skip.
+The deleted composite action supplies nothing. Check the distinct local job's environment too.
 **NOTHING ON THE PUSH PATH RUNS `doc-counts` OR `doc-foundation`.** Only `cargo xtask ci` runs them;
-the §2.1 recipe and hosted CI do not. They guard `HYLLA.md`, `SPEC.md`, the plan and
+the §2.1 recipe does not. They guard `HYLLA.md`, `SPEC.md`, the plan and
 `docs/constitution/crates.md` — after changing one, run `cargo xtask doc-counts` and
 `cargo xtask doc-foundation` by name.
 **AND THE LINT TIER IS WEAKER THAN ITS NAME IN TWO SEPARATE WAYS, BOTH MEASURED.**
@@ -882,7 +815,7 @@ setting belongs to the shell that owns the pipeline, and there the outer shell o
 
 **A reported SKIP is not a false pass — but it is not a pass either; name every skipped tier.** Then:
 affected non-Rust gates; orchestrator commits; brings the board up to date; then pushes (standing-authorized, §6; `--no-verify` until MVP, DL-436)
-and pins CI to the exact SHA. The
+and binds both local proofs to the exact SHA. The
 ORCHESTRATOR may `git add -N` untracked files before diff review — **subagents never stage** (§6).
 
 Sandbox note: loopback-bind tests fail under sandbox solely because local port binding is denied —

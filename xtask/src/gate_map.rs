@@ -307,18 +307,18 @@ pub const RULES: &[Rule] = &[
     },
     Rule {
         pat: Pat::Under(".claude/hooks/"),
-        effects: &[T(Tier::Lint)],
-        why: "hook guards, whose suites the lint tier runs",
+        effects: &[T(Tier::Lint), T(Tier::GateTests)],
+        why: "contributor hooks reach the native gate's configuration checks",
     },
     Rule {
         pat: Pat::Under(".githooks/"),
-        effects: &[T(Tier::Lint)],
-        why: "git hook guards, whose suites the lint tier runs",
+        effects: &[T(Tier::Lint), T(Tier::GateTests)],
+        why: "git hooks reach the native gate's checks",
     },
     Rule {
         pat: Pat::Under(".claude/"),
-        effects: &[T(Tier::Lint)],
-        why: "Claude Code settings the hook suites may read",
+        effects: &[T(Tier::Lint), T(Tier::GateTests)],
+        why: "contributor configuration reaches the native gate's checks",
     },
     // `licence lists current` (frontend-static) reads both Tauri graphs through cargo metadata.
     Rule {
@@ -980,11 +980,6 @@ pub fn mapped_jobs() -> Vec<&'static str> {
 /// The hosted jobs the map does not select, each with when it runs instead.
 pub const NOT_MAPPED: &[(&str, &str)] = &[
     ("coverage", "weekly and on dispatch (DL-591 item 2, DL-716)"),
-    (
-        "dependency-guard",
-        "every pull request: it judges the dependency change itself",
-    ),
-    ("upstream-advisories", "weekly and on dispatch"),
     (
         "cache-warm",
         "every merge into main, weekly, and on dispatch, building the test artifacts only when \
@@ -2516,19 +2511,22 @@ mod tests {
         );
     }
 
-    /// The hook suites run in lint, so a hooks-only or settings-only change runs lint and no
-    /// Rust test.
+    /// Contributor configuration reaches the gate checks, not product test suites.
     #[test]
-    fn a_hook_change_runs_lint_and_no_rust_test() {
+    fn contributor_configuration_runs_lint_and_native_gate_tests() {
         let pkgs = real();
         for f in [
             ".claude/hooks/cargo_target_guard.py",
             ".claude/settings.json",
+            ".githooks/pre-commit",
         ] {
             let p = of(&pkgs, &[f]);
             assert!(p.everything.is_none(), "{f}: {:?}", p.everything);
             let runs = run_set(&p);
-            assert!(runs.contains("lint"), "{f}: {runs:?}");
+            assert!(
+                runs.contains("lint") && runs.contains("gate-tests"),
+                "{f}: {runs:?}"
+            );
             assert!(
                 !runs.contains("tests") && !runs.contains("vitest-app"),
                 "{f}: {runs:?}"
@@ -3484,9 +3482,6 @@ mod tests {
         for j in &mapped {
             let job = ci_job::job(j).unwrap();
             assert!(job.per_push, "{j} is selected per change but not per push");
-        }
-        for (j, _) in HOSTED {
-            assert_eq!(ci_job::job(j).unwrap().workflow, ci_job::CI_WORKFLOW, "{j}");
         }
         for t in Tier::ALL {
             let hosted = HOSTED.iter().filter(|(_, ts)| ts.contains(&t)).count();

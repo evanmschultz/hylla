@@ -77,7 +77,8 @@ cargo nextest run --manifest-path app/src-tauri/Cargo.toml \
 
 `pnpm -C app test:real-app` does steps 2-4 for you once
 `HYLLA_REALAPP_DATA_DIR` is set, plus two build dirs under the declared scratch
-root (`python3 -B .claude/tools/reap.py root`): `HYLLA_REALAPP_TARGET` for the
+root declared by `CASCADE_SCRATCH_ROOT` and its `.hylla-scratch-root` marker:
+`HYLLA_REALAPP_TARGET` for the
 wdio binary and `CARGO_TARGET_DIR` for the tests. It refuses to start without
 either, since cargo's default would build inside the checkout.
 
@@ -156,7 +157,8 @@ any of them. The §2.1 gate recipe runs all three as `real-app-files`
 `png.test.ts` checks the screenshot reader `type-look.test.ts` measures with.
 It needs no app, so the app's own vitest run (`vitest-app`) runs it.
 
-By hand, on a lane app: `lanes.py app <job> --wdio`, then
+For a manual run, use a fresh owned WebDriver app and test home. Launch the app
+in the background with `open -g`, and use its declared WebDriver port:
 
 ```
 HYLLA_REALAPP_WEBDRIVER=http://127.0.0.1:<port> \

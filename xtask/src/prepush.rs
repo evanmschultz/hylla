@@ -402,11 +402,11 @@ pub fn with_clean_checkout<T>(
     result
 }
 
-/// The checkout's own `ci-job changed --with-act`: the pushed commit judges itself, building into
+/// The checkout's own local checks judge the pushed commit, building into
 /// `target` (and, through `with_sibling_target`, its `-tauri`/`-mobile` siblings).
 fn checkout_cargo(checkout: &Path, target: &Path, base: Option<&str>) -> Command {
     let mut c = Command::new("cargo");
-    c.args(["xtask", "ci-job", "changed", "--with-act"])
+    c.args(["xtask", "ci-job", "changed"])
         .current_dir(checkout)
         .env("CARGO_TARGET_DIR", target);
     if let Some(b) = base {
@@ -418,8 +418,8 @@ fn checkout_cargo(checkout: &Path, target: &Path, base: Option<&str>) -> Command
     c
 }
 
-/// Setup the hosted jobs do in YAML, then the checkout's own `ci-job changed --with-act`.
-/// Returns the tiers that could not be provisioned, so the final verdict can name them.
+/// Install the frontend dependencies before the checkout's own local checks.
+/// A failed prerequisite or selected check fails the push.
 fn check_checkout(checkout: &Path, target: &Path, base: Option<&str>) -> Result<Vec<String>> {
     // Every vitest project, not only app/: `frontend-unit` runs mobile/'s suite too.
     for project in crate::ci_job::VITEST_PROJECTS {
@@ -441,13 +441,13 @@ fn check_checkout(checkout: &Path, target: &Path, base: Option<&str>) -> Result<
             );
         }
     }
-    let c = checkout_cargo(checkout, target, base);
-    let (status, scan) = crate::act::run_scanning(c)
+    let status = checkout_cargo(checkout, target, base)
+        .status()
         .with_context(|| format!("failed to spawn cargo in {}", checkout.display()))?;
     if !status.success() {
         bail!("ci-job changed on the clean checkout exited with {status}");
     }
-    Ok(scan.into_not_covered())
+    Ok(Vec::new())
 }
 
 pub fn run(root: &Path) -> Result<()> {
@@ -506,9 +506,10 @@ fn run_input_at(root: &Path, input: &str, scratch: impl FnOnce() -> Result<PathB
             println!("PRE_PUSH_RESULT: PASS");
         } else {
             println!(
-                "PRE_PUSH_RESULT: PASS (NOT COVERED locally, hosted CI still judges them: {})",
+                "PRE_PUSH_RESULT: FAIL (NOT COVERED: {})",
                 not_covered.join(", ")
             );
+            bail!("pre-push checks did not cover {}", not_covered.join(", "));
         }
         Ok(())
     } else {

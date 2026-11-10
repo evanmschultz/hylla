@@ -205,6 +205,22 @@ describe("sim-run.sh takes its runtime and device type from simctl's runtime lis
     expect(out.stderr).not.toContain("install reached");
   });
 
+  it("selects runtime versions numerically, not lexically", () => {
+    const runtimes = JSON.parse(RUNTIMES);
+    runtimes.runtimes[0].version = "27.10";
+    const out = run(booted(UNTESTED), [], {}, JSON.stringify(runtimes));
+    expect(out.stderr).toContain("install reached");
+    expect(out.stderr).not.toMatch(REFUSED);
+  });
+
+  it("refuses an explicitly selected unavailable runtime before install", () => {
+    const unavailable = "com.apple.CoreSimulator.SimRuntime.iOS-28-0";
+    const out = run(booted(unavailable), [], { SIM_RUNTIME: unavailable });
+    expect(out.status).toBe(3);
+    expect(out.stderr).toContain("runtime bundle missing");
+    expect(out.stderr).not.toContain("install reached");
+  });
+
   it("refuses when no iOS runtime is available, rather than falling back to a fixed one", () => {
     const out = run(booted(DECLARED), [], {}, JSON.stringify({ runtimes: [] }));
     expect(out.status).toBe(3);
