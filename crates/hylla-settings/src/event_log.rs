@@ -114,8 +114,9 @@ impl SettingsDb {
     /// truncation probe are inlined here with the same no-silent-cap semantics.
     /// What is NOT re-invented: the budget — the statement rides
     /// [`query_rows_with_lock_retry`], the same executor that helper uses,
-    /// because a rival's EXCLUSIVE lock refuses this READ with the busy/locked
-    /// family too, and a lock that clears must reach a caller as an exhausted
+    /// because the locks that still refuse a READ in WAL (see
+    /// [`query_rows_with_lock_retry`]) answer with the busy/locked family too,
+    /// and a lock that clears must reach a caller as an exhausted
     /// budget rather than as [`SettingsError::Backend`], which the devserver leg
     /// answers as a 500. (The tauri command flattens both variants to a `String`
     /// and `hylla-workflow` answers no status at all, so neither distinguishes
@@ -275,7 +276,7 @@ mod tests {
     use crate::retry::LOCK_RETRY_MAX_ATTEMPTS;
     use crate::retry::contention::{
         hold_exclusive_lock_forever, hold_write_lock_forever, open_contending_pair,
-        release_write_lock,
+        open_rollback_journal_pair, release_write_lock,
     };
 
     /// Both [`SettingsDb::events_after`] arms: the limit probe makes them
@@ -344,7 +345,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn events_after_returns_its_page_once_a_real_lock_clears_inside_the_budget() {
         for limit in LIMITS {
-            let (_dir, holder, contender) = open_contending_pair().await;
+            let (_dir, holder, contender) = open_rollback_journal_pair().await;
             seed_two(&holder).await;
             hold_exclusive_lock_forever(&holder).await;
 
@@ -398,7 +399,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn events_after_exhausts_the_shared_cap_under_a_held_exclusive_lock() {
         for limit in LIMITS {
-            let (_dir, holder, contender) = open_contending_pair().await;
+            let (_dir, holder, contender) = open_rollback_journal_pair().await;
             seed_two(&holder).await;
             hold_exclusive_lock_forever(&holder).await;
 

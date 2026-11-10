@@ -560,6 +560,17 @@ pub enum SettingsError {
         observed: i64,
     },
 
+    /// `PRAGMA journal_mode=WAL` answered another mode. Without WAL a settings
+    /// commit holds every reader until it ends, so a board read on any surface
+    /// would stall behind a write; the open refuses rather than run that way.
+    #[error(
+        "PRAGMA journal_mode=WAL answered {observed:?}; settings.db cannot keep reads from waiting on writes"
+    )]
+    WriteAheadLogUnavailable {
+        /// The journal mode the connection reported instead.
+        observed: String,
+    },
+
     /// `routes_set` was handed an `agent_type` that is empty or is not identical
     /// to its [`str::trim`]ed form. The key IS the lookup identity, so a padded
     /// declaration mints a second row nobody can resolve by the name they wrote
@@ -891,6 +902,7 @@ impl SettingsError {
             | Self::UnreadableDeclaration { .. }
             | Self::SecureDeleteUnavailable { .. }
             | Self::ForeignKeysUnavailable { .. }
+            | Self::WriteAheadLogUnavailable { .. }
             | Self::ProfileInUse { .. }
             // A CONFLICT with another writer, not a value the caller got wrong.
             | Self::ConceptAnalogyPolicyChanged { .. }
