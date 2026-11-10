@@ -1513,6 +1513,14 @@ impl SqliteStorage {
         self.conn.read_timing()
     }
 
+    /// Cumulative writer gate, blocking-pool queue and operation elapsed time.
+    /// A rising queue time shows a write's closure began on the blocking pool;
+    /// a rising operation time shows it ended, whoever still waits for it.
+    #[must_use]
+    pub fn write_timing(&self) -> hylla_sqlite::OperationTimingSnapshot {
+        self.conn.write_timing()
+    }
+
     /// Cumulative reader high-water aggregate statement dispatches, including
     /// nested head reads and retries. Excludes write-side checks and token probes.
     /// Clones share counts; independent opens do not. Saturates at `u64::MAX`.

@@ -104,6 +104,8 @@ pub struct Skill {
     pub title: String,
     /// The skill listing's description: when to load it.
     pub trigger: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disable_model_invocation: bool,
     pub index: String,
     /// Constitution ids and skill names this skill relies on.
     #[serde(default)]
@@ -404,13 +406,11 @@ fn role_md(doc: &Document, role: &str) -> Option<String> {
 }
 
 fn skill_md(s: &Skill) -> String {
-    let mut out = format!(
-        "---\nname: {}\ndescription: {}\n---\n\n# {}\n\n{}\n",
-        s.name,
-        s.trigger,
-        s.title,
-        s.index.trim()
-    );
+    let mut out = format!("---\nname: {}\ndescription: {}\n", s.name, s.trigger);
+    if s.disable_model_invocation {
+        out.push_str("disable-model-invocation: true\n");
+    }
+    out.push_str(&format!("---\n\n# {}\n\n{}\n", s.title, s.index.trim()));
     if !s.requires.is_empty() {
         out.push_str(&format!("\nRequires: {}.\n", s.requires.join(", ")));
     }
@@ -1226,6 +1226,7 @@ mod tests {
                 name: "build".into(),
                 title: "B".into(),
                 trigger: "Use it.".into(),
+                disable_model_invocation: false,
                 index: "I".into(),
                 requires: vec!["shared".into()],
                 rules: vec![rule("b-a")],
@@ -1280,6 +1281,36 @@ mod tests {
                 "accepted changed {field}"
             );
         }
+    }
+
+    #[test]
+    fn absent_and_false_invocation_flags_preserve_serialized_bytes_and_digest() {
+        let legacy = r#"{"name":"build","title":"B","trigger":"Use it.","index":"I","requires":["shared"],"rules":[{"id":"b-a","title":"T b-a","body":"B b-a","source":"DL-1"}]}"#;
+        let absent: Skill = serde_json::from_str(legacy).unwrap();
+        assert!(!absent.disable_model_invocation);
+        assert_eq!(serde_json::to_string(&absent).unwrap(), legacy);
+        let explicit = legacy.replacen(
+            "\"index\":",
+            "\"disable_model_invocation\":false,\"index\":",
+            1,
+        );
+        let explicit: Skill = serde_json::from_str(&explicit).unwrap();
+        assert_eq!(serde_json::to_string(&explicit).unwrap(), legacy);
+        let mut d = doc();
+        let digest = d.digest.clone();
+        d.skills[0] = absent;
+        assert_eq!(content_digest(&d).unwrap(), digest);
+        d.skills[0] = explicit;
+        assert_eq!(content_digest(&d).unwrap(), digest);
+        assert_eq!(
+            skill_md(&d.skills[0]),
+            "---\nname: build\ndescription: Use it.\n---\n\n# B\n\nI\n\nRequires: shared.\n\n## T b-a (rule b-a)\n\nB b-a\n\nSource: DL-1\n"
+        );
+        d.skills[0].disable_model_invocation = true;
+        assert_ne!(content_digest(&d).unwrap(), digest);
+        assert!(skill_md(&d.skills[0]).starts_with(
+            "---\nname: build\ndescription: Use it.\ndisable-model-invocation: true\n---\n"
+        ));
     }
 
     #[test]
