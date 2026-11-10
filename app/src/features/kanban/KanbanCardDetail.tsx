@@ -4322,7 +4322,7 @@ export function KanbanCardDetail({
           if (wasHidden) head.show();
           else head.hide();
         }}
-        className={`block min-h-11 w-full cursor-pointer select-text rounded-md py-2 text-left outline-none focus-visible:outline-2 focus-visible:outline-ring ${
+        className={`block min-h-11 w-full cursor-pointer select-text rounded-md py-2 text-left outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring ${
           head.hidden ? "truncate" : "break-words"
         }`}
       >
