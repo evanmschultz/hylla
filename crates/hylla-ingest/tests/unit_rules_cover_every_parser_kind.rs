@@ -34,11 +34,6 @@ fn sample_for(lang: Lang) -> &'static str {
         Lang::JavaScript => "sample.js",
         Lang::Python => "sample.py",
         Lang::Rust => "sample_rust.rs",
-        Lang::Java => "sample.java",
-        Lang::C => "sample.c",
-        Lang::Cpp => "sample.cpp",
-        Lang::CSharp => "sample.cs",
-        Lang::Ruby => "sample.rb",
         Lang::Json => "sample.json",
         Lang::Html => "sample.html",
         Lang::Css => "sample.css",
@@ -80,11 +75,6 @@ fn emitted_spellings(root: &Utf8Path, sample: &str) -> BTreeSet<String> {
     out
 }
 
-/// Languages bage parses that the shipped declaration leaves out on purpose:
-/// they are outside the MVP language set, so ingest refuses their code as
-/// undeclared. Shipping even part of one would let its code ingest.
-const NOT_SHIPPED: [Lang; 5] = [Lang::C, Lang::Cpp, Lang::CSharp, Lang::Java, Lang::Ruby];
-
 fn shipped_by_language() -> BTreeMap<String, hylla_model::UnitRules> {
     hylla_settings::shipped_unit_rules()
         .expect("shipped seed parses")
@@ -116,13 +106,6 @@ fn shipped_seed_declares_every_kind_the_parser_emits() {
     let mut undeclared: Vec<String> = Vec::new();
     for lang in Lang::ALL {
         let language = lang.name();
-        if NOT_SHIPPED.contains(&lang) {
-            assert!(
-                !shipped.contains_key(language),
-                "{language} is outside the shipped language set, yet the seed declares it"
-            );
-            continue;
-        }
         let Some(rules) = shipped.get(language) else {
             undeclared.push(format!("{language}: no declaration at all"));
             continue;
@@ -147,7 +130,7 @@ fn shipped_seed_declares_every_kind_the_parser_emits() {
 fn every_sample_emits_kinds_the_lookup_actually_classifies() {
     let root = fixture_root();
     let shipped = shipped_by_language();
-    for lang in Lang::ALL.into_iter().filter(|l| !NOT_SHIPPED.contains(l)) {
+    for lang in Lang::ALL {
         let rules = shipped.get(lang.name()).expect("declared");
         let spellings = emitted_spellings(&root, sample_for(lang));
         assert!(

@@ -1154,7 +1154,7 @@ fn assert_distinct_ids(decls: &[Node]) {
 /// An unchanged block keeps the slug it was recorded under, and that slug is
 /// not the one its CURRENT name would mint first. A new sibling whose name
 /// dedupes onto that held slug must step past it rather than collide: v1 has
-/// `struct foo` (slug `foo`) and `int foo()` (slug `foo-2`); v2 drops the
+/// `struct foo` (slug `foo`) and `fn foo()` (slug `foo-2`); v2 drops the
 /// struct, keeps the function byte for byte, and adds `enum foo`.
 #[tokio::test]
 async fn builder_code_new_block_never_takes_a_slug_an_unchanged_sibling_holds() {
@@ -1162,27 +1162,25 @@ async fn builder_code_new_block_never_takes_a_slug_an_unchanged_sibling_holds() 
     let artifact = ArtifactRef::new("github.com/me/held-slug", "main").unwrap();
     let dir = TempDir::new().unwrap();
 
-    let v1 = write_named(
+    let v1 = write_fixture(
         &dir,
-        "x.c",
-        "struct foo {\n  int a;\n};\n\nint foo(void) {\n  return 1;\n}\n",
+        "struct foo {\n    a: i32,\n}\n\nfn foo() -> i32 {\n    1\n}\n",
     );
     let decls_v1 = build_and_apply(&storage, &artifact, 1, &v1).await;
-    let fn_id_v1 = id_of(&decls_v1, "code.function_definition", "foo");
+    let fn_id_v1 = id_of(&decls_v1, "code.function_item", "foo");
 
-    let v2 = write_named(
+    let v2 = write_fixture(
         &dir,
-        "x.c",
-        "int foo(void) {\n  return 1;\n}\n\nenum foo {\n  FOO_A\n};\n",
+        "fn foo() -> i32 {\n    1\n}\n\nenum foo {\n    A,\n}\n",
     );
     let decls_v2 = build_and_apply(&storage, &artifact, 2, &v2).await;
     assert_distinct_ids(&decls_v2);
     assert_eq!(
-        id_of(&decls_v2, "code.function_definition", "foo"),
+        id_of(&decls_v2, "code.function_item", "foo"),
         fn_id_v1,
         "the unchanged function keeps its recorded id"
     );
-    assert_ne!(id_of(&decls_v2, "code.enum_specifier", "foo"), fn_id_v1);
+    assert_ne!(id_of(&decls_v2, "code.enum_item", "foo"), fn_id_v1);
 }
 
 /// The same hazard reached through a rename: a renamed block keeps its OLD
@@ -1242,66 +1240,58 @@ async fn builder_code_fresh_block_steps_past_a_slug_a_rename_claims_in_the_same_
 
 /// A name holding `/` or `%` never splits its id: below its parent, every decl
 /// id is exactly ONE segment, and that segment unescapes to the node's name
-/// (plus any dedup suffix). Real names from C++ and TypeScript.
+/// (plus any dedup suffix). Real names TypeScript allows.
 #[tokio::test]
 async fn builder_code_a_slash_inside_a_name_stays_inside_one_id_segment() {
     let artifact = ArtifactRef::new("github.com/me/slash-names", "main").unwrap();
     let dir = TempDir::new().unwrap();
-    let cpp = write_named(
-        &dir,
-        "frac.cpp",
-        "struct Frac {\n  int n;\n  Frac operator/(Frac b) const { return b; }\n  \
-         Frac &operator/=(Frac b) { return *this; }\n  int operator%(int m) const { return n % m; }\n};\n\n\
-         template <int N> struct Box { int v = N; };\n\ntemplate <> struct Box<4 / 2> { int v = 7; };\n",
-    );
     let ts = write_named(
         &dir,
         "shapes.ts",
         "export class Box {\n  ['a/b'](): number {\n    return 1;\n  }\n  '/'(): number {\n    return 2;\n  }\n  \
-         '//'(): number {\n    return 3;\n  }\n  'x%2Fy'(): number {\n    return 4;\n  }\n}\n\n\
+         '//'(): number {\n    return 3;\n  }\n  'x%2Fy'(): number {\n    return 4;\n  }\n  \
+         'a/b/c'(): number {\n    return 5;\n  }\n  '/='(): number {\n    return 6;\n  }\n}\n\n\
          declare module \"pkg/sub\" {\n  export function helper(): void;\n}\n",
     );
 
     let mut named_with_slash = 0;
-    for path in [&cpp, &ts] {
-        let storage = store().await;
-        let parsed = FileParser::new().parse_file(path).unwrap();
-        let out = CodeBuilder::new(&base(&storage, &artifact).await)
-            .build_file(&artifact, Snapshot::new(1), &parsed)
-            .await
-            .unwrap_or_else(|e| panic!("{path}: {e}"));
-        let names: std::collections::HashMap<&NodeId, &str> = out
-            .nodes
-            .iter()
-            .map(|n| (&n.core.id, n.core.name.as_str()))
-            .collect();
-        for edge in out.edges.iter().filter(|e| e.label() == "contains") {
-            let name = names[&edge.to];
-            if edge.to.as_str().contains("#interstitial") {
-                continue;
-            }
-            let below = edge
-                .to
-                .as_str()
-                .strip_prefix(&format!("{}/", edge.from))
-                .unwrap_or_else(|| panic!("{} is not below {}", edge.to, edge.from));
-            assert!(
-                !below.contains('/'),
-                "{name:?} split its id into several segments: {below:?}"
-            );
-            let decoded = hylla_model::unescape_name_segment(below)
-                .unwrap_or_else(|| panic!("{below:?} is not a well-formed escaped segment"));
-            assert_eq!(
-                hylla_model::escape_name_segment(&decoded),
-                below,
-                "escaping is reversible"
-            );
-            assert!(
-                decoded == name || decoded.starts_with(&format!("{name}-")),
-                "segment {below:?} decodes to {decoded:?}, not the name {name:?}"
-            );
-            named_with_slash += usize::from(name.contains('/'));
+    let storage = store().await;
+    let parsed = FileParser::new().parse_file(&ts).unwrap();
+    let out = CodeBuilder::new(&base(&storage, &artifact).await)
+        .build_file(&artifact, Snapshot::new(1), &parsed)
+        .await
+        .unwrap_or_else(|e| panic!("{ts}: {e}"));
+    let names: std::collections::HashMap<&NodeId, &str> = out
+        .nodes
+        .iter()
+        .map(|n| (&n.core.id, n.core.name.as_str()))
+        .collect();
+    for edge in out.edges.iter().filter(|e| e.label() == "contains") {
+        let name = names[&edge.to];
+        if edge.to.as_str().contains("#interstitial") {
+            continue;
         }
+        let below = edge
+            .to
+            .as_str()
+            .strip_prefix(&format!("{}/", edge.from))
+            .unwrap_or_else(|| panic!("{} is not below {}", edge.to, edge.from));
+        assert!(
+            !below.contains('/'),
+            "{name:?} split its id into several segments: {below:?}"
+        );
+        let decoded = hylla_model::unescape_name_segment(below)
+            .unwrap_or_else(|| panic!("{below:?} is not a well-formed escaped segment"));
+        assert_eq!(
+            hylla_model::escape_name_segment(&decoded),
+            below,
+            "escaping is reversible"
+        );
+        assert!(
+            decoded == name || decoded.starts_with(&format!("{name}-")),
+            "segment {below:?} decodes to {decoded:?}, not the name {name:?}"
+        );
+        named_with_slash += usize::from(name.contains('/'));
     }
     assert!(
         named_with_slash >= 5,
