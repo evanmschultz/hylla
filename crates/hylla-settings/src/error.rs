@@ -145,6 +145,41 @@ impl From<rusqlite::Error> for SettingsError {
 /// Everything a `settings.db` repo call can fail with.
 #[derive(Debug, Error)]
 pub enum SettingsError {
+    /// A direct route key or model-tier reference is not canonical.
+    #[error("invalid direct route declaration: {reason}")]
+    InvalidDirectRoute {
+        /// Which rule refused the declaration.
+        reason: String,
+    },
+    /// A project scope cannot address exactly one normalized project.
+    #[error("invalid direct route scope: {reason}")]
+    InvalidDirectRouteScope {
+        /// Which scope rule refused the declaration.
+        reason: String,
+    },
+    /// A provider declaration cannot be stored or selected.
+    #[error("direct route provider {provider_id:?} is invalid: {source}")]
+    InvalidProviderDeclaration {
+        /// The provider key the declaration names.
+        provider_id: String,
+        /// The shared provider validator's typed refusal.
+        #[source]
+        source: Box<hylla_config::ConfigError>,
+    },
+    /// No binding exists at any applicable scope.
+    #[error("no direct route is declared for task {task:?}")]
+    MissingDirectRoute {
+        /// The unresolved task key.
+        task: String,
+    },
+    /// The selected model/provider declaration does not resolve.
+    #[error("direct route model tier {algo_id:?} does not resolve: {source}")]
+    DirectRouteDeclaration {
+        /// The selected model-tier key.
+        algo_id: String,
+        /// The canonical resolver's typed refusal.
+        source: Box<hylla_config::ConfigError>,
+    },
     /// The explicit data root refused the operation before SQLite ran.
     #[error("root admission refused: {0}")]
     Admission(#[from] hylla_sqlite::admission::AdmissionError),
@@ -901,8 +936,13 @@ impl SettingsError {
             | Self::InvalidBoardSearch { .. }
             | Self::InvalidCommandDefinition { .. }
             | Self::InvalidCommandPolicy { .. }
-            | Self::InvalidBoardDeclaration { .. } => true,
+            | Self::InvalidBoardDeclaration { .. }
+            | Self::InvalidDirectRoute { .. }
+            | Self::InvalidDirectRouteScope { .. }
+            | Self::InvalidProviderDeclaration { .. } => true,
             Self::LagomAssetInUse { .. }
+            | Self::MissingDirectRoute { .. }
+            | Self::DirectRouteDeclaration { .. }
             | Self::UnknownBoardDeclaration { .. }
             | Self::BoardDeclarationInUse { .. }
             | Self::PromptNotFound { .. }

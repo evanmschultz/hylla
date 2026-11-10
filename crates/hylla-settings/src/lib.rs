@@ -57,6 +57,7 @@ pub use command_def::{
 mod composite;
 mod concept_analogy;
 mod db;
+mod direct_routes;
 mod enrich_claim;
 mod enrich_kinds;
 mod error;
@@ -151,6 +152,10 @@ pub use command::{
     CommandTerminalOutcome,
 };
 pub use composite::{COMPOSITE_SEED_SET, CompositeRow, CompositeSeedReport};
+pub use direct_routes::{
+    DIRECT_ROUTE_GLOBAL_PREFIX, DIRECT_ROUTE_PROJECT_PREFIX, DirectRouteBinding, DirectRouteScope,
+    direct_route_model,
+};
 pub use enrich_claim::{
     ClaimCaller, ENRICHMENT_CLAIM_POLICY_KEY, EnrichmentClaim, EnrichmentClaimPolicy,
     InvalidClaimCaller, shipped_enrichment_claim_policy,

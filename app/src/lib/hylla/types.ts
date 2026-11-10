@@ -672,6 +672,8 @@ export interface ProviderSetting {
    * JSON object is a loud backend refusal.
    */
   response_format?: string;
+  /** Declared extra request-body fields as JSON object TEXT. */
+  request_extra?: string;
 }
 
 /**
