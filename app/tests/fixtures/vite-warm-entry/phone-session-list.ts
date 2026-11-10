@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import path from "node:path";
-import { chromium } from "@playwright/test";
 import { createServer } from "vite";
 import { freePort } from "../../e2e/phone-vite";
 import { withinBound } from "../../owned-process";
@@ -63,38 +62,23 @@ window.__TAURI_INTERNALS__.invoke = async function(cmd, ...args) {
       },
     ],
   });
-  const originalConnect = chromium.connect;
-  const connect = originalConnect.bind(chromium);
-  // Keep the real context alive until its launch listing settles, not a sleep.
-  chromium.connect = (async (...args: Parameters<typeof chromium.connect>) => {
-    const browser = await connect(...args);
-    const newContext = browser.newContext.bind(browser);
-    browser.newContext = async (options) => {
-      const context = await newContext(options);
-      const close = context.close.bind(context);
-      context.close = async (options) => {
-        try {
-          await withinBound(listed, 3_000, "launch terminal list");
-        } finally {
-          await close(options);
-        }
-      };
-      return context;
-    };
-    return browser;
-  }) as typeof chromium.connect;
   const owner = new ViteWarmupOwner();
   let failure: unknown;
   try {
     await withinBound(vite.listen(), 5_000, "phone control Vite listen");
-    await owner.warm(`http://127.0.0.1:${port}`, "phone-desktop");
+    // The listing is part of the entry's readiness, so it is awaited while the page is open.
+    await owner.warm(
+      `http://127.0.0.1:${port}`,
+      "phone-desktop",
+      undefined,
+      () => withinBound(listed, 3_000, "launch terminal list"),
+    );
     if (observationError !== undefined) throw observationError;
     assert(observed, "the real launch requested the desktop terminal list");
     assert.deepEqual(answer, [], "warmup supplies a valid empty terminal list");
   } catch (error) {
     failure = error;
   } finally {
-    chromium.connect = originalConnect;
     const cleanup = await Promise.allSettled([
       owner.close(),
       withinBound(vite.close(), 5_000, "phone control Vite close"),
