@@ -39,6 +39,8 @@ const LOCAL_COMMANDS = new Set([
   "link_repin",
   "link_send",
   "link_close",
+  // Sent to the desktop, it would ride the very socket it exists to end.
+  "link_abandon",
   "link_forget",
   "link_status",
   "link_device_public_key",
