@@ -631,6 +631,10 @@ pub(crate) enum CardToolError {
         #[source]
         source: Box<hylla_work::QueueHolesError>,
     },
+    /// An archive purge the caller declared badly, or one not yet reviewed:
+    /// nothing was deleted, and the words say what to fix.
+    #[error("`{tool}` refused: {reason}")]
+    PurgeRefused { tool: &'static str, reason: String },
 }
 
 /// The writer a board call names, refused when it is the person: every MCP
@@ -1186,6 +1190,7 @@ impl CardToolError {
                 hylla_work::QueueHolesError::CursorInvalid => "cursor-invalid",
                 hylla_work::QueueHolesError::Work(_) => "work-graph-failed",
             },
+            Self::PurgeRefused { .. } => "purge-refused",
         }
     }
 
@@ -7916,9 +7921,7 @@ impl HyllaServer {
         self.refuse_pinned(TOOL)?;
         self.board_caller(TOOL)?;
         let work = self.work_for(TOOL)?;
-        let purge_id = work
-            .id_for(WorkNodeKind::Card, "archive-purge")
-            .map_err(|source| CardToolError::refused_or_work(TOOL, source))?;
+        let refuse = |reason: String| CardToolError::PurgeRefused { tool: TOOL, reason };
         let settings = self
             .settings
             .as_ref()
@@ -7929,15 +7932,7 @@ impl HyllaServer {
             .private();
         let policy = hylla_work::ArchivePurgePolicy::new(params.keep_authors, params.keep_keys)
             .and_then(|policy| policy.with_commenters(params.keep_commenters))
-            .map_err(|error| {
-                CardToolError::refused_or_work(
-                    TOOL,
-                    WorkError::Corrupt {
-                        id: purge_id.clone(),
-                        reason: error.to_string(),
-                    },
-                )
-            })?;
+            .map_err(|error| refuse(error.to_string()))?;
         let declaration = settings
             .archive_purge_declaration()
             .await
@@ -7945,14 +7940,7 @@ impl HyllaServer {
                 CardToolError::settings(TOOL, "reading the archive purge declaration", source)
             })?
             .ok_or_else(|| {
-                CardToolError::refused_or_work(
-                    TOOL,
-                    WorkError::Corrupt {
-                        id: purge_id.clone(),
-                        reason: "missing board.archive_purge declaration; nothing was deleted"
-                            .into(),
-                    },
-                )
+                refuse("missing board.archive_purge declaration; nothing was deleted".into())
             })?;
         let policy = policy
             .with_declaration(declaration)
@@ -7978,22 +7966,18 @@ impl HyllaServer {
             });
         }
         if params.expected_selection.as_deref() != Some(plan.selection_hash.as_str()) {
-            return Err(CardToolError::refused_or_work(TOOL, WorkError::Corrupt {
-                id: purge_id.clone(),
-                reason: "reviewed selection is missing or changed; run dry-run again; nothing was deleted".into(),
-            }));
+            return Err(refuse(
+                "reviewed selection is missing or changed; run dry-run again; nothing was deleted"
+                    .into(),
+            ));
         }
         let settings = self
             .settings
             .as_ref()
             .ok_or(CardToolError::SettingsNotConfigured { tool: TOOL })?;
         if !std::path::Path::new(&params.project).is_absolute() {
-            return Err(CardToolError::refused_or_work(
-                TOOL,
-                WorkError::Corrupt {
-                    id: purge_id.clone(),
-                    reason: "cleanup project must be absolute; nothing was deleted".into(),
-                },
+            return Err(refuse(
+                "cleanup project must be absolute; nothing was deleted".into(),
             ));
         }
         hylla_work::new_file::declared_attachment_folders(settings, &params.project)

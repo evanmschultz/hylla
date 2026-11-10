@@ -279,20 +279,21 @@ fn register_bell<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
     let preference_app = app.clone();
     table.add("hylla_notice_read_sync_get", move |_: Args, _| {
         let app = preference_app.clone();
-        async move {
-            answer(crate::notices::hylla_notice_read_sync_get(managed(&app)?).await)
-        }
+        async move { answer(crate::notices::hylla_notice_read_sync_get(managed(&app)?).await) }
     });
     let preference_app = app.clone();
     table.add("hylla_notice_read_sync_set", move |args: Args, _| {
         let app = preference_app.clone();
         async move {
             let preference = arg("hylla_notice_read_sync_set", "preference", &args)?;
-            answer(crate::notices::notice_read_sync_set_told(
-                &app,
-                managed(&app)?.settings(),
-                &preference,
-            ).await)
+            answer(
+                crate::notices::notice_read_sync_set_told(
+                    &app,
+                    managed(&app)?.settings(),
+                    &preference,
+                )
+                .await,
+            )
         }
     });
     let list_app = app.clone();
@@ -532,7 +533,10 @@ mod tests {
     fn the_phone_can_read_and_change_the_read_sync_preference() {
         let arms = registered();
         for command in ["hylla_notice_read_sync_get", "hylla_notice_read_sync_set"] {
-            assert!(arms.contains(command), "missing phone preference arm: {command}");
+            assert!(
+                arms.contains(command),
+                "missing phone preference arm: {command}"
+            );
         }
     }
 
@@ -1990,32 +1994,63 @@ mod tests {
             assert!(r.is_err(), "an unknown card is refused: {r:?}");
             pairs.push(("hylla_card_comment", r, d));
 
-        let original_read_sync = st().settings().notice_read_sync().await.expect("preference");
-        let r = p.call("hylla_notice_read_sync_get", json!({})).await;
-        let d = seen(crate::notices::hylla_notice_read_sync_get(st()).await);
-        pairs.push(("hylla_notice_read_sync_get", r, d));
-        for sync in [false, true] {
-            let r = p.call("hylla_notice_read_sync_set", json!({"preference": {"sync": sync}})).await;
-            let d = seen(crate::notices::notice_read_sync_set_told(
-                &handle,
-                st().settings(),
-                &hylla_settings::NoticeReadSync { sync },
-            ).await);
-            assert!(r.is_ok(), "phone preference write: {r:?}");
-            pairs.push(("hylla_notice_read_sync_set", r, d));
-            assert_eq!(st().settings().notice_read_sync().await.expect("saved"),
-                Some(hylla_settings::NoticeReadSync { sync }));
-            assert_eq!(p.call("hylla_notice_read_sync_get", json!({})).await,
-                Ok(json!({"preference": {"sync": sync}})));
-        }
-        for preference in [json!({}), json!({"sync": "false"}), json!({"sync": false, "extra": true})] {
-            assert!(p.call("hylla_notice_read_sync_set", json!({"preference": preference})).await.is_err());
-            assert_eq!(st().settings().notice_read_sync().await.expect("unchanged"),
-                Some(hylla_settings::NoticeReadSync { sync: true }));
-        }
-        if let Some(preference) = original_read_sync {
-            st().settings().notice_read_sync_set(&preference).await.expect("restore");
-        }
+            let original_read_sync = st()
+                .settings()
+                .notice_read_sync()
+                .await
+                .expect("preference");
+            let r = p.call("hylla_notice_read_sync_get", json!({})).await;
+            let d = seen(crate::notices::hylla_notice_read_sync_get(st()).await);
+            pairs.push(("hylla_notice_read_sync_get", r, d));
+            for sync in [false, true] {
+                let r = p
+                    .call(
+                        "hylla_notice_read_sync_set",
+                        json!({"preference": {"sync": sync}}),
+                    )
+                    .await;
+                let d = seen(
+                    crate::notices::notice_read_sync_set_told(
+                        &handle,
+                        st().settings(),
+                        &hylla_settings::NoticeReadSync { sync },
+                    )
+                    .await,
+                );
+                assert!(r.is_ok(), "phone preference write: {r:?}");
+                pairs.push(("hylla_notice_read_sync_set", r, d));
+                assert_eq!(
+                    st().settings().notice_read_sync().await.expect("saved"),
+                    Some(hylla_settings::NoticeReadSync { sync })
+                );
+                assert_eq!(
+                    p.call("hylla_notice_read_sync_get", json!({})).await,
+                    Ok(json!({"preference": {"sync": sync}}))
+                );
+            }
+            for preference in [
+                json!({}),
+                json!({"sync": "false"}),
+                json!({"sync": false, "extra": true}),
+            ] {
+                assert!(p
+                    .call(
+                        "hylla_notice_read_sync_set",
+                        json!({"preference": preference})
+                    )
+                    .await
+                    .is_err());
+                assert_eq!(
+                    st().settings().notice_read_sync().await.expect("unchanged"),
+                    Some(hylla_settings::NoticeReadSync { sync: true })
+                );
+            }
+            if let Some(preference) = original_read_sync {
+                st().settings()
+                    .notice_read_sync_set(&preference)
+                    .await
+                    .expect("restore");
+            }
 
             // The bell: each side keeps its own notice, and both read one list.
             let notice = |id: &str| {
