@@ -497,7 +497,7 @@ pub async fn run(env: &common::HostEnv, args: BoardArgs) -> anyhow::Result<Board
 async fn run_on(env: &common::HostEnv, s: &Stores, args: BoardArgs) -> anyhow::Result<BoardReport> {
     let board = Board::new(&s.work, &s.settings);
     match args.action {
-        BoardAction::Search(search) => run_search(env, &s, search).await,
+        BoardAction::Search(search) => run_search(env, s, search).await,
         BoardAction::Columns => {
             let columns = s.settings.vocab_column_list(None).await?.items;
             let tag_json = |list: Vec<hylla_settings::BoardTagDecl>| {

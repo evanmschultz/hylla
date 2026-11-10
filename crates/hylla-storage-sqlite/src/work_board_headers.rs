@@ -148,14 +148,28 @@ pub(crate) fn ensure_run_schema(conn: &Connection) -> Result<(), SqliteError> {
             for side in sides {
                 let name = format!("work_run_selection_{table}_{event}_{side}");
                 let changed = run_selection_changed_sql(table, event, side);
-                conn.execute_batch(&format!(
-                    "DROP TRIGGER IF EXISTS {name};
-                     CREATE TRIGGER {name} BEFORE {event} ON {table}
+                // SQLite stores the CREATE text as written, without the
+                // terminating semicolon, so the compare is exact.
+                let trigger_sql = format!(
+                    "CREATE TRIGGER {name} BEFORE {event} ON {table}
                      WHEN ({changed})
                      BEGIN INSERT INTO work_run_revision(scope_kind,artifact_id,branch,revision)
                      VALUES({side}.scope_kind,{side}.artifact_id,{side}.branch,1)
-                     ON CONFLICT(scope_kind,artifact_id,branch) DO UPDATE SET revision=revision+1; END;"
-                ))?;
+                     ON CONFLICT(scope_kind,artifact_id,branch) DO UPDATE SET revision=revision+1; END"
+                );
+                // A current trigger is left alone: rewriting it on every open
+                // writes the schema, which fails on a read-only file and
+                // costs every open a schema change.
+                let held: Option<String> = conn
+                    .query_row(
+                        "SELECT sql FROM sqlite_schema WHERE type='trigger' AND name=?1",
+                        [&name],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                if held.as_deref() != Some(trigger_sql.as_str()) {
+                    conn.execute_batch(&format!("DROP TRIGGER IF EXISTS {name}; {trigger_sql};"))?;
+                }
             }
         }
     }
@@ -916,6 +930,72 @@ mod tests {
             tx.rollback()?;
             Ok(())
         }).await.unwrap();
+    }
+
+    fn run_triggers(conn: &Connection) -> Result<Vec<(String, String)>, SqliteError> {
+        Ok(conn
+            .prepare(
+                "SELECT name, sql FROM sqlite_schema WHERE type='trigger'
+                 AND name LIKE 'work\\_run\\_selection\\_%' ESCAPE '\\' ORDER BY name",
+            )?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?)
+    }
+
+    /// A current schema needs no write, so a board file the user cannot
+    /// write still opens, and an open never rewrites the schema.
+    #[tokio::test]
+    async fn a_current_run_schema_reopens_without_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("work.db");
+        let open = || async {
+            let store = SqliteStorage::open_local(&path).await.unwrap();
+            store.use_write_ahead_log().await.unwrap();
+            store
+        };
+        let first = open().await;
+        first.ensure_schema().await.unwrap();
+        let held = first
+            .conn
+            .with_conn(|conn| run_triggers(conn))
+            .await
+            .unwrap();
+        assert_eq!(held.len(), 12, "every run selection trigger exists");
+        let schema_version = |store: SqliteStorage| async move {
+            store
+                .conn
+                .with_conn(|conn| {
+                    Ok(conn.query_row("PRAGMA schema_version", [], |row| row.get::<_, i64>(0))?)
+                })
+                .await
+                .unwrap()
+        };
+        let before = schema_version(first.clone()).await;
+        first.ensure_schema().await.unwrap();
+        let after = schema_version(first.clone()).await;
+        assert_eq!(
+            first
+                .conn
+                .with_conn(|conn| run_triggers(conn))
+                .await
+                .unwrap(),
+            held
+        );
+        drop(first);
+
+        let writable = std::fs::metadata(&path).unwrap().permissions();
+        let mut locked = writable.clone();
+        locked.set_readonly(true);
+        std::fs::set_permissions(&path, locked).unwrap();
+        let reopened = open().await;
+        let read_only = reopened.ensure_schema().await;
+        drop(reopened);
+        std::fs::set_permissions(&path, writable).unwrap();
+        assert!(
+            after == before && read_only.is_ok(),
+            "a current schema is not rewritten (schema_version {before} -> {after}) \
+             and a read-only file with it opens ({read_only:?})"
+        );
     }
 
     #[tokio::test]

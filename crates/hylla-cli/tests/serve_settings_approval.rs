@@ -2197,10 +2197,23 @@ async fn work_graph(data_dir: &Path) -> hylla_work::WorkGraph {
         hylla_config::Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML)
             .expect("definition"),
     );
+    let declared =
+        hylla_config::resolve_storage_write_contention(&cascade).expect("write contention");
+    let budget = hylla_settings::OpenLockBudget::from_declared(&declared).expect("budget");
+    let settings_path =
+        camino::Utf8PathBuf::from_path_buf(data_dir.join("settings.db")).expect("utf8");
+    let settings = SettingsDb::open_with_lock_budget(&settings_path, budget)
+        .await
+        .expect("open settings.db");
     let path = camino::Utf8PathBuf::from_path_buf(data_dir.join("work.db")).expect("utf8");
+    // Every production opener attaches settings, so the board's alias digest
+    // is current here, as it is on a file the desktop last wrote.
     hylla_work::WorkGraph::open_at(&path, &cascade)
         .await
         .expect("open work.db")
+        .with_board_settings(&settings)
+        .await
+        .expect("attach board settings")
 }
 
 /// The request card as the desktop and the phone read it when it is opened.
