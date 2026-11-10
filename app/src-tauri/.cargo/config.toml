@@ -1,22 +1,8 @@
-# app/src-tauri is EXCLUDED from the cargo workspace (root Cargo.toml), so no
-# workspace command builds it and none of the workspace's target-dir discipline
-# reaches it. A build here with no CARGO_TARGET_DIR must still land in the
-# declared scratch root, never in an in-repo tree.
+# This package is outside the workspace, so builds need their own scratch target.
+# The optional include holds a host-specific target path without tracking it.
+# Without that file, callers must set CARGO_TARGET_DIR explicitly to avoid an
+# in-repo target directory; this include alone does not enforce scratch use.
 #
-# WHY, measured: a `cargo --manifest-path app/src-tauri/…` that did not export
-# CARGO_TARGET_DIR built 25 GiB into app/src-tauri/target, a tree nothing's job
-# was to watch.
-#
-# WHY AN INCLUDE, NOT A PATH: the scratch root is per host, so this tracked file
-# cannot spell it. `python3 -B .claude/tools/reap.py cargo-pin` writes the
-# untracked `<checkout>/.hylla/cargo-tauri.toml` from the marker-verified root,
-# and `lanes.py new` writes a lane's own. Absent, nothing is pinned: cargo would
-# build in-repo, and `.claude/hooks/cargo_target_guard.py` refuses that build
-# from a Bash call.
-#
-# STATED LIMIT: cargo discovers config relative to the CURRENT WORKING
-# DIRECTORY, not to --manifest-path. So this binds a `cd app/src-tauri && cargo …`
-# and the tauri CLI, and NOT a `cargo … --manifest-path app/src-tauri/Cargo.toml`
-# run from the repo root. The authoritative enforcement remains an explicit
-# CARGO_TARGET_DIR on every invocation.
+# Cargo discovers config from the current directory, not --manifest-path.
+# Callers from the repo root must set CARGO_TARGET_DIR explicitly.
 include = [{ path = "../../../.hylla/cargo-tauri.toml", optional = true }]
