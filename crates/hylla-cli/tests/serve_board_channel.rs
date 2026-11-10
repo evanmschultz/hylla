@@ -46,6 +46,129 @@ const INTERVAL_MS: u64 = 50;
 /// A column every `settings.db` declares from its first migration.
 const COLUMN: &str = "backlog";
 
+fn tool_value(response: &Value) -> Value {
+    assert!(response.get("error").is_none(), "{response}");
+    assert_ne!(response["result"]["isError"], json!(true), "{response}");
+    response["result"]["structuredContent"].clone()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unaddressed_create_is_silent_and_addressed_and_needs_human_controls_are_live() {
+    let evidence = Path::new(env!("CARGO_TARGET_TMPDIR")).join("served-create-news.json");
+    match std::fs::remove_file(&evidence) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => panic!("cannot clear prior served-create evidence: {error}"),
+    }
+    let fixture = Fixture::new();
+    let (base, pushes) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
+    settings_rows::settings_set(
+        &fixture.data_dir,
+        "notify",
+        &json!({"enabled": true, "kind": "ntfy", "url": format!("{base}/create-control"),
+            "timeout_ms": 5000, "connect_timeout_ms": 5000})
+        .to_string(),
+    );
+    let settings = fixture.settings().await;
+    let mut notices = hylla_settings::shipped_notices().expect("notices definition");
+    notices.phone.question = true;
+    settings
+        .notices_set(&notices)
+        .await
+        .expect("declared phone notices");
+    let mut orch = Serve::spawn_as(&fixture.data_dir, ASKER);
+    orch.initialize();
+    let mut developer = Serve::spawn_as(&fixture.data_dir, PERSON);
+    developer.initialize();
+    let mut writer = Serve::spawn(&fixture.data_dir, false);
+    writer.initialize();
+    let create = |key: &str, column: &str, to: Option<Vec<&str>>| {
+        let mut args = json!({"card_id": key, "author": "builder", "column": column,
+            "title": key, "body": "Isolated create notification control"});
+        if let Some(to) = to {
+            args["to"] = json!(to);
+        }
+        args
+    };
+    let work = fixture.work().await;
+    let person = author(PERSON);
+    let before = hylla_fe_api::work_board::kanban_board(&work, &settings, Some(&person))
+        .await
+        .expect("frontend board before");
+    let quiet = writer.call("hylla_card_create", create("quiet-create", COLUMN, None));
+    let quiet = tool_value(&quiet);
+    assert!(quiet.get("needs_you").is_none(), "{quiet}");
+    assert!(quiet.get("notify").is_none(), "{quiet}");
+    assert!(pushes.lock().expect("push log").is_empty());
+    let quiet_card = writer.call("hylla_card_get", json!({"card_id": "quiet-create"}));
+    let quiet_card = tool_value(&quiet_card);
+    assert_eq!(quiet_card["questions"], json!([]));
+    assert_eq!(quiet_card["comments"], json!([]));
+    let after = hylla_fe_api::work_board::kanban_board(&work, &settings, Some(&person))
+        .await
+        .expect("frontend board after quiet create");
+
+    let addressed = writer.call(
+        "hylla_card_create",
+        create("addressed-create", COLUMN, Some(vec![ASKER])),
+    );
+    let addressed = tool_value(&addressed);
+    let event = orch.next_event();
+    assert_eq!(event["meta"]["item_id"], addressed["node_id"], "{event}");
+    assert_eq!(event["meta"]["card_id"], json!("addressed-create"));
+    assert!(pushes.lock().expect("push log").is_empty());
+
+    // A sentinel establishes that the developer channel can deliver and drains earlier items.
+    let sentinel = writer.call(
+        "hylla_card_create",
+        create("developer-sentinel", COLUMN, Some(vec![PERSON])),
+    );
+    let sentinel = tool_value(&sentinel);
+    let event = developer.next_event();
+    assert_eq!(
+        event["meta"]["item_id"], sentinel["node_id"],
+        "unexpected developer delivery: {event}"
+    );
+    let ack = developer.ack(
+        "developer-sentinel",
+        sentinel["node_id"].as_str().expect("sentinel id"),
+    );
+    tool_value(&ack);
+    let pending = developer.call("hylla_board_pending", json!({}));
+    let pending = tool_value(&pending);
+    assert_eq!(
+        pending["total"],
+        json!(0),
+        "quiet or addressed create leaked into developer inventory: {pending}"
+    );
+    assert_eq!(pending["truncated"], json!(false), "{pending}");
+    let asks = writer.call(
+        "hylla_card_create",
+        create("question-create", "waiting_on_human", None),
+    );
+    let asks = tool_value(&asks);
+    assert!(asks.get("needs_you").is_some(), "{asks}");
+    assert_eq!(
+        pushes.lock().expect("push log").len(),
+        1,
+        "needs-human must exercise the same sink"
+    );
+    let news = hylla_fe_api::work_board::kanban_board(&work, &settings, Some(&person))
+        .await
+        .expect("frontend board with question control");
+    std::fs::write(
+        &evidence,
+        serde_json::to_vec(&json!({"before": before, "after": after, "news": news}))
+            .expect("serialize frontend reads"),
+    )
+    .expect("write frontend reads");
+    eprintln!("SERVED_CREATE_NEWS_PATH={}", evidence.display());
+    assert!(channel_events(&orch.finish()).is_empty());
+    developer.finish();
+    writer.finish();
+}
+
 #[tokio::test]
 async fn delivery_policy_archived_pending_restores_without_receipts() {
     let fixture = Fixture::new();
@@ -70,7 +193,7 @@ async fn delivery_policy_archived_pending_restores_without_receipts() {
         );
         let items = pending["result"]["structuredContent"]["items"]
             .as_array()
-            .expect("pending items");
+            .unwrap_or_else(|| panic!("pending items: {pending}"));
         assert!(
             items
                 .iter()
@@ -96,7 +219,7 @@ async fn delivery_policy_archived_pending_restores_without_receipts() {
     assert!(
         pending["result"]["structuredContent"]["items"]
             .as_array()
-            .expect("restored pending")
+            .unwrap_or_else(|| panic!("restored pending: {pending}"))
             .iter()
             .any(|item| item["item_id"] == hidden.id.to_string()),
         "{pending}"

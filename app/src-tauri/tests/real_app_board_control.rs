@@ -17,8 +17,8 @@ use std::path::Path;
 use camino::Utf8PathBuf;
 use hylla_config::Cascade;
 use hylla_work::{Author, DeclaredColumns, NewCard, WorkGraph};
-use real_app::{wdio_bin, RealApp};
-use serde_json::{json, Value};
+use real_app::{RealApp, wdio_bin};
+use serde_json::{Value, json};
 
 const TITLE: &str = "Board control spike";
 
@@ -98,6 +98,8 @@ fn column<'a>(columns: &'a Value, name: &str) -> Option<&'a Value> {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens the real app: set HYLLA_REALAPP_BIN, run with --run-ignored only"]
 async fn real_app_board_control_reaches_the_stores_over_ipc() {
+    let _workspace =
+        real_app::WorkspaceGuard::begin("real_app_board_control_reaches_the_stores_over_ipc");
     let bin = wdio_bin("real_app_board_control_reaches_the_stores_over_ipc");
     let data = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("data dir");
     let graph = work(data.path()).await;
@@ -219,12 +221,14 @@ async fn real_app_board_control_reaches_the_stores_over_ipc() {
         .await
         .expect("settings.db");
     assert!(settings.board_archived_lane().await.expect("lane").shown);
-    assert!(settings
-        .board_colours()
-        .await
-        .expect("colours")
-        .iter()
-        .any(|c| c.name == colour));
+    assert!(
+        settings
+            .board_colours()
+            .await
+            .expect("colours")
+            .iter()
+            .any(|c| c.name == colour)
+    );
     let columns = hylla_work::board_columns(&settings).await.expect("columns");
     assert!(columns.get(new_column).is_err(), "removed");
 }
@@ -341,6 +345,8 @@ const run = async (name, args) => { step = name; return call(name, args); };
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens the real app: set HYLLA_REALAPP_BIN, run with --run-ignored only"]
 async fn real_app_client_commands_reach_the_stores_over_ipc() {
+    let _workspace =
+        real_app::WorkspaceGuard::begin("real_app_client_commands_reach_the_stores_over_ipc");
     let bin = wdio_bin("real_app_client_commands_reach_the_stores_over_ipc");
     let root = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("root");
     let data = root.path().join("data");
@@ -495,10 +501,12 @@ async fn real_app_client_commands_reach_the_stores_over_ipc() {
     let saved = &out["second"]["saved"];
     assert_eq!(saved["size"], json!(2 * 1024 * 1024 + 10), "{out}");
     let on_disk = std::fs::read(saved["path"].as_str().expect("saved path")).expect("saved file");
-    assert!(on_disk
-        .iter()
-        .enumerate()
-        .all(|(i, b)| usize::from(*b) == i % 251));
+    assert!(
+        on_disk
+            .iter()
+            .enumerate()
+            .all(|(i, b)| usize::from(*b) == i % 251)
+    );
     assert!(
         saved["path"]
             .as_str()
@@ -670,6 +678,8 @@ async fn author_id(data: &Path, node: &Value) -> Option<String> {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens the real app: set HYLLA_REALAPP_BIN, run with --run-ignored only"]
 async fn real_app_board_sessions_survive_abuse_and_a_relaunch() {
+    let _workspace =
+        real_app::WorkspaceGuard::begin("real_app_board_sessions_survive_abuse_and_a_relaunch");
     let bin = wdio_bin("real_app_board_sessions_survive_abuse_and_a_relaunch");
     let data = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("data dir");
     let (fresh, live, stale) = ("realapp-fresh", "realapp-live", "realapp-stale");
@@ -868,6 +878,9 @@ const out = {};
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens the real app: set HYLLA_REALAPP_BIN, run with --run-ignored only"]
 async fn real_app_concept_thresholds_reach_the_settings_row_over_ipc() {
+    let _workspace = real_app::WorkspaceGuard::begin(
+        "real_app_concept_thresholds_reach_the_settings_row_over_ipc",
+    );
     let bin = wdio_bin("real_app_concept_thresholds_reach_the_settings_row_over_ipc");
     let data = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("data dir");
     let app = RealApp::launch(&bin, data.path()).await;

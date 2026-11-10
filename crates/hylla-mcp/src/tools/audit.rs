@@ -1,15 +1,17 @@
-//! `hylla_audit_query_{workflow,agent,run}` — read-only projections over the
+//! `hylla_audit_query_{workflow,agent,run,workflow_run}` — read-only projections over the
 //! `audit.db` tool-call stream (SPEC §1.1.31 / §14.5).
 //!
 //! Ground truth for honesty checks lives in the THIRD database (`audit.db`,
 //! distinct from corpus + settings): every hylla-spawned agent's finished run
 //! promotes its transcript there, keyed by `workflow_id` / `agent_id` /
-//! `run_id`. These three tools expose that stream over MCP:
+//! `run_id`. These tools expose that stream over MCP:
 //!   - `..._workflow` / `..._agent` → the run rows for one workflow / agent,
 //!     newest-started first ([`hylla_audit::RunMeta`]);
 //!   - `..._run` → one run's ORDERED tool-call stream
 //!     ([`hylla_audit::ToolCallRecord`]) — the per-run rows the audit exists
-//!     to surface.
+//!     to surface;
+//!   - `..._workflow_run` → one workflow run's end-of-run report and the agent
+//!     runs it spawned, oldest-started first.
 //!
 //! Cursor-drained by default (SPEC §1.1.22 NO SILENT CAPS): a limit-less query
 //! drains fully (`truncated=false`); an explicit `limit` is the ONLY thing that
@@ -220,6 +222,45 @@ pub struct AuditQueryRunParams {
     pub limit: Option<u32>,
 }
 
+/// Wire params for `hylla_audit_query_workflow_run`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AuditQueryWorkflowRunParams {
+    /// The WORKFLOW run to read: the run id `hylla workflow run` or `hylla_workflow_run`
+    /// returned, never an agent run id.
+    pub workflow_run_id: String,
+    /// Explicit cap on the agent runs (see [`AuditQueryWorkflowParams::limit`]).
+    pub limit: Option<u32>,
+}
+
+/// One recorded end-of-run report, wire-shaped — mirrors [`hylla_audit::WorkflowAudit`]
+/// without its key, which the output already carries.
+#[derive(Debug, Serialize, JsonSchema, PartialEq)]
+pub struct WorkflowAuditDto {
+    /// The workflow definition the run executed.
+    pub workflow_id: String,
+    /// When the report was written, epoch millis.
+    pub created_ms: i64,
+    /// The report JSON, verbatim as recorded.
+    pub report_json: String,
+}
+
+/// `hylla_audit_query_workflow_run` output — one workflow run's report and the agent runs it
+/// spawned, with the applied limit and the truncation flag.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct AuditWorkflowRunOutput {
+    /// The workflow run read.
+    pub workflow_run_id: String,
+    /// Its recorded end-of-run report, or `None` while the run has not ended or waits at a
+    /// gate.
+    pub audit: Option<WorkflowAuditDto>,
+    /// The agent runs it spawned, oldest-started first, honoring any `limit`.
+    pub runs: Vec<RunMetaDto>,
+    /// The limit applied to `runs`; `None` when none was.
+    pub limit: Option<u32>,
+    /// `true` iff the limit cut agent runs that otherwise exist.
+    pub truncated: bool,
+}
+
 /// `hylla_audit_query_{workflow,agent}` output — the run rows plus the explicit
 /// truncation flag (never a silent cap).
 #[derive(Debug, Serialize, JsonSchema)]
@@ -290,6 +331,22 @@ impl HyllaServer {
             .map(Json)
             .map_err(rmcp::ErrorData::from)
     }
+
+    /// Reads one workflow run's recorded report and the agent runs it spawned.
+    #[tool(
+        name = "hylla_audit_query_workflow_run",
+        description = "Reads one workflow run's audit from audit.db: its recorded end-of-run report, or null before the run ends, and the agent runs it spawned, oldest first. limit bounds the agent runs; the reply names the limit applied and truncated reports a cut."
+    )]
+    async fn hylla_audit_query_workflow_run_tool(
+        &self,
+        Parameters(params): Parameters<AuditQueryWorkflowRunParams>,
+    ) -> Result<Json<AuditWorkflowRunOutput>, rmcp::ErrorData> {
+        self.scope().check_tool("hylla_audit_query_workflow_run")?;
+        self.run_audit_query_workflow_run(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
 }
 
 impl HyllaServer {
@@ -331,6 +388,38 @@ impl HyllaServer {
             .await?;
         Ok(AuditRunCallsOutput {
             tool_calls: listing.items.into_iter().map(ToolCallDto::from).collect(),
+            truncated: listing.truncated,
+        })
+    }
+
+    async fn run_audit_query_workflow_run(
+        &self,
+        params: AuditQueryWorkflowRunParams,
+    ) -> Result<AuditWorkflowRunOutput, AuditQueryToolError> {
+        let audit = self.audit_db()?;
+        let recorded = audit.workflow_audit(&params.workflow_run_id).await?;
+        let listing = audit
+            .runs_by_workflow_run(&params.workflow_run_id, params.limit.map(|n| n as usize))
+            .await?;
+        Ok(AuditWorkflowRunOutput {
+            workflow_run_id: params.workflow_run_id,
+            audit: recorded.map(|row| {
+                // Destructured, so a field added to the stored row fails this build instead
+                // of vanishing from the wire.
+                let hylla_audit::WorkflowAudit {
+                    workflow_run_id: _,
+                    workflow_id,
+                    created_ms,
+                    report_json,
+                } = row;
+                WorkflowAuditDto {
+                    workflow_id,
+                    created_ms,
+                    report_json,
+                }
+            }),
+            runs: listing.items.into_iter().map(RunMetaDto::from).collect(),
+            limit: params.limit,
             truncated: listing.truncated,
         })
     }
@@ -511,6 +600,77 @@ mod tests {
         assert!(capped_calls.truncated);
     }
 
+    /// One WORKFLOW run's audit, read off a real file-backed `audit.db`: its recorded report
+    /// verbatim, and the agent runs it spawned oldest first, paged with the applied limit and
+    /// the cut reported. A run with no report yet reads `audit: null` beside its agents, and
+    /// the agents of another workflow run never appear.
+    #[tokio::test]
+    async fn the_workflow_run_reader_pages_its_agents_and_carries_its_report() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8");
+        let audit = AuditDb::open(&path, hylla_test_support::shipped_lock_policy())
+            .await
+            .expect("open the real audit.db");
+        for (agent_run, workflow_run, started_ms) in [
+            ("r1", "wr-1", 100),
+            ("r2", "wr-1", 200),
+            ("r3", "wr-1", 300),
+            ("r4", "wr-2", 150),
+        ] {
+            let mut meta = run(agent_run, Some("wf1"), agent_run, started_ms);
+            meta.workflow_run_id = Some(workflow_run.to_owned());
+            audit.promote(&meta, &[], &[]).await.expect("promote");
+        }
+        let report = r#"{"contributions":[],"note":"wr-1 ended"}"#;
+        audit
+            .record_workflow_audit(&hylla_audit::WorkflowAudit {
+                workflow_run_id: "wr-1".to_owned(),
+                workflow_id: "wf1".to_owned(),
+                created_ms: 1_000,
+                report_json: report.to_owned(),
+            })
+            .await
+            .expect("record the run's report");
+        let storage = SqliteStorage::open_in_memory().await.expect("open storage");
+        storage.ensure_schema().await.expect("ensure_schema");
+        let server =
+            HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage)).with_audit(audit);
+        let read = |workflow_run_id: &str, limit| {
+            server.run_audit_query_workflow_run(AuditQueryWorkflowRunParams {
+                workflow_run_id: workflow_run_id.to_owned(),
+                limit,
+            })
+        };
+
+        let whole = read("wr-1", None).await.expect("whole read");
+        let recorded = whole.audit.as_ref().expect("wr-1 was audited");
+        assert_eq!(recorded.workflow_id, "wf1");
+        assert_eq!(recorded.created_ms, 1_000);
+        assert_eq!(recorded.report_json, report);
+        let ids = |out: &AuditWorkflowRunOutput| {
+            out.runs
+                .iter()
+                .map(|r| r.run_id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&whole), ["r1", "r2", "r3"]);
+        assert!(!whole.truncated);
+        assert_eq!(whole.limit, None);
+
+        let paged = read("wr-1", Some(2)).await.expect("paged read");
+        assert_eq!(ids(&paged), ["r1", "r2"]);
+        assert!(paged.truncated, "the cut is reported");
+        assert_eq!(paged.limit, Some(2), "the applied limit is reported");
+
+        let unaudited = read("wr-2", None).await.expect("unaudited read");
+        assert!(unaudited.audit.is_none(), "wr-2 has no report yet");
+        assert_eq!(ids(&unaudited), ["r4"]);
+
+        let unknown = read("no-such-run", None).await.expect("unknown read");
+        assert!(unknown.audit.is_none());
+        assert!(unknown.runs.is_empty());
+    }
+
     /// AC5: an unknown/empty key is a typed EMPTY result, never an error —
     /// a workflow / agent / run with no promoted rows simply has none.
     #[tokio::test]
@@ -566,18 +726,19 @@ mod tests {
         assert!(matches!(err, AuditQueryToolError::AuditNotConfigured));
     }
 
-    /// AC4 (doc surface 1 — the human-readable table): the three audit tools
-    /// appear in the GENERATED markdown docs (SPEC §1.1.26), driven from
+    /// AC4 (doc surface 1 — the human-readable table): every audit tool
+    /// appears in the GENERATED markdown docs (SPEC §1.1.26), driven from
     /// `registry::REGISTRY`. This table is wire-name/status/summary only — the
     /// PARAM SCHEMAS are the SECOND generated doc surface, asserted separately
     /// in `generated_tool_schemas_expose_each_audit_tools_params` below.
     #[test]
-    fn generated_docs_include_the_three_audit_tools() {
+    fn generated_docs_include_every_audit_tool() {
         let docs = crate::view::generate_docs();
         for wire in [
             "hylla_audit_query_workflow",
             "hylla_audit_query_agent",
             "hylla_audit_query_run",
+            "hylla_audit_query_workflow_run",
         ] {
             assert!(
                 docs.contains(&format!("`{wire}`")),
@@ -599,6 +760,10 @@ mod tests {
             ("hylla_audit_query_workflow", &["workflow_id", "limit"][..]),
             ("hylla_audit_query_agent", &["agent_id", "limit"][..]),
             ("hylla_audit_query_run", &["run_id", "limit"][..]),
+            (
+                "hylla_audit_query_workflow_run",
+                &["workflow_run_id", "limit"][..],
+            ),
         ] {
             let tool = tools
                 .iter()
@@ -619,8 +784,8 @@ mod tests {
     /// on each audit wrapper rejects a `tools_deny`-ed wire name with the typed
     /// [`McpError::ToolNotEnabled`] path BEFORE touching `audit.db` (so no audit
     /// handle is even needed). The generic view.rs `tools_deny` tests cover the
-    /// list-visibility half; this covers the direct-`call_tool` half for exactly
-    /// these three tools.
+    /// list-visibility half; this covers the direct-`call_tool` half for every
+    /// audit tool.
     #[tokio::test]
     async fn denied_scope_rejects_each_audit_tool_before_touching_audit_db() {
         let storage = SqliteStorage::open_in_memory().await.expect("open storage");
@@ -630,6 +795,7 @@ mod tests {
             "hylla_audit_query_workflow",
             "hylla_audit_query_agent",
             "hylla_audit_query_run",
+            "hylla_audit_query_workflow_run",
         ]
         .into_iter()
         .map(String::from)
@@ -672,5 +838,20 @@ mod tests {
             panic!("denied run tool must reject");
         };
         assert!(run.message.contains("hylla_audit_query_run"));
+
+        let Err(workflow_run) = server
+            .hylla_audit_query_workflow_run_tool(Parameters(AuditQueryWorkflowRunParams {
+                workflow_run_id: "wr-1".into(),
+                limit: None,
+            }))
+            .await
+        else {
+            panic!("denied workflow-run tool must reject");
+        };
+        assert!(
+            workflow_run
+                .message
+                .contains("hylla_audit_query_workflow_run")
+        );
     }
 }

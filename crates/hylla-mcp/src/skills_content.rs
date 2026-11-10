@@ -33,6 +33,8 @@ pub use hylla_agent_skill::{GEN_CLOSE, GEN_OPEN, SkillHarness};
 /// auto-injecting them.
 pub fn render_agent_protocol_skill(scope: &ScopeBinding, harness: SkillHarness) -> String {
     let visible = visible_tools(scope);
+    // Raw summaries: the body opens the six board writes with the linking line itself, so the
+    // runtime caller gets it too and no caller can add it twice.
     let tools: Vec<SkillTool<'_>> = visible
         .iter()
         .map(|t| SkillTool {
@@ -90,11 +92,46 @@ mod tests {
         let lines: Vec<&str> = block.lines().collect();
         assert_eq!(lines.len(), REGISTRY.len(), "one line per visible tool");
         for tool in REGISTRY {
+            let summary = crate::tools::card::opened_with_link_rule(tool.wire_name, tool.summary)
+                .unwrap_or_else(|| tool.summary.to_owned());
             assert!(
-                block.contains(&format!("- `{}` — {}", tool.wire_name, tool.summary)),
+                block.contains(&format!("- `{}` — {summary}", tool.wire_name)),
                 "generated block missing {}",
                 tool.wire_name
             );
+        }
+    }
+
+    /// The developer's linking line opens each board write's line in the skill this crate
+    /// renders, for every harness, word for word and once. The line is written out here, not
+    /// taken from the const, so a change to the const reds this test.
+    #[test]
+    fn every_board_text_write_opens_with_the_link_line_in_the_agent_skill() {
+        const LINE: &str = "Link every card, comment and file you name: `[label](./ref/<key>)`. To point at one comment, link that comment, not its card.";
+        let scope = ScopeBinding::unrestricted();
+        for harness in [SkillHarness::Claude, SkillHarness::Codex, SkillHarness::Omp] {
+            let skill = render_agent_protocol_skill(&scope, harness);
+            let mut checked = 0;
+            for name in [
+                "hylla_card_create",
+                "hylla_card_comment",
+                "hylla_question_ask",
+                "hylla_card_edit",
+                "hylla_card_outcome",
+                "hylla_board_batch",
+            ] {
+                let row = skill
+                    .lines()
+                    .find(|l| l.starts_with(&format!("- `{name}` — ")))
+                    .unwrap_or_else(|| panic!("{name} has no skill line"));
+                assert!(
+                    row.starts_with(&format!("- `{name}` — {LINE} ")),
+                    "{harness:?} {row}"
+                );
+                checked += 1;
+            }
+            assert_eq!(checked, 6);
+            assert_eq!(skill.matches(LINE).count(), 6, "{harness:?}");
         }
     }
 

@@ -964,6 +964,31 @@ mod tests {
         );
     }
 
+    /// Every session that works the board reads who holds each card's duties, and a
+    /// researcher reads it too, so no shipped ceiling of theirs drops the read.
+    #[test]
+    fn every_board_working_ceiling_keeps_the_assignment_read() {
+        let policies = shipped_lagom_policies().expect("shipped ceilings");
+        for name in [
+            "board-agent",
+            "builder",
+            "orchestrator",
+            "planner",
+            "researcher",
+        ] {
+            let policy = &policies
+                .iter()
+                .find(|p| p.name == name)
+                .unwrap_or_else(|| panic!("{name} ships"))
+                .policy;
+            let document = serde_json::to_value(policy).expect("a ceiling serializes");
+            assert_eq!(
+                document["tools"]["hylla_card_assignments"]["presence"], "keep",
+                "{name}: {document}"
+            );
+        }
+    }
+
     /// The shipped routes name only shipped assets, so a fresh install resolves.
     #[test]
     fn every_shipped_route_names_a_shipped_asset() {
