@@ -970,6 +970,199 @@ class SwapOnTheLines(QueueCase):
         self.assertIn("swap used 300.5 of 1024 M", self.waiting_line(seen))
 
 
+class SimBootWaitsOnTheGuards(QueueCase):
+    """A direct `lanes.py sim` boot takes the queue's look at the machine, since a boot spikes load
+    and memory like any run. One boot slot, the real guards file, a stand-in memory read."""
+
+    BOOT_LIMIT = 76.0
+
+    def setUp(self):
+        super().setUp()
+        lanes.write_sim_boot_limit(self.root, self.BOOT_LIMIT)
+
+    def boot(self, looks, wait_s=3):
+        seen = types.SimpleNamespace(entered=False, error=None, sleeps=0, said="")
+
+        def current():
+            return looks[min(seen.sleeps, len(looks) - 1)]
+
+        def load():
+            return (current()["load1"], current()["load5"], 0.0)
+
+        def read(*_args, **_kwargs):
+            if current()["fail"] is not None:
+                raise current()["fail"]
+            return (current()["pressure"], current()["free"])
+
+        def sleep(_seconds):
+            seen.sleeps += 1
+
+        out = io.StringIO()
+        with mock.patch.object(lanes, "read_memory_levels", create=True, side_effect=read), \
+                contextlib.redirect_stdout(out):
+            try:
+                with lanes.sim_boot_slot("memjob", self.root, load=load, wait_s=wait_s, poll_s=1,
+                                         sleep=sleep, clock=lambda: float(seen.sleeps)):
+                    seen.entered = True
+            except lanes.LaneError as e:
+                seen.error = e
+        seen.said = out.getvalue()
+        return seen
+
+    def assertBootedAfter(self, seen, waits, what):
+        self.assertEqual((seen.entered, seen.sleeps, seen.error), (True, waits, None),
+                         f"{what}: {seen.said}")
+
+    def test_a_clear_machine_boots_at_once(self):
+        """The control: every hold below is the guards', not this harness's."""
+        self.assertBootedAfter(self.boot([look()]), 0, "all clear")
+
+    def test_load1_over_its_limit_holds_a_boot(self):
+        over = DECLARED["load1_limit"] + 1
+        seen = self.boot([look(load1=over), look()])
+        self.assertBootedAfter(seen, 1, "load1 over, then under")
+        self.assertIn("load1", seen.said)
+
+    def test_the_boot_limit_holds_under_what_a_run_is_admitted_at(self):
+        """Two boots at once took load1 to about 700, so a boot holds lower than a run. Catches: a
+        boot judged by `load1_limit` alone."""
+        between = (self.BOOT_LIMIT + DECLARED["load1_limit"]) / 2
+        seen = self.boot([look(load1=between), look(load1=self.BOOT_LIMIT), look()])
+        self.assertBootedAfter(seen, 2, "over the boot limit, at it, then under")
+        self.assertIn("boot limit 76", seen.said)
+
+    def test_a_changed_boot_limit_counts_on_the_next_look(self):
+        """It may be raised while a boot waits, as the run guards may."""
+        calls = []
+
+        def declared_during_the_wait():
+            calls.append(1)
+            return (100.0, 0.0, 0.0)
+        with mock.patch.object(lanes, "read_memory_levels", create=True, return_value=(0, 90)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            with lanes.sim_boot_slot(
+                    "memjob", self.root, load=declared_during_the_wait, wait_s=3, poll_s=1,
+                    sleep=lambda _s: lanes.write_sim_boot_limit(self.root, 110.0),
+                    clock=lambda: float(len(calls))):
+                pass
+        self.assertEqual(len(calls), 2)
+
+    def test_load1_alone_is_compared_so_load5_holds_nothing(self):
+        """The queue's `load_limit` is a 5-minute figure, and this was its 1-minute comparison.
+        Catches: that limit still holding a boot, in either spelling."""
+        lanes.show_queue(self.root, {"load_limit": 1.0}, out=noop)
+        self.assertBootedAfter(self.boot([look(load1=50.0, load5=9999.0)]), 0, "load5 and load_limit")
+
+    def test_no_declared_boot_limit_boots_nothing_and_says_how(self):
+        """No value is compiled in. Catches: a missing or bad file read as no limit."""
+        path = os.path.join(self.root, lanetest.SIM_BOOT_FILE)
+        for label, body in (("missing", None), ("not json", "x"), ("other key", '{"a": 1}'),
+                            ("an extra key", '{"sim_boot_load1_limit": 76, "a": 1}'),
+                            ("no object", "5"),
+                            ("zero", '{"sim_boot_load1_limit": 0}'),
+                            ("a bool", '{"sim_boot_load1_limit": true}'),
+                            ("text", '{"sim_boot_load1_limit": "76"}')):
+            with self.subTest(case=label):
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(path)
+                if body is not None:
+                    with open(path, "w", encoding="utf-8") as fh:
+                        fh.write(body)
+                seen = self.boot([look()])
+                self.assertFalse(seen.entered, seen.said)
+                self.assertIn("boot limit unreadable", str(seen.error))
+        os.remove(path)
+        self.assertIn("--sim-boot-load1-limit", str(self.boot([look()]).error))
+        # A raw error here would end the boot's wait with no words of its own.
+        os.mkdir(path)
+        seen = self.boot([look()])
+        self.assertFalse(seen.entered, seen.said)
+        self.assertIn("boot limit unreadable", str(seen.error))
+        os.rmdir(path)
+
+    def test_the_slot_is_held_through_the_boot(self):
+        """Two boots at once took load1 to about 700, which is this slot's whole reason. Catches:
+        the lock let go before the body runs."""
+        with mock.patch.object(lanes, "read_memory_levels", create=True, return_value=(0, 90)):
+            with lanes.sim_boot_slot("memjob", self.root, load=lambda: (1.0, 1.0, 0.0), wait_s=0):
+                with open(os.path.join(self.root, lanes.SIM_BOOT_LOCK), "a+") as other:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with open(os.path.join(self.root, lanes.SIM_BOOT_LOCK), "a+") as other:
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def queue_verb(self, *flags):
+        return subprocess.run([sys.executable, "-B", lanes.__file__, "queue", *flags],
+                              capture_output=True, text=True, timeout=60, env=os.environ)
+
+    def test_a_refused_flag_beside_the_limit_leaves_every_file_as_it_was(self):
+        """Catches: a limit written before the queue's own refusal, either way round."""
+        guards = self.guards_bytes()
+        bad = self.queue_verb("--load1-limit=0", "--sim-boot-load1-limit=64")
+        self.assertNotEqual(bad.returncode, 0, bad.stdout)
+        self.assertEqual(lanetest.read_sim_boot_limit(self.root), self.BOOT_LIMIT)
+        bad = self.queue_verb("--load1-limit=55", "--sim-boot-load1-limit=0")
+        self.assertNotEqual(bad.returncode, 0, bad.stdout)
+        self.assertEqual(self.guards_bytes(), guards)
+        self.assertEqual(lanetest.read_sim_boot_limit(self.root), self.BOOT_LIMIT)
+
+    def test_a_plain_queue_shows_the_limit_or_why_there_is_none(self):
+        """Catches: a limit no one can read, and a missing one that looks like none is needed."""
+        shown = self.queue_verb()
+        self.assertEqual(shown.returncode, 0, shown.stdout + shown.stderr)
+        self.assertIn("queue sim boot: load1 limit 76", shown.stdout)
+        os.remove(os.path.join(self.root, lanetest.SIM_BOOT_FILE))
+        shown = self.queue_verb()
+        self.assertEqual(shown.returncode, 0, shown.stdout + shown.stderr)
+        self.assertIn("queue sim boot: none in force", shown.stdout)
+
+    def test_the_queue_verb_declares_the_boot_limit(self):
+        """The refusal names this command, so it must work. Catches: a limit no one can set."""
+        done = subprocess.run([sys.executable, "-B", lanes.__file__, "queue",
+                               "--sim-boot-load1-limit=64"], capture_output=True, text=True,
+                              timeout=60, env=os.environ)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(lanetest.read_sim_boot_limit(self.root), 64.0)
+        self.assertIn("queue sim boot: load1 limit 64", done.stdout)
+        bad = self.queue_verb("--sim-boot-load1-limit=0")
+        self.assertNotEqual(bad.returncode, 0, bad.stdout)
+        self.assertEqual(lanetest.read_sim_boot_limit(self.root), 64.0)
+        fraction = self.queue_verb("--sim-boot-load1-limit=76.5")
+        self.assertEqual(fraction.returncode, 0, fraction.stdout + fraction.stderr)
+        self.assertEqual(lanetest.read_sim_boot_limit(self.root), 76.5)
+
+    def test_pressure_over_its_maximum_holds_a_boot(self):
+        seen = self.boot([look(pressure=DECLARED["pressure_max"] + 1), look()])
+        self.assertBootedAfter(seen, 1, "pressure over, then at")
+        self.assertIn("pressure", seen.said)
+
+    def test_free_memory_under_its_minimum_holds_a_boot(self):
+        seen = self.boot([look(free=DECLARED["free_memory_min_pct"] - 1), look()])
+        self.assertBootedAfter(seen, 1, "free under, then over")
+        self.assertIn("free memory", seen.said)
+
+    def test_a_failed_memory_read_means_no_boot_on_that_look(self):
+        """Catches: a read that cannot answer taken as a healthy machine."""
+        seen = self.boot([look(fail=lanes.LaneError("sysctl broke")), look()])
+        self.assertBootedAfter(seen, 1, "memory unread, then read")
+        self.assertIn("sysctl broke", seen.said)
+
+    def test_a_bad_guards_file_boots_nothing_and_says_so(self):
+        """It ends as the wait's own refusal, so `devices.main` reports it like any other, with no
+        raw error from the guards reader."""
+        self.set_guards(b"not json")
+        seen = self.boot([look()])
+        self.assertFalse(seen.entered, seen.said)
+        self.assertIsInstance(seen.error, lanes.LaneError)
+        self.assertRegex(str(seen.error), "guards")
+
+    def test_a_wait_that_runs_out_names_the_reading_and_frees_the_slot(self):
+        seen = self.boot([look(free=1)])
+        self.assertFalse(seen.entered, seen.said)
+        self.assertRegex(str(seen.error), "free memory 1%")
+        self.assertBootedAfter(self.boot([look()]), 0, "the next boot, after a refusal")
+
+
 class OlderStateShape(QueueCase):
     def test_the_state_keeps_exactly_its_keys_through_a_guarded_admission(self):
         """A running older reader refuses any key it does not know. Read during the hold, when an
@@ -2286,6 +2479,48 @@ class RecordedProcessWatch(WatchCase):
                 self.assertEqual(got.reads, [], got.text)
 
 
+class WatchFollowsItsChild(unittest.TestCase):
+    """The moves a real re-exec cannot be timed to make: a process gone at the look, and a record
+    that fails. Stand-ins for the guard and `ps`, since the subject is this loop's own choice."""
+
+    def run_watch(self, identity, record, polls):
+        guards = []
+
+        class Guard:
+            def __init__(self, _pid, _label, ident, **_kwargs):
+                self.ident = ident
+                guards.append(self)
+
+            def poll(self):
+                return None
+
+        child = mock.Mock()
+        child.poll.side_effect = polls
+        with mock.patch.object(focus, "RecordedGuard", Guard), \
+                mock.patch.object(lanetest, "identity", side_effect=identity), \
+                mock.patch.object(lanetest, "record", side_effect=record) as recorded:
+            code = focus.watch_recorded(4242, ("start", "/bin/sh"), "r", "job", child=child,
+                                        sleep=lambda _s: None)
+        return code, guards[0].ident, recorded.call_count
+
+    def test_a_process_gone_at_the_look_is_no_reexec(self):
+        """`ps` says nothing of a process between its end and the reap. Catches: `None` taken for a
+        new identity, then recorded."""
+        code, ident, records = self.run_watch(lambda _pid: None, None, [None, 5])
+        self.assertEqual((code, ident, records), (5, ("start", "/bin/sh"), 0))
+
+    def test_a_failed_record_is_tried_again_and_ends_nothing(self):
+        """A record that stays old leaves a stray after `release`, and a watch that ends leaves the
+        limit unheld. Catches: either failure ending the watch, the record not tried again, and the
+        guard not following until the record lands."""
+        moved = ("start", "/usr/bin/python")
+        for failure in (reap.ReapError("root"), lanetest.LaneTestError("gone"), OSError("disk")):
+            with self.subTest(failure=repr(failure)):
+                code, ident, records = self.run_watch(lambda _pid: moved, [failure, None],
+                                                      [None, None, None, 0])
+                self.assertEqual((code, ident, records), (0, moved, 2))
+
+
 class RealChildOverItsLimit(Confined):
     """The real reader, the real signal and a real process growing past a declared limit."""
 
@@ -2303,6 +2538,66 @@ class RealChildOverItsLimit(Confined):
 
     def watch_python(self, code):
         return self.verb("--role", "eater", "--", sys.executable, "-B", "-c", code)
+
+    def reexec(self, code, after=1.0):
+        """A child whose program changes under the same pid and start time, as Homebrew's python
+        launcher does: `ps` reads `/bin/sh`, then python."""
+        return ["/bin/sh", "-c",
+                f"sleep {after:g}; exec {shlex.quote(sys.executable)} -B -c {shlex.quote(code)}"]
+
+    def test_a_child_that_reexecs_under_the_watch_is_still_stopped_over_its_limit(self):
+        """This watch holds the child unreaped, so its pid cannot be another process's. Catches: the
+        limit lapsing once the path changes, with the stop refused as "another process"."""
+        done = self.verb("--role", "eater", "--",
+                         *self.reexec("import time; held = b'x' * 200_000_000; time.sleep(15)"))
+        self.assertEqual(done.returncode, MEMORY_STOPPED, done.stdout + done.stderr)
+
+    def test_a_child_that_reexecs_under_the_watch_passes_its_exit_on(self):
+        """Catches: a fix that reads the path change as the child's end."""
+        done = self.verb("--role", "quick", "--", *self.reexec("import time, sys; time.sleep(2); "
+                                                               "sys.exit(7)"))
+        self.assertEqual(done.returncode, 7, done.stdout + done.stderr)
+
+    def test_a_child_that_reexecs_between_its_record_and_the_check_is_not_refused(self):
+        """Seen once as `memory-watch refused: pid … is not the process recorded`. The delay makes
+        that order certain. Catches: a good run refused, and a record left naming the old program,
+        which `release` would then not end."""
+        real_record = lanetest.record
+
+        def slow_record(*args, **kwargs):
+            got = real_record(*args, **kwargs)
+            time.sleep(1.5)
+            return got
+        with mock.patch.object(lanetest, "record", side_effect=slow_record):
+            code = lanes.memory_watch(
+                self.JOB, role="quick", root=self.root,
+                command=self.reexec("import time, sys; time.sleep(2); sys.exit(7)", after=0.3))
+        self.assertEqual(code, 7)
+        last = lanetest.records(lanetest.testdir(self.JOB, self.root))[-1]
+        self.assertNotEqual(os.path.basename(last["comm"]), "sh", last)
+
+    def test_a_child_that_reexecs_under_the_watch_is_recorded_as_it_now_is(self):
+        """`release` ends a process only when its record still matches, so an old record leaves a
+        stray that outlives its lane. Catches: the record left at the program it started as."""
+        watch = subprocess.Popen([sys.executable, "-B", lanes.__file__, "memory-watch", self.JOB,
+                                  "--role", "sleeper", "--",
+                                  *self.reexec("import time; time.sleep(25)")],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=os.environ)
+        self.addCleanup(watch.wait)
+        self.addCleanup(watch.terminate)
+        path = lanetest.testdir(self.JOB, self.root)
+        deadline, pid, now = time.monotonic() + 20, None, None
+        while time.monotonic() < deadline:
+            recs = lanetest.records(path)
+            pid = recs[-1]["pid"] if recs else None
+            now = lanetest.identity(pid) if pid else None
+            if now and os.path.basename(now[1]) != "sh" and any(
+                    r["pid"] == pid and (r["start"], r["comm"]) == now for r in recs):
+                break
+            time.sleep(0.2)
+        else:
+            self.fail(f"no record names pid {pid} as it now is, {now}: {lanetest.records(path)}")
+        self.addCleanup(self.real_kill, pid, signal.SIGKILL)
 
     def test_the_child_is_stopped_and_a_sibling_lives(self):
         """Catches: a route that passes only on stand-ins, and a stop that reaches past its pid."""

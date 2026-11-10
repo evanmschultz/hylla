@@ -931,7 +931,7 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
     await wd.click(
       await pick(
         "Send reply",
-        `return [...document.querySelectorAll(arguments[0] + ' button')].find((b) => b.textContent.trim() === "Send reply" || b.getAttribute("aria-label") === "Send reply") ?? null;`,
+        `return [...document.querySelectorAll(arguments[0] + ' button:not([aria-disabled="true"])')].find((b) => b.textContent.trim() === "Send reply" || b.getAttribute("aria-label") === "Send reply") ?? null;`,
         reply,
       ),
     );

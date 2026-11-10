@@ -84,6 +84,7 @@ async fn world() -> World {
             similarity_threshold: Some(0.0),
             keyword_weight: 1.0,
             vector_weight: 1.0,
+            search_deadline_ms: Some(30_000),
         })
         .await
         .expect("meaning search on");

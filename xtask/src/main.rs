@@ -25,6 +25,8 @@
 //!              profile is named as a merge failure, never as a shortfall (coverage.rs)
 //!   doctests   cargo test --doc --workspace (nextest cannot run doctests)
 //!   size       release-build hylla-cli; REPORT its size and the biggest growth by crate, never fail
+//!   feature-checks
+//!              cargo check hylla-fe-api with each declared feature alone, and none
 //!   unused-deps
 //!              cargo-shear over every Cargo graph: a declared but unused dependency fails
 //!              unless ignored with a reason in that manifest's cargo-shear metadata
@@ -103,6 +105,7 @@ mod doc_foundation;
 mod doctor;
 mod env_guard;
 mod exact_pins;
+mod feature_checks;
 mod fmt_gate;
 mod foundation;
 mod gate_flakes;
@@ -153,6 +156,7 @@ fn main() -> Result<()> {
         Some("coverage") => coverage(),
         Some("doctests") => doctests(),
         Some("size") => size::size(&workspace_root()?),
+        Some("feature-checks") => feature_checks::check(&workspace_root()?),
         Some("env-guard") => env_guard::check(&workspace_root()?),
         Some("test-doubles-guard") => test_doubles_guard::check(&workspace_root()?),
         Some("tree-leaks") => tree_leaks::check(&workspace_root()?),
@@ -226,7 +230,7 @@ fn main() -> Result<()> {
         other => {
             eprintln!(
                 "unknown xtask '{}'.\nusage: cargo xtask \
-                 <ci|fmt|fmt-manifest <Cargo.toml>|lint|test|coverage|doctests|size|env-guard|test-doubles-guard|tree-leaks\
+                 <ci|fmt|fmt-manifest <Cargo.toml>|lint|test|coverage|doctests|size|feature-checks|env-guard|test-doubles-guard|tree-leaks\
                  |exact-pins|unused-deps|duplicate-deps|doc-counts|doc-foundation\
                  |tool-suites [--run <dir> --keep-in <dir>]|owned-pins\
                  |licences [--check]|foundation [nextest args]|reclaim [--execute]\
