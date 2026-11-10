@@ -26,13 +26,19 @@ describe.skipIf(URL === undefined)("board delivery on the real desktop", () => {
       await ok("open_settings_window", { tab: "board" });
       const settings = await wd.windowShowing(/settings\.html/);
       await wd.switchTo(settings);
+      // The boxes draw before the stored policy loads, inside a disabled
+      // fieldset, and "Loading delivery settings…" is a status too. Waiting
+      // for an enabled box means the policy is loaded, so a click toggles it
+      // and the only status left to appear is the saved one.
       const activeSelector =
-        '[data-testid="board-delivery"] input[type="checkbox"]';
+        '[data-testid="board-delivery"] input[type="checkbox"]:enabled';
       await expect.poll(() => wd.find(activeSelector)).not.toBeNull();
       const active = await wd.find(activeSelector);
       if (!active) throw new Error("Active checkbox missing");
       await wd.click(active);
-      const save = await wd.find('[data-testid="board-delivery"] button');
+      const save = await wd.find(
+        '[data-testid="board-delivery"] button:enabled',
+      );
       if (!save) throw new Error("Save delivery missing");
       await wd.click(save);
       await expect
