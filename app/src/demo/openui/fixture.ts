@@ -451,7 +451,7 @@ export const BOARDS: Record<string, KanbanBoard> = {
       card("m/5", "Selected path in drawer header", "running", 4),
       card("m/6", "Long project names wrap", "running", 5),
       card("m/7", "Demo question: picker placement", "waiting_on_human", 6),
-      card("m/8", "Phone safe areas", "done", 7),
+      card("m/8", "Device safe areas", "done", 7),
       card("m/9", "Terminal names in the drawer", "done", 8),
     ],
   },
