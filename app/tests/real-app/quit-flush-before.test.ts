@@ -416,8 +416,8 @@ describe.skipIf(!declaredFor("before"))("before an answered quit", () => {
     await quitShot(wd, "not-saved");
     console.log(`QUIT_FLUSH_SAID mode=${mode} said=${JSON.stringify(said)}`);
     if (mode === "readonly") {
-      // Open database handles can still accept board writes while recovery paths fail.
-      expect(said).toContain("The window layout.");
+      // Open SQLite handles can still save the layout and board after the
+      // directory moves. New recovery files need the missing directory.
       expect(said).toContain(
         `This device's draft (comment/${encodeURIComponent(host)}).`,
       );
