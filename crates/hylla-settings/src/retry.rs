@@ -27,9 +27,9 @@ use std::{future::Future, num::NonZeroU32, time::Duration};
 
 use hylla_config::{ConfigError, StorageWriteContention, storage_write::MAX_ATTEMPTS_KEY};
 
+use crate::SettingsError;
 use crate::db::{self, Row, Rows, Transaction, TransactionBehavior};
 use crate::error::SqliteCode;
-use crate::{BackendError, SettingsError};
 
 /// Attempt ceiling for one atomic autocommit statement.
 ///
@@ -70,7 +70,8 @@ fn backoff_delay_ms(retry_number: u32) -> u64 {
 /// wait before a fresh attempt; `Err` is what the caller is told instead.
 ///
 /// Only a rival's lock is retried. Every other failure is deterministic, so a
-/// retry repeats it, and it surfaces at once as [`SettingsError::Backend`].
+/// retry repeats it. Admission faults retain their typed source; driver faults
+/// surface as [`SettingsError::Backend`].
 ///
 /// A failure cannot arrive carrying a non-error code (`SQLITE_OK`,
 /// `SQLITE_ROW`, `SQLITE_DONE`): the driver builds a failed call's error from
@@ -87,7 +88,7 @@ fn backoff_delay_ms(retry_number: u32) -> u64 {
 fn after_refusal(attempt: u32, error: db::Error) -> Result<Duration, SettingsError> {
     let code = SqliteCode::of(&error);
     let Some(code) = code.filter(|code| is_busy_or_locked(Some(*code))) else {
-        return Err(SettingsError::Backend(BackendError::new(error)));
+        return Err(SettingsError::from_fault(error));
     };
     if attempt >= LOCK_RETRY_MAX_ATTEMPTS {
         return Err(SettingsError::LockRetryExhausted {
@@ -236,9 +237,11 @@ where
 /// The LIST shape: answers every row the statement produced, for a read whose
 /// answer is more rows than the single-row shape can carry.
 ///
-/// A READ contends too. Under the shipped `journal_mode=delete` a rival holding
-/// `EXCLUSIVE` refuses readers with the same busy/locked family a writer meets,
-/// so a list that skipped this budget would report a lock that clears as
+/// A READ can contend too. `settings.db` runs in WAL, where a writer never
+/// refuses a reader, but a rival in exclusive locking mode, WAL recovery, the
+/// last connection's close and a file still on the rollback journal (a rival's
+/// `EXCLUSIVE`) all refuse readers with the same busy/locked family a writer
+/// meets, so a list that skipped this budget would report a lock that clears as
 /// [`SettingsError::Backend`] — the variant reserved for server faults, which a
 /// transport above answers as a fault rather than as contention.
 pub(crate) async fn query_rows_with_lock_retry<Query, QueryFuture, OnRetry, RetryFuture>(
@@ -366,9 +369,11 @@ where
 /// transaction whole. `RESERVED` closes the WRITE axis only: any OTHER
 /// connection holding `SHARED` — a reader, or a writer on its way to `RESERVED`,
 /// which takes `SHARED` first — refuses the `RESERVED`-to-`EXCLUSIVE` upgrade
-/// `COMMIT` needs under `journal_mode=delete`, and a page-cache spill can need
-/// that upgrade SOONER than the commit. So a budget a statement inside the
-/// transaction carries is NOT inert: [`commit_with_lock_retry`] spends it,
+/// `COMMIT` needs under the rollback journal, and a page-cache spill can need
+/// that upgrade SOONER than the commit. A migration step on a file not yet in
+/// WAL runs under that journal, because WAL is set only once every step has
+/// committed; in WAL no reader refuses a commit. So a budget a statement inside the
+/// transaction carries is NOT inert there: [`commit_with_lock_retry`] spends it,
 /// driven to exhaustion by
 /// `a_step_commit_exhausts_the_shared_budget_under_a_held_reader`, and so does
 /// `migrate.rs`'s `record_dropped_env_names` marker upsert, whose spill path
@@ -642,6 +647,40 @@ pub(crate) mod contention {
         (dir, holder, contender)
     }
 
+    /// [`open_contending_pair`] on a file left in the ROLLBACK journal: both
+    /// handles are migrated but never put in WAL, the journal a file not yet in
+    /// WAL migrates under.
+    ///
+    /// The instrument for a REFUSED READ and a REFUSED COMMIT. In the WAL every
+    /// production open sets, a writer never refuses a reader and a reader never
+    /// refuses a commit; the read and commit budgets still exist for the cases
+    /// that refuse there too (a rival in exclusive locking mode, WAL recovery,
+    /// the last connection's close) and for a migration on a rollback-journal
+    /// file. None of those can be held open on two live handles, so this file
+    /// is how a test makes the same busy/locked refusal real.
+    pub(crate) async fn open_rollback_journal_pair() -> (tempfile::TempDir, SettingsDb, SettingsDb)
+    {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.db");
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let conn = crate::db::Connection::open(&path).await.expect("open");
+            crate::migrate::migrate(&conn).await.expect("migrate");
+            let mode: String = conn
+                .with_conn(|conn| {
+                    conn.query_row("PRAGMA journal_mode", (), |row| row.get(0))
+                        .map_err(|e| crate::SettingsError::CorruptRow(e.to_string()))
+                })
+                .await
+                .expect("journal mode");
+            assert_eq!(mode, "delete", "the instrument needs the rollback journal");
+            handles.push(SettingsDb::over(conn));
+        }
+        let contender = handles.pop().expect("contender");
+        let holder = handles.pop().expect("holder");
+        (dir, holder, contender)
+    }
+
     /// Takes SQLite's RESERVED write lock and never releases it, so every
     /// attempt in the budget meets a real rival writer.
     pub(crate) async fn hold_write_lock_forever(holder: &SettingsDb) {
@@ -658,12 +697,13 @@ pub(crate) mod contention {
     }
 
     /// Takes SQLite's EXCLUSIVE lock and never releases it, so a contending
-    /// READ meets a real refusal.
+    /// READ meets a real refusal. Only on [`open_rollback_journal_pair`]: in
+    /// WAL an EXCLUSIVE transaction is a plain write and readers go on.
     ///
     /// [`hold_write_lock_forever`]'s `RESERVED` is the wrong instrument for a
-    /// reader: under `journal_mode=delete` a reserved writer still admits
-    /// `SHARED`, so a read would simply SUCCEED and any retry test over it would
-    /// pass without ever meeting a lock.
+    /// reader: a reserved writer still admits `SHARED`, so a read would simply
+    /// SUCCEED and any retry test over it would pass without ever meeting a
+    /// lock.
     pub(crate) async fn hold_exclusive_lock_forever(holder: &SettingsDb) {
         holder
             .conn()
@@ -683,7 +723,7 @@ pub(crate) mod contention {
     }
 
     /// Commits the holder's transaction, tolerating the reader the CONTENDER
-    /// itself becomes between its retries: in rollback-journal mode a commit
+    /// itself becomes between its retries: under the rollback journal a commit
     /// upgrades to EXCLUSIVE and is refused while any shared lock is held, so a
     /// single `COMMIT` here would fail on the retrying path it exists to
     /// exercise.
@@ -717,7 +757,10 @@ mod tests {
     use serde_json::json;
 
     use super::LOCK_RETRY_MAX_ATTEMPTS;
-    use super::contention::{hold_write_lock_forever, open_contending_pair, release_write_lock};
+    use super::contention::{
+        hold_write_lock_forever, open_contending_pair, open_rollback_journal_pair,
+        release_write_lock,
+    };
     use crate::{SettingsDb, SettingsError};
 
     #[tokio::test]
@@ -1071,11 +1114,11 @@ mod tests {
         }
     }
 
-    /// A current-schema `settings.db` plus a RAW second connection holding its
-    /// EXCLUSIVE lock — a write transaction in its commit phase, the state a
-    /// rival process is in when an open's version read is refused. `RESERVED`
-    /// would not do: a current file's open only reads, and a reserved writer
-    /// still admits readers.
+    /// A current-schema `settings.db`, in the WAL every open sets, plus a RAW
+    /// second connection in exclusive locking mode holding a write: the one
+    /// rival a WAL file's open still meets, because it refuses every other
+    /// connection's read. A plain writer would not do: a current file's open
+    /// only reads, and in WAL a writer admits readers.
     async fn current_file_with_exclusive_holder()
     -> (tempfile::TempDir, Utf8PathBuf, crate::db::Connection) {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1085,14 +1128,66 @@ mod tests {
                 .await
                 .expect("migrate the file current"),
         );
+        // Read on a probe that closes at once: the holder's first access to
+        // the file must come after its locking mode is set.
+        let mode: String = rusqlite::Connection::open(path.as_std_path())
+            .expect("probe open")
+            .query_row("PRAGMA journal_mode", (), |row| row.get(0))
+            .expect("journal mode");
+        assert_eq!(mode, "wal", "the file as every open leaves it");
         let holder = crate::db::Connection::open(path.as_std_path())
             .await
             .expect("open holder");
+        take_exclusive_locking_mode(&holder).await;
+        a_plain_read_is_refused(&path);
+        (dir, path, holder)
+    }
+
+    /// Exclusive locking mode set BEFORE the connection first touches the WAL
+    /// file, then a write transaction. Set that early, SQLite uses no shared
+    /// wal-index and the connection holds the database file's lock alone, so
+    /// every other connection's read is refused busy; the mode cannot go back
+    /// to NORMAL while the file is in WAL, so only closing the connection lets
+    /// the lock go. Set after a first access, the connection has already
+    /// joined the shared wal-index and SQLite's documents promise no such
+    /// exclusion. Taken only while no other connection is open, because every
+    /// connection attached to a WAL file keeps a shared lock on it.
+    async fn take_exclusive_locking_mode(holder: &crate::db::Connection) {
+        holder
+            .raw_query("PRAGMA locking_mode=EXCLUSIVE", ())
+            .await
+            .expect("exclusive locking mode");
         holder
             .raw_execute_batch("BEGIN EXCLUSIVE")
             .await
             .expect("take the exclusive lock");
-        (dir, path, holder)
+    }
+
+    /// The CONTROL for every contended-open test: a plain read on a fresh
+    /// connection, with no lock wait of its own, is refused busy or locked
+    /// while the hold is up. Without it an open that "waited out" the hold
+    /// could have met no lock at all.
+    fn a_plain_read_is_refused(path: &Utf8PathBuf) {
+        let control = rusqlite::Connection::open(path.as_std_path()).expect("control open");
+        control
+            .busy_timeout(Duration::ZERO)
+            .expect("no control wait");
+        let refusal = control
+            .query_row("SELECT count(*) FROM sqlite_schema", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .expect_err("the hold must refuse a plain read on another connection");
+        assert!(
+            matches!(
+                &refusal,
+                rusqlite::Error::SqliteFailure(code, _)
+                    if matches!(
+                        code.code,
+                        rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+                    )
+            ),
+            "the control must fail from lock contention, got {refusal:?}"
+        );
     }
 
     fn budget(attempts: u32, base_ms: u64, max_ms: u64) -> super::OpenLockBudget {
@@ -1113,18 +1208,18 @@ mod tests {
         let hold = Duration::from_millis(200);
         let started = std::time::Instant::now();
 
-        let (opened, released) = tokio::time::timeout(Duration::from_secs(10), async {
+        let (opened, ()) = tokio::time::timeout(Duration::from_secs(10), async {
             tokio::join!(
                 SettingsDb::open_with_lock_budget(&path, budget(40, 5, 25)),
-                async {
+                async move {
                     tokio::time::sleep(hold).await;
-                    holder.raw_execute_batch("COMMIT").await
+                    // Closing is what lets the exclusive locking mode's lock go.
+                    drop(holder);
                 }
             )
         })
         .await
         .expect("the contended open must not hang");
-        released.expect("release the exclusive lock");
         let db = opened.expect("a lock released inside the budget must open");
 
         assert!(
@@ -1232,33 +1327,45 @@ mod tests {
         let writer = {
             let (path, stop) = (path.clone(), stop.clone());
             std::thread::spawn(move || {
-                let conn = rusqlite::Connection::open(path.as_std_path()).expect("open writer");
-                conn.busy_timeout(Duration::ZERO).expect("no lock wait");
-                conn.execute_batch("BEGIN EXCLUSIVE")
-                    .expect("take the lock");
+                // A connection in exclusive locking mode, set before its first
+                // access to the file: in WAL the one writer an open's reads
+                // still meet. Only closing it lets the lock go, so each hold
+                // is its own connection.
+                let take = || {
+                    let conn = rusqlite::Connection::open(path.as_std_path())?;
+                    conn.busy_timeout(Duration::ZERO)?;
+                    conn.query_row("PRAGMA locking_mode=EXCLUSIVE", (), |row| {
+                        row.get::<_, String>(0)
+                    })?;
+                    conn.execute_batch("BEGIN EXCLUSIVE")?;
+                    Ok::<_, rusqlite::Error>(conn)
+                };
+                let first = take().expect("take the lock");
                 let from = std::time::Instant::now();
                 held.send(()).expect("report the hold");
                 std::thread::sleep(
                     (from + Duration::from_millis(380))
                         .saturating_duration_since(std::time::Instant::now()),
                 );
-                conn.execute_batch("COMMIT").expect("open the gap");
+                drop(first);
                 std::thread::sleep(Duration::from_millis(80));
-                // Refused only while the open is reading, which ends it.
-                while !stop.load(Ordering::SeqCst) && conn.execute_batch("BEGIN EXCLUSIVE").is_err()
-                {
+                // Refused once the open has read the file, which ends it.
+                let mut again = None;
+                while !stop.load(Ordering::SeqCst) && again.is_none() {
+                    again = take().ok();
                     std::thread::sleep(Duration::from_millis(1));
                 }
                 while !stop.load(Ordering::SeqCst) {
                     std::thread::sleep(Duration::from_millis(5));
                 }
                 // Nothing is held when the open ended inside the gap.
-                let _ = conn.execute_batch("COMMIT");
+                drop(again);
             })
         };
         holding
             .recv_timeout(Duration::from_secs(10))
             .expect("the writer took the lock");
+        a_plain_read_is_refused(&path);
 
         let opened = SettingsDb::open_with_lock_budget(&path, budget(8, 10, 500)).await;
         stop.store(true, Ordering::SeqCst);
@@ -2330,7 +2437,8 @@ mod tests {
         );
     }
 
-    /// A COMMIT is a contended acquisition too: under `journal_mode=delete` it
+    /// A COMMIT is a contended acquisition too: under the rollback journal (a
+    /// file not yet in WAL, until its migrations have committed) it
     /// upgrades to EXCLUSIVE, which a reader holding SHARED refuses. A reader
     /// that leaves INSIDE the budget lets the same transaction commit, and the
     /// row it wrote is then stored.
@@ -2340,7 +2448,7 @@ mod tests {
     /// met the reader.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_commit_refused_by_a_reader_lands_once_the_reader_leaves() {
-        let (dir, _holder, contender) = open_contending_pair().await;
+        let (dir, _holder, contender) = open_rollback_journal_pair().await;
         let reader = rusqlite::Connection::open(dir.path().join("settings.db")).expect("reader");
         // A deferred transaction takes SHARED at its first read and keeps it
         // until the transaction ends.
@@ -2398,7 +2506,7 @@ mod tests {
     /// nothing it wrote is stored.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_commit_under_a_reader_that_stays_exhausts_the_cap_and_stores_nothing() {
-        let (dir, _holder, contender) = open_contending_pair().await;
+        let (dir, _holder, contender) = open_rollback_journal_pair().await;
         let reader = rusqlite::Connection::open(dir.path().join("settings.db")).expect("reader");
         reader.execute_batch("BEGIN").expect("open the read");
         let tables: i64 = reader

@@ -154,6 +154,8 @@ pub enum Pat {
     UnderExt(&'static str, &'static str),
     /// Under the directory, and NOT with this extension.
     UnderNotExt(&'static str, &'static str),
+    /// Directly in the directory, never in a folder below it, with this extension.
+    InExt(&'static str, &'static str),
     File(&'static str),
 }
 
@@ -161,6 +163,9 @@ impl Pat {
     pub fn matches(&self, path: &str) -> bool {
         match self {
             Pat::Under(d) => path.starts_with(d),
+            Pat::InExt(d, e) => path
+                .strip_prefix(d)
+                .is_some_and(|rest| !rest.contains('/') && rest.ends_with(e)),
             Pat::UnderExt(d, e) => path.starts_with(d) && path.ends_with(e),
             Pat::UnderNotExt(d, e) => path.starts_with(d) && !path.ends_with(e),
             Pat::File(f) => path == *f,
@@ -186,6 +191,8 @@ pub enum Effect {
     /// The root manifest: the members inheriting a changed `[workspace.dependencies]` entry, and
     /// everything for any other change.
     RootManifest,
+    /// This one Playwright spec: the e2e tier runs it with the ledger spec, not the whole folder.
+    E2eSpec,
     Everything,
 }
 
@@ -196,7 +203,7 @@ pub struct Rule {
 }
 
 use Effect::{
-    Everything, Owner, PackageAt, Prose, RootLock, RootManifest, Tier as T, VitestFull,
+    E2eSpec, Everything, Owner, PackageAt, Prose, RootLock, RootManifest, Tier as T, VitestFull,
     VitestRelated,
 };
 
@@ -221,6 +228,11 @@ pub const RULES: &[Rule] = &[
         pat: Pat::File("osv-scanner.toml"),
         effects: &[T(Tier::Lint)],
         why: "osv-scanner's configuration, read by lint's advisory-ignores check",
+    },
+    Rule {
+        pat: Pat::Under("constitutions/"),
+        effects: &[T(Tier::Lint)],
+        why: "the contributor constitutions, which lint's constitution check validates",
     },
     Rule {
         pat: Pat::Under("docs/evidence/"),
@@ -307,18 +319,18 @@ pub const RULES: &[Rule] = &[
     },
     Rule {
         pat: Pat::Under(".claude/hooks/"),
-        effects: &[T(Tier::Lint)],
-        why: "hook guards, whose suites the lint tier runs",
+        effects: &[T(Tier::Lint), T(Tier::GateTests)],
+        why: "contributor hooks reach the native gate's configuration checks",
     },
     Rule {
         pat: Pat::Under(".githooks/"),
-        effects: &[T(Tier::Lint)],
-        why: "git hook guards, whose suites the lint tier runs",
+        effects: &[T(Tier::Lint), T(Tier::GateTests)],
+        why: "git hooks reach the native gate's checks",
     },
     Rule {
         pat: Pat::Under(".claude/"),
-        effects: &[T(Tier::Lint)],
-        why: "Claude Code settings the hook suites may read",
+        effects: &[T(Tier::Lint), T(Tier::GateTests)],
+        why: "contributor configuration reaches the native gate's checks",
     },
     // `licence lists current` (frontend-static) reads both Tauri graphs through cargo metadata.
     Rule {
@@ -454,6 +466,14 @@ pub const RULES: &[Rule] = &[
         ],
         why: "app front-end source, which the desktop app embeds and the browser tier serves",
     },
+    // No spec imports a top-level spec, so a change to one can break only itself and the ledger
+    // spec that lists it. A file in a folder below is a shared helper or a mount harness,
+    // whatever its name, so it stays with the rule after this one and runs the whole tier.
+    Rule {
+        pat: Pat::InExt("app/tests/e2e/", ".spec.ts"),
+        effects: &[T(Tier::FrontendStatic), E2eSpec],
+        why: "one Playwright spec",
+    },
     Rule {
         pat: Pat::Under("app/tests/e2e/"),
         effects: &[T(Tier::FrontendStatic), T(Tier::E2e)],
@@ -566,6 +586,11 @@ pub const RULES: &[Rule] = &[
 /// every dependent too, so it is a [`RULES`] entry instead. Both are held to the source by
 /// `every_read_out_of_a_package_is_routed_to_its_reader`.
 pub const READS: &[(&str, &str)] = &[
+    // The launcher's tests check each role's ceiling against the seeded lagom policies.
+    (
+        ".hylla/launcher/",
+        "crates/hylla-settings/seed/lagom_policies.json",
+    ),
     // The reasoning-effort domain test reads the surfaces that spell the domain out.
     ("crates/hylla-config/", "README.md"),
     (
@@ -810,6 +835,7 @@ pub fn is_front_end(rule: &Rule) -> bool {
                 Prose
                     | VitestRelated(_)
                     | VitestFull(_)
+                    | E2eSpec
                     | T(Tier::FrontendStatic | Tier::E2e | Tier::RealApp)
             )
         })
@@ -859,6 +885,28 @@ pub enum Vitest {
     Full,
 }
 
+/// Which Playwright specs the e2e tier runs, so a change to specs alone pays for those specs only.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum E2eSpecs {
+    None,
+    /// Repo-relative spec paths, the ledger spec always among them.
+    Specs(BTreeSet<String>),
+    Full,
+}
+
+/// The spec whose ledger names every spec file in the folder. A changed or added spec can leave
+/// it red with no other spec failing, so every narrowed run carries it.
+pub const E2E_LEDGER_SPEC: &str = "app/tests/e2e/settled-summary.spec.ts";
+
+/// Whether `path` is safe as one bare shell word and one Playwright file filter. The map narrows
+/// only such a path; any other runs the whole tier.
+pub fn plain_spec_path(path: &str) -> bool {
+    !path.is_empty()
+        && path
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"./-".contains(&b))
+}
+
 pub struct Plan {
     /// Why every tier runs, when one path forces it.
     pub everything: Option<String>,
@@ -867,6 +915,7 @@ pub struct Plan {
     pub decisions: Vec<(Tier, Result<String, String>)>,
     pub app: Vitest,
     pub mobile: Vitest,
+    pub e2e: E2eSpecs,
     /// Each changed path and what it selected, for the report.
     pub routes: Vec<(String, String)>,
 }
@@ -968,23 +1017,9 @@ pub const PATH_JOBS: &[PathJob] = &[PathJob {
     why: "a dependency manifest, a lockfile, the scanners' configuration or a workflow",
 }];
 
-/// Every hosted job the map selects: by tier ([`HOSTED`]) or by path ([`PATH_JOBS`]).
-pub fn mapped_jobs() -> Vec<&'static str> {
-    HOSTED
-        .iter()
-        .map(|(j, _)| *j)
-        .chain(PATH_JOBS.iter().map(|j| j.job))
-        .collect()
-}
-
 /// The hosted jobs the map does not select, each with when it runs instead.
 pub const NOT_MAPPED: &[(&str, &str)] = &[
     ("coverage", "weekly and on dispatch (DL-591 item 2, DL-716)"),
-    (
-        "dependency-guard",
-        "every pull request: it judges the dependency change itself",
-    ),
-    ("upstream-advisories", "weekly and on dispatch"),
     (
         "cache-warm",
         "every merge into main, weekly, and on dispatch, building the test artifacts only when \
@@ -1202,8 +1237,8 @@ pub fn test_packages(pkgs: &Packages, p: &Plan) -> String {
     names.into_iter().collect::<Vec<_>>().join(" ")
 }
 
-/// The `GITHUB_OUTPUT` lines for a workflow's `changes` job: `<job>=true|false` per mapped job
-/// ([`mapped_jobs`]), keyed as `ci_job::Job::output_key` keys it, then `test_packages`.
+/// The compatibility output for `gate-plan --github`: `<job>=true|false` per mapped job,
+/// with hyphens replaced by underscores, then `test_packages`.
 pub fn github_output(pkgs: &Packages, p: &Plan) -> Vec<String> {
     let mut out: Vec<String> = hosted_selection(p)
         .into_iter()
@@ -1308,6 +1343,8 @@ pub fn plan_with(
     let mut mobile = Vitest::None;
     let mut routes = Vec::new();
     let mut not_prose: Option<&str> = None;
+    let mut e2e_specs: BTreeSet<String> = BTreeSet::new();
+    let mut e2e_whole = false;
 
     let related = |v: &mut Vitest, p: String| match v {
         Vitest::Full => {}
@@ -1418,7 +1455,19 @@ pub fn plan_with(
                 T(t) => {
                     hit.entry(*t)
                         .or_insert_with(|| format!("{path}: {}", rule.why));
+                    e2e_whole |= *t == Tier::E2e;
                     said.push(t.name().to_owned());
+                }
+                E2eSpec => {
+                    hit.entry(Tier::E2e)
+                        .or_insert_with(|| format!("{path}: {}", rule.why));
+                    if plain_spec_path(path) {
+                        e2e_specs.insert(path.clone());
+                        said.push("e2e this spec".to_owned());
+                    } else {
+                        e2e_whole = true;
+                        said.push("e2e whole: the path is no plain word".to_owned());
+                    }
                 }
                 VitestRelated(Project::App) => {
                     related(&mut app, path.clone());
@@ -1604,12 +1653,23 @@ pub fn plan_with(
             }
         }
     }
+    let e2e_runs = decisions.iter().any(|(t, r)| *t == Tier::E2e && r.is_ok());
+    // A path every spec shares, the devserver, or an unplaceable path can break any spec.
+    let e2e = if !e2e_runs {
+        E2eSpecs::None
+    } else if everything.is_some() || e2e_whole || has(FE_API) || e2e_specs.is_empty() {
+        E2eSpecs::Full
+    } else {
+        e2e_specs.insert(E2E_LEDGER_SPEC.to_owned());
+        E2eSpecs::Specs(e2e_specs)
+    };
     Plan {
         everything,
         reached,
         decisions,
         app,
         mobile,
+        e2e,
         routes,
     }
 }
@@ -1737,6 +1797,15 @@ pub fn shell(
     };
     out.push(sh_array("GATE_VITEST_APP", &vitest(&p.app)));
     out.push(sh_array("GATE_VITEST_MOBILE", &vitest(&p.mobile)));
+    // Bare words, so the line reads as the paths it names; only a plain path is ever narrowed.
+    let specs: Vec<&str> = match &p.e2e {
+        E2eSpecs::Specs(s) => s.iter().map(String::as_str).collect(),
+        E2eSpecs::None | E2eSpecs::Full => Vec::new(),
+    };
+    if let Some(bad) = specs.iter().find(|s| !plain_spec_path(s)) {
+        panic!("gate-plan: narrowed e2e spec {bad:?} is not a plain path; the map must refuse it");
+    }
+    out.push(format!("GATE_E2E_SPECS=({})", specs.join(" ")));
     out.push("GATE_PLAN_DONE=1".to_owned());
     out
 }
@@ -2165,6 +2234,7 @@ pub(crate) fn stamp_scope(pkgs: &Packages, p: &Plan, merge_base: &str) -> serde_
             line.starts_with("GATE_TEST_SCOPE=")
                 || line.starts_with("GATE_DOC_SCOPE=")
                 || line.starts_with("GATE_VITEST_")
+                || line.starts_with("GATE_E2E_")
                 || line.starts_with("GATE_PARTITIONS=")
         })
         .collect();
@@ -2525,19 +2595,22 @@ mod tests {
         );
     }
 
-    /// The hook suites run in lint, so a hooks-only or settings-only change runs lint and no
-    /// Rust test.
+    /// Contributor configuration reaches the gate checks, not product test suites.
     #[test]
-    fn a_hook_change_runs_lint_and_no_rust_test() {
+    fn contributor_configuration_runs_lint_and_native_gate_tests() {
         let pkgs = real();
         for f in [
             ".claude/hooks/cargo_target_guard.py",
             ".claude/settings.json",
+            ".githooks/pre-commit",
         ] {
             let p = of(&pkgs, &[f]);
             assert!(p.everything.is_none(), "{f}: {:?}", p.everything);
             let runs = run_set(&p);
-            assert!(runs.contains("lint"), "{f}: {runs:?}");
+            assert!(
+                runs.contains("lint") && runs.contains("gate-tests"),
+                "{f}: {runs:?}"
+            );
             assert!(
                 !runs.contains("tests") && !runs.contains("vitest-app"),
                 "{f}: {runs:?}"
@@ -3004,6 +3077,80 @@ mod tests {
         }
     }
 
+    /// The real-app tier's executed command carries the card-text binary in its filter.
+    #[test]
+    fn the_real_app_gate_executes_the_card_text_binary() {
+        let recipe = recipe();
+        let assignment = recipe
+            .lines()
+            .find(|line| line.starts_with("GATE_REALAPP_FILTER="))
+            .expect("the real-app filter is assigned");
+        let block = recipe
+            .split_once("if runs real-app; then\n")
+            .expect("the real-app tier is gated")
+            .1
+            .split_once("\nfi\n")
+            .expect("the real-app tier ends")
+            .0;
+        // Capture the command's arguments, not a matching word in a comment or unused filter.
+        // No app, build or user data is reached by these shell functions: a step runs only when
+        // it is an `env` command, and `env` only prints its arguments.
+        let script = format!(
+            r#"
+set -eu
+runs() {{ return 0; }}
+step() {{ shift; if [ "$1" = env ]; then "$@"; fi; }}
+env() {{ printf '%s\n' COMMAND "$@" END; }}
+GATE_TARGET=unused
+GATE_TAURI=unused
+GATE_XTASK=unused
+GATE_ROOT=unused
+GATE_NAME=unused
+GATE_FLAKES=/nonexistent-gate-flakes
+GATE_FAILURES=''
+{assignment}
+{block}
+"#
+        );
+        let output = Command::new("bash")
+            .args(["-c", &script, "real-app-gate-guard"])
+            .output()
+            .expect("bash runs the real-app recipe branch");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8(output.stdout).expect("command arguments are UTF-8");
+        let commands: Vec<Vec<&str>> = stdout
+            .split("COMMAND\n")
+            .skip(1)
+            .map(|command| command.split("\nEND\n").next().unwrap().lines().collect())
+            .collect();
+        // The tier also runs a policy proof through `cargo nextest run`; the load-flake step is
+        // the one command that carries the real-app filter.
+        let runner: &[&str] = &["gate-flakes", "real-app"];
+        let runners: Vec<_> = commands
+            .iter()
+            .filter(|args| args.windows(runner.len()).any(|part| part == runner))
+            .collect();
+        assert_eq!(runners.len(), 1, "{stdout}");
+        let filters: Vec<&str> = runners[0]
+            .windows(2)
+            .filter(|args| args[0] == "--filter")
+            .map(|args| args[1])
+            .collect();
+        assert_eq!(filters.len(), 1, "{stdout}");
+        assert!(
+            filters[0].split(" | ").any(|term| matches!(
+                term.trim(),
+                "binary(real_app_card_text)" | "binary(=real_app_card_text)"
+            )),
+            "the executed real-app command excludes real_app_card_text: {}",
+            filters[0]
+        );
+    }
+
     /// The real-app tier proves the app host's board gate beside the real-app files.
     #[test]
     fn the_policy_host_proof_runs_with_the_real_app_tier() {
@@ -3117,8 +3264,8 @@ mod tests {
         ),
         ("real_app_board", "not yet chosen for the tier"),
         (
-            "real_app_card_text",
-            "not yet chosen for the tier; red on main when last run by hand",
+            "real_app_phone_smoke",
+            "opt-in: it wants an owned, booted simulator and a person driving the phone",
         ),
     ];
 
@@ -3139,6 +3286,8 @@ mod tests {
                 term.strip_prefix("binary(")
                     .or_else(|| term.strip_prefix("test("))
                     .and_then(|t| t.strip_suffix(')'))
+                    // `=` asks nextest for an exact name; the suite is the same.
+                    .map(|t| t.trim_start_matches('='))
                     .unwrap_or_else(|| panic!("an unknown filter term {term:?} in {filter}"))
             })
             .collect();
@@ -3494,9 +3643,6 @@ mod tests {
             let job = ci_job::job(j).unwrap();
             assert!(job.per_push, "{j} is selected per change but not per push");
         }
-        for (j, _) in HOSTED {
-            assert_eq!(ci_job::job(j).unwrap().workflow, ci_job::CI_WORKFLOW, "{j}");
-        }
         for t in Tier::ALL {
             let hosted = HOSTED.iter().filter(|(_, ts)| ts.contains(&t)).count();
             let local = LOCAL_ONLY.iter().filter(|(l, _)| *l == t).count();
@@ -3587,6 +3733,14 @@ mod tests {
         }
     }
 
+    fn mapped_jobs() -> Vec<&'static str> {
+        HOSTED
+            .iter()
+            .map(|(job, _)| *job)
+            .chain(PATH_JOBS.iter().map(|job| job.job))
+            .collect()
+    }
+
     fn outputs(pkgs: &Packages, p: &Plan) -> BTreeMap<String, String> {
         github_output(pkgs, p)
             .into_iter()
@@ -3603,7 +3757,7 @@ mod tests {
         let pkgs = real();
         let docs = outputs(&pkgs, &of(&pkgs, &["docs/notes.md"]));
         for job in mapped_jobs() {
-            let key = ci_job::job(job).unwrap().output_key();
+            let key = job.replace('-', "_");
             assert_eq!(
                 docs.get(&key).map(String::as_str),
                 Some("false"),
@@ -3730,6 +3884,31 @@ mod tests {
         }
     }
 
+    /// A constitution edit is data only lint's `constitution check` reads. As an unknown path it
+    /// would run every tier, so a red anywhere in main's code or locks would block a JSON-only lane.
+    #[test]
+    fn a_constitution_document_runs_lint_not_every_tier() {
+        let pkgs = real();
+        for f in ["constitutions/hylla.json", "constitutions/other.json"] {
+            let p = of(&pkgs, &[f]);
+            assert!(p.everything.is_none(), "{f}: {:?}", p.everything);
+            let runs = run_set(&p);
+            assert!(runs.contains("lint"), "{f}: {runs:?}");
+            // gate-tests and vitest-mobile run on every non-prose path, as for deny.toml.
+            for t in [
+                "tests",
+                "foundation",
+                "vitest-app",
+                "tauri-test",
+                "real-app",
+                "e2e",
+            ] {
+                assert!(!runs.contains(t), "{f} selects {t}: {runs:?}");
+            }
+            assert_eq!(outputs(&pkgs, &p)["deps_security"], "false", "{f}");
+        }
+    }
+
     /// DL-675 item 2 for the security scans: a pull request runs them only when it changes what
     /// they read, or when the map cannot place a path; the daily run is another event and runs them.
     #[test]
@@ -3804,6 +3983,121 @@ mod tests {
         assert_eq!(sel("docs/notes.md"), "false");
         assert_eq!(sel(".claude/hooks/cargo_target_guard.py"), "false");
         assert_eq!(hosted_job(Tier::E2e), Some("e2e"));
+    }
+
+    const LEDGER_SPEC: &str = "app/tests/e2e/settled-summary.spec.ts";
+
+    fn specs(paths: &[&str]) -> E2eSpecs {
+        E2eSpecs::Specs(paths.iter().map(|s| (*s).to_owned()).collect())
+    }
+
+    /// The ledger spec judges the whole folder, so it joins every narrowed run.
+    #[test]
+    fn a_spec_only_change_narrows_e2e_to_that_spec_and_the_ledger() {
+        let pkgs = real();
+        let p = of(&pkgs, &["app/tests/e2e/graph.spec.ts"]);
+        assert!(p.everything.is_none(), "{:?}", p.everything);
+        assert!(run_set(&p).contains("e2e"));
+        assert_eq!(outputs(&pkgs, &p)["e2e"], "true");
+        assert_eq!(p.e2e, specs(&["app/tests/e2e/graph.spec.ts", LEDGER_SPEC]));
+    }
+
+    #[test]
+    fn several_spec_changes_narrow_to_each_of_them() {
+        let pkgs = real();
+        let graph = "app/tests/e2e/graph.spec.ts";
+        let card = "app/tests/e2e/board-card.spec.ts";
+        let p = of(&pkgs, &[graph, card]);
+        assert!(run_set(&p).contains("e2e"));
+        assert_eq!(p.e2e, specs(&[card, graph, LEDGER_SPEC]));
+    }
+
+    #[test]
+    fn the_ledger_spec_alone_narrows_to_itself() {
+        let pkgs = real();
+        let p = of(&pkgs, &[LEDGER_SPEC]);
+        assert!(run_set(&p).contains("e2e"));
+        assert_eq!(p.e2e, specs(&[LEDGER_SPEC]));
+    }
+
+    /// A path every spec shares can break any of them, so it runs the whole tier.
+    #[test]
+    fn a_shared_e2e_path_runs_the_whole_tier() {
+        let pkgs = real();
+        for shared in [
+            "app/tests/e2e/backend.ts",
+            "app/tests/e2e/fixtures/embedding-declaration.json",
+            "app/tests/e2e/mount/compose.tsx",
+            "app/playwright.config.ts",
+            "app/playwright.quiet.config.ts",
+            "app/tests/global-setup.ts",
+            "app/tests/stale-setup.ts",
+            "app/tests/fixture-bound.ts",
+            "app/tests/page-server.mjs",
+            "app/src/app/App.tsx",
+            "app/tests/e2e/mount/x.spec.ts",
+            "crates/hylla-fe-api/src/lib.rs",
+        ] {
+            for files in [&[shared][..], &[shared, "app/tests/e2e/graph.spec.ts"]] {
+                let p = of(&pkgs, files);
+                assert!(run_set(&p).contains("e2e"), "{shared}: {files:?}");
+                assert_eq!(p.e2e, E2eSpecs::Full, "{shared}: {files:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_unplaceable_path_beside_a_spec_runs_the_whole_tier() {
+        let pkgs = real();
+        let p = of(&pkgs, &["some/unknown/path", "app/tests/e2e/graph.spec.ts"]);
+        assert!(p.everything.is_some());
+        assert_eq!(p.e2e, E2eSpecs::Full);
+    }
+
+    #[test]
+    fn a_non_e2e_change_selects_no_specs() {
+        let pkgs = real();
+        let p = of(&pkgs, &["docs/notes.md"]);
+        assert!(!run_set(&p).contains("e2e"));
+        assert_eq!(p.e2e, E2eSpecs::None);
+    }
+
+    /// A narrowed spec run still runs on the base's prebuilt binaries.
+    #[test]
+    fn a_spec_change_stays_front_end_only() {
+        let pkgs = real();
+        let spec = "app/tests/e2e/graph.spec.ts";
+        assert!(
+            prebuilt_backend(&[spec.to_owned()]).is_ok(),
+            "{:?}",
+            prebuilt_backend(&[spec.to_owned()])
+        );
+        let runs = run_set(&of(&pkgs, &[spec]));
+        assert!(!runs.contains("gate-tests"), "{runs:?}");
+    }
+
+    /// The recipe reads the narrowed specs from the plan, and a stamp from a narrow run never
+    /// passes a wider one.
+    #[test]
+    fn the_shell_and_stamp_scope_name_the_narrowed_specs() {
+        let pkgs = real();
+        let line = |p: &Plan| -> Vec<String> {
+            shell(Path::new("/"), &pkgs, p, &p.decisions, &Err(String::new()))
+                .into_iter()
+                .filter(|l| l.starts_with("GATE_E2E_SPECS="))
+                .collect()
+        };
+        let a = of(&pkgs, &["app/tests/e2e/graph.spec.ts"]);
+        let b = of(&pkgs, &["app/tests/e2e/board-card.spec.ts"]);
+        let full = of(&pkgs, &["app/tests/e2e/backend.ts"]);
+        let want = format!("GATE_E2E_SPECS=(app/tests/e2e/graph.spec.ts {LEDGER_SPEC})");
+        assert_eq!(line(&a), vec![want]);
+        assert_eq!(line(&full), vec!["GATE_E2E_SPECS=()".to_owned()]);
+        let scope = |p: &Plan| stamp_scope(&pkgs, p, "base");
+        let wider = "a narrow and a whole run share a stamp scope";
+        assert_ne!(scope(&a), scope(&b), "spec A and B share a stamp scope");
+        assert_ne!(scope(&a), scope(&full), "{wider}");
+        assert_ne!(scope(&b), scope(&full), "{wider}");
     }
 
     fn delta(lock: &[&str], manifest: Result<&[&str], &str>) -> RootDelta {

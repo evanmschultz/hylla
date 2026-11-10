@@ -1,8 +1,7 @@
 //! The declared build-scratch root, read and validated in-process.
 //!
-//! The cargo target guard (`.claude/hooks/cargo_target_guard.py`) applies the same rule, so both
-//! agree on where scratch lives: `CASCADE_SCRATCH_ROOT` is an absolute, existing dir other than
-//! `/`, holding a regular (non-symlink) `.hylla-scratch-root` marker that names the dir's real
+//! `CASCADE_SCRATCH_ROOT` must name an absolute, existing dir other than `/`, holding a regular
+//! (non-symlink) `.hylla-scratch-root` marker that names the dir's real
 //! path. A moved or copied marker marks nothing. `CASCADE_SCRATCH_REQUIRE_MOUNT=1` also requires a
 //! mounted volume root, since an unmounted volume leaves a plain dir on the boot disk.
 

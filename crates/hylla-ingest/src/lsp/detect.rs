@@ -847,61 +847,58 @@ mod tests {
         );
     }
 
-    /// A marker under a subdirectory of an ancestor serves the file, which is
-    /// what lets `build/compile_commands.json` be declared as clangd finds it:
-    /// clangd searches each ancestor AND its `build` subdirectory.
+    /// A marker under a subdirectory of an ancestor serves the file, so a
+    /// project file a build writes into a subdirectory can be declared as the
+    /// server finds it.
     #[test]
     fn a_marker_may_name_a_subpath_below_an_ancestor() {
-        let c = || DetectedServer {
-            language: "c".into(),
+        let go = || DetectedServer {
+            language: "go".into(),
             server: candidate("true", &[], None),
         };
-        let servers = LanguageServers::new([("c".to_owned(), vec![candidate("true", &[], None)])])
-            .with_root_markers([(
-                "c".to_owned(),
-                vec!["build/compile_commands.json".to_owned()],
-            )]);
-        let has = |p: &Utf8Path| p.as_str() == "build/compile_commands.json";
+        let servers = LanguageServers::new([("go".to_owned(), vec![candidate("true", &[], None)])])
+            .with_root_markers([("go".to_owned(), vec!["build/go.work".to_owned()])]);
+        let has = |p: &Utf8Path| p.as_str() == "build/go.work";
         assert_eq!(
             unserved_layout(
-                [("c", Utf8Path::new("src/deep/main.c"))],
-                &[c()],
+                [("go", Utf8Path::new("src/deep/main.go"))],
+                &[go()],
                 &servers,
                 false,
                 has
             ),
             []
         );
-        let elsewhere = |p: &Utf8Path| p.as_str() == "other/compile_commands.json";
+        let elsewhere = |p: &Utf8Path| p.as_str() == "other/go.work";
         assert!(
             !unserved_layout(
-                [("c", Utf8Path::new("src/deep/main.c"))],
-                &[c()],
+                [("go", Utf8Path::new("src/deep/main.go"))],
+                &[go()],
                 &servers,
                 false,
                 elsewhere
             )
             .is_empty(),
-            "a database outside every ancestor's build dir must not serve the file"
+            "a marker outside every ancestor's declared subdirectory must not serve the file"
         );
     }
 
     /// A committed-tree ingest says an uncommitted marker was not consulted.
-    /// Without that clause the refusal contradicts a `compile_commands.json`
-    /// the reader can see on disk, and reads as a bug rather than an action.
+    /// Without that clause the refusal contradicts a marker the reader can
+    /// see on disk, and reads as a bug rather than an action.
     #[test]
     fn a_committed_tree_refusal_names_the_uncommitted_marker_case() {
-        let c = || DetectedServer {
-            language: "c".into(),
+        let go = || DetectedServer {
+            language: "go".into(),
             server: candidate("true", &[], None),
         };
-        let servers = LanguageServers::new([("c".to_owned(), vec![candidate("true", &[], None)])])
-            .with_root_markers([("c".to_owned(), vec!["compile_commands.json".to_owned()])]);
+        let servers = LanguageServers::new([("go".to_owned(), vec![candidate("true", &[], None)])])
+            .with_root_markers([("go".to_owned(), vec!["go.mod".to_owned()])]);
         let none = |_: &Utf8Path| false;
         let refuse = |committed_tree_only| {
             unserved_layout(
-                [("c", Utf8Path::new("src/main.c"))],
-                &[c()],
+                [("go", Utf8Path::new("src/main.go"))],
+                &[go()],
                 &servers,
                 committed_tree_only,
                 none,

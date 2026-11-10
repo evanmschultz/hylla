@@ -243,6 +243,7 @@ import { othersCommentsOn } from "./seen";
 import { type SendContent, sameSendContent, useSendKeys } from "./sendKeys";
 import { leavesTooLittleRoom, useCardHeader } from "./useCardHeader";
 import { WritesOffNote } from "./WritesOff";
+import { WrittenTime } from "./WrittenTime";
 
 /** Either card the board shows. */
 export type DetailCard = KanbanCard | KanbanFreeCard;
@@ -497,6 +498,7 @@ function Entry({
                 of={what}
               />
             )}
+            <WrittenTime at={entry.sent_at} />
             <EntryDetails item={entry} what={detailsWhat(entry, kind)} />
           </>
         }
@@ -1606,6 +1608,14 @@ function QuestionItem({
   // An open question is what the card waits on, so it shows with its Reply;
   // an answered one folds to its line, unless a push named it (DL-613).
   const [folded, setFolded] = useState(!open && !linked);
+  // Unfolded in the same render that names it: the card moves focus to a
+  // linked answer as that render lands, and a browser focuses nothing a
+  // hidden fold holds.
+  const [wasLinked, setWasLinked] = useState(linked);
+  if (linked !== wasLinked) {
+    setWasLinked(linked);
+    if (linked) setFolded(false);
+  }
   const bodyId = useId();
   // Only where its Markdown shows differently is there anything to switch.
   const switchToRaw = rendersDifferently(
@@ -1709,6 +1719,7 @@ function QuestionItem({
         controls={
           <>
             {!folded && detail === null && headline !== null && switchToRaw}
+            <WrittenTime at={question.sent_at} />
             <EntryDetails
               item={question}
               what={detailsWhat({ ...question, kind: "question" })}
@@ -3621,6 +3632,8 @@ export function KanbanCardDetail({
     }
   }, [card?.id, recipientsVersion]);
   const titleId = useId();
+  const titleTypingField = useRef<HTMLElement | null>(null);
+  const titlePressHidden = useRef<boolean | null>(null);
   const detailsId = useId();
   const writesOffId = useId();
   // Keyed by card: a message belongs to the card it was sent from.
@@ -4272,21 +4285,68 @@ export function KanbanCardDetail({
           : "max-w-[calc(100%-3.5rem)] min-w-[min(12rem,calc(100%-3.5rem))] flex-[1_1_auto] text-panel break-words"
       }`}
     >
-      <button
-        type="button"
+      {/* A button's words never start a native selection in WebKit, whatever
+        its user-select, so the title is a focusable element with a button's
+        role and keys: its text drags to select like the rest of the card. */}
+      {/* biome-ignore lint/a11y/useSemanticElements: a <button> blocks native text selection in WebKit. */}
+      <span
+        role="button"
+        tabIndex={0}
         data-testid="kanban-card-head-toggle"
         data-card-head-toggle=""
         aria-expanded={!head.hidden}
         aria-controls={`${detailsId} ${detailsId}-routing`}
-        // A press never takes focus: text being typed keeps the keyboard.
-        onMouseDown={(e) => e.preventDefault()}
-        onClick={head.hidden ? head.show : head.hide}
-        className={`block min-h-11 w-full cursor-pointer rounded-md py-2 text-left outline-none focus-visible:outline-2 focus-visible:outline-ring ${
+        onMouseDown={(e) => {
+          if (e.button !== 0) return;
+          const active = e.currentTarget.ownerDocument.activeElement;
+          titleTypingField.current =
+            active instanceof HTMLElement && active.matches(FIELD)
+              ? active
+              : null;
+          // The press moves focus off the box, which opens a header folded
+          // for typing before the click lands; the click acts on what was seen.
+          titlePressHidden.current = head.hidden;
+        }}
+        // A button's keys: Enter on press, Space on release, each a click.
+        onKeyDown={(e) => {
+          if (e.target !== e.currentTarget || e.nativeEvent.isComposing) return;
+          if (e.key === " ") e.preventDefault();
+          else if (e.key === "Enter") {
+            e.preventDefault();
+            if (!e.repeat) e.currentTarget.click();
+          }
+        }}
+        onKeyUp={(e) => {
+          if (e.target !== e.currentTarget || e.key !== " ") return;
+          e.preventDefault();
+          e.currentTarget.click();
+        }}
+        onClick={(e) => {
+          const field = titleTypingField.current;
+          titleTypingField.current = null;
+          const wasHidden = titlePressHidden.current ?? head.hidden;
+          titlePressHidden.current = null;
+          if (e.detail > 0) {
+            const selection = e.currentTarget.ownerDocument.getSelection();
+            if (
+              selection !== null &&
+              !selection.isCollapsed &&
+              selection.anchorNode !== null &&
+              e.currentTarget.contains(selection.anchorNode)
+            )
+              return;
+            // Only a plain press returns to typing; a selection stays selected.
+            if (field?.isConnected) field.focus({ preventScroll: true });
+          }
+          if (wasHidden) head.show();
+          else head.hide();
+        }}
+        className={`block min-h-11 w-full cursor-pointer select-text rounded-md py-2 text-left outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring ${
           head.hidden ? "truncate" : "break-words"
         }`}
       >
         {title}
-      </button>
+      </span>
     </h2>
   );
   const cardWords = { title, body: isBoardCard(card) ? card.body : null };
@@ -4439,11 +4499,14 @@ export function KanbanCardDetail({
           onMouseDown={(e) => {
             // WebKit's press after a tap on the header would move focus to the
             // panel, which takes focus itself, and put the keyboard away. The
-            // header is where the keyboard stays up (DL-495 item 6).
+            // header is where the keyboard stays up (DL-495 item 6). The
+            // title is left out: its press must keep native text selection,
+            // and it hands focus back to the box itself.
             if (
               isPhoneBuild() &&
               e.target instanceof Element &&
               e.target.closest('[data-slot="card-header"]') !== null &&
+              e.target.closest("[data-card-head-toggle]") === null &&
               typingIn(e.currentTarget) !== null
             )
               e.preventDefault();
@@ -4705,6 +4768,7 @@ export function KanbanCardDetail({
                 >
                   Made by {card.author}
                 </p>
+                <WrittenTime at={isBoardCard(card) ? card.sent_at : null} />
                 <EntryDetails
                   item={card}
                   what={detailsWhat({ ...card, kind: "card" })}
@@ -4769,7 +4833,10 @@ export function KanbanCardDetail({
                         question={q}
                         index={i}
                         questions={card.questions}
-                        linked={q.id === focusQuestionId}
+                        linked={
+                          q.id === focusQuestionId ||
+                          q.answers.some((a) => a.id === focusQuestionId)
+                        }
                         sent={sent[q.id] ?? null}
                         replying={q.id === replyTo?.id}
                         onReply={() => pick(q.id)}
