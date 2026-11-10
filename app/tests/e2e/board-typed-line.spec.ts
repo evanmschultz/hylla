@@ -2,12 +2,12 @@ import type { Locator, Page, TestInfo } from "@playwright/test";
 import { transitionsDone } from "./a11y-ipc";
 import { openCardHeader, openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
-import { foldBarFaults } from "./fold-bars";
 import {
   fakeKeyboard,
   mountPhoneHandling,
   showKeyboard,
 } from "./fake-keyboard";
+import { foldBarFaults } from "./fold-bars";
 import { pressOn } from "./press-on";
 import { expect, test } from "./strict-page";
 import {
@@ -373,7 +373,7 @@ test.describe("the typed line and Send stay in sight (live devserver)", () => {
         ),
         recipientControls: [
           ...el.querySelectorAll(
-            '[data-testid="composer-to"], [data-testid="composer-to-line"], [data-testid="composer-to-folded"]',
+            '[data-testid="composer-to"], [data-testid="composer-to-line"]',
           ),
         ].map((at) => ({
           text: at.textContent,
@@ -385,7 +385,7 @@ test.describe("the typed line and Send stay in sight (live devserver)", () => {
         JSON.stringify({ width, height, expected, state }),
       );
       await shot(page, info, `eighty-pinned-recipients-${width}x${height}`);
-      await expect(form.getByTestId("composer-to-folded")).toHaveCount(0);
+      await expect(form.locator("[data-composer-to-first]")).toHaveCount(0);
       expect(
         state.recipientControls.some((at) => /\+\d+/.test(at.text ?? "")),
       ).toBe(false);

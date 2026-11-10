@@ -21,7 +21,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DraftBoard } from "./boardDraft.test-support";
 import { type Answer, desktop } from "./desktop.test-support";
 import { KanbanCardDetail } from "./KanbanCardDetail";
-import { openPinnedBox } from "./pinnedBox.test-support";
+import { openPinnedBox, toggleTo } from "./pinnedBox.test-support";
 
 // The card and Hylla's own client run for real; only the desktop answers,
 // through Tauri's own IPC mock. Installed before any module loads: some ask
@@ -449,9 +449,7 @@ describe("the send key follows what the comment holds", () => {
       "reviewer",
     ]);
     await sendUnanswered(form, d, FIRST);
-    fireEvent.click(
-      within(form).getByRole("button", { name: "Remove reviewer" }),
-    );
+    await toggleTo(form, "reviewer");
     await send(form, d);
     const [first, second] = d.sent();
     expect(second.to).toEqual(["lead"]);
@@ -468,18 +466,8 @@ describe("the send key follows what the comment holds", () => {
       "reviewer",
     ]);
     await sendUnanswered(form, d, FIRST);
-    fireEvent.click(within(form).getByRole("button", { name: "Remove lead" }));
-    fireEvent.keyDown(
-      within(form).getByRole("button", { name: "Add recipient" }),
-      { key: "Enter" },
-    );
-    fireEvent.click(
-      within(await screen.findByRole("menu")).getByRole("menuitemcheckbox", {
-        name: "lead",
-      }),
-    );
-    fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
-    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await toggleTo(form, "lead");
+    await toggleTo(form, "lead");
     await send(form, d);
     const [first, second] = d.sent();
     expect(second.to).toEqual(["reviewer", "lead"]);

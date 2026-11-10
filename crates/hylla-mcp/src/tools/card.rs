@@ -17245,6 +17245,7 @@ mod tests {
                 limit: None,
                 include_archived: false,
                 columns: None,
+                kinds: None,
                 card_ids: None,
                 changed_since: None,
                 include_threads: None,

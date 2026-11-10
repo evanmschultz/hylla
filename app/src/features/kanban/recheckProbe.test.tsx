@@ -22,7 +22,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SendRefused } from "./Composer";
 import { type Answer, desktop } from "./desktop.test-support";
 import { commentDraftKey, KanbanCardDetail } from "./KanbanCardDetail";
-import { openPinnedBox } from "./pinnedBox.test-support";
+import { openPinnedBox, toggleTo, toNames } from "./pinnedBox.test-support";
 
 await vi.hoisted(async () => {
   const mocks = await import("@tauri-apps/api/mocks");
@@ -262,19 +262,12 @@ describe("what a re-check that found the comment leaves behind", () => {
       "reviewer",
     ]);
     await sendUnanswered(form, d, FIRST);
-    fireEvent.click(
-      within(form).getByRole("button", { name: "Remove reviewer" }),
-    );
+    await toggleTo(form, "reviewer");
     redraw(1);
     await waitFor(() => expect(status()).toBe("Comment saved."));
     await settle();
     expect(boxOf(form).value).toBe(FIRST);
-    expect(
-      within(form).queryByRole("button", { name: "Remove reviewer" }),
-    ).toBeNull();
-    expect(
-      within(form).getByRole("button", { name: "Remove lead" }),
-    ).toBeTruthy();
+    expect(toNames(form)).toEqual(["lead"]);
   });
   it("P07 keeps a newer file and its upload key when an older send is found", async () => {
     const read = vi.fn((): unknown => null);
@@ -571,13 +564,8 @@ describe("remaining mutation controls", () => {
     redraw(1);
     await savedClean(form);
     await waitFor(() =>
-      expect(
-        within(form).getByRole("button", { name: "Remove reviewer" }),
-      ).toBeTruthy(),
+      expect([...toNames(form)].sort()).toEqual(["lead", "reviewer"]),
     );
-    expect(
-      within(form).getByRole("button", { name: "Remove lead" }),
-    ).toBeTruthy();
   });
 
   it("partly pruned notice keeps its remaining key after effects settle", async () => {

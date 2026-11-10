@@ -597,7 +597,7 @@ describe.skipIf(!declared)("drafts on the real desktop app", () => {
     // not send: pressed in the page, as a mouse presses it.
     await wd.until("the To list", () =>
       wd.run<boolean | null>(
-        `const b = document.querySelector('[data-testid="kanban-comment-form"] [data-testid="composer-to-add"], [data-testid="kanban-comment-form"] [data-testid="composer-to-folded"]');
+        `const b = document.querySelector('[data-testid="kanban-comment-form"] [data-testid="composer-to-add"], [data-testid="kanban-comment-form"] [data-composer-to] [data-testid="composer-to-line"]');
          b?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, pointerType: "mouse" }));
          return b ? true : null;`,
       ),

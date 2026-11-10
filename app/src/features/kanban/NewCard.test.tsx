@@ -270,7 +270,7 @@ describe("a new card", () => {
       expect(chipList.parentElement).toBe(to);
       expect(chipList.className).toContain("flex-wrap");
       expect(to.className).not.toContain("flex-wrap");
-      expect(within(form).queryByTestId("composer-to-folded")).toBeNull();
+      expect(to.hasAttribute("data-composer-to-folded")).toBe(false);
       expect(
         [...to.querySelectorAll("[data-recipient]")].map((c) =>
           c.getAttribute("data-recipient"),

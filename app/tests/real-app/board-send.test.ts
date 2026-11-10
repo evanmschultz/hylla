@@ -543,7 +543,11 @@ describe.skipIf(!declared)(
           const line = [...range.getClientRects()][0], outer = region.getBoundingClientRect();
           return innerWidth === 640 && region.tabIndex === 0 && region.scrollHeight > region.clientHeight &&
             line.top >= outer.top && line.bottom <= outer.bottom &&
-            [button, form.querySelector('textarea'), form.querySelector('[data-testid="composer-to-folded"]'), form.querySelector('[data-slot="alert-title"]')].every(visible);
+            [button, form.querySelector('textarea'), form.querySelector('[data-slot="alert-title"]')].every(visible) &&
+            [...form.querySelectorAll('[data-testid="composer-to-line"]')].some((b) => {
+              const region = b.closest('[data-composer-recipient-scroll]');
+              return visible(region && region.tabIndex === 0 ? region : b);
+            });
         `)
             .then((ok) => (ok ? true : null)),
         );
@@ -821,7 +825,13 @@ describe.skipIf(!declared)(
                 return r.height > 0 && bottom - top >= r.height - 1 &&
                   el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
               };
-              return { to: visible(form.querySelector('[data-testid="composer-to-folded"]')),
+              // Who it goes to: the "To" line, or the region its whole names
+              // scroll in where they are capped.
+              const to = [...form.querySelectorAll('[data-testid="composer-to-line"]')].map((b) => {
+                const region = b.closest('[data-composer-recipient-scroll]');
+                return region && region.tabIndex === 0 ? region : b;
+              });
+              return { to: to.some(visible),
                 text: visible(form.querySelector('textarea')),
                 send: visible(form.querySelector('button[type="submit"]')),
                 title: visible(form.querySelector('[data-slot="alert-title"]')) };
@@ -848,7 +858,7 @@ describe.skipIf(!declared)(
                 children: [...send.children].map(el => ({ tag: el.tagName,
                   test: el.getAttribute('data-testid'), height: el.getBoundingClientRect().height,
                   text: el.textContent })),
-                to: form.querySelector('[data-testid="composer-to-folded"]')?.getBoundingClientRect().toJSON(),
+                to: JSON.stringify([...form.querySelectorAll('[data-testid="composer-to-line"]')].map((b) => b.getBoundingClientRect().toJSON())),
                 parts: JSON.stringify([...form.children].map(el => ({ tag: el.tagName, height: el.getBoundingClientRect().height,
                   top: el.getBoundingClientRect().top, bottom: el.getBoundingClientRect().bottom,
                   display: getComputedStyle(el).display, position: getComputedStyle(el).position }))),
@@ -1898,7 +1908,7 @@ describe.skipIf(!declared)(
         // not send: pressed in the page, as a mouse presses it.
         await wd.until("Add", () =>
           wd.run<boolean | null>(
-            `const b = document.querySelector('[data-testid="kanban-comment-form"] [data-testid="composer-to-add"], [data-testid="kanban-comment-form"] [data-testid="composer-to-folded"]');
+            `const b = document.querySelector('[data-testid="kanban-comment-form"] [data-testid="composer-to-add"], [data-testid="kanban-comment-form"] [data-composer-to] [data-testid="composer-to-line"]');
              b?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, pointerType: "mouse" }));
              return b ? true : null;`,
           ),
@@ -2312,7 +2322,7 @@ describe.skipIf(!declared)(
         const openList = () =>
           wd.until("Add", () =>
             wd.run<boolean | null>(
-              `const b = document.querySelector('[data-testid="kanban-new-card-form"] [data-testid="composer-to-add"], [data-testid="kanban-new-card-form"] [data-testid="composer-to-folded"]');
+              `const b = document.querySelector('[data-testid="kanban-new-card-form"] [data-testid="composer-to-add"], [data-testid="kanban-new-card-form"] [data-composer-to] [data-testid="composer-to-line"]');
                b?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, pointerType: "mouse" }));
                return b ? true : null;`,
             ),

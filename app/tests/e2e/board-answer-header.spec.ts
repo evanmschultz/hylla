@@ -2201,7 +2201,7 @@ test.describe("answering a board question (live devserver)", () => {
       await box.fill("An unsent reply.");
       const form = detail.getByTestId("kanban-answer-form");
       const picker = form.locator(
-        '[data-testid="composer-to-line"]:visible, [data-testid="composer-to-folded"]:visible, [data-testid="composer-to-add"]:visible',
+        '[data-testid="composer-to-line"]:visible, [data-testid="composer-to-add"]:visible',
       );
       for (const picked of [[], ["e2e-orchestrator", "orch"]]) {
         expectBrowserErrors(errors, testInfo, `before picker ${picked.length}`);

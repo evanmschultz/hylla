@@ -39,7 +39,7 @@ test.describe("the To list with many sessions", () => {
     const form = page.getByTestId("kanban-new-card-form");
     await form
       .locator(
-        '[data-testid="composer-to-add"]:visible, [data-testid="composer-to-folded"]:visible',
+        '[data-testid="composer-to-add"]:visible, [data-testid="composer-to-line"]:visible',
       )
       .first()
       .click();

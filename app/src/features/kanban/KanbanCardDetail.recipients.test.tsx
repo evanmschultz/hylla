@@ -1527,8 +1527,13 @@ describe("the pinned box's To row on a narrow screen", () => {
       area.room = 600;
       opened();
       expect(form.hasAttribute("data-composer-line")).toBe(true);
-      // Shut by a press outside it, focus going nowhere in the box.
+      // Shut by a press outside it, focus going nowhere in the box. The whole
+      // press, lift and click too: the list keeps the rest of a press it shut
+      // from the page (`swallowPress`), so a press left half done would eat the
+      // next test's first click.
       fireEvent.pointerDown(document.body);
+      fireEvent.pointerUp(document.body);
+      fireEvent.click(document.body);
       await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
       expect(form.contains(document.activeElement)).toBe(false);
       expect(form.hasAttribute("data-composer-writing")).toBe(false);
@@ -2409,7 +2414,7 @@ describe("the pinned box's To row on a narrow screen", () => {
         within(menu).getByRole("menuitemcheckbox", { name: "lead" }),
       );
       // A recipient count cannot tell the person every name they will send to.
-      expect(within(form).queryByTestId("composer-to-folded")).toBeNull();
+      expect(form.querySelector("[data-composer-to-first]")).toBeNull();
       const region = await within(form).findByRole("group", {
         name: "Recipients",
       });
@@ -2438,7 +2443,7 @@ describe("the pinned box's To row on a narrow screen", () => {
         }),
       );
       expect(chips()).toEqual(["lead", "builder", "planner"]);
-      expect(screen.queryByTestId("composer-to-folded")).toBeNull();
+      expect(document.querySelector("[data-composer-to-folded]")).toBeNull();
     } finally {
       restore();
     }

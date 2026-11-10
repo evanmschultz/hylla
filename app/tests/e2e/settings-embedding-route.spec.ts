@@ -116,6 +116,7 @@ const SEEDED_PROVIDER: Required<ProviderSetting> = {
   timeout_ms: 30_000,
   connect_timeout_ms: 5_000,
   response_format: '{"type":"json_object"}',
+  request_extra: '{"provider":{"only":["together"]}}',
 };
 
 /**
@@ -131,6 +132,7 @@ const DESTINATION_KEYED: Required<ProviderSetting> = {
   timeout_ms: 90_000,
   connect_timeout_ms: 9_000,
   response_format: '{"type":"json_schema"}',
+  request_extra: '{"provider":{"only":["fireworks"]}}',
 };
 
 /**
@@ -149,6 +151,7 @@ const DESTINATION_OPEN: Required<Omit<ProviderSetting, "key_env_var">> = {
   timeout_ms: 75_000,
   connect_timeout_ms: 7_000,
   response_format: '{"type":"json_schema"}',
+  request_extra: '{"provider":{"only":["deepinfra"]}}',
 };
 
 /** Both destinations, each with the words its test title reads. */

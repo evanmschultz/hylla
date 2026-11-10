@@ -261,7 +261,11 @@ impl BoardChannelError {
     pub fn code(&self) -> Option<&'static str> {
         match self {
             Self::SettingsNotConfigured => Some("settings-not-configured"),
-            Self::Work(_) | Self::Settings(_) | Self::Send(_) | Self::NoWorkGraph => None,
+            Self::Work(_)
+            | Self::Settings(_)
+            | Self::Send(_)
+            | Self::SendAndReceipt { .. }
+            | Self::NoWorkGraph => None,
         }
     }
 }
@@ -5886,7 +5890,7 @@ mod tests {
                             &channel(None),
                             &["orchestrator".into()],
                             &HashSet::new(),
-                            &BTreeSet::new(),
+                            &Sight::new(Reader::Agent, BTreeSet::new()),
                             &DecisionsAhead::default(),
                         )
                         .await

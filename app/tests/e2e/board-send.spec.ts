@@ -177,7 +177,7 @@ async function toRowInSight(form: Locator, names: string[]) {
     });
   });
   expect(JSON.parse(seen)).toEqual({ lost: [], oneLine: true });
-  const folded = form.getByTestId("composer-to-folded");
+  const folded = foldedTo(form);
   if ((await folded.count()) > 0) {
     const words =
       names.length < 2
@@ -186,11 +186,20 @@ async function toRowInSight(form: Locator, names: string[]) {
     await expect(folded).toHaveAccessibleName(
       `To ${words}. Change who gets this`,
     );
-    // Worded as the label line's "To" is, beside the row's own "To".
-    await expect(folded).toHaveText(
-      `${names[0]}${names.length < 2 ? "" : ` +${names.length - 1}`}`,
-    );
+    // Every name in sight as words, never a count of hidden ones.
+    await expect(folded).toHaveText(`To ${words}`);
   }
+}
+
+/**
+ * The folded "To" row's one button: every name on it, the list a press away.
+ * The label line's own "To" is another button of the same kind, so it is
+ * found inside the row.
+ */
+function foldedTo(form: Locator): Locator {
+  return form.locator(
+    '[data-composer-to][data-composer-to-folded] [data-testid="composer-to-line"]',
+  );
 }
 
 /** One comment in the thread, by its words. */
@@ -473,7 +482,7 @@ test.describe("who the person's writes go to (live devserver)", () => {
     // Each chip's × is reachable and named, before the box. Where the chip
     // and Add would take two lines, the row is one button naming everyone.
     await page.keyboard.press("Shift+Tab");
-    if ((await form.getByTestId("composer-to-folded").count()) > 0) {
+    if ((await foldedTo(form).count()) > 0) {
       await expect(
         form.getByRole("button", {
           name: `To ${builder}. Change who gets this`,
@@ -517,11 +526,11 @@ test.describe("who the person's writes go to (live devserver)", () => {
     // With every writer addressed, the row does not push the box out of the
     // pinned area: the "To" and every name stay in sight.
     await toRowInSight(form, all);
-    if ((await form.getByTestId("composer-to-folded").count()) > 0) {
+    if ((await foldedTo(form).count()) > 0) {
       // The full list is one press away, every name ticked. On a card that
       // leaves the box little room the press that opens it moves nothing:
       // its release never lands on a name in the menu.
-      await form.getByTestId("composer-to-folded").click();
+      await foldedTo(form).click();
       const list = page.getByRole("menu");
       await expect(list).toBeVisible();
       const ticked = await list

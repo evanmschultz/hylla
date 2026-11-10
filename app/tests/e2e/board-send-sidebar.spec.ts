@@ -641,33 +641,21 @@ test.describe("the board in a short window's sidebar (live devserver)", () => {
     const form = detail.getByTestId("kanban-comment-form");
     const text = `Everyone ${stamp(info)}`;
     await form.getByRole("textbox").fill(text);
-    // Folded to one button in the narrow pane: the first name takes no more
-    // room than its letters, so "+2" follows it with no gap.
+    // Folded to one button in the narrow pane, it still says every name in
+    // words, never the first and a count of the rest.
     const folded = form
-      .locator(
-        '[data-testid="composer-to-folded"], [data-testid="composer-to-line"]',
-      )
+      .locator('[data-testid="composer-to-line"]')
       .filter({ visible: true })
       .first();
     await expect(folded).toBeVisible();
-    await expect(folded).toContainText("+2");
-    const gap = await folded.evaluate((b) => {
-      const first = b.querySelector("[data-composer-to-first]") as HTMLElement;
-      const range = document.createRange();
-      range.selectNodeContents(first);
-      const words = range.getBoundingClientRect();
-      const cut = first.scrollWidth > first.clientWidth;
-      return {
-        name: first.textContent,
-        cut,
-        after: first.getBoundingClientRect().right - words.right,
-      };
-    });
-    if (!gap.cut)
-      expect(
-        gap.after,
-        `room after the first name: ${JSON.stringify(gap)}`,
-      ).toBeLessThanOrEqual(1);
+    const all = JSON.parse(
+      (await folded.getAttribute("data-recipients")) ?? "null",
+    ) as string[];
+    expect(all).toHaveLength(3);
+    await expect(folded).toHaveText(
+      `To ${all.slice(0, -1).join(", ")} and ${all[all.length - 1]}`,
+    );
+    await expect(folded.locator("[data-composer-to-first]")).toHaveCount(0);
     await form.getByRole("textbox").press("Control+Enter");
     const mine = detail.locator("[data-entry-id]").filter({ hasText: text });
     const line = mine.locator("[data-delivery-state]");

@@ -1212,7 +1212,7 @@ describe.skipIf(!declared)(
         const tickInList = async (name: string) => {
           await wd.until("the list's button focused", () =>
             wd.run<boolean | null>(
-              `const b = document.querySelector(arguments[0] + ' [data-testid="composer-to-add"], ' + arguments[0] + ' [data-testid="composer-to-folded"]');
+              `const b = document.querySelector(arguments[0] + ' [data-testid="composer-to-add"], ' + arguments[0] + ' [data-composer-to] [data-testid="composer-to-line"]');
                b?.focus();
                return (b !== null && document.activeElement === b) || null;`,
               FORM,
@@ -1874,7 +1874,7 @@ describe.skipIf(!declared)(
         const tickInList = async (name: string) => {
           await wd.until("the list's button focused", () =>
             wd.run<boolean | null>(
-              `const b = [...document.querySelectorAll(arguments[0] + ' [data-testid="composer-to-add"], ' + arguments[0] + ' [data-testid="composer-to-folded"], ' + arguments[0] + ' [data-testid="composer-to-line"]')]
+              `const b = [...document.querySelectorAll(arguments[0] + ' [data-testid="composer-to-add"], ' + arguments[0] + ' [data-testid="composer-to-line"]')]
                  .find((x) => x.getBoundingClientRect().width > 0) ?? null;
                b?.focus();
                return (b !== null && document.activeElement === b) || null;`,

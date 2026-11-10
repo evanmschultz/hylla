@@ -498,7 +498,7 @@ async function answerToRoom(
   // whichever way "To" is drawn now.
   const opener = form
     .locator(
-      '[data-testid="composer-to-add"], [data-testid="composer-to-line"], [data-testid="composer-to-folded"]',
+      '[data-testid="composer-to-add"], [data-testid="composer-to-line"]',
     )
     .filter({ visible: true })
     .first();
