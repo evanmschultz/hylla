@@ -4793,6 +4793,65 @@ impl HyllaServer {
     /// [`run_card_get`](Self::run_card_get), with `between` run once the
     /// card's view is taken and before anything is read from it: where a
     /// read from a second view would see a change the first did not.
+    #[cfg(test)]
+    pub(crate) async fn card_get_broad_measurement(
+        &self,
+        key: &str,
+    ) -> Result<CardDto, CardToolError> {
+        const TOOL: &str = "hylla_card_get";
+        let work_err = |source| CardToolError::work(TOOL, source);
+        let work = self.work_for(TOOL)?;
+        // The broad path reads the whole head first, so the key lookup is read from it too.
+        let head = work.head().await.map_err(work_err)?;
+        let keys = head
+            .ids_of(WorkNodeKind::Card)
+            .iter()
+            .map(|id| head.key(id).map(str::to_owned))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(work_err)?;
+        let key = resolve_key(TOOL, keys.iter().map(String::as_str), key)?;
+        let card = self.existing_card(work, TOOL, &key).await?;
+        let created = work
+            .first_versions(WorkNodeKind::Card)
+            .await
+            .map_err(work_err)?;
+        let first = created
+            .get(&card.id)
+            .ok_or_else(|| {
+                work_err(WorkError::Corrupt {
+                    id: card.id.clone(),
+                    reason: "missing origin".into(),
+                })
+            })?
+            .window
+            .version_start;
+        let ahead = self.decisions_ahead(TOOL, work, &head).await?;
+        let mut order = head.board_order(&created).map_err(work_err)?;
+        ahead.reorder(&head, &mut order).map_err(work_err)?;
+        let position = card
+            .column
+            .as_deref()
+            .and_then(|column| order.position(column, &card.id));
+        let names = self.names_for_links(TOOL).await?;
+        let sight = self.sight(TOOL).await?;
+        let mut view = card_view(
+            &head,
+            &key,
+            &card.id,
+            first,
+            position,
+            CardViewOptions {
+                names: names.as_ref(),
+                sight: &sight,
+                shows: &shows_in(&head, &ahead, &sight),
+            },
+        )
+        .await
+        .map_err(work_err)?;
+        lay_decisions(&mut view, &card.id, &ahead, &order);
+        Ok(view)
+    }
+
     async fn card_get_after_view<F, Fut>(
         &self,
         params: CardGetParams,
@@ -8327,19 +8386,16 @@ impl HyllaServer {
         let settings = self
             .settings_db()
             .map_err(|_| CardToolError::SettingsNotConfigured { tool: TOOL })?;
-        let names = settings
-            .board_names()
-            .await
-            .map_err(|source| CardToolError::settings(TOOL, READING_NAMES, source))?
-            .all_names_of(channel.author().as_str());
-        // Read from the declared columns, so a card in a column the board does
-        // not declare is sent as one in the person's own.
-        let sight = Sight::of(
-            Reader::Agent,
-            &hylla_work::board_columns(settings)
+        let reader_names = move || async move {
+            settings
+                .board_names()
                 .await
-                .map_err(|source| CardToolError::settings(TOOL, READING_COLUMNS, source))?,
-        );
+                .map(|names| names.all_names_of(channel.author().as_str()))
+                .map_err(|source| CardToolError::settings(TOOL, READING_NAMES, source))
+        };
+        // The candidates are chosen by these names; each batch reads them
+        // again inside its token window and refuses if they moved.
+        let names = reader_names().await?;
         let work = self.work_for(TOOL)?;
         let started = std::time::Instant::now();
         let at = work
@@ -8381,9 +8437,24 @@ impl HyllaServer {
                 .recipient_items_head_at(batch, at)
                 .await
                 .map_err(|source| CardToolError::work(TOOL, source))?;
-            let settings_before = Some(settings.change_token().await.map_err(|source| {
-                CardToolError::settings(TOOL, "reading delivery settings revision", source)
-            })?);
+            // Only the rows a delivery decision reads count, so a session's
+            // heartbeat or another session binding its name never refuses.
+            let settings_before =
+                Some(settings.board_delivery_token().await.map_err(|source| {
+                    CardToolError::settings(TOOL, "reading delivery settings revision", source)
+                })?);
+            if reader_names().await? != names {
+                return Err(CardToolError::DeliverySettingsChanged);
+            }
+            // Read from the declared columns, inside the token window, so a
+            // card in a column the board does not declare is sent as one in
+            // the person's own.
+            let sight = Sight::of(
+                Reader::Agent,
+                &hylla_work::board_columns(settings)
+                    .await
+                    .map_err(|source| CardToolError::settings(TOOL, READING_COLUMNS, source))?,
+            );
             let decided = {
                 let sent = Default::default();
                 let scan = (channel, names.as_slice(), &sent);
@@ -8417,7 +8488,7 @@ impl HyllaServer {
             )
             .await
             .map_err(|source| CardToolError::work(TOOL, source))?;
-            let settings_after = Some(settings.change_token().await.map_err(|source| {
+            let settings_after = Some(settings.board_delivery_token().await.map_err(|source| {
                 CardToolError::settings(TOOL, "reading delivery settings revision", source)
             })?);
             if settings_after == settings_before {
