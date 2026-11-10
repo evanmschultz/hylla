@@ -239,6 +239,7 @@ pub async fn hylla_harness_upsert(
     state: State<'_, HyllaState>,
     profile: HarnessProfileWire,
 ) -> Result<(), String> {
+    let _request = state.board_request()?;
     harness_upsert_impl(state.settings(), state.harness_ts_donor(), profile).await
 }
 
@@ -257,6 +258,7 @@ pub async fn hylla_harness_delete(
     state: State<'_, HyllaState>,
     name: String,
 ) -> Result<bool, String> {
+    let _request = state.board_request()?;
     harness_delete_impl(state.settings(), &name).await
 }
 
@@ -719,6 +721,7 @@ pub async fn hylla_draft_save(
     state: State<'_, HyllaState>,
     request: hylla_fe_api::drafts::DraftSaveRequest,
 ) -> Result<hylla_fe_api::drafts::DraftSaveOutcome, String> {
+    let _request = state.board_request()?;
     let limits = hylla_fe_api::WorkLimits::resolve(state.cascade()).map_err(|e| e.to_string())?;
     hylla_fe_api::drafts::kanban_draft_save(state.work(), &limits, request)
         .await
@@ -731,6 +734,7 @@ pub async fn hylla_draft_clear(
     state: State<'_, HyllaState>,
     request: hylla_fe_api::drafts::DraftClearRequest,
 ) -> Result<hylla_fe_api::drafts::DraftClearOutcome, String> {
+    let _request = state.board_request()?;
     hylla_fe_api::drafts::kanban_draft_clear(state.work(), &request)
         .await
         .map_err(|e| e.to_string())
