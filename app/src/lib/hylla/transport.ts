@@ -51,6 +51,8 @@ export class HyllaClientError extends Error {
    * backend may still be working: giving up stops the wait, not the call.
    */
   readonly timeoutMs?: number;
+  /** Explicit evidence that a write was not attempted because its preflight failed. */
+  readonly beforeSend?: boolean;
 
   /**
    * @param kind branchable {@link HyllaClientErrorKind}
@@ -66,6 +68,7 @@ export class HyllaClientError extends Error {
       cause?: unknown;
       body?: WireErrorBody;
       timeoutMs?: number;
+      beforeSend?: boolean;
     },
   ) {
     super(message);
@@ -75,6 +78,7 @@ export class HyllaClientError extends Error {
     this.cause = opts?.cause;
     this.body = opts?.body;
     this.timeoutMs = opts?.timeoutMs;
+    this.beforeSend = opts?.beforeSend;
   }
 }
 

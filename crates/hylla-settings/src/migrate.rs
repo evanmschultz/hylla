@@ -104,7 +104,9 @@
 //! [`FILE_TRUST_OWN_ATTACH_STEP`] `file_trust.own_attach`, whether a per-file
 //! "trusted" came from the person attaching the file themselves, then
 //! [`TERMINAL_LIVENESS_STEP`] the shipped `liveness_check_ms` into a
-//! `terminal.sessions` row that predates it). Each
+//! `terminal.sessions` row that predates it), then
+//! [`BOARD_SEARCH_DEADLINE_STEP`] the shipped `search_deadline_ms` into a
+//! `board.search` row that lacks it, with a durable migration record. Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -119,7 +121,13 @@ use crate::db::{Connection, Query, Transaction, TransactionBehavior, Value};
 use crate::{SealDriverError, SettingsError, retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = COMMAND_CONTINUATION_STEP;
+pub const SCHEMA_VERSION: i64 = BOARD_COMMENT_TIMEOUT_STEP;
+
+/// Existing board sync declarations need an editable comment confirmation wait.
+pub(crate) const BOARD_COMMENT_TIMEOUT_STEP: i64 = BOARD_SEARCH_DEADLINE_STEP + 1;
+
+/// Existing board search declarations need an explicit, editable deadline.
+pub(crate) const BOARD_SEARCH_DEADLINE_STEP: i64 = COMMAND_CONTINUATION_STEP + 1;
 
 pub(crate) const COMMAND_CONTINUATION_STEP: i64 = TERMINAL_LIVENESS_STEP + 1;
 
@@ -2914,6 +2922,76 @@ fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), Setting
         from if from == COMMAND_CONTINUATION_STEP - 1 => {
             tx.execute_batch(&command_continuation_ddl()).seal()?;
         }
+        from if from == BOARD_SEARCH_DEADLINE_STEP - 1 => {
+            // A fresh file has no legacy declaration to migrate or record.
+            if !fresh && table_exists(tx, "settings")? {
+                let shipped = crate::shipped_board_search()?;
+                shipped.validate()?;
+                let deadline = shipped.search_deadline_ms.ok_or_else(|| {
+                    SettingsError::CorruptRow(
+                        "shipped board.search search_deadline_ms is absent".to_owned(),
+                    )
+                })?;
+                let deadline = i64::try_from(deadline).map_err(|_| {
+                    SettingsError::CorruptRow(
+                        "shipped board.search search_deadline_ms exceeds SQLite integer range"
+                            .to_owned(),
+                    )
+                })?;
+                let now = util::now_rfc3339()?;
+                // A present JSON null is a declaration error, not an absent field.
+                let changed_rows = tx
+                    .execute(
+                        "UPDATE settings
+                         SET value = json_set(value, '$.search_deadline_ms', ?1),
+                             updated_at = ?2
+                         WHERE key = 'board.search'
+                           AND CASE WHEN json_valid(value) THEN
+                               json_type(value) = 'object'
+                               AND json_type(value, '$.search_deadline_ms') IS NULL
+                           ELSE 0 END",
+                        [Value::Integer(deadline), Value::Text(now.clone())],
+                    )
+                    .seal()?;
+                let record = serde_json::json!({
+                    "source_definition": "seed/board_search.json",
+                    "changed_rows": changed_rows,
+                });
+                tx.execute(
+                    "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+                     ON CONFLICT(key) DO UPDATE SET
+                         value = excluded.value, updated_at = excluded.updated_at",
+                    [
+                        Value::Text("migration.board_search_deadline".to_owned()),
+                        Value::Text(serde_json::to_string(&record)?),
+                        Value::Text(now),
+                    ],
+                )
+                .seal()?;
+            }
+        }
+        from if from == BOARD_COMMENT_TIMEOUT_STEP - 1 => {
+            if !fresh && table_exists(tx, "settings")? {
+                let timeout = i64::try_from(crate::shipped_board_sync()?.comment_timeout_ms.get())
+                    .map_err(|_| {
+                        SettingsError::CorruptRow(
+                            "shipped board.sync comment_timeout_ms exceeds SQLite integer range"
+                                .to_owned(),
+                        )
+                    })?;
+                tx.execute(
+                    "UPDATE settings
+                     SET value = json_set(value, '$.comment_timeout_ms', ?1), updated_at = ?2
+                     WHERE key = 'board.sync'
+                       AND CASE WHEN json_valid(value) THEN
+                           json_type(value) = 'object'
+                           AND json_type(value, '$.comment_timeout_ms') IS NULL
+                       ELSE 0 END",
+                    [Value::Integer(timeout), Value::Text(util::now_rfc3339()?)],
+                )
+                .seal()?;
+            }
+        }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
@@ -3161,6 +3239,100 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn board_comment_timeout_upgrade_preserves_edits_and_invalid_values() {
+        for (before, expected) in [
+            (
+                serde_json::json!({"mark_poll_ms": 1234, "archived_page_bytes": 5678}),
+                serde_json::json!({"mark_poll_ms": 1234, "archived_page_bytes": 5678, "comment_timeout_ms": 60000}),
+            ),
+            (
+                serde_json::json!({"mark_poll_ms": 1234, "archived_page_bytes": 5678, "comment_timeout_ms": 73000}),
+                serde_json::json!({"mark_poll_ms": 1234, "archived_page_bytes": 5678, "comment_timeout_ms": 73000}),
+            ),
+            (
+                serde_json::json!({"comment_timeout_ms": null}),
+                serde_json::json!({"comment_timeout_ms": null}),
+            ),
+            (
+                serde_json::json!({"comment_timeout_ms": 0}),
+                serde_json::json!({"comment_timeout_ms": 0}),
+            ),
+        ] {
+            let conn = Connection::open_in_memory().await.expect("open");
+            for from in 0..BOARD_COMMENT_TIMEOUT_STEP - 1 {
+                advance(&conn, from).await.expect("earlier step");
+            }
+            conn.execute(
+                "INSERT INTO settings (key, value, updated_at) VALUES ('board.sync', ?1, 'then')",
+                [Value::Text(serde_json::to_string(&before).expect("JSON"))],
+            )
+            .await
+            .expect("legacy declaration");
+            migrate(&conn).await.expect("upgrade");
+            migrate(&conn).await.expect("reopen");
+            let mut rows = conn
+                .query("SELECT value FROM settings WHERE key='board.sync'", ())
+                .await
+                .expect("read");
+            let actual: String = rows.next().expect("row").get(0).expect("value");
+            assert_eq!(
+                serde_json::from_str::<JsonValue>(&actual).expect("JSON"),
+                expected
+            );
+            assert_eq!(user_version(&conn).await.expect("version"), SCHEMA_VERSION);
+        }
+        let conn = Connection::open_in_memory().await.expect("open");
+        for from in 0..BOARD_COMMENT_TIMEOUT_STEP - 1 {
+            advance(&conn, from).await.expect("earlier step");
+        }
+        migrate(&conn).await.expect("absent stays absent");
+        let mut rows = conn
+            .query("SELECT key FROM settings WHERE key='board.sync'", ())
+            .await
+            .expect("read");
+        assert!(rows.next().is_none());
+    }
+
+    #[tokio::test]
+    async fn board_comment_timeout_upgrade_preserves_non_object_rows() {
+        for raw in ["[]", "[1,2]", "null", "42"] {
+            let conn = Connection::open_in_memory().await.expect("open");
+            for from in 0..BOARD_COMMENT_TIMEOUT_STEP - 1 {
+                advance(&conn, from).await.expect("earlier step");
+            }
+            conn.execute(
+                "INSERT INTO settings (key, value, updated_at) VALUES ('board.sync', ?1, 'then')",
+                [Value::Text(raw.to_owned())],
+            )
+            .await
+            .expect("legacy invalid declaration");
+            migrate(&conn).await.expect("upgrade preserves invalid row");
+            migrate(&conn).await.expect("reopen");
+            let mut rows = conn
+                .query(
+                    "SELECT value, updated_at FROM settings WHERE key='board.sync'",
+                    (),
+                )
+                .await
+                .expect("read");
+            let row = rows.next().expect("row");
+            assert_eq!(row.get::<String>(0).expect("value"), raw);
+            assert_eq!(row.get::<String>(1).expect("timestamp"), "then");
+            assert!(
+                serde_json::from_str::<crate::BoardSync>(raw).is_err(),
+                "invalid declaration must not become valid: {raw}"
+            );
+            assert_eq!(user_version(&conn).await.expect("version"), SCHEMA_VERSION);
+            drop(rows);
+            let settings = crate::SettingsDb::over(conn);
+            assert!(
+                settings.board_sync().await.is_err(),
+                "the settings reader must refuse: {raw}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn command_schema_upgrade_is_atomic_and_preserves_legacy_rows() {
         let conn = Connection::open_in_memory().await.expect("open");
         for from in 0..COMMAND_CONTINUATION_STEP - 1 {
@@ -3189,10 +3361,7 @@ mod tests {
             rows.next().expect("row").get::<String>(0).expect("value"),
             "true"
         );
-        assert_eq!(
-            user_version(&conn).await.expect("version"),
-            COMMAND_CONTINUATION_STEP
-        );
+        assert_eq!(user_version(&conn).await.expect("version"), SCHEMA_VERSION);
     }
 
     #[tokio::test]
@@ -6685,7 +6854,7 @@ mod tests {
             .await
             .expect("version");
         let version: String = rows.next().expect("row").get(0).expect("text");
-        assert_eq!(version, "3.53.2");
+        assert_eq!(version, "3.54.1");
         // Only the replaced engine defines this function.
         assert_eq!(
             code(conn.query("SELECT libsql_version()", ()).await),
@@ -6776,10 +6945,12 @@ mod tests {
                 LSP_MISSING_EXECUTABLE_PATTERNS_STEP,
                 TERMINAL_LIVENESS_STEP,
                 COMMAND_CONTINUATION_STEP,
+                BOARD_SEARCH_DEADLINE_STEP,
+                BOARD_COMMENT_TIMEOUT_STEP,
             ],
             [
                 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
-                56, 57, 58, 59, 60, 61, 62, 63
+                56, 57, 58, 59, 60, 61, 62, 63, 64, 65
             ],
             "a shipped step number never moves; a new step appends"
         );
@@ -7023,7 +7194,7 @@ mod tests {
     /// A newer build's schema must not be opened with incomplete readers.
     #[tokio::test]
     async fn the_last_step_and_a_later_version_are_refused() {
-        assert_eq!(SCHEMA_VERSION, COMMAND_CONTINUATION_STEP);
+        assert_eq!(SCHEMA_VERSION, BOARD_COMMENT_TIMEOUT_STEP);
         let conn = Connection::open_in_memory().await.expect("open");
         let past_last = run_step(&conn, SCHEMA_VERSION)
             .await
@@ -7478,6 +7649,213 @@ mod tests {
                     .await
                     .expect("probe"),
                 "upgrading a 36 file must add {table}"
+            );
+        }
+    }
+
+    async fn board_search_deadline_legacy_file(
+        value: &JsonValue,
+    ) -> (tempfile::TempDir, camino::Utf8PathBuf) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let conn = Connection::open(path.as_std_path()).await.expect("open");
+        for from in 0..TERMINAL_LIVENESS_STEP {
+            advance(&conn, from).await.expect("shipped step");
+        }
+        assert_eq!(
+            user_version(&conn).await.expect("legacy version"),
+            TERMINAL_LIVENESS_STEP
+        );
+        conn.execute(
+            "INSERT INTO settings (key, value, updated_at) VALUES ('board.search', ?1, '2020-01-01T00:00:00Z')",
+            [Value::Text(value.to_string())],
+        )
+        .await
+        .expect("legacy board declaration");
+        conn.execute(
+            "INSERT INTO settings (key, value, updated_at) VALUES ('deadline.control', '{\"keep\":true}', '2020-01-02T00:00:00Z')",
+            (),
+        )
+        .await
+        .expect("unrelated setting");
+        drop(conn);
+        (dir, path)
+    }
+
+    async fn board_search_deadline_setting_rows(
+        conn: &Connection,
+    ) -> Vec<(String, String, String, String)> {
+        conn.query(
+            "SELECT key, value, updated_at, uuid FROM settings
+             WHERE key IN ('board.search', 'deadline.control', 'migration.board_search_deadline')
+             ORDER BY key",
+            (),
+        )
+        .await
+        .expect("stored settings")
+        .map(|row| {
+            (
+                row.get(0).expect("key"),
+                row.get(1).expect("value"),
+                row.get(2).expect("updated_at"),
+                row.get(3).expect("uuid"),
+            )
+        })
+        .collect()
+    }
+
+    fn board_search_deadline_legacy_declaration() -> JsonValue {
+        serde_json::json!({
+            "embeddings": true,
+            "embedding_model": "user_model",
+            "similarity_threshold": 0.37,
+            "keyword_weight": 0.23,
+            "vector_weight": 0.77
+        })
+    }
+
+    #[tokio::test]
+    async fn board_search_deadline_migration_fills_only_absent_field_from_shipped_definition() {
+        let legacy = board_search_deadline_legacy_declaration();
+        let (_dir, path) = board_search_deadline_legacy_file(&legacy).await;
+        let conn = Connection::open(path.as_std_path())
+            .await
+            .expect("inspect legacy file");
+        let before = board_search_deadline_setting_rows(&conn).await;
+        drop(conn);
+
+        let db = crate::SettingsDb::open(&path)
+            .await
+            .expect("migrate legacy file");
+        let after = board_search_deadline_setting_rows(db.conn()).await;
+        let row = after
+            .iter()
+            .find(|row| row.0 == "board.search")
+            .expect("board row");
+        let actual: JsonValue = serde_json::from_str(&row.1).expect("board JSON");
+        let mut expected = legacy;
+        expected["search_deadline_ms"] = serde_json::json!(10000);
+        assert_eq!(
+            actual, expected,
+            "fill the deadline without replacing user choices"
+        );
+        assert_eq!(
+            crate::shipped_board_search()
+                .expect("shipped declaration")
+                .search_deadline_ms,
+            Some(10000),
+            "the migration value must come from the shipped definition"
+        );
+        let old_row = before
+            .iter()
+            .find(|row| row.0 == "board.search")
+            .expect("old board row");
+        assert_eq!(row.3, old_row.3, "migration preserves row identity");
+        assert_eq!(
+            after.iter().find(|row| row.0 == "deadline.control"),
+            before.iter().find(|row| row.0 == "deadline.control"),
+            "unrelated setting stays byte-identical"
+        );
+        assert_eq!(
+            user_version(db.conn()).await.expect("version"),
+            SCHEMA_VERSION
+        );
+        assert!(
+            user_version(db.conn()).await.expect("migrated version") > TERMINAL_LIVENESS_STEP,
+            "append a versioned step"
+        );
+    }
+
+    #[tokio::test]
+    async fn board_search_deadline_migration_records_source_and_changed_rows_once() {
+        let (_dir, path) =
+            board_search_deadline_legacy_file(&board_search_deadline_legacy_declaration()).await;
+        let db = crate::SettingsDb::open(&path)
+            .await
+            .expect("migrate legacy file");
+        let before = board_search_deadline_setting_rows(db.conn()).await;
+        let records: Vec<_> = before
+            .iter()
+            .filter(|row| row.0 == "migration.board_search_deadline")
+            .collect();
+        assert_eq!(records.len(), 1, "one visible migration record is required");
+        let record: JsonValue = serde_json::from_str(&records[0].1).expect("record JSON");
+        assert_eq!(record["source_definition"], "seed/board_search.json");
+        assert_eq!(record["changed_rows"], 1);
+        drop(db);
+
+        let reopened = crate::SettingsDb::open(&path)
+            .await
+            .expect("reopen migrated file");
+        assert_eq!(
+            board_search_deadline_setting_rows(reopened.conn()).await,
+            before,
+            "reopening must not change the record, timestamps, UUIDs or settings"
+        );
+    }
+
+    #[tokio::test]
+    async fn board_search_deadline_migration_preserves_explicit_positive_value() {
+        let mut legacy = board_search_deadline_legacy_declaration();
+        legacy["search_deadline_ms"] = serde_json::json!(4321);
+        let (_dir, path) = board_search_deadline_legacy_file(&legacy).await;
+        let conn = Connection::open(path.as_std_path())
+            .await
+            .expect("inspect legacy file");
+        let before = board_search_deadline_setting_rows(&conn).await;
+        drop(conn);
+
+        let db = crate::SettingsDb::open(&path)
+            .await
+            .expect("migrate explicit declaration");
+        let after = board_search_deadline_setting_rows(db.conn()).await;
+        for old in before {
+            assert_eq!(after.iter().find(|row| row.0 == old.0), Some(&old));
+        }
+        assert_eq!(
+            db.board_search()
+                .await
+                .expect("valid declaration")
+                .expect("board row")
+                .search_deadline_ms,
+            Some(4321)
+        );
+    }
+
+    #[tokio::test]
+    async fn board_search_deadline_migration_preserves_malformed_present_values() {
+        for malformed in [
+            serde_json::json!(0),
+            JsonValue::Null,
+            serde_json::json!("10000"),
+            serde_json::json!(true),
+            serde_json::json!(-1),
+            serde_json::json!(1.5),
+        ] {
+            let mut legacy = board_search_deadline_legacy_declaration();
+            legacy["search_deadline_ms"] = malformed.clone();
+            let (_dir, path) = board_search_deadline_legacy_file(&legacy).await;
+            let conn = Connection::open(path.as_std_path())
+                .await
+                .expect("inspect legacy file");
+            let before = board_search_deadline_setting_rows(&conn).await;
+            drop(conn);
+
+            let db = crate::SettingsDb::open(&path)
+                .await
+                .expect("open without repairing invalid choices");
+            let after = board_search_deadline_setting_rows(db.conn()).await;
+            for old in before {
+                assert_eq!(
+                    after.iter().find(|row| row.0 == old.0),
+                    Some(&old),
+                    "present malformed deadline {malformed} must not be overwritten"
+                );
+            }
+            assert!(
+                db.board_search().await.is_err(),
+                "invalid deadline {malformed} stays loud"
             );
         }
     }

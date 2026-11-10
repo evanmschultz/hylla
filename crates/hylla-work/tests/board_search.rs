@@ -24,6 +24,12 @@ use hylla_work::{
     WorkNodeKind,
 };
 
+#[path = "support/board_search_timing.rs"]
+mod board_search_timing;
+
+#[path = "support/board_search_paid.rs"]
+mod board_search_paid;
+
 const DIM: u32 = 16;
 
 fn cascade() -> Cascade {

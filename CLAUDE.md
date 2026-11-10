@@ -6,6 +6,23 @@
 > hard blocker · a destructive or outward-facing action outside the approved flow · a verdict needing
 > his ruling · the work being complete and proven.
 >
+> **⏳ STANDING ORDER UNTIL MVP: THE MVP, WORKING, NOW** (developer, 2026-11-04; card
+> order-mvp-edge-cases-never-block-2026-11-04; DL-765). Removed at MVP, only on his confirmation.
+> **BLOCKS (core):** anything slow (this is a Rust and TS app; nothing may be slow) · anything
+> unsafe (a leak, data loss, a security hole) · anything that stops a core idea working (ingest, the
+> db schema, proper refactors, GDD, search, the board, and the like) · core look, or UI/UX not solid
+> in normal use.
+> **DOES NOT BLOCK: a rare edge case, even in core** (landscape on a small phone, an unlikely race,
+> an a11y corner). Find it. Comment it in the code, naming its card. Turn its test off as a declared
+> skip: "turn back on and fix once the feature is built; card <key>". Card it as a child of release
+> card 7a432ca1. Make sure it fails neither the local gate nor hosted CI. Then move on. Foundation
+> tests (DL-348 item 10) are core and are never turned off. Accessibility is deferred to before
+> release, never dropped.
+> **MERGE SMALL:** land a ready piece, PR it at once, CI green, update stable, move on. A PR holds
+> what is ready, never a big batch. Hosted CI runs only what the change reaches.
+> **CHECKERS (v- agents):** a rare-edge finding is a card, never a block. Slow, unsafe or
+> core-breaking findings block. **EVERY AGENT puts this order in its handoff.**
+>
 > **THE HANDOFF IS A BOARD CARD, WRITTEN BEFORE EVERY COMPACTION — NEVER SKIPPED.** At the
 > handoff mod's FIRST reminder, stop other work: write the `HANDOFF (<session>): …` card (Running,
 > addressed so it pages no one), read it back, then go on. After a compaction, read the handoff
@@ -43,10 +60,10 @@
 > release card (7a432ca1) says so.
 >
 > **NOTIFY HIM ONLY WHEN IT NEEDS HIM (DL-695).** A comment, card or move notifies the developer
-> only when it asks him something or answers his question. Every other write is addressed to the
-> session it is for (`to: ["orch"]` and so on); a write for no session is sent with `notify: false`.
-> **Never pass both `to` and `notify: false`**: the session never receives it. Status goes on the
-> card, silently.
+> only when it asks him something or answers his question. **Address a session (`to: ["orch"]` and
+> so on) only for a state change it must act on: red, green, ready to land, blocked, or needs a
+> ruling.** Progress and status go on the card silently, with `notify: false` and no `to`.
+> **Never pass both `to` and `notify: false`**: the session never receives it.
 >
 > **MORE THAN TWO QUESTIONS FOR HIM: ONE `Q:` CARD, EACH QUESTION ASKED SEPARATELY ON IT**
 > (one `ask` per decision), so he answers each with one word. **Send the card and all its questions in

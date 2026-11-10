@@ -172,6 +172,39 @@ function Bar({
 }): ReactElement {
   const bar = useRef<HTMLDivElement>(null);
   const span = useBarSpan(field);
+  const [warning, setWarning] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  useLayoutEffect(() => {
+    const form = field.closest<HTMLElement>("[data-composer]");
+    if (form === null) return;
+    const read = () => {
+      const active =
+        document.documentElement.dataset.keyboard === "open" &&
+        window.matchMedia("(orientation: landscape) and (max-height: 26rem)")
+          .matches &&
+        form.querySelector("[data-composer-uncertain]") !== null;
+      setWarning(active);
+      if (active) form.setAttribute("data-phone-send-warning", "");
+      else {
+        form.removeAttribute("data-phone-send-warning");
+        setExpanded(false);
+      }
+    };
+    const observer = new MutationObserver(read);
+    observer.observe(form, { childList: true, subtree: true });
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-keyboard"],
+    });
+    window.addEventListener("resize", read);
+    read();
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", read);
+      form.removeAttribute("data-phone-send-warning");
+    };
+  }, [field]);
+  const collapsedWarning = warning && !expanded;
   // Before paint: the screen makes room for the bar in the frame it appears.
   useLayoutEffect(() => {
     const el = bar.current;
@@ -179,7 +212,9 @@ function Bar({
     const root = document.documentElement;
     root.dataset[KEYBOARD_BAR_FLAG] = "open";
     const measure = () =>
-      setKeyboardBarHeight(el.getBoundingClientRect().height);
+      setKeyboardBarHeight(
+        collapsedWarning ? 0 : el.getBoundingClientRect().height,
+      );
     measure();
     const observer =
       typeof ResizeObserver === "undefined"
@@ -194,7 +229,7 @@ function Bar({
       delete root.dataset[KEYBOARD_BAR_FLAG];
       setKeyboardBarHeight(0);
     };
-  }, []);
+  }, [collapsedWarning]);
   return (
     <div
       ref={bar}
@@ -207,9 +242,20 @@ function Bar({
       // On the keyboard's top edge. The screen above has already ended there
       // (`setKeyboardBarHeight`); without a keyboard, at the screen's bottom.
       style={{
-        bottom:
-          "max(0px, calc(var(--vv-bottom, 0px) - var(--keyboard-bar-height, 0px)))",
+        bottom: collapsedWarning
+          ? "var(--vv-bottom, 0px)"
+          : "max(0px, calc(var(--vv-bottom, 0px) - var(--keyboard-bar-height, 0px)))",
         ...(span ? { left: span.left, width: span.width } : {}),
+        ...(collapsedWarning
+          ? {
+              top: field.closest("form")?.parentElement?.getBoundingClientRect()
+                .top,
+              bottom: "auto",
+              left: "auto",
+              right: "var(--safe-right, 0px)",
+              width: "auto",
+            }
+          : {}),
       }}
       data-span={span ? "panel" : "screen"}
       className={cn(
@@ -225,11 +271,25 @@ function Bar({
           : "inset-x-0 pr-[calc(var(--safe-right,0px)+var(--spacing))] pl-[calc(var(--safe-left,0px)+var(--spacing))]",
       )}
     >
-      <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
-        {keys.map((key) => (
-          <BarKey key={key.id} barKey={key} />
-        ))}
-      </div>
+      {warning && (
+        <Button
+          variant="outline"
+          size="touch"
+          aria-label="Show formatting tools"
+          aria-expanded={expanded}
+          onMouseDown={keepFocus}
+          onClick={() => setExpanded((was) => !was)}
+        >
+          {expanded ? "Hide formatting tools" : "Show formatting tools"}
+        </Button>
+      )}
+      {!collapsedWarning && (
+        <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+          {keys.map((key) => (
+            <BarKey key={key.id} barKey={key} />
+          ))}
+        </div>
+      )}
       <HideKey field={field} />
     </div>
   );

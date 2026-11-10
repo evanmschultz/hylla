@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use clap::Args;
+use hylla_mcp::tools::card::{BOARD_DATA_FAILED, DRIFT_TO_AN_AGENT};
 use hylla_mcp::tools::workflow_run::{
     WaitingGate, WorkflowControl, WorkflowControlError, WorkflowControlFuture, WorkflowRefusal,
     WorkflowResumeParams, WorkflowRunOutput, WorkflowRunParams,
@@ -31,6 +32,12 @@ use crate::cmd::common;
 
 /// Who the work graph records as writing the board rows of a run driven over MCP.
 const PROJECTION_AUTHOR: &str = "hylla serve";
+
+/// What an agent reads of a run that hit an error and went unaudited. An audit error's own words
+/// can name an agent run, a tool call and stored row text, and a drive's can name a card's row, so
+/// those words go to the server log and this names no row.
+const UNAUDITED_TO_AN_AGENT: &str =
+    "the workflow run hit an error and went unaudited; the server log has the detail";
 
 /// `hylla_workflow_{run,resume}` over the runtime's declared-run path. Lives in the binary
 /// because `hylla-mcp` must reach no crate holding the capability mint.
@@ -65,12 +72,27 @@ impl RuntimeWorkflowControl {
         use hylla_workflow::EngineError;
         let run = match &err {
             DeclaredRunError::Unaudited { report, .. } => Some(Self::output((**report).clone())),
+            DeclaredRunError::Unprojected(unprojected) => {
+                Some(Self::output(unprojected.report.clone()))
+            }
+            DeclaredRunError::FailedUnaudited {
+                report: Some(report),
+                ..
+            } => Some(Self::output((**report).clone())),
+            DeclaredRunError::FailedUnaudited { run_id, source, .. } => Some(WorkflowRunOutput {
+                run_id: run_id.clone(),
+                status: Self::errored_status(source).to_owned(),
+                error: None,
+                suspended: None,
+            }),
             _ => None,
         };
+        let fault = Self::carried_work(&err).is_some_and(hylla_work::WorkError::is_raw_cas_fault);
         let refusal = match &err {
             DeclaredRunError::Unaudited { .. } | DeclaredRunError::FailedUnaudited { .. } => {
                 WorkflowRefusal::Unaudited
             }
+            _ if fault => WorkflowRefusal::ReadCannotComplete,
             DeclaredRunError::Admission(AdmissionError::Audit(_)) => WorkflowRefusal::Failed,
             DeclaredRunError::Admission(_) => WorkflowRefusal::NotAdmitted,
             DeclaredRunError::UnknownDefinition { .. } => WorkflowRefusal::UnknownDefinition,
@@ -90,9 +112,93 @@ impl RuntimeWorkflowControl {
         };
         WorkflowControlError {
             refusal,
-            message: format!("{:#}", anyhow::Error::new(err)),
+            message: Self::agent_words(err),
             run,
         }
+    }
+
+    /// The status of a run whose drive ended on an error and returned no report. The engine logs
+    /// a run it started as failed, but a drive that cannot say whether it started may have left
+    /// the run waiting, so that one claims no end.
+    fn errored_status(audit: &hylla_runtime::run_audit::RunAuditError) -> &'static str {
+        use hylla_runtime::run_audit::RunAuditError;
+        if matches!(audit, RunAuditError::StartUnknown { .. }) {
+            "unknown"
+        } else {
+            "failed"
+        }
+    }
+
+    /// What an agent reads of a refused run. A drift's own words name a card's row, its version
+    /// and what the other writer did, and a raw storage refusal's name a row and its detail, so an
+    /// agent gets [`DRIFT_TO_AN_AGENT`] in their place, or [`BOARD_DATA_FAILED`] for a fault no
+    /// read cures. A raw refusal's real error goes to the server log: this reply would otherwise
+    /// be the only trace of a write out of retries or of broken stored history.
+    ///
+    /// A run that hit an error and also went unaudited reads [`UNAUDITED_TO_AN_AGENT`], whatever
+    /// its drive ended on, and both failures go to the server log.
+    fn agent_words(err: hylla_runtime::run::DeclaredRunError) -> String {
+        use hylla_runtime::run::DeclaredRunError;
+        let work = Self::carried_work(&err);
+        if let Some(work) = work.filter(|work| work.is_raw_cas_refusal()) {
+            tracing::error!(error = %work, "a workflow's write was refused; the agent read only fixed words");
+        }
+        let fault = work.is_some_and(hylla_work::WorkError::is_raw_cas_fault);
+        match err {
+            DeclaredRunError::Work(work) if Self::reads_as_drift(&work) => {
+                DRIFT_TO_AN_AGENT.to_owned()
+            }
+            DeclaredRunError::Runtime(drive) if Self::drifted(&drive) => {
+                DRIFT_TO_AN_AGENT.to_owned()
+            }
+            DeclaredRunError::Unprojected(unprojected) if Self::drifted(&unprojected.error) => {
+                DRIFT_TO_AN_AGENT.to_owned()
+            }
+            unaudited @ DeclaredRunError::FailedUnaudited { .. } => {
+                let detail = format!("{:#}", anyhow::Error::new(unaudited));
+                tracing::error!(error = %detail, "a workflow run went unaudited; the agent read only fixed words");
+                UNAUDITED_TO_AN_AGENT.to_owned()
+            }
+            _ if fault => BOARD_DATA_FAILED.to_owned(),
+            other => format!("{:#}", anyhow::Error::new(other)),
+        }
+    }
+
+    /// The work-graph failure a refused run carries, if it carries one. Each carrier is matched
+    /// by name, because a walk of `source()` finds none: a transparent layer forwards the
+    /// `source()` of the error inside it and so skips that error. `FailedUnaudited` is no carrier
+    /// here: it reads its own fixed words, and its log line holds its drive.
+    fn carried_work(err: &hylla_runtime::run::DeclaredRunError) -> Option<&hylla_work::WorkError> {
+        use hylla_runtime::run::DeclaredRunError;
+        match err {
+            DeclaredRunError::Work(work) => Some(work),
+            DeclaredRunError::Runtime(drive) => Self::projected_work(drive),
+            DeclaredRunError::Unprojected(unprojected) => Self::projected_work(&unprojected.error),
+            _ => None,
+        }
+    }
+
+    /// The work-graph failure a drive's board projection ended on, if that ended it.
+    fn projected_work(drive: &hylla_runtime::RuntimeError) -> Option<&hylla_work::WorkError> {
+        use hylla_runtime::RuntimeError;
+        use hylla_runtime::work_projection::ProjectionError;
+        let RuntimeError::Projection(projection) = drive else {
+            return None;
+        };
+        match &**projection {
+            ProjectionError::Work(work) => Some(work),
+            _ => None,
+        }
+    }
+
+    /// Whether a drive ended on another writer moving a card its board projection was moving.
+    fn drifted(drive: &hylla_runtime::RuntimeError) -> bool {
+        Self::projected_work(drive).is_some_and(Self::reads_as_drift)
+    }
+
+    /// Whether an agent reads `work` as [`DRIFT_TO_AN_AGENT`], as the board tools say it.
+    fn reads_as_drift(work: &hylla_work::WorkError) -> bool {
+        matches!(work, hylla_work::WorkError::Drift { .. }) || work.is_raw_cas_race()
     }
 }
 
@@ -214,6 +320,25 @@ fn requested_identity(args: &ServeArgs) -> Option<ShadowSessionIdentity> {
 const EMBEDDING_TOOLS: &str = "hylla_ingest with mode embeddings, hylla_submit_summary, \
      hylla_search and hylla_query by vector, hylla_submit_concepts, \
      hylla_concept_refine split and repoint";
+
+/// Logs, at error level, one line per store whose open-time embedding sweep
+/// left rows open or failed, naming every row or the error. The store opened
+/// anyway; a write that closes such a row's node refuses until it is repaired.
+/// One log line and no `eprintln!`: the serve's only log sink is stderr
+/// ([`crate::host`]), so a print would show the same text twice.
+fn log_embedding_sweep_warnings(
+    stores: &[(&str, Option<hylla_storage_sqlite::EmbeddingSweepWarning>)],
+) {
+    for (store, warning) in stores {
+        if let Some(warning) = warning {
+            tracing::error!(
+                store = %store,
+                rows = warning.refused.len(),
+                "hylla serve: {store}: {warning}"
+            );
+        }
+    }
+}
 
 /// The startup notice: what is off and why, one short line each. Empty when
 /// every embedding this serve may be asked for resolves.
@@ -478,12 +603,19 @@ async fn build_server(env: &common::HostEnv, args: &ServeArgs) -> anyhow::Result
     let work = open_work_graph(&dirs, &cascade)
         .await?
         .with_author_ids(settings.clone());
+    // A corrupt embedding row does not stop either store opening: it is
+    // logged here once per start, on stderr, and refused by the write that
+    // closes its node.
+    log_embedding_sweep_warnings(&[
+        ("hylla.db", storage.embedding_sweep_warning()),
+        ("work.db", work.embedding_sweep_warning()),
+    ]);
     // A request the person decided whose answer is not on the board yet (a
     // process stopped between the two writes, or work.db was held) is
     // finished before any agent reads the board, so the agent that asked is
     // answered. It is tried once: a failure is logged and never stops the
     // serve, because every board read shows the decision from settings.db.
-    if let Err(e) = hylla_work::settings_request::finish_decided(
+    match hylla_work::settings_request::finish_decided(
         &work,
         &settings,
         &hylla_work::Author::new(hylla_work::DEVELOPER)
@@ -491,11 +623,20 @@ async fn build_server(env: &common::HostEnv, args: &ServeArgs) -> anyhow::Result
     )
     .await
     {
-        tracing::warn!(
+        Ok(finished) => {
+            if let Some(reason) = finished.queue_push_failed {
+                tracing::error!(
+                    %reason,
+                    "a settings decision's answer landed but what it released was not pushed; \
+                     each agent it held is handed its work by its next event"
+                );
+            }
+        }
+        Err(e) => tracing::warn!(
             error = %e,
             "a settings decision is recorded but its card's row could not be updated yet; \
              board reads show the decision"
-        );
+        ),
     }
     // Meaning search an approval turned on whose index the deciding host
     // never made (it stopped first): made once here, so a meaning search is
@@ -673,6 +814,7 @@ async fn build_server(env: &common::HostEnv, args: &ServeArgs) -> anyhow::Result
         Some(pin) => server.with_card_pin(pin),
         None => server,
     };
+    let server = server.with_board_sessions_dir(dirs.board_sessions().path.into_std_path_buf());
     let server = match board_channel {
         Some(channel) => server.with_board_channel(channel),
         None => server,
@@ -813,6 +955,117 @@ mod tests {
             .expect("pinned")
     }
 
+    /// The real serve build over a data dir whose `work.db` holds an embedding
+    /// row with corrupt history: the server still builds, and the row is
+    /// logged once, at ERROR, naming `work.db` and the row. The corpus has no
+    /// warning and says nothing. Captured off a real subscriber; the serve's
+    /// own sink is stderr ([`crate::host`]).
+    #[tokio::test]
+    async fn a_corrupt_work_db_embedding_row_is_logged_once_at_error_by_the_serve() {
+        use std::sync::{Arc, Mutex};
+
+        const ARTIFACT: &str = "github.com/hylla-io/serve-corrupt-vector";
+        const NODE: &str = "github.com/hylla-io/serve-corrupt-vector@main/broken";
+
+        #[derive(Clone)]
+        struct CaptureWriter(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for CaptureWriter {
+            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                self.0
+                    .lock()
+                    .expect("capture buffer")
+                    .extend_from_slice(data);
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CaptureWriter {
+            type Writer = Self;
+            fn make_writer(&'a self) -> Self::Writer {
+                self.clone()
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let config = serve_root(dir.path(), ":memory:", serde_json::json!({}), false).await;
+        // The same resolution build_server opens work.db through.
+        let path = hylla_config::resolve_data_dirs(
+            &common::build_cascade(&config).expect("cascade"),
+            None,
+        )
+        .expect("data dirs")
+        .work_db()
+        .path;
+
+        // A work.db with a vector table, made the way a host makes one.
+        let seed = hylla_storage_sqlite::SqliteStorage::open_local(path.as_std_path())
+            .await
+            .expect("open the seed store");
+        seed.configure_embedding_dim(std::num::NonZeroU32::new(8).expect("non-zero"))
+            .expect("configure the width");
+        seed.ensure_schema().await.expect("schema");
+        drop(seed);
+        // A node window closed at a NEGATIVE snapshot, which no write path
+        // mints, with its vector still open inside it. In an artifact of its
+        // own, so no board projection reads it.
+        let start = hylla_model::Snapshot::committed(1).expect("c1").value();
+        {
+            let conn = rusqlite::Connection::open(path.as_std_path()).expect("plain connection");
+            conn.execute(
+                "INSERT INTO nodes
+                    (scope_kind, artifact_id, branch, node_id, kind, name, version_start, version_end)
+                 VALUES ('artifact', ?1, 'main', ?2, 'fn', 'broken', ?3, NULL)",
+                rusqlite::params![ARTIFACT, NODE, start],
+            )
+            .expect("the node");
+            conn.execute(
+                "UPDATE nodes SET version_end = -1
+                 WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = 'main'
+                   AND node_id = ?2",
+                rusqlite::params![ARTIFACT, NODE],
+            )
+            .expect("the corrupt close");
+            conn.execute(
+                "INSERT INTO node_embeddings
+                    (scope_kind, artifact_id, branch, node_id, facet, embedding,
+                     version_start, version_end)
+                 VALUES ('artifact', ?1, 'main', ?2, 'content', zeroblob(32), ?3, NULL)",
+                rusqlite::params![ARTIFACT, NODE, start],
+            )
+            .expect("its open vector");
+        }
+
+        let buf = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(CaptureWriter(Arc::clone(&buf)))
+            .with_ansi(false)
+            .finish();
+        // Thread-local, and a tokio test runs on this one thread, so every
+        // record build_server itself emits is captured.
+        let guard = tracing::subscriber::set_default(subscriber);
+        build_server(&config, &unrestricted_args())
+            .await
+            .unwrap_or_else(|e| panic!("a corrupt work.db row must not stop the serve: {e:#}"));
+        drop(guard);
+
+        let out = String::from_utf8(buf.lock().expect("capture buffer").clone()).expect("utf8");
+        let shown: Vec<&str> = out.lines().filter(|line| line.contains(NODE)).collect();
+        assert_eq!(shown.len(), 1, "the row is shown exactly once: {out}");
+        assert!(
+            shown[0].contains("ERROR")
+                && shown[0].contains("hylla serve: work.db: ")
+                && shown[0].contains("corrupt close -1"),
+            "an error-level line naming the store, the row and why: {}",
+            shown[0]
+        );
+        assert!(
+            !out.contains("hylla serve: hylla.db: "),
+            "the corpus opened clean and says nothing: {out}"
+        );
+    }
+
     #[test]
     fn a_pinned_serve_watches_its_card_and_refuses_a_contradicting_author() {
         let channel = board_channel(&channel_cascade(), Some(&pin("builder")), Some("builder"))
@@ -832,9 +1085,14 @@ mod tests {
         assert!(err.to_string().contains("contradicts"), "{err}");
     }
 
+    /// What an agent reads of a run that hit an error and went unaudited, written out so a change
+    /// to the words fails here.
+    const UNAUDITED_READS: &str =
+        "the workflow run hit an error and went unaudited; the server log has the detail";
+
     /// Both unaudited ends reach an MCP caller as `Unaudited`, never as a plain failure it could
-    /// retry: a run that finished hands back its disposition, and one that ended in error names
-    /// the run and both failures.
+    /// retry, and each hands back its run: one that finished with its disposition, and one that
+    /// ended in error with its id and the fixed words.
     #[test]
     fn an_unaudited_run_is_refused_as_unaudited_over_mcp() {
         use hylla_runtime::RuntimeError;
@@ -867,21 +1125,442 @@ mod tests {
 
         let errored = RuntimeWorkflowControl::refusal(DeclaredRunError::FailedUnaudited {
             run_id: RUN.to_owned(),
+            report: None,
             drive: Box::new(RuntimeError::Engine(
                 hylla_workflow::EngineError::EmptyRunField { field: "branch" },
             )),
             source: Box::new(overflow()),
         });
         assert_eq!(errored.refusal, WorkflowRefusal::Unaudited);
-        assert!(
-            errored.run.is_none(),
-            "an errored drive returned no disposition"
+        assert_eq!(errored.message, UNAUDITED_READS);
+        let run = errored.run.expect("the run stays named in the data");
+        assert_eq!(run.run_id, RUN);
+        assert_eq!(run.status, "failed");
+
+        let unprojected = RuntimeWorkflowControl::refusal(DeclaredRunError::FailedUnaudited {
+            run_id: RUN.to_owned(),
+            report: Some(Box::new(hylla_workflow::RunReport {
+                run_id: RUN.to_owned(),
+                status: hylla_workflow::RunStatus::Completed,
+                output: serde_json::json!({}),
+                content_hash: "0123456789abcdef".to_owned(),
+                error: None,
+                suspended: None,
+            })),
+            drive: Box::new(RuntimeError::Engine(
+                hylla_workflow::EngineError::EmptyRunField { field: "branch" },
+            )),
+            source: Box::new(overflow()),
+        });
+        assert_eq!(unprojected.refusal, WorkflowRefusal::Unaudited);
+        let run = unprojected
+            .run
+            .expect("a run whose projection and audit both failed is handed back");
+        assert_eq!(
+            (run.run_id.as_str(), run.status.as_str()),
+            (RUN, "completed")
         );
+    }
+
+    /// An audit error's own words can hold stored row text. An agent reads the fixed words, whole,
+    /// with the run in the data, and the log holds both failures at error level. A drive that
+    /// cannot say whether it started the run may have left it waiting, so its status claims no end.
+    #[test]
+    fn an_audit_error_holding_row_text_reads_the_fixed_words_and_stays_in_the_log() {
+        use hylla_runtime::RuntimeError;
+        use hylla_runtime::run::DeclaredRunError;
+        use hylla_runtime::run_audit::RunAuditError;
+        const RUN: &str = "wf-run-row-text";
+        let (refused, lines) = refused_and_logged(DeclaredRunError::FailedUnaudited {
+            run_id: RUN.to_owned(),
+            report: None,
+            drive: Box::new(RuntimeError::Engine(
+                hylla_workflow::EngineError::EmptyRunField { field: "branch" },
+            )),
+            source: Box::new(RunAuditError::Audit(hylla_audit::AuditError::CorruptRow {
+                run_id: Some(RUN.to_owned()),
+                detail: "the-stored-row-text".to_owned(),
+            })),
+        });
+        assert_eq!(refused.message, UNAUDITED_READS);
+        assert_eq!(refused.refusal, WorkflowRefusal::Unaudited);
+        let run = refused.run.expect("the run stays named in the data");
+        assert_eq!(run.run_id, RUN);
+        assert_eq!(run.status, "failed");
         assert!(
-            errored.message.contains(RUN) && errored.message.contains("branch"),
-            "the message names the run and the drive's error: {}",
-            errored.message
+            lines.iter().any(|line| line.starts_with("level=ERROR ")
+                && line.contains("the-stored-row-text")
+                && line.contains("run field branch must be non-empty")),
+            "the log must hold both failures at error level: {lines:?}"
         );
+
+        let (unknown, _) = refused_and_logged(DeclaredRunError::FailedUnaudited {
+            run_id: RUN.to_owned(),
+            report: None,
+            drive: Box::new(RuntimeError::Engine(
+                hylla_workflow::EngineError::EmptyRunField { field: "branch" },
+            )),
+            source: Box::new(RunAuditError::StartUnknown {
+                workflow_run_id: RUN.to_owned(),
+            }),
+        });
+        assert_eq!(unknown.message, UNAUDITED_READS);
+        assert_eq!(
+            unknown.run.expect("the run stays named in the data").status,
+            "unknown"
+        );
+    }
+
+    /// What a test sees of the log: each event's level and fields, one line each.
+    #[derive(Clone, Default)]
+    struct Logged(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+    struct Fields(String);
+
+    impl tracing::field::Visit for Fields {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            self.0.push_str(&format!("{}={value:?} ", field.name()));
+        }
+    }
+
+    impl tracing::Subscriber for Logged {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            let mut fields = Fields(format!("level={} ", event.metadata().level()));
+            event.record(&mut fields);
+            self.0.lock().expect("log").push(fields.0);
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    /// The refusal `err` becomes, and every line logged while it was made.
+    fn refused_and_logged(
+        err: hylla_runtime::run::DeclaredRunError,
+    ) -> (
+        hylla_mcp::tools::workflow_run::WorkflowControlError,
+        Vec<String>,
+    ) {
+        let logged = Logged::default();
+        let refusal = {
+            let _in_this_call = tracing::subscriber::set_default(logged.clone());
+            RuntimeWorkflowControl::refusal(err)
+        };
+        let lines = logged.0.lock().expect("log").clone();
+        (refusal, lines)
+    }
+
+    /// A finished run behind a failed projection keeps its id and status in the reply, so the
+    /// caller does not run finished work again, and every one of them reads as the drift or the
+    /// real failure it is. The report comes back from `run_declared` in
+    /// `hylla-runtime/tests/developer_resume.rs`; this holds what the reply does with it.
+    #[test]
+    fn a_run_behind_a_failed_projection_keeps_its_id_in_the_refusal() {
+        use hylla_runtime::RuntimeError;
+        use hylla_runtime::run::{DeclaredRunError, UnprojectedRun};
+        use hylla_runtime::work_projection::ProjectionError;
+        use hylla_work::WorkError;
+        const RUN: &str = "wf-run-unprojected";
+        let unprojected = |work| {
+            DeclaredRunError::Unprojected(Box::new(UnprojectedRun {
+                report: hylla_workflow::RunReport {
+                    run_id: RUN.to_owned(),
+                    status: hylla_workflow::RunStatus::Completed,
+                    output: serde_json::json!({}),
+                    content_hash: "0123456789abcdef".to_owned(),
+                    error: None,
+                    suspended: None,
+                },
+                error: RuntimeError::from(ProjectionError::Work(work)),
+            }))
+        };
+        let id = || {
+            hylla_model::NodeIdBuilder::new(
+                &hylla_model::ArtifactRef::new("github.com/me/foo", "dev").expect("artifact"),
+            )
+            .build()
+        };
+        for (lost, logs) in [
+            (
+                WorkError::Drift {
+                    id: id(),
+                    expected: "00000000-0000-0000-0000-000000000000"
+                        .parse()
+                        .expect("uuid"),
+                    what: "another writer moved it to private-column first".to_owned(),
+                },
+                false,
+            ),
+            (
+                WorkError::Storage(hylla_storage::StorageError::CasDrift {
+                    id: id(),
+                    cause: hylla_storage::CasDriftCause::StaleSnapshot,
+                    detail: "the batch lands below the mark".to_owned(),
+                }),
+                true,
+            ),
+        ] {
+            let (refusal, lines) = refused_and_logged(unprojected(lost));
+            assert_eq!(refusal.message, "another writer changed it first");
+            assert_eq!(
+                lines.iter().any(|line| line.contains("stale-snapshot")),
+                logs,
+                "{lines:?}"
+            );
+            assert_eq!(refusal.refusal, WorkflowRefusal::Failed);
+            let run = refusal.run.expect("the finished run is handed back");
+            assert_eq!(
+                (run.run_id.as_str(), run.status.as_str()),
+                (RUN, "completed")
+            );
+        }
+
+        let other = RuntimeWorkflowControl::refusal(unprojected(WorkError::EmptyTitle));
+        assert_eq!(other.message, "title must not be empty");
+        assert_eq!(
+            other.run.expect("the finished run is handed back").run_id,
+            RUN
+        );
+    }
+
+    /// A raw storage refusal reads as the fixed sentence on this route too, and its real error
+    /// stays in the log, whichever carrier holds it. A typed drift is healthy, so it logs nothing.
+    #[test]
+    fn a_raw_cas_refusal_reads_as_the_fixed_sentence_and_stays_in_the_log() {
+        use hylla_runtime::RuntimeError;
+        use hylla_runtime::run::DeclaredRunError;
+        use hylla_runtime::run_audit::RunAuditError;
+        use hylla_runtime::work_projection::ProjectionError;
+        use hylla_work::WorkError;
+        const RUN: &str = "wf-run-raw";
+        let raw = || {
+            WorkError::Storage(hylla_storage::StorageError::CasDrift {
+                id: hylla_model::NodeIdBuilder::new(
+                    &hylla_model::ArtifactRef::new("github.com/me/foo", "dev").expect("artifact"),
+                )
+                .build(),
+                cause: hylla_storage::CasDriftCause::StaleSnapshot,
+                detail: "the batch lands below the mark".to_owned(),
+            })
+        };
+        let projected = |work| RuntimeError::from(ProjectionError::Work(work));
+        let in_the_log = |lines: &[String]| {
+            assert!(
+                lines.iter().any(|line| line.starts_with("level=ERROR ")
+                    && line.contains("stale-snapshot")
+                    && line.contains("the batch lands below the mark")),
+                "the log must hold the real error at error level: {lines:?}"
+            );
+        };
+
+        let (projection, lines) = refused_and_logged(projected(raw()).into());
+        assert_eq!(projection.message, "another writer changed it first");
+        assert_eq!(projection.refusal, WorkflowRefusal::Failed);
+        in_the_log(&lines);
+
+        let (carried, lines) = refused_and_logged(DeclaredRunError::Work(raw()));
+        assert_eq!(carried.message, "another writer changed it first");
+        in_the_log(&lines);
+
+        let (unaudited, lines) = refused_and_logged(DeclaredRunError::FailedUnaudited {
+            run_id: RUN.to_owned(),
+            report: None,
+            drive: Box::new(projected(raw())),
+            source: Box::new(RunAuditError::ByteOverflow {
+                workflow_run_id: RUN.to_owned(),
+            }),
+        });
+        assert_eq!(unaudited.message, UNAUDITED_READS);
+        in_the_log(&lines);
+
+        let (healthy, lines) = refused_and_logged(
+            projected(WorkError::Drift {
+                id: hylla_model::NodeIdBuilder::new(
+                    &hylla_model::ArtifactRef::new("github.com/me/foo", "dev").expect("artifact"),
+                )
+                .build(),
+                expected: "00000000-0000-0000-0000-000000000000"
+                    .parse()
+                    .expect("uuid"),
+                what: "another writer moved it to private-column first".to_owned(),
+            })
+            .into(),
+        );
+        assert_eq!(healthy.message, "another writer changed it first");
+        assert_eq!(lines, Vec::<String>::new(), "a typed drift is no fault");
+    }
+
+    /// Every storage cause but a lost race, a new one too, reads as a fault on this route: the
+    /// reply is compared whole, holds no row or detail, and the real error stays in the log.
+    #[test]
+    fn a_storage_fault_reads_as_cannot_complete_and_stays_in_the_log() {
+        use hylla_runtime::RuntimeError;
+        use hylla_runtime::run::{DeclaredRunError, UnprojectedRun};
+        use hylla_runtime::run_audit::RunAuditError;
+        use hylla_runtime::work_projection::ProjectionError;
+        use hylla_storage::CasDriftCause;
+        use hylla_work::WorkError;
+        const RUN: &str = "wf-run-fault";
+        const READS: &str = "board data failed a check; the server log has the detail";
+        let report = || hylla_workflow::RunReport {
+            run_id: RUN.to_owned(),
+            status: hylla_workflow::RunStatus::Completed,
+            output: serde_json::json!({}),
+            content_hash: "0123456789abcdef".to_owned(),
+            error: None,
+            suspended: None,
+        };
+        for cause in CasDriftCause::ALL {
+            let raw = || {
+                WorkError::Storage(hylla_storage::StorageError::CasDrift {
+                    id: hylla_model::NodeIdBuilder::new(
+                        &hylla_model::ArtifactRef::new("github.com/me/foo", "dev")
+                            .expect("artifact"),
+                    )
+                    .build(),
+                    cause,
+                    detail: "the-stored-detail".to_owned(),
+                })
+            };
+            let projected = || RuntimeError::from(ProjectionError::Work(raw()));
+            let held = |lines: &[String]| {
+                assert!(
+                    lines.iter().any(|line| line.starts_with("level=ERROR ")
+                        && line.contains(&cause.to_string())
+                        && line.contains("the-stored-detail")),
+                    "{cause}: the log must hold the real error at error level: {lines:?}"
+                );
+            };
+            if matches!(
+                cause,
+                CasDriftCause::AnchorDrift
+                    | CasDriftCause::TargetAbsent
+                    | CasDriftCause::StaleSnapshot
+            ) {
+                let (race, lines) = refused_and_logged(projected().into());
+                assert_eq!(race.message, "another writer changed it first", "{cause}");
+                assert_eq!(race.refusal, WorkflowRefusal::Failed, "{cause}");
+                held(&lines);
+                continue;
+            }
+
+            let (fault, lines) = refused_and_logged(projected().into());
+            assert_eq!(fault.message, READS, "{cause}");
+            assert_eq!(
+                fault.refusal,
+                WorkflowRefusal::ReadCannotComplete,
+                "{cause}"
+            );
+            assert!(fault.run.is_none(), "{cause}");
+            held(&lines);
+
+            let (carried, lines) = refused_and_logged(DeclaredRunError::Work(raw()));
+            assert_eq!(carried.message, READS, "{cause}");
+            assert_eq!(
+                carried.refusal,
+                WorkflowRefusal::ReadCannotComplete,
+                "{cause}"
+            );
+            held(&lines);
+
+            let (finished, lines) =
+                refused_and_logged(DeclaredRunError::Unprojected(Box::new(UnprojectedRun {
+                    report: report(),
+                    error: projected(),
+                })));
+            assert_eq!(finished.message, READS, "{cause}");
+            assert_eq!(
+                finished.refusal,
+                WorkflowRefusal::ReadCannotComplete,
+                "{cause}"
+            );
+            assert_eq!(
+                finished
+                    .run
+                    .expect("the finished run is handed back")
+                    .run_id,
+                RUN,
+                "{cause}"
+            );
+            held(&lines);
+
+            let (unaudited, lines) = refused_and_logged(DeclaredRunError::FailedUnaudited {
+                run_id: RUN.to_owned(),
+                report: Some(Box::new(report())),
+                drive: Box::new(projected()),
+                source: Box::new(RunAuditError::ByteOverflow {
+                    workflow_run_id: RUN.to_owned(),
+                }),
+            });
+            assert_eq!(unaudited.message, UNAUDITED_READS, "{cause}");
+            assert_eq!(unaudited.refusal, WorkflowRefusal::Unaudited, "{cause}");
+            held(&lines);
+        }
+    }
+
+    /// An agent reads the one fixed sentence for a drift on a workflow run, every other failure
+    /// keeps its words, and a run that also went unaudited reads its own fixed words. Firing this
+    /// for real takes two projections racing, so the errors are built by hand from the typed
+    /// variants the run returns.
+    #[test]
+    fn a_drift_reaches_a_workflow_refusal_as_the_fixed_sentence() {
+        use hylla_runtime::RuntimeError;
+        use hylla_runtime::run::DeclaredRunError;
+        use hylla_runtime::run_audit::RunAuditError;
+        use hylla_runtime::work_projection::ProjectionError;
+        use hylla_work::WorkError;
+        use hylla_workflow::EngineError;
+        const RUN: &str = "wf-run-drift";
+        let drift = || WorkError::Drift {
+            id: hylla_model::NodeIdBuilder::new(
+                &hylla_model::ArtifactRef::new("github.com/me/foo", "dev").expect("artifact"),
+            )
+            .build(),
+            expected: "00000000-0000-0000-0000-000000000000"
+                .parse()
+                .expect("uuid"),
+            what: "another writer moved it to private-column first".to_owned(),
+        };
+        let projected = |work| RuntimeError::from(ProjectionError::Work(work));
+        let unaudited = |drive| DeclaredRunError::FailedUnaudited {
+            run_id: RUN.to_owned(),
+            report: None,
+            drive: Box::new(drive),
+            source: Box::new(RunAuditError::ByteOverflow {
+                workflow_run_id: RUN.to_owned(),
+            }),
+        };
+
+        let plain = RuntimeWorkflowControl::refusal(projected(drift()).into());
+        assert_eq!(plain.message, "another writer changed it first");
+        assert_eq!(plain.refusal, WorkflowRefusal::Failed);
+
+        let opening = RuntimeWorkflowControl::refusal(DeclaredRunError::Work(drift()));
+        assert_eq!(opening.message, "another writer changed it first");
+
+        let both = RuntimeWorkflowControl::refusal(unaudited(projected(drift())));
+        assert_eq!(both.message, UNAUDITED_READS);
+        assert_eq!(both.refusal, WorkflowRefusal::Unaudited);
+
+        let other_work = RuntimeWorkflowControl::refusal(projected(WorkError::EmptyTitle).into());
+        assert_eq!(other_work.message, "title must not be empty");
+
+        let engine = || RuntimeError::Engine(EngineError::EmptyRunField { field: "branch" });
+        let other_drive = RuntimeWorkflowControl::refusal(engine().into());
+        assert_eq!(
+            other_drive.message,
+            "run field branch must be non-empty (ArtifactRef mandatory-non-empty)"
+        );
+
+        let other_unaudited = RuntimeWorkflowControl::refusal(unaudited(engine()));
+        assert_eq!(other_unaudited.message, UNAUDITED_READS);
     }
 
     #[test]
@@ -1278,7 +1957,7 @@ mod tests {
     /// deliberately absent — an unconfigured width creates no vector table — so
     /// it appearing here is a difference [`assert_rowless_whole_schema`]
     /// reports rather than a case it tolerates.
-    const RESIDUE_TABLES: [&str; 11] = [
+    const RESIDUE_TABLES: [&str; 12] = [
         "activation",
         "artifact_mutation_epochs",
         "artifacts",
@@ -1290,6 +1969,7 @@ mod tests {
         "nodes_fts",
         "snapshot_versions",
         "snapshots",
+        "summary_replacements_due",
     ];
 
     /// The suffixes an FTS5 vtab appends to its own name for private storage,

@@ -26,6 +26,8 @@ use hylla_work::{
 };
 use serde_json::{Value, json};
 
+#[path = "support/board_send_load.rs"]
+mod board_send_load;
 mod common;
 mod settings_rows;
 
@@ -43,6 +45,217 @@ const PERSON: &str = "developer";
 const INTERVAL_MS: u64 = 50;
 /// A column every `settings.db` declares from its first migration.
 const COLUMN: &str = "backlog";
+
+#[tokio::test]
+async fn delivery_policy_archived_pending_restores_without_receipts() {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    let original = card(&work, CARD).await;
+    let hidden = raw_comment(&work, CARD, "archived-unreceived", PERSON, &[ASKER]).await;
+    let archived = work
+        .archive_card(&original, author(PERSON))
+        .await
+        .expect("archive");
+    card(&work, OTHER_CARD).await;
+    let control = raw_comment(&work, OTHER_CARD, "visible-control", PERSON, &[ASKER]).await;
+
+    for _ in 0..2 {
+        let mut serve = Serve::spawn(&fixture.data_dir, true);
+        serve.initialize();
+        let (pending, events) = serve.call_with_events("hylla_board_pending", json!({}));
+        assert!(
+            events
+                .iter()
+                .all(|event| event["meta"]["item_id"] != hidden.id.to_string())
+        );
+        let items = pending["result"]["structuredContent"]["items"]
+            .as_array()
+            .expect("pending items");
+        assert!(
+            items
+                .iter()
+                .any(|item| item["item_id"] == control.id.to_string()),
+            "{pending}"
+        );
+        assert!(
+            !items
+                .iter()
+                .any(|item| item["item_id"] == hidden.id.to_string()),
+            "archived item is not due: {pending}"
+        );
+        serve.finish();
+    }
+    let head = work.head().await.expect("head");
+    assert!(head.receipts_of(&hidden.id).expect("receipts").is_empty());
+    work.unarchive_card(&archived, author(PERSON))
+        .await
+        .expect("restore");
+    let mut serve = Serve::spawn(&fixture.data_dir, true);
+    serve.initialize();
+    let (pending, _restored_events) = serve.call_with_events("hylla_board_pending", json!({}));
+    assert!(
+        pending["result"]["structuredContent"]["items"]
+            .as_array()
+            .expect("restored pending")
+            .iter()
+            .any(|item| item["item_id"] == hidden.id.to_string()),
+        "{pending}"
+    );
+    serve.finish();
+}
+
+#[tokio::test]
+async fn delivery_policy_live_skip_and_settings_only_restore() {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    let original = card(&work, CARD).await;
+    work.archive_card(&original, author(PERSON))
+        .await
+        .expect("archive");
+    card(&work, OTHER_CARD).await;
+    let hidden = raw_comment(&work, CARD, "live-hidden", PERSON, &[ASKER]).await;
+    let control = raw_comment(&work, OTHER_CARD, "live-control", PERSON, &[ASKER]).await;
+    let mut serve = Serve::spawn(&fixture.data_dir, true);
+    serve.initialize();
+    assert_eq!(
+        serve.next_event()["meta"]["item_id"],
+        control.id.to_string()
+    );
+    assert!(
+        work.head()
+            .await
+            .expect("head")
+            .receipts_of(&hidden.id)
+            .expect("receipts")
+            .is_empty()
+    );
+    fixture
+        .settings()
+        .await
+        .setting_set(
+            "board.delivery",
+            &json!({"skip_states":[],"skip_columns":[]}),
+        )
+        .await
+        .expect("allow all without a work write");
+    assert_eq!(serve.next_event()["meta"]["item_id"], hidden.id.to_string());
+    serve.finish();
+}
+
+#[tokio::test]
+async fn delivery_policy_column_excluded_prefix_keeps_pagination_and_move_restores() {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    let hidden_card = card(&work, CARD).await;
+    card(&work, OTHER_CARD).await;
+    let columns = DeclaredColumns::new([COLUMN, "done"]).expect("columns");
+    work.move_card(&hidden_card, author(PERSON), "done", &columns)
+        .await
+        .expect("move");
+    for index in 0..4 {
+        raw_comment(&work, CARD, &format!("a-hidden-{index}"), PERSON, &[ASKER]).await;
+    }
+    let visible = raw_comment(&work, OTHER_CARD, "z-visible", PERSON, &[ASKER]).await;
+    fixture
+        .settings()
+        .await
+        .setting_set(
+            "board.delivery",
+            &json!({"skip_states":[],"skip_columns":["done"]}),
+        )
+        .await
+        .expect("policy");
+    let mut serve = Serve::spawn(&fixture.data_dir, true);
+    serve.initialize();
+    let (pending, events) = serve.call_with_events("hylla_board_pending", json!({"limit":1}));
+    assert!(
+        events
+            .iter()
+            .all(|event| event["meta"]["item_id"] == visible.id.to_string()),
+        "only the visible item is due: {events:?}"
+    );
+    let output = &pending["result"]["structuredContent"];
+    assert_eq!(
+        output["items"].as_array().expect("items").len(),
+        1,
+        "{pending}"
+    );
+    assert_eq!(
+        output["items"][0]["item_id"],
+        visible.id.to_string(),
+        "{pending}"
+    );
+    assert_eq!(output["truncated"], false, "{pending}");
+    let hidden = raw_comment(&work, CARD, "restore-column-item", PERSON, &[ASKER]).await;
+    let current = work
+        .head()
+        .await
+        .expect("head")
+        .node(&hidden_card.id)
+        .expect("current card");
+    work.move_card(&current, author(PERSON), COLUMN, &columns)
+        .await
+        .expect("restore column");
+    let (pending, _restored_events) = serve.call_with_events("hylla_board_pending", json!({}));
+    assert!(
+        pending["result"]["structuredContent"]["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .any(|item| item["item_id"] == hidden.id.to_string()),
+        "{pending}"
+    );
+    serve.finish();
+}
+
+#[tokio::test]
+async fn delivery_policy_waiting_uses_unaddressed_question_and_answer() {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    card(&work, CARD).await;
+    card(&work, OTHER_CARD).await;
+    let question = ask(&work, "unaddressed-question", PERSON).await;
+    let hidden = raw_comment(&work, CARD, "waiting-comment", PERSON, &[ASKER]).await;
+    let control = raw_comment(&work, OTHER_CARD, "not-waiting-control", PERSON, &[ASKER]).await;
+    fixture
+        .settings()
+        .await
+        .setting_set(
+            "board.delivery",
+            &json!({"skip_states":["waiting"],"skip_columns":[]}),
+        )
+        .await
+        .expect("policy");
+    let mut serve = Serve::spawn(&fixture.data_dir, true);
+    serve.initialize();
+    assert_eq!(
+        serve.next_event()["meta"]["item_id"],
+        control.id.to_string()
+    );
+    let pending = serve.call("hylla_board_pending", json!({}));
+    assert!(
+        !pending["result"]["structuredContent"]["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .any(|item| item["item_id"] == hidden.id.to_string()),
+        "{pending}"
+    );
+    work.create(
+        NewWorkNode {
+            kind: WorkNodeKind::Answer,
+            key: "unaddressed-answer".into(),
+            author: author(PERSON),
+            body: "Answered".into(),
+            to: vec![],
+        },
+        &[(WorkEdgeKind::Answers, question.id)],
+    )
+    .await
+    .expect("answer");
+    assert_eq!(serve.next_event()["meta"]["item_id"], hidden.id.to_string());
+    serve.finish();
+}
 
 #[tokio::test]
 async fn live_delivery_during_delivered_only_replay() {
@@ -516,6 +729,25 @@ impl Serve {
         let msg = self.recv();
         assert_eq!(msg["id"], json!(id), "{msg}");
         msg
+    }
+
+    /// A pending read may race the live events whose eligibility it inspects.
+    fn call_with_events(&mut self, tool: &str, arguments: Value) -> (Value, Vec<Value>) {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send(&json!({
+            "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"name": tool, "arguments": arguments},
+        }));
+        let mut events = Vec::new();
+        loop {
+            let msg = self.recv();
+            if msg["id"] == json!(id) {
+                return (msg, events);
+            }
+            assert_eq!(msg["method"], json!(CHANNEL_METHOD), "{msg}");
+            events.push(msg["params"].clone());
+        }
     }
 
     /// `hylla_card_ack` for `item` on `card`.
@@ -1269,7 +1501,7 @@ async fn a_serve_whose_transport_dies_with_stdin_open_exits_and_frees_its_name()
 
     unread.try_send(&json!({"jsonrpc": "2.0"}));
     let status = unread.exit();
-    // rmcp 2.1.0 ends this loop as `Closed`, the reason stdin EOF gives too, so the serve
+    // rmcp 3.9 ends this loop as `Closed`, the reason stdin EOF gives too, so the serve
     // cannot tell it from the client leaving.
     assert!(status.success(), "{status:?}\n{}", unread.stderr());
 
@@ -1344,6 +1576,14 @@ impl Serve {
         if channel {
             command.args(["--board-channel", ASKER]);
         }
+        Self::spawn_command(command)
+    }
+
+    /// `hylla serve` with `RUST_LOG` unset, whatever this test's own environment holds, so a test
+    /// sees what the compiled default logs.
+    fn spawn_with_default_log(data_dir: &Path) -> Self {
+        let mut command = settings_rows::hylla(data_dir);
+        command.env_remove("RUST_LOG").arg("serve");
         Self::spawn_command(command)
     }
 
@@ -1431,6 +1671,47 @@ async fn a_serve_whose_work_db_fails_says_why_in_one_plain_line() {
     assert!(line.ends_with("reconnect (/mcp)"), "{line}");
 }
 
+/// A row that cannot be read reaches the real serve's stderr by id, at the level a serve
+/// logs by default, and the reply over stdio holds no id.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_malformed_row_is_named_in_the_serve_log_and_not_in_the_reply() {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    let bad = card(&work, CARD).await;
+    let mut serve = Serve::spawn_with_default_log(&fixture.data_dir);
+    serve.initialize();
+
+    let corrupted: Vec<String> = rusqlite::Connection::open(fixture.work_db.as_std_path())
+        .expect("open work.db")
+        .prepare("UPDATE nodes SET content = 'not a payload' WHERE kind = ?1 RETURNING kind")
+        .expect("prepare the corruption")
+        .query_map([WorkNodeKind::Card.as_str()], |row| row.get(0))
+        .expect("corrupt the card")
+        .collect::<Result<_, _>>()
+        .expect("corrupted rows");
+    assert_eq!(corrupted, [WorkNodeKind::Card.as_str()]);
+
+    let reply = serve.call("hylla_board_get", json!({}));
+    assert_eq!(reply["error"]["code"], json!(-32603), "{reply}");
+    assert_eq!(
+        reply["error"]["data"]["hylla_error"],
+        json!("read-cannot-complete"),
+        "{reply}"
+    );
+    assert!(!reply.to_string().contains(bad.id.as_str()), "{reply}");
+
+    let deadline = Instant::now() + response_ceiling();
+    while !serve.io.stderr_so_far().contains(bad.id.as_str()) {
+        assert!(
+            Instant::now() < deadline,
+            "the log must name the row\n--- stderr ---\n{}",
+            serve.io.stderr_so_far()
+        );
+        std::thread::sleep(Duration::from_millis(INTERVAL_MS));
+    }
+    serve.finish();
+}
+
 /// A `settings.db` that fails while the session runs ends the serve with one plain line.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_serve_whose_settings_db_fails_says_why_in_one_plain_line() {
@@ -1474,9 +1755,10 @@ async fn a_serve_whose_start_fails_says_why_in_one_plain_line() {
         "the client closed the connection",
     );
 
-    // The client's first message asks for something else.
+    // The client's first message is not a request at all. (A first request of another kind is
+    // answered with an error and the serve waits for the start.)
     let mut serve = Serve::spawn_logged(&fixture.data_dir, true);
-    serve.send(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}));
+    serve.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
     let stderr = serve.failed_stderr();
     the_one_error_line(
         &stderr,

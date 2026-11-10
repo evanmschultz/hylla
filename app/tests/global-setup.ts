@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { rmSync } from "node:fs";
 import path from "node:path";
 import type { FullConfig } from "@playwright/test";
+import { BACKEND_URL } from "./e2e/backend";
 import { workWrites } from "./e2e/work-writes";
 import {
   type CargoBinary,
@@ -105,6 +106,33 @@ function runPinned(
   }
 }
 
+/** Setup's own bound on the devserver's first board read. */
+const BOARD_READ_BOUND_MS = 30_000;
+
+/**
+ * Reads the board once from the devserver the specs read, so its first board
+ * read is paid here and not inside the first test's time. A refusal or a
+ * timeout fails setup by name: a board the devserver cannot serve fails every
+ * board spec anyway.
+ */
+async function warmBoardRead(): Promise<void> {
+  const url = `${BACKEND_URL}/kanban_board`;
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      signal: AbortSignal.timeout(BOARD_READ_BOUND_MS),
+    });
+  } catch (cause) {
+    throw new Error(`setup board read: GET ${url} failed`, { cause });
+  }
+  // Drained, so the connection is released before the workers start.
+  const body = await res.text();
+  if (!res.ok)
+    throw new Error(
+      `setup board read: GET ${url} → ${res.status}: ${body.slice(0, 2000)}`,
+    );
+}
+
 /**
  * Playwright globalSetup — seeds the kanban corpus EXACTLY ONCE, before any
  * project spawns. WHY here and not per-test: `kanban_demo`
@@ -147,7 +175,10 @@ export default async function globalSetup(
         path.resolve(process.cwd(), ".."),
       );
       // Concurrent first opens can collide while seeding shipped settings rows.
-      workWrites([]);
+      // One board read in the same session loads serve's binary and its first
+      // read of the work graph here, so the first test does not pay for them.
+      workWrites([["hylla_board_get", {}]]);
+      await warmBoardRead();
     }
     const origins = new Set(
       config.projects.map((project) => project.use.baseURL),
