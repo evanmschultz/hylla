@@ -1017,15 +1017,6 @@ pub const PATH_JOBS: &[PathJob] = &[PathJob {
     why: "a dependency manifest, a lockfile, the scanners' configuration or a workflow",
 }];
 
-/// Every hosted job the map selects: by tier ([`HOSTED`]) or by path ([`PATH_JOBS`]).
-pub fn mapped_jobs() -> Vec<&'static str> {
-    HOSTED
-        .iter()
-        .map(|(j, _)| *j)
-        .chain(PATH_JOBS.iter().map(|j| j.job))
-        .collect()
-}
-
 /// The hosted jobs the map does not select, each with when it runs instead.
 pub const NOT_MAPPED: &[(&str, &str)] = &[
     ("coverage", "weekly and on dispatch (DL-591 item 2, DL-716)"),
@@ -1246,8 +1237,8 @@ pub fn test_packages(pkgs: &Packages, p: &Plan) -> String {
     names.into_iter().collect::<Vec<_>>().join(" ")
 }
 
-/// The `GITHUB_OUTPUT` lines for a workflow's `changes` job: `<job>=true|false` per mapped job
-/// ([`mapped_jobs`]), keyed as `ci_job::Job::output_key` keys it, then `test_packages`.
+/// The compatibility output for `gate-plan --github`: `<job>=true|false` per mapped job,
+/// with hyphens replaced by underscores, then `test_packages`.
 pub fn github_output(pkgs: &Packages, p: &Plan) -> Vec<String> {
     let mut out: Vec<String> = hosted_selection(p)
         .into_iter()
@@ -3733,6 +3724,14 @@ GATE_FAILURES=''
         }
     }
 
+    fn mapped_jobs() -> Vec<&'static str> {
+        HOSTED
+            .iter()
+            .map(|(job, _)| *job)
+            .chain(PATH_JOBS.iter().map(|job| job.job))
+            .collect()
+    }
+
     fn outputs(pkgs: &Packages, p: &Plan) -> BTreeMap<String, String> {
         github_output(pkgs, p)
             .into_iter()
@@ -3749,7 +3748,7 @@ GATE_FAILURES=''
         let pkgs = real();
         let docs = outputs(&pkgs, &of(&pkgs, &["docs/notes.md"]));
         for job in mapped_jobs() {
-            let key = ci_job::job(job).unwrap().output_key();
+            let key = job.replace('-', "_");
             assert_eq!(
                 docs.get(&key).map(String::as_str),
                 Some("false"),

@@ -73,13 +73,6 @@ pub struct Job {
     pub tools: &'static [Tool],
 }
 
-impl Job {
-    /// The `GITHUB_OUTPUT` key: expressions cannot dereference a hyphenated output with `.`.
-    pub fn output_key(&self) -> String {
-        self.name.replace('-', "_")
-    }
-}
-
 const NEXTEST: Tool = Tool {
     what: "cargo-nextest",
     probe: Probe::Runs("cargo", &["nextest", "--version"]),
