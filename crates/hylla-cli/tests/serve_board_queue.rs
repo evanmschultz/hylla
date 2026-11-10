@@ -2692,7 +2692,10 @@ fn neither_read_refreshes_a_projection_that_is_behind() {
 /// outside this claim.
 #[test]
 fn the_reads_write_nothing() {
-    let env = env();
+    // A serve's board-channel heartbeat writes settings.db, and every settings
+    // write refuses a pending read, so this test keeps the watcher's first tick
+    // out of its window.
+    let env = env_polling(NO_POLL_MS);
     let dir = env.data_dir.as_path();
     bind(dir, &["b-x"]);
     create(dir, "work", "ready");

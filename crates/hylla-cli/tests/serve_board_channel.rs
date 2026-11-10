@@ -70,7 +70,7 @@ async fn delivery_policy_archived_pending_restores_without_receipts() {
         );
         let items = pending["result"]["structuredContent"]["items"]
             .as_array()
-            .expect("pending items");
+            .unwrap_or_else(|| panic!("pending items: {pending}"));
         assert!(
             items
                 .iter()
@@ -96,7 +96,7 @@ async fn delivery_policy_archived_pending_restores_without_receipts() {
     assert!(
         pending["result"]["structuredContent"]["items"]
             .as_array()
-            .expect("restored pending")
+            .unwrap_or_else(|| panic!("restored pending: {pending}"))
             .iter()
             .any(|item| item["item_id"] == hidden.id.to_string()),
         "{pending}"
