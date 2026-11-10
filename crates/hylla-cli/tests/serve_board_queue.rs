@@ -3150,6 +3150,315 @@ fn both_reads_carry_a_board_of_realistic_size_over_stdio() {
     reader.close();
 }
 
+/// A card written straight to the work graph, as a board of real size is built.
+async fn new_card(work: &WorkGraph, key: &str, column: &str) -> hylla_work::WorkNode {
+    work.create_card(
+        NewCard {
+            key: key.to_owned(),
+            author: Author::new("writer").expect("author"),
+            title: key.to_owned(),
+            column: column.to_owned(),
+            body: "body".to_owned(),
+            to: Vec::new(),
+        },
+        &DeclaredColumns::new(["backlog", "ready", "running", "done"]).expect("columns"),
+    )
+    .await
+    .expect("card")
+}
+
+/// A duty written straight to the work graph, under the shipped queue with no
+/// triggers, so building the board hands nothing out.
+async fn assign_in(
+    work: &WorkGraph,
+    card: &hylla_model::NodeId,
+    duty: Option<&str>,
+    who: &str,
+    blocked_by: Vec<hylla_model::NodeId>,
+) -> hylla_work::Assignment {
+    let mut cascade = Cascade::new();
+    cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("definition"));
+    cascade.push(Layer::defaults(WORK_LIMITS_DEFAULTS_TOML).expect("definition"));
+    let limits = hylla_work::WorkLimits::resolve(&cascade).expect("limits");
+    let mut queue = hylla_settings::shipped_board_queue().expect("the shipped queue");
+    queue.triggers.clear();
+    let sight = hylla_work::Sight::new(hylla_work::Reader::Agent, Default::default());
+    let names = hylla_settings::BoardNames::default();
+    work.assignment_set(
+        hylla_work::AssignmentSet {
+            card: card.clone(),
+            duty: duty.map(str::to_owned),
+            owner: Some("orch".to_owned()),
+            assignee: Some(who.to_owned()),
+            rank: Some(1),
+            state: "queued".to_owned(),
+            blocked_by,
+            scope: "s".to_owned(),
+            author: Author::new("orch").expect("author"),
+        },
+        None,
+        hylla_work::QueueRules {
+            queue: &queue,
+            sight: &sight,
+            names: &names,
+        },
+        &[who.to_owned()],
+        &limits,
+    )
+    .await
+    .expect("assignment")
+}
+
+/// The card ids `keys` name, as the serve makes them.
+fn card_ids(work: &WorkGraph, keys: &[&str]) -> Vec<hylla_model::NodeId> {
+    keys.iter()
+        .map(|key| work.id_for(WorkNodeKind::Card, key).expect("a card id"))
+        .collect()
+}
+
+/// The ids a duty's reply names as its blockers, sorted, so the check does not
+/// depend on the order the row stores them in.
+fn blockers_of(duty: &Value) -> Vec<String> {
+    let mut named: Vec<String> = duty["blocked_by"]
+        .as_array()
+        .unwrap_or_else(|| panic!("blocked_by: {duty}"))
+        .iter()
+        .map(|id| id.as_str().expect("an id").to_owned())
+        .collect();
+    named.sort();
+    named
+}
+
+/// The read of named cards' duties, at the size of a real board, over the real
+/// transport: each card in the order named, its duties and blockers as written, a
+/// later page after an unrelated write read at the first page's pin, and each page
+/// reading what its named cards hold, never what the board holds.
+///
+/// The serve's read counter lives in its own process and no reply or log line
+/// carries it, and wall time would measure the machine. So each page is read again,
+/// at the same pin, by the same work-graph call the serve makes, on the same file,
+/// and counted there. A whole head read is the control: it must cost the board.
+#[allow(clippy::too_many_lines)]
+#[test]
+fn assignments_on_a_realistic_board_read_only_the_named_cards_over_stdio() {
+    const CARDS: usize = 1_500;
+    /// One bulk card in this many carries a duty, so a page that read every duty on
+    /// the board could not pass the bound.
+    const DUTY_EVERY: usize = 5;
+    const PER_PAGE: u64 = 2;
+    const COLUMNS: [&str; 4] = ["backlog", "ready", "running", "done"];
+    let named = ["named-a", "named-blocked", "named-none", "named-two"];
+    let env = env();
+    let dir = env.data_dir.as_path();
+
+    let (a, gate_duty, blocker_card, blocked, two) = on_work(dir, async |work| {
+        let reader = Author::new("orch").expect("author");
+        for index in 0..CARDS {
+            let card = new_card(
+                &work,
+                &format!("bulk-{index:04}"),
+                COLUMNS[index % COLUMNS.len()],
+            )
+            .await;
+            let said = work
+                .create(
+                    hylla_work::NewWorkNode {
+                        kind: WorkNodeKind::Comment,
+                        key: format!("said-{index:04}"),
+                        author: Author::new("writer").expect("author"),
+                        body: "a comment of ordinary length".to_owned(),
+                        to: Vec::new(),
+                    },
+                    &[(hylla_work::WorkEdgeKind::On, card.id.clone())],
+                )
+                .await
+                .expect("comment");
+            work.record_receipt(&said.id, &reader, hylla_work::ReceiptStage::Delivered)
+                .await
+                .expect("receipt");
+            if index % DUTY_EVERY == 0 {
+                let duty = format!("d-{index:04}");
+                assign_in(&work, &card.id, Some(&duty), "b-z", Vec::new()).await;
+            }
+        }
+        let named_a = new_card(&work, "named-a", "ready").await;
+        let gate = new_card(&work, "gate", "running").await;
+        let blocker_card = new_card(&work, "blocker-card", "backlog").await;
+        let named_blocked = new_card(&work, "named-blocked", "ready").await;
+        new_card(&work, "named-none", "ready").await;
+        let named_two = new_card(&work, "named-two", "ready").await;
+        let a = assign_in(&work, &named_a.id, None, "b-x", Vec::new()).await;
+        let gate_duty = assign_in(&work, &gate.id, Some("build"), "b-g", Vec::new()).await;
+        let blocked = assign_in(
+            &work,
+            &named_blocked.id,
+            Some("review"),
+            "b-y",
+            vec![gate_duty.id.clone(), blocker_card.id.clone()],
+        )
+        .await;
+        let first = assign_in(&work, &named_two.id, Some("first"), "b-x", Vec::new()).await;
+        let second = assign_in(&work, &named_two.id, Some("second"), "b-y", Vec::new()).await;
+        (a, gate_duty, blocker_card, blocked, [first, second])
+    });
+    let sight = || hylla_work::Sight::new(hylla_work::Reader::Agent, Default::default());
+    // Per page: the named cards, their rows and their blockers' cards, then the
+    // queue's declaration, as the in-process cost tests bound it.
+    let bound = 2 * (4 * PER_PAGE + 32);
+    let elsewhere = (CARDS / DUTY_EVERY) as u64;
+    assert!(
+        elsewhere > bound && (2 * CARDS) as u64 > bound,
+        "a bound a read of every duty or the whole board would pass says nothing"
+    );
+
+    let mut reader = Session::as_agent(dir, "b-reader");
+    let first = reader.ok(ASSIGNMENTS, json!({"card_keys": named, "limit": PER_PAGE}));
+    assert_eq!(first["coverage"], "bounded_by_sight", "{first}");
+    assert_eq!(first["truncated"], true, "{first}");
+    let cursor = first["next_cursor"].as_str().expect("a cursor").to_owned();
+    let pin: i64 = cursor
+        .split(':')
+        .next()
+        .and_then(|pin| pin.parse().ok())
+        .unwrap_or_else(|| panic!("a pin: {cursor}"));
+    let order: Vec<&Value> = first["cards"]
+        .as_array()
+        .expect("cards")
+        .iter()
+        .map(|card| &card["card_id"])
+        .collect();
+    assert_eq!(
+        order,
+        [&json!("named-a"), &json!("named-blocked")],
+        "{first}"
+    );
+    let cards = first["cards"].as_array().expect("cards");
+    assert_eq!(cards[0]["status"], "assigned", "{first}");
+    let duty = &cards[0]["duties"][0];
+    assert_eq!(cards[0]["duties"].as_array().expect("duties").len(), 1);
+    assert_eq!(duty["assignment_id"], json!(a.id.to_string()), "{duty}");
+    assert_eq!(duty["version"], json!(a.version.to_string()), "{duty}");
+    assert_eq!(duty["assignee"], json!({"value": "b-x"}), "{duty}");
+    assert_eq!(duty["owner"], json!({"value": "orch"}), "{duty}");
+    assert_eq!(duty["duty"], json!({"value": null}), "{duty}");
+    assert_eq!(duty["blocked_by"], json!([]), "{duty}");
+    assert_eq!(duty["blocked_out_of_sight"], 0, "{duty}");
+    assert_eq!(cards[1]["status"], "assigned", "{first}");
+    let duty = &cards[1]["duties"][0];
+    assert_eq!(
+        duty["assignment_id"],
+        json!(blocked.id.to_string()),
+        "{duty}"
+    );
+    assert_eq!(duty["duty"], json!({"value": "review"}), "{duty}");
+    assert_eq!(duty["assignee"], json!({"value": "b-y"}), "{duty}");
+    let mut expected = vec![gate_duty.id.to_string(), blocker_card.id.to_string()];
+    expected.sort();
+    assert_eq!(
+        blockers_of(duty),
+        expected,
+        "a duty on a card not named, and a public card, both named: {duty}"
+    );
+    assert_eq!(duty["blocked_out_of_sight"], 0, "{duty}");
+
+    let (first_cost, whole) = on_work(dir, async |work| {
+        let rows = || work.reader_payload_row_count().expect("the file's counter");
+        let page = card_ids(&work, &named[..2]);
+        let before = rows();
+        let read = work
+            .card_assignments(&sight(), &page, None)
+            .await
+            .expect("page 1");
+        let cost = rows() - before;
+        assert_eq!(read.snapshot.value(), pin, "the pin the serve read at");
+        assert_eq!(read.cards.len(), 2);
+        let before = rows();
+        work.head().await.expect("the control");
+        (cost, rows() - before)
+    });
+    eprintln!("{ASSIGNMENTS} stdio board cards={CARDS} page=1 payload_rows={first_cost}");
+    assert!(
+        whole >= (2 * CARDS) as u64,
+        "the counter sees a head: {whole}"
+    );
+    assert!(
+        first_cost <= bound,
+        "page 1 read {first_cost} rows, bound {bound}"
+    );
+
+    // An unrelated write, from another process, between the pages.
+    ok(
+        dir,
+        "hylla_card_comment",
+        json!({"card_key": "bulk-0003", "author": ORCH, "body": "an unrelated write"}),
+    );
+
+    let second = reader.ok(
+        ASSIGNMENTS,
+        json!({"card_keys": named, "limit": PER_PAGE, "cursor": cursor}),
+    );
+    assert_eq!(second["snapshot"], first["snapshot"], "one pin: {second}");
+    assert_eq!(second["truncated"], false, "{second}");
+    assert!(second.get("next_cursor").is_none(), "{second}");
+    let cards = second["cards"].as_array().expect("cards");
+    let order: Vec<&Value> = cards.iter().map(|card| &card["card_id"]).collect();
+    assert_eq!(
+        order,
+        [&json!("named-none"), &json!("named-two")],
+        "{second}"
+    );
+    assert_eq!(cards[0]["status"], "no_assignment", "{second}");
+    assert_eq!(cards[0]["duties"], json!([]), "{second}");
+    assert_eq!(cards[1]["status"], "assigned", "{second}");
+    let duties = cards[1]["duties"].as_array().expect("duties");
+    assert_eq!(duties.len(), 2, "two duties on one card stay two: {second}");
+    let mut written: Vec<&hylla_work::Assignment> = two.iter().collect();
+    written.sort_by(|left, right| left.id.cmp(&right.id));
+    for (duty, row) in duties.iter().zip(written) {
+        assert_eq!(
+            duty["assignment_id"],
+            json!(row.id.to_string()),
+            "in id order: {duty}"
+        );
+        assert_eq!(duty["version"], json!(row.version.to_string()), "{duty}");
+        assert_eq!(duty["blocked_by"], json!([]), "{duty}");
+        assert_eq!(duty["blocked_out_of_sight"], 0, "{duty}");
+    }
+    let duty_names: Vec<&Value> = duties.iter().map(|duty| &duty["duty"]).collect();
+    assert!(duty_names.contains(&&json!({"value": "first"})), "{second}");
+    assert!(
+        duty_names.contains(&&json!({"value": "second"})),
+        "{second}"
+    );
+
+    let second_cost = on_work(dir, async |work| {
+        let rows = || work.reader_payload_row_count().expect("the file's counter");
+        let page = card_ids(&work, &named[2..]);
+        assert!(
+            work.high_water().await.expect("latest").value() > pin,
+            "control: the write landed after the pin"
+        );
+        let before = rows();
+        let read = work
+            .card_assignments(&sight(), &page, Some(hylla_model::Snapshot::new(pin)))
+            .await
+            .expect("page 2");
+        let cost = rows() - before;
+        assert_eq!(read.snapshot.value(), pin);
+        assert_eq!(read.cards.len(), 2);
+        cost
+    });
+    eprintln!("{ASSIGNMENTS} stdio board cards={CARDS} page=2 payload_rows={second_cost}");
+    assert!(
+        second_cost <= bound,
+        "page 2 read {second_cost} rows after a write, with {elsewhere} duties elsewhere"
+    );
+
+    let fresh = reader.ok(ASSIGNMENTS, json!({"card_keys": named}));
+    assert_ne!(fresh["snapshot"], first["snapshot"], "control: {fresh}");
+    reader.close();
+}
+
 /// The row pins the card's exact version: a change to the card's text moves the
 /// pin and leaves the assignment's own version alone, so a reader can tell a card
 /// changed under its duty.

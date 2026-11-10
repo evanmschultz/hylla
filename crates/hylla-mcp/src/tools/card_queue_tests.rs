@@ -2129,6 +2129,89 @@ async fn a_blocker_deleted_from_a_public_column_between_pages_stays_named() {
     page_two_still_names_the_gate(&mut wire, &cursor, &gate_duty).await;
 }
 
+/// A question blocker deleted with its public card between pages was never private,
+/// so the next page names it as the pin did, as it names a deleted public gate's duty.
+/// Hiding it would tell the caller less than the first page already told them.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "turn back on and fix once the feature is built; card card-assignments-edges-2026-11-08"]
+async fn a_deleted_public_question_blocker_keeps_its_name_on_a_later_page() {
+    let board = Board::new().await;
+    let first = board.card("first", "ready").await;
+    board.assign(&first, None, "b-x", Vec::new(), None).await;
+    let asked = board.card("asked", "ready").await;
+    let question = board
+        .work()
+        .await
+        .ask(
+            &asked.id,
+            hylla_work::NewQuestion {
+                key: "which".to_owned(),
+                author: Author::new("orch").expect("author"),
+                title: "Which?".to_owned(),
+                body: "which?".to_owned(),
+                refs: Vec::new(),
+                to: Vec::new(),
+                terminal: None,
+            },
+            &limits(),
+            &[],
+        )
+        .await
+        .expect("asked");
+    let blocked = board.card("blocked", "ready").await;
+    board
+        .assign(&blocked, None, "b-x", vec![question.id.clone()], None)
+        .await;
+    let keys = json!(["first", "blocked"]);
+
+    let mut wire = Wire::open(board.serve().await).await;
+    let control = wire
+        .ok(ASSIGNMENTS, json!({"card_keys": ["blocked"]}))
+        .await;
+    let duty = &card_entry(&control, "blocked")["duties"][0];
+    assert_eq!(
+        duty["blocked_by"],
+        json!([question.id.to_string()]),
+        "control: a question on a public card is named: {control}"
+    );
+    assert_eq!(duty["blocked_out_of_sight"], 0, "{duty}");
+    let page_one = wire
+        .ok(ASSIGNMENTS, json!({"card_keys": keys, "limit": 1}))
+        .await;
+    assert_eq!(
+        card_entry(&page_one, "first")["status"],
+        "assigned",
+        "{page_one}"
+    );
+    let cursor = page_one["next_cursor"]
+        .as_str()
+        .expect("a cursor")
+        .to_owned();
+
+    let work = board.work().await;
+    let current = work.node(&asked.id).await.expect("the card");
+    work.delete_card(&current)
+        .await
+        .expect("deleted while public");
+
+    let page_two = wire
+        .ok(
+            ASSIGNMENTS,
+            json!({"card_keys": keys, "limit": 1, "cursor": cursor}),
+        )
+        .await;
+    assert_eq!(page_two["snapshot"], page_one["snapshot"], "{page_two}");
+    let entry = card_entry(&page_two, "blocked");
+    assert_eq!(entry["status"], "assigned", "{page_two}");
+    let duty = &entry["duties"][0];
+    assert_eq!(
+        duty["blocked_by"],
+        json!([question.id.to_string()]),
+        "a question deleted from a public card was never private: {duty}"
+    );
+    assert_eq!(duty["blocked_out_of_sight"], 0, "{duty}");
+}
+
 /// A gate that went private and was then deleted last stood in a private column, so
 /// naming it on the next page would tell the caller of a private card.
 #[tokio::test(flavor = "multi_thread")]
