@@ -22,6 +22,7 @@ pub mod notify;
 /// The ingest profile resolution, which lives BELOW this crate: three ingest
 /// hosts run it and only one of them is here.
 pub use hylla_prompt as prompt_profile;
+mod board_reply;
 pub mod query_settings;
 pub mod registry;
 pub mod scope;
