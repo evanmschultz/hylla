@@ -27,6 +27,7 @@ fn skill(name: &str, requires: &[&str]) -> Skill {
         disable_model_invocation: false,
         index: format!("Index {name}"),
         requires: requires.iter().map(|r| (*r).to_owned()).collect(),
+        roles: vec![],
         rules: vec![rule(&format!("{name}-a"))],
     }
 }

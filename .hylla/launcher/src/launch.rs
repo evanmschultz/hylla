@@ -161,6 +161,34 @@ pub fn argv(record: &AgentRecord, records: &Utf8Path, mode: Mode, program: &str)
     argv
 }
 
+/// Changes one start's argv without touching the record: `model` replaces the recorded model,
+/// and `args` go after the recorded ones, before `--continue` or the restart prompt. The extra
+/// arguments pass the same check as recorded ones.
+pub fn override_start(
+    launch: &mut Launch,
+    model: Option<&str>,
+    args: &[String],
+) -> Result<(), LaunchError> {
+    check_args(args)?;
+    if let Some(model) = model {
+        let token = format!("--model={model}");
+        match launch.argv.iter().position(|a| a.starts_with("--model=")) {
+            Some(at) => launch.argv[at] = token,
+            // Right after the name, where `argv` puts a recorded model.
+            None => launch.argv.insert(2.min(launch.argv.len()), token),
+        }
+    }
+    let tail = launch
+        .argv
+        .iter()
+        .position(|a| a == "--continue" || a == "--")
+        .unwrap_or(launch.argv.len());
+    for (i, arg) in args.iter().enumerate() {
+        launch.argv.insert(tail + i, arg.clone());
+    }
+    Ok(())
+}
+
 /// Replaces this process with the agent, in its home, with this process's environment plus the
 /// launch's own variables, so the agent's keys reach it as they reach this process. Returns only
 /// when the hand-over failed.

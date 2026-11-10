@@ -73,6 +73,9 @@ pub struct Skill {
     /// Constitution ids and skill names this skill relies on.
     #[serde(default)]
     pub requires: Vec<String>,
+    /// The roles whose agents get this skill when none is chosen by hand.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roles: Vec<String>,
     pub rules: Vec<Rule>,
 }
 
@@ -273,6 +276,14 @@ pub fn document_defects(
                 b.skill_description_cap
             ));
         }
+        for r in &s.roles {
+            if !roles.contains(r.as_str()) {
+                bad.push(format!(
+                    "skill {:?} names the undeclared role {r:?}",
+                    s.name
+                ));
+            }
+        }
         rules(&format!("skill {:?}", s.name), &s.rules, &mut bad);
     }
     for s in &doc.skills {
@@ -325,6 +336,40 @@ pub fn role_md(doc: &Document, role: &str) -> Option<String> {
         .map(constitution_md)
         .collect();
     (!parts.is_empty()).then(|| parts.join("\n"))
+}
+
+/// Whether any constitution beyond the shared one is for `role`.
+pub fn has_role_part(doc: &Document, role: &str) -> bool {
+    doc.constitutions
+        .iter()
+        .any(|c| !c.shared && c.roles.iter().any(|r| r == role))
+}
+
+/// The skills the document gives `role`, in document order, with every skill they require
+/// added; empty when no skill names the role.
+pub fn role_skills(doc: &Document, role: &str) -> Vec<String> {
+    let mut chosen: Vec<String> = doc
+        .skills
+        .iter()
+        .filter(|s| s.roles.iter().any(|r| r == role))
+        .map(|s| s.name.clone())
+        .collect();
+    let mut i = 0;
+    while i < chosen.len() {
+        let wants = doc
+            .skills
+            .iter()
+            .find(|s| s.name == chosen[i])
+            .map(|s| s.requires.clone())
+            .unwrap_or_default();
+        for want in wants {
+            if doc.skills.iter().any(|s| s.name == want) && !chosen.contains(&want) {
+                chosen.push(want);
+            }
+        }
+        i += 1;
+    }
+    chosen
 }
 
 pub fn skill_md(s: &Skill) -> String {

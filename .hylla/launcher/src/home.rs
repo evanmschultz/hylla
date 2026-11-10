@@ -22,7 +22,7 @@ use crate::record::{
     RECORDS_DIR_MODE, SETTINGS_FILE, STAMP_FILE, STATE_FILE, Stamp, State, default_restart_prompt,
     read_json, utf8, write_file, write_json, write_private,
 };
-use crate::render::{agents_md, skill_md_light};
+use crate::render::{agents_md, skill_md_light, worktrees_md};
 use crate::settings::{self, Layer, Scope};
 
 /// Where a home keeps its skills, relative to the home.
@@ -742,10 +742,8 @@ pub fn generated(
     doc: &Document,
     record: &AgentRecord,
 ) -> Result<BTreeMap<String, Vec<u8>>, LaunchError> {
-    let mut files = BTreeMap::from([(
-        AGENTS_FILE.to_owned(),
-        agents_md(doc, &record.role).into_bytes(),
-    )]);
+    let agents = agents_md(doc, &record.role) + &worktrees_md(&record.worktrees);
+    let mut files = BTreeMap::from([(AGENTS_FILE.to_owned(), agents.into_bytes())]);
     for s in doc
         .skills
         .iter()
@@ -1022,6 +1020,41 @@ fn canonical_worktree(path: &Path) -> Result<Utf8PathBuf, LaunchError> {
         }),
         Err(e) => Err(io(path)(e)),
     }
+}
+
+/// The worktrees a start of `name` would run with: the recorded ones, then each of `add` not yet
+/// recorded, in order. Refuses an empty list, and any worktree that is not one worktrunk lists
+/// for the agent's source repo: an agent starts only in a worktree that already exists.
+pub fn start_worktrees(
+    place: &Place,
+    name: &str,
+    add: &[PathBuf],
+    wt_program: &str,
+) -> Result<Vec<Utf8PathBuf>, LaunchError> {
+    let (_, records) = place.agent(name)?;
+    let record: AgentRecord = read_json(&records.as_std_path().join(RECORD_FILE))?;
+    let mut worktrees = record.worktrees.clone();
+    for path in add {
+        let wt = canonical_worktree(path)?;
+        if !worktrees.contains(&wt) {
+            worktrees.push(wt);
+        }
+    }
+    if worktrees.is_empty() {
+        return Err(LaunchError::NoWorktree {
+            name: name.to_owned(),
+        });
+    }
+    let listed = crate::worktrunk::list(wt_program, record.source.as_std_path())?;
+    for wt in &worktrees {
+        if !listed.iter().any(|l| l.path == *wt) {
+            return Err(LaunchError::WorktreeNotListed {
+                path: wt.clone().into(),
+                source_repo: record.source.clone().into(),
+            });
+        }
+    }
+    Ok(worktrees)
 }
 
 /// Records a worktree after the same checks `start` runs on it.

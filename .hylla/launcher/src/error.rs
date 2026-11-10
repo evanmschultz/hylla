@@ -208,6 +208,35 @@ pub enum LaunchError {
     RulesAboveHome { path: PathBuf },
     #[error("the worktree {path} does not exist")]
     WorktreeMissing { path: PathBuf },
+    #[error(
+        "{name} has no worktree; pass --worktree with one `wt list` shows, or pick one with \
+         `hylla-agent pick`"
+    )]
+    NoWorktree { name: String },
+    #[error(
+        "the worktree {path} is not one `wt list` shows for {source_repo}; make it with `wt` first"
+    )]
+    WorktreeNotListed { path: PathBuf, source_repo: PathBuf },
+    #[error("running {program} list: {source}")]
+    WorktrunkSpawn {
+        program: String,
+        source: std::io::Error,
+    },
+    #[error("{program} list failed (exit {code:?}): {stderr}")]
+    WorktrunkFailed {
+        program: String,
+        code: Option<i32>,
+        stderr: String,
+    },
+    #[error("{program} list --format=json gave output the launcher cannot read: {why}")]
+    WorktrunkOutput { program: String, why: String },
+    #[error(
+        "no settings for the role {role}: write {path} (it must turn the sandbox on), or pass \
+         --settings"
+    )]
+    NoRoleSettings { role: String, path: PathBuf },
+    #[error("no constitutions/hylla.json in {dir} or any folder above it; pass --source")]
+    NoSource { dir: PathBuf },
     #[error("the worktree {path} is not a folder")]
     WorktreeNotDir { path: PathBuf },
     #[error("the worktree carries {path}; Claude Code loads it from an added folder")]

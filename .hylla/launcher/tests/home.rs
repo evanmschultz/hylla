@@ -6,10 +6,13 @@ use std::path::{Path, PathBuf};
 
 use common::{SETTINGS, World, clean_env, document, git_init, rule, touch, write_document};
 use hylla_agent_launch::constitution::{content_digest, sha256, shared_md, skill_md};
+use hylla_agent_launch::render::worktrees_md;
 use hylla_agent_launch::{
     AgentRecord, Environment, LaunchError, Level, Mode, Notice, Stamp, State, agents_md, compacted,
     new_agent, prepare, show, skill_md_light, worktree_add, worktree_drop,
 };
+
+const NO_WORKTREE: [&str; 0] = [];
 
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> T {
     serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
@@ -45,10 +48,14 @@ fn new_writes_exactly_the_home_files() {
     assert_eq!(
         agents,
         "# Shared\n\nShared index.\n\n## Title shared-a\n\nBody shared-a\n\
-         \n# Orch\n\nOrch index.\n\n## Title orch-a\n\nBody orch-a\n",
-        "AGENTS.md is the shared constitution, then the role's"
+         \n# Orch\n\nOrch index.\n\n## Title orch-a\n\nBody orch-a\n\
+         \n# Your worktree\n\nNone is set. Ask the developer which worktree to work in.\n",
+        "AGENTS.md is the shared constitution, then the role's, then where it works"
     );
-    assert_eq!(agents, agents_md(&doc, "planner"));
+    assert_eq!(
+        agents,
+        agents_md(&doc, "planner") + &worktrees_md(&NO_WORKTREE)
+    );
     let mut skills: Vec<String> = std::fs::read_dir(home.join(".claude/skills"))
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
@@ -769,7 +776,7 @@ fn a_role_with_no_role_constitution_gets_the_shared_one_alone() {
     .unwrap();
     assert_eq!(
         std::fs::read_to_string(home.join("AGENTS.md")).unwrap(),
-        agents_md(&document(), "builder")
+        agents_md(&document(), "builder") + &worktrees_md(&NO_WORKTREE)
     );
     assert!(!home.join(".claude/skills").exists());
 }
@@ -1245,7 +1252,10 @@ fn start_rewrites_generated_files_from_the_current_document() {
     write_document(&w.source, &doc);
     start(&w, "o1", Mode::Start, &[]).unwrap();
     let agents = std::fs::read_to_string(home.join("AGENTS.md")).unwrap();
-    assert_eq!(agents, agents_md(&doc, "planner"));
+    assert_eq!(
+        agents,
+        agents_md(&doc, "planner") + &worktrees_md(&NO_WORKTREE)
+    );
     assert!(agents.contains("## Title shared-b"), "{agents}");
     let plan = std::fs::read_to_string(home.join(".claude/skills/plan/SKILL.md")).unwrap();
     assert_eq!(plan, skill_md_light(&doc.skills[2]));
