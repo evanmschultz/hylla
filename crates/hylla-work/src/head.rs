@@ -448,6 +448,31 @@ impl WorkHead {
         Ok(title.is_some_and(|(_, marked)| marked) || body.is_some_and(|(_, marked)| marked))
     }
 
+    /// The words an agent reads for a question on `card`: an automatic
+    /// question shows the card's words as they are now, even once answered.
+    ///
+    /// Reads only stored nodes in this view, not prepared or caller-supplied
+    /// words, so a view a person's route prepared never hands an agent
+    /// answer-time words. Explicit questions keep their stored own words.
+    ///
+    /// # Errors
+    /// A missing or malformed question, card or edge.
+    pub fn card_question_words_now(
+        &self,
+        question: &WorkNode,
+        card: &NodeId,
+    ) -> Result<(Option<String>, String), WorkError> {
+        if !self.is_automatic_question(&question.id, card)? {
+            // The stored node, not the caller's copy, which a person's route
+            // may have filled with answer-time words.
+            let own = self.node_ref(&question.id)?;
+            return Ok((own.title.clone(), own.body.clone()));
+        }
+        let current = self.node_ref(card)?;
+        let (title, body) = super::card_question_text(current.title.as_deref(), &current.body)?;
+        Ok((Some(title), body))
+    }
+
     /// Whether `question` is the one `card` raised about itself: its single
     /// cause is the card it hangs on. Such a question stores the card's words
     /// as they were when it was asked, not words of its own.
