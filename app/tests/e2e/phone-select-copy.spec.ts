@@ -116,7 +116,13 @@ function survey(page: Page, rootSelector: string): Promise<Survey> {
       if (!el.checkVisibility({ visibilityProperty: true })) continue;
       const said = `<${el.tagName.toLowerCase()}> ${text.slice(0, 40)}`;
       if (el.closest(FIELD) !== null) continue;
-      if (el.closest(CONTROL) !== null) {
+      const control = el.closest(CONTROL);
+      // The title is both readable text and the header's one toggle.
+      const titleToggle =
+        control?.matches("button[data-card-head-toggle]") === true &&
+        control.parentElement?.matches('h2[data-slot="card-title"]') === true &&
+        control.closest('[data-testid="kanban-card-detail"]') !== null;
+      if (control !== null && !titleToggle) {
         out.controls++;
         if (effective(el) !== "none") out.selectableControls.push(said);
         continue;
@@ -260,7 +266,18 @@ test.describe("phone: text selects and copies (live devserver)", () => {
     expect(after.readable).toBeGreaterThan(8);
     expect(after.unselectable, "every read text selects").toEqual([]);
     expect(after.controls, "the card shows controls").toBeGreaterThan(3);
-    expect(after.selectableControls, "no control's label selects").toEqual([]);
+    expect(
+      after.selectableControls,
+      "other control labels do not select",
+    ).toEqual([]);
+    const titleToggle = detail.locator(
+      'h2[data-slot="card-title"] > button[data-card-head-toggle]',
+    );
+    await expect(titleToggle).toHaveCount(1);
+    expect(
+      await titleToggle.evaluate((el) => getComputedStyle(el).webkitUserSelect),
+      "the title toggle is selectable text",
+    ).toBe("text");
     expect(after.fields).toBeGreaterThan(0);
     expect(after.deadFields, "every field takes a selection").toEqual([]);
 

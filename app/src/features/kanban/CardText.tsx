@@ -98,10 +98,13 @@ export function CardText({
 /**
  * Marks that make rendered text differ from what was written: emphasis, code,
  * links and tags, escapes, headings, quotes, lists, tables, a bare web
- * address, and a single line break, which rendering joins into one line.
+ * address, a line holding only `$$…$$` math, and a single line break, which
+ * rendering joins into one line. Each piece of the `$$` line can match in one
+ * way only: card text is anyone's, and a pattern that retries a long line
+ * from every split point freezes the board while it draws.
  */
 const MARKDOWN_SHOWS =
-  /[*_`~[\]<>|\\&]|^\s*(#|>|[-+]\s|\d+[.)]\s)|https?:\/\/|[^\n]\n(?!\n)/m;
+  /[*_`~[\]<>|\\&]|^\s*(#|>|[-+]\s|\d+[.)]\s)|https?:\/\/|^[^\S\r\n]*\$\$(?:[^\S\r\n]|\$(?!\$))*[^$\s](?:[^$\r\n]|\$(?!\$))*\$\$\s*$|[^\n]\n(?!\n)/m;
 
 /**
  * Whether `text` shows any differently rendered than as written: only then
