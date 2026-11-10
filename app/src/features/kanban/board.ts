@@ -321,9 +321,12 @@ const ENTRY_WHAT: Readonly<Record<KanbanLinkedEntry, LinkedWhat>> = {
  * is called a comment, the word for any of them.
  */
 export function linkTargetWhat(
-  target: { kind: "card" } | { kind: "comment"; entry?: KanbanLinkedEntry },
+  target:
+    | { kind: "card" }
+    | { kind: "missing" }
+    | { kind: "comment"; entry?: KanbanLinkedEntry },
 ): LinkedWhat {
-  if (target.kind === "card") return "card";
+  if (target.kind === "card" || target.kind === "missing") return "card";
   return target.entry === undefined ? "comment" : ENTRY_WHAT[target.entry];
 }
 

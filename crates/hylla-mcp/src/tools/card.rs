@@ -3162,6 +3162,11 @@ pub enum LinkTargetDto {
         /// Its node id.
         node_id: String,
     },
+    /// A deleted card whose stored link must remain visible.
+    Missing {
+        /// The stored target node id.
+        node_id: String,
+    },
     /// A comment, question, answer or outcome, and the card it is on.
     Comment {
         /// Its node id.
@@ -9368,16 +9373,27 @@ fn link_dtos(
                 });
             }
             let target = match &link.target {
-                hylla_work::LinkTarget::Card { id } => LinkTargetDto::Card {
-                    card_id: head.key(id)?.to_owned(),
-                    node_id: id.to_string(),
+                hylla_work::LinkTarget::Card { id } => match head.key(id) {
+                    Ok(key) => LinkTargetDto::Card {
+                        card_id: key.to_owned(),
+                        node_id: id.to_string(),
+                    },
+                    Err(WorkError::Storage(hylla_storage::StorageError::NodeNotFound {
+                        ..
+                    })) => LinkTargetDto::Missing {
+                        node_id: id.to_string(),
+                    },
+                    Err(other) => return Err(other),
                 },
                 hylla_work::LinkTarget::Comment { id, card } => LinkTargetDto::Comment {
                     node_id: id.to_string(),
-                    card_id: card
-                        .as_ref()
-                        .and_then(|c| head.key(c).ok())
-                        .map(str::to_owned),
+                    card_id: match card.as_ref().map(|c| head.key(c)).transpose() {
+                        Ok(key) => key.map(str::to_owned),
+                        Err(WorkError::Storage(hylla_storage::StorageError::NodeNotFound {
+                            ..
+                        })) => None,
+                        Err(other) => return Err(other),
+                    },
                 },
                 hylla_work::LinkTarget::File { attachment, lines } => LinkTargetDto::File {
                     attachment_id: attachment.to_string(),

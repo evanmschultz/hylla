@@ -322,6 +322,170 @@ async fn real_app_links_show_more_passes_against_the_real_desktop() {
     .await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_missing_card_link_stays_readable_and_live_link_opens() {
+    use futures_util::TryStreamExt;
+    use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
+    use hylla_model::{ArtifactRef, ChangeSet, EdgeQuery, Scope, Snapshot};
+    use hylla_work::{
+        Author, DeclaredColumns, EntryMeta, ItemLinks, NewCard, NewLink, NewLinkTarget,
+        NewWorkNode, WorkEdgeKind, WorkGraph, WorkNodeKind,
+    };
+
+    let test = "real_app_missing_card_link_stays_readable_and_live_link_opens";
+    let bin = real_app::wdio_bin(test);
+    let data = tempfile::tempdir().expect("disposable board data");
+    let mut declaration = Cascade::new();
+    declaration.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("storage defaults"));
+    declaration.push(Layer::defaults(WORK_LIMITS_DEFAULTS_TOML).expect("work defaults"));
+    let path =
+        camino::Utf8PathBuf::from_path_buf(data.path().join("work.db")).expect("owned board path");
+    let work = WorkGraph::open_at(&path, &declaration)
+        .await
+        .expect("fixture board");
+    let columns = DeclaredColumns::new(["backlog"]).expect("columns");
+    let mut cards = Vec::new();
+    for (key, title) in [
+        ("missing-link-source", "Missing link source"),
+        ("missing-link-doomed", "Deleted target"),
+        ("missing-link-live", "Live link target"),
+    ] {
+        cards.push(
+            work.create_card(
+                NewCard {
+                    key: key.into(),
+                    author: Author::new("developer").expect("author"),
+                    title: title.into(),
+                    column: "backlog".into(),
+                    body: String::new(),
+                    to: Vec::new(),
+                },
+                &columns,
+            )
+            .await
+            .expect("fixture card"),
+        );
+    }
+    let source = &cards[0];
+    let doomed = &cards[1];
+    let live = &cards[2];
+    let (comment, _) = work
+        .entry_with_links(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: "missing-link-comment".into(),
+                author: Author::new("developer").expect("author"),
+                body: "Read [the deleted target](./ref/gone) and [the live target](./ref/here)."
+                    .into(),
+                to: Vec::new(),
+            },
+            &source.id,
+            Vec::new(),
+            EntryMeta {
+                notify: Some(false),
+                ..EntryMeta::default()
+            },
+            ItemLinks {
+                names: hylla_settings::BoardNames::default(),
+                links: vec![
+                    NewLink {
+                        key: "gone".into(),
+                        target: NewLinkTarget::Card(doomed.id.clone()),
+                    },
+                    NewLink {
+                        key: "here".into(),
+                        target: NewLinkTarget::Card(live.id.clone()),
+                    },
+                ],
+            },
+        )
+        .await
+        .expect("links accepted while both targets exist");
+
+    // Retire only this disposable fixture's reference, so deletion preserves the stored link text.
+    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
+    let storage = work.storage();
+    let mark = storage.high_water(&scope).await.expect("mark");
+    let at = Snapshot::committed(mark.value() / Snapshot::SCALE + 1).expect("next snapshot");
+    let mut edges: Vec<hylla_model::Edge> = storage
+        .edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            to: Some(doomed.id.clone()),
+            kinds: vec![WorkEdgeKind::RefersTo.as_str().into()],
+            ..EdgeQuery::default()
+        })
+        .try_collect()
+        .await
+        .expect("fixture references");
+    assert_eq!(
+        edges.len(),
+        1,
+        "one disposable reference to the doomed target"
+    );
+    for edge in &mut edges {
+        edge.version = edge.version.close(at).expect("close fixture reference");
+    }
+    storage
+        .apply(ChangeSet {
+            scope,
+            nodes: vec![],
+            edges,
+            evict_file_paths: vec![],
+        })
+        .await
+        .expect("retire fixture reference");
+    work.delete_card(doomed)
+        .await
+        .expect("delete disposable target");
+    assert!(matches!(
+        work.node(&doomed.id).await,
+        Err(hylla_work::WorkError::Storage(
+            hylla_storage::StorageError::NodeNotFound { .. }
+        ))
+    ));
+    let source_id = source.id.to_string();
+    let doomed_id = doomed.id.to_string();
+    let live_id = live.id.to_string();
+    let comment_id = comment.id.to_string();
+    drop(work);
+
+    let app = real_app::RealApp::launch(&bin, data.path()).await;
+    let base = app.base().to_owned();
+    let mut running = app.end().await;
+    let env = [
+        (
+            "HYLLA_MISSING_LINK_SOURCE",
+            std::path::Path::new(&source_id),
+        ),
+        (
+            "HYLLA_MISSING_LINK_DOOMED",
+            std::path::Path::new(&doomed_id),
+        ),
+        ("HYLLA_MISSING_LINK_LIVE", std::path::Path::new(&live_id)),
+        (
+            "HYLLA_MISSING_LINK_COMMENT",
+            std::path::Path::new(&comment_id),
+        ),
+    ];
+    let ran = real_app::Specs {
+        test,
+        specs: &["tests/real-app/missing-card-link.test.ts"],
+        bin: &bin,
+        data: data.path(),
+        env: &env,
+        writer: Writer::None,
+    }
+    .run(&base, running.home())
+    .await;
+    let gone = (!running.alive()).then(|| running.exit_report());
+    running.stop();
+    if let Some(gone) = gone {
+        panic!("while the missing-link spec ran, {gone}");
+    }
+    ran.check();
+}
+
 /// A comment's draft with a picked link survives an app relaunch (DL-576):
 /// `links-relaunch-before.test.ts` picks a link into the draft and quits the
 /// app as it quits; the app starts again on the same data dir, home and
