@@ -213,26 +213,43 @@ describe("the board's finder (DL-517, DL-557)", () => {
     expect(sort.querySelector("svg[aria-hidden='true']")).toBeTruthy();
   });
 
-  // DL-557, DL-546 item 1: the search's options sit inside ONE fold under
-  // the field, folded at first, behind the shared arrow, on every size.
-  it("keeps sort and filters in one fold under the field, folded at first, and shows each filter on as a chip that takes it off", async () => {
+  it("opens named sort and filter options in a dialog and keeps active chips in the finder", async () => {
     page();
     await openFinder();
     const toggle = await screen.findByTestId("kanban-filters-toggle");
-    expect(toggle.getAttribute("aria-label")).toBe("Show sort and filter");
-    expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    const bar = toggle.closest("[data-fold-bar]");
-    expect(bar?.querySelector("[data-fold-arrow]")).not.toBeNull();
-    // Folded: neither the sort nor a filter is drawn.
-    expect(screen.getByTestId("kanban-sort").closest("[hidden]")).not.toBe(
-      null,
+    expect(screen.getByRole("button", { name: "Sort and filter" })).toBe(
+      toggle,
     );
+    expect(toggle.getAttribute("aria-haspopup")).toBe("dialog");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByTestId("kanban-sort")).toBeNull();
     expect(screen.queryByTestId("kanban-filter-chips")).toBeNull();
     fireEvent.click(toggle);
-    expect(toggle.getAttribute("aria-expanded")).toBe("true");
-    expect(screen.getByTestId("kanban-sort").closest("[hidden]")).toBe(null);
+    const dialog = await screen.findByRole("dialog", {
+      name: "Sort and filter",
+    });
+    expect(dialog.getAttribute("aria-modal")).toBe("true");
+    expect(
+      document.getElementById(dialog.getAttribute("aria-describedby") ?? "")
+        ?.textContent,
+    ).toBe(
+      "Choose how to search, order and narrow the cards. Changes apply as you choose.",
+    );
+    expect(dialog.contains(screen.getByTestId("kanban-sort"))).toBe(true);
+    for (const id of [
+      "kanban-sort",
+      "kanban-filter-column",
+      "kanban-filter-author",
+    ]) {
+      const select = within(dialog).getByTestId(id);
+      expect([...select.classList]).toContain("shrink-0");
+      expect([...select.classList]).toContain(
+        "data-[size=default]:min-h-(--touch-target)",
+      );
+    }
     // Under the field, never beside it in its row.
-    const field = screen.getByRole("searchbox", { name: "Search cards" });
+    const field = screen.getByTestId("kanban-search");
     expect(
       field.compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
@@ -243,7 +260,8 @@ describe("the board's finder (DL-517, DL-557)", () => {
     );
     fireEvent.click(within(group).getByRole("button", { name: "Has files" }));
     // Closed again, what is on still shows.
-    fireEvent.click(toggle);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     const chips = screen.getByRole("list", { name: "Filters on" });
     expect(
       within(chips)
@@ -304,6 +322,8 @@ describe("the search box asks the one board search (DL-531)", () => {
     });
     expect(screen.getByTestId("kanban-shown").textContent).toBe("1 of 5 cards");
     // While searching, the best match comes first and the sort says so.
+    fireEvent.click(screen.getByTestId("kanban-filters-toggle"));
+    await screen.findByRole("dialog", { name: "Sort and filter" });
     expect(
       screen
         .getByTestId("kanban-sort")
@@ -345,6 +365,13 @@ describe("the search box asks the one board search (DL-531)", () => {
     expect(screen.getByRole("combobox", { name: "Search by:" })).toBe(mode);
     fireEvent.click(mode);
     fireEvent.click(await screen.findByRole("option", { name: "Meaning" }));
+    fireEvent.click(
+      within(screen.getByRole("dialog", { name: "Sort and filter" })).getByRole(
+        "button",
+        { name: "Close" },
+      ),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     fireEvent.change(screen.getByRole("searchbox", { name: "Search cards" }), {
       target: { value: "bird watching" },
     });
@@ -518,6 +545,8 @@ describe("the search box asks the one board search (DL-531)", () => {
 
   async function chooseMeaning() {
     await searchBox();
+    fireEvent.click(screen.getByTestId("kanban-filters-toggle"));
+    await screen.findByRole("dialog", { name: "Sort and filter" });
     const mode = await screen.findByTestId("kanban-search-mode");
     fireEvent.click(mode);
     fireEvent.click(await screen.findByRole("option", { name: "Meaning" }));
@@ -526,6 +555,13 @@ describe("the search box asks the one board search (DL-531)", () => {
         "Search by: Meaning",
       ),
     );
+    fireEvent.click(
+      within(screen.getByRole("dialog", { name: "Sort and filter" })).getByRole(
+        "button",
+        { name: "Close" },
+      ),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   }
 
   const OFF_NOW =
@@ -592,15 +628,18 @@ describe("the search box asks the one board search (DL-531)", () => {
     page();
     await chooseMeaning();
     const notice = screen.getByTestId("kanban-search-status");
+    expect(screen.getByTestId("kanban-finder").contains(notice)).toBe(true);
+    expect(notice.closest('[role="dialog"]')).toBeNull();
+    expect(notice.textContent).toBe("");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    const before = asked.length;
 
-    // Off in the Settings window, then back to this one: words, said why,
-    // before any search is refused.
+    // The closed options unmount the mode control, so only the new offer and
+    // its notice can show that returning to this window refreshed the modes.
     on = false;
     fireEvent.focus(window);
-    await waitFor(() =>
-      expect(screen.queryByTestId("kanban-search-mode")).toBeNull(),
-    );
-    expect(notice.textContent).toBe("Meaning off.");
+    await waitFor(() => expect(notice.textContent).toBe("Meaning off."));
+    expect(asked.slice(before)).toContainEqual({ limit: 1 });
     expect((await details()).textContent).toContain(OFF_NOW);
     fireEvent.keyDown(screen.getByTestId("kanban-search-details"), {
       key: "Escape",
@@ -613,6 +652,7 @@ describe("the search box asks the one board search (DL-531)", () => {
     // On again: offered again, and the notice no longer holds.
     on = true;
     fireEvent.focus(window);
+    fireEvent.click(screen.getByTestId("kanban-filters-toggle"));
     const mode = await screen.findByTestId("kanban-search-mode");
     expect(mode.textContent?.replace(/\s+/g, " ").trim()).toBe(
       "Search by: Words",
@@ -887,6 +927,7 @@ describe("the search box asks the one board search (DL-531)", () => {
     };
     page();
     await searchBox();
+    fireEvent.click(screen.getByTestId("kanban-filters-toggle"));
     await screen.findByTestId("kanban-search-mode");
 
     fireEvent.focus(window);

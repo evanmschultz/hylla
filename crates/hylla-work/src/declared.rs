@@ -248,9 +248,8 @@ impl BoardSearchRefusal {
     }
 }
 
-/// The modes `setting` lets a host holding `cascade` offer: every mode while
-/// embeddings are on and the host holds model declarations, keyword alone
-/// otherwise.
+/// Offers meaning search only when the declared embedding model resolves.
+/// Readiness needs no provider call or vector index; keyword always remains.
 #[must_use]
 pub fn offered_modes(
     setting: Option<&BoardSearchSettings>,
@@ -258,8 +257,8 @@ pub fn offered_modes(
 ) -> Vec<SearchMode> {
     if setting
         .and_then(BoardSearchSettings::embedding_algo)
-        .is_some()
-        && cascade.is_some()
+        .zip(cascade)
+        .is_some_and(|(algo, cascade)| BoardEmbedder::resolve(cascade, algo).is_ok())
     {
         SearchMode::ALL.to_vec()
     } else {
@@ -382,11 +381,10 @@ pub async fn search_board_withholding(
         };
         // A mode this host does not offer is refused whether or not words came
         // with it, so no caller reads an unfiltered board as a search by meaning.
-        if !modes.contains(&mode) {
-            return Err(match embedding {
-                None => off(),
-                Some(_) => BoardSearchRefusal::ModelsNotWired,
-            });
+        if mode != SearchMode::Keyword {
+            let (algo, _) = embedding.ok_or_else(off)?;
+            let cascade = cascade.ok_or(BoardSearchRefusal::ModelsNotWired)?;
+            BoardEmbedder::resolve(cascade, algo)?;
         }
         let query: Option<BoardQuery> = match (req.query, &setting) {
             (None, _) => None,

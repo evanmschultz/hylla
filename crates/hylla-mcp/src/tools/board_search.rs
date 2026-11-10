@@ -1095,6 +1095,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn enabled_setting_with_a_missing_model_advertises_keyword_only() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = seeded().await;
+        db.setting_set(
+            BOARD_SEARCH_KEY,
+            &serde_json::json!({
+                "embeddings": true, "embedding_model": "missing",
+                "similarity_threshold": 0.3, "keyword_weight": 1.0, "vector_weight": 1.0
+            }),
+        )
+        .await
+        .expect("setting");
+        let server = server(&dir, Some(db)).await;
+        let mut tools = server.visible_router_tools();
+        server.advertise_board_search_modes(&mut tools).await;
+        let tool = tools
+            .iter()
+            .find(|tool| tool.name.as_ref() == TOOL)
+            .expect("served");
+        let schema = serde_json::to_value(&*tool.input_schema).expect("schema");
+        assert_eq!(schema_modes(&schema["properties"]["mode"]), ["keyword"]);
+    }
+
+    #[tokio::test]
     async fn enabled_setting_without_a_cascade_advertises_keyword_only() {
         let dir = tempfile::tempdir().expect("tempdir");
         let db = seeded().await;
