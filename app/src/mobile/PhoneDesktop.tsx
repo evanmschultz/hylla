@@ -18,8 +18,10 @@ import {
   setLinkRemoved,
   setLinkStatus,
 } from "@/lib/remote/linkStatus";
-import type { PhoneLinkError } from "@/lib/remote/nativeLink";
-import type { RpcClient } from "@/lib/remote/rpcClient";
+import {
+  type PhoneLinkError,
+  setNativeCloseBound,
+} from "@/lib/remote/nativeLink";
 import { getName } from "@tauri-apps/api/app";
 import * as React from "react";
 import { learnComputerName, learnComputerNameWithin } from "./computerName";
@@ -392,7 +394,11 @@ export function PhoneDesktop({
   React.useEffect(() => {
     let on = true;
     void decl.then((d) => {
-      if (on) setDeclared(d);
+      if (!on) return;
+      setDeclared(d);
+      // A stuck close and an unanswered check both mean a link stopped answering,
+      // so one declared bound times both. With none declared, neither is timed.
+      setNativeCloseBound(d.alive.ok ? d.alive.ms : null);
     });
     return () => {
       on = false;
@@ -445,9 +451,16 @@ export function PhoneDesktop({
   // of them the desktop refused. The stop is named for the whole run, so one
   // no after a string of drops still reads as a desktop out of reach.
   const run = React.useRef(FRESH_RUN);
-  const client = React.useRef<RpcClient | null>(null);
-  const reconnect = React.useCallback(() => setGeneration((g) => g + 1), []);
+  const client = React.useRef<DesktopClient | null>(null);
+  const dialInFlight = React.useRef(false);
+  const unlockedDuringDial = React.useRef(false);
+  const reconnect = React.useCallback(() => {
+    if (dialInFlight.current) return;
+    dialInFlight.current = true;
+    setGeneration((g) => g + 1);
+  }, []);
   const dialNow = React.useCallback(() => {
+    if (dialInFlight.current) return;
     run.current = FRESH_RUN;
     reconnect();
   }, [reconnect]);
@@ -495,7 +508,9 @@ export function PhoneDesktop({
       setState({ kind: "held" });
       return;
     }
+    dialInFlight.current = true;
     let live = true;
+    let downHandled = false;
     let dialled: DesktopClient | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const dialStarted = Date.now();
@@ -518,8 +533,16 @@ export function PhoneDesktop({
       close: CloseInfo | undefined,
       phone?: PhoneLinkError,
     ) => {
-      if (!live) return;
+      if (!live || downHandled) return;
+      downHandled = true;
+      dialInFlight.current = false;
       if (client.current === dialled) client.current = null;
+      const unlocked = unlockedDuringDial.current;
+      unlockedDuringDial.current = false;
+      if (unlocked && phone?.kind === "locked" && !lockedRef.current) {
+        dialNow();
+        return;
+      }
       // A Try again is spent by the one dial it asked for, whatever ends it.
       const once = asked.current;
       asked.current = false;
@@ -668,6 +691,8 @@ export function PhoneDesktop({
         setApp(() => DesktopApp);
       }
       if (live && !link.closed) {
+        dialInFlight.current = false;
+        unlockedDuringDial.current = false;
         asked.current = false;
         run.current = FRESH_RUN;
         noteFault(null);
@@ -687,12 +712,14 @@ export function PhoneDesktop({
       // says so, as it does after a link drops.
       if (live && dialled === null) setLinkStatus("lost");
       if (live) setBlocked(e instanceof LocalNetworkDialError);
-      return e instanceof PhoneDialError
-        ? down(message(e), e.close, e.phoneFault)
-        : down(message(e), e instanceof ConnectionError ? e.close : undefined);
+      if (e instanceof PhoneDialError) down(message(e), e.close, e.phoneFault);
+      else down(message(e), e instanceof ConnectionError ? e.close : undefined);
+      dialled?.close();
     });
     return () => {
       live = false;
+      dialInFlight.current = false;
+      unlockedDuringDial.current = false;
       if (timer !== null) clearTimeout(timer);
       if (client.current === dialled) client.current = null;
       dialled?.close();
@@ -757,17 +784,26 @@ export function PhoneDesktop({
   React.useEffect(() => {
     const unlocked = wasLocked.current && !locked;
     wasLocked.current = locked;
-    if (unlocked && stateRef.current.kind !== "live") dialNow();
+    if (unlocked && stateRef.current.kind !== "live") {
+      if (dialInFlight.current) unlockedDuringDial.current = true;
+      else dialNow();
+    }
   }, [locked, dialNow]);
+
+  // Per link, so a link replaced with its check still out never silences the
+  // check of the link that replaced it.
+  const checking = React.useRef(new WeakSet<DesktopClient>());
 
   /**
    * A link that looks up but misses the declared bound is redialled, not
    * trusted. With no bound there is nothing to miss: the link stands, labelled.
+   * One question at a time per link: only the answer to the one out can say more.
    */
   const checkAlive = React.useCallback(() => {
     const link = client.current;
-    if (link === null) return;
-    void decl.then(async ({ alive }) => {
+    if (link === null || checking.current.has(link)) return;
+    checking.current.add(link);
+    const check = decl.then(async ({ alive }) => {
       // No bound, no check, and no redial either. An unbounded ask never settles
       // on the very suspend this exists to catch — the socket stays up and
       // nothing answers — and a hung check is a silent failure, the worst kind.
@@ -781,8 +817,15 @@ export function PhoneDesktop({
         () => link.invoke("remote_sessions"),
         alive.ms,
       );
-      if (!answered && client.current === link) reconnect();
+      // A replaced link's check reads as a miss too, and that link still owes its
+      // sealed close. The live one may be stuck, with the redial queued behind it,
+      // so only the abandon can free the way.
+      if (!answered && client.current === link) {
+        link.abandon();
+        reconnect();
+      }
     });
+    void check.finally(() => checking.current.delete(link));
   }, [decl, reconnect]);
 
   // The app coming back to the front and the network coming back both say a

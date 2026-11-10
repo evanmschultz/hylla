@@ -31,6 +31,18 @@ async function hydratedWithUnknownValues() {
   return { store, prefs: usePreferencesStore };
 }
 
+describe("the clock preference", () => {
+  it("defaults to 24-hour and persists the selected clock", async () => {
+    answerIpc({ desktop: {}, files: {} });
+    const store = await freshStore("desktop");
+    expect((await store.loadPreferences()).clockFormat).toBe("24");
+    await store.setClockFormat("12");
+    expect((await store.loadPreferences()).clockFormat).toBe("12");
+    await store.setClockFormat("24");
+    expect((await store.loadPreferences()).clockFormat).toBe("24");
+  });
+});
+
 describe("a stored value Hylla does not know", () => {
   it("stops being shown once a known update value is written", async () => {
     const { store, prefs } = await hydratedWithUnknownValues();

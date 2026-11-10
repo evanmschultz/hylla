@@ -36,6 +36,11 @@ export interface WebSocketLike {
    * before then. Absent on a socket that is not the sealed link.
    */
   readonly route?: LinkRoute | null;
+  /**
+   * Ends the link at once with no sealed close, for a call stuck on a peer that
+   * stopped reading. Absent on a socket that is not the sealed link.
+   */
+  abandon?(): void;
 }
 
 /** `LinkOpened.route` in `mobile/src-tauri/src/link_commands.rs`. */
