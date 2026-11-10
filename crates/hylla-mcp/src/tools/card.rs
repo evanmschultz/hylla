@@ -3235,6 +3235,8 @@ pub enum LinkTargetDto {
 /// What `links` means on every board write that takes it, served as that argument's description.
 const LINKS_DOC: &str = "Links beside the text. Give each a key and write [label](./ref/<key>) in the text where it goes; the text is never read for links. target.kind is card (card_id: its key, and your own card's is the card_id hylla_card_get returns; a card may link itself once it is made), comment (node_id of a comment, question, answer or outcome), file (path: absolute; lines: {start, end}, omitted for the whole file; branch: only when the folder's git HEAD is on no branch, naming the branch it is compared with) or person (name of someone on the card, or named in this item's to). A file link attaches the file to the card, pinned to the commit HEAD is at in its folder (or to its bytes when no commit holds it); no other commit can be named. So it always shows the lines linked; whoever opens it in Hylla is asked first whether they trust the file. A person link is a mention and sends nothing: only to sends. A comment link reads back with the card_id of the card it is on. Every link is checked before anything is written.";
 
+const CREATE_RECIPIENTS_DOC: &str = "Who the card is for, by session name: the name a `hylla serve --board-channel <name>` was started with; \"developer\" names the person. Each named session gets a channel item. Omitted or empty: it notifies no one (no channel item, no push); the card is still on the board. A card created in a column that asks the developer still asks them, with a question and push. Refused before anything is written: an invalid session name, a repeated name, or the writer's own name.";
+
 /// `hylla_card_create` input.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -3266,9 +3268,9 @@ pub struct CardCreateParams {
     /// before anything is written.
     #[serde(default)]
     pub attachments: Vec<String>,
-    /// Who the card is for, as [`RECIPIENTS_DOC`] says.
+    /// Who the card is for, as [`CREATE_RECIPIENTS_DOC`] says.
     #[serde(default)]
-    #[schemars(description = RECIPIENTS_DOC)]
+    #[schemars(description = CREATE_RECIPIENTS_DOC)]
     pub to: Vec<String>,
     /// What the text links to, as [`LINKS_DOC`] says. No one is on a card before it is made,
     /// so a new card tags no one.
@@ -3517,7 +3519,7 @@ pub enum BoardBatchItem {
         parent_card_key: Option<String>,
         /// Who it is for.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        #[schemars(description = RECIPIENTS_DOC)]
+        #[schemars(description = CREATE_RECIPIENTS_DOC)]
         to: Vec<String>,
         /// What its text links to.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -10202,7 +10204,7 @@ impl HyllaServer {
     /// Posts a card to a declared column.
     #[tool(
         name = "hylla_card_create",
-        description = "Orch-only: posts a kanban card to a declared column, with a title, full text, optional refs to corpus nodes and work nodes, and an optional parent card. The text is Markdown, shown rendered. A column declared needs_human makes the card ask the developer: a question from its title and text, pushed like any question. to, e.g. [\"planner\"], sends the card to each named session over its board channel. links ties the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends), and on a new card whoever to names is on it; a card may link itself only once it is made, by the card_id hylla_card_get returns."
+        description = "Orch-only: posts a kanban card to a declared column, with a title, full text, optional refs to corpus nodes and work nodes, and an optional parent card. The text is Markdown, shown rendered. A column declared needs_human makes the card ask the developer: a question from its title and text, pushed like any question. to, e.g. [\"planner\"], sends the card to each named session over its board channel. Omitted or empty to notifies no one (no channel item, no push); the card is still on the board. A needs_human column still asks the developer. links ties the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends), and on a new card whoever to names is on it; a card may link itself only once it is made, by the card_id hylla_card_get returns."
     )]
     async fn hylla_card_create_tool(
         &self,
@@ -11690,6 +11692,44 @@ mod tests {
             body: "b".into(),
             links: Vec::new(),
         }
+    }
+
+    #[test]
+    fn create_recipient_schema_and_generated_docs_preserve_silent_default() {
+        let single = serde_json::to_value(schemars::schema_for!(CardCreateParams)).expect("schema");
+        assert_eq!(
+            single["properties"]["to"]["description"],
+            CREATE_RECIPIENTS_DOC
+        );
+        let batch =
+            serde_json::to_value(schemars::schema_for!(BoardBatchItem)).expect("batch schema");
+        let create = batch["oneOf"]
+            .as_array()
+            .expect("variants")
+            .iter()
+            .find(|row| row["properties"]["op"]["const"] == "create")
+            .expect("create variant");
+        assert_eq!(
+            create["properties"]["to"]["description"],
+            CREATE_RECIPIENTS_DOC
+        );
+        let comment =
+            serde_json::to_value(schemars::schema_for!(CardCommentParams)).expect("comment schema");
+        assert_eq!(comment["properties"]["to"]["description"], RECIPIENTS_DOC);
+        let question = serde_json::to_value(schemars::schema_for!(QuestionAskParams))
+            .expect("question schema");
+        assert_eq!(question["properties"]["to"]["description"], RECIPIENTS_DOC);
+        let docs = crate::view::generate_docs();
+        let row = docs
+            .lines()
+            .find(|row| row.starts_with("| `hylla_card_create` |"))
+            .expect("create docs");
+        assert!(row.contains("Omitted or empty to notifies no one"), "{row}");
+        assert!(row.contains("the card is still on the board"), "{row}");
+        assert!(
+            row.contains("A needs_human column still asks the developer"),
+            "{row}"
+        );
     }
 
     /// The served schema of a comment and an outcome offers the card and the

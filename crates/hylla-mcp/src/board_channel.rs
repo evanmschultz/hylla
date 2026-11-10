@@ -97,17 +97,6 @@ impl BoardChannel {
         self.card.as_deref()
     }
 
-    /// How to read the rest of a card's thread: a pinned serve reads only its
-    /// own card, and a policy may keep the orchestrator's board read without
-    /// its card read.
-    fn read_hint(&self) -> &'static str {
-        if self.card.is_some() {
-            "hylla_card_get"
-        } else {
-            "hylla_card_get with the event's card_id, or hylla_board_get with card_ids"
-        }
-    }
-
     /// What to do with a line naming next work: nothing a serve cannot call.
     fn queue_hint(&self, offers_queue: bool) -> &'static str {
         if self.card.is_none() && offers_queue {
@@ -117,17 +106,33 @@ impl BoardChannel {
         }
     }
 
-    /// What Claude is told about the events when the server connects.
-    /// `offers_queue` says whether this serve's scope allows the queue's read.
-    pub(crate) fn instructions(&self, offers_queue: bool) -> String {
-        format!(
+    /// Instructions name only capabilities this caller can use.
+    pub(crate) fn instructions(&self, tools: &[rmcp::model::Tool]) -> String {
+        let has = |name: &str| tools.iter().any(|tool| tool.name.as_ref() == name);
+        let mut text = String::from(
             "Board events arrive as <channel kind=\"card|comment|board_change|answer|follow_up|question\" card_id=… item_id=…>.\n\
-             Each one is a board item addressed to you, carried in full.\n\
-             Read the rest of the card's thread with {}.\n\
-             After reading one, call hylla_card_ack with card_key set to its card_id, and its item_id.{}",
-            self.read_hint(),
-            self.queue_hint(offers_queue)
-        )
+             Each event carries the addressed item's text, not the whole card thread or linked files. No re-read is needed to consume that text. Fetch card, related-entry or link context only when needed.",
+        );
+        if has("hylla_board_entry_get") {
+            text.push_str(" Read one related entry with hylla_board_entry_get and its node id.");
+        }
+        if has("hylla_card_get") {
+            text.push_str(" Read card context with hylla_card_get and the event's card_id.");
+        } else if has("hylla_board_get") && self.card.is_none() {
+            text.push_str(" Read card context with hylla_board_get and card_ids.");
+        }
+        if has("hylla_card_ack_batch") {
+            text.push_str("\nAt the end of the turn, acknowledge all items actually read in one hylla_card_ack_batch call: items [{card_key: event.card_id, item_id: event.item_id}, …].");
+            if has("hylla_card_ack") {
+                text.push_str(" Use hylla_card_ack for a single item if needed.");
+            }
+        } else if has("hylla_card_ack") {
+            text.push_str("\nAt the end of the turn, acknowledge each item actually read with hylla_card_ack: card_key is the event's card_id, item_id is its item_id.");
+        } else {
+            text.push_str("\nReceipt tools are unavailable in this serve. Report this configuration gap; unacknowledged items can be delivered again.");
+        }
+        text.push_str(self.queue_hint(has("hylla_board_next")));
+        text
     }
 }
 
@@ -1640,6 +1645,71 @@ mod tests {
             author("orchestrator"),
             card.map(str::to_owned),
         )
+    }
+
+    #[test]
+    fn instructions_use_only_exposed_read_and_receipt_tools() {
+        let all = crate::HyllaServer::combined_tool_router().list_all();
+        let selected = |names: &[&str]| {
+            all.iter()
+                .filter(|tool| names.contains(&tool.name.as_ref()))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let full = channel(None).instructions(&selected(&[
+            "hylla_card_get",
+            "hylla_board_entry_get",
+            "hylla_card_ack_batch",
+            "hylla_card_ack",
+        ]));
+        assert!(
+            full.contains("No re-read is needed to consume that text"),
+            "{full}"
+        );
+        assert!(
+            full.contains("Read one related entry with hylla_board_entry_get"),
+            "{full}"
+        );
+        assert!(full.contains("At the end of the turn"), "{full}");
+        assert!(full.contains("one hylla_card_ack_batch call"), "{full}");
+        assert!(
+            full.contains("card_key: event.card_id, item_id: event.item_id"),
+            "{full}"
+        );
+        assert!(
+            !full.contains("Read the rest of the card's thread"),
+            "{full}"
+        );
+        let single = channel(Some("guard-card")).instructions(&selected(&["hylla_card_ack"]));
+        assert!(single.contains("with hylla_card_ack:"), "{single}");
+        for absent in [
+            "hylla_card_ack_batch",
+            "hylla_card_get",
+            "hylla_board_get",
+            "hylla_board_entry_get",
+        ] {
+            assert!(!single.contains(absent), "{absent}: {single}");
+        }
+        let board_only = selected(&["hylla_board_get"]);
+        assert!(
+            channel(None)
+                .instructions(&board_only)
+                .contains("with hylla_board_get and card_ids")
+        );
+        assert!(
+            !channel(Some("guard-card"))
+                .instructions(&board_only)
+                .contains("hylla_board_get")
+        );
+        let batch_only = channel(None).instructions(&selected(&["hylla_card_ack_batch"]));
+        assert!(
+            batch_only.contains("one hylla_card_ack_batch call"),
+            "{batch_only}"
+        );
+        assert!(!batch_only.contains("single item"), "{batch_only}");
+        let none = channel(None).instructions(&[]);
+        assert!(!none.contains("hylla_"), "{none}");
+        assert!(none.contains("Receipt tools are unavailable"), "{none}");
     }
 
     /// Polls and records each event as handed over, as the serve does after
@@ -5039,7 +5109,12 @@ mod tests {
     #[test]
     fn the_queue_is_named_only_to_a_serve_offered_it() {
         let says = |channel: &BoardChannel, offered: bool| {
-            channel.instructions(offered).contains("hylla_board_next")
+            let tools = crate::HyllaServer::combined_tool_router()
+                .list_all()
+                .into_iter()
+                .filter(|tool| offered && tool.name.as_ref() == "hylla_board_next")
+                .collect::<Vec<_>>();
+            channel.instructions(&tools).contains("hylla_board_next")
         };
         let open = BoardChannel::new(Duration::from_millis(1), author("orch"), None);
         assert!(says(&open, true), "the control names it");
