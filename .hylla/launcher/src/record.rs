@@ -21,6 +21,15 @@ pub const OLD_LAUNCHER_DIR: &str = ".launcher";
 /// Each below the agent's records folder.
 pub const RECORD_FILE: &str = "agent.json";
 pub const STAMP_FILE: &str = "stamp.json";
+/// The digest of each plugin file copied into the agent's config folder.
+pub const PLUGIN_STAMP_FILE: &str = "plugin-stamp.json";
+/// The folder beside a project's homes holding each agent's own Claude Code config folder, the
+/// one `CLAUDE_CONFIG_DIR` names, so no personal user config reaches an agent. Its name is no
+/// slug, so no agent can be named after it.
+pub const CONFIG_DIR: &str = ".claude-config";
+/// Below an agent's config folder: the plugins copied in, one folder each, loaded with
+/// `--plugin-dir`.
+pub const PLUGINS_DIR: &str = "plugins";
 pub const STATE_FILE: &str = "state.json";
 pub const NOTICE_FILE: &str = "notice.json";
 /// The owner's settings as declared at `new`; the owner edits this copy.
@@ -99,6 +108,10 @@ pub struct AgentRecord {
     /// Canonical paths of skill folders copied whole into the home; each folder's name is the
     /// skill's name.
     pub skill_dirs: Vec<Utf8PathBuf>,
+    /// Canonical paths of plugin folders, each copied whole into the agent's config folder on
+    /// every start and loaded with `--plugin-dir`; each folder's name is the plugin's.
+    #[serde(default)]
+    pub plugin_dirs: Vec<Utf8PathBuf>,
     pub model: Option<String>,
     /// Extra claude arguments, passed as declared.
     pub args: Vec<String>,

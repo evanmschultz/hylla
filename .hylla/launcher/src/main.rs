@@ -62,6 +62,10 @@ struct NewOpts {
     /// A folder holding a SKILL.md, copied whole into the home; repeat for more.
     #[arg(long = "skill-dir")]
     skill_dirs: Vec<PathBuf>,
+    /// A plugin folder, copied whole into the agent's own config folder and loaded on every
+    /// start; repeat for more. Default: the folders .hylla/launcher/plugins.json lists.
+    #[arg(long = "plugin")]
+    plugins: Vec<PathBuf>,
     #[arg(long)]
     model: Option<String>,
     /// An extra claude argument, passed as written; repeat for more.
@@ -230,6 +234,11 @@ fn make(
     let mcp_config = opts
         .mcp_config
         .unwrap_or_else(|| defaults::mcp_config(&source));
+    let plugin_dirs = if opts.plugins.is_empty() {
+        defaults::plugins(&source, dirs::home_dir().as_deref())?
+    } else {
+        opts.plugins
+    };
     let hylla_program = match opts.hylla {
         Some(path) => path,
         None => dirs::home_dir()
@@ -250,6 +259,7 @@ fn make(
         mcp_config,
         skills,
         skill_dirs: opts.skill_dirs,
+        plugin_dirs,
         model: opts.model,
         args: opts.args,
         compaction_warn: opts.compaction_warn,
@@ -359,6 +369,7 @@ fn pick(place: &Place, env: &Environment, opts: &StartOpts, exe: &Path) -> Resul
                 hylla: None,
                 skills: Vec::new(),
                 skill_dirs: Vec::new(),
+                plugins: Vec::new(),
                 model: None,
                 args: Vec::new(),
                 compaction_warn: DEFAULT_COMPACTION_WARN,

@@ -267,6 +267,7 @@ impl World {
             hylla_program: self.hylla.clone(),
             skills: skills.iter().map(|s| (*s).to_owned()).collect(),
             skill_dirs: vec![],
+            plugin_dirs: vec![],
             model: None,
             permission_mode: None,
             args: vec![],

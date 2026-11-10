@@ -237,6 +237,20 @@ pub enum LaunchError {
     NoRoleSettings { role: String, path: PathBuf },
     #[error("no constitutions/hylla.json in {dir} or any folder above it; pass --source")]
     NoSource { dir: PathBuf },
+    #[error("{path} is refused: {why}")]
+    PluginsDefault { path: PathBuf, why: String },
+    #[error("the plugin folder {path} does not exist or is not a folder")]
+    PluginDirMissing { path: PathBuf },
+    #[error("the plugin folder {path} now resolves to {now}; record it again")]
+    PluginDirMoved { path: PathBuf, now: PathBuf },
+    #[error("the plugin folder {path} is, holds or sits inside {other}")]
+    PluginDirOverlaps { path: PathBuf, other: PathBuf },
+    #[error("the plugin folder {path} has no plain name ([a-z0-9][a-z0-9-]*)")]
+    BadPluginDirName { path: PathBuf },
+    #[error("two plugin folders are named {name}")]
+    PluginNameTaken { name: String },
+    #[error("the plugin folder {path} holds no .claude-plugin/plugin.json")]
+    PluginDirNoManifest { path: PathBuf },
     #[error("the worktree {path} is not a folder")]
     WorktreeNotDir { path: PathBuf },
     #[error("the worktree carries {path}; Claude Code loads it from an added folder")]

@@ -289,3 +289,178 @@ fn the_shipped_role_files_turn_the_sandbox_on() {
         ["hylla_board"]
     );
 }
+
+/// A plugin folder with a manifest and one hook file, outside the agents root.
+fn plugin(w: &World, name: &str) -> PathBuf {
+    let dir = w.base().join("plugins-src").join(name);
+    std::fs::create_dir_all(dir.join(".claude-plugin")).unwrap();
+    std::fs::create_dir_all(dir.join("hooks")).unwrap();
+    std::fs::write(
+        dir.join(".claude-plugin/plugin.json"),
+        format!("{{\"name\":\"{name}\"}}"),
+    )
+    .unwrap();
+    std::fs::write(dir.join("hooks/hooks.json"), "{}").unwrap();
+    dir
+}
+
+#[test]
+fn each_agent_gets_its_own_config_folder_holding_only_the_plugins_copied_in() {
+    let w = World::new();
+    let src = plugin(&w, "handoff-guard");
+    let mut spec = w.spec("b1", "builder", &[]);
+    spec.plugin_dirs = vec![src.clone()];
+    new_agent(&w.place(), &clean_env(), spec, &w.exe).unwrap();
+    let config = w.root.join("hylla/.claude-config/b1");
+    let copied = config.join("plugins/handoff-guard");
+    let mut files: Vec<String> = walk(&config);
+    files.sort();
+    assert_eq!(
+        files,
+        [
+            "plugins/handoff-guard/.claude-plugin/plugin.json",
+            "plugins/handoff-guard/hooks/hooks.json"
+        ],
+        "real files, nothing else"
+    );
+    assert!(
+        !std::fs::symlink_metadata(&copied)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+
+    // An edit at the source reaches the agent on its next start; the start names the copy.
+    std::fs::write(src.join("hooks/hooks.json"), "{\"new\":1}").unwrap();
+    let wt = w.worktree("lane");
+    let launch = prepare(
+        &w.place(),
+        &clean_env(),
+        "b1",
+        Mode::Start,
+        std::slice::from_ref(&wt),
+        "claude",
+        &w.exe,
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(copied.join("hooks/hooks.json")).unwrap(),
+        "{\"new\":1}"
+    );
+    assert!(
+        launch
+            .argv
+            .contains(&format!("--plugin-dir={}", copied.display())),
+        "{:?}",
+        launch.argv
+    );
+    assert_eq!(
+        launch.env,
+        [("CLAUDE_CONFIG_DIR".to_owned(), config.display().to_string())]
+    );
+
+    // A hand edit of the copy is refused, never overwritten.
+    std::fs::write(copied.join("hooks/hooks.json"), "{\"planted\":1}").unwrap();
+    assert!(matches!(
+        prepare(
+            &w.place(),
+            &clean_env(),
+            "b1",
+            Mode::Start,
+            &[],
+            "claude",
+            &w.exe
+        ),
+        Err(LaunchError::GeneratedFileChanged { .. })
+    ));
+}
+
+fn walk(dir: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_owned()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                out.push(p.strip_prefix(dir).unwrap().display().to_string());
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn a_plugin_folder_without_a_manifest_or_a_plain_name_is_refused() {
+    let w = World::new();
+    let bare = w.base().join("plugins-src").join("bare");
+    std::fs::create_dir_all(&bare).unwrap();
+    let mut spec = w.spec("b1", "builder", &[]);
+    spec.plugin_dirs = vec![bare];
+    assert!(matches!(
+        new_agent(&w.place(), &clean_env(), spec, &w.exe),
+        Err(LaunchError::PluginDirNoManifest { .. })
+    ));
+    let odd = plugin(&w, "Odd_Name");
+    let mut spec = w.spec("b1", "builder", &[]);
+    spec.plugin_dirs = vec![odd];
+    assert!(matches!(
+        new_agent(&w.place(), &clean_env(), spec, &w.exe),
+        Err(LaunchError::BadPluginDirName { .. })
+    ));
+    assert!(!w.home("b1").exists(), "a refusal makes no home");
+}
+
+#[test]
+fn a_declared_argument_cannot_load_a_plugin_past_the_copy() {
+    for arg in [
+        "--plugin-dir=/tmp/p",
+        "--plugin-dir",
+        "--plugin-url=https://x",
+    ] {
+        let mut l = launch(&["claude", "--name=b1"]);
+        assert!(
+            matches!(
+                override_start(&mut l, None, &[arg.to_owned()]),
+                Err(LaunchError::ArgWidensAuthority { .. })
+            ),
+            "{arg}"
+        );
+    }
+}
+
+#[test]
+fn the_plugins_default_lists_absolute_or_home_folders_only() {
+    let w = World::new();
+    assert!(
+        defaults::plugins(&w.source, None).unwrap().is_empty(),
+        "no file, no plugin"
+    );
+    let file = w.source.join(".hylla/launcher/plugins.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, r#"["~/p/a", "/abs/b"]"#).unwrap();
+    let home = Path::new("/home/me");
+    assert_eq!(
+        defaults::plugins(&w.source, Some(home)).unwrap(),
+        [PathBuf::from("/home/me/p/a"), PathBuf::from("/abs/b")]
+    );
+    for bad in [r#"["rel/c"]"#, r#"{"a":1}"#] {
+        std::fs::write(&file, bad).unwrap();
+        assert!(matches!(
+            defaults::plugins(&w.source, Some(home)),
+            Err(LaunchError::PluginsDefault { .. })
+        ));
+    }
+    std::fs::write(&file, r#"["~/p/a"]"#).unwrap();
+    assert!(defaults::plugins(&w.source, None).is_err());
+}
+
+#[test]
+fn the_shipped_plugins_default_names_the_handoff_mod() {
+    let list: Vec<String> = serde_json::from_slice(
+        &std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(list, ["~/.claude/local-plugins/handoff-guard"]);
+}
