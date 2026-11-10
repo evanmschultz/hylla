@@ -104,6 +104,8 @@ pub struct Skill {
     pub title: String,
     /// The skill listing's description: when to load it.
     pub trigger: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disable_model_invocation: bool,
     pub index: String,
     /// Constitution ids and skill names this skill relies on.
     #[serde(default)]
@@ -135,6 +137,9 @@ struct BoardStamp {
 pub fn run(args: &[String], default_root: impl FnOnce() -> Result<PathBuf>) -> Result<()> {
     if args.first().is_some_and(|arg| arg == "board-propose") {
         return board_export::run(&args[1..]);
+    }
+    if args.first().is_some_and(|arg| arg == "board-export") {
+        return board_export_document(&args[1..], default_root);
     }
     if args.first().is_some_and(|arg| arg == "board-install") {
         return board_install(&args[1..], default_root);
@@ -401,13 +406,11 @@ fn role_md(doc: &Document, role: &str) -> Option<String> {
 }
 
 fn skill_md(s: &Skill) -> String {
-    let mut out = format!(
-        "---\nname: {}\ndescription: {}\n---\n\n# {}\n\n{}\n",
-        s.name,
-        s.trigger,
-        s.title,
-        s.index.trim()
-    );
+    let mut out = format!("---\nname: {}\ndescription: {}\n", s.name, s.trigger);
+    if s.disable_model_invocation {
+        out.push_str("disable-model-invocation: true\n");
+    }
+    out.push_str(&format!("---\n\n# {}\n\n{}\n", s.title, s.index.trim()));
     if !s.requires.is_empty() {
         out.push_str(&format!("\nRequires: {}.\n", s.requires.join(", ")));
     }
@@ -634,6 +637,90 @@ fn ignored(root: &Path, rel: &str) -> Result<bool> {
             String::from_utf8_lossy(&out.stderr).trim()
         ),
     }
+}
+
+fn board_export_document(
+    args: &[String],
+    default_root: impl FnOnce() -> Result<PathBuf>,
+) -> Result<()> {
+    let mut options = BTreeMap::new();
+    for pair in args.chunks(2) {
+        if pair.len() != 2
+            || !matches!(
+                pair[0].as_str(),
+                "--root" | "--mcp" | "--source" | "--approval"
+            )
+            || options.insert(pair[0].as_str(), pair[1].as_str()).is_some()
+        {
+            bail!(
+                "usage: constitution board-export --mcp declaration --source key --approval entry [--root dir]"
+            );
+        }
+    }
+    let transport = board_export::Declaration::read(Path::new(
+        options.get("--mcp").context("--mcp required")?,
+    ))?;
+    let source = *options.get("--source").context("--source required")?;
+    let approval = *options.get("--approval").context("--approval required")?;
+    let root = match options.get("--root") {
+        Some(root) => PathBuf::from(*root),
+        None => default_root()?,
+    };
+    let root = fs::canonicalize(root).context("resolving export root")?;
+    let mut reader = transport.connect().context("current board read failed")?;
+    let prepared = board_pipeline::prepare(&mut reader, source, approval)
+        .map_err(|e| anyhow::anyhow!("board export refused: {e:?}"))?;
+    export_approved(&root, &prepared, &mut reader, |from, to| {
+        fs::rename(from, to)
+    })?;
+    println!("constitution board-export: wrote {DOCUMENT}");
+    Ok(())
+}
+
+fn export_approved(
+    root: &Path,
+    prepared: &board_pipeline::ApprovedPrepared,
+    reader: &mut impl board_pipeline::BoardRead,
+    publish: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+) -> Result<()> {
+    use std::io::Write;
+
+    let bytes = serde_json::to_string_pretty(&prepared.document)? + "\n";
+    let targets = BTreeSet::from([DOCUMENT]);
+    let before = target_state(root, &targets)?;
+    let target = root.join(DOCUMENT);
+    let staging = target.with_extension("tmp-export");
+    fs::create_dir_all(target.parent().context("export target has no parent")?)?;
+    // Exclusive staging preserves another export's work and refuses a planted symlink.
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&staging)
+        .with_context(|| format!("creating {}", staging.display()))?;
+    let result = (|| -> Result<()> {
+        file.write_all(bytes.as_bytes())
+            .context("writing export staging file")?;
+        file.sync_all().context("syncing export staging file")?;
+        prepared
+            .revalidate(reader)
+            .map_err(|e| anyhow::anyhow!("source/approval drift or read failure: {e:?}"))?;
+        if target_state(root, &targets)? != before {
+            bail!("export target changed before publication");
+        }
+        publish(&staging, &target).context("publishing approved board document")?;
+        Ok(())
+    })();
+    drop(file);
+    if let Err(error) = result {
+        fs::remove_file(&staging).with_context(|| {
+            format!(
+                "export failed: {error:#}; cleanup failed for {}",
+                staging.display()
+            )
+        })?;
+        return Err(error);
+    }
+    Ok(())
 }
 
 fn board_install(args: &[String], default_root: impl FnOnce() -> Result<PathBuf>) -> Result<()> {
@@ -1139,6 +1226,7 @@ mod tests {
                 name: "build".into(),
                 title: "B".into(),
                 trigger: "Use it.".into(),
+                disable_model_invocation: false,
                 index: "I".into(),
                 requires: vec!["shared".into()],
                 rules: vec![rule("b-a")],
@@ -1193,6 +1281,36 @@ mod tests {
                 "accepted changed {field}"
             );
         }
+    }
+
+    #[test]
+    fn absent_and_false_invocation_flags_preserve_serialized_bytes_and_digest() {
+        let legacy = r#"{"name":"build","title":"B","trigger":"Use it.","index":"I","requires":["shared"],"rules":[{"id":"b-a","title":"T b-a","body":"B b-a","source":"DL-1"}]}"#;
+        let absent: Skill = serde_json::from_str(legacy).unwrap();
+        assert!(!absent.disable_model_invocation);
+        assert_eq!(serde_json::to_string(&absent).unwrap(), legacy);
+        let explicit = legacy.replacen(
+            "\"index\":",
+            "\"disable_model_invocation\":false,\"index\":",
+            1,
+        );
+        let explicit: Skill = serde_json::from_str(&explicit).unwrap();
+        assert_eq!(serde_json::to_string(&explicit).unwrap(), legacy);
+        let mut d = doc();
+        let digest = d.digest.clone();
+        d.skills[0] = absent;
+        assert_eq!(content_digest(&d).unwrap(), digest);
+        d.skills[0] = explicit;
+        assert_eq!(content_digest(&d).unwrap(), digest);
+        assert_eq!(
+            skill_md(&d.skills[0]),
+            "---\nname: build\ndescription: Use it.\n---\n\n# B\n\nI\n\nRequires: shared.\n\n## T b-a (rule b-a)\n\nB b-a\n\nSource: DL-1\n"
+        );
+        d.skills[0].disable_model_invocation = true;
+        assert_ne!(content_digest(&d).unwrap(), digest);
+        assert!(skill_md(&d.skills[0]).starts_with(
+            "---\nname: build\ndescription: Use it.\ndisable-model-invocation: true\n---\n"
+        ));
     }
 
     #[test]

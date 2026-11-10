@@ -61,6 +61,310 @@ fn card(key: &str) -> NewCard {
 }
 
 #[tokio::test]
+async fn automatic_question_words_follow_only_the_open_question_at_the_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = open(&dir).await;
+    let original = work
+        .create_card(card("question-words"), &columns())
+        .await
+        .unwrap();
+    let limits = hylla_work::WorkLimits::resolve(&cascade()).unwrap();
+    let question = work
+        .ask_about_card(&original, who("orch"), &limits, None)
+        .await
+        .unwrap();
+    let settings = hylla_settings::SettingsDb::open_in_memory().await.unwrap();
+    let edited = hylla_work::Board::new(&work, &settings)
+        .edit(
+            &original,
+            &who("orch"),
+            Some("Changed choice".into()),
+            Some(String::new()),
+            &limits,
+        )
+        .await
+        .unwrap();
+    let open = work.head().await.unwrap();
+    let mut retained = open.clone();
+    retained
+        .prepare_card_question_words(
+            &hylla_work::Sight::person(),
+            std::slice::from_ref(&edited.id),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        open.card_question_words(&hylla_work::Sight::person(), &question, &edited.id)
+            .await
+            .unwrap(),
+        (Some("Changed choice".into()), "Changed choice".into())
+    );
+    work.answer(&question, who("orch"), "yes").await.unwrap();
+    let after_answer = hylla_work::Board::new(&work, &settings)
+        .edit(
+            &edited,
+            &who("orch"),
+            Some("A later choice".into()),
+            Some("Later body".into()),
+            &limits,
+        )
+        .await
+        .unwrap();
+    let answered = work.head().await.unwrap();
+    assert_eq!(answered.node(&after_answer.id).unwrap().body, "Later body");
+    let targeted = work
+        .card_thread_head_at(&edited.id, answered.at())
+        .await
+        .unwrap();
+    retained.refresh(&work, answered.at()).await.unwrap();
+    let mut prepared = answered.clone();
+    prepared
+        .prepare_card_question_words(
+            &hylla_work::Sight::person(),
+            std::slice::from_ref(&edited.id),
+        )
+        .await
+        .unwrap();
+    for view in [&answered, &targeted, &retained, &prepared] {
+        assert_eq!(
+            view.card_question_words(&hylla_work::Sight::person(), &question, &edited.id)
+                .await
+                .unwrap(),
+            (Some("Changed choice".into()), "Changed choice".into())
+        );
+    }
+    assert_eq!(
+        open.card_question_words(&hylla_work::Sight::person(), &question, &edited.id)
+            .await
+            .unwrap(),
+        (Some("Changed choice".into()), "Changed choice".into())
+    );
+}
+
+#[tokio::test]
+async fn malformed_answer_does_not_poison_an_unrelated_card_read() {
+    use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
+
+    let dir = tempfile::tempdir().unwrap();
+    let work = open(&dir).await;
+    let good = work
+        .create_card(card("unrelated-good"), &columns())
+        .await
+        .unwrap();
+    let bad = work
+        .create_card(card("malformed-answer"), &columns())
+        .await
+        .unwrap();
+    let limits = hylla_work::WorkLimits::resolve(&cascade()).unwrap();
+    let question = work
+        .ask_about_card(&bad, who("orch"), &limits, None)
+        .await
+        .unwrap();
+    let answer = work.answer(&question, who("orch"), "yes").await.unwrap();
+    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").unwrap());
+    let mut row = work.storage().get_node(&scope, &answer.id).await.unwrap();
+    let at = Snapshot::new(work.high_water().await.unwrap().value() + Snapshot::SCALE);
+    row.core.content = Some("not valid work payload".into());
+    row.version = SnapshotWindow::open(at);
+    work.storage()
+        .apply(ChangeSet {
+            scope,
+            nodes: vec![row],
+            edges: Vec::new(),
+            evict_file_paths: Vec::new(),
+        })
+        .await
+        .unwrap();
+
+    let head = work
+        .head_at(at)
+        .await
+        .expect("unrelated readers can obtain a head");
+    assert_eq!(head.node(&good.id).unwrap().body, "body");
+    let targeted = work
+        .card_thread_head_at(&good.id, at)
+        .await
+        .expect("unrelated card loads");
+    assert_eq!(targeted.node(&good.id).unwrap().body, "body");
+    assert!(matches!(
+        head.node(&answer.id),
+        Err(WorkError::Corrupt { .. })
+    ));
+    let mut prepared = head.clone();
+    prepared
+        .prepare_card_question_words(
+            &hylla_work::Sight::person(),
+            &[good.id.clone(), bad.id.clone()],
+        )
+        .await
+        .unwrap();
+    assert_eq!(prepared.node(&good.id).unwrap().body, "body");
+    assert!(matches!(
+        prepared
+            .card_question_words(&hylla_work::Sight::person(), &question, &bad.id)
+            .await,
+        Err(WorkError::QuestionRead { .. })
+    ));
+}
+
+#[tokio::test]
+async fn automatic_question_uses_the_earliest_of_two_answer_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = open(&dir).await;
+    let original = work
+        .create_card(card("two-answers"), &columns())
+        .await
+        .unwrap();
+    let limits = hylla_work::WorkLimits::resolve(&cascade()).unwrap();
+    let question = work
+        .ask_about_card(&original, who("orch"), &limits, None)
+        .await
+        .unwrap();
+    work.answer(&question, who("orch"), "first").await.unwrap();
+    let settings = hylla_settings::SettingsDb::open_in_memory().await.unwrap();
+    hylla_work::Board::new(&work, &settings)
+        .edit(
+            &original,
+            &who("orch"),
+            Some("Later card".into()),
+            Some("Later body".into()),
+            &limits,
+        )
+        .await
+        .unwrap();
+    work.create(
+        NewWorkNode {
+            kind: WorkNodeKind::Answer,
+            key: "earlier-row-later-edge".into(),
+            author: who("orch"),
+            body: "second".into(),
+            to: Vec::new(),
+        },
+        &[(WorkEdgeKind::Answers, question.id.clone())],
+    )
+    .await
+    .unwrap();
+    let head = work.head().await.unwrap();
+    assert_eq!(
+        head.card_question_words(&hylla_work::Sight::person(), &question, &original.id)
+            .await
+            .unwrap(),
+        (original.title.clone(), original.body.clone())
+    );
+}
+
+#[tokio::test]
+async fn automatic_question_keeps_card_words_before_the_answer_write() {
+    use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
+    let dir = tempfile::tempdir().unwrap();
+    let work = open(&dir).await;
+    let original = work
+        .create_card(card("atomic-answer-edit"), &columns())
+        .await
+        .unwrap();
+    let limits = hylla_work::WorkLimits::resolve(&cascade()).unwrap();
+    let question = work
+        .ask_about_card(&original, who("orch"), &limits, None)
+        .await
+        .unwrap();
+    let answer = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Answer,
+                key: "atomic-answer".into(),
+                author: who("orch"),
+                body: "yes".into(),
+                to: Vec::new(),
+            },
+            &[(WorkEdgeKind::Answers, question.id.clone())],
+        )
+        .await
+        .unwrap();
+    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").unwrap());
+    let mut answer_row = work.storage().get_node(&scope, &answer.id).await.unwrap();
+    let mut card_row = work.storage().get_node(&scope, &original.id).await.unwrap();
+    let mut payload: serde_json::Value =
+        serde_json::from_str(card_row.core.content.as_deref().unwrap()).unwrap();
+    payload["body"] = serde_json::json!("Outcome words");
+    card_row.core.content = Some(serde_json::to_string(&payload).unwrap());
+    let at = Snapshot::new(work.high_water().await.unwrap().value() + Snapshot::SCALE);
+    answer_row.version = SnapshotWindow::open(at);
+    card_row.version = SnapshotWindow::open(at);
+    work.storage()
+        .apply(ChangeSet {
+            scope,
+            nodes: vec![answer_row, card_row],
+            edges: Vec::new(),
+            evict_file_paths: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let mut head = work.head_at(at).await.unwrap();
+    assert_eq!(head.node(&original.id).unwrap().body, "Outcome words");
+    assert_eq!(
+        head.card_question_words(&hylla_work::Sight::person(), &question, &original.id)
+            .await
+            .unwrap(),
+        (original.title.clone(), original.body.clone())
+    );
+    head.prepare_card_question_words(
+        &hylla_work::Sight::person(),
+        std::slice::from_ref(&original.id),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        head.card_question_words(&hylla_work::Sight::person(), &question, &original.id)
+            .await
+            .unwrap(),
+        (original.title.clone(), original.body.clone())
+    );
+}
+
+#[tokio::test]
+async fn automatic_question_requires_ownership_and_one_cause() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = open(&dir).await;
+    let a = work.create_card(card("cause-a"), &columns()).await.unwrap();
+    let b = work.create_card(card("cause-b"), &columns()).await.unwrap();
+    for (key, edges) in [
+        ("missing-on", vec![(WorkEdgeKind::CausedBy, a.id.clone())]),
+        (
+            "two-causes",
+            vec![
+                (WorkEdgeKind::On, a.id.clone()),
+                (WorkEdgeKind::CausedBy, a.id.clone()),
+                (WorkEdgeKind::CausedBy, b.id.clone()),
+            ],
+        ),
+    ] {
+        let question = work
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Question,
+                    key: key.into(),
+                    author: who("orch"),
+                    body: "Independent words".into(),
+                    to: Vec::new(),
+                },
+                &edges,
+            )
+            .await
+            .unwrap();
+        let head = work.head().await.unwrap();
+        assert!(
+            matches!(
+                head.card_question_words(&hylla_work::Sight::person(), &question, &a.id)
+                    .await,
+                Err(WorkError::Corrupt { .. })
+            ),
+            "{key}"
+        );
+        assert_eq!(head.node(&b.id).unwrap().body, "body");
+    }
+}
+
+#[tokio::test]
 async fn recipient_cached_head_reuses_only_unchanged_decoded_rows() {
     use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
     let dir = tempfile::tempdir().expect("tempdir");
@@ -835,8 +1139,30 @@ async fn receipt_backfill_ignores_foreign_scope_but_rejects_local_misplaced_reco
     );
 }
 
+/// The gate's size: a tenth of the measured board, with every row kind on it. Its scan
+/// has to cross the store's read chunks, which a board of a few cards never does, or the
+/// count says nothing of a drain that loses or repeats a row where two chunks meet.
 #[tokio::test]
+async fn receipt_projection_backfill_scans_a_sized_board_once() {
+    let scanned = receipt_backfill_over(290).await;
+    assert!(
+        scanned > 4096,
+        "the scan crosses the store's read chunks: {scanned}"
+    );
+}
+
+/// The measure behind that size. It prints the cost of a realistic board and takes
+/// a third of the test limit alone, so it runs only when asked for by name.
+#[tokio::test]
+#[ignore = "a measure of a realistic board, too slow for the gate under load"]
 async fn receipt_projection_backfill_reports_realistic_board_cost() {
+    receipt_backfill_over(2900).await;
+}
+
+/// A board of `cards` cards, each with two old versions, its own receipt and ten
+/// comments of three receipts each, on top of the template card: a first refresh
+/// reads every row's payload once, and a second reads none. Returns how many it read.
+async fn receipt_backfill_over(cards: usize) -> u64 {
     use hylla_model::{
         ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, NodeIdBuilder, Scope, Snapshot,
         SnapshotWindow,
@@ -890,7 +1216,7 @@ async fn receipt_projection_backfill_reports_realistic_board_cost() {
     };
     let mut history = [Vec::new(), Vec::new()];
     let mut serial = 10000_u64;
-    for index in 0..2900 {
+    for index in 0..cards {
         for (kind, template) in [("card", &card_row), ("receipt", &receipt_row)] {
             let mut row = template.clone();
             row.core.id = NodeIdBuilder::new(&artifact)
@@ -1013,7 +1339,9 @@ async fn receipt_projection_backfill_reports_realistic_board_cost() {
         phases_started.elapsed()
     );
     let scanned = work.reader_payload_row_count().expect("counter") - before;
-    assert_eq!(scanned, 127603);
+    // 44 rows per card: itself, its receipt, two old versions, ten comments, and
+    // thirty receipts on them.
+    assert_eq!(scanned, u64::try_from(cards * 44 + 3).expect("fits"));
     let before = work.reader_payload_row_count().expect("counter");
     eprintln!(
         "receipt backfill phase=repeat_refresh event=start elapsed={:?}",
@@ -1026,8 +1354,14 @@ async fn receipt_projection_backfill_reports_realistic_board_cost() {
     );
     assert_eq!(work.reader_payload_row_count().expect("counter"), before);
     eprintln!(
-        "receipt backfill cards=2901 card_history_versions=5800 comments=29000 receipts=89901 generated_receipt_edges=87000 card_body_bytes=2048 payload_rows={scanned} elapsed={elapsed:?}; repeat_payload_rows=0"
+        "receipt backfill cards={} card_history_versions={} comments={} receipts={} generated_receipt_edges={} card_body_bytes=2048 payload_rows={scanned} elapsed={elapsed:?}; repeat_payload_rows=0",
+        cards + 1,
+        cards * 2,
+        cards * 10,
+        cards * 31 + 1,
+        cards * 30,
     );
+    scanned
 }
 
 #[tokio::test]

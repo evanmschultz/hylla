@@ -30,6 +30,38 @@ const WORKFLOW: &str = "app-serve-probe";
 const ROLE: &str = "concept";
 const GROUP: &str = "app-serve-proof";
 
+const ISOLATED_CASE: &str = "HYLLA_APP_SERVE_ISOLATED_CASE";
+
+fn in_isolated_process(case: &str) -> bool {
+    if std::env::var(ISOLATED_CASE).as_deref() == Ok(case) {
+        return true;
+    }
+    let before = ["PATH", "HOME", "HYLLA_DATA_DIR"].map(std::env::var_os);
+    let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+        .args(["--exact", case, "--nocapture", "--test-threads=1"])
+        .env(ISOLATED_CASE, case)
+        .output()
+        .expect("run isolated app-serve case");
+    assert_eq!(
+        before,
+        ["PATH", "HOME", "HYLLA_DATA_DIR"].map(std::env::var_os),
+        "the parent test process environment changed"
+    );
+    assert!(
+        output.status.success(),
+        "isolated case {case} failed: {}\nstdout: {}\nstderr: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("1 passed; 0 failed"),
+        "child did not execute its exact case: {stdout}"
+    );
+    false
+}
+
 struct Sandbox {
     _dir: tempfile::TempDir,
     state: PathBuf,
@@ -51,8 +83,11 @@ impl Sandbox {
             std::fs::create_dir_all(d).expect("create a sandbox dir");
         }
         let agent = hylla_test_support::build_scripted_node_agent(Path::new(APP));
-        // SAFETY: called before this test starts any thread; nextest runs each test in its own
-        // process, so no sibling reads the environment concurrently.
+        assert!(
+            std::env::var_os(ISOLATED_CASE).is_some(),
+            "sandbox requires an isolated child"
+        );
+        // SAFETY: the child selects exactly one test and has not started its runtime or workers.
         unsafe {
             std::env::set_var("PATH", &empty_path);
             std::env::set_var("HOME", &home);
@@ -297,6 +332,11 @@ fn refused(answer: &Value) -> bool {
 
 #[test]
 fn an_agent_the_app_spawns_reaches_hylla_tools_through_the_app_binary_alone() {
+    if !in_isolated_process(
+        "an_agent_the_app_spawns_reaches_hylla_tools_through_the_app_binary_alone",
+    ) {
+        return;
+    }
     let s = Sandbox::new();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -422,6 +462,11 @@ fn an_agent_the_app_spawns_reaches_hylla_tools_through_the_app_binary_alone() {
 /// route that does start with `serve`, proving the mark is what an execution leaves.
 #[test]
 fn a_host_route_not_starting_with_serve_is_refused_before_anything_starts() {
+    if !in_isolated_process(
+        "a_host_route_not_starting_with_serve_is_refused_before_anything_starts",
+    ) {
+        return;
+    }
     let s = Sandbox::new();
     let root = s.records.parent().expect("sandbox root").to_path_buf();
     let marker = root.join("host-executed");
