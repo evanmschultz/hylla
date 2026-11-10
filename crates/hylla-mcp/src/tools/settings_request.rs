@@ -33,6 +33,7 @@ use serde::Deserialize;
 
 use crate::HyllaServer;
 use crate::registry::{self, ToolCategory};
+use crate::tools::card::{ToAgent, log_raw_cas_refusal};
 
 /// The tool that asks for several settings changes as one request.
 pub const REQUEST_TOOL: &str = "hylla_settings_request";
@@ -81,6 +82,26 @@ pub struct SettingsRequestParams {
     /// Why, in one or two plain sentences the person reads first.
     #[serde(default)]
     pub reason: Option<String>,
+}
+
+/// A failure doing `what`, tagged for a client to branch on.
+fn failed(what: &str, e: &dyn std::fmt::Display) -> rmcp::ErrorData {
+    rmcp::ErrorData::internal_error(
+        format!("{what}: {e}; nothing was changed"),
+        Some(serde_json::json!({ "hylla_error": "settings-request-failed" })),
+    )
+}
+
+/// A board write of this request that failed, in the words an agent reads.
+pub(crate) fn board_failed(what: &str, e: &hylla_work::WorkError) -> rmcp::ErrorData {
+    log_raw_cas_refusal(REQUEST_TOOL, e);
+    if e.is_raw_cas_fault() {
+        return rmcp::ErrorData::internal_error(
+            format!("{what}: {}; nothing was changed", ToAgent(e)),
+            Some(serde_json::json!({ "hylla_error": "read-cannot-complete" })),
+        );
+    }
+    failed(what, &ToAgent(e))
 }
 
 /// A refusal before anything was asked, tagged for a client to branch on.
@@ -287,12 +308,6 @@ impl HyllaServer {
             .work_limits()
             .ok_or_else(|| refused("settings-request-refused", "this serve has no declared board limits, so a settings change cannot be asked; nothing was changed"))?;
         let asker = self.settings_asker(&context, &settings).await?;
-        let failed = |what: &str, e: &dyn std::fmt::Display| {
-            rmcp::ErrorData::internal_error(
-                format!("{what}: {e}; nothing was changed"),
-                Some(serde_json::json!({ "hylla_error": "settings-request-failed" })),
-            )
-        };
 
         let copy = settings
             .scratch_copy()
@@ -309,7 +324,7 @@ impl HyllaServer {
             }
             let tcc =
                 rmcp::handler::server::tool::ToolCallContext::new(&trial, request, context.clone());
-            let tried = Self::combined_tool_router().call(tcc).await?;
+            let tried = Self::route_call(tcc).await?;
             if tried.is_error == Some(true) {
                 return Ok(tried);
             }
@@ -377,7 +392,8 @@ impl HyllaServer {
                 None,
             )
             .await
-            .map_err(|e| failed("could not put the request on the board", &e))?;
+            // Written into the column that asks the person, so it can lose that column's row.
+            .map_err(|e| board_failed("could not put the request on the board", &e))?;
         let asked = work
             .ask_settings(
                 &card.id,
@@ -398,7 +414,7 @@ impl HyllaServer {
                 &limits,
             )
             .await
-            .map_err(|e| failed("could not ask the person on the board", &e))?;
+            .map_err(|e| board_failed("could not ask the person on the board", &e))?;
         let pushed = match self.notify() {
             Some(notify) => serde_json::to_value(self.push_question(work, notify, &asked).await)
                 .unwrap_or(serde_json::Value::Null),

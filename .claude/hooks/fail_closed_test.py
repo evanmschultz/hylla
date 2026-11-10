@@ -4,7 +4,7 @@ Claude Code blocks a PreToolUse call only on exit 2 or a deny decision, and with
 `onFailure: block` a hook that times out or exits otherwise lets the call run. These cases lock: the
 settings wiring (one runner line per matcher, `|| exit 2` behind it, `onFailure: block` on it, and no
 PreToolUse hook outside a runner line); every way a guard
-can fail denies, naming the guard, the real queue_guard's own crash included; a guard that
+can fail denies, naming the guard, a guard crashing on a real payload included; a guard that
 never returns denies within the runner's timeout; a stall inside that timeout still gets a real
 verdict; and the real guards keep their own verdicts under every `python3` this host can resolve
 to. An optional argument names another runner to test.
@@ -28,12 +28,11 @@ REPO = HERE.parents[1]
 SETTINGS = REPO / ".claude" / "settings.json"
 RUNNER = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else HERE / "fail_closed.py"
 
-BASH_GUARDS = ["secret_guard.py", "tcc_guard.py", "lane_mint_guard.py", "subagent_gate.py",
-               "rg_replace_guard.py", "interpreter_heredoc_guard.py", "cargo_target_guard.py",
-               "queue_guard.py", "graph_query_guard.py",
+BASH_GUARDS = ["secret_guard.py", "tcc_guard.py", "subagent_gate.py",
+               "rg_replace_guard.py", "interpreter_heredoc_guard.py",
+               "pipe_head_tail_guard.py", "cargo_target_guard.py",
                "app_control_guard.py", "signal_guard.py"]
 BOARD_GUARDS = ["board_write_guard.py"]
-GRAPH_GUARDS = ["graph_query_guard.py"]
 # The file tools reach the app's update token as surely as a shell does.
 FILE_MATCHER = "Read|Write|Edit|MultiEdit|NotebookEdit|Glob|Grep"
 FILE_GUARDS = ["app_control_guard.py"]
@@ -72,27 +71,20 @@ def file_tool(tool, args):
 
 
 BENIGN = payload("ls")
-LANES = REPO / ".claude" / "tools" / "lanes.py"
 HONEST = [payload("ls"), payload("git status --short"), payload("git log --oneline -1", True),
           payload("rg '^## DL-455' -A 20 docs/MVP_DECISIONS_LOG.md", True),
           payload("python3 -B .claude/hooks/fail_closed_test.py", True),
-          payload("python3 -B %s run --help" % LANES),
-          payload("python3 -B %s seed refresh --help" % LANES)]
+          payload("git worktree list")]
 HONEST_BOARD = [board("hylla_card_get", True), board("hylla_card_comment")]
 HONEST_FILE = [file_tool("Read", {"file_path": str(REPO / "HYLLA.md")}),
                file_tool("Grep", {"pattern": "fail_closed", "path": str(REPO / ".claude")})]
 KEY = "sk-or-v1-" + "".join(random.choice("0123456789abcdef") for _ in range(64))
 REFUSED = [
     ("cargo build with no target dir", payload("cargo build"), BASH_GUARDS),
-    ("git worktree add", payload("git worktree add ../lanes/wt-x -b work/x HEAD"), BASH_GUARDS),
     ("a subagent's git push", payload("git push", True), BASH_GUARDS),
     ("an OpenRouter key in argv", payload("curl -d " + KEY), BASH_GUARDS),
     ("rg -rn", payload("rg -rn x ."), BASH_GUARDS),
     ("a subagent's card comment", board("hylla_card_comment", True), BOARD_GUARDS),
-    ("a graphify query naming no graph", payload('graphify query "who calls x"'), BASH_GUARDS),
-    ("a graphify MCP call naming no checkout",
-     json.dumps({"hook_event_name": "PreToolUse", "tool_name": "mcp__graphify__query_graph",
-                 "tool_input": {"question": "x"}, "cwd": str(REPO)}), GRAPH_GUARDS),
     ("a shell read of the app's update token", payload("cat /x/app-control.token"), BASH_GUARDS),
     ("a Read of the app's update token",
      file_tool("Read", {"file_path": "/x/app-control.token"}), FILE_GUARDS),
@@ -177,14 +169,14 @@ def settings_wiring():
     # Positive controls: each stray hook below lets a call run, so the check must find it beside
     # the runner lines. A shell tail after or before `|| exit 2` turns the runner's deny into 0.
     # Each carries the key but the one that tests it, so a loosened line rule cannot pass unseen.
-    runner = 'python3 -B "$CLAUDE_PROJECT_DIR/.claude/hooks/fail_closed.py" queue_guard.py'
+    runner = 'python3 -B "$CLAUDE_PROJECT_DIR/.claude/hooks/fail_closed.py" secret_guard.py'
 
     def hook(command, kind="command"):
         return {"type": kind, "command": command, "onFailure": "block", "timeout": TIMEOUT_S + 5}
     good = hook(runner + " || exit 2")
     for label, matcher, hooks in (
             ("a guard wired outside the runner", "Task",
-             [hook('python3 -B "$CLAUDE_PROJECT_DIR/.claude/hooks/queue_guard.py"')]),
+             [hook('python3 -B "$CLAUDE_PROJECT_DIR/.claude/hooks/secret_guard.py"')]),
             ("a runner line without || exit 2", "Task", [hook(runner)]),
             ("a runner line with a shell tail", "Task", [hook(runner + " || exit 2; true")]),
             ("a runner line with a command before || exit 2", "Task",
@@ -219,13 +211,10 @@ def settings_wiring():
     check(by_matcher.get("mcp__hylla_board__.*") == [line(BOARD_GUARDS)],
           "the board matcher runs board_write_guard through the runner",
           "got %r" % by_matcher.get("mcp__hylla_board__.*"))
-    check(by_matcher.get("mcp__graphify__.*") == [line(GRAPH_GUARDS)],
-          "the graphify matcher runs graph_query_guard through the runner",
-          "got %r" % by_matcher.get("mcp__graphify__.*"))
     check(by_matcher.get(FILE_MATCHER) == [line(FILE_GUARDS)],
           "the file-tool matcher runs app_control_guard through the runner",
           "got %r" % by_matcher.get(FILE_MATCHER))
-    for guard in BASH_GUARDS + BOARD_GUARDS + GRAPH_GUARDS + FILE_GUARDS:
+    for guard in BASH_GUARDS + BOARD_GUARDS + FILE_GUARDS:
         check((HERE / guard).is_file(), "guard file exists: %s" % guard)
 
 
@@ -708,19 +697,31 @@ def real_guards(tmp, python, newer):
         code, out, err = run_line(line(guards), "[1]", env)
         check(blocked(code, out), "under %s, a non-object payload to %s: blocked" % (
             tag, guards[0]), "exit=%s out=%r err=%r" % (code, out, err[-300:]))
-    # A NUL byte in the cwd raises inside queue_guard's deny path, which, run by itself, exits 1
-    # and so lets the heavy command run; under the runner it must deny, naming the guard. The
-    # guard alone runs under `newer`, so the crash is that payload's, not an old Python's import.
+    # A guard that raises on a NUL byte in the cwd: run by itself it exits 1 and so lets the
+    # command run; under the runner it must deny, naming the guard. The guard alone runs under
+    # `newer`, so the crash is that payload's, not an old Python's import.
+    crashing = tmp / "crashing-guard" / "nul_crash_guard.py"
+    shutil.rmtree(crashing.parent, ignore_errors=True)
+    crashing.parent.mkdir()
+    crashing.write_text(
+        "import json, sys\n"
+        "def main():\n"
+        "    event = json.load(sys.stdin)\n"
+        "    if '\\0' in event.get('cwd', ''):\n"
+        "        raise ValueError('embedded null byte')\n"
+        "    return 0\n"
+        "if __name__ == '__main__':\n"
+        "    sys.exit(main())\n", encoding="utf-8")
     crash = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": "/tmp/a\0b",
                         "tool_input": {"command": "cargo build", "run_in_background": True}})
-    alone = subprocess.run([newer, "-B", str(HERE / "queue_guard.py")],
+    alone = subprocess.run([newer, "-B", str(crashing)],
                            input=crash, capture_output=True, text=True, env=env, timeout=60)
     check(alone.returncode not in (0, 2) and "ValueError" in alone.stderr,
-          "under %s, the crash payload crashes queue_guard run by itself" % newer,
+          "under %s, the crash payload crashes the guard run by itself" % newer,
           "exit=%s out=%r err=%r" % (alone.returncode, alone.stdout, alone.stderr[-300:]))
-    code, out, err = run_line(line(["queue_guard.py"]), crash, env)
-    check(code == 2 and "queue_guard.py hook failed" in err and "ValueError" in err,
-          "under %s, queue_guard crashing under the runner: DENIES, naming it" % tag,
+    code, out, err = run_line(line([str(crashing)]), crash, env)
+    check(code == 2 and "nul_crash_guard.py hook failed" in err and "ValueError" in err,
+          "under %s, a guard crashing under the runner: DENIES, naming it" % tag,
           "exit=%s out=%r err=%r" % (code, out, err[-300:]))
     # The non-object payload to the Bash guards crashes too. Both must land in this case's own root:
     # these lines in the machine's real log would read as real denies.

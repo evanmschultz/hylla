@@ -196,6 +196,7 @@ type Session = {
 };
 
 const sessions = new Map<number, Session>();
+const closeGenerations = new WeakMap<Session, object>();
 
 // The reader's keyboard choice is one choice for every terminal on screen. A
 // split leaf beside the active one is focused by the very tap that would make
@@ -2292,6 +2293,7 @@ export async function respawnSession(
     if (endedNotices.has(leafId)) await startKeptOnDesktop(leafId);
     return;
   }
+  closeGenerations.set(s, {});
   // A kept pane's new shell names the terminal it takes the place of.
   const replaces = endedNotices.has(leafId) ? keptPty.get(leafId) : undefined;
   keptPty.delete(leafId);
@@ -2348,14 +2350,84 @@ export async function respawnSession(
   if (s.cols > 0 && s.rows > 0) pty.resize(s.cols, s.rows);
 }
 
+/** The shell an explicit close ends, including a mirror or an unclaimed restore. */
+function explicitClosePty(
+  leafId: number,
+  remote?: RemoteTarget,
+): number | null {
+  const s = sessions.get(leafId);
+  if (s?.shellExited) return null;
+  return (
+    remote?.sessionId ??
+    s?.remote?.sessionId ??
+    s?.pty?.id ??
+    restoredPty.get(leafId) ??
+    null
+  );
+}
+
+export type ExplicitCloseIdentity = {
+  leafId: number;
+  ptyId: number | null;
+  connection: RemoteTarget["connection"] | undefined;
+  opening: boolean;
+  generation: object | undefined;
+};
+
+/** A close must keep naming the shell whose process state was checked. */
+export function captureExplicitClose(
+  leafId: number,
+  remote?: RemoteTarget,
+): ExplicitCloseIdentity {
+  const s = sessions.get(leafId);
+  return {
+    leafId,
+    ptyId: explicitClosePty(leafId, remote),
+    connection: (remote ?? s?.remote)?.connection,
+    opening: Boolean(s?.ptyOpening),
+    generation: s ? (closeGenerations.get(s) ?? s) : undefined,
+  };
+}
+
+export function isExplicitCloseCurrent(
+  target: ExplicitCloseIdentity,
+  remote?: RemoteTarget,
+): boolean {
+  const current = captureExplicitClose(target.leafId, remote);
+  const sameGeneration = target.generation === current.generation;
+  const ended =
+    sameGeneration && sessions.get(target.leafId)?.shellExited === true;
+  return (
+    !target.opening &&
+    !current.opening &&
+    sameGeneration &&
+    (target.ptyId === current.ptyId || (ended && current.ptyId === null)) &&
+    target.connection === current.connection
+  );
+}
+
+/** Ends a shell only for a person's guarded close, never for view teardown. */
+export async function endSessionExplicitly(
+  leafId: number,
+  remote?: RemoteTarget,
+  target = captureExplicitClose(leafId, remote),
+): Promise<void> {
+  if (!isExplicitCloseCurrent(target, remote)) return;
+  const id = target.ptyId;
+  if (id !== null) await invoke("pty_end", { id });
+}
+
 export async function leafHasForegroundProcess(
   leafId: number,
+  remote?: RemoteTarget,
+  target = captureExplicitClose(leafId, remote),
 ): Promise<boolean> {
-  const s = sessions.get(leafId);
-  if (!s?.pty || s.shellExited || s.remote) return false;
+  if (!isExplicitCloseCurrent(target, remote)) return true;
+  const id = target.ptyId;
+  if (id === null) return false;
   try {
     const result = await invoke<boolean>("pty_has_foreground_process", {
-      id: s.pty.id,
+      id,
     });
     return result;
   } catch (e) {
@@ -2364,7 +2436,8 @@ export async function leafHasForegroundProcess(
       leafId,
       e,
     );
-    return false;
+    // An unknown process state must not authorize ending the shell.
+    return true;
   }
 }
 

@@ -11,6 +11,7 @@ export const SETTINGS_ROUTES: Record<string, string> = {
   hylla_model_settings_list: "GET /model_settings",
   hylla_concept_analogy_policy_get: "GET /concept_analogy_policy",
   hylla_provider_settings_list: "GET /provider_settings",
+  hylla_board_columns: "GET /board_columns",
 };
 
 /**
@@ -172,6 +173,19 @@ export async function answerBoardSessions(page: Page): Promise<void> {
     "hylla_board_sessions_get",
     "/board_sessions",
     "sessions",
+  );
+}
+
+/**
+ * Board's delivery row, read from the live settings.db. The route wraps the
+ * declaration in `settings`; the command returns it bare.
+ */
+export async function answerBoardDeliverySettings(page: Page): Promise<void> {
+  await answerFromRoute(
+    page,
+    "hylla_board_delivery_settings_get",
+    "/board_delivery_settings",
+    "settings",
   );
 }
 

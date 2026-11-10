@@ -1125,11 +1125,7 @@ impl AuditDb {
             let mut statement = conn
                 .prepare("SELECT * FROM workflow_admissions WHERE workflow_run_id = ?1")
                 .seal()?;
-            let columns: Vec<String> = statement
-                .column_names()
-                .into_iter()
-                .map(str::to_owned)
-                .collect();
+            let columns: Vec<String> = statement.column_names().map(str::to_owned).collect();
             let mut rows = statement.query([&workflow_run_id]).seal()?;
             let mut cells = Vec::new();
             while let Some(row) = rows.next().seal()? {

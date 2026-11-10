@@ -3,6 +3,11 @@ import { BACKEND_ADDR, backendRoute } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
 import { pressOn } from "./press-on";
 import { expect, test } from "./strict-page";
+import {
+  type IpcPage,
+  installSettingsIpc,
+  SETTINGS_WINDOW,
+} from "./tauri-ipc-mock";
 
 /**
  * FE4c — prompt-templates settings e2e. Locks the PromptTemplatesSection CRUD +
@@ -88,113 +93,77 @@ async function allowCors(page: Page): Promise<void> {
 }
 
 /**
- * Seeds the minimal Tauri IPC mock BEFORE any page script runs, proxying the
- * prompt commands to the live devserver. Mirrors the harness suite's store/window
- * stubs so the settings shell mounts with zero console errors.
+ * Seeds the settings window's Tauri IPC BEFORE any page script runs, proxying
+ * the prompt commands to the live devserver. The store-plugin answers let the
+ * settings shell mount with zero console errors.
  */
 async function installTauriMock(page: Page): Promise<void> {
-  await page.addInitScript((backend: string) => {
-    const w = window as unknown as {
-      __TAURI_INTERNALS__?: Record<string, unknown>;
-      __TAURI_EVENT_PLUGIN_INTERNALS__?: Record<string, unknown>;
-    };
-    w.__TAURI_INTERNALS__ = w.__TAURI_INTERNALS__ ?? {};
-    w.__TAURI_EVENT_PLUGIN_INTERNALS__ =
-      w.__TAURI_EVENT_PLUGIN_INTERNALS__ ?? {};
-    w.__TAURI_INTERNALS__.metadata = {
-      currentWindow: { label: "settings" },
-      currentWebview: { windowLabel: "settings", label: "settings" },
-    };
-    const base = `http://${backend}`;
-    const callbacks = new Map<number, (data: unknown) => unknown>();
-    w.__TAURI_INTERNALS__.invoke = async (
-      cmd: string,
-      payload?: Record<string, unknown>,
-    ) => {
-      switch (cmd) {
-        // Bridge the three prompt commands to the real D2 routes (live backend).
-        case "hylla_prompt_list":
-          // Un-scoped by design: the editor enumerates the whole registry.
-          return (await fetch(`${base}/prompt`)).json();
-        case "hylla_prompt_upsert": {
-          const res = await fetch(`${base}/prompt`, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({
-              prompt_group: payload?.promptGroup,
-              node_type: payload?.nodeType,
-              action: payload?.action,
-              template: payload?.template,
-            }),
-          });
-          // A STRING carrying the error's DISPLAY TEXT, never an `Error` and
-          // never the JSON envelope: `hylla_prompt_upsert` is
-          // `Result<(), String>` (`settings_cmds.rs` — `e.to_string()`), so
-          // Tauri rejects with the bare sentence and `tauriInvoke` keeps it.
-          // Rejecting with an `Error` takes the generic `invoke … failed`
-          // branch; rejecting with the raw body puts a wire envelope in front
-          // of a user. Neither is what the shipped desktop app does.
-          if (!res.ok) {
-            const raw = await res.text();
-            let detail = raw;
-            try {
-              const parsed: unknown = JSON.parse(raw);
-              if (
-                parsed !== null &&
-                typeof parsed === "object" &&
-                typeof (parsed as { error?: unknown }).error === "string"
-              ) {
-                detail = (parsed as { error: string }).error;
-              }
-            } catch {
-              // Not JSON — the devserver already answered in plain text.
+  await installSettingsIpc(page, {
+    origin: `http://${BACKEND}`,
+    answers: {
+      ...SETTINGS_WINDOW,
+      // Store-plugin shapes (entries/keys/values arrays; get = [value, exists]).
+      "plugin:store|entries": { value: [] },
+      "plugin:store|keys": { value: [] },
+      "plugin:store|values": { value: [] },
+      "plugin:store|get": { value: [null, false] },
+      "plugin:store|length": { value: 0 },
+      "plugin:store|has": { value: false },
+    },
+  });
+  await page.addInitScript((base: string) => {
+    // Bridge the three prompt commands to the real D2 routes (live backend).
+    (window as unknown as IpcPage).__e2eIpc.handle({
+      // Un-scoped by design: the editor enumerates the whole registry.
+      hylla_prompt_list: async () => (await fetch(`${base}/prompt`)).json(),
+      hylla_prompt_upsert: async (payload) => {
+        const res = await fetch(`${base}/prompt`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            prompt_group: payload?.promptGroup,
+            node_type: payload?.nodeType,
+            action: payload?.action,
+            template: payload?.template,
+          }),
+        });
+        // A STRING carrying the error's DISPLAY TEXT, never an `Error` and
+        // never the JSON envelope: `hylla_prompt_upsert` is
+        // `Result<(), String>` (`settings_cmds.rs` — `e.to_string()`), so
+        // Tauri rejects with the bare sentence and `tauriInvoke` keeps it.
+        // Rejecting with an `Error` takes the generic `invoke … failed`
+        // branch; rejecting with the raw body puts a wire envelope in front
+        // of a user. Neither is what the shipped desktop app does.
+        if (!res.ok) {
+          const raw = await res.text();
+          let detail = raw;
+          try {
+            const parsed: unknown = JSON.parse(raw);
+            if (
+              parsed !== null &&
+              typeof parsed === "object" &&
+              typeof (parsed as { error?: unknown }).error === "string"
+            ) {
+              detail = (parsed as { error: string }).error;
             }
-            throw detail;
+          } catch {
+            // Not JSON — the devserver already answered in plain text.
           }
-          return null;
+          throw detail;
         }
-        case "hylla_prompt_delete": {
-          const qs = new URLSearchParams({
-            prompt_group: String(payload?.promptGroup),
-            node_type: String(payload?.nodeType),
-            action: String(payload?.action),
-          });
-          const res = await fetch(`${base}/prompt?${qs}`, { method: "DELETE" });
-          return res.ok;
-        }
-        // Store-plugin shapes (entries/keys/values arrays; get = [value, exists]).
-        case "plugin:store|entries":
-        case "plugin:store|keys":
-        case "plugin:store|values":
-          return [];
-        case "plugin:store|get":
-          return [null, false];
-        case "plugin:store|length":
-          return 0;
-        case "plugin:store|has":
-          return false;
-        default:
-          return null;
-      }
-    };
-    w.__TAURI_INTERNALS__.transformCallback = (
-      cb?: (data: unknown) => unknown,
-      once = false,
-    ) => {
-      const id = Math.floor(Math.random() * 2 ** 31);
-      callbacks.set(id, (data: unknown) => {
-        if (once) callbacks.delete(id);
-        return cb?.(data);
-      });
-      return id;
-    };
-    w.__TAURI_INTERNALS__.unregisterCallback = (id: number) =>
-      callbacks.delete(id);
-    w.__TAURI_INTERNALS__.runCallback = (id: number, data: unknown) =>
-      callbacks.get(id)?.(data);
-    w.__TAURI_INTERNALS__.callbacks = callbacks;
-    w.__TAURI_EVENT_PLUGIN_INTERNALS__.unregisterListener = () => {};
-  }, BACKEND);
+        return null;
+      },
+      hylla_prompt_delete: async (payload) => {
+        const qs = new URLSearchParams({
+          prompt_group: String(payload?.promptGroup),
+          node_type: String(payload?.nodeType),
+          action: String(payload?.action),
+        });
+        const res = await fetch(`${base}/prompt?${qs}`, { method: "DELETE" });
+        return res.ok;
+      },
+    });
+  }, `http://${BACKEND}`);
 }
 
 /** Unique never-pre-existing node_type, keyed by viewport + time + random. */

@@ -2229,9 +2229,8 @@ fn app_context() -> tauri::Context<tauri::Wry> {
 
 /// `HYLLA_LANE__DEV_URL`: where a dev build loads its front end from.
 ///
-/// A dev build embeds no front end, so one shared build per main commit can serve
-/// every front-end-only lane, each pointing it at its own server: those lanes
-/// compile no Rust (DL-591 item 3). A build that embeds its front end
+/// A dev build embeds no front end, so a shared binary can load each test's own
+/// server without recompiling Rust. A build that embeds its front end
 /// (`custom-protocol`, every shipped one) never reads it.
 const LANE_DEV_URL_KEY: &str = "lane.dev_url";
 
@@ -2279,7 +2278,10 @@ fn show_windowless(text: String) -> ! {
     match built {
         Ok(mut app) => {
             focus::hold_at_launch(&mut app, &identifier);
-            app.run(|app, event| {
+            app.run(move |app, event| {
+                if let tauri::RunEvent::Ready = event {
+                    focus::observe_ready(&identifier);
+                }
                 if let tauri::RunEvent::Exit = event {
                     exit_refused(app);
                 }
@@ -2629,7 +2631,10 @@ pub fn run() {
             refuse_launch(&format!("Hylla could not start: {e}"), STARTUP_REFUSAL_FILE)
         });
     focus::hold_at_launch(&mut app, &identifier);
-    app.run(|app, event| {
+    app.run(move |app, event| {
+        if let tauri::RunEvent::Ready = event {
+            focus::observe_ready(&identifier);
+        }
         // Servers exit on stdin EOF, but destructors are not guaranteed
         // on process exit; kill explicitly.
         match event {
@@ -2867,6 +2872,7 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         settings_cmds::hylla_kanban_board_since,
         settings_cmds::hylla_kanban_archived,
         settings_cmds::hylla_board_sync_settings,
+        settings_cmds::hylla_board_columns,
         settings_cmds::hylla_board_search,
         settings_cmds::hylla_board_search_retry,
         settings_cmds::hylla_board_search_settings_get,

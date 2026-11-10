@@ -2,6 +2,12 @@ import type { Page } from "@playwright/test";
 import { AxeBuilder } from "./a11y-scan";
 import { collectBrowserErrors } from "./console-collectors";
 import { expect, test } from "./strict-page";
+import {
+  type IpcPage,
+  installSettingsIpc,
+  reads,
+  SETTINGS_WINDOW,
+} from "./tauri-ipc-mock";
 import { noticesUndeclared } from "./tauri-shell-bridge";
 
 /**
@@ -21,76 +27,48 @@ const BACKEND = process.env.HYLLA_FE_API_ADDR ?? "127.0.0.1:4952";
 const MB = 1024 * 1024;
 
 async function installTauriMock(page: Page): Promise<void> {
-  const notices = noticesUndeclared();
-  await page.addInitScript(
-    ({ backend, notices }) => {
-      const w = window as unknown as {
-        __TAURI_INTERNALS__?: Record<string, unknown>;
-        __TAURI_EVENT_PLUGIN_INTERNALS__?: Record<string, unknown>;
-      };
-      w.__TAURI_INTERNALS__ = w.__TAURI_INTERNALS__ ?? {};
-      w.__TAURI_EVENT_PLUGIN_INTERNALS__ =
-        w.__TAURI_EVENT_PLUGIN_INTERNALS__ ?? {};
-      w.__TAURI_INTERNALS__.metadata = {
-        currentWindow: { label: "settings" },
-        currentWebview: { windowLabel: "settings", label: "settings" },
-      };
-      const base = `http://${backend}`;
-      const callbacks = new Map<number, (data: unknown) => unknown>();
-      w.__TAURI_INTERNALS__.invoke = async (
-        cmd: string,
-        payload?: Record<string, unknown>,
-      ) => {
-        switch (cmd) {
-          case "hylla_attachment_limits_get": {
-            const res = await fetch(`${base}/attachment_limits`);
-            if (!res.ok) throw `${res.status} ${await res.text()}`;
-            return ((await res.json()) as { limits: unknown }).limits;
-          }
-          case "hylla_attachment_limits_set": {
-            const res = await fetch(`${base}/attachment_limits_set`, {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify(payload?.limits),
-            });
-            if (!res.ok) throw `${res.status} ${await res.text()}`;
-            return res.json();
-          }
-          // The settings store loads on mount.
-          case "hylla_app_store_entries":
-          case "pty_list_shells":
-          case "wsl_list_distros":
-            return [];
-          // General's Notices row reads this, if General is opened.
-          case "hylla_notices_get":
-            return notices;
-          // The bell reads the notices the desktop keeps; none kept here.
-          case "hylla_bell_list":
-            return [];
-          default:
-            return null;
-        }
-      };
-      w.__TAURI_INTERNALS__.transformCallback = (
-        cb?: (data: unknown) => unknown,
-        once = false,
-      ) => {
-        const id = Math.floor(Math.random() * 2 ** 31);
-        callbacks.set(id, (data: unknown) => {
-          if (once) callbacks.delete(id);
-          return cb?.(data);
-        });
-        return id;
-      };
-      w.__TAURI_INTERNALS__.unregisterCallback = (id: number) =>
-        callbacks.delete(id);
-      w.__TAURI_INTERNALS__.runCallback = (id: number, data: unknown) =>
-        callbacks.get(id)?.(data);
-      w.__TAURI_INTERNALS__.callbacks = callbacks;
-      w.__TAURI_EVENT_PLUGIN_INTERNALS__.unregisterListener = () => {};
+  await installSettingsIpc(page, {
+    origin: `http://${BACKEND}`,
+    answers: {
+      ...SETTINGS_WINDOW,
+      // The Board tab's delivery row (settings and declared columns only) and
+      // this row read these on mount.
+      ...reads(
+        "hylla_board_delivery_settings_get",
+        "hylla_board_columns",
+        "hylla_attachment_limits_get",
+      ),
+      // The Board tab's sessions and search rows read these; `null` is the
+      // desktop's answer when nothing is declared, and no assertion here reads
+      // those rows.
+      hylla_board_sessions_get: { value: null },
+      hylla_board_search_settings_get: { value: null },
+      // The desktop answers a list here; null suffices: no assertion here
+      // reads the model rows.
+      hylla_model_settings_list: { value: null },
+      // The settings store loads on mount.
+      hylla_app_store_entries: { value: [] },
+      pty_list_shells: { value: [] },
+      wsl_list_distros: { value: [] },
+      // General's Notices row reads this, if General is opened.
+      hylla_notices_get: { value: noticesUndeclared() },
+      // The bell reads the notices the desktop keeps; none kept here.
+      hylla_bell_list: { value: [] },
     },
-    { backend: BACKEND, notices },
-  );
+  });
+  await page.addInitScript((base: string) => {
+    (window as unknown as IpcPage).__e2eIpc.handle({
+      hylla_attachment_limits_set: async (payload) => {
+        const res = await fetch(`${base}/attachment_limits_set`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(payload?.limits),
+        });
+        if (!res.ok) throw `${res.status} ${await res.text()}`;
+        return res.json();
+      },
+    });
+  }, `http://${BACKEND}`);
 }
 
 async function declared(page: Page): Promise<unknown> {
