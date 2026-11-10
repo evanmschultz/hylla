@@ -568,6 +568,7 @@ impl SearchRequest {
             imports: self.imports.map(Into::into),
             language: self.language.map(Into::into),
             kind: self.kind.map(Into::into),
+            kinds: Vec::new(),
             scope: self.scope,
             snapshot: self.snapshot,
             after: self.after,
@@ -1098,9 +1099,10 @@ pub struct KanbanFreeCard {
     /// Off the board, in the Archived lane.
     #[serde(default)]
     pub archived: bool,
-    /// The latest `work.db` write to anything this card shows, files and
-    /// receipts included: a reader holding the card as of a write has missed
-    /// a change to it exactly when this is later.
+    /// The latest `work.db` write that changed this card, its files included:
+    /// a reader holding the card as of a write has missed a change to it
+    /// exactly when this is later. A read receipt is not a change, so it never
+    /// moves this; receipts reach a reader by their own route.
     #[serde(default)]
     pub touched_seq: i64,
     /// `false` when this read left the texts of the thread out: every entry
@@ -1633,7 +1635,8 @@ pub struct KanbanBoardChanges {
     /// from: the reader then drops what it holds and keeps this instead.
     pub since: i64,
     /// Which `work.db` this is: the first version id of the first card it
-    /// ever held, empty while it has held none. Kept with the reader's copy.
+    /// ever held, deleted or not, empty while it has held none. Deleting a
+    /// card never changes it. Kept with the reader's copy.
     pub store_id: String,
     /// The fingerprint of every card on the board at `at`, by id and
     /// `touched_seq` (`board_sync::board_digest`). A

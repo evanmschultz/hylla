@@ -942,6 +942,11 @@ export interface HyllaClient {
    */
   boardSearch(request: BoardSearchRequest): Promise<BoardSearchAnswer>;
   /**
+   * The modes a search would offer now, equal to a search answer's `modes`,
+   * read from settings alone and never from the board.
+   */
+  boardSearchOffer(): Promise<Pick<BoardSearchAnswer, "modes">>;
+  /**
    * The person's "Try again" after search by meaning failed to get ready.
    * Resolves at once; the next search says how the try went.
    */
@@ -1876,6 +1881,24 @@ class HyllaTransportClient implements HyllaClient {
           : httpRequest(t.baseUrl, "/board_search", { body: request }),
       ),
     );
+  }
+
+  // The modes a search would offer, read from settings alone: the finder asks
+  // this on every focus, so it must never cost a board read.
+  async boardSearchOffer(): Promise<Pick<BoardSearchAnswer, "modes">> {
+    const t = this.transport;
+    const raw = await refusedInWords(() =>
+      t.kind === "tauri"
+        ? tauriInvoke<unknown>("hylla_board_search_offer")
+        : httpRequest<unknown>(t.baseUrl, "/board_search_offer"),
+    );
+    const offer = raw as Partial<BoardSearchAnswer> | null;
+    return {
+      modes: expectList<BoardSearchAnswer["modes"][number]>(
+        "the board search's offered modes",
+        offer?.modes,
+      ),
+    };
   }
 
   async boardSearchRetry(): Promise<void> {

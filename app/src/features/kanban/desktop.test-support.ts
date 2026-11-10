@@ -6,7 +6,7 @@ import {
 } from "@/lib/hylla";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { DraftBoard, draftsStamp } from "./boardDraft.test-support";
-import { answering } from "./boardSearch.test-support";
+import { answering, offering } from "./boardSearch.test-support";
 
 /** One desktop command's answer: what the Rust side returns, or throws. */
 export type Answer = (args: Record<string, unknown>) => unknown;
@@ -68,6 +68,7 @@ export function desktop(
     },
     hylla_workflow_events: () => ({ items: [], truncated: false }),
     hylla_board_search: answering(),
+    hylla_board_search_offer: offering(),
     hylla_board_sync_settings: () => ({
       mark_poll_ms: 1000,
       archived_page_bytes: 262144,

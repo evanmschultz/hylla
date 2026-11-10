@@ -1842,9 +1842,9 @@ export interface KanbanFreeCard {
   /** Off the board, in the Archived lane. */
   archived?: boolean;
   /**
-   * The latest `work.db` write to anything the card shows, files and receipts
-   * included. A reader holding the card as of a write has missed a change to
-   * it exactly when this is later.
+   * The latest `work.db` write that changed the card, its files included. A
+   * reader holding the card as of a write has missed a change to it exactly
+   * when this is later. A read receipt is not a change, so it never moves this.
    */
   touched_seq?: number;
   /**

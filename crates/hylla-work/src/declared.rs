@@ -281,6 +281,30 @@ pub async fn board_search_setting(
     }
 }
 
+/// The modes a search would offer now, read from settings.db alone: a screen
+/// asks this to draw its mode picker, and must not pay a whole board read for
+/// it. Equal to a search's own `modes`, because both come from
+/// [`offered_modes`] over the same setting.
+///
+/// # Errors
+/// A settings.db failure. An unreadable `board.search` row is not one: it
+/// offers keyword alone, as a keyword search reads past it (DL-627).
+pub async fn board_search_offer(
+    settings: Option<&SettingsDb>,
+    cascade: Option<&Cascade>,
+) -> Result<Vec<SearchMode>, BoardSearchRefusal> {
+    let setting = match board_search_setting(settings).await {
+        Ok(setting) => setting,
+        Err(BoardSearchRefusal::Settings(e))
+            if matches!(*e, SettingsError::UnreadableBoardSearch { .. }) =>
+        {
+            None
+        }
+        Err(e) => return Err(e),
+    };
+    Ok(offered_modes(setting.as_ref(), cascade))
+}
+
 /// The board's vector side for a `mode` search. The declaration is checked
 /// first, so a model that cannot be used is named as such; then an index
 /// not made yet is said plainly and never made here: a search is a read,
@@ -331,12 +355,22 @@ pub async fn search_board_as_declared(
     cascade: Option<&Cascade>,
     req: BoardSearchRequest,
 ) -> Result<BoardSearchAnswer, BoardSearchRefusal> {
-    search_board_withholding(work, settings, cascade, req, BTreeSet::new()).await
+    search_board_reading(
+        work,
+        settings,
+        cascade,
+        req,
+        BTreeSet::new(),
+        false,
+        DeclarationRead::Current,
+    )
+    .await
 }
 
 /// [`search_board_as_declared`] reading none of the cards in `withheld`'s
 /// columns: what an agent searches, since the person's own columns are not
-/// theirs to see (DL-574 item 3).
+/// theirs to see (DL-574 item 3). It also never reads an automatic question's
+/// stored words ([`BoardSearch::agent`]).
 ///
 /// # Errors
 /// As [`search_board_as_declared`].
@@ -353,6 +387,7 @@ pub async fn search_board_withholding(
         cascade,
         req,
         withheld,
+        true,
         DeclarationRead::Current,
     )
     .await
@@ -381,6 +416,7 @@ async fn search_board_reading(
     cascade: Option<&Cascade>,
     req: BoardSearchRequest,
     withheld: BTreeSet<String>,
+    agent: bool,
     declarations: DeclarationRead,
 ) -> Result<BoardSearchAnswer, BoardSearchRefusal> {
     let started = std::time::Instant::now();
@@ -474,6 +510,7 @@ async fn search_board_reading(
             limit,
             after: req.cursor,
             withheld,
+            agent,
         };
         Ok::<_, BoardSearchRefusal>((search, vectors, modes))
     };
@@ -912,6 +949,7 @@ mod cascade_search_cost {
                             Some(&frozen),
                             req,
                             BTreeSet::new(),
+                            false,
                             if refresh {
                                 DeclarationRead::Current
                             } else {

@@ -41,7 +41,7 @@ pub use board::{
     check_entry_label, taken_off,
 };
 pub use declared::{
-    BoardSearchAnswer, BoardSearchRefusal, BoardSearchRequest, IndexFailCause,
+    BoardSearchAnswer, BoardSearchRefusal, BoardSearchRequest, IndexFailCause, board_search_offer,
     board_search_setting, check_board_search, declare_board_search, declare_board_search_unready,
     offered_modes, ready_board_search, ready_declared_board_search, search_board_as_declared,
     search_board_withholding,
@@ -2044,6 +2044,19 @@ pub enum WorkError {
         /// The write the board is at now.
         board_at: i64,
     },
+    /// The keyword index answered a page with no rows and a cursor saying
+    /// more follow. Asking again from that cursor would get the same answer
+    /// forever, and stopping quietly could leave matches out, so the search
+    /// fails.
+    #[error(
+        "the keyword index returned an empty page that says more rows follow (query {query:?}, cursor {cursor:?}); the board search stopped instead of asking again"
+    )]
+    KeywordPageStalled {
+        /// The words sent to the keyword index.
+        query: String,
+        /// The cursor the empty page returned.
+        cursor: String,
+    },
     /// A search query longer than the embedding model's declared input cap.
     #[error("the search text is over the embedding model's input cap of {cap} tokens{}", tokens.map(|t| format!(" ({t} tokens)")).unwrap_or_default())]
     QueryTooLong {
@@ -3018,6 +3031,15 @@ impl WorkGraph {
         self.file
             .as_ref()
             .map(|store| store.reader_coverage_payload_row_count())
+    }
+
+    /// Edge rows mapped by the owned adapter, including buffered rows.
+    /// `None` means supplied storage has no observer here.
+    #[must_use]
+    pub fn reader_edge_row_count(&self) -> Option<u64> {
+        self.file
+            .as_ref()
+            .map(|store| store.reader_edge_row_count())
     }
 
     /// Successful CAS transactions observed by the owned adapter.
@@ -4627,9 +4649,16 @@ impl WorkGraph {
         next.body = settle.body;
         next.uuid = Uuid::new_v4();
         revisions.push((card.clone(), next));
-        let head = self.head().await?;
-        if moving
-            && let Some(list) = head.order_node(&from)?
+        // Only the column the card leaves: an answer never reads the board.
+        let left = if moving {
+            let at = self.high_water().await?;
+            self.column_orders_head_at(std::slice::from_ref(&from), at)
+                .await?
+                .order_node(&from)?
+        } else {
+            None
+        };
+        if let Some(list) = left
             && let Some(cards) = list.order.clone()
             && cards.contains(&card.id)
         {

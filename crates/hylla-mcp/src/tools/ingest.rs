@@ -692,6 +692,15 @@ impl Storage for StorageAdapter {
         self.0.get_node_at(scope, id, at).await
     }
 
+    async fn first_opened_node_at(
+        &self,
+        scope: &Scope,
+        kind: &str,
+        at: hylla_model::Snapshot,
+    ) -> Result<Option<Node>, StorageError> {
+        self.0.first_opened_node_at(scope, kind, at).await
+    }
+
     async fn get_node_pairs(
         &self,
         scope: &Scope,
@@ -716,6 +725,15 @@ impl Storage for StorageAdapter {
         at: hylla_model::Snapshot,
     ) -> Result<Vec<hylla_storage::WorkCardFacts>, StorageError> {
         self.0.work_card_facts_of(scope, cards, at).await
+    }
+
+    async fn work_cards_files_latest(
+        &self,
+        scope: &Scope,
+        cards: &[NodeId],
+        at: hylla_model::Snapshot,
+    ) -> Result<Vec<(NodeId, Option<hylla_model::Snapshot>)>, StorageError> {
+        self.0.work_cards_files_latest(scope, cards, at).await
     }
 
     fn work_addressed_ids(

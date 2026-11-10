@@ -222,11 +222,40 @@ async fn sync(reader: &mut Reader, work: &WorkGraph, settings: &SettingsDb) -> K
         .expect("changes");
     assert!(reader.apply(changes.clone()), "the digests agree");
     assert_eq!(
-        reader.board(),
-        whole_now(work, settings).await,
+        without_receipts(reader.board()),
+        without_receipts(whole_now(work, settings).await),
         "the board built from changes is the board now"
     );
     changes
+}
+
+/// Receipts are left out of the comparison because a receipt never touches a
+/// card, so a receipt alone sends nothing; receipts reach a reader by their
+/// own route (card receipts-notices-out-of-graph-2026-11-05).
+fn without_receipts(mut board: KanbanBoard) -> KanbanBoard {
+    fn entries(entries: &mut [crate::dto::KanbanEntry]) {
+        for entry in entries {
+            entry.receipts.clear();
+        }
+    }
+    fn questions(questions: &mut [crate::dto::KanbanQuestion]) {
+        for question in questions {
+            question.receipts.clear();
+            entries(&mut question.answers);
+        }
+    }
+    for card in &mut board.free_cards {
+        card.receipts.clear();
+        entries(&mut card.comments);
+        entries(&mut card.outcomes);
+        questions(&mut card.questions);
+    }
+    for card in &mut board.cards {
+        entries(&mut card.comments);
+        entries(&mut card.outcomes);
+        questions(&mut card.questions);
+    }
+    board
 }
 
 fn ids(cards: &[KanbanFreeCard]) -> Vec<&str> {
@@ -435,7 +464,8 @@ async fn only_what_changed_since_arrives_and_rebuilds_the_board() {
     );
     assert!(moved.columns.is_none(), "a move never resends the columns");
 
-    // A comment, then a receipt on it: the card each time, nothing else.
+    // A comment sends its card; a receipt on it sends nothing, because reading
+    // a card never touches it.
     work.create(
         comment("c-2", "more words"),
         &[(WorkEdgeKind::On, c.id.clone())],
@@ -448,10 +478,10 @@ async fn only_what_changed_since_arrives_and_rebuilds_the_board() {
         .await
         .unwrap();
     let received = sync(&mut reader, &work, &settings).await;
-    assert_eq!(ids(&received.free_cards), [c.id.as_str()]);
     assert!(
-        received.free_cards[0].touched_seq > received.free_cards[0].updated_seq,
-        "a receipt touches the card without changing its thread"
+        received.free_cards.is_empty(),
+        "a receipt never touches a card: {:?}",
+        ids(&received.free_cards)
     );
 
     // Archive, then restore: off the board by id, back whole.
@@ -544,11 +574,19 @@ async fn a_write_landing_during_the_read_arrives_on_the_next_ask() {
     let (work, spy) = crate::work_board::scale::counted_work(dir.path()).await;
     let settings = settings().await;
     let cols = hylla_work::DeclaredColumns::new(["todo", "done"]).unwrap();
-    work.create_card(new_card("early"), &cols).await.unwrap();
+    let early = work.create_card(new_card("early"), &cols).await.unwrap();
     let mut reader = Reader::default();
     sync(&mut reader, &work, &settings).await;
 
-    // Landed between the node read and the edge read of the next ask, by a
+    // A poll reads a thread only for a card that changed, so a comment makes
+    // the next ask read one, after its pin.
+    work.create(
+        comment("early-said", "more words"),
+        &[(WorkEdgeKind::On, early.id.clone())],
+    )
+    .await
+    .unwrap();
+    // Landed between the pin and the thread read of the next ask, by a
     // second handle on the same file, as another process would.
     let writer = work_on_disk(dir.path()).await;
     spy.before_next_edges(Box::pin(async move {
@@ -558,10 +596,14 @@ async fn a_write_landing_during_the_read_arrives_on_the_next_ask() {
     let during = kanban_board_since(&work, &settings, None, &reader.ask())
         .await
         .expect("changes");
-    assert!(
-        during.free_cards.is_empty(),
-        "{:?}",
-        ids(&during.free_cards)
+    assert_eq!(
+        during
+            .free_cards
+            .iter()
+            .map(|c| c.title.as_str())
+            .collect::<Vec<_>>(),
+        ["early"],
+        "the racing card is above this answer's pin"
     );
     assert!(
         reader.apply(during),
@@ -1216,6 +1258,133 @@ async fn the_archived_lane_shows_a_decision_settings_db_holds() {
         rows_before,
         "the record is the rows; reading wrote nothing"
     );
+}
+
+#[tokio::test]
+async fn opening_a_card_keeps_other_cards_decision_moves_in_its_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = work_on_disk(dir.path()).await;
+    let settings = SettingsDb::open_in_memory().await.unwrap();
+    let columns = hylla_work::board_columns(&settings).await.unwrap();
+    let declared = columns.declared().unwrap();
+    let waiting = columns
+        .list()
+        .iter()
+        .find(|c| c.needs_human)
+        .unwrap()
+        .name
+        .clone();
+    let done = hylla_work::settings_request::decided_column(&settings)
+        .await
+        .unwrap();
+    let mut existing = new_card("existing-done");
+    existing.column = done;
+    let existing = work.create_card(existing, &declared).await.unwrap();
+    let mut asking = new_card("decision-ahead");
+    asking.column = waiting;
+    let asking = work.create_card(asking, &declared).await.unwrap();
+    let copy = settings.scratch_copy().await.unwrap();
+    copy.db()
+        .setting_set("probe.open-order", &serde_json::json!(true))
+        .await
+        .unwrap();
+    let changes = copy.changes().await.unwrap();
+    let mut cascade = hylla_config::Cascade::new();
+    cascade.push(hylla_config::Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML).unwrap());
+    let limits = hylla_work::WorkLimits::resolve(&cascade).unwrap();
+    let question = work
+        .ask_settings(
+            &asking.id,
+            hylla_work::NewQuestion {
+                key: "decision-ahead".into(),
+                author: Author::new("orch").unwrap(),
+                title: "Approve?".into(),
+                body: "One setting.".into(),
+                refs: Vec::new(),
+                to: Vec::new(),
+                terminal: None,
+            },
+            hylla_work::AskedChange {
+                reason: None,
+                calls: Vec::new(),
+                changes: changes.clone(),
+            },
+            &limits,
+        )
+        .await
+        .unwrap();
+    let before = crate::work_board::kanban_card_now(&work, &settings, existing.id.as_str())
+        .await
+        .unwrap();
+    assert_eq!(before.free_card.unwrap().position, Some(0));
+    settings
+        .settings_request_decide(
+            question.id.as_str(),
+            hylla_settings::SettingsDecision::Approve,
+            &changes,
+        )
+        .await
+        .unwrap();
+    let pin = work.high_water().await.unwrap();
+    let board = kanban_board(&work, &settings, None).await.unwrap();
+    let expected = board
+        .free_cards
+        .iter()
+        .find(|c| c.id == existing.id.as_str())
+        .unwrap();
+    assert_eq!(
+        expected.position,
+        Some(1),
+        "the incoming decision moves ahead of this card"
+    );
+    let opened = crate::work_board::kanban_card_now(&work, &settings, existing.id.as_str())
+        .await
+        .unwrap();
+    assert_eq!(
+        opened.free_card.as_ref(),
+        Some(expected),
+        "opening must keep the board's global decision order"
+    );
+    assert_eq!(work.high_water().await.unwrap(), pin, "reads do not write");
+    let opened_asking = crate::work_board::kanban_card_now(&work, &settings, asking.id.as_str())
+        .await
+        .unwrap();
+    assert_eq!(
+        opened_asking.free_card.as_ref(),
+        board.free_cards.iter().find(|c| c.id == asking.id.as_str())
+    );
+    hylla_work::Board::new(&work, &settings)
+        .pin(&work.node(&existing.id).await.unwrap(), &evan(), true)
+        .await
+        .unwrap();
+    let pinned_board = kanban_board(&work, &settings, None).await.unwrap();
+    let pinned_open = crate::work_board::kanban_card_now(&work, &settings, existing.id.as_str())
+        .await
+        .unwrap();
+    let pinned_expected = pinned_board
+        .free_cards
+        .iter()
+        .find(|c| c.id == existing.id.as_str())
+        .unwrap();
+    assert!(pinned_expected.pinned);
+    assert_eq!(pinned_expected.position, Some(0));
+    assert_eq!(pinned_open.free_card.as_ref(), Some(pinned_expected));
+    hylla_work::settings_request::finish_decided(&work, &settings, &evan())
+        .await
+        .unwrap();
+    let settled_board = kanban_board(&work, &settings, None).await.unwrap();
+    for id in [&existing.id, &asking.id] {
+        let opened = crate::work_board::kanban_card_now(&work, &settings, id.as_str())
+            .await
+            .unwrap();
+        assert_eq!(
+            opened.free_card.as_ref(),
+            settled_board
+                .free_cards
+                .iter()
+                .find(|c| c.id == id.as_str())
+        );
+    }
 }
 
 /// The Archived lane reads page by page, newest archived first, every card

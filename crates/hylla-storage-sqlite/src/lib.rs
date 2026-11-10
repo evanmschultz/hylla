@@ -1323,6 +1323,7 @@ pub struct SqliteStorage {
     reader_high_water_queries: Arc<AtomicU64>,
     reader_payload_rows: Arc<AtomicU64>,
     reader_coverage_payload_rows: Arc<AtomicU64>,
+    reader_edge_rows: Arc<AtomicU64>,
     cas_commits: Arc<AtomicU64>,
     work_projection_schema: Arc<AtomicBool>,
     /// The CONFIGURED vector width (components per embedding), or
@@ -1386,6 +1387,7 @@ impl SqliteStorage {
             reader_high_water_queries: Arc::new(AtomicU64::new(0)),
             reader_payload_rows: Arc::new(AtomicU64::new(0)),
             reader_coverage_payload_rows: Arc::new(AtomicU64::new(0)),
+            reader_edge_rows: Arc::new(AtomicU64::new(0)),
             cas_commits: Arc::new(AtomicU64::new(0)),
             work_projection_schema: Arc::new(AtomicBool::new(false)),
             embedding_sweep_warning: Arc::new(std::sync::Mutex::new(None)),
@@ -1410,6 +1412,7 @@ impl SqliteStorage {
             reader_high_water_queries: Arc::new(AtomicU64::new(0)),
             reader_payload_rows: Arc::new(AtomicU64::new(0)),
             reader_coverage_payload_rows: Arc::new(AtomicU64::new(0)),
+            reader_edge_rows: Arc::new(AtomicU64::new(0)),
             cas_commits: Arc::new(AtomicU64::new(0)),
             work_projection_schema: Arc::new(AtomicBool::new(false)),
             embedding_sweep_warning: Arc::new(std::sync::Mutex::new(None)),
@@ -1428,6 +1431,7 @@ impl SqliteStorage {
             reader_high_water_queries: Arc::new(AtomicU64::new(0)),
             reader_payload_rows: Arc::new(AtomicU64::new(0)),
             reader_coverage_payload_rows: Arc::new(AtomicU64::new(0)),
+            reader_edge_rows: Arc::new(AtomicU64::new(0)),
             cas_commits: Arc::new(AtomicU64::new(0)),
             work_projection_schema: Arc::new(AtomicBool::new(false)),
             embedding_sweep_warning: Arc::new(std::sync::Mutex::new(None)),
@@ -1505,6 +1509,14 @@ impl SqliteStorage {
     #[must_use]
     pub fn reader_coverage_payload_row_count(&self) -> u64 {
         self.reader_coverage_payload_rows.load(Ordering::Relaxed)
+    }
+
+    /// Edge rows mapped by the edge stream, page and endpoint-set reads.
+    /// Includes buffered and page-lookahead rows. Clones share a saturating
+    /// count; independent opens do not.
+    #[must_use]
+    pub fn reader_edge_row_count(&self) -> u64 {
+        self.reader_edge_rows.load(Ordering::Relaxed)
     }
 
     /// Successful CAS transactions on this handle and its clones.
@@ -1969,6 +1981,17 @@ impl Storage for SqliteStorage {
             .map_err(StorageError::from)
     }
 
+    async fn work_cards_files_latest(
+        &self,
+        scope: &Scope,
+        cards: &[NodeId],
+        at: Snapshot,
+    ) -> Result<Vec<(NodeId, Option<Snapshot>)>, StorageError> {
+        SqliteStorage::work_cards_files_latest(self, scope, cards, at)
+            .await
+            .map_err(StorageError::from)
+    }
+
     async fn get_node_at(
         &self,
         scope: &Scope,
@@ -1976,6 +1999,17 @@ impl Storage for SqliteStorage {
         at: Snapshot,
     ) -> Result<Node, StorageError> {
         SqliteStorage::get_node_at(self, scope, id, at)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn first_opened_node_at(
+        &self,
+        scope: &Scope,
+        kind: &str,
+        at: Snapshot,
+    ) -> Result<Option<Node>, StorageError> {
+        SqliteStorage::first_opened_node_at(self, scope, kind, at)
             .await
             .map_err(StorageError::from)
     }

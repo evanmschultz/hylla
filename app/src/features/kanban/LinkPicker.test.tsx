@@ -20,7 +20,8 @@ import { type ReactElement, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Composer } from "./Composer";
 import { type Answer, desktop } from "./desktop.test-support";
-import { linksInText, nextKey } from "./LinkPicker";
+import { linksInText, nextKey, QUERY_REST_MS } from "./LinkPicker";
+import { waitForTypedList } from "./linkPicker.test-support";
 
 // The composer, the picker and Hylla's own client run for real; only the
 // desktop answers, through Tauri's own IPC mock.
@@ -254,12 +255,12 @@ describe("the [[ picker", () => {
     await waitFor(() => expect(seen.text).toBe("See [Ride along](./ref/r1)"));
   });
 
-  it("Return before a typed query's list lands links nothing from the old list, and says it is searching", async () => {
+  it("Return before a typed query's list lands links nothing from the old list, says it is waiting, and picks once the list lands", async () => {
     const cards = pageOf("card", [
       { kind: "card", id: "card-9", title: "Ride along", column: "backlog" },
     ]);
     let land = (): void => {};
-    const { box } = open({
+    const { box, d } = open({
       page: (args) =>
         (args.request as { query: string }).query === ""
           ? PAGE(args)
@@ -274,17 +275,177 @@ describe("the [[ picker", () => {
       // Long enough for a wrong pick to cross the IPC mock and the client.
       await new Promise((r) => setTimeout(r, 100));
     });
+    // The typed query is asked; its answer is held.
+    await waitFor(() =>
+      expect(
+        d
+          .calls("hylla_link_candidates")
+          .map((c) => (c.request as { query: string }).query),
+      ).toContain("ride"),
+    );
     expect(seen.text).toBe("See [[");
     expect(seen.links).toEqual([]);
     expect(screen.queryByRole("group", { name: /Lines of/ })).toBeNull();
-    expect(screen.getByRole("status").textContent).toBe("Searching…");
+    expect(screen.getByRole("status").textContent).toBe(
+      "Waiting for the list…",
+    );
     expect(screen.getByRole("listbox").getAttribute("aria-busy")).toBe("true");
     await act(async () => land());
-    await screen.findByRole("option", { name: /Ride along/ });
-    expect(screen.getByRole("status").textContent).toBe("");
-    expect(screen.getByRole("listbox").hasAttribute("aria-busy")).toBe(false);
-    fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() => expect(seen.text).toBe("See [Ride along](./ref/r1)"));
+    expect(seen.links).toEqual([
+      { key: "r1", target: { kind: "card", id: "card-9" } },
+    ]);
+  });
+
+  /** The queries the desktop was asked for, in order. */
+  function asks(d: ReturnType<typeof open>["d"]): string[] {
+    return d
+      .calls("hylla_link_candidates")
+      .map((c) => (c.request as { query: string }).query);
+  }
+
+  /** A page the test answers when it chooses. */
+  function heldPage(page: LinkCandidates): {
+    answer: () => Promise<LinkCandidates>;
+    land: () => void;
+  } {
+    let land = (): void => {};
+    return {
+      answer: () =>
+        new Promise((r) => {
+          land = () => r(page);
+        }),
+      land: () => land(),
+    };
+  }
+
+  it("Return inside the query rest asks at once, then links the typed words' row once their page lands, exactly once", async () => {
+    const ride = heldPage(
+      pageOf("card", [
+        { kind: "card", id: "card-9", title: "Ride along", column: "backlog" },
+      ]),
+    );
+    const { box, d } = open({
+      page: (args) => {
+        const q = (args.request as { query: string }).query;
+        return q === "ride" ? ride.answer() : PAGE(args);
+      },
+    });
+    const input = await openPicker(box);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      typeInQuery(input, "ride");
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(screen.getByRole("status").textContent).toBe(
+        "Waiting for the list…",
+      );
+    } finally {
+      // The rest never ran out: only the Return can have asked.
+      vi.useRealTimers();
+    }
+    await waitFor(() => expect(asks(d)).toContain("ride"));
+    expect(seen.links).toEqual([]);
+    await act(async () => ride.land());
+    await waitFor(() => expect(seen.text).toBe("See [Ride along](./ref/r1)"));
+    await act(async () => {
+      // Long enough for a second pick to cross the IPC mock and the client.
+      await new Promise((r) => setTimeout(r, 100));
+    });
+    expect(seen.links).toEqual([
+      { key: "r1", target: { kind: "card", id: "card-9" } },
+    ]);
+    expect(d.calls("hylla_kanban_card")).toHaveLength(1);
+    expect(asks(d).filter((q) => q === "ride")).toHaveLength(1);
+  });
+
+  it("a Return inside the query rest links nothing from the older words' list", async () => {
+    const older = pageOf("card", [
+      { kind: "card", id: "card-8", title: "Ribbon cut", column: "backlog" },
+    ]);
+    const typed = heldPage(
+      pageOf("card", [
+        { kind: "card", id: "card-9", title: "Ride along", column: "backlog" },
+      ]),
+    );
+    const { box, d } = open({
+      page: (args) => {
+        const q = (args.request as { query: string }).query;
+        return q === "ri"
+          ? older
+          : q === "ride x"
+            ? typed.answer()
+            : PAGE(args);
+      },
+    });
+    const input = (await openPicker(box)) as HTMLInputElement;
+    typeInQuery(input, "ri");
+    await waitForTypedList(input, "Ribbon cut");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      typeInQuery(input, "de x");
+      fireEvent.keyDown(input, { key: "Enter" });
+    } finally {
+      vi.useRealTimers();
+    }
+    await act(async () => {
+      // Long enough for a wrong pick to cross the IPC mock and the client.
+      await new Promise((r) => setTimeout(r, 100));
+    });
+    expect(seen.text).toBe("See [[");
+    expect(seen.links).toEqual([]);
+    expect(d.calls("hylla_kanban_card")).toHaveLength(0);
+    await act(async () => typed.land());
+    await waitFor(() => expect(seen.text).toBe("See [Ride along](./ref/r1)"));
+    expect(seen.links).toEqual([
+      { key: "r1", target: { kind: "card", id: "card-9" } },
+    ]);
+  });
+
+  it("words changed after a held Return drop it: the newer list picks nothing by itself", async () => {
+    const ride = heldPage(
+      pageOf("card", [
+        { kind: "card", id: "card-9", title: "Ride along", column: "backlog" },
+      ]),
+    );
+    const rider = pageOf("card", [
+      { kind: "card", id: "card-7", title: "Rider notes", column: "backlog" },
+    ]);
+    const { box, d } = open({
+      page: (args) => {
+        const q = (args.request as { query: string }).query;
+        return q === "ride"
+          ? ride.answer()
+          : q === "rider"
+            ? rider
+            : PAGE(args);
+      },
+    });
+    const input = (await openPicker(box)) as HTMLInputElement;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      typeInQuery(input, "ride");
+      fireEvent.keyDown(input, { key: "Enter" });
+      typeInQuery(input, "r");
+      await act(async () => {
+        vi.advanceTimersByTime(QUERY_REST_MS);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    await waitForTypedList(input, "Rider notes");
+    await act(async () => ride.land());
+    await act(async () => {
+      // Long enough for a wrong pick to cross the IPC mock and the client.
+      await new Promise((r) => setTimeout(r, 100));
+    });
+    expect(asks(d)).toContain("rider");
+    expect(seen.text).toBe("See [[");
+    expect(seen.links).toEqual([]);
+    expect(d.calls("hylla_kanban_card")).toHaveLength(0);
+    expect(screen.getByRole("status").textContent).toBe("");
+    // Return on the list it shows still picks from it.
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(seen.text).toBe("See [Rider notes](./ref/r1)"));
   });
 
   it("names the selected row through aria-activedescendant, an option marked selected", async () => {
@@ -304,21 +465,54 @@ describe("the [[ picker", () => {
   it("takes a typed Space into the query and asks again with it", async () => {
     const { box, d } = open();
     const input = await openPicker(box);
-    typeInQuery(input, "ride b");
+    const asks = () =>
+      d
+        .calls("hylla_link_candidates")
+        .map((c) => (c.request as { query: string }).query);
+    // The query rests after the Space, so it is asked as typed.
+    typeInQuery(input, "ride ");
+    expect((input as HTMLInputElement).value).toBe("ride ");
+    await waitFor(() => expect(asks()).toContain("ride "));
+    typeInQuery(input, "b");
     expect((input as HTMLInputElement).value).toBe("ride b");
     await waitFor(() =>
       expect(
-        d
-          .calls("hylla_link_candidates")
-          .map((c) => (c.request as { query: string }).query),
-      ).toContain("ride "),
+        last(d.calls("hylla_link_candidates"))?.request as {
+          card_id: string;
+          query: string;
+        },
+      ).toMatchObject({ card_id: "card-1", query: "ride b" }),
     );
-    expect(
-      last(d.calls("hylla_link_candidates"))?.request as {
-        card_id: string;
-        query: string;
-      },
-    ).toMatchObject({ card_id: "card-1", query: "ride b" });
+  });
+
+  it("asks once for a burst of keys, for the words it ends on, once they rest", async () => {
+    const { box, d } = open();
+    const input = await openPicker(box);
+    const asks = () =>
+      d
+        .calls("hylla_link_candidates")
+        .map((c) => (c.request as { query: string }).query);
+    const before = asks().length;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      // Five keys, faster than the rest the query waits for.
+      typeInQuery(input, "rides");
+      await act(async () => {
+        vi.advanceTimersByTime(QUERY_REST_MS - 1);
+      });
+      expect(asks()).toHaveLength(before);
+      await act(async () => {
+        vi.advanceTimersByTime(1);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    await waitFor(() => expect(asks()).toHaveLength(before + 1));
+    await act(async () => {
+      // Long enough for a late ask to cross the IPC mock and the client.
+      await new Promise((r) => setTimeout(r, QUERY_REST_MS * 2));
+    });
+    expect(asks().slice(before)).toEqual(["rides"]);
   });
 
   it("Esc keeps [[ and the query as text, focus at its end", async () => {

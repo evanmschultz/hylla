@@ -1858,6 +1858,14 @@ mod tests {
         ) -> Result<Node, StorageError> {
             self.inner.get_node_at(scope, id, at).await
         }
+        async fn first_opened_node_at(
+            &self,
+            scope: &Scope,
+            kind: &str,
+            at: Snapshot,
+        ) -> Result<Option<Node>, StorageError> {
+            self.inner.first_opened_node_at(scope, kind, at).await
+        }
         async fn get_node_pairs(
             &self,
             scope: &Scope,
@@ -1880,6 +1888,14 @@ mod tests {
             at: Snapshot,
         ) -> Result<Vec<hylla_storage::WorkCardFacts>, StorageError> {
             self.inner.work_card_facts_of(scope, cards, at).await
+        }
+        async fn work_cards_files_latest(
+            &self,
+            scope: &Scope,
+            cards: &[NodeId],
+            at: Snapshot,
+        ) -> Result<Vec<(NodeId, Option<Snapshot>)>, StorageError> {
+            self.inner.work_cards_files_latest(scope, cards, at).await
         }
         fn work_pending_request_ids(
             &self,

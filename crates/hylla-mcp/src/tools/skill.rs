@@ -2113,6 +2113,12 @@ mod tests {
     /// two scans and holds this table to it — so this decides only what each
     /// inherited default is allowed to do.
     const INHERITED_DEFAULTS: &[(&str, Inherited)] = &[
+        // The board's store id: work-graph only, never a corpus read a skill
+        // makes, so the pinned view refuses it rather than answer off-pin.
+        (
+            "first_opened_node_at",
+            Inherited::Refuses("node-identity-read-unsupported"),
+        ),
         // DOI-keyed veracity: a corpus-wide fact store keyed by DOI, carrying
         // NO artifact or branch, so the view's pin has nothing to bind it to.
         // The write could not be held inside the pin and the read could not be
@@ -2247,6 +2253,10 @@ mod tests {
         ),
         (
             "work_card_facts_of",
+            Inherited::Refuses("work-board-read-unsupported"),
+        ),
+        (
+            "work_cards_files_latest",
             Inherited::Refuses("work-board-read-unsupported"),
         ),
         (
@@ -2476,6 +2486,14 @@ mod tests {
             ),
             (
                 door(
+                    "first_opened_node_at",
+                    view.first_opened_node_at(&scope, "work.card", Snapshot::committed(9).unwrap())
+                        .await,
+                ),
+                "node-identity-read-unsupported",
+            ),
+            (
+                door(
                     "admit_work_embedding_job",
                     work_view
                         .admit_work_embedding_job(&work_artifact, &declaration)
@@ -2686,6 +2704,13 @@ mod tests {
                         band,
                     )
                     .await,
+                ),
+                "work-board-read-unsupported",
+            ),
+            (
+                door(
+                    "work_cards_files_latest",
+                    view.work_cards_files_latest(&scope, &[], band).await,
                 ),
                 "work-board-read-unsupported",
             ),

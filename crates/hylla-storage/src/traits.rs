@@ -2807,6 +2807,23 @@ pub trait Storage: Send + Sync {
         Err(StorageError::WorkBoardReadUnsupported)
     }
 
+    /// The newest opening, at one pin, of a file edge hung on each card, on an entry of
+    /// its thread or on an answer to one of its questions: one number per card, so a
+    /// poll learns what changed without mapping any edge. `None` when none hangs there.
+    /// One entry per requested card, in request order. A read receipt is not counted: it
+    /// records who read, not a change to the card.
+    ///
+    /// # Errors
+    /// Storage failure or an adapter without the work board read.
+    async fn work_cards_files_latest(
+        &self,
+        _scope: &Scope,
+        _cards: &[NodeId],
+        _at: Snapshot,
+    ) -> Result<Vec<(NodeId, Option<Snapshot>)>, StorageError> {
+        Err(StorageError::WorkBoardReadUnsupported)
+    }
+
     /// Reads one identity at a temporal pin without hydrating unrelated payloads.
     ///
     /// # Errors
@@ -2827,6 +2844,22 @@ pub trait Storage: Send + Sync {
         _scope: &Scope,
         _pairs: &[(NodeId, Snapshot)],
     ) -> Result<Vec<Result<Node, StorageError>>, StorageError> {
+        Err(StorageError::NodeIdentityReadUnsupported)
+    }
+
+    /// The committed row of `kind` opened earliest at or before `at`, closed rows
+    /// included, ties broken by id; `None` when there is none. It is the first
+    /// version of its node, and no later write can open an earlier one, so it
+    /// names what a scope held first without reading any node's history.
+    ///
+    /// # Errors
+    /// A malformed row, storage failure, or an unsupported adapter.
+    async fn first_opened_node_at(
+        &self,
+        _scope: &Scope,
+        _kind: &str,
+        _at: Snapshot,
+    ) -> Result<Option<Node>, StorageError> {
         Err(StorageError::NodeIdentityReadUnsupported)
     }
 
