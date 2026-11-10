@@ -515,7 +515,12 @@ pub async fn kanban_card_now(
     settings: &SettingsDb,
     card_id: &str,
 ) -> Result<KanbanCardRead, KanbanBoardError> {
-    let view = BoardView::read_now(work, settings).await?;
+    let Some(view) = BoardView::read_card(work, card_id, Some(settings)).await? else {
+        return Ok(KanbanCardRead {
+            card: None,
+            free_card: None,
+        });
+    };
     let mut read = card_in(&view, card_id).await?;
     let names = settings.board_names().await?;
     if let Some(card) = read.card.as_mut() {
@@ -1742,6 +1747,70 @@ pub(crate) struct BoardView {
 }
 
 impl BoardView {
+    /// A selected card keeps its rendering context without other discussions or history.
+    async fn read_card(
+        work: &WorkGraph,
+        card_id: &str,
+        settings: Option<&SettingsDb>,
+    ) -> Result<Option<Self>, KanbanBoardError> {
+        let id = crate::parse_node_id(card_id).map_err(|_| KanbanBoardError::NotACard {
+            id: card_id.to_owned(),
+        })?;
+        let at = work.high_water().await?;
+        let Some(_) = work.card_at(&id, at).await? else {
+            // Preserve the distinction between a missing card and an existing non-card.
+            return match work.node_version_at(&id, at).await {
+                Ok(_) => Err(KanbanBoardError::NotACard {
+                    id: card_id.to_owned(),
+                }),
+                Err(WorkError::Storage(StorageError::NodeNotFound { .. })) => Ok(None),
+                Err(error) => Err(error.into()),
+            };
+        };
+        let facts = work.card_facts_of_at(std::slice::from_ref(&id), at).await?;
+        let fact = facts
+            .first()
+            .ok_or_else(|| corrupt(&id, "card has no compact facts at its pin"))?;
+        let head = work.card_thread_head_at(&id, at).await?;
+        let origin = work.node_version_at(&id, fact.first_start).await?;
+        let created = BTreeMap::from([(id.clone(), origin)]);
+        let mut runs = BTreeMap::new();
+        for edge in head.edges_from(&id)? {
+            if edge.kind != WorkEdgeKind::StepOf {
+                continue;
+            }
+            let run = work.node_version_at(&edge.to, at).await?;
+            if run.node.kind != WorkNodeKind::Run {
+                return Err(corrupt(&id, "step_of does not name a run"));
+            }
+            let key = work
+                .recipient_items_head_at(vec![edge.to.clone()], at)
+                .await?
+                .key(&edge.to)?
+                .to_owned();
+            let dto = KanbanRun {
+                id: edge.to.as_str().to_owned(),
+                run_id: unescape(&edge.to, &key)?,
+                workflow: run.node.body,
+            };
+            runs.insert(edge.to, (key, dto));
+        }
+        // Other cards' pending decision moves change this card's position too.
+        // Pending identities are global; only decided requests need their payloads.
+        let ahead = match settings {
+            Some(settings) => DecisionsAhead::read(work, &head, settings).await?,
+            None => DecisionsAhead::default(),
+        };
+        let order = work.board_order_around_at(&facts, &ahead, at).await?;
+        Ok(Some(Self {
+            head,
+            runs,
+            created,
+            order,
+            ahead,
+        }))
+    }
+
     /// The board as every screen shows it: `work.db` at one write, with each
     /// decision `settings.db` already holds laid over its request
     /// ([`DecisionsAhead`]), so no read shows a decided request still asking.
@@ -1763,16 +1832,7 @@ impl BoardView {
         // Read after the view, so every card in it has its first version here.
         let created = work.first_versions(WorkNodeKind::Card).await?;
         let order = head.board_order(&created)?;
-        let mut runs = BTreeMap::new();
-        for id in head.ids_of(WorkNodeKind::Run) {
-            let key = head.key(&id)?.to_owned();
-            let run = KanbanRun {
-                id: id.as_str().to_owned(),
-                run_id: unescape(&id, &key)?,
-                workflow: head.node(&id)?.body,
-            };
-            runs.insert(id, (key, run));
-        }
+        let runs = runs_in(&head)?;
         Ok(Self {
             head,
             runs,
@@ -1786,14 +1846,131 @@ impl BoardView {
         &self,
         card: &NodeId,
     ) -> Result<Option<BoardEntry>, KanbanBoardError> {
-        let mut entry =
-            board_entry(&self.head, card, &self.runs, &self.created, &self.order).await?;
-        if let Some(entry) = entry.as_mut()
-            && !self.ahead.is_empty()
-        {
-            lay_decisions(&self.ahead, &self.order, entry)?;
+        view_entry(
+            &self.head,
+            card,
+            &self.runs,
+            &self.created,
+            &self.order,
+            &self.ahead,
+        )
+        .await
+    }
+}
+
+/// Every run `head` holds, by node id, with its escaped key.
+fn runs_in(head: &WorkHead) -> Result<BTreeMap<NodeId, (String, KanbanRun)>, KanbanBoardError> {
+    let mut runs = BTreeMap::new();
+    for id in head.ids_of(WorkNodeKind::Run) {
+        let key = head.key(&id)?.to_owned();
+        let run = KanbanRun {
+            id: id.as_str().to_owned(),
+            run_id: unescape(&id, &key)?,
+            workflow: head.node(&id)?.body,
+        };
+        runs.insert(id, (key, run));
+    }
+    Ok(runs)
+}
+
+/// Card `card` as the board shows it, with each decision ahead laid over it.
+async fn view_entry(
+    head: &WorkHead,
+    card: &NodeId,
+    runs: &BTreeMap<NodeId, (String, KanbanRun)>,
+    created: &BTreeMap<NodeId, WorkNodeVersion>,
+    order: &BoardOrder,
+    ahead: &DecisionsAhead,
+) -> Result<Option<BoardEntry>, KanbanBoardError> {
+    let mut entry = board_entry(head, card, runs, created, order).await?;
+    if let Some(entry) = entry.as_mut()
+        && !ahead.is_empty()
+    {
+        lay_decisions(ahead, order, entry)?;
+    }
+    Ok(entry)
+}
+
+/// The board at one write without any card's thread: every card's compact
+/// facts, "Your order" with each decision ahead laid over it, and every run.
+/// A reader that shows a few cards reads only their threads
+/// ([`Self::entries`]), so a board nobody changed costs no discussion text.
+pub(crate) struct BoardFacts {
+    pub(crate) at: Snapshot,
+    /// Every card at `at`, archived ones included, in id order.
+    pub(crate) facts: Vec<hylla_storage::WorkCardFacts>,
+    pub(crate) order: BoardOrder,
+    pub(crate) ahead: DecisionsAhead,
+    pub(crate) runs: BTreeMap<NodeId, (String, KanbanRun)>,
+}
+
+impl BoardFacts {
+    /// As [`BoardView::read_now`] lays decisions over the board, without
+    /// reading any thread.
+    pub(crate) async fn read_now(
+        work: &WorkGraph,
+        settings: &SettingsDb,
+    ) -> Result<Self, KanbanBoardError> {
+        let at = work.high_water().await?;
+        // An empty key prefix selects every card.
+        let facts = work.card_facts_starting_at("", at).await?;
+        // Reading the decisions asks only the pin.
+        let pin = work.recipient_items_head_at(Vec::new(), at).await?;
+        let ahead = DecisionsAhead::read(work, &pin, settings).await?;
+        let mut order = work.board_order_from_facts_at(&facts, at).await?;
+        ahead.reorder_from_facts(&facts, &mut order)?;
+        let runs = runs_in(&work.runs_head_at(at).await?)?;
+        Ok(Self {
+            at,
+            facts,
+            order,
+            ahead,
+            runs,
+        })
+    }
+
+    /// Each of `cards` as the board shows it, in the order given, reading
+    /// these cards' threads alone, together, at this read's write.
+    pub(crate) async fn entries(
+        &self,
+        work: &WorkGraph,
+        cards: &[&hylla_storage::WorkCardFacts],
+    ) -> Result<Vec<Option<BoardEntry>>, KanbanBoardError> {
+        if cards.is_empty() {
+            return Ok(Vec::new());
         }
-        Ok(entry)
+        let ids: Vec<NodeId> = cards.iter().map(|fact| fact.id.clone()).collect();
+        let mut head = work.cards_thread_head_at(&ids, self.at).await?;
+        head.prepare_card_question_words(&Sight::person(), &ids)
+            .await?;
+        let firsts: Vec<(NodeId, Snapshot)> = cards
+            .iter()
+            .map(|fact| (fact.id.clone(), fact.first_start))
+            .collect();
+        let created: BTreeMap<NodeId, WorkNodeVersion> = ids
+            .iter()
+            .cloned()
+            .zip(work.node_versions_at(&firsts).await?)
+            .collect();
+        let mut entries = Vec::with_capacity(ids.len());
+        for id in &ids {
+            entries
+                .push(view_entry(&head, id, &self.runs, &created, &self.order, &self.ahead).await?);
+        }
+        Ok(entries)
+    }
+
+    /// Which `work.db` this is: the first version id of the earliest card it
+    /// ever held, deleted or not. Deleting a card must not make every reader
+    /// reload the whole board, so the earliest card still on the board will
+    /// not do. Another store (a new data dir) has another. Empty while no card
+    /// was ever made.
+    pub(crate) async fn store_id(&self, work: &WorkGraph) -> Result<String, KanbanBoardError> {
+        Ok(work
+            .first_card_at(self.at)
+            .await?
+            .map(|first| first.node.uuid.to_string())
+            .unwrap_or_default())
     }
 }
 
@@ -1992,7 +2169,13 @@ pub async fn kanban_card(
     crate::parse_node_id(card_id).map_err(|_| KanbanBoardError::NotACard {
         id: card_id.to_owned(),
     })?;
-    card_in(&BoardView::read(work).await?, card_id).await
+    match BoardView::read_card(work, card_id, None).await? {
+        Some(view) => card_in(&view, card_id).await,
+        None => Ok(KanbanCardRead {
+            card: None,
+            free_card: None,
+        }),
+    }
 }
 
 /// Card `card_id` as `view` shows it, as [`kanban_card`] says.

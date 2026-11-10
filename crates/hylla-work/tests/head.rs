@@ -61,6 +61,283 @@ fn card(key: &str) -> NewCard {
 }
 
 #[tokio::test]
+async fn node_version_at_keeps_identity_and_history_at_each_pin_after_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = open(&dir).await;
+    let before_creation = work.high_water().await.unwrap();
+    let original = work
+        .create_card(card("pinned-identity"), &columns())
+        .await
+        .unwrap();
+    let created_at = work.high_water().await.unwrap();
+    let revised = work
+        .revise(&original, who("editor"), "Revised body")
+        .await
+        .unwrap();
+    let revised_at = work.high_water().await.unwrap();
+    let other = work
+        .create_card(card("other-identity"), &columns())
+        .await
+        .unwrap();
+    let other_at = work.high_water().await.unwrap();
+    work.delete_card(&revised).await.unwrap();
+    let deleted_at = work.high_water().await.unwrap();
+    drop(work);
+
+    let work = open(&dir).await;
+    for (pin, expected, start, end) in [
+        (created_at, &original, created_at, Some(revised_at)),
+        (revised_at, &revised, revised_at, Some(deleted_at)),
+        (other_at, &revised, revised_at, Some(deleted_at)),
+    ] {
+        let version = work.node_version_at(&original.id, pin).await.unwrap();
+        assert_eq!(&version.node, expected, "identity and payload at {pin:?}");
+        assert_eq!(version.window.version_start, start);
+        assert_eq!(version.window.version_end, end);
+    }
+    let other_version = work.node_version_at(&other.id, deleted_at).await.unwrap();
+    assert_eq!(other_version.node, other);
+    assert_eq!(other_version.window.version_start, other_at);
+    assert_eq!(other_version.window.version_end, None);
+    let never = work.id_for(WorkNodeKind::Card, "never-pinned").unwrap();
+    for (id, pin) in [
+        (&original.id, before_creation),
+        (&original.id, deleted_at),
+        (&never, created_at),
+    ] {
+        let result = work.node_version_at(id, pin).await;
+        assert!(
+            matches!(&result, Err(WorkError::Storage(StorageError::NodeNotFound { id: actual, .. })) if actual == id),
+            "missing identity must fail at {pin:?}: {result:?}"
+        );
+    }
+}
+
+/// The earliest card first version the whole-history read holds, ties by id.
+async fn earliest_of_all(work: &WorkGraph) -> hylla_work::WorkNodeVersion {
+    work.first_versions(WorkNodeKind::Card)
+        .await
+        .unwrap()
+        .into_values()
+        .min_by(|a, b| {
+            (a.window.version_start, a.node.id.as_str())
+                .cmp(&(b.window.version_start, b.node.id.as_str()))
+        })
+        .expect("a card was made")
+}
+
+/// The board sync names its store by the first card ever made, and every reader
+/// reloads the whole board when that name moves. The one-row read must name what
+/// the whole-history read names, and keep naming it once that card is edited
+/// and deleted. Keys sort against creation order, so an id order would differ.
+#[tokio::test]
+async fn first_card_at_is_the_earliest_first_version_even_once_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = open(&dir).await;
+    let empty = work.high_water().await.unwrap();
+    assert!(work.first_card_at(empty).await.unwrap().is_none());
+
+    let oldest = work
+        .create_card(card("zz-made-first"), &columns())
+        .await
+        .unwrap();
+    let oldest_at = work.high_water().await.unwrap();
+    work.create_card(card("aa-made-second"), &columns())
+        .await
+        .unwrap();
+    let revised = work
+        .revise(&oldest, who("editor"), "Revised body")
+        .await
+        .unwrap();
+    let live = work.high_water().await.unwrap();
+    let read = work.first_card_at(live).await.unwrap().expect("first card");
+    assert_eq!(
+        read,
+        earliest_of_all(&work).await,
+        "matches the history read"
+    );
+    assert_eq!(
+        read.node.uuid, oldest.uuid,
+        "the oldest card's first version"
+    );
+    assert_eq!(read.window.version_start, oldest_at);
+
+    work.delete_card(&revised).await.unwrap();
+    let deleted = work.high_water().await.unwrap();
+    let read = work
+        .first_card_at(deleted)
+        .await
+        .unwrap()
+        .expect("first card");
+    assert_eq!(read, earliest_of_all(&work).await, "matches after delete");
+    assert_eq!(read.node.uuid, oldest.uuid, "deleting it does not move it");
+    assert_eq!(read.window.version_start, oldest_at);
+}
+
+/// The board sync's change check reads `cards_touched_at` for every card, and the
+/// card it sends carries `card_touched` from its thread: if the two ever differ, a
+/// reader's digest misses or a change never travels. Files and receipts on the
+/// card, on an entry and on an answer each move it; a deleted card leaves it.
+#[tokio::test]
+async fn cards_touched_matches_each_cards_thread_at_every_pin() {
+    use hylla_work::{AttachPolicy, AttachmentFile, ReceiptStage};
+
+    let dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let shot = outside.path().join("shot.png");
+    std::fs::write(&shot, b"\x89PNG\r\n\x1a\ntouched-payload").unwrap();
+    let file = || {
+        AttachmentFile::probe(
+            &shot,
+            None,
+            &AttachPolicy::new(std::num::NonZeroU64::new(1024 * 1024).unwrap()),
+        )
+        .unwrap()
+    };
+    let work = open(&dir).await;
+    let mut pins = Vec::new();
+    let commented = work
+        .create_card(card("touched-comment"), &columns())
+        .await
+        .unwrap();
+    let asked = work
+        .create_card(card("touched-question"), &columns())
+        .await
+        .unwrap();
+    let plain = work
+        .create_card(card("touched-plain"), &columns())
+        .await
+        .unwrap();
+    let gone = work
+        .create_card(card("touched-gone"), &columns())
+        .await
+        .unwrap();
+    pins.push(work.high_water().await.unwrap());
+    let comment = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: "touched-comment-1".into(),
+                author: who("writer"),
+                body: "a comment".into(),
+                to: vec!["reader".into()],
+            },
+            &[(WorkEdgeKind::On, commented.id.clone())],
+        )
+        .await
+        .unwrap();
+    let question = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Question,
+                key: "touched-question-1".into(),
+                author: who("writer"),
+                body: "a question".into(),
+                to: vec!["reader".into()],
+            },
+            &[(WorkEdgeKind::On, asked.id.clone())],
+        )
+        .await
+        .unwrap();
+    pins.push(work.high_water().await.unwrap());
+    let answer = work
+        .answer(&question, who("reader"), "an answer")
+        .await
+        .unwrap();
+    pins.push(work.high_water().await.unwrap());
+    // Each satellite lands after the thread's last entry, so only it can move the seq.
+    work.record_receipt(&comment.id, &who("reader"), ReceiptStage::Received)
+        .await
+        .unwrap();
+    pins.push(work.high_water().await.unwrap());
+    work.record_receipt(&answer.id, &who("writer"), ReceiptStage::Delivered)
+        .await
+        .unwrap();
+    pins.push(work.high_water().await.unwrap());
+    work.attach(&comment.id, who("writer"), file())
+        .await
+        .unwrap();
+    pins.push(work.high_water().await.unwrap());
+    work.attach(&answer.id, who("reader"), file())
+        .await
+        .unwrap();
+    pins.push(work.high_water().await.unwrap());
+    work.attach(&plain.id, who("writer"), file()).await.unwrap();
+    pins.push(work.high_water().await.unwrap());
+    work.revise(&plain, who("editor"), "edited").await.unwrap();
+    let archived = work
+        .archive_card(&work.node(&asked.id).await.unwrap(), who("orch"))
+        .await
+        .unwrap();
+    assert!(archived.archived);
+    work.delete_card(&gone).await.unwrap();
+    pins.push(work.high_water().await.unwrap());
+
+    let mut moved_by_satellite = 0;
+    for pin in pins {
+        let facts = every_card(&work, pin).await.unwrap();
+        let touched = work.cards_touched_at(&facts, pin).await.unwrap();
+        let head = work.head_at(pin).await.unwrap();
+        let mut cards = head.ids_of(WorkNodeKind::Card);
+        cards.sort();
+        assert_eq!(
+            touched.keys().cloned().collect::<Vec<_>>(),
+            cards,
+            "every card at {pin:?} and no other"
+        );
+        for id in cards {
+            let expected = head.card_touched(&id).unwrap();
+            assert_eq!(touched[&id], expected, "{id} at {pin:?}");
+            if expected > head.thread_latest(&id).unwrap() {
+                moved_by_satellite += 1;
+            }
+        }
+    }
+    // Positive control: the satellites really did move seqs past the facts' own.
+    assert!(moved_by_satellite >= 4, "{moved_by_satellite}");
+}
+
+#[tokio::test]
+async fn cards_thread_head_holds_each_named_thread_and_no_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = open(&dir).await;
+    let mut cards = Vec::new();
+    for key in ["batched-a", "batched-b", "batched-other"] {
+        let made = work.create_card(card(key), &columns()).await.unwrap();
+        work.create(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: format!("{key}-comment"),
+                author: who("writer"),
+                body: "thread text".into(),
+                to: Vec::new(),
+            },
+            &[(WorkEdgeKind::On, made.id.clone())],
+        )
+        .await
+        .unwrap();
+        cards.push(made.id);
+    }
+    let at = work.high_water().await.unwrap();
+    let batched = work.cards_thread_head_at(&cards[..2], at).await.unwrap();
+    for id in &cards[..2] {
+        let alone = work.card_thread_head_at(id, at).await.unwrap();
+        assert_eq!(
+            batched.sources_into(id, WorkEdgeKind::On),
+            alone.sources_into(id, WorkEdgeKind::On)
+        );
+        assert_eq!(
+            batched.card_touched(id).unwrap(),
+            alone.card_touched(id).unwrap()
+        );
+    }
+    assert!(
+        batched.sources_into(&cards[2], WorkEdgeKind::On).is_empty(),
+        "an unnamed card's discussion is never read"
+    );
+}
+
+#[tokio::test]
 async fn selected_card_keeps_reveal_provenance_outside_delivery_candidates() {
     use hylla_work::{Board, BoardChange, ReceiptStage};
     let dir = tempfile::tempdir().expect("tempdir");
