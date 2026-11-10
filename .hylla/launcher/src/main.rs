@@ -3,17 +3,24 @@
 
 use std::io::{BufRead, Write as _};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use camino::Utf8PathBuf;
 use clap::{Parser, Subcommand};
 use hylla_agent_launch::constitution::{self, has_role_part, role_skills};
+use hylla_agent_launch::dispatch::{self, Action, Board, BoardSpec, RECIPIENT, home_of};
+use hylla_agent_launch::home::read_mcp_config;
+use hylla_agent_launch::session::{
+    self, DEFAULT_SPAWN_WAIT_SECS, Terminal, check_not_live, record_pid,
+};
 use hylla_agent_launch::worktrunk::{self, DEFAULT_WT};
 use hylla_agent_launch::{
     DEFAULT_BOARD_SERVER, DEFAULT_BOARD_TIMEOUT_SECS, DEFAULT_BUILD_CLAIM,
-    DEFAULT_COMPACTION_ALARM, DEFAULT_COMPACTION_WARN, DEFAULT_PROGRAM, Environment, Level, Mode,
-    NewAgent, Place, TARGET_DIR_VAR, claim_build_dir, compacted, defaults, new_agent,
-    override_start, prepare, set_profile, show, start_worktrees, worktree_add, worktree_drop,
+    DEFAULT_COMPACTION_ALARM, DEFAULT_COMPACTION_WARN, DEFAULT_PROGRAM, Environment, Launch, Level,
+    Mode, NewAgent, Place, TARGET_DIR_VAR, claim_build_dir, compacted, defaults, new_agent,
+    override_start, prepare, set_profile, show, start_worktrees, with_card, worktree_add,
+    worktree_drop,
 };
 
 #[derive(Parser)]
@@ -114,6 +121,48 @@ struct StartOpts {
     build: BuildDir,
 }
 
+/// Where a spawned session runs, and how long the spawn waits for it.
+#[derive(clap::Args)]
+struct SpawnOpts {
+    /// A program run with the spawn script's path as its one argument, which must run it
+    /// detached. Default: a new macOS Terminal window or tab, opened in the background
+    /// (`open -g -a Terminal <script>`).
+    #[arg(long)]
+    terminal: Option<String>,
+    /// How long to wait for the session to record its pid and become claude, in seconds.
+    #[arg(long, default_value_t = DEFAULT_SPAWN_WAIT_SECS)]
+    spawn_wait_secs: u64,
+}
+
+impl SpawnOpts {
+    fn terminal(&self) -> Terminal {
+        match &self.terminal {
+            Some(program) => Terminal::Program(program.clone()),
+            None => Terminal::MacTerminal,
+        }
+    }
+}
+
+/// How dispatch reaches the board.
+#[derive(clap::Args)]
+struct BoardOpts {
+    /// The checkout holding .hylla/launcher/mcp.json. Default: the repo this is run in.
+    #[arg(long)]
+    source: Option<PathBuf>,
+    /// Declares the board server and its data root. Default: .hylla/launcher/mcp.json in the
+    /// source.
+    #[arg(long)]
+    mcp_config: Option<PathBuf>,
+    /// The hylla binary that mints and serves the gated board. Default: ~/.cargo/bin/hylla.
+    #[arg(long)]
+    hylla: Option<PathBuf>,
+    #[arg(long, default_value = DEFAULT_BOARD_SERVER)]
+    board_server: String,
+    /// How long each board call may take, in seconds.
+    #[arg(long, default_value_t = DEFAULT_BOARD_TIMEOUT_SECS)]
+    board_timeout_secs: u64,
+}
+
 // Parsed once per run, so the size of its largest variant costs nothing worth boxing for.
 #[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
@@ -135,8 +184,39 @@ enum Command {
         worktrees: Vec<PathBuf>,
         #[arg(long)]
         resume: bool,
+        /// Open the fresh session with `Work card <key>: call hylla_board_next`.
+        #[arg(long, conflicts_with = "resume")]
+        card: Option<String>,
         #[command(flatten)]
         start: StartOpts,
+    },
+    /// Start a fresh session as `start` would, but in a terminal of its own, and record its pid.
+    /// Refused while the agent has a live session.
+    Spawn {
+        name: String,
+        /// A worktree `wt list` shows, added to the record before starting; repeat for more.
+        #[arg(long = "worktree")]
+        worktrees: Vec<PathBuf>,
+        /// Open the session with `Work card <key>: call hylla_board_next`.
+        #[arg(long)]
+        card: Option<String>,
+        #[command(flatten)]
+        start: StartOpts,
+        #[command(flatten)]
+        spawn: SpawnOpts,
+    },
+    /// Spawn each agent the board's queue waits on, on its card; comment to orch on each card
+    /// whose agent cannot be started, naming what is missing.
+    Dispatch {
+        /// Print the plan, and spawn and write nothing.
+        #[arg(long)]
+        dry_run: bool,
+        #[command(flatten)]
+        board: BoardOpts,
+        #[command(flatten)]
+        start: StartOpts,
+        #[command(flatten)]
+        spawn: SpawnOpts,
     },
     /// Start a fresh session with the restart prompt, and reset the compaction count.
     Restart {
@@ -163,6 +243,9 @@ enum Command {
         resume: bool,
         #[arg(long)]
         restart: bool,
+        /// Show the fresh argv that `start --card` would run.
+        #[arg(long, conflicts_with_all = ["resume", "restart"])]
+        card: Option<String>,
         #[arg(long, default_value = DEFAULT_PROGRAM)]
         claude: String,
     },
@@ -281,23 +364,178 @@ fn make(
 
 /// Starts `name` in its worktrees, `add` among them; refuses unless every one is a worktree
 /// `wt list` shows. Returns only when the start failed.
+#[allow(clippy::too_many_arguments)]
 fn start(
     place: &Place,
     env: &Environment,
     name: &str,
     mode: Mode,
     add: &[PathBuf],
+    card: Option<&str>,
     opts: &StartOpts,
     exe: &Path,
 ) -> Result<()> {
+    let launch = launch(place, env, name, mode, add, card, opts, exe)?;
+    // The exec keeps this process's id, so it is the session's.
+    record_pid(place, name, std::process::id())?;
+    Err(hylla_agent_launch::launch::exec(&launch).into())
+}
+
+/// Everything a start runs before the hand-over: refuses an agent with a live session, checks
+/// the worktrees, then prepares the argv with this start's changes and the card's prompt.
+#[allow(clippy::too_many_arguments)]
+fn launch(
+    place: &Place,
+    env: &Environment,
+    name: &str,
+    mode: Mode,
+    add: &[PathBuf],
+    card: Option<&str>,
+    opts: &StartOpts,
+    exe: &Path,
+) -> Result<Launch> {
+    check_not_live(place, name)?;
     start_worktrees(place, name, add, &opts.wt)?;
     if let Some(profile) = &opts.profile {
         set_profile(place, env, name, Some(profile))?;
     }
+    if let Some(key) = card {
+        // Refused before the mint, so a bad key leaves nothing behind.
+        with_card(&mut Vec::new(), key)?;
+    }
     let mut launch = prepare(place, env, name, mode, add, &opts.claude, exe)?;
     override_start(&mut launch, opts.model.as_deref(), &opts.args)?;
+    if let Some(key) = card {
+        with_card(&mut launch.argv, key)?;
+    }
     opts.build.apply(&mut launch)?;
-    Err(hylla_agent_launch::launch::exec(&launch).into())
+    Ok(launch)
+}
+
+/// Starts a fresh session of `name` in its own terminal and returns the pid it recorded.
+#[allow(clippy::too_many_arguments)]
+fn spawn(
+    place: &Place,
+    env: &Environment,
+    name: &str,
+    add: &[PathBuf],
+    card: Option<&str>,
+    opts: &StartOpts,
+    spawn: &SpawnOpts,
+    exe: &Path,
+) -> Result<u32> {
+    let launch = launch(place, env, name, Mode::Start, add, card, opts, exe)?;
+    Ok(session::spawn(
+        place,
+        name,
+        &launch,
+        &spawn.terminal(),
+        Duration::from_secs(spawn.spawn_wait_secs),
+    )?)
+}
+
+/// The hylla program `--hylla` names, else the stable CLI.
+fn hylla_program(given: Option<&PathBuf>) -> Result<PathBuf> {
+    match given {
+        Some(path) => Ok(path.clone()),
+        None => Ok(dirs::home_dir()
+            .context("no home folder is known; pass --hylla")?
+            .join(".cargo")
+            .join("bin")
+            .join("hylla")),
+    }
+}
+
+/// Reads the board's queue once and acts on every duty it owes a session: a spawn, a skip with
+/// its reason, or a comment to orch naming what is missing. Fails at the end when any spawn or
+/// comment failed.
+fn dispatch(
+    place: &Place,
+    env: &Environment,
+    dry_run: bool,
+    board: &BoardOpts,
+    start: &StartOpts,
+    spawn_opts: &SpawnOpts,
+    exe: &Path,
+) -> Result<()> {
+    let mcp_config = match &board.mcp_config {
+        Some(path) => path.clone(),
+        None => {
+            let source = match &board.source {
+                Some(source) => source.clone(),
+                None => {
+                    defaults::find_source(&std::env::current_dir().context("reading this folder")?)?
+                }
+            };
+            defaults::mcp_config(&source)
+        }
+    };
+    let data_dir = read_mcp_config(&mcp_config, &board.board_server)?;
+    let hylla = Utf8PathBuf::from_path_buf(hylla_program(board.hylla.as_ref())?)
+        .map_err(|p| anyhow::anyhow!("{} is not UTF-8", p.display()))?;
+    let root = place.project_dir()?;
+    std::fs::create_dir_all(&root).with_context(|| format!("making {root}"))?;
+    let mut session = Board::open(&BoardSpec {
+        hylla: &hylla,
+        data_dir: data_dir.as_deref(),
+        server_name: &board.board_server,
+        cwd: root.as_std_path(),
+        timeout_secs: board.board_timeout_secs,
+    })?;
+    let (holes, queue) = session.read()?;
+    let owed = dispatch::owed(&holes, &queue)?;
+    let steps = dispatch::plan(&owed, root.as_std_path(), |who| home_of(place, who));
+    if steps.is_empty() {
+        println!("nothing owed: no duty reads gone or not_started");
+    }
+    // Each returns how many of its writes failed.
+    let post = |session: &mut Board, card: &str, body: &str| -> usize {
+        if dry_run {
+            println!("would comment on {card} to {RECIPIENT}: {body}");
+            return 0;
+        }
+        match session.comment(card, body) {
+            Ok(()) => {
+                println!("commented on {card} to {RECIPIENT}: {body}");
+                0
+            }
+            Err(e) => {
+                eprintln!("hylla-agent: the comment on {card} FAILED: {e}; it said: {body}");
+                1
+            }
+        }
+    };
+    let mut failed = 0usize;
+    for step in &steps {
+        let card = step.owed.card.as_str();
+        let who = step.owed.assignee.as_deref().unwrap_or("no assignee");
+        match &step.action {
+            Action::Skip { why } => println!("skip {card} ({who}): {why}"),
+            Action::Comment { body } => failed += post(&mut session, card, body),
+            Action::Spawn { agent } if dry_run => println!("would spawn {agent} on {card}"),
+            Action::Spawn { agent } => {
+                match spawn(place, env, agent, &[], Some(card), start, spawn_opts, exe) {
+                    Ok(pid) => println!("spawned {agent} on {card} (pid {pid})"),
+                    Err(e) => {
+                        eprintln!("hylla-agent: spawning {agent} on {card} FAILED: {e:#}");
+                        failed += 1 + post(
+                            &mut session,
+                            card,
+                            &format!(
+                                "hylla-agent dispatch tried to start {agent} on this card and \
+                                 failed: {e:#}. Nothing was retried."
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    session.close()?;
+    if failed > 0 {
+        bail!("{failed} dispatch step(s) failed; each is named above");
+    }
+    Ok(())
 }
 
 /// One line typed in answer to `prompt`, trimmed. The end of input refuses: a menu with nobody
@@ -504,6 +742,7 @@ fn pick(place: &Place, env: &Environment, opts: &StartOpts, exe: &Path) -> Resul
         &name,
         mode,
         &[worktree.into_std_path_buf()],
+        None,
         &this,
         exe,
     )
@@ -544,13 +783,59 @@ fn main() -> Result<()> {
             name,
             worktrees,
             resume,
+            card,
             start: opts,
         } => {
             let mode = if resume { Mode::Resume } else { Mode::Start };
-            return start(&place, &env(), &name, mode, &worktrees, &opts, &exe()?);
+            return start(
+                &place,
+                &env(),
+                &name,
+                mode,
+                &worktrees,
+                card.as_deref(),
+                &opts,
+                &exe()?,
+            );
+        }
+        Command::Spawn {
+            name,
+            worktrees,
+            card,
+            start: opts,
+            spawn: spawn_opts,
+        } => {
+            let pid = spawn(
+                &place,
+                &env(),
+                &name,
+                &worktrees,
+                card.as_deref(),
+                &opts,
+                &spawn_opts,
+                &exe()?,
+            )?;
+            println!("hylla-agent: spawned {name} (pid {pid})");
+        }
+        Command::Dispatch {
+            dry_run,
+            board,
+            start: opts,
+            spawn: spawn_opts,
+        } => {
+            return dispatch(&place, &env(), dry_run, &board, &opts, &spawn_opts, &exe()?);
         }
         Command::Restart { name, start: opts } => {
-            return start(&place, &env(), &name, Mode::Restart, &[], &opts, &exe()?);
+            return start(
+                &place,
+                &env(),
+                &name,
+                Mode::Restart,
+                &[],
+                None,
+                &opts,
+                &exe()?,
+            );
         }
         Command::Pick { start: opts } => return pick(&place, &env(), &opts, &exe()?),
         Command::Worktree { action } => match action {
@@ -593,6 +878,7 @@ fn main() -> Result<()> {
             name,
             resume,
             restart,
+            card,
             claude,
         } => {
             let mode = match (resume, restart) {
@@ -600,7 +886,10 @@ fn main() -> Result<()> {
                 (_, true) => Mode::Restart,
                 _ => Mode::Start,
             };
-            let (record, argv) = show(&place, &name, mode, &claude)?;
+            let (record, mut argv) = show(&place, &name, mode, &claude)?;
+            if let Some(key) = &card {
+                with_card(&mut argv, key)?;
+            }
             println!(
                 "{}",
                 serde_json::to_string_pretty(&serde_json::json!({"record": record, "argv": argv}))?

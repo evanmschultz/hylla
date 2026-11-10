@@ -217,6 +217,34 @@ pub fn override_start(
     Ok(())
 }
 
+/// The first message of a fresh session started on a card: the agent reads its work from the
+/// board's queue, not from this prompt.
+pub fn card_prompt(key: &str) -> String {
+    format!("Work card {key}: call hylla_board_next")
+}
+
+/// Ends a fresh start's argv with `--` and [`card_prompt`]. Refuses a key that is empty or holds
+/// whitespace or a control character, and an argv that already resumes or carries a prompt: a
+/// card is given only to a fresh session.
+pub fn with_card(argv: &mut Vec<String>, key: &str) -> Result<(), LaunchError> {
+    if key.is_empty()
+        || key.starts_with('-')
+        || key.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(LaunchError::BadCardKey {
+            key: key.to_owned(),
+        });
+    }
+    if argv.iter().any(|a| a == "--continue" || a == "--") {
+        return Err(LaunchError::CardNeedsFreshStart {
+            key: key.to_owned(),
+        });
+    }
+    argv.push("--".to_owned());
+    argv.push(card_prompt(key));
+    Ok(())
+}
+
 /// Replaces this process with the agent, in its home, with this process's environment plus the
 /// launch's own variables, so the agent's keys reach it as they reach this process. Returns only
 /// when the hand-over failed.

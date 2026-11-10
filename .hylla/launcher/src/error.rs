@@ -311,6 +311,54 @@ pub enum LaunchError {
         "{program} claim printed {stdout:?}, not one line CARGO_TARGET_DIR=<absolute path>; the start is refused"
     )]
     BuildClaimOutput { program: String, stdout: String },
+    #[error(
+        "the card key {key:?} is empty, starts with '-', or holds whitespace or a control \
+         character"
+    )]
+    BadCardKey { key: String },
+    #[error(
+        "--card {key} needs a fresh session; a resumed or restarted one already has its first \
+         message"
+    )]
+    CardNeedsFreshStart { key: String },
+    #[error(
+        "{name} already has a live session (pid {pid}); a second one would take its board name \
+         and its run dir. Stop it first, or work it where it runs"
+    )]
+    LiveSession { name: String, pid: u32 },
+    #[error("checking pid {pid} with ps: {why}")]
+    Ps { pid: u32, why: String },
+    #[error("running {program} to open the session's terminal: {source}")]
+    TerminalSpawn {
+        program: String,
+        source: std::io::Error,
+    },
+    #[error("{program} could not open the session's terminal (exit {code:?}): {stderr}")]
+    TerminalFailed {
+        program: String,
+        code: Option<i32>,
+        stderr: String,
+    },
+    #[error(
+        "{name}'s spawned session wrote no pid to {path} within {secs} s; it may still start, \
+         unrecorded. Check the terminal before spawning it again"
+    )]
+    SpawnNoPid {
+        name: String,
+        path: PathBuf,
+        secs: u64,
+    },
+    #[error("{path} holds {text:?}, not a process id")]
+    BadPid { path: PathBuf, text: String },
+    #[error(
+        "{name}'s spawned session (pid {pid}) exited before it became claude; read its terminal"
+    )]
+    SpawnExited { name: String, pid: u32 },
+    #[error(
+        "{name}'s spawned session (pid {pid}) did not become claude within {secs} s; nothing was \
+         recorded"
+    )]
+    SpawnNoSession { name: String, pid: u32, secs: u64 },
 }
 
 /// Every way one board post fails. None of them stops the agent: the hook records it and goes on.
