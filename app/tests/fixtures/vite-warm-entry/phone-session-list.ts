@@ -18,6 +18,10 @@ export async function phoneSessionListControl(): Promise<void> {
     configFile: path.resolve(import.meta.dirname, "../../../vite.config.ts"),
     root: path.resolve(import.meta.dirname, "../../.."),
     mode: "mobile",
+    // Vite's dependency cache is keyed on plugin names, so this probe's
+    // plugin would re-bundle every dependency here, and again in the next
+    // phone server, if they shared a cache.
+    cacheDir: "node_modules/.vite-probe-phone",
     server: { host: "127.0.0.1", port, strictPort: true, open: false },
     plugins: [
       {
