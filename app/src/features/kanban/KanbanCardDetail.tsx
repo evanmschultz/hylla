@@ -3837,6 +3837,7 @@ export function KanbanCardDetail({
   }, [card?.id, recipientsVersion]);
   const titleId = useId();
   const titleTypingField = useRef<HTMLElement | null>(null);
+  const titlePressHidden = useRef<boolean | null>(null);
   const detailsId = useId();
   const writesOffId = useId();
   // Keyed by card: a message belongs to the card it was sent from.
@@ -4543,12 +4544,15 @@ export function KanbanCardDetail({
             active instanceof HTMLElement && active.matches(FIELD)
               ? active
               : null;
-          // The header's focus guard must not cancel native text selection.
-          e.stopPropagation();
+          // The press moves focus off the box, which opens a header folded
+          // for typing before the click lands; the click acts on what was seen.
+          titlePressHidden.current = head.hidden;
         }}
         onClick={(e) => {
           const field = titleTypingField.current;
           titleTypingField.current = null;
+          const wasHidden = titlePressHidden.current ?? head.hidden;
+          titlePressHidden.current = null;
           if (e.detail > 0) {
             const selection = e.currentTarget.ownerDocument.getSelection();
             if (
@@ -4561,7 +4565,7 @@ export function KanbanCardDetail({
             // Only a plain press returns to typing; a selection stays selected.
             if (field?.isConnected) field.focus({ preventScroll: true });
           }
-          if (head.hidden) head.show();
+          if (wasHidden) head.show();
           else head.hide();
         }}
         className={`block min-h-11 w-full cursor-pointer select-text rounded-md py-2 text-left outline-none focus-visible:outline-2 focus-visible:outline-ring ${
@@ -4722,11 +4726,14 @@ export function KanbanCardDetail({
           onMouseDown={(e) => {
             // WebKit's press after a tap on the header would move focus to the
             // panel, which takes focus itself, and put the keyboard away. The
-            // header is where the keyboard stays up (DL-495 item 6).
+            // header is where the keyboard stays up (DL-495 item 6). The
+            // title is left out: its press must keep native text selection,
+            // and it hands focus back to the box itself.
             if (
               isPhoneBuild() &&
               e.target instanceof Element &&
               e.target.closest('[data-slot="card-header"]') !== null &&
+              e.target.closest("[data-card-head-toggle]") === null &&
               typingIn(e.currentTarget) !== null
             )
               e.preventDefault();

@@ -20,6 +20,9 @@ it.skipIf(!DRIVER && !SHOTS)(
     mkdirSync(SHOTS, { recursive: true });
     const wd = await WebDriver.open(DRIVER);
     let failed = false;
+    // A cleanup failure fails the test only when nothing failed before it; it
+    // is thrown after the cleanup, so it never hides the first failure.
+    let cleanupFailure: unknown;
     const evidence: Record<string, unknown> = {
       data: FIXTURE_LABEL,
     };
@@ -573,7 +576,6 @@ it.skipIf(!DRIVER && !SHOTS)(
       }
       throw error;
     } finally {
-      let focusCleanupError: unknown;
       try {
         await wd.run(
           `const probe = window[arguments[0]];
@@ -584,7 +586,7 @@ it.skipIf(!DRIVER && !SHOTS)(
       } catch (cleanupError) {
         evidence.focusProbeCleanupError = errorDetails(cleanupError);
         if (!failed) {
-          focusCleanupError = cleanupError;
+          cleanupFailure = cleanupError;
           failed = true;
           evidence.firstFailure = errorDetails(cleanupError);
         }
@@ -595,27 +597,31 @@ it.skipIf(!DRIVER && !SHOTS)(
       } catch (closeError) {
         evidence.cleanupError = errorDetails(closeError);
         if (!failed) {
+          cleanupFailure = closeError;
           failed = true;
           evidence.firstFailure = errorDetails(closeError);
-          throw closeError;
+        } else {
+          console.error(
+            "session cleanup failed after the first failure",
+            closeError,
+          );
         }
-        console.error(
-          "session cleanup failed after the first failure",
-          closeError,
-        );
-      } finally {
-        try {
-          save();
-        } catch (writeError) {
-          if (!failed) throw writeError;
+      }
+      try {
+        save();
+      } catch (writeError) {
+        if (!failed) {
+          cleanupFailure = writeError;
+          failed = true;
+        } else {
           console.error(
             "evidence write failed after the first failure",
             writeError,
           );
         }
       }
-      if (focusCleanupError) throw focusCleanupError;
     }
+    if (failed && cleanupFailure !== undefined) throw cleanupFailure;
   },
   180_000,
 );

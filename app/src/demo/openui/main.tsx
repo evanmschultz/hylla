@@ -49,7 +49,6 @@ for (const [name, value] of Object.entries(
 )) {
   root.style.setProperty(name, value);
 }
-root.style.setProperty("--app-zoom", "1");
 
 const [{ default: ReactDOM }, { OpenUiDemo, SAFE }, { seedHelper }] =
   await Promise.all([
