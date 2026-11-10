@@ -115,7 +115,8 @@ pub use board_control::{
     BoardTags, ESCALATION_ENTRY_LABEL, SubCards, shown_column,
 };
 pub use board_delivery::{
-    BOARD_DELIVERY_KEY, BoardDeliverySettings, BoardDeliveryState, shipped_board_delivery,
+    BOARD_DELIVERY_KEY, BoardDeliverySettings, BoardDeliveryState, BoardDeliveryToken,
+    shipped_board_delivery,
 };
 pub use board_names::{
     BOARD_ALIASES_KEY, BOARD_AUTHOR_KEY_PREFIX, BOARD_IDENTITY_KEY_PREFIX, BoardAliases,
