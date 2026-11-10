@@ -501,7 +501,10 @@ describe("AddFiles", () => {
       await waitFor(() =>
         expect(place.choices).toEqual(["/work/hylla/.hylla/attachments"]),
       );
-      expect(screen.queryByTestId("attachment-folder-picker")).toBeNull();
+      // The choice is recorded before the picker hears back and closes.
+      await waitFor(() =>
+        expect(screen.queryByTestId("attachment-folder-picker")).toBeNull(),
+      );
       // Nothing was added by choosing.
       expect(onSaved).not.toHaveBeenCalled();
     } finally {

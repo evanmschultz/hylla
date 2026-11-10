@@ -156,6 +156,74 @@ pub(crate) fn folder(_pid: u32) -> Option<String> {
     None
 }
 
+/// A terminal session's members captured before its shell is hung up.
+/// The original members pin the session id while its remaining jobs end.
+pub struct ClosingSession {
+    sid: u32,
+    members: Vec<u32>,
+}
+
+impl ClosingSession {
+    /// Capture before hanging up the terminal, while its session is still owned.
+    pub fn capture(sid: u32) -> Self {
+        Self {
+            sid,
+            members: session_members(sid),
+        }
+    }
+
+    /// End jobs still in this session after the caller's declared grace.
+    /// A session with no original member left is never signalled.
+    pub fn end_after(self, name: &str, grace: std::time::Duration) -> std::io::Result<()> {
+        let Self { sid, members } = self;
+        // SAFETY: getsid(0) takes no pointers and names this process.
+        let own = unsafe { libc::getsid(0) };
+        if sid <= 1 || i64::from(sid) == i64::from(own) || members.is_empty() {
+            return Ok(());
+        }
+        let session = name.to_owned();
+        std::thread::Builder::new()
+            .name(format!("hylla-sessions-end-{sid}"))
+            .spawn(move || {
+                std::thread::sleep(grace);
+                let left = session_members(sid);
+                if !left.iter().any(|pid| members.contains(pid)) {
+                    return;
+                }
+                // A killed process can remain listed until reaped. Forks made
+                // between listing and kill require another bounded round.
+                let mut killed = std::collections::HashSet::new();
+                for _ in 0..KILL_ROUNDS {
+                    let fresh: Vec<u32> = session_members(sid)
+                        .into_iter()
+                        .filter(|pid| !killed.contains(pid))
+                        .collect();
+                    if fresh.is_empty() {
+                        break;
+                    }
+                    for pid in fresh {
+                        // Recheck at the signal so a reused pid in another
+                        // session is never a target.
+                        if session_of(pid) == Some(sid)
+                            // SAFETY: kill(2) on a pid in this terminal's session.
+                            && unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) } == 0
+                        {
+                            killed.insert(pid);
+                        }
+                    }
+                }
+                crate::daemon::log!(
+                    "hylla-sessions: {session}: killed {} process(es) left after its hang-up",
+                    killed.len()
+                );
+            })
+            .map(|_| ())
+    }
+}
+
+// A process that keeps forking must not hold the close worker forever.
+const KILL_ROUNDS: usize = 8;
+
 /// Every process in session `sid` now, as the system lists them; empty where
 /// it will not say.
 pub(crate) fn session_members(sid: u32) -> Vec<u32> {
@@ -213,6 +281,61 @@ fn all_pids() -> Vec<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_keeps_the_declared_grace_and_requires_an_original_member() {
+        use std::os::unix::process::CommandExt;
+        use std::time::{Duration, Instant};
+
+        let mut command = std::process::Command::new("/bin/sleep");
+        command.arg("30");
+        // SAFETY: setsid is async-signal-safe and touches no memory.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = command.spawn().unwrap();
+        let sid = child.id();
+        // A snapshot whose original member is gone cannot authorize a kill,
+        // even when the session being scanned has a live process.
+        ClosingSession {
+            sid,
+            members: vec![i32::MAX as u32],
+        }
+        .end_after("no-original-member", Duration::ZERO)
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(30));
+        let without_anchor = child.try_wait().unwrap();
+        let grace = Duration::from_millis(150);
+        ClosingSession::capture(sid)
+            .end_after("declared-grace", grace)
+            .unwrap();
+        std::thread::sleep(grace / 3);
+        let before_grace = child.try_wait().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let after_grace = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break Some(status);
+            }
+            if Instant::now() >= deadline {
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        // Reap our exact child even if the close worker did not end it.
+        if after_grace.is_none() {
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
+        assert!(without_anchor.is_none(), "an unpinned session was killed");
+        assert!(before_grace.is_none(), "the declared grace was not kept");
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(after_grace.and_then(|s| s.signal()), Some(libc::SIGKILL));
+    }
 
     /// A child that made a session of its own is listed in it, and nothing
     /// else is: not this test, which is in another.

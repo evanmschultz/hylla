@@ -22,6 +22,139 @@ const APP_BIN: &str = concat!("CARGO_BIN_EXE_", "hylla-app");
 const LAUNCH: &str = "background::launch(";
 const DIRECT: &str = concat!("Command::", "new(");
 const OWN_BINARY: &str = concat!("background::", "this_suite(");
+
+fn forwarded_policy(input: impl std::io::Read) -> String {
+    let mut out = Vec::new();
+    background::forward_native_policy(input, &mut out).expect("write diagnostics");
+    String::from_utf8(out).expect("diagnostics are ASCII")
+}
+
+#[test]
+fn native_policy_forwarding_accepts_only_known_records() {
+    let records = [
+        "focus: native-policy position=hold-before-run requested=Prohibited main_thread=true thread=ThreadId(1) before=Ok(ReadBack { policy: 0, menu_items: None })",
+        "focus: native-policy position=release-in-setup requested=Regular accepted=false main_thread=true is_running=false immediate=Ok(ReadBack { policy: 2, menu_items: Some(6) })",
+        "focus: native-policy position=run-ready identifier=app.hylla.test.bg-proof-123-0 main_thread=true read=Ok(ReadBack { policy: 0, menu_items: Some(6) })",
+        "focus: native-policy position=hold-before-run requested=Prohibited main_thread=false thread=ThreadId(19) before=Err(\"AppKit is read only on the main thread\")",
+        "focus: native-policy position=release-in-setup requested=Regular accepted=true main_thread=true is_running=true immediate=Err(\"AppKit has no NSApplication\")",
+        "focus: native-policy position=run-ready identifier=app.hylla.test.proof main_thread=true read=Err(\"NSApplication has no shared application\")",
+    ];
+    // No newline on the last record: a process may exit without one.
+    let input = format!("unrelated private output\n{}", records.join("\n"));
+    assert_eq!(
+        forwarded_policy(input.as_bytes()),
+        format!("{}\n", records.join("\n"))
+    );
+    // The grammar does not depend on the reader's chunk boundaries.
+    struct OneByte<'a>(&'a [u8]);
+    impl std::io::Read for OneByte<'_> {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            let n = out.len().min(1);
+            std::io::Read::read(&mut self.0, &mut out[..n])
+        }
+    }
+    assert_eq!(
+        forwarded_policy(OneByte(input.as_bytes())),
+        format!("{}\n", records.join("\n"))
+    );
+}
+
+#[test]
+fn native_policy_forwarding_rejects_unrelated_and_malformed_content() {
+    let valid = "focus: native-policy position=release-in-setup requested=Regular accepted=true main_thread=true is_running=false immediate=Ok(ReadBack { policy: 0, menu_items: Some(6) })";
+    for bad in [
+        "secret".to_owned(),
+        format!("prefix {valid}"),
+        format!("{valid} private suffix"),
+        valid.replace("release-in-setup", "unknown-position"),
+        valid.replace("Regular", "Unknown"),
+        valid.replace("accepted=true", "accepted=1"),
+        valid.replace("main_thread=true", "main_thread=yes"),
+        valid.replace("is_running=false", "is_running=no"),
+        valid.replace("policy: 0", "policy: SECRET"),
+        valid.replace("Some(6)", "Some(6) SECRET"),
+        valid.replace("Ok(ReadBack { policy: 0, menu_items: Some(6) })", "Err(\"SECRET\")"),
+        "focus: native-policy position=run-ready identifier=app.hylla.test.\u{1b} main_thread=true read=Ok(ReadBack { policy: 0, menu_items: None })".to_owned(),
+        "focus: native-policy position=hold-before-run requested=Prohibited main_thread=true thread=ThreadId(secret) before=Ok(ReadBack { policy: 0, menu_items: None })".to_owned(),
+    ] {
+        assert_eq!(forwarded_policy(bad.as_bytes()), "", "{bad:?}");
+    }
+    assert_eq!(forwarded_policy(&b"\xff\xfe\n"[..]), "");
+}
+
+#[test]
+fn native_policy_forwarding_reports_overflow_without_content() {
+    let want = "native-policy forwarding: overflow; diagnostics incomplete\n";
+    // An overlong line and many short lines exercise both bounds.
+    assert_eq!(forwarded_policy(vec![b'x'; 1025].as_slice()), want);
+    assert_eq!(
+        forwarded_policy(vec![b'\n'; 1024 * 1024 + 1].as_slice()),
+        want
+    );
+    assert_eq!(forwarded_policy(vec![b'x'; 1024].as_slice()), "");
+    assert_eq!(forwarded_policy(vec![b'\n'; 1024 * 1024].as_slice()), "");
+}
+
+#[test]
+fn native_policy_forwarding_reports_read_error_without_content() {
+    struct Broken;
+    impl std::io::Read for Broken {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("PRIVATE PATH AND CONTENT"))
+        }
+    }
+    assert_eq!(
+        forwarded_policy(Broken),
+        "native-policy forwarding: read-error; diagnostics incomplete\n"
+    );
+    let record = "focus: native-policy position=run-ready identifier=app.hylla.test.proof main_thread=true read=Ok(ReadBack { policy: 0, menu_items: None })\n";
+    let partial = std::io::Read::chain(record.as_bytes(), Broken);
+    assert_eq!(
+        forwarded_policy(partial),
+        format!("{record}native-policy forwarding: read-error; diagnostics incomplete\n")
+    );
+}
+
+#[test]
+fn native_policy_forwarding_returns_write_errors_without_panicking() {
+    struct Broken;
+    impl std::io::Write for Broken {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let record = b"focus: native-policy position=run-ready identifier=app.hylla.test.proof main_thread=true read=Ok(ReadBack { policy: 0, menu_items: None })\n";
+    assert_eq!(
+        background::forward_native_policy(&record[..], &mut Broken)
+            .expect_err("broken runner pipe")
+            .kind(),
+        std::io::ErrorKind::BrokenPipe
+    );
+}
+
+#[test]
+fn native_policy_forwarding_precedes_cleanup_after_stop() {
+    let source =
+        std::fs::read_to_string(background::manifest_dir().join("tests/background/mod.rs"))
+            .expect("background helper source");
+    let (_, teardown) = source
+        .split_once("impl Drop for Reaped {")
+        .expect("drop impl");
+    let stop = teardown.find("self.stop();").expect("stop child");
+    let forward = teardown
+        .find("forward_native_policy(input, &mut output)")
+        .expect("forward records");
+    let cleanup = teardown
+        .find("forget_bundle_state(&self.home, id)")
+        .expect("bundle cleanup");
+    let remove = teardown
+        .find("std::fs::remove_file(log)")
+        .expect("remove log");
+    assert!(stop < forward && forward < cleanup && cleanup < remove);
+}
 const COMMAND_AS: &str = concat!("Command ", "as ");
 
 fn is_ident(c: char) -> bool {

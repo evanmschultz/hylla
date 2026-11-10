@@ -298,6 +298,22 @@ sparse_row! {
     }
 }
 
+/// The `settings.db` row key holding root-admission policy for later operations.
+pub const STORAGE_ADMISSION_ROW: &str = "storage.admission";
+
+/// Bootstrap admission uses shipped layers because this row is inside the root.
+pub const STORAGE_ADMISSION_SHIPPED_JSON: &str = r#"{"wait_ms":5000,"retry_ms":50}"#;
+
+sparse_row! {
+    /// Root-admission policy for operations after bootstrap.
+    StorageAdmissionRow {
+        /// Total wait for root admission.
+        wait_ms: i64,
+        /// Delay between admission attempts.
+        retry_ms: i64,
+    }
+}
+
 /// The `settings.db` row key holding the content-split size.
 pub const SPLIT_ROW: &str = "ingest.split";
 
@@ -519,6 +535,17 @@ const STORAGE_WRITE: Component = Component {
     validate: |cascade| crate::resolve_storage_write_contention(cascade).map(drop),
 };
 
+const STORAGE_ADMISSION: Component = Component {
+    key: STORAGE_ADMISSION_ROW,
+    fields: StorageAdmissionRow::FIELDS,
+    shipped: Some(STORAGE_ADMISSION_SHIPPED_JSON),
+    owner: ComponentOwner::Host,
+    children: &[],
+    canonical: canonical::<StorageAdmissionRow>,
+    project: project_row::<StorageAdmissionRow>,
+    validate: |cascade| crate::resolve_root_admission(cascade).map(drop),
+};
+
 const SPLIT: Component = Component {
     key: SPLIT_ROW,
     fields: SplitRow::FIELDS,
@@ -598,6 +625,7 @@ pub const COMPONENTS: &[Component] = &[
     EMBED_BATCH,
     WORKFLOW_RUN,
     STORAGE_WRITE,
+    STORAGE_ADMISSION,
     SPLIT,
     WORK_LIMITS,
     VECTOR_SEARCH,
@@ -844,7 +872,7 @@ mod tests {
             compared += 1;
         }
         assert_eq!(
-            compared, 10,
+            compared, 11,
             "a component gained or lost its shipped definition"
         );
     }

@@ -207,6 +207,8 @@ export default defineConfig(
               ...PHONE_SPECS,
               ...DESKTOP_LINK_SPECS,
               ...PHONE_MARKUP_SPECS,
+              // The cleanup wrapper runs this whole suite under its Node config.
+              "tests/page-server.test.ts",
             ],
           },
         },
@@ -443,22 +445,6 @@ export default defineConfig(
       watch: {
         ignored: ["**/src-tauri/**"],
       },
-      // The settings page and the lazy board are compiled on first request, so
-      // whichever page opens them first pays that compile in its own time; the
-      // first e2e test of a run did, and ran out of it. Warmed at server start
-      // instead. Not for the phone server, which serves neither, nor vitest,
-      // which loads modules its own way.
-      ...(mode === "mobile" || process.env.VITEST
-        ? {}
-        : {
-            warmup: {
-              clientFiles: [
-                "./settings.html",
-                "./src/settings/SettingsApp.tsx",
-                "./src/features/kanban/KanbanPage.tsx",
-              ],
-            },
-          }),
     },
   }),
 );
