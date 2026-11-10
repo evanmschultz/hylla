@@ -6493,7 +6493,7 @@ impl WorkGraph {
         let kind = self.read_node(id).await?.kind;
         // Every edit asks who made its card, so this read must cost one card's
         // versions, never every version of every node of its kind. No upper pin:
-        // the history is every committed version there is, as a read from zero gave.
+        // the history is every committed version there is.
         let rows: Vec<Node> = self
             .storage
             .node_versions_by_ids_at(

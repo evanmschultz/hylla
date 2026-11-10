@@ -1297,7 +1297,7 @@ mod tests {
             ingest: hylla_ingest::IngestReport {
                 files_ingested: 2,
                 unserved_languages: vec![hylla_ingest::UnservedLanguage {
-                    language: "ruby".to_string(),
+                    language: "go".to_string(),
                     files: 2,
                 }],
                 ..Default::default()
@@ -1306,7 +1306,7 @@ mod tests {
         });
         let line = report.human();
         assert!(
-            line.contains("NO cross-file edges for") && line.contains("ruby (2 file(s))"),
+            line.contains("NO cross-file edges for") && line.contains("go (2 file(s))"),
             "unserved language surfaced on human line: {line}"
         );
     }
