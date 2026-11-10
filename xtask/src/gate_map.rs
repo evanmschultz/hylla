@@ -3265,6 +3265,10 @@ GATE_FAILURES=''
             "it wants a real corpus, which the gate does not provide",
         ),
         ("real_app_board", "not yet chosen for the tier"),
+        (
+            "real_app_phone_smoke",
+            "opt-in: it wants an owned, booted simulator and a person driving the phone",
+        ),
     ];
 
     /// The recipe's real-app filter names every `app/src-tauri/tests/real_app_*.rs` suite, or

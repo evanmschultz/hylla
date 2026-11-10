@@ -1229,9 +1229,8 @@ export function GraphCanvas({
         ))}
       </div>
       {comparison && (
-        <div
-          className="absolute left-3 top-3 z-20 flex gap-2"
-          role="group"
+        <fieldset
+          className="absolute left-3 top-3 z-20 flex min-w-0 gap-2"
           aria-label="Graph panels"
         >
           {(["search", "concepts", "hud"] as const).map((panel) => (
@@ -1239,7 +1238,7 @@ export function GraphCanvas({
               key={panel}
               type="button"
               aria-expanded={comparisonPanels[panel]}
-              className="min-h-11 rounded border border-border bg-background px-3 text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              className="min-h-11 rounded-sm border border-border bg-background px-3 text-foreground focus-visible:outline-2 focus-visible:outline-ring"
               onClick={() =>
                 setComparisonPanels((current) => ({
                   ...current,
@@ -1254,7 +1253,7 @@ export function GraphCanvas({
                   : "HUD"}
             </button>
           ))}
-        </div>
+        </fieldset>
       )}
       {(!comparison || comparisonPanels.search) && (
         <SearchPane focusNode={focusNode} />
