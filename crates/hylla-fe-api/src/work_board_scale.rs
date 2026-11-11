@@ -93,6 +93,9 @@ async fn question_history_preparation_batches_deduplicates_and_reuses_pairs() {
 #[path = "question_words_measure.rs"]
 mod question_words_measure;
 
+#[path = "phone_check_measure.rs"]
+mod phone_check_measure;
+
 /// Counts every storage call a read makes, over the real adapter, changing
 /// nothing it forwards.
 pub(crate) struct CallCount {
