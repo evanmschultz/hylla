@@ -183,7 +183,7 @@ async fn keyboard_focus_control(app: &RealApp, report: &Path, shots: &Path) -> s
 }
 
 // Tab and Enter go through AppKit, not an untrusted dispatchEvent or click.
-async fn keyboard_button(
+async fn keyboard_focus_button(
     app: &RealApp,
     report: &Path,
     scope: &str,
@@ -221,8 +221,6 @@ async fn keyboard_button(
                 control["reachable"], true,
                 "native Tab did not reach its bell control: {control}"
             );
-            println!("exit visual: activating {name:?} in {scope}");
-            key(app, report, "\r", 36).await;
             return;
         }
     }
@@ -231,6 +229,18 @@ async fn keyboard_button(
         "native Tab control was not reachable: {control}; target: {name:?} in {scope}"
     );
     panic!("{name:?} was not keyboard reachable in {scope}; positive control: {control}");
+}
+
+async fn keyboard_button(
+    app: &RealApp,
+    report: &Path,
+    scope: &str,
+    name: &str,
+    control: &serde_json::Value,
+) {
+    keyboard_focus_button(app, report, scope, name, control).await;
+    println!("exit visual: activating {name:?} in {scope}");
+    key(app, report, "\r", 36).await;
 }
 
 async fn pending(app: &RealApp) {
@@ -562,7 +572,7 @@ async fn real_app_quit_layout_ipc_failure_is_said_and_quit_anyway_ends_the_app()
     )
     .await;
     capture(&app, &shots, "quit-layout-ipc-unanswered", "body").await;
-    keyboard_button(
+    keyboard_focus_button(
         &app,
         &report,
         "[data-testid=\"quit-ask\"]",
@@ -570,6 +580,24 @@ async fn real_app_quit_layout_ipc_failure_is_said_and_quit_anyway_ends_the_app()
         &control,
     )
     .await;
+    // Return ends this WebView, so its invoke callback may never arrive.
+    // The owned app's exit below, not that callback, proves activation.
+    let sent = app
+        .try_run_async_with(
+            "const done = arguments[arguments.length - 1];
+             window.__TAURI_INTERNALS__.invoke('plugin:event|emit',
+               { event: 'wdio-native-input', payload: { input: arguments[0], report: arguments[1] } })
+               .then(() => done({ ok: true }), (e) => done({ ok: false, error: String(e) }));",
+            serde_json::json!([
+                { "kind": "key", "chars": "\r", "key_code": 36, "window": "main" },
+                report.display().to_string()
+            ]),
+        )
+        .await;
+    if let Ok(answer) = &sent {
+        assert_eq!(answer["ok"], true, "native Return: {answer}");
+    }
+    println!("exit visual: final native Return acknowledgement: {sent:?}");
     let mut app = app.end().await;
     let deadline = std::time::Instant::now() + WAIT;
     while app.alive() {
