@@ -574,10 +574,12 @@ async fn execute_plan(
             store,
             artifact,
             &plan,
-            initialize_expected,
-            mint_node,
+            SenseInitialization {
+                expected: initialize_expected,
+                node: mint_node,
+                position: corpus_position,
+            },
             artifact_position,
-            corpus_position,
             edges,
         )
         .await?
@@ -634,6 +636,13 @@ async fn write_sense_alone(
     }
 }
 
+/// A planned corpus initialization keeps its node and provenance together.
+struct SenseInitialization {
+    expected: Option<InitializeContentExpected>,
+    node: hylla_model::Node,
+    position: hylla_model::IngestPosition,
+}
+
 /// Writes the corpus sense and the artifact-scoped `expresses` membership as
 /// ONE multi-scope concept transaction.
 ///
@@ -647,12 +656,15 @@ async fn write_sense_with_membership(
     store: &dyn Storage,
     artifact: &ArtifactRef,
     plan: &SubmissionPlan,
-    initialize_expected: Option<InitializeContentExpected>,
-    mint_node: hylla_model::Node,
+    initialization: SenseInitialization,
     artifact_position: hylla_model::IngestPosition,
-    corpus_position: hylla_model::IngestPosition,
     edges: Vec<Edge>,
 ) -> Result<bool, SubmitConceptsError> {
+    let SenseInitialization {
+        expected: initialize_expected,
+        node: mint_node,
+        position: corpus_position,
+    } = initialization;
     let membership = |anchor: ConceptMutationAnchor, mint: Option<Box<ConceptMint>>| {
         let expected_version_start = anchor.expected_version_start;
         CasExpectation {

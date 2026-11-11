@@ -1745,8 +1745,10 @@ impl HyllaServer {
             &embedder,
             &judge,
             &concepts,
-            &policy.thresholds,
-            usize::try_from(policy.budget.get()).unwrap_or(usize::MAX),
+            hylla_concept::handlers::LinkPolicy {
+                thresholds: &policy.thresholds,
+                budget: usize::try_from(policy.budget.get()).unwrap_or(usize::MAX),
+            },
             &guard,
             corpus_position,
         )

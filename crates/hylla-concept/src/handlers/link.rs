@@ -131,6 +131,12 @@ pub enum LinkCorpusError {
     },
 }
 
+/// Model thresholds and the pair budget govern one analogy prefilter run.
+pub struct LinkPolicy<'a> {
+    pub thresholds: &'a ThresholdTable,
+    pub budget: usize,
+}
+
 /// Runs prefilter + judge over `concepts`, then mints/persists
 /// `analogous-to` edges for every accepted pair, reconciling against any
 /// already-persisted edge via [`crate::mint::mint_or_resolve`] (human-
@@ -150,11 +156,11 @@ pub async fn link_corpus(
     embedder: &dyn Embedder,
     judge: &dyn AnalogyJudge,
     concepts: &[LinkConcept],
-    thresholds: &ThresholdTable,
-    budget: usize,
+    policy: LinkPolicy<'_>,
     guard: &EmbedGuard,
     position: hylla_model::IngestPosition,
 ) -> Result<LinkCorpusOutcome, LinkCorpusError> {
+    let LinkPolicy { thresholds, budget } = policy;
     let axes = hylla_model::AxisWindows::open(position)
         .map_err(|error| StorageError::from(hylla_model::ChangeSetError::from(error)))?;
     let embed_threshold = thresholds_for(thresholds, embedder.model_id())?.embed;

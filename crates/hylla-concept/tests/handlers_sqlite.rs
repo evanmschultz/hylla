@@ -2795,8 +2795,10 @@ async fn link_corpus_links_two_homonym_senses_by_exact_id() {
         &embedder,
         &yes_judge(),
         &concepts,
-        &link_thresholds(),
-        10,
+        hylla_concept::handlers::LinkPolicy {
+            thresholds: &link_thresholds(),
+            budget: 10,
+        },
         &permissive_guard(),
         positions::initial(),
     )
@@ -2835,8 +2837,10 @@ async fn link_corpus_edge_lands_on_the_selected_homonym_only() {
         &embedder,
         &yes_judge(),
         &concepts,
-        &link_thresholds(),
-        10,
+        hylla_concept::handlers::LinkPolicy {
+            thresholds: &link_thresholds(),
+            budget: 10,
+        },
         &permissive_guard(),
         positions::initial(),
     )
@@ -2881,8 +2885,10 @@ async fn link_corpus_refuses_an_ambiguous_slug() {
         &embedder,
         &yes_judge(),
         &concepts,
-        &link_thresholds(),
-        10,
+        hylla_concept::handlers::LinkPolicy {
+            thresholds: &link_thresholds(),
+            budget: 10,
+        },
         &permissive_guard(),
         positions::initial(),
     )
@@ -2923,8 +2929,10 @@ async fn link_corpus_refuses_a_slug_with_no_live_sense() {
         &identical_vector_embedder(&[]),
         &yes_judge(),
         &concepts,
-        &link_thresholds(),
-        10,
+        hylla_concept::handlers::LinkPolicy {
+            thresholds: &link_thresholds(),
+            budget: 10,
+        },
         &permissive_guard(),
         positions::initial(),
     )
@@ -2953,8 +2961,10 @@ async fn link_corpus_refuses_an_exact_id_with_no_live_node() {
         &identical_vector_embedder(&[]),
         &yes_judge(),
         &concepts,
-        &link_thresholds(),
-        10,
+        hylla_concept::handlers::LinkPolicy {
+            thresholds: &link_thresholds(),
+            budget: 10,
+        },
         &permissive_guard(),
         positions::initial(),
     )
@@ -2992,8 +3002,10 @@ async fn link_corpus_refuses_one_sense_named_twice() {
         &identical_vector_embedder(&[]),
         &yes_judge(),
         &concepts,
-        &link_thresholds(),
-        10,
+        hylla_concept::handlers::LinkPolicy {
+            thresholds: &link_thresholds(),
+            budget: 10,
+        },
         &permissive_guard(),
         positions::initial(),
     )
@@ -3075,8 +3087,10 @@ async fn link_corpus_persists_a_new_analogous_to_edge_with_provenance() {
         &embedder,
         &judge,
         &concepts,
-        &link_thresholds(),
-        10,
+        hylla_concept::handlers::LinkPolicy {
+            thresholds: &link_thresholds(),
+            budget: 10,
+        },
         &permissive_guard(),
         positions::initial(),
     )
@@ -3159,8 +3173,10 @@ async fn link_corpus_mints_each_accepted_verdict_on_its_own_pair() {
         &embedder,
         &yes_judge(),
         &concepts,
-        &link_thresholds(),
-        10,
+        hylla_concept::handlers::LinkPolicy {
+            thresholds: &link_thresholds(),
+            budget: 10,
+        },
         &permissive_guard(),
         positions::initial(),
     )
@@ -3237,8 +3253,10 @@ async fn link_corpus_mints_a_lone_accepted_verdict_on_its_own_pair() {
         &embedder,
         &domain_judge("rust-source"),
         &concepts,
-        &link_thresholds(),
-        10,
+        hylla_concept::handlers::LinkPolicy {
+            thresholds: &link_thresholds(),
+            budget: 10,
+        },
         &permissive_guard(),
         positions::initial(),
     )
@@ -3284,8 +3302,10 @@ async fn link_corpus_writes_no_edge_when_the_judge_rejects_the_pair() {
         &embedder,
         &judge,
         &concepts,
-        &link_thresholds(),
-        10,
+        hylla_concept::handlers::LinkPolicy {
+            thresholds: &link_thresholds(),
+            budget: 10,
+        },
         &permissive_guard(),
         positions::initial(),
     )
@@ -3336,8 +3356,10 @@ async fn identical_summaries_still_need_the_judge_and_its_no_mints_nothing() {
         &embedder,
         &judge,
         &concepts,
-        &link_thresholds(),
-        10,
+        hylla_concept::handlers::LinkPolicy {
+            thresholds: &link_thresholds(),
+            budget: 10,
+        },
         &permissive_guard(),
         positions::initial(),
     )
@@ -3446,8 +3468,10 @@ async fn link_corpus_preserves_a_human_curated_edge_and_demotes_the_losing_candi
         &embedder,
         &judge,
         &concepts,
-        &link_thresholds(),
-        10,
+        hylla_concept::handlers::LinkPolicy {
+            thresholds: &link_thresholds(),
+            budget: 10,
+        },
         &permissive_guard(),
         positions::initial(),
     )

@@ -2407,7 +2407,6 @@ fn write_batch(
             node,
             cs.position.into(),
             enforce_non_overlap,
-            probes.nodes,
         )?;
         outcome.windows_closed += closed;
         // A close belongs to the NODE that caused it, never to the batch: the
@@ -3117,10 +3116,10 @@ fn validate_enrichment_position(
         .into());
     };
     let state = crate::temporal::producer_state(tx, artifact)?;
-    if let hylla_storage::IngestProducerState::Published(provenance) = state {
-        if hylla_model::OperationPosition::Corpus(provenance.position) == cs.position.into() {
-            return Ok(());
-        }
+    if let hylla_storage::IngestProducerState::Published(provenance) = state
+        && hylla_model::OperationPosition::Corpus(provenance.position) == cs.position.into()
+    {
+        return Ok(());
     }
     // A known finalized receipt remains valid even if the producer head changes.
     // Row/content CAS, not clock freshness, decides whether a summary is stale.
@@ -4900,8 +4899,8 @@ pub(crate) const OPEN_NODE_WINDOW_SQL: &str = "SELECT edit_start FROM nodes
 /// at its own `version_start`. Returns how many rows the close step
 /// affected (0 or 1 — an identity has at most one open row at a time).
 ///
-/// `probe` is false only when [`ProbePlan`] proved the scope holds no node
-/// row, so there is no window to overlap or close.
+/// Only scopes with prior node rows reach this path. [`ProbePlan`] routes
+/// empty scopes through the batched fresh-node insert.
 fn apply_node(
     tx: &Connection,
     scope_kind: &str,
@@ -4910,12 +4909,11 @@ fn apply_node(
     node: &Node,
     position: hylla_model::OperationPosition,
     enforce_non_overlap: bool,
-    probe: bool,
 ) -> Result<u64, SqliteError> {
     let node_id = node.core.id.as_str();
     let new_start = node.version.version_start.value();
 
-    if enforce_non_overlap && probe {
+    if enforce_non_overlap {
         let mut statement = tx.prepare_cached(
             "SELECT version_start, git_start, snapshot_start, temporal_domain FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
@@ -4936,20 +4934,16 @@ fn apply_node(
         )?;
     }
 
-    let closed = if probe {
-        close_open_node_window(
-            tx,
-            scope_kind,
-            artifact_id,
-            branch,
-            node_id,
-            new_start,
-            node.version.version_end.map(Snapshot::value),
-            position,
-        )?
-    } else {
-        0
-    };
+    let closed = close_open_node_window(
+        tx,
+        scope_kind,
+        artifact_id,
+        branch,
+        node_id,
+        new_start,
+        node.version.version_end.map(Snapshot::value),
+        position,
+    )?;
 
     tx.prepare_cached(NODE_UPSERT_SQL)?
         .execute(rusqlite::params_from_iter(node_row(

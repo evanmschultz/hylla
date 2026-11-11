@@ -52,7 +52,9 @@ pub mod handlers {
         container_grounding, extract_containers, extract_done_marker_id, extract_ready,
         mark_container_extracted, mark_extract_done,
     };
-    pub use link::{LinkConcept, LinkCorpusError, LinkCorpusOutcome, LinkSense, link_corpus};
+    pub use link::{
+        LinkConcept, LinkCorpusError, LinkCorpusOutcome, LinkPolicy, LinkSense, link_corpus,
+    };
     pub use refine::{RefineConceptsError, RefineOutcome, refine_concepts};
     pub use resolve::{ResolveSenseError, ResolveSlugResult, resolve_exact, resolve_slug};
     pub use submit::{

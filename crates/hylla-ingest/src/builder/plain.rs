@@ -18,7 +18,7 @@ use bage::hashing::{XxHasher, norm_hash, raw_hash};
 use bage::region::hash_region;
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_model::{
-    ArtifactRef, ConfidenceTier, Edge, EdgeFamily, HashHex, Locator, Node, NodeCore, NodeId, Scope,
+    ArtifactRef, ConfidenceTier, Edge, EdgeFamily, HashHex, Locator, Node, NodeCore, Scope,
     Snapshot, SnapshotWindow, SplitLabel,
 };
 use thiserror::Error;
@@ -437,16 +437,18 @@ fn build_pieces<'a>(
     let file_id = ids::build_id(artifact, std::slice::from_ref(&file_segment));
 
     let mut out = BuildOutput::default();
-    out.nodes.push(node(
-        &file_id,
-        &scope,
-        file_kind,
-        &file_segment,
-        None,
-        None,
-        version,
+    out.nodes.push(Node {
+        core: NodeCore {
+            id: file_id.clone(),
+            scope: scope.clone(),
+            kind: file_kind.into(),
+            name: file_segment.clone().into(),
+            ..Default::default()
+        },
+        version: SnapshotWindow::open(version),
         axes,
-    ));
+        enrichment: None,
+    });
 
     let (mut start, mut line, mut col) = (0usize, 1u32, 0u32);
     for (segment, name, text) in pieces {
@@ -466,16 +468,20 @@ fn build_pieces<'a>(
             file_norm_hash: file_norm_hash.clone(),
         };
         let id = ids::build_id(artifact, &[file_segment.clone(), segment]);
-        out.nodes.push(node(
-            &id,
-            &scope,
-            piece_kind,
-            &name,
-            Some(locator),
-            Some(text.to_owned()),
-            version,
+        out.nodes.push(Node {
+            core: NodeCore {
+                id: id.clone(),
+                scope: scope.clone(),
+                kind: piece_kind.into(),
+                name: name.into(),
+                locator: Some(locator),
+                content: Some(text.to_owned()),
+                ..Default::default()
+            },
+            version: SnapshotWindow::open(version),
             axes,
-        ));
+            enrichment: None,
+        });
         out.edges.push(Edge {
             from: file_id.clone(),
             to: id,
@@ -507,36 +513,6 @@ fn advance(line: u32, col: u32, text: &str) -> (u32, u32) {
             line,
             col.saturating_add(u32::try_from(text.len()).unwrap_or(u32::MAX)),
         ),
-    }
-}
-
-fn node(
-    id: &NodeId,
-    scope: &Scope,
-    kind: &str,
-    name: &str,
-    locator: Option<Locator>,
-    content: Option<String>,
-    version: Snapshot,
-    axes: hylla_model::AxisWindows,
-) -> Node {
-    Node {
-        core: NodeCore {
-            id: id.clone(),
-            scope: scope.clone(),
-            kind: kind.into(),
-            name: name.into(),
-            locator,
-            content,
-            veracity: None,
-            embedding_rejected: false,
-            external_calls: Vec::new(),
-            split_label: None,
-            structural_only: false,
-        },
-        version: SnapshotWindow::open(version),
-        axes,
-        enrichment: None,
     }
 }
 

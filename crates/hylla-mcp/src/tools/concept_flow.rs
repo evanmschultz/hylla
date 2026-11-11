@@ -832,8 +832,8 @@ impl HyllaServer {
                     artifact.artifact_id.to_string(),
                     artifact.branch.to_string(),
                 );
-                if !positions.contains_key(&key) {
-                    positions.insert(key, self.concept_artifact_position(artifact).await?);
+                if let std::collections::btree_map::Entry::Vacant(entry) = positions.entry(key) {
+                    entry.insert(self.concept_artifact_position(artifact).await?);
                 }
             }
         }
