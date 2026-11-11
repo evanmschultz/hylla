@@ -1,8 +1,26 @@
 // @vitest-environment jsdom
 
 import { clearMocks } from "@tauri-apps/api/mocks";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { mockPhoneShell, PHONE_STORE } from "./phoneShell.test-support";
+
+// Each case imports these afresh after `resetModules`; the first, cold
+// transform is paid here, never inside a case's own timeout. A case given its
+// `signal` stops once it times out, so its late body never sets a timer or
+// spies inside the next case.
+beforeAll(async () => {
+  await import("./ipc/routes");
+  await import("@/modules/terminal/lib/desktopName");
+  await import("./computerName");
+}, 60_000);
 
 beforeEach(() => {
   vi.resetModules();
@@ -14,7 +32,9 @@ afterEach(() => {
 });
 
 describe("the computer name kept on the phone", () => {
-  it("a first name lookup that hangs fails within the declared link check bound", async () => {
+  it("a first name lookup that hangs fails within the declared link check bound", async ({
+    signal,
+  }) => {
     mockPhoneShell();
     const { setRemoteInvoker } = await import("./ipc/routes");
     setRemoteInvoker(() => new Promise(() => {}));
@@ -23,6 +43,7 @@ describe("the computer name kept on the phone", () => {
     );
     keepDesktopName(null);
     const { learnComputerNameWithin } = await import("./computerName");
+    signal.throwIfAborted();
     const result = learnComputerNameWithin("paired", { ok: true, ms: 20 }).then(
       () => "resolved",
       (error: unknown) => error,
@@ -39,7 +60,9 @@ describe("the computer name kept on the phone", () => {
     );
   });
 
-  it("a missing name-wait declaration does not hold setup on an unanswered name", async () => {
+  it("a missing name-wait declaration does not hold setup on an unanswered name", async ({
+    signal,
+  }) => {
     mockPhoneShell();
     const { setRemoteInvoker } = await import("./ipc/routes");
     setRemoteInvoker(() => new Promise(() => {}));
@@ -49,6 +72,7 @@ describe("the computer name kept on the phone", () => {
     forgetDesktopName();
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     const { learnComputerNameWithin } = await import("./computerName");
+    signal.throwIfAborted();
     expect(
       await learnComputerNameWithin("paired", {
         ok: false,
@@ -60,7 +84,9 @@ describe("the computer name kept on the phone", () => {
     );
   });
 
-  it("an answered name clears its deadline and does not report a late answer", async () => {
+  it("an answered name clears its deadline and does not report a late answer", async ({
+    signal,
+  }) => {
     mockPhoneShell();
     const { setRemoteInvoker } = await import("./ipc/routes");
     setRemoteInvoker(async () => "Studio Mac" as never);
@@ -72,6 +98,7 @@ describe("the computer name kept on the phone", () => {
     const clear = vi.spyOn(globalThis, "clearTimeout");
     const schedule = vi.spyOn(globalThis, "setTimeout");
     const { learnComputerNameWithin } = await import("./computerName");
+    signal.throwIfAborted();
     expect(await learnComputerNameWithin("paired", { ok: true, ms: 20 })).toBe(
       true,
     );

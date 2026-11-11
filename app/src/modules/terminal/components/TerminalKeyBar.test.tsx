@@ -95,7 +95,12 @@ beforeEach(() => {
   });
 });
 
-afterEach(async () => {
+/** Everything a case leaves behind, put away: what each case ends with. */
+async function endCase() {
+  // jsdom keeps the sheet of a style element removed with its parent, which
+  // a browser drops, so each terminal's rules would stay for every later
+  // case. Removed one by one, first, their sheets go with them.
+  for (const style of document.body.querySelectorAll("style")) style.remove();
   vi.useRealTimers();
   cleanup();
   resetModifiers();
@@ -108,7 +113,9 @@ afterEach(async () => {
     mod.disposeSession(s.leafId);
   clearMocks();
   for (const host of hosts.splice(0)) host.remove();
-});
+}
+
+afterEach(endCase);
 
 // The session module, xterm under it and the bar take seconds to import cold
 // on a busy machine: paid once here, never inside a case's own timeout, so a
@@ -120,6 +127,7 @@ beforeAll(async () => {
   try {
     await import("../lib/useTerminalSession");
     await import("./TerminalKeyBar");
+    await import("@/app/WorkspaceLayout");
   } finally {
     clearMocks();
   }
@@ -224,6 +232,17 @@ async function barFor(leafId: number, signal?: AbortSignal) {
     <ActiveTerminalKeyBar tabs={tabsFor(leafId)} activeId={1} compact />,
   );
 }
+
+// Each case's terminal draws with style rules of its own. A case that leaves
+// them in the document makes every later style lookup walk them all, so the
+// file slows with each case it runs.
+it("a case leaves no style rules behind once it ends", async () => {
+  const before = document.styleSheets.length;
+  await liveLeaf();
+  expect(document.styleSheets.length).toBeGreaterThan(before);
+  await endCase();
+  expect(document.styleSheets.length).toBe(before);
+});
 
 // First in the file, so it pays the cold import of the session module.
 describe("key bar with the soft keyboard up", { timeout: 60_000 }, () => {
@@ -2311,7 +2330,11 @@ describe("key bar is decided by the build, never the window width", () => {
     vi.unstubAllGlobals();
   });
 
-  async function atPhoneWidth() {
+  /**
+   * The bar at a phone's width. Given the case's `signal`, a case already
+   * timed out renders nothing: its late bar would sit beside the next case's.
+   */
+  async function atPhoneWidth(signal: AbortSignal) {
     vi.stubGlobal("matchMedia", (query: string) => ({
       matches: query.includes("max-width"),
       media: query,
@@ -2322,7 +2345,7 @@ describe("key bar is decided by the build, never the window width", () => {
       removeEventListener: () => {},
       dispatchEvent: () => false,
     }));
-    const leafId = await liveLeaf();
+    const leafId = await liveLeaf(signal);
     const { ActiveTerminalKeyBar } = await import("./TerminalKeyBar");
     const { useCompactLayout } = await import("@/app/WorkspaceLayout");
     function Surface() {
@@ -2335,17 +2358,18 @@ describe("key bar is decided by the build, never the window width", () => {
         />
       );
     }
+    signal.throwIfAborted();
     render(<Surface />);
   }
 
-  it("desktop build at 400px renders no key bar", async () => {
-    await atPhoneWidth();
+  it("desktop build at 400px renders no key bar", async ({ signal }) => {
+    await atPhoneWidth(signal);
     expect(screen.queryByRole("toolbar", { name: "Terminal keys" })).toBeNull();
   });
 
-  it("mobile build at 400px renders the key bar", async () => {
+  it("mobile build at 400px renders the key bar", async ({ signal }) => {
     vi.stubEnv("MODE", "mobile");
-    await atPhoneWidth();
+    await atPhoneWidth(signal);
     expect(screen.getByRole("toolbar", { name: "Terminal keys" })).toBeTruthy();
   });
 });
