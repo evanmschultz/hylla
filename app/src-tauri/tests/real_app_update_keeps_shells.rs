@@ -460,7 +460,6 @@ async fn update(bin: &Path, kill_daemon: bool) -> Result<String, Failed> {
     }
     let mut first = app.end().await;
     let env = env(data.path(), first.home());
-    let id = first.bundle_id().expect("a background launch").to_owned();
     let app_pid = first.pid.expect("the app's pid");
     let before = desktop_shell(&socket, &first);
     let old = identify(&socket, ASK).expect("the daemon");
@@ -542,8 +541,11 @@ async fn update(bin: &Path, kill_daemon: bool) -> Result<String, Failed> {
         drop(second.end().await);
         return verdict;
     }
-    first.release_id();
-    let second = background::launch_as(bin, &env, None, &id);
+    // The claim passes straight to the relaunch: a run of this test in another
+    // lane must never take the id in between, replace the shared wrapper and,
+    // at its end, reap what runs from it.
+    let held = first.hand_over();
+    let second = background::launch_held(bin, &env, None, held, background::FirstLook::AtOnce);
     let witness = Witness {
         socket: &socket,
         old_daemon: old.pid,
@@ -552,7 +554,6 @@ async fn update(bin: &Path, kill_daemon: bool) -> Result<String, Failed> {
     };
     let verdict = shells_moved(&socket, &program, &opened, &witness);
     drop(second);
-    drop(first);
     verdict
 }
 
