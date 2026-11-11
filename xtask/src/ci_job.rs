@@ -2467,6 +2467,7 @@ pub(crate) mod tests {
             assert!(output.status.success(), "{args:?}: {output:?}");
         };
         git(&["init", "-q", "-b", "main"]);
+        std::fs::create_dir(root.join("app")).unwrap();
         std::fs::write(root.join("README.md"), "receipt fixture\n").unwrap();
         git(&["add", "README.md"]);
         git(&["commit", "-qm", "fixture"]);

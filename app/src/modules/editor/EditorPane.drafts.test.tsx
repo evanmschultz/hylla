@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 
 import { createHash } from "node:crypto";
+import { DeviceDrafts } from "@/lib/deviceDrafts";
+import { installDeviceDrafts } from "@/lib/fieldDraft";
+import { MemoryRecoveryStore } from "@/lib/fieldDraft.test-support";
 import { ThemeProvider } from "@/modules/theme";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import {
@@ -27,7 +30,9 @@ import { readDraft, useDraftNotice, writeDraft } from "./lib/drafts";
 
 // The editor, its document, its kept drafts and the theme run for real. Only
 // the desktop answers, through Tauri's own IPC mock, in its reply shapes; the
-// phone's storage is a Map, as jsdom here has none.
+// phone's recovery store answers from memory under the real store's rules,
+// and its web storage, which keeps only the closed notice, is a Map, as jsdom
+// here has none.
 await vi.hoisted(async () => {
   const mocks = await import("@tauri-apps/api/mocks");
   mocks.mockWindows("main");
@@ -80,6 +85,7 @@ beforeEach(() => {
   vi.stubEnv("MODE", "mobile");
   storage = memoryStorage();
   vi.stubGlobal("localStorage", storage);
+  installDeviceDrafts(DeviceDrafts.loaded(new MemoryRecoveryStore(), 1));
   files = {};
   asked = [];
   betweenCreateAndWrite = () => {};
@@ -142,6 +148,7 @@ afterEach(async () => {
   cleanup();
   await new Promise((r) => setTimeout(r, 0));
   clearMocks();
+  installDeviceDrafts(null);
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();

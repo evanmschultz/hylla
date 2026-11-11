@@ -35,6 +35,8 @@ serde_json = "=1.0.151"
 hylla-remote-link = { path = "../../crates/hylla-remote-link", features = ["client"] }
 # The Swift side of Apple push (registration and taps); on any other target it does nothing.
 hylla-push = { path = "push" }
+# Unsent drafts survive a kill in Hylla's recovery store, the same store the desktop uses (DL-738).
+hylla-recovery = { path = "../../crates/hylla-recovery" }
 # WHY: the phone's own settings.db runs on stock SQLite (DL-363); bundled so iOS links no system lib.
 # Used today by tests/sqlite_ios.rs alone, which proves on a device target that the compiled-in
 # engine is the one that answers; the same pin and features as the desktop, so both run one SQLite.
@@ -47,6 +49,9 @@ security-framework = "=3.7.0"
 tauri-plugin-barcode-scanner = "=2.4.6"
 # Apple's own viewer with its markup tools, opened on a file from a card (DL-577, DL-585).
 tauri-plugin-hylla-markup = { path = "plugins/hylla-markup" }
+# WHY: NSFileProtectionComplete on the drafts folder (src/recovery.rs), so drafts are unreadable
+# while the phone is locked; the same pin the desktop uses, already in this build through tauri/wry.
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSDictionary", "NSError", "NSFileManager", "NSObject", "NSString"] }
 
 [dev-dependencies]
 tauri = { version = "=2.12.5", features = ["test"] }

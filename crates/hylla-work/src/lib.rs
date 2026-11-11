@@ -35,8 +35,8 @@ pub use address::{AddressError, address};
 pub use assignment::{Assignment, AssignmentError, AssignmentRecord, AssignmentSet};
 pub use attachment::{AttachPolicy, AttachmentFile, plain_size, probe_all};
 pub use board::{
-    Board, BoardColumns, BoardControlError, ColumnChange, MoveOutcome, board_columns, board_order,
-    check_entry_label, taken_off,
+    Board, BoardColumns, BoardControlError, CardPatch, ColumnChange, MoveOutcome, OpenLink,
+    board_columns, board_order, check_entry_label, taken_off,
 };
 pub use declared::{
     BoardSearchAnswer, BoardSearchRefusal, BoardSearchRequest, IndexFailCause,
@@ -53,8 +53,8 @@ pub use head::{BoardOrder, CardAt, WorkHead, added_order};
 pub use link::{
     Changed, FilePlace, ItemLinks, LINK_KEY_MAX_CHARS, LineRange, Link, LinkError, LinkPin,
     LinkTarget, NewLink, NewLinkTarget, PinnedFile, PinnedRead, RevisionReason, UnknownReason,
-    carries_links, changes_since, check_link_keys, line_count, mention_id, people_on,
-    person_ids_on, pin_file, pin_file_reusing, plain_words, probe_link,
+    carries_links, changes_since, check_link_keys, line_count, links_kept_by_key, mention_id,
+    people_on, person_ids_on, pin_file, pin_file_reusing, plain_words, probe_link,
 };
 pub use notice::{NewNotice, Notice, NoticeKind, NoticeRecord, NoticeSource};
 pub use queue::{
@@ -2417,6 +2417,43 @@ struct ResolvedLinks {
     links: Vec<Link>,
     riders: Vec<Rider>,
     edges: Vec<(WorkEdgeKind, NodeId)>,
+}
+
+impl ResolvedLinks {
+    /// `kept` as stored, then `added` as resolved: the `refers_to` edges cover both, so the
+    /// edit closes no edge a kept link still holds.
+    fn joined(kept: Vec<Link>, added: ResolvedLinks) -> Self {
+        let mut edges: Vec<(WorkEdgeKind, NodeId)> = Vec::new();
+        for link in &kept {
+            let target = match &link.target {
+                LinkTarget::Card { id } | LinkTarget::Comment { id, .. } => id,
+                LinkTarget::File { .. } | LinkTarget::Person { .. } => continue,
+            };
+            if !edges.iter().any(|(_, id)| id == target) {
+                edges.push((WorkEdgeKind::RefersTo, target.clone()));
+            }
+        }
+        for edge in added.edges {
+            if !edges.iter().any(|(_, id)| *id == edge.1) {
+                edges.push(edge);
+            }
+        }
+        let mut links = kept;
+        links.extend(added.links);
+        Self {
+            links,
+            riders: added.riders,
+            edges,
+        }
+    }
+}
+
+/// How an edit changes a card's links.
+enum LinkChange {
+    /// These links replace every one the card holds.
+    Replace(ItemLinks),
+    /// These join, and the links under these keys go; every other link stays as stored.
+    ByKey { add: ItemLinks, remove: Vec<String> },
 }
 
 /// The edges of one kind an edit of an existing node opens and closes in the
@@ -5808,7 +5845,37 @@ impl WorkGraph {
         self.change_card_landing(
             expected,
             change,
-            Some(links),
+            Some(LinkChange::Replace(links)),
+            Vec::new(),
+            line,
+            columns,
+            None,
+        )
+        .await
+    }
+
+    /// [`change_card`](Self::change_card) with the card's links changed by key in the same
+    /// ONE write: each key in `remove` goes, each link in `add` joins, and every other link
+    /// stays exactly as stored, its pin and target untouched, so nothing is resolved again.
+    ///
+    /// # Errors
+    /// As [`change_card`](Self::change_card), plus [`LinkError::KeyUnknown`] for a key to
+    /// remove that the card does not hold, [`LinkError::KeyTaken`] for a key to add that it
+    /// keeps, [`LinkError::DuplicateKey`] for a key named twice, and every refusal of
+    /// [`LinkError`] an added link meets.
+    pub async fn change_card_links_by_key(
+        &self,
+        expected: &WorkNode,
+        change: CardChange,
+        line: ChangeLine,
+        columns: &DeclaredColumns,
+        add: ItemLinks,
+        remove: Vec<String>,
+    ) -> Result<WorkNode, WorkError> {
+        self.change_card_landing(
+            expected,
+            change,
+            Some(LinkChange::ByKey { add, remove }),
             Vec::new(),
             line,
             columns,
@@ -5837,7 +5904,7 @@ impl WorkGraph {
         &self,
         expected: &WorkNode,
         change: CardChange,
-        links: Option<ItemLinks>,
+        links: Option<LinkChange>,
         orders: Vec<OrderWrite>,
         line: ChangeLine,
         columns: &DeclaredColumns,
@@ -5871,21 +5938,34 @@ impl WorkGraph {
         for write in &orders {
             columns.admit(&write.column)?;
         }
+        let own_to = change.to.as_deref().unwrap_or(&[]);
         let resolved = match links {
-            Some(links) => Some(
+            Some(LinkChange::Replace(links)) => Some(
                 self.resolve_links(
                     &expected.id,
                     &line.author,
                     Some(&expected.id),
-                    change.to.as_deref().unwrap_or(&[]),
+                    own_to,
                     links,
                 )
                 .await?,
             ),
+            Some(LinkChange::ByKey { add, remove }) => {
+                let kept = links_kept_by_key(
+                    &expected.links,
+                    add.links.iter().map(|l| l.key.as_str()),
+                    &remove,
+                )?;
+                let added = self
+                    .resolve_links(&expected.id, &line.author, Some(&expected.id), own_to, add)
+                    .await?;
+                Some(ResolvedLinks::joined(kept, added))
+            }
             None => None,
         };
         // Links that resolve to what the card holds, with nothing else
         // changed, are no edit: no version, no thread line.
+        let mut read_now = None;
         if let Some(resolved) = &resolved
             && change.is_empty()
             && orders.is_empty()
@@ -5895,6 +5975,9 @@ impl WorkGraph {
             if now.links == resolved.links {
                 return Ok(now);
             }
+            // The version the write copies: read once, since the write's own guard on
+            // `expected` refuses it if another writer moves the card after this read.
+            read_now = Some(now);
         }
         // Known by id once every check on the request has passed, so a refused
         // change keeps no new id, and before the card's next version is copied
@@ -5910,7 +5993,10 @@ impl WorkGraph {
         let card_after = if change.is_empty() && resolved.is_none() {
             self.current(expected).await?
         } else {
-            let mut next = self.current(expected).await?;
+            let mut next = match read_now {
+                Some(now) => now,
+                None => self.current(expected).await?,
+            };
             if let Some(resolved) = resolved {
                 moves = Some(self.link_edge_moves(&next, &resolved.edges).await?);
                 next.links = resolved.links;
@@ -5978,21 +6064,35 @@ impl WorkGraph {
         // opened the edge. Related refs are made only with a card, and no path
         // makes a card with both related refs and links, so this needs nothing
         // stored beyond what every card already holds, old cards included.
-        let close = if unwanted.is_empty() {
-            Vec::new()
-        } else {
-            let history = self.history(&card.id).await?;
-            unwanted
-                .into_iter()
-                .filter(|e| {
-                    history.iter().any(|v| {
-                        v.window.version_start == e.version.version_start
-                            && links_item(&v.node.links, &e.to)
-                    })
-                })
-                .cloned()
-                .collect()
-        };
+        // Only the versions the unwanted edges opened with are read, one row each,
+        // so dropping a link costs what the drop names, never the board's history.
+        let mut opened_by_link = BTreeMap::<Snapshot, Option<WorkNode>>::new();
+        for edge in &unwanted {
+            let start = edge.version.version_start;
+            if opened_by_link.contains_key(&start) {
+                continue;
+            }
+            let rows: Vec<Node> = self
+                .storage
+                .nodes_by_ids_at(&self.scope, std::slice::from_ref(&card.id), start)
+                .try_collect()
+                .await?;
+            let version = match rows.iter().find(|row| row.version.version_start == start) {
+                Some(row) => Some(decode(row)?),
+                None => None,
+            };
+            opened_by_link.insert(start, version);
+        }
+        let close = unwanted
+            .into_iter()
+            .filter(|e| {
+                opened_by_link
+                    .get(&e.version.version_start)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|v| links_item(&v.links, &e.to))
+            })
+            .cloned()
+            .collect();
         Ok(EdgeMoves {
             from: card.id.clone(),
             kind: WorkEdgeKind::RefersTo,
@@ -6935,9 +7035,17 @@ impl WorkGraph {
             return Ok(out);
         }
         check_link_keys(given.links.iter().map(|l| l.key.as_str()))?;
+        // Only a person or a file link is checked against the thread, so links to cards and
+        // comments alone never read it: their cost stays one row per target.
+        let reads_thread = given.links.iter().any(|l| {
+            matches!(
+                l.target,
+                NewLinkTarget::Person(_) | NewLinkTarget::File { .. }
+            )
+        });
         let thread = match card {
-            Some(card) => self.card_thread(card).await?,
-            None => Vec::new(),
+            Some(card) if reads_thread => self.card_thread(card).await?,
+            _ => Vec::new(),
         };
         // Whom the item itself is sent to are on the card with it (DL-681
         // item 5), so a mention picked with "@" can name them.
@@ -6951,16 +7059,30 @@ impl WorkGraph {
         let on_card = self.files_on(&thread).await?;
         let mut keys = Self::ordered_keys(given.links.len());
         let mut related: Vec<NodeId> = Vec::new();
+        // Targets whose row was just read, so the existence check below does not read it again.
+        let mut found: Vec<NodeId> = Vec::new();
         for NewLink { key, target } in given.links {
             let target = match target {
                 NewLinkTarget::Card(id) => {
-                    self.link_target(&id, "card", |k| k == WorkNodeKind::Card, &mut related)
-                        .await?;
+                    self.link_target(
+                        &id,
+                        "card",
+                        |k| k == WorkNodeKind::Card,
+                        &mut related,
+                        &mut found,
+                    )
+                    .await?;
                     LinkTarget::Card { id }
                 }
                 NewLinkTarget::Comment(id) => {
-                    self.link_target(&id, "comment", WorkNodeKind::is_entry, &mut related)
-                        .await?;
+                    self.link_target(
+                        &id,
+                        "comment",
+                        WorkNodeKind::is_entry,
+                        &mut related,
+                        &mut found,
+                    )
+                    .await?;
                     let card = self.entry_card(&id).await?;
                     LinkTarget::Comment { id, card }
                 }
@@ -7016,7 +7138,9 @@ impl WorkGraph {
             };
             out.links.push(Link { key, target });
         }
-        self.check_related(&related, &[]).await?;
+        // A found target still passes the duplicate and work-id checks; only its second
+        // existence read is spared, so each card or comment link costs one row.
+        self.check_related(&related, &found).await?;
         out.edges = related
             .into_iter()
             .map(|id| (WorkEdgeKind::RefersTo, id))
@@ -7026,24 +7150,29 @@ impl WorkGraph {
 
     /// Refuses a card or comment target of another kind; a target already
     /// linked by this item keeps its one `refers_to` edge. A target that
-    /// does not exist is left for [`check_related`](Self::check_related).
+    /// does not exist is left for [`check_related`](Self::check_related); one that does is
+    /// noted in `found`.
     async fn link_target(
         &self,
         id: &NodeId,
         expected: &'static str,
         admits: impl Fn(WorkNodeKind) -> bool,
         related: &mut Vec<NodeId>,
+        found: &mut Vec<NodeId>,
     ) -> Result<(), WorkError> {
         match self.storage.get_node(&self.scope, id).await {
             Ok(row) => {
-                let found = decode(&row)?.kind;
-                if !admits(found) {
+                let kind = decode(&row)?.kind;
+                if !admits(kind) {
                     return Err(LinkError::WrongTarget {
                         id: id.clone(),
                         expected,
-                        found,
+                        found: kind,
                     }
                     .into());
+                }
+                if !found.contains(id) {
+                    found.push(id.clone());
                 }
             }
             Err(StorageError::NodeNotFound { .. }) => {}

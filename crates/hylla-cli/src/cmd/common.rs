@@ -439,6 +439,10 @@ pub async fn open_settings_db(env: &HostEnv) -> anyhow::Result<SettingsDb> {
     db.seed_default_board_delivery()
         .await
         .with_context(|| format!("seed the board delivery exclusions into {path}"))?;
+    // Insert-if-absent: an edit that leaves out a link to a card is refused without it.
+    db.seed_default_board_settled()
+        .await
+        .with_context(|| format!("seed the board's settled columns into {path}"))?;
     // Insert-if-absent: older board names that still reach their session.
     db.seed_default_board_aliases()
         .await

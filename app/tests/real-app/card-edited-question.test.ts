@@ -314,10 +314,38 @@ for (const blank of [false, true]) {
             : null;
         });
         const question = `[data-question-id="${original?.questions[0].id}"]`;
-        const expand = await wd.find(
-          `${question} button[aria-expanded="false"][aria-controls]`,
+        const entryFold = `${question} > [data-entry-head] button[data-fold-press]`;
+        await wd.until("the closed question's fold control", () =>
+          wd.find(entryFold),
         );
-        if (expand !== null) await wd.click(expand);
+        if (
+          (await wd.run<string>(
+            "return document.querySelector(arguments[0]).getAttribute('aria-expanded');",
+            entryFold,
+          )) === "false"
+        ) {
+          await wd.click((await wd.find(entryFold)) as string);
+        }
+        // The historical question's body has its own disclosure, separate
+        // from the entry fold and each reply's fold.
+        const fullQuestion = await wd.run<string | null>(
+          `const q = document.querySelector(arguments[0]);
+           const button = [...q.querySelectorAll('button[data-fold-press]')].find((b) => {
+             const ids = b.getAttribute('aria-labelledby')?.split(/\\s+/) ?? [];
+             return ids.some((id) => document.getElementById(id)?.textContent?.trim() === 'Show full question');
+           });
+           if (!button || button.getAttribute('aria-expanded') !== 'false') return null;
+           button.setAttribute('data-realapp-full-question', '');
+           return '[data-realapp-full-question]';`,
+          question,
+        );
+        if (fullQuestion !== null) {
+          await wd.click(
+            await wd.until("the full question disclosure", () =>
+              wd.find(fullQuestion),
+            ),
+          );
+        }
         await wd.until(
           "the pre-answer question and its reply visible",
           async () => {

@@ -581,11 +581,20 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # `real_app_board_specs` runs `app/tests/real-app/{board,board-send,compose,links,atpicker,board-control}.test.ts`, each on an
 # app of its own, one after another, then `links-relaunch-{before,after}.test.ts` on one app that
 # quits and relaunches under the same identity and data, then `quit-flush-{before,after}.test.ts`
-# the same way, four times: a localStorage key and a comment draft's board copy written just before
-# an answered quit, each with a control quitting 3 s later; the board specs' orchestrator writes through `hylla serve` on
+# the same way, once per mode (`quit-flush.ts` names each): a localStorage key and a comment draft's
+# board copy written just before an answered quit, each with a control quitting 3 s later; a
+# comment draft whose recovery-store writes are held, quit in the same script as its last words,
+# that must be on this device and in the relaunched box; a burst of localStorage writes; and a
+# draft the board cannot take (unreachable, its answer lost, another device's newer draft, the data
+# folder moved away), where "Quit Hylla?" must say what it did not save before "Quit anyway" ends
+# the app; the board specs' orchestrator writes through `hylla serve` on
 # that app's data dir, with the app binary as the CLI. The gate excludes the standalone full-links,
 # Show N more and newest-first entries: the six-spec loop already runs their cases. Their standalone
 # entry points remain available for diagnosis and stay in nextest's painting-window group.
+# The gate also excludes `real_app_quit_at_once_keeps_a_burst_of_stored_writes`, a declared skip:
+# it measures WebKit's own localStorage flush, which drafts no longer rely on; turn back on and fix
+# once the feature is built; card quitflush-webkit-localstorage-flush-2026-11-09. This tier runs
+# ignored tests on purpose, so its `#[ignore]` alone would not keep it out.
 # This removes the gate's repeated fresh-process and order contexts for those cases; it does not
 # prove order independence. Isolated and alternate-order real-app runs supply that separate evidence.
 # `board-meaning.test.ts` is in no tier: it
@@ -605,7 +614,8 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # Quit to end the app with the terminal service and its shell still running; Cmd-Q with the main
 # window minimised behind Settings must bring it back in front to ask, the app never made active.
 # `real_app_exit_failure_visual` holds layout writes at a page-local IPC fault, then rejects them:
-# quit and update must show an inline alert and keep keyboard Cancel or Not now usable. It writes
+# quit and update must show an inline alert and keep keyboard Cancel or Not now usable; a quit whose
+# layout write never answers says so after its bound, and keyboard "Quit anyway" ends the app. It writes
 # screenshots and axe results under HYLLA_REALAPP_SHOT_DIR for review.
 # `real_app_settings_request` asks for a settings change through `hylla serve`, quits the app
 # through its own exit, relaunches it and approves in the UI: the change applies exactly once.
@@ -620,7 +630,7 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # DL-591 item 3 asks that a front-end-only change run real-app and e2e on the base's prebuilt
 # binaries and compile no Rust. Nothing builds those shared binaries now, so both tiers always
 # build this checkout's backend: slower for such a change, and it tests this head's own backend.
-GATE_REALAPP_FILTER='test(real_app_files) | binary(=real_app_card_text) | binary(real_app_terminals) | binary(real_app_type_look) | binary(real_app_terminal_drop) | binary(real_app_terminal_paste) | binary(real_app_card_drop) | binary(real_app_card_drop_entropy) | binary(real_app_board_control) | binary(real_app_board_search_setup) | binary(real_app_board_specs) & not test(=real_app_board_column_readiness_passes_against_the_real_desktop) & not test(=real_app_links_pass_against_the_real_desktop) & not test(=real_app_links_show_more_passes_against_the_real_desktop) | binary(real_app_settings_request) | binary(real_app_update_keeps_shells) | binary(real_app_every_quit_asks) | binary(real_app_exit_failure_visual) | binary(real_app_private_webkit_call) | binary(real_app_parked_frames)'
+GATE_REALAPP_FILTER='test(real_app_files) | binary(=real_app_card_text) | binary(real_app_terminals) | binary(real_app_type_look) | binary(real_app_terminal_drop) | binary(real_app_terminal_paste) | binary(real_app_card_drop) | binary(real_app_card_drop_entropy) | binary(real_app_board_control) | binary(real_app_board_search_setup) | binary(real_app_board_specs) & not test(=real_app_board_column_readiness_passes_against_the_real_desktop) & not test(=real_app_links_pass_against_the_real_desktop) & not test(=real_app_links_show_more_passes_against_the_real_desktop) & not test(=real_app_quit_at_once_keeps_a_burst_of_stored_writes) | binary(real_app_settings_request) | binary(real_app_update_keeps_shells) | binary(real_app_every_quit_asks) | binary(real_app_exit_failure_visual) | binary(real_app_private_webkit_call) | binary(real_app_parked_frames)'
 if runs real-app; then
   export HYLLA_REALAPP_SHOT_DIR="${HYLLA_REALAPP_SHOT_DIR:-$GATE_ROOT/hylla-evidence-exit-failure/$GATE_NAME}"
   step real-app-evidence mkdir -p "$HYLLA_REALAPP_SHOT_DIR"

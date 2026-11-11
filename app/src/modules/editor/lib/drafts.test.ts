@@ -1,6 +1,14 @@
 // @vitest-environment jsdom
 
-import { act, renderHook } from "@testing-library/react";
+import { DeviceDrafts } from "@/lib/deviceDrafts";
+import {
+  deviceDrafts,
+  installDeviceDrafts,
+  OLDER_EDITOR_PREFIX,
+  startDeviceDrafts,
+} from "@/lib/fieldDraft";
+import { MemoryRecoveryStore } from "@/lib/fieldDraft.test-support";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const toast = vi.hoisted(() => ({
@@ -21,8 +29,11 @@ import {
 } from "./drafts";
 
 const PATH = "/w/hv-note.txt";
+/** The box the store keeps the edits to `PATH` in. */
+const BOX = `editor/${PATH}`;
 
 // jsdom here exposes no window.localStorage; a Map-backed Storage stands in.
+// It holds only what the editor keeps outside the store: the closed notice.
 function memoryStorage(): Storage {
   const m = new Map<string, string>();
   return {
@@ -36,7 +47,16 @@ function memoryStorage(): Storage {
     setItem: (k, v) => void m.set(k, String(v)),
   };
 }
-const localStorage = memoryStorage();
+let localStorage: Storage;
+/** The recovery store the page's drafts are kept in. */
+let recovery: MemoryRecoveryStore;
+
+/** A page whose recovery store has opened, as the phone's has by the time a file opens. */
+function openStore(): void {
+  recovery = new MemoryRecoveryStore();
+  recovery.epoch = 1;
+  installDeviceDrafts(DeviceDrafts.loaded(recovery, 1));
+}
 
 type Props = {
   dirty: boolean;
@@ -61,7 +81,6 @@ function mount(
         diskContent: p.disk,
         dirty: p.dirty,
         apply,
-        storage: localStorage,
       }),
     { initialProps: initial },
   );
@@ -78,9 +97,7 @@ type NoticeOptions = {
 /** One launch of the app: the boot notice as it was raised, if it was. */
 function launch(open: (path: string) => void = vi.fn()): NoticeOptions | null {
   toast.warning.mockClear();
-  const { unmount } = renderHook(() =>
-    useDraftNotice(true, open, localStorage),
-  );
+  const { unmount } = renderHook(() => useDraftNotice(true, open));
   unmount();
   if (toast.warning.mock.calls.length === 0) return null;
   expect(toast.warning).toHaveBeenCalledTimes(1);
@@ -95,9 +112,29 @@ function hide() {
   document.dispatchEvent(new Event("visibilitychange"));
 }
 
+/** What the store itself holds for `PATH`, once every write has answered. */
+async function onDisk(): Promise<string | null> {
+  // No act: a store's answer changes nothing these hooks render.
+  await deviceDrafts().flush();
+  const draft = recovery.body(BOX)?.draft;
+  return typeof draft === "string" ? JSON.parse(draft).content : null;
+}
+
+beforeEach(() => {
+  localStorage = memoryStorage();
+  vi.stubGlobal("localStorage", localStorage);
+  openStore();
+});
+afterEach(() => {
+  // A hook left mounted still answers the next test's `hide()`, and would
+  // write its own buffer into that test's store.
+  cleanup();
+  vi.unstubAllGlobals();
+  installDeviceDrafts(null);
+});
+
 describe("phone editor drafts: a dirty buffer is never silently lost", () => {
   beforeEach(() => {
-    localStorage.clear();
     vi.useFakeTimers();
     toast.warning.mockClear();
     toast.error.mockClear();
@@ -110,61 +147,68 @@ describe("phone editor drafts: a dirty buffer is never silently lost", () => {
     });
   });
 
-  it("keeps the dirty buffer when the app is backgrounded before the debounce", () => {
+  it("keeps the dirty buffer when the app is backgrounded before the debounce", async () => {
     const { result, rerender } = mount(vi.fn());
     act(() => result.current.note("disk\nedited"));
     rerender({ dirty: true, ready: true, disk: "disk\n" });
-    expect(readDraft(PATH, localStorage)).toBeNull();
+    expect(readDraft(PATH)).toBeNull();
     act(() => hide());
-    expect(readDraft(PATH, localStorage)?.content).toBe("disk\nedited");
+    expect(readDraft(PATH)?.content).toBe("disk\nedited");
+    // On this device's disk, where a kill after the answer cannot take it.
+    expect(await onDisk()).toBe("disk\nedited");
   });
 
-  it("writes the draft after the debounce while dirty", () => {
+  it("writes the draft after the debounce while dirty", async () => {
     const { result, rerender } = mount(vi.fn());
     act(() => result.current.note("x"));
     rerender({ dirty: true, ready: true, disk: "disk\n" });
     act(() => vi.advanceTimersByTime(DRAFT_FLUSH_MS));
-    expect(readDraft(PATH, localStorage)?.content).toBe("x");
+    expect(readDraft(PATH)?.content).toBe("x");
+    expect(await onDisk()).toBe("x");
   });
 
-  it("clears the draft once the buffer is saved clean", () => {
+  it("clears the draft once the buffer is saved clean", async () => {
     const { result, rerender } = mount(vi.fn());
     act(() => result.current.note("x"));
     rerender({ dirty: true, ready: true, disk: "disk\n" });
     act(() => hide());
-    expect(readDraft(PATH, localStorage)).not.toBeNull();
+    expect(readDraft(PATH)).not.toBeNull();
     rerender({ dirty: false, ready: true, disk: "disk\n" });
-    expect(readDraft(PATH, localStorage)).toBeNull();
+    expect(readDraft(PATH)).toBeNull();
+    expect(await onDisk()).toBeNull();
+    expect(recovery.records.has(BOX)).toBe(false);
   });
 
-  it("on relaunch offers the kept draft and restore applies it to the buffer", () => {
-    writeDraft(PATH, "kept edit", localStorage);
+  it("on relaunch offers the kept draft and restore applies it to the buffer", async () => {
+    writeDraft(PATH, "kept edit");
     const apply = vi.fn();
     const { result } = mount(apply);
     expect(result.current.offer?.content).toBe("kept edit");
     // Offered but unanswered: the draft must survive another kill.
-    expect(readDraft(PATH, localStorage)?.content).toBe("kept edit");
+    expect(await onDisk()).toBe("kept edit");
     act(() => result.current.restore());
     expect(apply).toHaveBeenCalledWith("kept edit");
     expect(result.current.offer).toBeNull();
   });
 
-  it("discard removes the kept draft", () => {
-    writeDraft(PATH, "kept edit", localStorage);
+  it("discard removes the kept draft", async () => {
+    writeDraft(PATH, "kept edit");
     const { result } = mount(vi.fn());
     act(() => result.current.discard());
     expect(result.current.offer).toBeNull();
-    expect(readDraft(PATH, localStorage)).toBeNull();
+    expect(readDraft(PATH)).toBeNull();
+    expect(await onDisk()).toBeNull();
   });
 
-  it("a draft equal to the disk text is dropped without an offer", () => {
-    writeDraft(PATH, "disk\n", localStorage);
+  it("a draft equal to the disk text is dropped without an offer", async () => {
+    writeDraft(PATH, "disk\n");
     const { result } = mount(vi.fn());
     expect(result.current.offer).toBeNull();
-    expect(readDraft(PATH, localStorage)).toBeNull();
+    expect(readDraft(PATH)).toBeNull();
+    expect(await onDisk()).toBeNull();
   });
 
-  it("desktop control: disabled hook keeps nothing", () => {
+  it("desktop control: disabled hook keeps nothing", async () => {
     const { result, rerender } = mount(
       vi.fn(),
       { dirty: false, ready: true, disk: "d" },
@@ -173,63 +217,59 @@ describe("phone editor drafts: a dirty buffer is never silently lost", () => {
     act(() => result.current.note("x"));
     rerender({ dirty: true, ready: true, disk: "d" });
     act(() => hide());
-    expect(listDraftPaths(localStorage)).toEqual([]);
+    expect(listDraftPaths()).toEqual([]);
+    await deviceDrafts().flush();
+    expect(recovery.records.size).toBe(0);
   });
 
-  it.each([
-    [
-      new DOMException("The quota has been exceeded.", "QuotaExceededError"),
-      "Save before leaving. Storage is full.",
-    ],
-    [
-      new DOMException("The operation is insecure.", "SecurityError"),
-      "Save before leaving. Storage is off.",
-    ],
-    [new TypeError("x is not a function"), "Save before leaving."],
-  ])("a storage failure (%s) is surfaced short, its raw error logged", (thrown, said) => {
+  it("a store that refuses the write is said short, its raw error logged", async () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
-    const failing = {
-      ...localStorage,
-      getItem: () => null,
-      removeItem: () => {},
-      setItem: () => {
-        throw thrown;
-      },
-    } as unknown as Storage;
-    const { result, rerender } = renderHook(
-      (p: { dirty: boolean }) =>
-        useEditorDraft({
-          enabled: true,
-          path: PATH,
-          ready: true,
-          failed: false,
-          diskContent: "d",
-          dirty: p.dirty,
-          apply: vi.fn(),
-          storage: failing,
-        }),
-      { initialProps: { dirty: false } },
+    const thrown = new Error(
+      "write /drafts/x.json.tmp: No space left on device",
     );
+    recovery.failWith = thrown;
+    const { result, rerender } = mount(vi.fn());
     act(() => result.current.note("x"));
-    rerender({ dirty: true });
+    rerender({ dirty: true, ready: true, disk: "disk\n" });
     act(() => hide());
+    await deviceDrafts().flush();
     expect(toast.error).toHaveBeenCalledTimes(1);
     const [title, opts] = toast.error.mock.calls[0];
     expect(title).toBe("Edits not kept");
-    // What to do, then why in plain words; never the error's own text.
-    expect(opts.description).toBe(said);
-    expect(opts.description).not.toContain(thrown.message);
-    expect(opts.description).not.toContain(thrown.name);
+    // What to do, in plain words; never the store's own text.
+    expect(opts.description).toBe("Save before leaving.");
+    expect(opts.description).not.toContain("No space");
     // The raw error goes to the log, where a bug report can find it.
-    expect(logged).toHaveBeenCalledWith(expect.any(String), thrown);
+    expect(logged).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ message: thrown.message }),
+    );
+    logged.mockRestore();
+  });
+
+  it("an edit made while the store is still opening is said not kept, never dropped quietly", () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    installDeviceDrafts(new DeviceDrafts(recovery));
+    const { result, rerender } = mount(vi.fn());
+    act(() => result.current.note("x"));
+    rerender({ dirty: true, ready: true, disk: "disk\n" });
+    act(() => hide());
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(toast.error.mock.calls[0][0]).toBe("Edits not kept");
+    expect(logged).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        message: expect.stringContaining("still opening"),
+      }),
+    );
     logged.mockRestore();
   });
 
   it("boot notice names every file holding a kept draft", () => {
-    writeDraft("/w/a.txt", "1", localStorage);
-    writeDraft("/w/b.md", "2", localStorage);
+    writeDraft("/w/a.txt", "1");
+    writeDraft("/w/b.md", "2");
     const open = vi.fn();
-    renderHook(() => useDraftNotice(true, open, localStorage));
+    renderHook(() => useDraftNotice(true, open));
     expect(toast.warning).toHaveBeenCalledTimes(1);
     const [title, opts] = toast.warning.mock.calls[0];
     expect(title).toBe("Unsaved edits kept");
@@ -242,12 +282,12 @@ describe("phone editor drafts: a dirty buffer is never silently lost", () => {
   });
 
   it("answering a file's restore banner retires the boot notice", () => {
-    writeDraft(PATH, "kept edit", localStorage);
+    writeDraft(PATH, "kept edit");
     const { result } = mount(vi.fn());
     toast.dismiss.mockClear();
     act(() => result.current.restore());
     expect(toast.dismiss).toHaveBeenCalledWith("editor-drafts");
-    writeDraft(PATH, "kept again", localStorage);
+    writeDraft(PATH, "kept again");
     const second = mount(vi.fn());
     toast.dismiss.mockClear();
     act(() => second.result.current.discard());
@@ -255,9 +295,74 @@ describe("phone editor drafts: a dirty buffer is never silently lost", () => {
   });
 });
 
+describe("a store still opening", () => {
+  // The phone asks for its drafts before its store has opened; a file shown
+  // meanwhile is offered its kept edits as soon as the store answers.
+  it("are offered for a file shown before the store opened, once it has", async () => {
+    await recovery.recoveryWrite({
+      key: BOX,
+      generation: { epoch: 1, seq: 1 },
+      body: { draft: JSON.stringify({ content: "kept edit", savedAt: 1 }) },
+    });
+    const drafts = new DeviceDrafts(recovery);
+    installDeviceDrafts(drafts);
+    const { result } = mount(vi.fn());
+    expect(result.current.offer).toBeNull();
+    await act(() => drafts.load());
+    expect(result.current.offer?.content).toBe("kept edit");
+  });
+});
+
+describe("edits an older version kept in the web view's storage", () => {
+  beforeEach(() => {
+    toast.warning.mockClear();
+    toast.error.mockClear();
+  });
+
+  it("move into the store, are offered and named at boot, and leave the web view's storage", async () => {
+    const kept = JSON.stringify({
+      content: "kept by the old build",
+      savedAt: 5,
+    });
+    localStorage.setItem(OLDER_EDITOR_PREFIX + PATH, kept);
+    localStorage.setItem("hylla:unrelated", "stays");
+    const store = new MemoryRecoveryStore();
+    const drafts = startDeviceDrafts(store, () => localStorage);
+    recovery = store;
+    await act(() => drafts.load());
+    expect(await drafts.moved()).toEqual([]);
+
+    expect(store.body(BOX)).toEqual({ draft: kept });
+    expect(localStorage.getItem(OLDER_EDITOR_PREFIX + PATH)).toBeNull();
+    expect(localStorage.getItem("hylla:unrelated")).toBe("stays");
+    const { result } = mount(vi.fn());
+    expect(result.current.offer).toEqual({
+      content: "kept by the old build",
+      savedAt: 5,
+    });
+    expect(launch()?.description).toBe("hv-note.txt");
+  });
+
+  it("stay where they were when the store cannot take them", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const kept = JSON.stringify({
+      content: "kept by the old build",
+      savedAt: 5,
+    });
+    localStorage.setItem(OLDER_EDITOR_PREFIX + PATH, kept);
+    const store = new MemoryRecoveryStore();
+    store.failWith = new Error("disk full");
+    const drafts = startDeviceDrafts(store, () => localStorage);
+    await act(() => drafts.load());
+    const problems = await drafts.moved();
+    expect(problems.map((p) => p.key)).toEqual([BOX]);
+    expect(localStorage.getItem(OLDER_EDITOR_PREFIX + PATH)).toBe(kept);
+    logged.mockRestore();
+  });
+});
+
 describe("a kept draft whose file is gone is never stuck", () => {
   beforeEach(() => {
-    localStorage.clear();
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-10-05T09:00:00Z"));
     toast.warning.mockClear();
@@ -267,8 +372,8 @@ describe("a kept draft whose file is gone is never stuck", () => {
     vi.useRealTimers();
   });
 
-  it("is offered when its file cannot be read, and discard deletes it", () => {
-    writeDraft(PATH, "kept edit", localStorage);
+  it("is offered when its file cannot be read, and discard deletes it", async () => {
+    writeDraft(PATH, "kept edit");
     const { result } = mount(vi.fn(), {
       dirty: false,
       ready: false,
@@ -277,15 +382,16 @@ describe("a kept draft whose file is gone is never stuck", () => {
     });
     expect(result.current.offer?.content).toBe("kept edit");
     // Offered but unanswered: it survives another kill.
-    expect(readDraft(PATH, localStorage)?.content).toBe("kept edit");
+    expect(await onDisk()).toBe("kept edit");
     act(() => result.current.discard());
     expect(result.current.offer).toBeNull();
-    expect(readDraft(PATH, localStorage)).toBeNull();
+    expect(readDraft(PATH)).toBeNull();
+    expect(await onDisk()).toBeNull();
     expect(launch()).toBeNull();
   });
 
   it("an offer made while unreadable ends once the file reads back as the draft", () => {
-    writeDraft(PATH, "kept edit", localStorage);
+    writeDraft(PATH, "kept edit");
     const { result, rerender } = mount(vi.fn(), {
       dirty: false,
       ready: false,
@@ -295,11 +401,11 @@ describe("a kept draft whose file is gone is never stuck", () => {
     expect(result.current.offer?.content).toBe("kept edit");
     rerender({ dirty: false, ready: true, failed: false, disk: "kept edit" });
     expect(result.current.offer).toBeNull();
-    expect(readDraft(PATH, localStorage)).toBeNull();
+    expect(readDraft(PATH)).toBeNull();
   });
 
   it("is not offered while its file is still loading", () => {
-    writeDraft(PATH, "kept edit", localStorage);
+    writeDraft(PATH, "kept edit");
     const { result } = mount(vi.fn(), {
       dirty: false,
       ready: false,
@@ -307,11 +413,11 @@ describe("a kept draft whose file is gone is never stuck", () => {
       disk: null,
     });
     expect(result.current.offer).toBeNull();
-    expect(readDraft(PATH, localStorage)?.content).toBe("kept edit");
+    expect(readDraft(PATH)?.content).toBe("kept edit");
   });
 
   it("closing the boot notice keeps it closed on every later launch", () => {
-    writeDraft("/w/gone.txt", "kept edit", localStorage);
+    writeDraft("/w/gone.txt", "kept edit");
     const first = launch();
     expect(first?.description).toBe("gone.txt");
     // A person closing the notice, by its close button or a swipe.
@@ -319,15 +425,15 @@ describe("a kept draft whose file is gone is never stuck", () => {
     expect(launch()).toBeNull();
     expect(launch()).toBeNull();
     // Closing the reminder is not discarding the edits.
-    expect(readDraft("/w/gone.txt", localStorage)?.content).toBe("kept edit");
+    expect(readDraft("/w/gone.txt")?.content).toBe("kept edit");
   });
 
   it("an edit kept after the close brings the notice back, for that file", () => {
-    writeDraft("/w/a.txt", "1", localStorage);
-    writeDraft("/w/b.md", "2", localStorage);
+    writeDraft("/w/a.txt", "1");
+    writeDraft("/w/b.md", "2");
     launch()?.onDismiss();
     vi.setSystemTime(new Date("2026-10-05T10:00:00Z"));
-    writeDraft("/w/a.txt", "1 more", localStorage);
+    writeDraft("/w/a.txt", "1 more");
     const open = vi.fn();
     const again = launch(open);
     expect(again?.description).toBe("a.txt");
@@ -336,8 +442,8 @@ describe("a kept draft whose file is gone is never stuck", () => {
   });
 
   it("answering one file's draft takes the notice down without closing it for the others", () => {
-    writeDraft("/w/a.txt", "1", localStorage);
-    writeDraft("/w/b.md", "2", localStorage);
+    writeDraft("/w/a.txt", "1");
+    writeDraft("/w/b.md", "2");
     const shown = launch();
     expect(shown?.description).toBe("a.txt, b.md");
     const editor = mount(
@@ -354,12 +460,12 @@ describe("a kept draft whose file is gone is never stuck", () => {
   });
 
   it("a closed notice's record does not outlive the drafts it named", () => {
-    writeDraft("/w/a.txt", "1", localStorage);
+    writeDraft("/w/a.txt", "1");
     launch()?.onDismiss();
-    clearDraft("/w/a.txt", localStorage);
+    clearDraft("/w/a.txt");
     expect(launch()).toBeNull();
-    // Only drafts are left under the drafts' prefix, and the record is gone.
-    expect(listDraftPaths(localStorage)).toEqual([]);
+    // No draft is listed, and the record is gone from the web view's storage.
+    expect(listDraftPaths()).toEqual([]);
     expect(localStorage.length).toBe(0);
   });
 });

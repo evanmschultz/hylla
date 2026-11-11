@@ -202,6 +202,43 @@ pub fn check_link_keys<'a>(keys: impl IntoIterator<Item = &'a str>) -> Result<()
     Ok(())
 }
 
+/// The links of `stored` that stay when the keys in `remove` go and links under the keys in
+/// `add` join, each exactly as stored. A key to remove must be held, a key to add must not
+/// stay held, and no key to remove may be named twice. A caller checks a change by key with
+/// this before anything is resolved or written.
+///
+/// # Errors
+/// [`LinkError::KeyUnknown`], [`LinkError::KeyTaken`] or [`LinkError::DuplicateKey`] for the
+/// first key that fails.
+pub fn links_kept_by_key<'a>(
+    stored: &[Link],
+    add: impl IntoIterator<Item = &'a str>,
+    remove: &[String],
+) -> Result<Vec<Link>, LinkError> {
+    let mut named = BTreeSet::new();
+    for key in remove {
+        if !named.insert(key.as_str()) {
+            return Err(LinkError::DuplicateKey { key: key.clone() });
+        }
+        if !stored.iter().any(|link| link.key == *key) {
+            return Err(LinkError::KeyUnknown { key: key.clone() });
+        }
+    }
+    let kept: Vec<Link> = stored
+        .iter()
+        .filter(|link| !named.contains(link.key.as_str()))
+        .cloned()
+        .collect();
+    for key in add {
+        if kept.iter().any(|k| k.key == key) {
+            return Err(LinkError::KeyTaken {
+                key: key.to_owned(),
+            });
+        }
+    }
+    Ok(kept)
+}
+
 /// An item's Markdown as the words a reader sees it render to, on one line:
 /// for what cannot render it, such as a refusal or a push. A link or a
 /// picture is its own words; its address is never said, because a link's
@@ -506,6 +543,21 @@ pub enum LinkError {
     /// A key used twice in one item, so its text would name two things.
     #[error("the link key {key:?} is used more than once in this item")]
     DuplicateKey {
+        /// The key.
+        key: String,
+    },
+    /// A link added under a key the item already holds: an add never replaces a link in
+    /// passing, so the one there stays as made.
+    #[error(
+        "the item already holds a link keyed `{key}`; remove that link by its key first, or add this one under another key"
+    )]
+    KeyTaken {
+        /// The key.
+        key: String,
+    },
+    /// A link removed by a key the item does not hold, so the removal names nothing.
+    #[error("the item holds no link keyed `{key}`, so it cannot be removed")]
+    KeyUnknown {
         /// The key.
         key: String,
     },
