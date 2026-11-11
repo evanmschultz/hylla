@@ -44,6 +44,32 @@ impl Cascade {
         self
     }
 
+    /// Replace stored declarations without retaining deleted rows or shadowing
+    /// the operator's environment overrides.
+    #[must_use]
+    pub fn with_settings_layer(&self, settings: Layer) -> Self {
+        let mut cascade = Self::new();
+        let mut environment = Layer::default();
+        for layer in &self.layers {
+            let mut defaults = Layer::default();
+            for (key, entry) in &layer.entries {
+                match &entry.provenance {
+                    crate::Provenance::Default => {
+                        defaults.entries.insert(key.clone(), entry.clone());
+                    }
+                    crate::Provenance::Env(_) => {
+                        environment.entries.insert(key.clone(), entry.clone());
+                    }
+                    crate::Provenance::Settings(_) => {}
+                }
+            }
+            cascade.push(defaults);
+        }
+        cascade.push(settings);
+        cascade.push(environment);
+        cascade
+    }
+
     /// Every key any layer declares under `prefix`, sorted and deduplicated.
     pub fn keys_with_prefix(&self, prefix: &str) -> std::collections::BTreeSet<String> {
         self.layers
