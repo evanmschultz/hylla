@@ -244,6 +244,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn shipped_declaration_has_an_independent_valid_corpus_position() {
+        let decl: ConceptSeedDecl = serde_json::from_str(include_str!(
+            "../../../../../fixtures/e2e-seed-concepts.json"
+        ))
+        .expect("shipped declaration decodes");
+        decl.corpus_position
+            .validate()
+            .expect("valid corpus position");
+        assert_eq!(
+            decl.corpus_position.release.scheme,
+            hylla_model::ReleaseAxisScheme::ReleaseDraft
+        );
+        assert_eq!(decl.corpus_position.git, None);
+        assert_ne!(decl.corpus_position, position());
+        assert_eq!(decl.concepts.len(), 3);
+    }
+
     fn artifact() -> ArtifactRef {
         ArtifactRef::new("hylla-fixture/e2e-seed", "main").expect("literal artifact")
     }
@@ -296,16 +314,58 @@ mod tests {
             .configure_embedding_dim(8.try_into().expect("dim"))
             .expect("dim");
         Storage::ensure_schema(&storage).await.expect("schema");
+        if nodes.is_empty() {
+            return storage;
+        }
+        let candidate = Snapshot::committed(1).expect("first publication");
+        let request_digest = hylla_storage::IngestDigest::new("a".repeat(64)).unwrap();
         storage
-            .apply(ChangeSet {
-                position: position(),
-                scope: Scope::Artifact(artifact()),
-                evict_file_paths: Vec::new(),
-                nodes,
-                edges: Vec::new(),
+            .apply_ingest_candidate(hylla_storage::IngestCandidateApply {
+                position_request: hylla_storage::IngestPositionRequest {
+                    scheme: hylla_model::ReleaseAxisScheme::SemverBitpack,
+                    release: Some(position().release.value),
+                    git: hylla_storage::IngestGit::Tip {
+                        hash: "c".repeat(40),
+                        ordinal: 37,
+                    },
+                },
+                artifact: artifact(),
+                expected_base: None,
+                expected_mutation_epoch: storage
+                    .artifact_mutation_epoch(&artifact())
+                    .await
+                    .unwrap(),
+                candidate,
+                publication_mapping: None,
+                request_digest: request_digest.clone(),
+                write_digest: hylla_storage::IngestDigest::new("b".repeat(64)).unwrap(),
+                changes: ChangeSet {
+                    position: position(),
+                    scope: Scope::Artifact(artifact()),
+                    evict_file_paths: Vec::new(),
+                    nodes,
+                    edges: Vec::new(),
+                },
+                retained_summary_invalidations: Vec::new(),
+                embeddings: Vec::new(),
+                payload_version: hylla_storage::INGEST_RECEIPT_PAYLOAD_VERSION,
+                receipt_seed: vec![1],
             })
             .await
             .expect("apply");
+        storage
+            .finalize_ingest_candidate(hylla_storage::IngestFinalize {
+                artifact: artifact(),
+                candidate,
+                publication_mapping: None,
+                request_digest,
+                payload_version: hylla_storage::INGEST_RECEIPT_PAYLOAD_VERSION,
+                result_receipt: vec![1],
+                split_label: None,
+                structural_only: false,
+            })
+            .await
+            .expect("publish");
         storage
     }
 
@@ -351,6 +411,11 @@ mod tests {
             r#"{
               "artifact_id": "hylla-fixture/e2e-seed",
               "branch": "main",
+              "corpus_position": {
+                "release": { "scheme": "release_draft", "value": 1, "draft": true },
+                "git": null,
+                "snapshot": 1
+              },
               "honesty": "declared verdicts, not model-derived",
               "concepts": [{
                 "name": "Monetary amount",
@@ -395,6 +460,11 @@ mod tests {
             r#"{
               "artifact_id": "hylla-fixture/e2e-seed",
               "branch": "main",
+              "corpus_position": {
+                "release": { "scheme": "release_draft", "value": 1, "draft": true },
+                "git": null,
+                "snapshot": 1
+              },
               "honesty": "declared verdicts, not model-derived",
               "concepts": [{
                 "name": "Proportional reduction",
@@ -443,6 +513,11 @@ mod tests {
             r#"{
               "artifact_id": "hylla-fixture/e2e-seed",
               "branch": "main",
+              "corpus_position": {
+                "release": { "scheme": "release_draft", "value": 1, "draft": true },
+                "git": null,
+                "snapshot": 1
+              },
               "honesty": "declared verdicts, not model-derived",
               "concepts": [{
                 "name": "Monetary amount",
@@ -485,6 +560,11 @@ mod tests {
             r#"{
               "artifact_id": "hylla-fixture/e2e-seed",
               "branch": "main",
+              "corpus_position": {
+                "release": { "scheme": "release_draft", "value": 1, "draft": true },
+                "git": null,
+                "snapshot": 1
+              },
               "honesty": "declared verdicts, not model-derived",
               "concepts": [{
                 "name": "Monetary amount",

@@ -63,6 +63,18 @@ fn post(addr: SocketAddr, target: &str, body: &str) -> String {
     String::from_utf8_lossy(&raw).into_owned()
 }
 
+fn position() -> hylla_model::IngestPosition {
+    hylla_model::IngestPosition {
+        release: hylla_model::ReleasePosition {
+            scheme: hylla_model::ReleaseAxisScheme::SemverBitpack,
+            value: 1 << 42,
+            draft: false,
+        },
+        git: Some(37),
+        snapshot: hylla_model::IngestCount::try_from(1).expect("first ingest"),
+    }
+}
+
 fn artifact() -> ArtifactRef {
     ArtifactRef::new("hylla-fixture/e2e-seed", "main").expect("literal artifact")
 }
@@ -96,6 +108,7 @@ fn decl_node(file: &str, name: &str) -> Node {
             content: Some(format!("fn {name}() {{}}")),
             ..Default::default()
         },
+        axes: hylla_model::AxisWindows::open(position()).expect("fixture axes"),
         version: SnapshotWindow::open(Snapshot::committed(1).expect("band 1")),
         enrichment: None,
     }
@@ -109,19 +122,59 @@ async fn write_corpus(db: &Utf8PathBuf) {
         .configure_embedding_dim(8.try_into().expect("dim"))
         .expect("dim configures");
     Storage::ensure_schema(&storage).await.expect("schema");
+    let candidate = Snapshot::committed(1).expect("first publication");
+    let request_digest = hylla_storage::IngestDigest::new("a".repeat(64)).expect("digest");
     storage
-        .apply(ChangeSet {
-            scope: Scope::Artifact(artifact()),
-            evict_file_paths: Vec::new(),
-            nodes: vec![
-                decl_node("src/pricing.rs", "line_cents"),
-                decl_node("src/inventory.rs", "total_cents"),
-                decl_node("src/report.rs", "format_cents"),
-            ],
-            edges: Vec::new(),
+        .apply_ingest_candidate(hylla_storage::IngestCandidateApply {
+            position_request: hylla_storage::IngestPositionRequest {
+                scheme: hylla_model::ReleaseAxisScheme::SemverBitpack,
+                release: Some(position().release.value),
+                git: hylla_storage::IngestGit::Tip {
+                    hash: "c".repeat(40),
+                    ordinal: 37,
+                },
+            },
+            artifact: artifact(),
+            expected_base: None,
+            expected_mutation_epoch: storage
+                .artifact_mutation_epoch(&artifact())
+                .await
+                .expect("epoch"),
+            candidate,
+            publication_mapping: None,
+            request_digest: request_digest.clone(),
+            write_digest: hylla_storage::IngestDigest::new("b".repeat(64)).expect("digest"),
+            changes: ChangeSet {
+                position: position(),
+                scope: Scope::Artifact(artifact()),
+                evict_file_paths: Vec::new(),
+                nodes: vec![
+                    decl_node("src/pricing.rs", "line_cents"),
+                    decl_node("src/inventory.rs", "total_cents"),
+                    decl_node("src/report.rs", "format_cents"),
+                ],
+                edges: Vec::new(),
+            },
+            retained_summary_invalidations: Vec::new(),
+            embeddings: Vec::new(),
+            payload_version: hylla_storage::INGEST_RECEIPT_PAYLOAD_VERSION,
+            receipt_seed: vec![1],
         })
         .await
         .expect("members apply");
+    storage
+        .finalize_ingest_candidate(hylla_storage::IngestFinalize {
+            artifact: artifact(),
+            candidate,
+            publication_mapping: None,
+            request_digest,
+            payload_version: hylla_storage::INGEST_RECEIPT_PAYLOAD_VERSION,
+            result_receipt: vec![1],
+            split_label: None,
+            structural_only: false,
+        })
+        .await
+        .expect("members publish");
 }
 
 fn start_devserver(db: &Utf8PathBuf, decl: &Utf8PathBuf) -> (ServerGuard, SocketAddr) {
@@ -167,6 +220,11 @@ fn start_devserver(db: &Utf8PathBuf, decl: &Utf8PathBuf) -> (ServerGuard, Socket
 const DECL: &str = r#"{
   "artifact_id": "hylla-fixture/e2e-seed",
   "branch": "main",
+  "corpus_position": {
+    "release": { "scheme": "release_draft", "value": 1, "draft": true },
+    "git": null,
+    "snapshot": 1
+  },
   "honesty": "declared verdicts, not model-derived",
   "concepts": [{
     "name": "Money in minor units",

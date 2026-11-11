@@ -1226,8 +1226,18 @@ mod tests {
             .expect("ensure_schema");
         let artifact = ArtifactRef::new("github.com/hylla-io/devserver-weights", "main").unwrap();
         let scope = Scope::Artifact(artifact.clone());
+        let position = hylla_model::IngestPosition {
+            release: hylla_model::ReleasePosition {
+                scheme: hylla_model::ReleaseAxisScheme::SemverBitpack,
+                value: 0,
+                draft: true,
+            },
+            git: None,
+            snapshot: hylla_model::IngestCount::try_from(1).unwrap(),
+        };
         storage
             .apply(ChangeSet {
+                position,
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![Node {
@@ -1246,6 +1256,7 @@ mod tests {
                         split_label: None,
                         structural_only: false,
                     },
+                    axes: hylla_model::AxisWindows::open(position).unwrap(),
                     version: SnapshotWindow::open(Snapshot::new(1)),
                     enrichment: None,
                 }],
