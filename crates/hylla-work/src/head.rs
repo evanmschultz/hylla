@@ -1007,6 +1007,14 @@ impl WorkHead {
     }
 }
 
+/// What a graph keeps of its board between reads: the board it last built,
+/// and the write at which a malformed row last refused one.
+#[derive(Default)]
+pub(crate) struct HeldBoard {
+    board: Option<BoardHead>,
+    refused: Option<(Snapshot, NodeId, String)>,
+}
+
 /// The whole board at one write, with what ordering it needs beyond that
 /// write: when each card was made. Cheap to clone; a clone shares its rows.
 ///
@@ -1248,9 +1256,8 @@ impl WorkGraph {
             Ok(board) => Ok(board.head),
             // The held board decodes every card, so one malformed row refuses
             // it. The plain read keeps rows undecoded, so the caller that
-            // decodes that row is the one that names it, as before. Until the
-            // row is fixed every call builds again; card
-            // head-corrupt-row-rebuilds-every-read-2026-11-11.
+            // decodes that row is the one that names it, as before. The held
+            // board is not built again until the next write.
             Err(WorkError::Corrupt { .. }) => self.head_at(self.high_water().await?).await,
             Err(error) => Err(error),
         }
@@ -1276,18 +1283,41 @@ impl WorkGraph {
     ///
     /// # Errors
     /// Storage failure, or a malformed card row. A failure drops the held
-    /// board, so the next call reads it whole again.
+    /// board, so the next call reads it whole again. A malformed row refuses
+    /// every call at the same write without reading again: only a new write
+    /// can change what the board holds.
     pub async fn board_head(&self) -> Result<BoardHead, WorkError> {
         let mut held = self.board.lock().await;
-        let result = self.board_head_held(&mut held).await;
-        if result.is_err() {
-            *held = None;
+        let at = self.high_water().await?;
+        if let Some((refused_at, id, reason)) = &held.refused
+            && *refused_at == at
+        {
+            return Err(WorkError::Corrupt {
+                id: id.clone(),
+                reason: reason.clone(),
+            });
+        }
+        let result = self.board_head_held(&mut held.board, at).await;
+        match &result {
+            Ok(_) => held.refused = None,
+            Err(error) => {
+                held.board = None;
+                if let WorkError::Corrupt { id, reason } = error {
+                    // Said once per write, so a reader polling the board does
+                    // not repeat it every second.
+                    eprintln!("hylla: the board cannot be read: {id} is malformed: {reason}");
+                    held.refused = Some((at, id.clone(), reason.clone()));
+                }
+            }
         }
         result
     }
 
-    async fn board_head_held(&self, held: &mut Option<BoardHead>) -> Result<BoardHead, WorkError> {
-        let at = self.high_water().await?;
+    async fn board_head_held(
+        &self,
+        held: &mut Option<BoardHead>,
+        at: Snapshot,
+    ) -> Result<BoardHead, WorkError> {
         if let Some(board) = held.as_mut() {
             if at == board.head.at {
                 return Ok(board.clone());

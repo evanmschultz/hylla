@@ -451,8 +451,89 @@ async fn a_move_that_fails_part_way_is_never_served_on_the_next_read() {
     );
     bad(
         work.board_head().await,
-        "the next read is the board read whole",
+        "the next read at the same write is refused as the whole read is",
     );
+}
+
+/// A board the held graph cannot build, for a malformed card row, is tried
+/// once per write: every read after it at the same write is refused, or read
+/// plain by `head()`, without building it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_board_refused_at_a_write_is_not_built_again_until_the_next() {
+    let dir = tempfile::tempdir().unwrap();
+    let (work, spy) = counted_work(dir.path()).await;
+    seed_board(&work, 4, dir.path()).await;
+    work.board_head().await.expect("the board reads");
+    let cols = hylla_work::DeclaredColumns::new(["todo"]).unwrap();
+    let template = work
+        .create_card(
+            hylla_work::NewCard {
+                key: "bad-template".into(),
+                author: author("orchestrator"),
+                title: "Template".into(),
+                column: "todo".into(),
+                body: "Its row is copied.".into(),
+                to: Vec::new(),
+            },
+            &cols,
+        )
+        .await
+        .unwrap();
+    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").unwrap());
+    let mut row = work.storage().get_node(&scope, &template.id).await.unwrap();
+    row.core.id = work.id_for(WorkNodeKind::Card, "bad-first").unwrap();
+    row.core.content = Some("not valid work payload".into());
+    row.version = hylla_model::SnapshotWindow::open(Snapshot::new(
+        work.high_water().await.unwrap().value() + Snapshot::SCALE,
+    ));
+    work.storage()
+        .apply(ChangeSet {
+            scope,
+            nodes: vec![row],
+            edges: Vec::new(),
+            evict_file_paths: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let at = work.high_water().await.unwrap();
+
+    // What a plain whole read at this write costs.
+    spy.take();
+    spy.take_scans();
+    work.head_at(at).await.expect("the plain read");
+    let plain = (spy.take(), spy.take_scans());
+
+    // The first read meets the row.
+    assert!(matches!(
+        work.board_head().await,
+        Err(hylla_work::WorkError::Corrupt { .. })
+    ));
+    for round in 0..3 {
+        spy.take();
+        spy.take_scans();
+        assert!(
+            matches!(
+                work.board_head().await,
+                Err(hylla_work::WorkError::Corrupt { ref id, .. }) if id.as_str().ends_with("/bad-first")
+            ),
+            "round {round}: refused again, naming the row"
+        );
+        let refused = (spy.take(), spy.take_scans());
+        assert_eq!(
+            refused.1, 0,
+            "round {round}: the refusal at the same write reads no whole graph: {refused:?}"
+        );
+        spy.take();
+        spy.take_scans();
+        work.head().await.expect("head reads it plain");
+        let head = (spy.take(), spy.take_scans());
+        // A build drains every card's history besides the view; the plain
+        // read drains the view alone. The mark reads are point reads.
+        assert!(
+            head.0.1 <= plain.0.1 && head.1 <= plain.1,
+            "round {round}: head() at the same write costs a plain read {plain:?}, not a build: {head:?}"
+        );
+    }
 }
 
 async fn work_on_file(dir: &std::path::Path) -> WorkGraph {

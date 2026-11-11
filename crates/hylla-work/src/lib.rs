@@ -2868,7 +2868,7 @@ pub struct WorkGraph {
     /// The board [`board_head`](Self::board_head) last built, moved forward
     /// on each call. Its lock also keeps two readers from reading the same
     /// change twice.
-    board: tokio::sync::Mutex<Option<BoardHead>>,
+    board: tokio::sync::Mutex<head::HeldBoard>,
 }
 
 impl WorkGraph {
@@ -3105,7 +3105,7 @@ impl WorkGraph {
             file: Some(storage),
             receipt_projection_failure: Arc::clone(&self.receipt_projection_failure),
             addressed_projection_failure: Arc::clone(&self.addressed_projection_failure),
-            board: tokio::sync::Mutex::new(None),
+            board: tokio::sync::Mutex::new(head::HeldBoard::default()),
         })
     }
 
@@ -3172,7 +3172,7 @@ impl WorkGraph {
             file: None,
             receipt_projection_failure: Arc::new(tokio::sync::Mutex::new(None)),
             addressed_projection_failure: Arc::new(tokio::sync::Mutex::new(None)),
-            board: tokio::sync::Mutex::new(None),
+            board: tokio::sync::Mutex::new(head::HeldBoard::default()),
         };
         match graph.refresh_receipt_projection().await {
             Ok(_) | Err(WorkError::Storage(StorageError::WorkReceiptProjectionUnsupported)) => {}
