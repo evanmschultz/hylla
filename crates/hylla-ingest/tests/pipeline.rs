@@ -140,7 +140,10 @@ async fn retained_caller_reversioned_target_case(route: RetainedCallerRoute) {
     let root = utf8_root(&repo);
     let workspace_dir = TempDir::new().expect("workspace tempdir");
     let workspace = utf8_root(&workspace_dir);
-    let pipeline = embedding_pipeline(storage.clone(), blobs).with_language_servers(
+    // One pool, its server kept warm, serves both ingests: the second follows
+    // the new commit on the server that read the first, as the app's does.
+    let pool = hylla_ingest::LspSessionPool::new();
+    let rust_analyzer = || {
         testing::rust_analyzer()
             .in_workspace_root(workspace.clone())
             .with_session_bounds(hylla_ingest::SessionBounds {
@@ -158,28 +161,32 @@ async fn retained_caller_reversioned_target_case(route: RetainedCallerRoute) {
                 ..Default::default()
             })
             .with_session_pool_policy(hylla_ingest::SessionPoolPolicy {
-                idle_timeout: std::time::Duration::ZERO,
-                max_idle: 0,
+                idle_timeout: std::time::Duration::from_secs(60),
+                max_idle: 1,
                 query_parallelism: std::num::NonZeroUsize::MIN,
                 query_in_flight: std::num::NonZeroUsize::new(4).expect("nonzero"),
-            }),
-    );
-    std::fs::create_dir(root.join("src")).expect("src dir");
-    std::fs::write(
-        root.join("Cargo.toml"),
-        "[package]\nname = \"edge_lock\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
-    )
-    .expect("manifest");
-    std::fs::write(
-        root.join("src/lib.rs"),
-        "mod callee;\nuse std::mem::take;\nuse callee::bar;\npub fn drain(values: &mut Vec<i32>) -> Vec<i32> {\n    take(values)\n}\npub fn foo() -> i32 {\n    bar()\n}\n",
-    )
-    .expect("caller file");
-    std::fs::write(
-        root.join("src/callee.rs"),
-        "pub fn bar() -> i32 {\n    2\n}\n",
-    )
-    .expect("callee file");
+            })
+    };
+    let pipeline = embedding_pipeline(storage.clone(), blobs)
+        .with_language_servers(rust_analyzer())
+        .with_session_pool(pool.clone());
+    let git = testing::git_repo::GitRepo::init(root.as_std_path());
+    let commit = |callee: &str| {
+        let files: [(&str, &[u8]); 3] = [
+            (
+                "Cargo.toml",
+                b"[package]\nname = \"edge_lock\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+            ),
+            (
+                "src/lib.rs",
+                b"mod callee;\nuse std::mem::take;\nuse callee::bar;\npub fn drain(values: &mut Vec<i32>) -> Vec<i32> {\n    take(values)\n}\npub fn foo() -> i32 {\n    bar()\n}\n",
+            ),
+            ("src/callee.rs", callee.as_bytes()),
+        ];
+        git.commit("main", None, &files);
+        git.checkout("main", &files);
+    };
+    commit("pub fn bar() -> i32 {\n    2\n}\n");
     let artifact =
         ArtifactRef::new(format!("github.com/me/edge-{}", route.name()), "main").unwrap();
     let scope = Scope::Artifact(artifact.clone());
@@ -256,11 +263,9 @@ async fn retained_caller_reversioned_target_case(route: RetainedCallerRoute) {
     assert_eq!(old_edge.len(), 1, "one caller-to-callee edge");
     let old_edge_uuid = old_edge[0].uuid.clone();
 
-    std::fs::write(
-        repo.path().join("src/callee.rs"),
-        "pub fn bar() -> i32 {\n    3\n}\n",
-    )
-    .expect("edit only the callee declaration");
+    let warm_after_first: Vec<u32> = pool.warm().iter().flat_map(|w| w.pids.clone()).collect();
+    assert_eq!(warm_after_first.len(), 1, "one server kept warm");
+    commit("pub fn bar() -> i32 {\n    3\n}\n");
     if matches!(route, RetainedCallerRoute::Full) {
         let pipeline =
             IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blob_store().0)
@@ -269,30 +274,8 @@ async fn retained_caller_reversioned_target_case(route: RetainedCallerRoute) {
                 ))
                 .with_embedding_units(testing::shipped_embedding_units())
                 .with_language_servers(testing::serverless_languages())
-                .with_language_servers(
-                    testing::rust_analyzer()
-                        .in_workspace_root(workspace.clone())
-                        .with_session_bounds(hylla_ingest::SessionBounds {
-                            initialize_timeout: std::time::Duration::from_secs(60),
-                            call_timeout: std::time::Duration::from_secs(10),
-                            rename_deadline: std::time::Duration::from_secs(10),
-                            rename_retry: std::time::Duration::from_millis(50),
-                            query_deadline: std::time::Duration::from_secs(10),
-                            query_retry: std::time::Duration::from_millis(50),
-                            ready_deadline: std::time::Duration::from_secs(120),
-                            ready_retry: std::time::Duration::from_millis(50),
-                            shutdown_timeout: std::time::Duration::from_secs(2),
-                            exit_deadline: std::time::Duration::from_secs(2),
-                            exit_poll: std::time::Duration::from_millis(20),
-                            ..Default::default()
-                        })
-                        .with_session_pool_policy(hylla_ingest::SessionPoolPolicy {
-                            idle_timeout: std::time::Duration::ZERO,
-                            max_idle: 0,
-                            query_parallelism: std::num::NonZeroUsize::MIN,
-                            query_in_flight: std::num::NonZeroUsize::new(4).expect("nonzero"),
-                        }),
-                );
+                .with_language_servers(rust_analyzer())
+                .with_session_pool(pool.clone());
         let full = pipeline
             .ingest(&root, artifact.clone(), s2)
             .await
@@ -304,6 +287,11 @@ async fn retained_caller_reversioned_target_case(route: RetainedCallerRoute) {
             .await
             .expect("re-ingest changed callee");
     }
+    let warm_after_second: Vec<u32> = pool.warm().iter().flat_map(|w| w.pids.clone()).collect();
+    assert_eq!(
+        warm_after_second, warm_after_first,
+        "the server that read the first commit followed the second: none started over"
+    );
 
     let new_nodes = storage
         .nodes_page(
@@ -509,14 +497,22 @@ async fn open_edge_endpoint_oracle_rejects_a_closed_only_endpoint() {
     }
 }
 
-#[tokio::test]
-async fn retained_caller_reversioned_target_full_route() {
-    retained_caller_reversioned_target_case(RetainedCallerRoute::Full).await;
-}
+/// Every test here starts a real rust-analyzer, which indexes the standard
+/// library on cores of its own, so the test runner reserves threads for each
+/// by this module's name (`.config/nextest.toml`). A test that starts one
+/// belongs here.
+mod real_rust_analyzer {
+    use super::*;
 
-#[tokio::test]
-async fn retained_caller_reversioned_target_update_route() {
-    retained_caller_reversioned_target_case(RetainedCallerRoute::Update).await;
+    #[tokio::test]
+    async fn retained_caller_reversioned_target_full_route() {
+        retained_caller_reversioned_target_case(RetainedCallerRoute::Full).await;
+    }
+
+    #[tokio::test]
+    async fn retained_caller_reversioned_target_update_route() {
+        retained_caller_reversioned_target_case(RetainedCallerRoute::Update).await;
+    }
 }
 
 #[tokio::test]

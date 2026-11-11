@@ -44,6 +44,17 @@ filter = 'package(hylla-foundation)'
 slow-timeout = { period = "60s", terminate-after = 3 }
 threads-required = 4
 
+# threads-required, for the same reason as foundation's: an ingest test that
+# starts a real rust-analyzer is not one thread of work. The server indexes
+# the standard library on cores of its own, so at one test per core a dozen
+# servers compete for the machine and a cold start passes the 90 s guard
+# under a gate's load. Each such test lives in a `real_rust_analyzer` module,
+# so a new one is reserved for by being written there. Its time guard stays
+# the default's.
+[[profile.default.overrides]]
+filter = 'package(hylla-ingest) & test(/(^|::)real_rust_analyzer::/)'
+threads-required = 4
+
 # CI mirrors default; kept explicit so a future CI-only tweak has a home.
 [profile.ci]
 default-filter = 'not package(hylla-foundation)'
@@ -53,4 +64,8 @@ global-timeout = "20m"
 [[profile.ci.overrides]]
 filter = 'package(hylla-foundation)'
 slow-timeout = { period = "60s", terminate-after = 3 }
+threads-required = 4
+
+[[profile.ci.overrides]]
+filter = 'package(hylla-ingest) & test(/(^|::)real_rust_analyzer::/)'
 threads-required = 4

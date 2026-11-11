@@ -6018,72 +6018,6 @@ mod tests {
         assert!(pl.session_pool.spawned().is_empty());
     }
 
-    /// Two ingests of one branch through one shared pool reuse one server,
-    /// rooted at a checkout of the branch rather than the work tree; the
-    /// checkout is let go of when the session closes, kept for the next
-    /// ingest of the branch.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn same_branch_reingest_reuses_its_server_at_its_own_checkout() {
-        let dir = TempDir::new().expect("tempdir");
-        let root = utf8_root(&dir);
-        commit_main(
-            &root,
-            &[
-                ("Cargo.toml", ROOT_LIB_MANIFEST),
-                ("lib.rs", "pub fn f() -> i32 {\n    1\n}\n"),
-            ],
-        );
-        let (_ws, workspace) = workspace_base();
-        let artifact = ArtifactRef::new("github.com/me/reuse", "main").unwrap();
-        let pool = crate::LspSessionPool::new();
-        let declared = rust_analyzer()
-            .in_workspace_root(workspace)
-            .with_session_bounds(session_bounds(std::time::Duration::from_secs(30)))
-            .with_session_pool_policy(warm(std::time::Duration::from_secs(60)));
-        for attempt in 1..=2 {
-            let (blobs, _bd) = blob_store();
-            let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
-                .with_language_servers(crate::testing::serverless_languages())
-                .with_language_servers(declared.clone())
-                .with_session_pool(pool.clone());
-            // `commit_main` writes no index, so git reports the tree dirty.
-            let error = pl
-                .ingest_allow_dirty(
-                    &root,
-                    artifact.clone(),
-                    Snapshot::committed(1).unwrap(),
-                    true,
-                )
-                .await
-                .expect_err("vectorless eligible content refuses after sessions open");
-            assert!(
-                matches!(error, IngestError::MissingEmbeddingDeclaration { .. }),
-                "attempt {attempt}: {error:?}"
-            );
-        }
-        let spawned = pool.spawned();
-        assert_eq!(spawned.len(), 1, "the second ingest started its own server");
-        let (pid, checkout) = spawned[0].clone();
-        let live = std::fs::canonicalize(root.as_std_path()).expect("canonical root");
-        assert!(
-            !checkout.as_std_path().starts_with(&live),
-            "the server was rooted in the work tree: {checkout}"
-        );
-        assert!(alive(pid) && checkout.exists());
-        drop(pool);
-        assert!(!alive(pid), "dropping the pool left the server running");
-        let lock = checkout.parent().expect("keyed dir").join("lock");
-        assert!(
-            std::fs::OpenOptions::new()
-                .write(true)
-                .open(lock.as_std_path())
-                .expect("lock file")
-                .try_lock()
-                .is_ok(),
-            "the closed session still holds its checkout"
-        );
-    }
-
     /// A session is needed and no bounds are declared: a loud refusal, never
     /// a compiled timeout.
     #[tokio::test]
@@ -6242,38 +6176,6 @@ mod tests {
         );
     }
 
-    /// Under a declared zero idle lifetime, sessions close at the end of the
-    /// ingest even when it fails after they became ready.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn ready_session_is_closed_when_the_ingest_fails_after_it_opened() {
-        let (_dir, root) = rust_repo();
-        let (_ws, workspace) = workspace_base();
-        let artifact = ArtifactRef::new("github.com/me/closed-on-error", "main").unwrap();
-        let (blobs, _bd) = blob_store();
-        let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
-            .with_language_servers(crate::testing::serverless_languages())
-            .with_language_servers(
-                rust_analyzer()
-                    .in_workspace_root(workspace)
-                    .with_session_bounds(session_bounds(std::time::Duration::from_secs(30)))
-                    .with_session_pool_policy(warm(std::time::Duration::ZERO)),
-            );
-        let error = pl
-            .ingest(&root, artifact, Snapshot::committed(1).unwrap())
-            .await
-            .expect_err("vectorless eligible content refuses after sessions open");
-        assert!(
-            matches!(error, IngestError::MissingEmbeddingDeclaration { .. }),
-            "{error:?}"
-        );
-        let spawned = pl.session_pool.spawned();
-        assert_eq!(spawned.len(), 1);
-        assert!(
-            !alive(spawned[0].0),
-            "rust-analyzer outlived the failed ingest"
-        );
-    }
-
     // `drain` comes first so its std import is the readiness probe: an in-crate
     // probe answers before the server has loaded the standard library, and the
     // std callees recorded below would then depend on timing.
@@ -6349,146 +6251,6 @@ mod tests {
             .ingest(root, artifact.clone(), Snapshot::committed(1).unwrap())
             .await;
         (storage, outcome)
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn real_server_timing_covers_success_and_a_failed_calls_phase() {
-        for wired in [false, true] {
-            let (_dir, root) = helpers_crate(wired);
-            let artifact = ArtifactRef::new("github.com/me/failed-calls-timing", "main").unwrap();
-            let (_ws, workspace) = workspace_base();
-            let storage = vector_store(crate::testing::dimension()).await;
-            let (blobs, _bd) = blob_store();
-            let mut bounds = session_bounds(std::time::Duration::from_secs(60));
-            bounds.ready_deadline = if wired {
-                std::time::Duration::from_secs(120)
-            } else {
-                std::time::Duration::from_millis(1500)
-            };
-            let pipeline =
-                IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
-                    .with_content_embedding(crate::testing::content_embedding_runtime())
-                    .with_embedding_units(crate::testing::shipped_embedding_units())
-                    .with_language_servers(
-                        rust_analyzer()
-                            .in_workspace_root(workspace)
-                            .with_session_bounds(bounds)
-                            .with_session_pool_policy(warm(std::time::Duration::ZERO)),
-                    );
-            let timings = Timings::default();
-            let cancel = CancelToken::new();
-            let mut lease = None;
-            let mut trace = crate::lsp::trace::RunTrace::open(None).expect("trace disabled");
-            let outcome = pipeline
-                .ingest_in_sessions(
-                    &root,
-                    artifact.clone(),
-                    Snapshot::committed(1).unwrap(),
-                    IngestRunOptions {
-                        cancel: &cancel,
-                        concurrency: 1,
-                        allow_dirty: false,
-                        publication_mapping: None,
-                        operation_identity: None,
-                        request_trace: None,
-                    },
-                    &mut lease,
-                    &mut LeftOut::default(),
-                    &timings,
-                    &mut trace,
-                )
-                .await;
-            if let Some(lease) = lease {
-                warn_close_failures(lease.release().await);
-            }
-            let summary = timings.summary();
-            if wired {
-                outcome.expect("the declared module opens the real server gate");
-                assert!(summary.lsp_warmup_ms > 0, "{summary:?}");
-                // The questions are proven asked by the edge their answers
-                // made, never by their time: once the server has loaded, they
-                // can all be answered inside one millisecond.
-                assert_eq!(
-                    call_edges(&storage, &artifact).await,
-                    [("f".to_owned(), "assist".to_owned())],
-                    "{summary:?}"
-                );
-                assert!(Storage::get_artifact(&storage, &artifact).await.is_ok());
-            } else {
-                assert!(
-                    matches!(outcome, Err(IngestError::CallEdges(_))),
-                    "{outcome:?}"
-                );
-                assert!(summary.lsp_warmup_ms >= 1500, "{summary:?}");
-                assert_untouched(&storage, &artifact).await;
-            }
-            assert!(
-                summary
-                    .phases
-                    .iter()
-                    .any(|(phase, _)| *phase == "lsp.calls"),
-                "{summary:?}"
-            );
-        }
-    }
-
-    /// The real server whose gate can never open refuses by the declared
-    /// deadline: the ingest names the server, the file and the bound, and
-    /// nothing is published. The gate is held shut by the fixture, never by
-    /// racing the server's load against a short deadline, because a fast
-    /// machine loads rust-analyzer inside any deadline short enough to test.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_real_server_not_ready_by_the_declared_deadline_refuses_the_ingest() {
-        let (_dir, root) = helpers_crate(false);
-        let artifact = ArtifactRef::new("github.com/me/unready", "main").unwrap();
-        let started = std::time::Instant::now();
-        let (storage, outcome) =
-            ingest_on_rust_analyzer(&root, &artifact, std::time::Duration::from_millis(1500)).await;
-        let error = outcome.expect_err("the gate never opens");
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(60),
-            "a 1.5 s declared ready deadline took {:?}",
-            started.elapsed()
-        );
-        let IngestError::CallEdges(CallEdgeError::TimedOut(timed)) = &error else {
-            panic!("expected a call-edge time-bound refusal, got {error:?}");
-        };
-        assert_eq!(
-            (
-                timed.language.as_str(),
-                timed.command.as_str(),
-                timed.path.as_str(),
-                timed.request.as_str()
-            ),
-            ("rust", "rust-analyzer", "src/lib.rs", "the readiness probe")
-        );
-        assert_eq!(
-            (timed.bound, timed.after),
-            ("ready_deadline_ms", std::time::Duration::from_millis(1500))
-        );
-        assert!(
-            matches!(
-                Storage::get_artifact(&storage, &artifact).await,
-                Err(StorageError::ArtifactNotFound(_))
-            ),
-            "a refused ingest published the artifact"
-        );
-    }
-
-    /// The control for the refusal above: the same crate with its module
-    /// declared opens the same gate on the real server, so the refusal comes
-    /// from the unanswerable probe and not from the fixture or the server.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_real_server_ready_by_the_declared_deadline_ingests_the_same_crate() {
-        let (_dir, root) = helpers_crate(true);
-        let artifact = ArtifactRef::new("github.com/me/ready", "main").unwrap();
-        let (storage, outcome) =
-            ingest_on_rust_analyzer(&root, &artifact, std::time::Duration::from_secs(120)).await;
-        outcome.expect("a loaded server answers at the use in another file");
-        assert!(
-            Storage::get_artifact(&storage, &artifact).await.is_ok(),
-            "a ready ingest did not publish the artifact"
-        );
     }
 
     /// A server whose load takes a declared time and which, like
@@ -6798,68 +6560,13 @@ while True:
             .expect("commit");
     }
 
-    /// Commits exactly `files`, whose paths may name directories, as `main`'s
-    /// next head, starting the repository on the first call, and checks them
-    /// out. A server kept warm then follows each new head, as it does for a
-    /// person's checkout; a plain directory is never reused.
-    fn commit_files(root: &Utf8Path, files: &[(&str, &str)]) {
-        #[derive(Default)]
-        struct Dir {
-            files: BTreeMap<String, gix::ObjectId>,
-            dirs: BTreeMap<String, Dir>,
-        }
-        fn write(repo: &gix::Repository, dir: &Dir) -> gix::ObjectId {
-            let mut tree = gix::objs::Tree::empty();
-            for (name, oid) in &dir.files {
-                tree.entries.push(gix::objs::tree::Entry {
-                    mode: gix::objs::tree::EntryKind::Blob.into(),
-                    filename: name.as_str().into(),
-                    oid: *oid,
-                });
-            }
-            for (name, sub) in &dir.dirs {
-                tree.entries.push(gix::objs::tree::Entry {
-                    mode: gix::objs::tree::EntryKind::Tree.into(),
-                    filename: name.as_str().into(),
-                    oid: write(repo, sub),
-                });
-            }
-            tree.entries.sort();
-            repo.write_object(&tree).expect("tree").detach()
-        }
-        let repo = gix::open(root.as_std_path()).unwrap_or_else(|_| {
-            let repo = gix::init(root.as_std_path()).expect("gix init");
-            std::fs::write(
-                root.join(".git/HEAD").as_std_path(),
-                "ref: refs/heads/main\n",
-            )
-            .expect("HEAD on main");
-            repo
-        });
-        let mut top = Dir::default();
-        for (path, body) in files {
-            let full = root.join(path);
-            std::fs::create_dir_all(full.parent().expect("parent")).expect("dirs");
-            std::fs::write(&full, body).expect("checkout");
-            let mut parts: Vec<&str> = path.split('/').collect();
-            let name = parts.pop().expect("a file name");
-            let dir = parts.into_iter().fold(&mut top, |dir, part| {
-                dir.dirs.entry(part.to_owned()).or_default()
-            });
-            dir.files.insert(
-                name.to_owned(),
-                repo.write_blob(body.as_bytes()).expect("blob").detach(),
-            );
-        }
-        let tree = write(&repo, &top);
-        let parent = repo.head_id().ok().map(gix::Id::detach);
-        let sig = gix::actor::SignatureRef {
-            name: "T".into(),
-            email: "t@t.test".into(),
-            time: "1700000000 +0000",
-        };
-        repo.commit_as(sig, sig, "HEAD", "commit", tree, parent)
-            .expect("commit");
+    /// Commits exactly `files` as `main`'s next head and checks them out,
+    /// index included, as a person's clean checkout is. A server kept warm then
+    /// follows each new head; a plain directory is never reused.
+    fn commit_and_check_out(repo: &crate::testing::git_repo::GitRepo, files: &[(&str, &str)]) {
+        let files: Vec<(&str, &[u8])> = files.iter().map(|(p, b)| (*p, b.as_bytes())).collect();
+        repo.commit("main", None, &files);
+        repo.checkout("main", &files);
     }
 
     /// Commits the head tree less `names` onto `main`, and removes them from
@@ -6887,90 +6594,6 @@ while True:
         };
         repo.commit_as(sig, sig, "HEAD", "remove", tree, [head.id])
             .expect("commit");
-    }
-
-    /// A server kept warm across a commit answers from the new head (DL-603
-    /// item 1): the file it had open from the first ingest is told its new
-    /// bytes before anything is asked. `lib.rs` is asked first and calls into
-    /// `z.rs`, which the commit changed by adding a function above the callee;
-    /// a server still holding the old `z.rs` places the call on that new
-    /// function. One server serves both ingests.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_warm_server_answers_from_the_new_head_not_the_file_it_held_open() {
-        let dir = TempDir::new().expect("tempdir");
-        let root = utf8_root(&dir);
-        // More units in `lib.rs` than a pass asks at once, so `caller` is
-        // answered in a chunk that asks nothing about `z.rs`.
-        let fillers: String = (0..12)
-            .map(|i| format!("\npub fn filler_{i}() -> i32 {{\n    {i}\n}}\n"))
-            .collect();
-        let lib = format!("mod z;\n\npub fn caller() -> i32 {{\n    z::target()\n}}\n{fillers}");
-        let lib = lib.as_str();
-        commit_main(
-            &root,
-            &[
-                ("Cargo.toml", ROOT_LIB_MANIFEST),
-                ("lib.rs", lib),
-                ("z.rs", "pub fn target() -> i32 {\n    1\n}\n"),
-            ],
-        );
-        let (_ws, workspace) = workspace_base();
-        let artifact = ArtifactRef::new("github.com/me/warm-follow", "main").unwrap();
-        let storage = vector_store(crate::testing::dimension()).await;
-        let pool = crate::LspSessionPool::new();
-        let mut bounds = session_bounds(std::time::Duration::from_secs(60));
-        bounds.ready_deadline = std::time::Duration::from_secs(120);
-        let declared = rust_analyzer()
-            .in_workspace_root(workspace)
-            .with_session_bounds(bounds)
-            .with_session_pool_policy(warm(std::time::Duration::from_secs(60)));
-        let ingest = |snapshot: i64| {
-            let (storage, pool, declared) = (storage.clone(), pool.clone(), declared.clone());
-            let root = root.clone();
-            let artifact = artifact.clone();
-            async move {
-                let (blobs, _bd) = blob_store();
-                IngestPipeline::<_, PdfiumDocLoader, _>::new(storage, None, blobs)
-                    .with_language_servers(crate::testing::serverless_languages())
-                    .with_content_embedding(crate::testing::content_embedding_runtime())
-                    .with_embedding_units(crate::testing::shipped_embedding_units())
-                    .with_language_servers(declared)
-                    .with_session_pool(pool)
-                    // `commit_main` writes no index, so git reports the tree dirty.
-                    .ingest_allow_dirty(
-                        &root,
-                        artifact,
-                        Snapshot::committed(snapshot).unwrap(),
-                        true,
-                    )
-                    .await
-                    .expect("ingest with rust-analyzer");
-            }
-        };
-        ingest(1).await;
-        assert_eq!(
-            call_edges(&storage, &artifact).await,
-            [("caller".to_owned(), "target".to_owned())]
-        );
-
-        commit_next(
-            &root,
-            &[(
-                "z.rs",
-                "pub fn added() -> i32 {\n    0\n}\n\npub fn target() -> i32 {\n    1\n}\n",
-            )],
-        );
-        ingest(2).await;
-        assert_eq!(
-            pool.spawned().len(),
-            1,
-            "the server was started over for a commit that reshapes nothing"
-        );
-        assert_eq!(
-            call_edges(&storage, &artifact).await,
-            [("caller".to_owned(), "target".to_owned())],
-            "the warm server answered from the bytes it held before the commit"
-        );
     }
 
     /// The `calls` edges of `artifact` as (caller name, callee name).
@@ -7845,611 +7468,613 @@ while True:
         assert_eq!(not_ready.path, "lib.rs");
     }
 
-    /// A two-file crate one directory below the root the server is opened at,
-    /// ingested with rust-analyzer: every `calls` edge comes from the server's
-    /// call hierarchy and joins two declared units of the graph; a callee
-    /// outside the graph (std) mints no node and no edge.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn unchanged_rows_are_kept_and_a_one_file_change_writes_only_what_depends_on_it() {
-        let dir = TempDir::new().expect("tempdir");
-        let root = utf8_root(&dir);
-        let lib = format!("{CALLS_LIB}\nmod extra;\n");
-        let manifest = "[package]\nname = \"calls_fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n";
-        let extra = "pub fn extra() -> i32 {\n    3\n}\n";
-        let edited_shapes = CALLS_SHAPES.replace("side * side", "side * side * 1.0");
-        let commit = |shapes: &str| {
-            commit_files(
-                &root,
-                &[
-                    ("rust/Cargo.toml", manifest),
-                    ("rust/src/lib.rs", lib.as_str()),
-                    ("rust/src/shapes.rs", shapes),
-                    ("rust/src/extra.rs", extra),
-                ],
+    /// Every test here starts a real rust-analyzer, which indexes the
+    /// standard library on cores of its own, so the test runner reserves
+    /// threads for each by this module's name (`.config/nextest.toml`). A test
+    /// that starts one belongs here.
+    mod real_rust_analyzer {
+        use pretty_assertions::assert_eq;
+
+        use super::*;
+
+        /// A two-file crate one directory below the root the server is opened at,
+        /// ingested with rust-analyzer: every `calls` edge comes from the server's
+        /// call hierarchy and joins two declared units of the graph; a callee
+        /// outside the graph (std) mints no node and no edge.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn unchanged_rows_are_kept_and_a_one_file_change_writes_only_what_depends_on_it() {
+            let dir = TempDir::new().expect("tempdir");
+            let root = utf8_root(&dir);
+            let lib = format!("{CALLS_LIB}\nmod extra;\n");
+            let manifest = "[package]\nname = \"calls_fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n";
+            let extra = "pub fn extra() -> i32 {\n    3\n}\n";
+            let edited_shapes = CALLS_SHAPES.replace("side * side", "side * side * 1.0");
+            let repo = crate::testing::git_repo::GitRepo::init(root.as_std_path());
+            let commit = |shapes: &str| {
+                commit_and_check_out(
+                    &repo,
+                    &[
+                        ("rust/Cargo.toml", manifest),
+                        ("rust/src/lib.rs", lib.as_str()),
+                        ("rust/src/shapes.rs", shapes),
+                        ("rust/src/extra.rs", extra),
+                    ],
+                );
+            };
+            commit(CALLS_SHAPES);
+            let (_ws, workspace) = workspace_base();
+            let artifact = ArtifactRef::new("github.com/me/unchanged", "main").unwrap();
+            let scope = Scope::Artifact(artifact.clone());
+            let storage = vector_store(crate::testing::dimension()).await;
+            let (blobs, _bd) = blob_store();
+            let mut bounds = session_bounds(std::time::Duration::from_secs(60));
+            bounds.ready_deadline = std::time::Duration::from_secs(120);
+            let pool = crate::LspSessionPool::new();
+            let pipeline =
+                IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+                    .with_language_servers(crate::testing::serverless_languages())
+                    .with_content_embedding(crate::testing::content_embedding_runtime())
+                    .with_embedding_units(crate::testing::shipped_embedding_units())
+                    .with_language_servers(
+                        rust_analyzer()
+                            .in_workspace_root(workspace)
+                            .with_session_bounds(bounds)
+                            // Kept warm across commits, as the shipped pool keeps it.
+                            .with_session_pool_policy(warm(std::time::Duration::from_secs(60))),
+                    )
+                    .with_session_pool(pool.clone());
+            let ingest = |at: i64| {
+                let pipeline = &pipeline;
+                let root = root.clone();
+                let artifact = artifact.clone();
+                async move {
+                    pipeline
+                        .ingest(&root, artifact, Snapshot::committed(at).unwrap())
+                        .await
+                        .expect("ingest with rust-analyzer")
+                }
+            };
+            // Every row ever written, closed history included, so a rewrite that
+            // closed one window and opened an identical one is counted.
+            let history = || async {
+                let nodes = all_committed_rows(&storage, &scope).await;
+                let mut edges = Vec::new();
+                let mut rows = storage.edges(hylla_model::EdgeQuery {
+                    scope: Some(scope.clone()),
+                    snapshot: Some(hylla_model::SnapshotPredicate::AtOrAfter(
+                        Snapshot::committed(0).expect("band zero"),
+                    )),
+                    ..Default::default()
+                });
+                while let Some(edge) = rows.next().await {
+                    edges.push(edge.expect("edge row"));
+                }
+                (nodes, edges)
+            };
+            let embedded = |report: &IngestReport| -> u64 {
+                serde_json::to_value(&report.embedding).expect("report serializes")["embedded"]
+                    .as_u64()
+                    .unwrap_or(0)
+            };
+
+            let first = ingest(1).await;
+            assert!(
+                first.nodes_written > 0 && first.edges_written > 0,
+                "{first:?}"
             );
-        };
-        commit(CALLS_SHAPES);
-        let (_ws, workspace) = workspace_base();
-        let artifact = ArtifactRef::new("github.com/me/unchanged", "main").unwrap();
-        let scope = Scope::Artifact(artifact.clone());
-        let storage = vector_store(crate::testing::dimension()).await;
-        let (blobs, _bd) = blob_store();
-        let mut bounds = session_bounds(std::time::Duration::from_secs(60));
-        bounds.ready_deadline = std::time::Duration::from_secs(120);
-        let pool = crate::LspSessionPool::new();
-        let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
-            .with_language_servers(crate::testing::serverless_languages())
-            .with_content_embedding(crate::testing::content_embedding_runtime())
-            .with_embedding_units(crate::testing::shipped_embedding_units())
-            .with_language_servers(
-                rust_analyzer()
-                    .in_workspace_root(workspace)
-                    .with_session_bounds(bounds)
-                    // Kept warm across commits, as the shipped pool keeps it.
-                    .with_session_pool_policy(warm(std::time::Duration::from_secs(60))),
-            )
-            .with_session_pool(pool.clone());
-        let ingest = |at: i64| {
-            let pipeline = &pipeline;
-            let root = root.clone();
-            let artifact = artifact.clone();
-            async move {
-                pipeline
-                    // `commit_files` writes no index, so git reports the tree dirty.
-                    .ingest_allow_dirty(&root, artifact, Snapshot::committed(at).unwrap(), true)
-                    .await
-                    .expect("ingest with rust-analyzer")
-            }
-        };
-        // Every row ever written, closed history included, so a rewrite that
-        // closed one window and opened an identical one is counted.
-        let history = || async {
-            let nodes = all_committed_rows(&storage, &scope).await;
-            let mut edges = Vec::new();
+            assert!(embedded(&first) > 0, "the first ingest embeds: {first:?}");
+            let (nodes_before, edges_before) = history().await;
+
+            // Unchanged bytes at a new snapshot: no row written, no window closed,
+            // nothing embedded again, and the store holds exactly what it held.
+            let second = ingest(2).await;
+            assert_eq!(
+                (
+                    second.nodes_written,
+                    second.edges_written,
+                    second.windows_closed
+                ),
+                (0, 0, 0),
+                "{second:?}"
+            );
+            assert_eq!(embedded(&second), 0, "a kept node keeps its vector");
+            assert_eq!(
+                second.unchanged,
+                crate::report::UnchangedReport {
+                    files: first.files_ingested,
+                    nodes: first.nodes_written,
+                    edges: first.edges_written,
+                }
+            );
+            let (nodes_after, edges_after) = history().await;
+            assert_eq!(
+                nodes_after.len(),
+                nodes_before.len(),
+                "node rows were written"
+            );
+            assert_eq!(
+                edges_after.len(),
+                edges_before.len(),
+                "edge rows were written"
+            );
+            // Still the whole graph at the new head: a kept row stays open.
+            let open = node_rows(&storage, &scope, None).await;
+            assert_eq!(
+                open.len(),
+                nodes_before
+                    .iter()
+                    .filter(|n| n.version.version_end.is_none())
+                    .count()
+            );
+
+            // One file changed. Its rows are written, and so are the rows of the
+            // crate root that holds the module above it — a dependant of the
+            // change (DL-217, DL-348 item 3), restated with its whole file — and
+            // the artifact above both. Every row of a file holding no dependant
+            // keeps the window it opened at snapshot 1.
+            commit(&edited_shapes);
+            let third = ingest(3).await;
+            assert_eq!(
+                pool.spawned().len(),
+                1,
+                "one warm server follows every head: no ingest started it over"
+            );
+            assert!(third.nodes_written > 0, "{third:?}");
+            let open = node_rows(&storage, &scope, None).await;
+            let rewritten: Vec<&Node> = open
+                .iter()
+                .filter(|n| n.version.version_start == Snapshot::committed(3).unwrap())
+                .collect();
+            let under = |n: &Node, file: &str| {
+                n.core.locator.as_ref().is_some_and(|l| l.file_path == file)
+                    || n.core.id.as_str().contains(file)
+            };
+            let stray: Vec<&str> = rewritten
+                .iter()
+                .filter(|n| {
+                    !under(n, "rust/src/shapes.rs")
+                        && !under(n, "rust/src/lib.rs")
+                        && n.core.id.as_str() != artifact.to_string()
+                })
+                .map(|n| n.core.id.as_str())
+                .collect();
+            assert!(
+                stray.is_empty(),
+                "rows depending on nothing that changed were rewritten: {stray:?}"
+            );
+            assert_eq!(
+                u64::try_from(rewritten.len()).expect("fits"),
+                third.nodes_written,
+                "the report counts exactly the rows the store opened"
+            );
+            let extra_rows: Vec<&Node> = open
+                .iter()
+                .filter(|n| under(n, "rust/src/extra.rs"))
+                .collect();
+            assert!(!extra_rows.is_empty());
+            assert!(
+                extra_rows
+                    .iter()
+                    .all(|n| n.version.version_start == Snapshot::committed(1).unwrap()),
+                "a file holding no dependant of the change was rewritten"
+            );
+            assert_eq!(third.unchanged.files, first.files_ingested - 2, "{third:?}");
+        }
+
+        /// Writes `summary` onto `id`'s open row the way enrichment does: one CAS
+        /// write anchored on the row and its exact containment children.
+        async fn summarize(storage: &SqliteStorage, scope: &Scope, id: &NodeId, summary: &str) {
+            let node = storage.get_node(scope, id).await.expect("open row");
+            let mut children = BTreeMap::new();
             let mut rows = storage.edges(hylla_model::EdgeQuery {
                 scope: Some(scope.clone()),
-                snapshot: Some(hylla_model::SnapshotPredicate::AtOrAfter(
-                    Snapshot::committed(0).expect("band zero"),
-                )),
+                from: Some(id.clone()),
+                ..Default::default()
+            });
+            while let Some(edge) = rows.next().await {
+                let edge = edge.expect("edge row");
+                if edge.edge_family != hylla_model::EdgeFamily::Contains {
+                    continue;
+                }
+                let child = storage.get_node(scope, &edge.to).await.expect("child row");
+                children.insert(
+                    child.core.id.clone(),
+                    hylla_storage::traits::EnrichmentChildAnchor {
+                        expected_version_start: child.version.version_start,
+                        expected_content_hash: child.core.content_fingerprint(),
+                        expected_prior_enrichment: child.enrichment.clone(),
+                    },
+                );
+            }
+            drop(rows);
+            let mut updated = node.clone();
+            updated.enrichment = Some(hylla_model::Enrichment {
+                algo_provenance: "test".into(),
+                algo_version: "v1".into(),
+                review_due: false,
+                last_reviewed_at: None,
+                review_pass: 1,
+                status: hylla_model::EnrichmentStatus::Enriched,
+                summary: summary.into(),
+            });
+            storage
+                .apply_enrichment_submit(
+                    ChangeSet {
+                        scope: scope.clone(),
+                        evict_file_paths: Vec::new(),
+                        nodes: vec![updated],
+                        edges: Vec::new(),
+                    },
+                    hylla_storage::CasExpectation {
+                        node_id: id.clone(),
+                        expected_version_start: node.version.version_start,
+                        intent: hylla_storage::CasIntent::EnrichmentSubmit {
+                            expected_content_fingerprint: node.core.content_fingerprint(),
+                            expected_prior_enrichment: node.enrichment.clone(),
+                            children,
+                        },
+                    },
+                    crate::testing::expected_vector(),
+                )
+                .await
+                .expect("summary lands");
+        }
+
+        /// A crate inside the ingest root that belongs to no Cargo workspace refuses
+        /// the whole ingest, end to end through the real `cargo` the shipped
+        /// declaration runs: the refusal names the directory, cargo's own words and
+        /// the `--ignore` that leaves it out, and nothing is published.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_crate_in_no_workspace_refuses_the_ingest_naming_it() {
+            let dir = TempDir::new().expect("tempdir");
+            let root = utf8_root(&dir);
+            let package = |name: &str| {
+                format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n")
+            };
+            for (path, body) in [
+                (
+                    "Cargo.toml",
+                    "[workspace]\nmembers = [\"crates/a\"]\n".to_owned(),
+                ),
+                ("crates/a/Cargo.toml", package("a")),
+                (
+                    "crates/a/src/lib.rs",
+                    "pub fn a() -> i32 {\n    1\n}\n".to_owned(),
+                ),
+                ("fixtures/stray/Cargo.toml", package("stray")),
+                (
+                    "fixtures/stray/src/lib.rs",
+                    "pub fn s() -> i32 {\n    2\n}\n".to_owned(),
+                ),
+            ] {
+                let path = root.join(path);
+                std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
+                std::fs::write(&path, body).expect("write fixture");
+            }
+            let (_ws, workspace) = workspace_base();
+            let artifact = ArtifactRef::new("github.com/me/stray", "main").unwrap();
+            let storage = vector_store(crate::testing::dimension()).await;
+            let (blobs, _bd) = blob_store();
+            let error = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+                .with_content_embedding(crate::testing::content_embedding_runtime())
+                .with_embedding_units(crate::testing::shipped_embedding_units())
+                .with_language_servers(
+                    rust_analyzer()
+                        .in_workspace_root(workspace)
+                        .with_session_bounds(session_bounds(std::time::Duration::from_secs(60)))
+                        .with_session_pool_policy(warm(std::time::Duration::ZERO)),
+                )
+                .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+                .await
+                .expect_err("a crate in no workspace refuses the ingest");
+            let IngestError::LanguageServerSession(LanguageServerSessionError::ProjectNotLocated {
+                language,
+                dirs,
+                ..
+            }) = &error
+            else {
+                panic!("expected the project refusal, got {error}");
+            };
+            let named: Vec<&str> = dirs.iter().map(|d| d.dir.as_str()).collect();
+            assert_eq!((language.as_str(), named), ("rust", vec!["fixtures/stray"]));
+            assert!(
+                dirs[0].cause.contains("workspace"),
+                "cargo's own words: {}",
+                dirs[0].cause
+            );
+            assert!(
+                error.to_string().contains("--ignore 'fixtures/stray/'"),
+                "{error}"
+            );
+            assert!(
+                matches!(
+                    Storage::get_artifact(&storage, &artifact).await,
+                    Err(StorageError::ArtifactNotFound(_))
+                ),
+                "a refused ingest published the artifact"
+            );
+        }
+
+        /// `f` and `k` call `g`, each from a file of its own; `lone` calls nothing.
+        /// `g` changes and no byte of `f`, `k` or `lone` does. `f`, summarised,
+        /// and `k`, never summarised, are both dependants of a change: each is
+        /// written again with a new row (DL-217), `f` without the summary it no
+        /// longer earns (DL-348 item 3), so it is offered for one again. `lone`
+        /// and its file are kept.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_dependant_of_a_changed_node_is_restated_and_owes_a_new_summary() {
+            let dir = TempDir::new().expect("tempdir");
+            let root = utf8_root(&dir);
+            let mut fixture = [
+                (
+                    "rust/Cargo.toml",
+                    "[package]\nname = \"dependants\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+                ),
+                (
+                    "rust/src/lib.rs",
+                    "pub mod a;\npub mod b;\npub mod c;\npub mod d;\n",
+                ),
+                (
+                    "rust/src/a.rs",
+                    "pub fn f() -> i32 {\n    crate::b::g()\n}\n",
+                ),
+                ("rust/src/b.rs", "pub fn g() -> i32 {\n    1\n}\n"),
+                (
+                    "rust/src/c.rs",
+                    "pub fn k() -> i32 {\n    crate::b::g() + 1\n}\n",
+                ),
+                ("rust/src/d.rs", "pub fn lone() -> i32 {\n    7\n}\n"),
+            ];
+            let repo = crate::testing::git_repo::GitRepo::init(root.as_std_path());
+            commit_and_check_out(&repo, &fixture);
+            let (_ws, workspace) = workspace_base();
+            let artifact = ArtifactRef::new("github.com/me/dependants", "main").unwrap();
+            let scope = Scope::Artifact(artifact.clone());
+            let storage = vector_store(crate::testing::dimension()).await;
+            let (blobs, _bd) = blob_store();
+            let mut bounds = session_bounds(std::time::Duration::from_secs(60));
+            bounds.ready_deadline = std::time::Duration::from_secs(120);
+            let pool = crate::LspSessionPool::new();
+            let pipeline =
+                IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+                    .with_content_embedding(crate::testing::content_embedding_runtime())
+                    .with_embedding_units(crate::testing::shipped_embedding_units())
+                    .with_language_servers(
+                        rust_analyzer()
+                            .in_workspace_root(workspace)
+                            .with_session_bounds(bounds)
+                            // Kept warm across commits, as the shipped pool keeps it.
+                            .with_session_pool_policy(warm(std::time::Duration::from_secs(60))),
+                    )
+                    .with_session_pool(pool.clone());
+            let unit = |name: &str| {
+                let file = match name {
+                    "f" => "a",
+                    "g" => "b",
+                    "k" => "c",
+                    _ => "d",
+                };
+                hylla_model::NodeIdBuilder::new(&artifact)
+                    .segment(format!("rust/src/{file}.rs"))
+                    .segment(name)
+                    .build()
+            };
+
+            pipeline
+                .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+                .await
+                .expect("first ingest");
+            let calls: BTreeSet<(String, String)> =
+                call_edges(&storage, &artifact).await.into_iter().collect();
+            for caller in ["f", "k"] {
+                assert!(
+                    calls.contains(&(caller.to_owned(), "g".to_owned())),
+                    "the fixture needs {caller} -> g: {calls:?}"
+                );
+            }
+            summarize(&storage, &scope, &unit("f"), "f returns g").await;
+
+            fixture[3].1 = "pub fn g() -> i32 {\n    2\n}\n";
+            commit_and_check_out(&repo, &fixture);
+            let second = pipeline
+                .ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
+                .await
+                .expect("second ingest");
+            assert_eq!(
+                pool.spawned().len(),
+                1,
+                "the warm server follows the new head: the second ingest started none"
+            );
+
+            let at = |snapshot: i64| Snapshot::committed(snapshot).unwrap();
+            for name in ["f", "k"] {
+                let open = storage.get_node(&scope, &unit(name)).await.expect("open");
+                assert_eq!(
+                    open.version.version_start,
+                    at(2),
+                    "`{name}` depends on the changed `g`: it owes a new row"
+                );
+            }
+            let f = storage.get_node(&scope, &unit("f")).await.expect("f");
+            assert_eq!(f.enrichment, None, "f's summary described the old g");
+            let history = all_committed_rows(&storage, &scope).await;
+            assert!(
+                history.iter().any(|n| n.core.id == unit("f")
+                    && n.version.version_end == Some(at(2))
+                    && n.enrichment.is_some()),
+                "the summarised row closed at the change, summary and all"
+            );
+            let lone = storage.get_node(&scope, &unit("lone")).await.expect("lone");
+            assert_eq!(
+                lone.version.version_start,
+                at(1),
+                "nothing lone needs changed"
+            );
+            assert!(second.unchanged.files >= 1, "d.rs is kept: {second:?}");
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn call_hierarchy_builds_calls_edges_between_declared_units() {
+            let dir = TempDir::new().expect("tempdir");
+            let root = utf8_root(&dir);
+            std::fs::create_dir_all(root.join("rust/src")).expect("src dir");
+            for (path, body) in [
+                (
+                    "rust/Cargo.toml",
+                    "[package]\nname = \"calls_fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+                ),
+                ("rust/src/lib.rs", CALLS_LIB),
+                ("rust/src/shapes.rs", CALLS_SHAPES),
+            ] {
+                std::fs::write(root.join(path), body).expect("write fixture");
+            }
+            let (_ws, workspace) = workspace_base();
+            let artifact = ArtifactRef::new("github.com/me/calls", "main").unwrap();
+            let storage = vector_store(crate::testing::dimension()).await;
+            let (blobs, _bd) = blob_store();
+            let mut bounds = session_bounds(std::time::Duration::from_secs(60));
+            bounds.ready_deadline = std::time::Duration::from_secs(120);
+            IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+                .with_language_servers(crate::testing::serverless_languages())
+                .with_content_embedding(crate::testing::content_embedding_runtime())
+                .with_embedding_units(crate::testing::shipped_embedding_units())
+                .with_language_servers(
+                    rust_analyzer()
+                        .in_workspace_root(workspace)
+                        .with_session_bounds(bounds)
+                        .with_session_pool_policy(warm(std::time::Duration::ZERO)),
+                )
+                .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+                .await
+                .expect("ingest with rust-analyzer");
+
+            let scope = Scope::Artifact(artifact);
+            let mut nodes = Vec::new();
+            let mut rows = storage.nodes(NodeQuery {
+                scope: Some(scope.clone()),
+                ..Default::default()
+            });
+            while let Some(node) = rows.next().await {
+                nodes.push(node.expect("node row"));
+            }
+            let mut edges = Vec::new();
+            let mut rows = storage.edges(hylla_model::EdgeQuery {
+                scope: Some(scope),
                 ..Default::default()
             });
             while let Some(edge) = rows.next().await {
                 edges.push(edge.expect("edge row"));
             }
-            (nodes, edges)
-        };
-        let embedded = |report: &IngestReport| -> u64 {
-            serde_json::to_value(&report.embedding).expect("report serializes")["embedded"]
-                .as_u64()
-                .unwrap_or(0)
-        };
-
-        let first = ingest(1).await;
-        assert!(
-            first.nodes_written > 0 && first.edges_written > 0,
-            "{first:?}"
-        );
-        assert!(embedded(&first) > 0, "the first ingest embeds: {first:?}");
-        let (nodes_before, edges_before) = history().await;
-
-        // Unchanged bytes at a new snapshot: no row written, no window closed,
-        // nothing embedded again, and the store holds exactly what it held.
-        let second = ingest(2).await;
-        assert_eq!(
-            (
-                second.nodes_written,
-                second.edges_written,
-                second.windows_closed
-            ),
-            (0, 0, 0),
-            "{second:?}"
-        );
-        assert_eq!(embedded(&second), 0, "a kept node keeps its vector");
-        assert_eq!(
-            second.unchanged,
-            crate::report::UnchangedReport {
-                files: first.files_ingested,
-                nodes: first.nodes_written,
-                edges: first.edges_written,
-            }
-        );
-        let (nodes_after, edges_after) = history().await;
-        assert_eq!(
-            nodes_after.len(),
-            nodes_before.len(),
-            "node rows were written"
-        );
-        assert_eq!(
-            edges_after.len(),
-            edges_before.len(),
-            "edge rows were written"
-        );
-        // Still the whole graph at the new head: a kept row stays open.
-        let open = node_rows(&storage, &scope, None).await;
-        assert_eq!(
-            open.len(),
-            nodes_before
-                .iter()
-                .filter(|n| n.version.version_end.is_none())
-                .count()
-        );
-
-        // One file changed. Its rows are written, and so are the rows of the
-        // crate root that holds the module above it — a dependant of the
-        // change (DL-217, DL-348 item 3), restated with its whole file — and
-        // the artifact above both. Every row of a file holding no dependant
-        // keeps the window it opened at snapshot 1.
-        commit(&edited_shapes);
-        let third = ingest(3).await;
-        assert_eq!(
-            pool.spawned().len(),
-            1,
-            "one warm server follows every head: no ingest started it over"
-        );
-        assert!(third.nodes_written > 0, "{third:?}");
-        let open = node_rows(&storage, &scope, None).await;
-        let rewritten: Vec<&Node> = open
-            .iter()
-            .filter(|n| n.version.version_start == Snapshot::committed(3).unwrap())
-            .collect();
-        let under = |n: &Node, file: &str| {
-            n.core.locator.as_ref().is_some_and(|l| l.file_path == file)
-                || n.core.id.as_str().contains(file)
-        };
-        let stray: Vec<&str> = rewritten
-            .iter()
-            .filter(|n| {
-                !under(n, "rust/src/shapes.rs")
-                    && !under(n, "rust/src/lib.rs")
-                    && n.core.id.as_str() != artifact.to_string()
-            })
-            .map(|n| n.core.id.as_str())
-            .collect();
-        assert!(
-            stray.is_empty(),
-            "rows depending on nothing that changed were rewritten: {stray:?}"
-        );
-        assert_eq!(
-            u64::try_from(rewritten.len()).expect("fits"),
-            third.nodes_written,
-            "the report counts exactly the rows the store opened"
-        );
-        let extra_rows: Vec<&Node> = open
-            .iter()
-            .filter(|n| under(n, "rust/src/extra.rs"))
-            .collect();
-        assert!(!extra_rows.is_empty());
-        assert!(
-            extra_rows
-                .iter()
-                .all(|n| n.version.version_start == Snapshot::committed(1).unwrap()),
-            "a file holding no dependant of the change was rewritten"
-        );
-        assert_eq!(third.unchanged.files, first.files_ingested - 2, "{third:?}");
-    }
-
-    /// Writes `summary` onto `id`'s open row the way enrichment does: one CAS
-    /// write anchored on the row and its exact containment children.
-    async fn summarize(storage: &SqliteStorage, scope: &Scope, id: &NodeId, summary: &str) {
-        let node = storage.get_node(scope, id).await.expect("open row");
-        let mut children = BTreeMap::new();
-        let mut rows = storage.edges(hylla_model::EdgeQuery {
-            scope: Some(scope.clone()),
-            from: Some(id.clone()),
-            ..Default::default()
-        });
-        while let Some(edge) = rows.next().await {
-            let edge = edge.expect("edge row");
-            if edge.edge_family != hylla_model::EdgeFamily::Contains {
-                continue;
-            }
-            let child = storage.get_node(scope, &edge.to).await.expect("child row");
-            children.insert(
-                child.core.id.clone(),
-                hylla_storage::traits::EnrichmentChildAnchor {
-                    expected_version_start: child.version.version_start,
-                    expected_content_hash: child.core.content_fingerprint(),
-                    expected_prior_enrichment: child.enrichment.clone(),
-                },
-            );
-        }
-        drop(rows);
-        let mut updated = node.clone();
-        updated.enrichment = Some(hylla_model::Enrichment {
-            algo_provenance: "test".into(),
-            algo_version: "v1".into(),
-            review_due: false,
-            last_reviewed_at: None,
-            review_pass: 1,
-            status: hylla_model::EnrichmentStatus::Enriched,
-            summary: summary.into(),
-        });
-        storage
-            .apply_enrichment_submit(
-                ChangeSet {
-                    scope: scope.clone(),
-                    evict_file_paths: Vec::new(),
-                    nodes: vec![updated],
-                    edges: Vec::new(),
-                },
-                hylla_storage::CasExpectation {
-                    node_id: id.clone(),
-                    expected_version_start: node.version.version_start,
-                    intent: hylla_storage::CasIntent::EnrichmentSubmit {
-                        expected_content_fingerprint: node.core.content_fingerprint(),
-                        expected_prior_enrichment: node.enrichment.clone(),
-                        children,
-                    },
-                },
-                crate::testing::expected_vector(),
-            )
-            .await
-            .expect("summary lands");
-    }
-
-    /// A crate inside the ingest root that belongs to no Cargo workspace refuses
-    /// the whole ingest, end to end through the real `cargo` the shipped
-    /// declaration runs: the refusal names the directory, cargo's own words and
-    /// the `--ignore` that leaves it out, and nothing is published.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_crate_in_no_workspace_refuses_the_ingest_naming_it() {
-        let dir = TempDir::new().expect("tempdir");
-        let root = utf8_root(&dir);
-        let package = |name: &str| {
-            format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n")
-        };
-        for (path, body) in [
-            (
-                "Cargo.toml",
-                "[workspace]\nmembers = [\"crates/a\"]\n".to_owned(),
-            ),
-            ("crates/a/Cargo.toml", package("a")),
-            (
-                "crates/a/src/lib.rs",
-                "pub fn a() -> i32 {\n    1\n}\n".to_owned(),
-            ),
-            ("fixtures/stray/Cargo.toml", package("stray")),
-            (
-                "fixtures/stray/src/lib.rs",
-                "pub fn s() -> i32 {\n    2\n}\n".to_owned(),
-            ),
-        ] {
-            let path = root.join(path);
-            std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
-            std::fs::write(&path, body).expect("write fixture");
-        }
-        let (_ws, workspace) = workspace_base();
-        let artifact = ArtifactRef::new("github.com/me/stray", "main").unwrap();
-        let storage = vector_store(crate::testing::dimension()).await;
-        let (blobs, _bd) = blob_store();
-        let error = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
-            .with_content_embedding(crate::testing::content_embedding_runtime())
-            .with_embedding_units(crate::testing::shipped_embedding_units())
-            .with_language_servers(
-                rust_analyzer()
-                    .in_workspace_root(workspace)
-                    .with_session_bounds(session_bounds(std::time::Duration::from_secs(60)))
-                    .with_session_pool_policy(warm(std::time::Duration::ZERO)),
-            )
-            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
-            .await
-            .expect_err("a crate in no workspace refuses the ingest");
-        let IngestError::LanguageServerSession(LanguageServerSessionError::ProjectNotLocated {
-            language,
-            dirs,
-            ..
-        }) = &error
-        else {
-            panic!("expected the project refusal, got {error}");
-        };
-        let named: Vec<&str> = dirs.iter().map(|d| d.dir.as_str()).collect();
-        assert_eq!((language.as_str(), named), ("rust", vec!["fixtures/stray"]));
-        assert!(
-            dirs[0].cause.contains("workspace"),
-            "cargo's own words: {}",
-            dirs[0].cause
-        );
-        assert!(
-            error.to_string().contains("--ignore 'fixtures/stray/'"),
-            "{error}"
-        );
-        assert!(
-            matches!(
-                Storage::get_artifact(&storage, &artifact).await,
-                Err(StorageError::ArtifactNotFound(_))
-            ),
-            "a refused ingest published the artifact"
-        );
-    }
-
-    /// `f` and `k` call `g`, each from a file of its own; `lone` calls nothing.
-    /// `g` changes and no byte of `f`, `k` or `lone` does. `f`, summarised,
-    /// and `k`, never summarised, are both dependants of a change: each is
-    /// written again with a new row (DL-217), `f` without the summary it no
-    /// longer earns (DL-348 item 3), so it is offered for one again. `lone`
-    /// and its file are kept.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_dependant_of_a_changed_node_is_restated_and_owes_a_new_summary() {
-        let dir = TempDir::new().expect("tempdir");
-        let root = utf8_root(&dir);
-        let mut fixture = [
-            (
-                "rust/Cargo.toml",
-                "[package]\nname = \"dependants\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
-            ),
-            (
-                "rust/src/lib.rs",
-                "pub mod a;\npub mod b;\npub mod c;\npub mod d;\n",
-            ),
-            (
-                "rust/src/a.rs",
-                "pub fn f() -> i32 {\n    crate::b::g()\n}\n",
-            ),
-            ("rust/src/b.rs", "pub fn g() -> i32 {\n    1\n}\n"),
-            (
-                "rust/src/c.rs",
-                "pub fn k() -> i32 {\n    crate::b::g() + 1\n}\n",
-            ),
-            ("rust/src/d.rs", "pub fn lone() -> i32 {\n    7\n}\n"),
-        ];
-        commit_files(&root, &fixture);
-        let (_ws, workspace) = workspace_base();
-        let artifact = ArtifactRef::new("github.com/me/dependants", "main").unwrap();
-        let scope = Scope::Artifact(artifact.clone());
-        let storage = vector_store(crate::testing::dimension()).await;
-        let (blobs, _bd) = blob_store();
-        let mut bounds = session_bounds(std::time::Duration::from_secs(60));
-        bounds.ready_deadline = std::time::Duration::from_secs(120);
-        let pool = crate::LspSessionPool::new();
-        let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
-            .with_content_embedding(crate::testing::content_embedding_runtime())
-            .with_embedding_units(crate::testing::shipped_embedding_units())
-            .with_language_servers(
-                rust_analyzer()
-                    .in_workspace_root(workspace)
-                    .with_session_bounds(bounds)
-                    // Kept warm across commits, as the shipped pool keeps it.
-                    .with_session_pool_policy(warm(std::time::Duration::from_secs(60))),
-            )
-            .with_session_pool(pool.clone());
-        let unit = |name: &str| {
-            let file = match name {
-                "f" => "a",
-                "g" => "b",
-                "k" => "c",
-                _ => "d",
+            let id = |file: &str, name: &str| {
+                let hits: Vec<&Node> = nodes
+                    .iter()
+                    .filter(|n| {
+                        n.core.name == name
+                            && n.core.locator.as_ref().is_some_and(|l| l.file_path == file)
+                    })
+                    .collect();
+                assert_eq!(hits.len(), 1, "one `{name}` in {file}: {hits:?}");
+                hits[0].core.id.clone()
             };
-            hylla_model::NodeIdBuilder::new(&artifact)
-                .segment(format!("rust/src/{file}.rs"))
-                .segment(name)
-                .build()
-        };
-
-        // `commit_files` writes no index, so git reports the tree dirty.
-        pipeline
-            .ingest_allow_dirty(
-                &root,
-                artifact.clone(),
-                Snapshot::committed(1).unwrap(),
-                true,
-            )
-            .await
-            .expect("first ingest");
-        let calls: BTreeSet<(String, String)> =
-            call_edges(&storage, &artifact).await.into_iter().collect();
-        for caller in ["f", "k"] {
-            assert!(
-                calls.contains(&(caller.to_owned(), "g".to_owned())),
-                "the fixture needs {caller} -> g: {calls:?}"
-            );
-        }
-        summarize(&storage, &scope, &unit("f"), "f returns g").await;
-
-        fixture[3].1 = "pub fn g() -> i32 {\n    2\n}\n";
-        commit_files(&root, &fixture);
-        let second = pipeline
-            .ingest_allow_dirty(
-                &root,
-                artifact.clone(),
-                Snapshot::committed(2).unwrap(),
-                true,
-            )
-            .await
-            .expect("second ingest");
-        assert_eq!(
-            pool.spawned().len(),
-            1,
-            "the warm server follows the new head: the second ingest started none"
-        );
-
-        let at = |snapshot: i64| Snapshot::committed(snapshot).unwrap();
-        for name in ["f", "k"] {
-            let open = storage.get_node(&scope, &unit(name)).await.expect("open");
-            assert_eq!(
-                open.version.version_start,
-                at(2),
-                "`{name}` depends on the changed `g`: it owes a new row"
-            );
-        }
-        let f = storage.get_node(&scope, &unit("f")).await.expect("f");
-        assert_eq!(f.enrichment, None, "f's summary described the old g");
-        let history = all_committed_rows(&storage, &scope).await;
-        assert!(
-            history.iter().any(|n| n.core.id == unit("f")
-                && n.version.version_end == Some(at(2))
-                && n.enrichment.is_some()),
-            "the summarised row closed at the change, summary and all"
-        );
-        let lone = storage.get_node(&scope, &unit("lone")).await.expect("lone");
-        assert_eq!(
-            lone.version.version_start,
-            at(1),
-            "nothing lone needs changed"
-        );
-        assert!(second.unchanged.files >= 1, "d.rs is kept: {second:?}");
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn call_hierarchy_builds_calls_edges_between_declared_units() {
-        let dir = TempDir::new().expect("tempdir");
-        let root = utf8_root(&dir);
-        std::fs::create_dir_all(root.join("rust/src")).expect("src dir");
-        for (path, body) in [
-            (
-                "rust/Cargo.toml",
-                "[package]\nname = \"calls_fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
-            ),
-            ("rust/src/lib.rs", CALLS_LIB),
-            ("rust/src/shapes.rs", CALLS_SHAPES),
-        ] {
-            std::fs::write(root.join(path), body).expect("write fixture");
-        }
-        let (_ws, workspace) = workspace_base();
-        let artifact = ArtifactRef::new("github.com/me/calls", "main").unwrap();
-        let storage = vector_store(crate::testing::dimension()).await;
-        let (blobs, _bd) = blob_store();
-        let mut bounds = session_bounds(std::time::Duration::from_secs(60));
-        bounds.ready_deadline = std::time::Duration::from_secs(120);
-        IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
-            .with_language_servers(crate::testing::serverless_languages())
-            .with_content_embedding(crate::testing::content_embedding_runtime())
-            .with_embedding_units(crate::testing::shipped_embedding_units())
-            .with_language_servers(
-                rust_analyzer()
-                    .in_workspace_root(workspace)
-                    .with_session_bounds(bounds)
-                    .with_session_pool_policy(warm(std::time::Duration::ZERO)),
-            )
-            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
-            .await
-            .expect("ingest with rust-analyzer");
-
-        let scope = Scope::Artifact(artifact);
-        let mut nodes = Vec::new();
-        let mut rows = storage.nodes(NodeQuery {
-            scope: Some(scope.clone()),
-            ..Default::default()
-        });
-        while let Some(node) = rows.next().await {
-            nodes.push(node.expect("node row"));
-        }
-        let mut edges = Vec::new();
-        let mut rows = storage.edges(hylla_model::EdgeQuery {
-            scope: Some(scope),
-            ..Default::default()
-        });
-        while let Some(edge) = rows.next().await {
-            edges.push(edge.expect("edge row"));
-        }
-        let id = |file: &str, name: &str| {
-            let hits: Vec<&Node> = nodes
+            let mut calls: Vec<(String, String)> = edges
                 .iter()
-                .filter(|n| {
-                    n.core.name == name
-                        && n.core.locator.as_ref().is_some_and(|l| l.file_path == file)
+                .filter(|e| e.relation_kind.as_deref() == Some("calls"))
+                .map(|e| {
+                    assert_eq!(e.edge_family, hylla_model::EdgeFamily::DependsOn);
+                    assert_eq!(e.algo_provenance, LSP_CALLS_PROVENANCE);
+                    (e.from.to_string(), e.to.to_string())
                 })
                 .collect();
-            assert_eq!(hits.len(), 1, "one `{name}` in {file}: {hits:?}");
-            hits[0].core.id.clone()
-        };
-        let mut calls: Vec<(String, String)> = edges
-            .iter()
-            .filter(|e| e.relation_kind.as_deref() == Some("calls"))
-            .map(|e| {
-                assert_eq!(e.edge_family, hylla_model::EdgeFamily::DependsOn);
-                assert_eq!(e.algo_provenance, LSP_CALLS_PROVENANCE);
-                (e.from.to_string(), e.to.to_string())
-            })
-            .collect();
-        calls.sort();
-        let mut expected = vec![
-            (
-                id("rust/src/lib.rs", "total_area").to_string(),
-                id("rust/src/shapes.rs", "area_sum").to_string(),
-            ),
-            (
-                id("rust/src/lib.rs", "total_area").to_string(),
-                id("rust/src/lib.rs", "describe").to_string(),
-            ),
-            (
-                id("rust/src/lib.rs", "describe").to_string(),
+            calls.sort();
+            let mut expected = vec![
+                (
+                    id("rust/src/lib.rs", "total_area").to_string(),
+                    id("rust/src/shapes.rs", "area_sum").to_string(),
+                ),
+                (
+                    id("rust/src/lib.rs", "total_area").to_string(),
+                    id("rust/src/lib.rs", "describe").to_string(),
+                ),
+                (
+                    id("rust/src/lib.rs", "describe").to_string(),
+                    nodes
+                        .iter()
+                        .find(|n| {
+                            n.core.name == "area"
+                                && n.core.kind.ends_with("function_signature_item")
+                        })
+                        .expect("trait method node")
+                        .core
+                        .id
+                        .to_string(),
+                ),
+            ];
+            expected.sort();
+            assert_eq!(calls, expected);
+            for absent in ["trim", "len", "iter", "sum", "map"] {
+                assert!(
+                    !nodes.iter().any(|n| n.core.name == absent),
+                    "a node was minted for std callee `{absent}`"
+                );
+            }
+
+            // The std callees are data on their caller, read back from the store.
+            let unit = |file: &str, name: &str| {
                 nodes
                     .iter()
-                    .find(|n| {
-                        n.core.name == "area" && n.core.kind.ends_with("function_signature_item")
-                    })
-                    .expect("trait method node")
+                    .find(|n| n.core.id == id(file, name))
+                    .expect("unit node")
+            };
+            let external = |file: &str, name: &str| -> std::collections::BTreeSet<String> {
+                unit(file, name)
                     .core
-                    .id
-                    .to_string(),
-            ),
-        ];
-        expected.sort();
-        assert_eq!(calls, expected);
-        for absent in ["trim", "len", "iter", "sum", "map"] {
-            assert!(
-                !nodes.iter().any(|n| n.core.name == absent),
-                "a node was minted for std callee `{absent}`"
+                    .external_calls
+                    .iter()
+                    .map(|c| c.name.clone())
+                    .collect()
+            };
+            assert_eq!(
+                external("rust/src/lib.rs", "trimmed_len"),
+                ["len".to_owned(), "trim".to_owned()].into()
             );
+            assert_eq!(
+                external("rust/src/lib.rs", "drain"),
+                ["take".to_owned()].into()
+            );
+            let area_sum = external("rust/src/shapes.rs", "area_sum");
+            for std_callee in ["iter", "map", "sum"] {
+                assert!(area_sum.contains(std_callee), "{std_callee}: {area_sum:?}");
+            }
+            assert!(external("rust/src/lib.rs", "describe").is_empty());
+            assert!(external("rust/src/lib.rs", "total_area").is_empty());
+            for call in &unit("rust/src/lib.rs", "trimmed_len").core.external_calls {
+                assert!(
+                    Utf8Path::new(&call.path).is_absolute(),
+                    "a std callee's declaration lies outside the ingested tree: {call:?}"
+                );
+            }
         }
 
-        // The std callees are data on their caller, read back from the store.
-        let unit = |file: &str, name: &str| {
-            nodes
-                .iter()
-                .find(|n| n.core.id == id(file, name))
-                .expect("unit node")
-        };
-        let external = |file: &str, name: &str| -> std::collections::BTreeSet<String> {
-            unit(file, name)
-                .core
-                .external_calls
-                .iter()
-                .map(|c| c.name.clone())
-                .collect()
-        };
-        assert_eq!(
-            external("rust/src/lib.rs", "trimmed_len"),
-            ["len".to_owned(), "trim".to_owned()].into()
-        );
-        assert_eq!(
-            external("rust/src/lib.rs", "drain"),
-            ["take".to_owned()].into()
-        );
-        let area_sum = external("rust/src/shapes.rs", "area_sum");
-        for std_callee in ["iter", "map", "sum"] {
-            assert!(area_sum.contains(std_callee), "{std_callee}: {area_sum:?}");
-        }
-        assert!(external("rust/src/lib.rs", "describe").is_empty());
-        assert!(external("rust/src/lib.rs", "total_area").is_empty());
-        for call in &unit("rust/src/lib.rs", "trimmed_len").core.external_calls {
-            assert!(
-                Utf8Path::new(&call.path).is_absolute(),
-                "a std callee's declaration lies outside the ingested tree: {call:?}"
+        /// A function whose body calls a helper throughout, split by a declared
+        /// size: EVERY piece holding a call gets the `calls` edge, not just the
+        /// head the server was queried at. Pieces that depended on nothing would
+        /// compute dependency level 0 and never re-summarise when the callee
+        /// changed (DL-348 items 2, 3).
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_split_unit_gets_calls_edges_on_every_piece_that_holds_a_call() {
+            let calls_per_line: String = (0..12)
+                .map(|i| format!("    total += area_sum(&[{i}.0]);\n"))
+                .collect();
+            // `drain` first, so the readiness probe is its STD import: an in-crate
+            // probe answers while the workspace is still loading, and the call
+            // hierarchy then answers EMPTY — indistinguishable from "calls nothing".
+            let lib = format!(
+                "mod shapes;\n\nuse shapes::area_sum;\nuse std::mem::take;\n\npub fn drain(values: &mut Vec<f64>) -> Vec<f64> {{\n    take(values)\n}}\n\npub fn wide() -> f64 {{\n    let mut total = 0.0;\n{calls_per_line}    total\n}}\n"
             );
-        }
-    }
-
-    /// A function whose body calls a helper throughout, split by a declared
-    /// size: EVERY piece holding a call gets the `calls` edge, not just the
-    /// head the server was queried at. Pieces that depended on nothing would
-    /// compute dependency level 0 and never re-summarise when the callee
-    /// changed (DL-348 items 2, 3).
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_split_unit_gets_calls_edges_on_every_piece_that_holds_a_call() {
-        let calls_per_line: String = (0..12)
-            .map(|i| format!("    total += area_sum(&[{i}.0]);\n"))
-            .collect();
-        // `drain` first, so the readiness probe is its STD import: an in-crate
-        // probe answers while the workspace is still loading, and the call
-        // hierarchy then answers EMPTY — indistinguishable from "calls nothing".
-        let lib = format!(
-            "mod shapes;\n\nuse shapes::area_sum;\nuse std::mem::take;\n\npub fn drain(values: &mut Vec<f64>) -> Vec<f64> {{\n    take(values)\n}}\n\npub fn wide() -> f64 {{\n    let mut total = 0.0;\n{calls_per_line}    total\n}}\n"
-        );
-        let dir = TempDir::new().expect("tempdir");
-        let root = utf8_root(&dir);
-        std::fs::create_dir_all(root.join("src")).expect("src dir");
-        for (path, body) in [
+            let dir = TempDir::new().expect("tempdir");
+            let root = utf8_root(&dir);
+            std::fs::create_dir_all(root.join("src")).expect("src dir");
+            for (path, body) in [
             (
                 "Cargo.toml",
                 "[package]\nname = \"split_calls\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n"
@@ -8460,126 +8085,126 @@ while True:
         ] {
             std::fs::write(root.join(path), body).expect("write fixture");
         }
-        let (_ws, workspace) = workspace_base();
-        let artifact = ArtifactRef::new("github.com/me/split-calls", "main").unwrap();
-        let storage = vector_store(crate::testing::dimension()).await;
-        let (blobs, _bd) = blob_store();
-        let mut bounds = session_bounds(std::time::Duration::from_secs(60));
-        bounds.ready_deadline = std::time::Duration::from_secs(120);
-        // Small enough that the body becomes several pieces, each holding calls.
-        let runtime = crate::testing::split_content_embedding_runtime(90);
-        IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
-            .with_language_servers(crate::testing::serverless_languages())
-            .with_content_embedding(runtime)
-            .with_embedding_units(crate::testing::shipped_embedding_units())
-            .with_language_servers(
-                rust_analyzer()
-                    .in_workspace_root(workspace)
-                    .with_session_bounds(bounds)
-                    .with_session_pool_policy(warm(std::time::Duration::ZERO)),
-            )
-            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
-            .await
-            .expect("ingest with rust-analyzer");
+            let (_ws, workspace) = workspace_base();
+            let artifact = ArtifactRef::new("github.com/me/split-calls", "main").unwrap();
+            let storage = vector_store(crate::testing::dimension()).await;
+            let (blobs, _bd) = blob_store();
+            let mut bounds = session_bounds(std::time::Duration::from_secs(60));
+            bounds.ready_deadline = std::time::Duration::from_secs(120);
+            // Small enough that the body becomes several pieces, each holding calls.
+            let runtime = crate::testing::split_content_embedding_runtime(90);
+            IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+                .with_language_servers(crate::testing::serverless_languages())
+                .with_content_embedding(runtime)
+                .with_embedding_units(crate::testing::shipped_embedding_units())
+                .with_language_servers(
+                    rust_analyzer()
+                        .in_workspace_root(workspace)
+                        .with_session_bounds(bounds)
+                        .with_session_pool_policy(warm(std::time::Duration::ZERO)),
+                )
+                .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+                .await
+                .expect("ingest with rust-analyzer");
 
-        let scope = Scope::Artifact(artifact);
-        let mut nodes = Vec::new();
-        let mut rows = storage.nodes(NodeQuery {
-            scope: Some(scope.clone()),
-            ..Default::default()
-        });
-        while let Some(node) = rows.next().await {
-            nodes.push(node.expect("node row"));
-        }
-        let mut edges = Vec::new();
-        let mut rows = storage.edges(hylla_model::EdgeQuery {
-            scope: Some(scope),
-            ..Default::default()
-        });
-        while let Some(edge) = rows.next().await {
-            edges.push(edge.expect("edge row"));
-        }
+            let scope = Scope::Artifact(artifact);
+            let mut nodes = Vec::new();
+            let mut rows = storage.nodes(NodeQuery {
+                scope: Some(scope.clone()),
+                ..Default::default()
+            });
+            while let Some(node) = rows.next().await {
+                nodes.push(node.expect("node row"));
+            }
+            let mut edges = Vec::new();
+            let mut rows = storage.edges(hylla_model::EdgeQuery {
+                scope: Some(scope),
+                ..Default::default()
+            });
+            while let Some(edge) = rows.next().await {
+                edges.push(edge.expect("edge row"));
+            }
 
-        let pieces: Vec<&Node> = nodes
-            .iter()
-            .filter(|n| {
-                n.core.name == "wide"
-                    && n.core
-                        .locator
-                        .as_ref()
-                        .is_some_and(|l| l.file_path == "src/lib.rs")
-            })
-            .collect();
-        assert!(
-            pieces.len() >= 3,
-            "the fixture must split into several pieces: {:?}",
-            pieces
+            let pieces: Vec<&Node> = nodes
                 .iter()
-                .map(|n| n.core.id.as_str())
-                .collect::<Vec<_>>()
-        );
-        let area_sum = nodes
-            .iter()
-            .find(|n| {
-                n.core.name == "area_sum"
-                    && n.core
-                        .locator
-                        .as_ref()
-                        .is_some_and(|l| l.file_path == "src/shapes.rs")
-            })
-            .expect("callee node")
-            .core
-            .id
-            .clone();
-        let callers: std::collections::BTreeSet<&str> = edges
-            .iter()
-            .filter(|e| e.relation_kind.as_deref() == Some("calls") && e.to == area_sum)
-            .map(|e| e.from.as_str())
-            .collect();
-        assert!(
-            callers.len() >= 2,
-            "only {callers:?} call area_sum; the pieces below the head depend on nothing"
-        );
-        for caller in &callers {
-            let piece = pieces
-                .iter()
-                .find(|n| n.core.id.as_str() == *caller)
-                .unwrap_or_else(|| panic!("{caller} is not a piece of wide"));
-            let locator = piece.core.locator.as_ref().expect("piece has a locator");
-            let bytes = std::fs::read(root.join("src/lib.rs")).expect("fixture bytes");
-            let span = &bytes[locator.start_byte as usize..locator.end_byte as usize];
+                .filter(|n| {
+                    n.core.name == "wide"
+                        && n.core
+                            .locator
+                            .as_ref()
+                            .is_some_and(|l| l.file_path == "src/lib.rs")
+                })
+                .collect();
             assert!(
-                std::str::from_utf8(span)
-                    .expect("utf8")
-                    .contains("area_sum"),
-                "{caller} carries a call edge but no call in its own bytes"
+                pieces.len() >= 3,
+                "the fixture must split into several pieces: {:?}",
+                pieces
+                    .iter()
+                    .map(|n| n.core.id.as_str())
+                    .collect::<Vec<_>>()
             );
+            let area_sum = nodes
+                .iter()
+                .find(|n| {
+                    n.core.name == "area_sum"
+                        && n.core
+                            .locator
+                            .as_ref()
+                            .is_some_and(|l| l.file_path == "src/shapes.rs")
+                })
+                .expect("callee node")
+                .core
+                .id
+                .clone();
+            let callers: std::collections::BTreeSet<&str> = edges
+                .iter()
+                .filter(|e| e.relation_kind.as_deref() == Some("calls") && e.to == area_sum)
+                .map(|e| e.from.as_str())
+                .collect();
+            assert!(
+                callers.len() >= 2,
+                "only {callers:?} call area_sum; the pieces below the head depend on nothing"
+            );
+            for caller in &callers {
+                let piece = pieces
+                    .iter()
+                    .find(|n| n.core.id.as_str() == *caller)
+                    .unwrap_or_else(|| panic!("{caller} is not a piece of wide"));
+                let locator = piece.core.locator.as_ref().expect("piece has a locator");
+                let bytes = std::fs::read(root.join("src/lib.rs")).expect("fixture bytes");
+                let span = &bytes[locator.start_byte as usize..locator.end_byte as usize];
+                assert!(
+                    std::str::from_utf8(span)
+                        .expect("utf8")
+                        .contains("area_sum"),
+                    "{caller} carries a call edge but no call in its own bytes"
+                );
+            }
         }
-    }
 
-    /// Every piece inherits the unit's NAME, so a piece whose bytes merely
-    /// mention that name is not a declaration to ask a server about. Here a
-    /// later piece calls a DIFFERENT `wide` declared in another file: asked at
-    /// that use, the server answers about the other `wide`, whose own callees
-    /// are sited in that other file — and an edge built from that answer is one
-    /// the piece does not make. A wrong edge mis-levels a node and
-    /// re-summarises the wrong thing (DL-348 items 2, 3).
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_piece_naming_a_symbol_it_does_not_declare_builds_no_call_edge() {
-        let padding: String = (0..12).map(|_| "    total += 1.0;\n".to_owned()).collect();
-        // `drain` first, so the readiness probe is its STD import: an in-crate
-        // probe answers while the workspace is still loading, and the call
-        // hierarchy then answers EMPTY — indistinguishable from "calls nothing".
-        let lib = format!(
-            "mod shapes;\n\nuse shapes::area_sum;\nuse std::mem::take;\n\npub fn drain(values: &mut Vec<f64>) -> Vec<f64> {{\n    take(values)\n}}\n\npub fn narrow() -> f64 {{\n    area_sum(&[1.0])\n}}\n\npub fn wide() -> f64 {{\n    let mut total = 0.0;\n{padding}    total += shapes::wide(2.0);\n    total\n}}\n"
-        );
-        let shapes = format!(
-            "{CALLS_SHAPES}\npub fn wide(value: f64) -> f64 {{\n    area_sum(&[value])\n}}\n"
-        );
-        let dir = TempDir::new().expect("tempdir");
-        let root = utf8_root(&dir);
-        std::fs::create_dir_all(root.join("src")).expect("src dir");
-        for (path, body) in [
+        /// Every piece inherits the unit's NAME, so a piece whose bytes merely
+        /// mention that name is not a declaration to ask a server about. Here a
+        /// later piece calls a DIFFERENT `wide` declared in another file: asked at
+        /// that use, the server answers about the other `wide`, whose own callees
+        /// are sited in that other file — and an edge built from that answer is one
+        /// the piece does not make. A wrong edge mis-levels a node and
+        /// re-summarises the wrong thing (DL-348 items 2, 3).
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_piece_naming_a_symbol_it_does_not_declare_builds_no_call_edge() {
+            let padding: String = (0..12).map(|_| "    total += 1.0;\n".to_owned()).collect();
+            // `drain` first, so the readiness probe is its STD import: an in-crate
+            // probe answers while the workspace is still loading, and the call
+            // hierarchy then answers EMPTY — indistinguishable from "calls nothing".
+            let lib = format!(
+                "mod shapes;\n\nuse shapes::area_sum;\nuse std::mem::take;\n\npub fn drain(values: &mut Vec<f64>) -> Vec<f64> {{\n    take(values)\n}}\n\npub fn narrow() -> f64 {{\n    area_sum(&[1.0])\n}}\n\npub fn wide() -> f64 {{\n    let mut total = 0.0;\n{padding}    total += shapes::wide(2.0);\n    total\n}}\n"
+            );
+            let shapes = format!(
+                "{CALLS_SHAPES}\npub fn wide(value: f64) -> f64 {{\n    area_sum(&[value])\n}}\n"
+            );
+            let dir = TempDir::new().expect("tempdir");
+            let root = utf8_root(&dir);
+            std::fs::create_dir_all(root.join("src")).expect("src dir");
+            for (path, body) in [
             (
                 "Cargo.toml",
                 "[package]\nname = \"homonym_calls\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n"
@@ -8590,114 +8215,114 @@ while True:
         ] {
             std::fs::write(root.join(path), body).expect("write fixture");
         }
-        let (_ws, workspace) = workspace_base();
-        let artifact = ArtifactRef::new("github.com/me/homonym-calls", "main").unwrap();
-        let storage = vector_store(crate::testing::dimension()).await;
-        let (blobs, _bd) = blob_store();
-        let mut bounds = session_bounds(std::time::Duration::from_secs(60));
-        bounds.ready_deadline = std::time::Duration::from_secs(120);
-        IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
-            .with_language_servers(crate::testing::serverless_languages())
-            .with_content_embedding(crate::testing::split_content_embedding_runtime(90))
-            .with_embedding_units(crate::testing::shipped_embedding_units())
-            .with_language_servers(
-                rust_analyzer()
-                    .in_workspace_root(workspace)
-                    .with_session_bounds(bounds)
-                    .with_session_pool_policy(warm(std::time::Duration::ZERO)),
-            )
-            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
-            .await
-            .expect("ingest with rust-analyzer");
+            let (_ws, workspace) = workspace_base();
+            let artifact = ArtifactRef::new("github.com/me/homonym-calls", "main").unwrap();
+            let storage = vector_store(crate::testing::dimension()).await;
+            let (blobs, _bd) = blob_store();
+            let mut bounds = session_bounds(std::time::Duration::from_secs(60));
+            bounds.ready_deadline = std::time::Duration::from_secs(120);
+            IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+                .with_language_servers(crate::testing::serverless_languages())
+                .with_content_embedding(crate::testing::split_content_embedding_runtime(90))
+                .with_embedding_units(crate::testing::shipped_embedding_units())
+                .with_language_servers(
+                    rust_analyzer()
+                        .in_workspace_root(workspace)
+                        .with_session_bounds(bounds)
+                        .with_session_pool_policy(warm(std::time::Duration::ZERO)),
+                )
+                .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+                .await
+                .expect("ingest with rust-analyzer");
 
-        let scope = Scope::Artifact(artifact);
-        let mut nodes = Vec::new();
-        let mut rows = storage.nodes(NodeQuery {
-            scope: Some(scope.clone()),
-            ..Default::default()
-        });
-        while let Some(node) = rows.next().await {
-            nodes.push(node.expect("node row"));
+            let scope = Scope::Artifact(artifact);
+            let mut nodes = Vec::new();
+            let mut rows = storage.nodes(NodeQuery {
+                scope: Some(scope.clone()),
+                ..Default::default()
+            });
+            while let Some(node) = rows.next().await {
+                nodes.push(node.expect("node row"));
+            }
+            let mut edges = Vec::new();
+            let mut rows = storage.edges(hylla_model::EdgeQuery {
+                scope: Some(scope),
+                ..Default::default()
+            });
+            while let Some(edge) = rows.next().await {
+                edges.push(edge.expect("edge row"));
+            }
+
+            let in_file = |file: &str, name: &str| -> Vec<NodeId> {
+                nodes
+                    .iter()
+                    .filter(|n| {
+                        n.core.name == name
+                            && n.core.locator.as_ref().is_some_and(|l| l.file_path == file)
+                    })
+                    .map(|n| n.core.id.clone())
+                    .collect()
+            };
+            let pieces = in_file("src/lib.rs", "wide");
+            assert!(
+                pieces.len() >= 3,
+                "the fixture must split into several pieces: {pieces:?}"
+            );
+            let only = |file: &str, name: &str| -> NodeId {
+                let hits = in_file(file, name);
+                assert_eq!(hits.len(), 1, "one `{name}` in {file}: {hits:?}");
+                hits[0].clone()
+            };
+            let callees_of_pieces = |to: &NodeId| -> Vec<&str> {
+                edges
+                    .iter()
+                    .filter(|e| {
+                        e.relation_kind.as_deref() == Some("calls")
+                            && &e.to == to
+                            && pieces.contains(&e.from)
+                    })
+                    .map(|e| e.from.as_str())
+                    .collect()
+            };
+
+            // A green assertion on the real edge alone would pass on an
+            // implementation that emits both.
+            let real = callees_of_pieces(&only("src/shapes.rs", "wide"));
+            assert!(
+                !real.is_empty(),
+                "the call the fixture really makes is missing; pieces: {pieces:?}"
+            );
+            let fabricated = callees_of_pieces(&only("src/shapes.rs", "area_sum"));
+            assert!(
+                fabricated.is_empty(),
+                "{fabricated:?} carry a `calls` edge to area_sum, which no piece of lib.rs `wide` calls"
+            );
         }
-        let mut edges = Vec::new();
-        let mut rows = storage.edges(hylla_model::EdgeQuery {
-            scope: Some(scope),
-            ..Default::default()
-        });
-        while let Some(edge) = rows.next().await {
-            edges.push(edge.expect("edge row"));
-        }
 
-        let in_file = |file: &str, name: &str| -> Vec<NodeId> {
-            nodes
-                .iter()
-                .filter(|n| {
-                    n.core.name == name
-                        && n.core.locator.as_ref().is_some_and(|l| l.file_path == file)
+        /// A unit and the unit NESTED inside it are cut INDEPENDENTLY, so the outer
+        /// piece holding a call can be narrower than the inner piece holding the
+        /// same call. The call is the inner one's, which only the containment
+        /// relation can say — width reads the outer piece as innermost and leaves
+        /// the inner one depending on nothing (DL-348 items 2, 3).
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_call_in_a_nested_piece_narrower_than_no_outer_piece_is_the_nested_one_s() {
+            // Uneven line lengths and several call sites: both tilings are greedy
+            // over the SAME lines, so a run of equal-length lines keeps them in
+            // lockstep and no single site would discriminate.
+            let body: String = (0..15)
+                .map(|i| match i % 3 {
+                    0 => format!("        let a{i} = area_sum(&[seed]);\n"),
+                    1 => format!("        let b{i} = seed + {i}.0;\n"),
+                    _ => format!("        let c{i} = seed * {i}.0 + 1.0 + 2.0 + 3.0 + 4.0;\n"),
                 })
-                .map(|n| n.core.id.clone())
-                .collect()
-        };
-        let pieces = in_file("src/lib.rs", "wide");
-        assert!(
-            pieces.len() >= 3,
-            "the fixture must split into several pieces: {pieces:?}"
-        );
-        let only = |file: &str, name: &str| -> NodeId {
-            let hits = in_file(file, name);
-            assert_eq!(hits.len(), 1, "one `{name}` in {file}: {hits:?}");
-            hits[0].clone()
-        };
-        let callees_of_pieces = |to: &NodeId| -> Vec<&str> {
-            edges
-                .iter()
-                .filter(|e| {
-                    e.relation_kind.as_deref() == Some("calls")
-                        && &e.to == to
-                        && pieces.contains(&e.from)
-                })
-                .map(|e| e.from.as_str())
-                .collect()
-        };
-
-        // A green assertion on the real edge alone would pass on an
-        // implementation that emits both.
-        let real = callees_of_pieces(&only("src/shapes.rs", "wide"));
-        assert!(
-            !real.is_empty(),
-            "the call the fixture really makes is missing; pieces: {pieces:?}"
-        );
-        let fabricated = callees_of_pieces(&only("src/shapes.rs", "area_sum"));
-        assert!(
-            fabricated.is_empty(),
-            "{fabricated:?} carry a `calls` edge to area_sum, which no piece of lib.rs `wide` calls"
-        );
-    }
-
-    /// A unit and the unit NESTED inside it are cut INDEPENDENTLY, so the outer
-    /// piece holding a call can be narrower than the inner piece holding the
-    /// same call. The call is the inner one's, which only the containment
-    /// relation can say — width reads the outer piece as innermost and leaves
-    /// the inner one depending on nothing (DL-348 items 2, 3).
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_call_in_a_nested_piece_narrower_than_no_outer_piece_is_the_nested_one_s() {
-        // Uneven line lengths and several call sites: both tilings are greedy
-        // over the SAME lines, so a run of equal-length lines keeps them in
-        // lockstep and no single site would discriminate.
-        let body: String = (0..15)
-            .map(|i| match i % 3 {
-                0 => format!("        let a{i} = area_sum(&[seed]);\n"),
-                1 => format!("        let b{i} = seed + {i}.0;\n"),
-                _ => format!("        let c{i} = seed * {i}.0 + 1.0 + 2.0 + 3.0 + 4.0;\n"),
-            })
-            .collect();
-        let lib = format!(
-            "mod shapes;\n\nuse shapes::area_sum;\nuse std::mem::take;\n\npub fn drain(values: &mut Vec<f64>) -> Vec<f64> {{\n    take(values)\n}}\n\npub fn wide() -> f64 {{\n    let mut total = 0.0;\n    total += 1.0;\n    fn inner() -> f64 {{\n        let seed = 2.0;\n{body}        seed\n    }}\n    total + inner()\n}}\n"
-        );
-        let dir = TempDir::new().expect("tempdir");
-        let root = utf8_root(&dir);
-        std::fs::create_dir_all(root.join("src")).expect("src dir");
-        for (path, text) in [
+                .collect();
+            let lib = format!(
+                "mod shapes;\n\nuse shapes::area_sum;\nuse std::mem::take;\n\npub fn drain(values: &mut Vec<f64>) -> Vec<f64> {{\n    take(values)\n}}\n\npub fn wide() -> f64 {{\n    let mut total = 0.0;\n    total += 1.0;\n    fn inner() -> f64 {{\n        let seed = 2.0;\n{body}        seed\n    }}\n    total + inner()\n}}\n"
+            );
+            let dir = TempDir::new().expect("tempdir");
+            let root = utf8_root(&dir);
+            std::fs::create_dir_all(root.join("src")).expect("src dir");
+            for (path, text) in [
             (
                 "Cargo.toml",
                 "[package]\nname = \"nested_calls\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n"
@@ -8708,139 +8333,468 @@ while True:
         ] {
             std::fs::write(root.join(path), text).expect("write fixture");
         }
-        let (_ws, workspace) = workspace_base();
-        let artifact = ArtifactRef::new("github.com/me/nested-calls", "main").unwrap();
-        let storage = vector_store(crate::testing::dimension()).await;
-        let (blobs, _bd) = blob_store();
-        let mut bounds = session_bounds(std::time::Duration::from_secs(60));
-        bounds.ready_deadline = std::time::Duration::from_secs(120);
-        IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
-            .with_language_servers(crate::testing::serverless_languages())
-            .with_content_embedding(crate::testing::split_content_embedding_runtime(90))
-            .with_embedding_units(crate::testing::shipped_embedding_units())
-            .with_language_servers(
-                rust_analyzer()
-                    .in_workspace_root(workspace)
-                    .with_session_bounds(bounds)
-                    .with_session_pool_policy(warm(std::time::Duration::ZERO)),
-            )
-            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
-            .await
-            .expect("ingest with rust-analyzer");
+            let (_ws, workspace) = workspace_base();
+            let artifact = ArtifactRef::new("github.com/me/nested-calls", "main").unwrap();
+            let storage = vector_store(crate::testing::dimension()).await;
+            let (blobs, _bd) = blob_store();
+            let mut bounds = session_bounds(std::time::Duration::from_secs(60));
+            bounds.ready_deadline = std::time::Duration::from_secs(120);
+            IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+                .with_language_servers(crate::testing::serverless_languages())
+                .with_content_embedding(crate::testing::split_content_embedding_runtime(90))
+                .with_embedding_units(crate::testing::shipped_embedding_units())
+                .with_language_servers(
+                    rust_analyzer()
+                        .in_workspace_root(workspace)
+                        .with_session_bounds(bounds)
+                        .with_session_pool_policy(warm(std::time::Duration::ZERO)),
+                )
+                .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+                .await
+                .expect("ingest with rust-analyzer");
 
-        let scope = Scope::Artifact(artifact);
-        let mut nodes = Vec::new();
-        let mut rows = storage.nodes(NodeQuery {
-            scope: Some(scope.clone()),
-            ..Default::default()
-        });
-        while let Some(node) = rows.next().await {
-            nodes.push(node.expect("node row"));
-        }
-        let mut edges = Vec::new();
-        let mut rows = storage.edges(hylla_model::EdgeQuery {
-            scope: Some(scope),
-            ..Default::default()
-        });
-        while let Some(edge) = rows.next().await {
-            edges.push(edge.expect("edge row"));
-        }
+            let scope = Scope::Artifact(artifact);
+            let mut nodes = Vec::new();
+            let mut rows = storage.nodes(NodeQuery {
+                scope: Some(scope.clone()),
+                ..Default::default()
+            });
+            while let Some(node) = rows.next().await {
+                nodes.push(node.expect("node row"));
+            }
+            let mut edges = Vec::new();
+            let mut rows = storage.edges(hylla_model::EdgeQuery {
+                scope: Some(scope),
+                ..Default::default()
+            });
+            while let Some(edge) = rows.next().await {
+                edges.push(edge.expect("edge row"));
+            }
 
-        let in_lib = |name: &str| -> Vec<&Node> {
-            nodes
+            let in_lib = |name: &str| -> Vec<&Node> {
+                nodes
+                    .iter()
+                    .filter(|n| {
+                        n.core.name == name
+                            && n.core
+                                .locator
+                                .as_ref()
+                                .is_some_and(|l| l.file_path == "src/lib.rs")
+                    })
+                    .collect()
+            };
+            let outer: Vec<&Node> = in_lib("wide");
+            let inner = in_lib("inner");
+            assert!(outer.len() >= 2 && inner.len() >= 2, "both must split");
+
+            let source = std::fs::read_to_string(root.join("src/lib.rs")).expect("fixture bytes");
+            let sites: Vec<u64> = source
+                .match_indices("area_sum(&[seed])")
+                .map(|(at, _)| u64::try_from(at).expect("fits"))
+                .collect();
+            assert!(sites.len() > 3, "several call sites: {sites:?}");
+            let width_at = |pieces: &[&Node], site: u64| -> Option<u64> {
+                pieces.iter().find_map(|p| {
+                    let l = p.core.locator.as_ref().expect("a piece has a locator");
+                    (l.start_byte..l.end_byte)
+                        .contains(&site)
+                        .then(|| l.end_byte - l.start_byte)
+                })
+            };
+            // The precondition the fix exists for, asserted rather than assumed: at
+            // a site where the outer piece is no narrower, width answers correctly
+            // too and proves nothing.
+            assert!(
+                sites.iter().any(|site| {
+                    matches!(
+                        (width_at(&outer, *site), width_at(&inner, *site)),
+                        (Some(out), Some(within)) if out < within
+                    )
+                }),
+                "no site has an outer piece narrower than its inner one, so this discriminates \
+             nothing: outer {:?}, inner {:?}",
+                sites
+                    .iter()
+                    .map(|s| width_at(&outer, *s))
+                    .collect::<Vec<_>>(),
+                sites
+                    .iter()
+                    .map(|s| width_at(&inner, *s))
+                    .collect::<Vec<_>>()
+            );
+
+            let area_sum = nodes
                 .iter()
-                .filter(|n| {
-                    n.core.name == name
+                .find(|n| {
+                    n.core.name == "area_sum"
                         && n.core
                             .locator
                             .as_ref()
-                            .is_some_and(|l| l.file_path == "src/lib.rs")
+                            .is_some_and(|l| l.file_path == "src/shapes.rs")
                 })
-                .collect()
-        };
-        let outer: Vec<&Node> = in_lib("wide");
-        let inner = in_lib("inner");
-        assert!(outer.len() >= 2 && inner.len() >= 2, "both must split");
+                .expect("callee node");
+            use std::collections::HashSet;
+            let outer_ids: HashSet<&str> = outer.iter().map(|n| n.core.id.as_str()).collect();
+            let inner_ids: HashSet<&str> = inner.iter().map(|n| n.core.id.as_str()).collect();
+            let callers: HashSet<&str> = edges
+                .iter()
+                .filter(|e| e.relation_kind.as_deref() == Some("calls") && e.to == area_sum.core.id)
+                .map(|e| e.from.as_str())
+                .collect();
+            assert!(!callers.is_empty(), "the fixture's calls are missing");
+            assert!(
+                callers.is_subset(&inner_ids),
+                "every call sits in the nested unit's bytes, so every one is its: {callers:?} \
+             against outer {outer_ids:?}"
+            );
 
-        let source = std::fs::read_to_string(root.join("src/lib.rs")).expect("fixture bytes");
-        let sites: Vec<u64> = source
-            .match_indices("area_sum(&[seed])")
-            .map(|(at, _)| u64::try_from(at).expect("fits"))
-            .collect();
-        assert!(sites.len() > 3, "several call sites: {sites:?}");
-        let width_at = |pieces: &[&Node], site: u64| -> Option<u64> {
-            pieces.iter().find_map(|p| {
-                let l = p.core.locator.as_ref().expect("a piece has a locator");
-                (l.start_byte..l.end_byte)
-                    .contains(&site)
-                    .then(|| l.end_byte - l.start_byte)
-            })
-        };
-        // The precondition the fix exists for, asserted rather than assumed: at
-        // a site where the outer piece is no narrower, width answers correctly
-        // too and proves nothing.
-        assert!(
-            sites.iter().any(|site| {
+            // `area_sum` is an IMPORTED name, so the imports pass resolves the same
+            // sites by the same containment. Asserted here because no other
+            // executed ingest reads that pass's depth: flattening it leaves every
+            // other test green.
+            let importers: HashSet<&str> = edges
+                .iter()
+                .filter(|e| {
+                    e.relation_kind.as_deref() == Some("imports") && e.to == area_sum.core.id
+                })
+                .map(|e| e.from.as_str())
+                .collect();
+            assert!(
+                !importers.is_empty(),
+                "the fixture's uses of the imported name are missing"
+            );
+            assert!(
+                importers.is_subset(&inner_ids),
+                "every use of the imported name sits in the nested unit's bytes: {importers:?} \
+             against outer {outer_ids:?}"
+            );
+        }
+
+        /// Two ingests of one branch through one shared pool reuse one server,
+        /// rooted at a checkout of the branch rather than the work tree; the
+        /// checkout is let go of when the session closes, kept for the next
+        /// ingest of the branch.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn same_branch_reingest_reuses_its_server_at_its_own_checkout() {
+            let dir = TempDir::new().expect("tempdir");
+            let root = utf8_root(&dir);
+            commit_main(
+                &root,
+                &[
+                    ("Cargo.toml", ROOT_LIB_MANIFEST),
+                    ("lib.rs", "pub fn f() -> i32 {\n    1\n}\n"),
+                ],
+            );
+            let (_ws, workspace) = workspace_base();
+            let artifact = ArtifactRef::new("github.com/me/reuse", "main").unwrap();
+            let pool = crate::LspSessionPool::new();
+            let declared = rust_analyzer()
+                .in_workspace_root(workspace)
+                .with_session_bounds(session_bounds(std::time::Duration::from_secs(30)))
+                .with_session_pool_policy(warm(std::time::Duration::from_secs(60)));
+            for attempt in 1..=2 {
+                let (blobs, _bd) = blob_store();
+                let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
+                    .with_language_servers(crate::testing::serverless_languages())
+                    .with_language_servers(declared.clone())
+                    .with_session_pool(pool.clone());
+                // `commit_main` writes no index, so git reports the tree dirty.
+                let error = pl
+                    .ingest_allow_dirty(
+                        &root,
+                        artifact.clone(),
+                        Snapshot::committed(1).unwrap(),
+                        true,
+                    )
+                    .await
+                    .expect_err("vectorless eligible content refuses after sessions open");
+                assert!(
+                    matches!(error, IngestError::MissingEmbeddingDeclaration { .. }),
+                    "attempt {attempt}: {error:?}"
+                );
+            }
+            let spawned = pool.spawned();
+            assert_eq!(spawned.len(), 1, "the second ingest started its own server");
+            let (pid, checkout) = spawned[0].clone();
+            let live = std::fs::canonicalize(root.as_std_path()).expect("canonical root");
+            assert!(
+                !checkout.as_std_path().starts_with(&live),
+                "the server was rooted in the work tree: {checkout}"
+            );
+            assert!(alive(pid) && checkout.exists());
+            drop(pool);
+            assert!(!alive(pid), "dropping the pool left the server running");
+            let lock = checkout.parent().expect("keyed dir").join("lock");
+            assert!(
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(lock.as_std_path())
+                    .expect("lock file")
+                    .try_lock()
+                    .is_ok(),
+                "the closed session still holds its checkout"
+            );
+        }
+
+        /// Under a declared zero idle lifetime, sessions close at the end of the
+        /// ingest even when it fails after they became ready.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn ready_session_is_closed_when_the_ingest_fails_after_it_opened() {
+            let (_dir, root) = rust_repo();
+            let (_ws, workspace) = workspace_base();
+            let artifact = ArtifactRef::new("github.com/me/closed-on-error", "main").unwrap();
+            let (blobs, _bd) = blob_store();
+            let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
+                .with_language_servers(crate::testing::serverless_languages())
+                .with_language_servers(
+                    rust_analyzer()
+                        .in_workspace_root(workspace)
+                        .with_session_bounds(session_bounds(std::time::Duration::from_secs(30)))
+                        .with_session_pool_policy(warm(std::time::Duration::ZERO)),
+                );
+            let error = pl
+                .ingest(&root, artifact, Snapshot::committed(1).unwrap())
+                .await
+                .expect_err("vectorless eligible content refuses after sessions open");
+            assert!(
+                matches!(error, IngestError::MissingEmbeddingDeclaration { .. }),
+                "{error:?}"
+            );
+            let spawned = pl.session_pool.spawned();
+            assert_eq!(spawned.len(), 1);
+            assert!(
+                !alive(spawned[0].0),
+                "rust-analyzer outlived the failed ingest"
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn real_server_timing_covers_success_and_a_failed_calls_phase() {
+            for wired in [false, true] {
+                let (_dir, root) = helpers_crate(wired);
+                let artifact =
+                    ArtifactRef::new("github.com/me/failed-calls-timing", "main").unwrap();
+                let (_ws, workspace) = workspace_base();
+                let storage = vector_store(crate::testing::dimension()).await;
+                let (blobs, _bd) = blob_store();
+                let mut bounds = session_bounds(std::time::Duration::from_secs(60));
+                bounds.ready_deadline = if wired {
+                    std::time::Duration::from_secs(120)
+                } else {
+                    std::time::Duration::from_millis(1500)
+                };
+                let pipeline =
+                    IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+                        .with_content_embedding(crate::testing::content_embedding_runtime())
+                        .with_embedding_units(crate::testing::shipped_embedding_units())
+                        .with_language_servers(
+                            rust_analyzer()
+                                .in_workspace_root(workspace)
+                                .with_session_bounds(bounds)
+                                .with_session_pool_policy(warm(std::time::Duration::ZERO)),
+                        );
+                let timings = Timings::default();
+                let cancel = CancelToken::new();
+                let mut lease = None;
+                let mut trace = crate::lsp::trace::RunTrace::open(None).expect("trace disabled");
+                let outcome = pipeline
+                    .ingest_in_sessions(
+                        &root,
+                        artifact.clone(),
+                        Snapshot::committed(1).unwrap(),
+                        IngestRunOptions {
+                            cancel: &cancel,
+                            concurrency: 1,
+                            allow_dirty: false,
+                            publication_mapping: None,
+                            operation_identity: None,
+                            request_trace: None,
+                        },
+                        &mut lease,
+                        &mut LeftOut::default(),
+                        &timings,
+                        &mut trace,
+                    )
+                    .await;
+                if let Some(lease) = lease {
+                    warn_close_failures(lease.release().await);
+                }
+                let summary = timings.summary();
+                if wired {
+                    outcome.expect("the declared module opens the real server gate");
+                    assert!(summary.lsp_warmup_ms > 0, "{summary:?}");
+                    // The questions are proven asked by the edge their answers
+                    // made, never by their time: once the server has loaded, they
+                    // can all be answered inside one millisecond.
+                    assert_eq!(
+                        call_edges(&storage, &artifact).await,
+                        [("f".to_owned(), "assist".to_owned())],
+                        "{summary:?}"
+                    );
+                    assert!(Storage::get_artifact(&storage, &artifact).await.is_ok());
+                } else {
+                    assert!(
+                        matches!(outcome, Err(IngestError::CallEdges(_))),
+                        "{outcome:?}"
+                    );
+                    assert!(summary.lsp_warmup_ms >= 1500, "{summary:?}");
+                    assert_untouched(&storage, &artifact).await;
+                }
+                assert!(
+                    summary
+                        .phases
+                        .iter()
+                        .any(|(phase, _)| *phase == "lsp.calls"),
+                    "{summary:?}"
+                );
+            }
+        }
+
+        /// The real server whose gate can never open refuses by the declared
+        /// deadline: the ingest names the server, the file and the bound, and
+        /// nothing is published. The gate is held shut by the fixture, never by
+        /// racing the server's load against a short deadline, because a fast
+        /// machine loads rust-analyzer inside any deadline short enough to test.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_real_server_not_ready_by_the_declared_deadline_refuses_the_ingest() {
+            let (_dir, root) = helpers_crate(false);
+            let artifact = ArtifactRef::new("github.com/me/unready", "main").unwrap();
+            let started = std::time::Instant::now();
+            let (storage, outcome) =
+                ingest_on_rust_analyzer(&root, &artifact, std::time::Duration::from_millis(1500))
+                    .await;
+            let error = outcome.expect_err("the gate never opens");
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(60),
+                "a 1.5 s declared ready deadline took {:?}",
+                started.elapsed()
+            );
+            let IngestError::CallEdges(CallEdgeError::TimedOut(timed)) = &error else {
+                panic!("expected a call-edge time-bound refusal, got {error:?}");
+            };
+            assert_eq!(
+                (
+                    timed.language.as_str(),
+                    timed.command.as_str(),
+                    timed.path.as_str(),
+                    timed.request.as_str()
+                ),
+                ("rust", "rust-analyzer", "src/lib.rs", "the readiness probe")
+            );
+            assert_eq!(
+                (timed.bound, timed.after),
+                ("ready_deadline_ms", std::time::Duration::from_millis(1500))
+            );
+            assert!(
                 matches!(
-                    (width_at(&outer, *site), width_at(&inner, *site)),
-                    (Some(out), Some(within)) if out < within
-                )
-            }),
-            "no site has an outer piece narrower than its inner one, so this discriminates \
-             nothing: outer {:?}, inner {:?}",
-            sites
-                .iter()
-                .map(|s| width_at(&outer, *s))
-                .collect::<Vec<_>>(),
-            sites
-                .iter()
-                .map(|s| width_at(&inner, *s))
-                .collect::<Vec<_>>()
-        );
+                    Storage::get_artifact(&storage, &artifact).await,
+                    Err(StorageError::ArtifactNotFound(_))
+                ),
+                "a refused ingest published the artifact"
+            );
+        }
 
-        let area_sum = nodes
-            .iter()
-            .find(|n| {
-                n.core.name == "area_sum"
-                    && n.core
-                        .locator
-                        .as_ref()
-                        .is_some_and(|l| l.file_path == "src/shapes.rs")
-            })
-            .expect("callee node");
-        use std::collections::HashSet;
-        let outer_ids: HashSet<&str> = outer.iter().map(|n| n.core.id.as_str()).collect();
-        let inner_ids: HashSet<&str> = inner.iter().map(|n| n.core.id.as_str()).collect();
-        let callers: HashSet<&str> = edges
-            .iter()
-            .filter(|e| e.relation_kind.as_deref() == Some("calls") && e.to == area_sum.core.id)
-            .map(|e| e.from.as_str())
-            .collect();
-        assert!(!callers.is_empty(), "the fixture's calls are missing");
-        assert!(
-            callers.is_subset(&inner_ids),
-            "every call sits in the nested unit's bytes, so every one is its: {callers:?} \
-             against outer {outer_ids:?}"
-        );
+        /// The control for the refusal above: the same crate with its module
+        /// declared opens the same gate on the real server, so the refusal comes
+        /// from the unanswerable probe and not from the fixture or the server.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_real_server_ready_by_the_declared_deadline_ingests_the_same_crate() {
+            let (_dir, root) = helpers_crate(true);
+            let artifact = ArtifactRef::new("github.com/me/ready", "main").unwrap();
+            let (storage, outcome) =
+                ingest_on_rust_analyzer(&root, &artifact, std::time::Duration::from_secs(120))
+                    .await;
+            outcome.expect("a loaded server answers at the use in another file");
+            assert!(
+                Storage::get_artifact(&storage, &artifact).await.is_ok(),
+                "a ready ingest did not publish the artifact"
+            );
+        }
 
-        // `area_sum` is an IMPORTED name, so the imports pass resolves the same
-        // sites by the same containment. Asserted here because no other
-        // executed ingest reads that pass's depth: flattening it leaves every
-        // other test green.
-        let importers: HashSet<&str> = edges
-            .iter()
-            .filter(|e| e.relation_kind.as_deref() == Some("imports") && e.to == area_sum.core.id)
-            .map(|e| e.from.as_str())
-            .collect();
-        assert!(
-            !importers.is_empty(),
-            "the fixture's uses of the imported name are missing"
-        );
-        assert!(
-            importers.is_subset(&inner_ids),
-            "every use of the imported name sits in the nested unit's bytes: {importers:?} \
-             against outer {outer_ids:?}"
-        );
+        /// A server kept warm across a commit answers from the new head (DL-603
+        /// item 1): the file it had open from the first ingest is told its new
+        /// bytes before anything is asked. `lib.rs` is asked first and calls into
+        /// `z.rs`, which the commit changed by adding a function above the callee;
+        /// a server still holding the old `z.rs` places the call on that new
+        /// function. One server serves both ingests.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_warm_server_answers_from_the_new_head_not_the_file_it_held_open() {
+            let dir = TempDir::new().expect("tempdir");
+            let root = utf8_root(&dir);
+            // More units in `lib.rs` than a pass asks at once, so `caller` is
+            // answered in a chunk that asks nothing about `z.rs`.
+            let fillers: String = (0..12)
+                .map(|i| format!("\npub fn filler_{i}() -> i32 {{\n    {i}\n}}\n"))
+                .collect();
+            let lib =
+                format!("mod z;\n\npub fn caller() -> i32 {{\n    z::target()\n}}\n{fillers}");
+            let lib = lib.as_str();
+            commit_main(
+                &root,
+                &[
+                    ("Cargo.toml", ROOT_LIB_MANIFEST),
+                    ("lib.rs", lib),
+                    ("z.rs", "pub fn target() -> i32 {\n    1\n}\n"),
+                ],
+            );
+            let (_ws, workspace) = workspace_base();
+            let artifact = ArtifactRef::new("github.com/me/warm-follow", "main").unwrap();
+            let storage = vector_store(crate::testing::dimension()).await;
+            let pool = crate::LspSessionPool::new();
+            let mut bounds = session_bounds(std::time::Duration::from_secs(60));
+            bounds.ready_deadline = std::time::Duration::from_secs(120);
+            let declared = rust_analyzer()
+                .in_workspace_root(workspace)
+                .with_session_bounds(bounds)
+                .with_session_pool_policy(warm(std::time::Duration::from_secs(60)));
+            let ingest = |snapshot: i64| {
+                let (storage, pool, declared) = (storage.clone(), pool.clone(), declared.clone());
+                let root = root.clone();
+                let artifact = artifact.clone();
+                async move {
+                    let (blobs, _bd) = blob_store();
+                    IngestPipeline::<_, PdfiumDocLoader, _>::new(storage, None, blobs)
+                        .with_language_servers(crate::testing::serverless_languages())
+                        .with_content_embedding(crate::testing::content_embedding_runtime())
+                        .with_embedding_units(crate::testing::shipped_embedding_units())
+                        .with_language_servers(declared)
+                        .with_session_pool(pool)
+                        // `commit_main` writes no index, so git reports the tree dirty.
+                        .ingest_allow_dirty(
+                            &root,
+                            artifact,
+                            Snapshot::committed(snapshot).unwrap(),
+                            true,
+                        )
+                        .await
+                        .expect("ingest with rust-analyzer");
+                }
+            };
+            ingest(1).await;
+            assert_eq!(
+                call_edges(&storage, &artifact).await,
+                [("caller".to_owned(), "target".to_owned())]
+            );
+
+            commit_next(
+                &root,
+                &[(
+                    "z.rs",
+                    "pub fn added() -> i32 {\n    0\n}\n\npub fn target() -> i32 {\n    1\n}\n",
+                )],
+            );
+            ingest(2).await;
+            assert_eq!(
+                pool.spawned().len(),
+                1,
+                "the server was started over for a commit that reshapes nothing"
+            );
+            assert_eq!(
+                call_edges(&storage, &artifact).await,
+                [("caller".to_owned(), "target".to_owned())],
+                "the warm server answered from the bytes it held before the commit"
+            );
+        }
     }
 
     /// A class declared INSIDE a split function implements an interface: the
