@@ -168,13 +168,29 @@ async fn ingest(root: &Utf8Path) -> Ingested {
     let blobs = FsBlobStore::new(
         Utf8PathBuf::from_path_buf(work.path().join("blobs")).expect("utf8 blob dir"),
     );
+    let request = hylla_ingest::position::position_request(
+        root,
+        Some(hylla_ingest::position::ReleaseSchemeInput::SemverBitpack),
+        None,
+    )
+    .expect("fixture provenance");
+    let position = hylla_storage::IngestProducerState::FreshScope
+        .resolve(&request)
+        .expect("first fixture ingest")
+        .position;
     let pipeline: IngestPipeline<SqliteStorage, PdfiumDocLoader, FsBlobStore> =
         IngestPipeline::new(storage.clone(), None, blobs)
+            .with_position_request(request)
             .with_language_servers(testing::serverless_languages())
             .with_content_embedding(testing::content_embedding_runtime())
             .with_embedding_units(testing::shipped_embedding_units());
     pipeline
-        .ingest(root, artifact(), Snapshot::committed(1).expect("snapshot"))
+        .ingest(
+            root,
+            artifact(),
+            Snapshot::committed(1).expect("snapshot"),
+            position,
+        )
         .await
         .unwrap_or_else(|e| panic!("ingest {root}: {e}"));
 

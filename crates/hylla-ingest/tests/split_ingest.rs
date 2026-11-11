@@ -125,6 +125,7 @@ async fn a_declared_split_size_publishes_enumerated_pieces_with_live_edges() {
     let storage = store().await;
     let (blobs, _blob_dir) = blob_store();
     let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+        .with_position_request(hylla_ingest::testing::gitless_position_request())
         .with_language_servers(hylla_ingest::testing::serverless_languages())
         .with_content_embedding(runtime())
         .with_embedding_units(hylla_ingest::testing::shipped_embedding_units());
@@ -136,6 +137,7 @@ async fn a_declared_split_size_publishes_enumerated_pieces_with_live_edges() {
             &utf8_root(&repo),
             artifact.clone(),
             Snapshot::committed(1).expect("committed snapshot"),
+            hylla_ingest::testing::first_gitless_position(),
         )
         .await
         .expect("a declared split size must publish, never defer");
@@ -234,6 +236,7 @@ async fn the_same_ingest_without_a_declared_size_still_aborts() {
     let storage = store().await;
     let (blobs, _blob_dir) = blob_store();
     let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+        .with_position_request(hylla_ingest::testing::gitless_position_request())
         .with_language_servers(hylla_ingest::testing::serverless_languages())
         .with_content_embedding(runtime_without_a_declared_size())
         .with_embedding_units(hylla_ingest::testing::shipped_embedding_units());
@@ -245,6 +248,7 @@ async fn the_same_ingest_without_a_declared_size_still_aborts() {
             &utf8_root(&repo),
             artifact,
             Snapshot::committed(1).expect("committed snapshot"),
+            hylla_ingest::testing::first_gitless_position(),
         )
         .await
         .expect_err("no declared size leaves the unit over cap");
@@ -294,6 +298,8 @@ fn re_splitting_already_split_pieces_changes_nothing() {
             split_label: None,
             structural_only: false,
         },
+        axes: hylla_model::AxisWindows::open(hylla_ingest::testing::first_gitless_position())
+            .expect("fixture axes"),
         version,
         enrichment: None,
     }];
@@ -339,6 +345,7 @@ async fn no_two_published_nodes_carry_the_same_bytes_and_the_file_rebuilds_from_
     let storage = store().await;
     let (blobs, _blob_dir) = blob_store();
     let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+        .with_position_request(hylla_ingest::testing::gitless_position_request())
         .with_language_servers(hylla_ingest::testing::serverless_languages())
         .with_content_embedding(runtime())
         .with_embedding_units(hylla_ingest::testing::shipped_embedding_units());
@@ -350,6 +357,7 @@ async fn no_two_published_nodes_carry_the_same_bytes_and_the_file_rebuilds_from_
             &utf8_root(&repo),
             artifact.clone(),
             Snapshot::committed(1).expect("committed snapshot"),
+            hylla_ingest::testing::first_gitless_position(),
         )
         .await
         .expect("a declared split size must publish, never defer");

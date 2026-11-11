@@ -51,6 +51,7 @@ async fn report_names_the_declared_rule_for_each_ingested_language() {
     let (_repo_dir, root) = rust_repo();
 
     let report = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage, None, blob_store)
+        .with_position_request(testing::gitless_position_request())
         .with_language_servers(testing::serverless_languages())
         .with_content_embedding(testing::content_embedding_runtime())
         .with_embedding_units(testing::shipped_embedding_units())
@@ -58,6 +59,7 @@ async fn report_names_the_declared_rule_for_each_ingested_language() {
             &root,
             ArtifactRef::new("example/rule-provenance", "main").expect("artifact"),
             Snapshot::committed(1).expect("committed snapshot"),
+            testing::first_gitless_position(),
         )
         .await
         .expect("declared ingest succeeds");
@@ -97,6 +99,7 @@ async fn undeclared_language_fails_loud_naming_the_language() {
     .expect("one language");
 
     let err = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage, None, blob_store)
+        .with_position_request(testing::gitless_position_request())
         .with_language_servers(testing::serverless_languages())
         .with_content_embedding(testing::content_embedding_runtime())
         .with_embedding_units(python_only)
@@ -104,6 +107,7 @@ async fn undeclared_language_fails_loud_naming_the_language() {
             &root,
             ArtifactRef::new("example/rule-provenance-undeclared", "main").expect("artifact"),
             Snapshot::committed(1).expect("committed snapshot"),
+            testing::first_gitless_position(),
         )
         .await
         .expect_err("rust has no declared rule here");

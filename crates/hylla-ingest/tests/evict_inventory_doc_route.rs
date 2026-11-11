@@ -83,6 +83,7 @@ async fn locator_less_doc_doc_root_reaches_the_kind_read_from_a_real_pipeline_in
     let artifact = ArtifactRef::new("example/evict-inventory-doc", "main").expect("artifact");
 
     IngestPipeline::new(storage.clone(), Some(loader), blob_store(&blob_dir))
+        .with_position_request(hylla_ingest::testing::gitless_position_request())
         .with_language_servers(hylla_ingest::testing::serverless_languages())
         .with_content_embedding(hylla_ingest::testing::content_embedding_runtime())
         .with_embedding_units(hylla_ingest::testing::shipped_embedding_units())
@@ -90,6 +91,7 @@ async fn locator_less_doc_doc_root_reaches_the_kind_read_from_a_real_pipeline_in
             &repo,
             artifact.clone(),
             Snapshot::committed(1).expect("committed snapshot"),
+            hylla_ingest::testing::first_gitless_position(),
         )
         .await
         .expect("real ingest through the production pipeline");

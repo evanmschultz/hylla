@@ -337,6 +337,8 @@ fn every_text_route_kind_reaches_a_registered_prompt() {
     let registry = shipped_summarize_keys();
     let artifact = hylla_model::ArtifactRef::new("example/text", "main").expect("artifact");
     let snapshot = hylla_model::Snapshot::committed(1).expect("snapshot");
+    let axes = hylla_model::AxisWindows::open(hylla_ingest::testing::first_gitless_position())
+        .expect("fixture axes");
     let size = hylla_ingest::SplitSize::checked_against_cap(
         std::num::NonZeroUsize::new(16).expect("positive"),
         u64::MAX,
@@ -346,6 +348,7 @@ fn every_text_route_kind_reaches_a_registered_prompt() {
         plain::build_plain_text(
             &artifact,
             snapshot,
+            axes,
             camino::Utf8Path::new("notes.txt"),
             b"first paragraph\n\nsecond one here\n",
             size,
@@ -353,12 +356,14 @@ fn every_text_route_kind_reaches_a_registered_prompt() {
         plain::build_jsonl(
             &artifact,
             snapshot,
+            axes,
             camino::Utf8Path::new("rows.jsonl"),
             b"{\"a\":1}\n",
         ),
         plain::build_dotenv(
             &artifact,
             snapshot,
+            axes,
             camino::Utf8Path::new(".env.example"),
             b"# where the API lives\nAPI_URL=\n",
         ),
