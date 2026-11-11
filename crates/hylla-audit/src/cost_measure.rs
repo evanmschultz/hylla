@@ -10,11 +10,12 @@ const CALLS: usize = 500;
 
 #[derive(Clone, Copy, Debug)]
 enum Mode {
-    /// What `AuditDb::open` gives: written ahead, a sync on every commit.
+    /// What `AuditDb::open` gives: written ahead, synced at checkpoints.
     Shipped,
-    /// SQLite's defaults, which audit.db ran before.
+    /// SQLite's defaults: a rollback journal, synced on every commit.
     Rollback,
-    WalNormal,
+    /// Written ahead, synced on every commit.
+    WalFull,
 }
 
 /// The median and 95th-percentile ms of one call's start and finish.
@@ -26,7 +27,7 @@ async fn per_call_ms(mode: Mode) -> (f64, f64) {
     let (journal, sync) = match mode {
         Mode::Shipped => (None, None),
         Mode::Rollback => (Some("delete"), Some("FULL")),
-        Mode::WalNormal => (Some("wal"), Some("NORMAL")),
+        Mode::WalFull => (Some("wal"), Some("FULL")),
     };
     db.conn
         .with_conn(move |conn| {
@@ -110,12 +111,7 @@ async fn per_call_ms(mode: Mode) -> (f64, f64) {
 #[tokio::test]
 #[ignore = "a measurement on a real file: run with --ignored --nocapture"]
 async fn one_tool_calls_audit_cost_in_each_journal_mode() {
-    for mode in [
-        Mode::Rollback,
-        Mode::Shipped,
-        Mode::WalNormal,
-        Mode::Rollback,
-    ] {
+    for mode in [Mode::Rollback, Mode::Shipped, Mode::WalFull, Mode::Rollback] {
         let (median, p95) = per_call_ms(mode).await;
         eprintln!("AUDIT_COST mode={mode:?} calls={CALLS} median_ms={median:.3} p95_ms={p95:.3}");
     }
