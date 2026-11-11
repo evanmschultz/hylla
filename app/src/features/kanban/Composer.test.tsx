@@ -8,6 +8,7 @@ import {
   Composer,
   detailRoom,
   fitPinned,
+  fitsWithThread,
   type PinnedFit,
   type PinnedParts,
   pinnedBoxRoom,
@@ -295,7 +296,7 @@ describe("the pinned editor's room without a refusal", () => {
 describe("the room a pinned area can take from the thread over it", () => {
   // The card's shape: a panel holding the thread, then a `contents` fieldset
   // holding the pinned area. jsdom lays nothing out, so heights are given.
-  const card = (threadLeast: string, overflow = "auto") => {
+  const card = (threadLeast: string, overflow = "auto", holds = 552) => {
     const panel = document.createElement("div");
     const thread = document.createElement("div");
     const fieldset = document.createElement("fieldset");
@@ -307,7 +308,7 @@ describe("the room a pinned area can take from the thread over it", () => {
     panel.append(thread, fieldset);
     document.body.append(panel);
     Object.defineProperty(panel, "clientHeight", { value: 800 });
-    Object.defineProperty(thread, "clientHeight", { value: 552 });
+    Object.defineProperty(thread, "clientHeight", { value: holds });
     return area;
   };
   afterEach(() => document.body.replaceChildren());
@@ -319,6 +320,19 @@ describe("the room a pinned area can take from the thread over it", () => {
     ["0px", 552],
   ])("with the thread's least at %s, gives the rest of the thread", (least, room) => {
     expect(roomAbove(card(least))).toBe(room);
+  });
+
+  it("gives a squeezed thread back only where the area keeps what it needs", () => {
+    // Given way, the thread holds 20 px of the 800; its least back is 96 px,
+    // read before it gave way, so the area would lose 76 of its 300.
+    const area = card("0px", "auto", 20);
+    Object.defineProperty(area, "clientHeight", { value: 300 });
+    const floor = "min(96px, 25%)";
+    expect(fitsWithThread(area, 224, floor)).toBe(true);
+    expect(fitsWithThread(area, 225, floor)).toBe(false);
+    // Unknown, it is tried.
+    expect(fitsWithThread(area, null, floor)).toBe(true);
+    expect(fitsWithThread(area, 225, null)).toBe(true);
   });
 
   it("gives nothing from a thread already at its least, or from no scroller", () => {
