@@ -1652,7 +1652,10 @@ impl rmcp::ServerHandler for HyllaServer {
                 .await
                 .map(Into::into);
         };
+        let started = std::time::Instant::now();
+        let tool = request.name.to_string();
         let run_id = self.live_run_id(audit, &context).await?;
+        let run_took = started.elapsed();
         let args_json = serde_json::to_string(&audited_arguments(request.arguments.as_ref()))
             .map_err(|err| audit_write_failed(&err.to_string()))?;
         let pending = audit
@@ -1666,8 +1669,10 @@ impl rmcp::ServerHandler for HyllaServer {
             )
             .await
             .map_err(|err| audit_write_failed(&err.to_string()))?;
+        let opened_took = started.elapsed();
 
         let outcome = self.gate_and_dispatch(request, context).await;
+        let dispatched_took = started.elapsed();
 
         let (payload, is_error) = match &outcome {
             Ok(result) => (serde_json::to_vec(result), result.is_error == Some(true)),
@@ -1688,6 +1693,18 @@ impl rmcp::ServerHandler for HyllaServer {
             )
             .await
             .map_err(|err| audit_write_failed(&err.to_string()))?;
+        let took = started.elapsed();
+        if took >= SLOW_CALL {
+            // Each mark is the time since the call began.
+            tracing::warn!(
+                tool,
+                run_id = ?run_took,
+                audit_opened = ?opened_took,
+                dispatched = ?dispatched_took,
+                audited = ?took,
+                "a tool call was slow"
+            );
+        }
         outcome.map(Into::into)
     }
 
@@ -1717,6 +1734,10 @@ impl rmcp::ServerHandler for HyllaServer {
         Ok(rmcp::model::ListToolsResult::with_all_items(tools))
     }
 }
+
+/// A call or board read that takes this long is logged with where its time
+/// went: a board read is milliseconds, so a second is a wait, never work.
+pub(crate) const SLOW_CALL: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Errors serving [`HyllaServer`] over stdio: initialization can fail
 /// before the connection is even established, and the service task itself
