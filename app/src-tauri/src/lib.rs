@@ -2581,6 +2581,16 @@ pub fn run() {
                 })
                 .await;
             });
+            // Read once now, so the board's first reader, often a phone check
+            // just after launch, finds it built. A failure only says so: the
+            // next read builds it.
+            let handle = _app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let state = handle.state::<hylla::HyllaState>();
+                if let Err(e) = state.work().board_head().await {
+                    log::warn!("hylla: the board could not be read ahead of its first reader: {e}");
+                }
+            });
             Ok(())
         })
         .manage(pty::PtyState::default())

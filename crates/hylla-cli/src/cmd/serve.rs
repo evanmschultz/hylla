@@ -438,6 +438,7 @@ async fn refuse_a_pin_that_sees_nothing(
 /// tool narrowing remains a later `.mcp.json`/lagom concern.
 pub async fn run(env: &common::HostEnv, args: &ServeArgs) -> anyhow::Result<()> {
     let server = build_server(env, args).await?;
+    server.warm_board();
     tracing::info!("hylla: serving MCP over stdio");
     hylla_mcp::serve_stdio(server)
         .await

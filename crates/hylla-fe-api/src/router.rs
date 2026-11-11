@@ -226,6 +226,12 @@ impl RouterState {
         })
     }
 
+    /// Reads the board once in the background, so the page's first board read
+    /// finds it built.
+    pub fn warm_board(&self) {
+        self.work.warm_board();
+    }
+
     /// Keeps the page's unsent words in `store` (`/recovery*`). Without it
     /// those routes answer 501.
     #[must_use]

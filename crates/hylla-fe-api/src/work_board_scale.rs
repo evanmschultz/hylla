@@ -879,12 +879,20 @@ async fn one_board_read_at_five_hundred_cards() {
             .expect("per-card board")
     })
     .await;
+    // A handle that has read nothing yet, as an app's is at launch: the
+    // seeding above read the board on `work`, which now holds it.
+    let cold = WorkGraph::from_storage(spy.clone()).await.expect("schema");
     let (board, (calls, streams), mean) = measure(&spy, 5, || async {
-        crate::work_board::kanban_board(&work, &settings, None)
+        crate::work_board::kanban_board(&cold, &settings, None)
             .await
             .expect("board")
     })
     .await;
+    spy.take();
+    crate::work_board::kanban_board(&cold, &settings, None)
+        .await
+        .expect("board");
+    let (warm_calls, warm_streams) = spy.take();
     let (_, (mark_calls, mark_streams), mark_mean) = measure(&spy, 20, || async {
         crate::work_board::kanban_board_mark(&work, &settings)
             .await
@@ -916,10 +924,26 @@ async fn one_board_read_at_five_hundred_cards() {
         board == per_card,
         "the batched read differs from the per-card read"
     );
+    // The board `work` held through every seeding write, moved forward by
+    // what each changed, reads the same as both.
+    let held = crate::work_board::kanban_board(&work, &settings, None)
+        .await
+        .expect("board");
+    assert!(
+        held == per_card,
+        "the held board differs from the per-card read"
+    );
     // The mark of the latest write, one view of nodes, one of edges, the
     // first versions of the cards, and the ids of pending settings requests:
     // five calls, whatever the board holds.
     assert_eq!((calls, streams), (5, 3), "batched board read");
+    // Read again with no write between: the mark and the pending settings
+    // requests, and nothing drained.
+    assert_eq!(
+        (warm_calls, warm_streams),
+        (2, 0),
+        "a held board read again"
+    );
     assert_eq!((mark_calls, mark_streams), (1, 0), "mark read");
 }
 

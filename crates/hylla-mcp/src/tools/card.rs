@@ -5442,14 +5442,14 @@ impl HyllaServer {
         }
         // The whole board is read at one write: a card deleted, or a thread
         // written, while this runs is either all there or not there.
-        let mut head = work.head().await.map_err(work_err)?;
-        // Read after the view, so every card in it has its first version here.
-        let created = work
-            .first_versions(WorkNodeKind::Card)
-            .await
-            .map_err(work_err)?;
+        // The held board keeps every card's first version and the order
+        // beside the view, all at the same write.
+        let board = work.board_head().await.map_err(work_err)?;
+        let mut order = hylla_work::BoardOrder::clone(board.order());
+        let hylla_work::BoardHead {
+            mut head, created, ..
+        } = board;
         let ahead = self.decisions_ahead(TOOL, work, &head).await?;
-        let mut order = head.board_order(&created).map_err(work_err)?;
         ahead.reorder(&head, &mut order).map_err(work_err)?;
         // The person's own columns are not an agent's to see: their cards are
         // neither listed nor counted.

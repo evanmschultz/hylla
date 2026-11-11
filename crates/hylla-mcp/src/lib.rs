@@ -1152,6 +1152,19 @@ impl HyllaServer {
         self.work.as_deref()
     }
 
+    /// Reads the board once in the background, so an agent's first board
+    /// read finds it built. Does nothing without a work graph, or for a
+    /// card-pinned agent, whose reads stay on its own card and never take
+    /// the whole board.
+    pub fn warm_board(&self) {
+        if self.card_pin.is_some() {
+            return;
+        }
+        if let Some(work) = &self.work {
+            work.warm_board();
+        }
+    }
+
     pub(crate) fn card_pin(&self) -> Option<&tools::card::CardPin> {
         self.card_pin.as_ref()
     }

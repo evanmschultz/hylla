@@ -287,10 +287,8 @@ pub async fn board_columns(settings: &SettingsDb) -> Result<BoardColumns, Settin
 /// # Errors
 /// Storage failure or a malformed row.
 pub async fn board_order(work: &WorkGraph) -> Result<BoardOrder, WorkError> {
-    let head = work.head().await?;
-    // Read after the view, so every card in it has its first version here.
-    let created = work.first_versions(WorkNodeKind::Card).await?;
-    head.board_order(&created)
+    // The held board keeps its order beside the view, at the same write.
+    Ok(BoardOrder::clone(work.board_head().await?.order()))
 }
 
 /// Refuses an entry label the board does not declare, naming those it does.

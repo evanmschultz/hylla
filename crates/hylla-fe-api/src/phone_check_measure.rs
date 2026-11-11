@@ -371,6 +371,49 @@ async fn phone_check(free_cards: usize) {
             read_now.unwrap().free_card.is_some(),
             "the opened card reads now"
         );
+        // The other board reads a phone, a window or an agent makes between
+        // checks: a search by column, the link picker's cards, and the
+        // desktop terminal's wait. Each reads the same board the check does.
+        let (found, search_cost) = cost(
+            &spy,
+            &store,
+            crate::board_search::board_search(
+                &work,
+                &settings,
+                None,
+                hylla_work::BoardSearchRequest {
+                    columns: Some(vec!["done".to_owned()]),
+                    ..hylla_work::BoardSearchRequest::default()
+                },
+            ),
+        )
+        .await;
+        assert!(
+            !found.unwrap().cards.is_empty(),
+            "round {round}: the search finds the done column's cards"
+        );
+        let (offered, links_cost) = cost(
+            &spy,
+            &store,
+            crate::links::link_candidates(
+                &work,
+                &settings,
+                crate::links::LinkCandidatesRequest {
+                    mode: crate::links::LinkMode::Card,
+                    in_card: None,
+                    card_id: None,
+                    column: None,
+                    query: "card".to_owned(),
+                    cursor: None,
+                    limit: 20,
+                },
+            ),
+        )
+        .await;
+        offered.unwrap();
+        let (covering, covering_cost) =
+            cost(&spy, &store, work.questions_covering("no-such-terminal")).await;
+        assert!(covering.unwrap().is_empty(), "no terminal asked anything");
 
         eprintln!(
             "PHONE_CHECK round={round} write={kind} write_ms={write_ms:.3} w={w} t={t} t_open={t_open} mark_ms={:.3} since_ms={:.3} \
@@ -416,11 +459,36 @@ async fn phone_check(free_cards: usize) {
             "round {round}: a card open as the person reads it read {} rows; its thread is {t_open}",
             card_now_cost.rows
         );
+        eprintln!(
+            "PHONE_CHECK round={round} search_ms={:.3} search_rows={} links_ms={:.3} links_rows={} \
+             covering_ms={:.3} covering_rows={}",
+            search_cost.ms,
+            search_cost.rows,
+            links_cost.ms,
+            links_cost.rows,
+            covering_cost.ms,
+            covering_cost.rows,
+        );
+        // The check before them already read what the write changed.
+        let read_bound = u64::try_from(2 * w + 8).unwrap();
+        for (what, rows) in [
+            ("search", search_cost.rows),
+            ("link picker", links_cost.rows),
+            ("terminal wait", covering_cost.rows),
+        ] {
+            assert!(
+                rows <= read_bound,
+                "round {round}: a {what} after one {kind} read {rows} rows; what changed allows {read_bound}"
+            );
+        }
         for (what, scans) in [
             ("check", since_cost.scans),
             ("quiet check", again_cost.scans),
             ("card open", card_cost.scans),
             ("card open now", card_now_cost.scans),
+            ("search", search_cost.scans),
+            ("link picker", links_cost.scans),
+            ("terminal wait", covering_cost.scans),
         ] {
             assert_eq!(
                 scans, 0,
@@ -438,6 +506,9 @@ async fn phone_check(free_cards: usize) {
         push("card_now_ms", card_now_cost.ms);
         push("card_bytes", card_bytes as f64);
         push("card_payload_rows", card_cost.rows as f64);
+        push("search_ms", search_cost.ms);
+        push("links_ms", links_cost.ms);
+        push("covering_ms", covering_cost.ms);
     }
     for (name, values) in samples {
         report(name, values);

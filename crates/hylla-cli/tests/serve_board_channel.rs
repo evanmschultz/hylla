@@ -1678,9 +1678,9 @@ async fn a_malformed_row_is_named_in_the_serve_log_and_not_in_the_reply() {
     let fixture = Fixture::new();
     let work = fixture.work().await;
     let bad = card(&work, CARD).await;
-    let mut serve = Serve::spawn_with_default_log(&fixture.data_dir);
-    serve.initialize();
-
+    // Broken before the serve starts: a serve holds the board it read, and a
+    // row rewritten in place under a running serve, with no new version, is
+    // not read again; card held-board-misses-in-place-row-corruption-2026-11-11.
     let corrupted: Vec<String> = rusqlite::Connection::open(fixture.work_db.as_std_path())
         .expect("open work.db")
         .prepare("UPDATE nodes SET content = 'not a payload' WHERE kind = ?1 RETURNING kind")
@@ -1690,6 +1690,8 @@ async fn a_malformed_row_is_named_in_the_serve_log_and_not_in_the_reply() {
         .collect::<Result<_, _>>()
         .expect("corrupted rows");
     assert_eq!(corrupted, [WorkNodeKind::Card.as_str()]);
+    let mut serve = Serve::spawn_with_default_log(&fixture.data_dir);
+    serve.initialize();
 
     let reply = serve.call("hylla_board_get", json!({}));
     assert_eq!(reply["error"]["code"], json!(-32603), "{reply}");

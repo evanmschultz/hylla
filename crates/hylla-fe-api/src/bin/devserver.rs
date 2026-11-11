@@ -857,6 +857,7 @@ async fn main() -> Result<(), BoxError> {
                 .without_workflow_start(format!("{why} for a run to start in"))
         }
     };
+    state.warm_board();
     let app = hylla_fe_api::router::router(state)
         // TERMINAL call: a layer covers only what was registered before it, so
         // anything chained after this line would escape the gate.

@@ -1237,10 +1237,35 @@ impl WorkGraph {
     /// snapshot, so a write landing during the read is not half seen: every
     /// write lands above the mark it read, never at or below it.
     ///
+    /// It is the held board's view ([`board_head`](Self::board_head)), so a
+    /// caller pays for what changed since the last read on this handle, never
+    /// for the whole graph again.
+    ///
     /// # Errors
     /// Storage failure.
     pub async fn head(&self) -> Result<WorkHead, WorkError> {
-        self.head_at(self.high_water().await?).await
+        match self.board_head().await {
+            Ok(board) => Ok(board.head),
+            // The held board decodes every card, so one malformed row refuses
+            // it. The plain read keeps rows undecoded, so the caller that
+            // decodes that row is the one that names it, as before. Until the
+            // row is fixed every call builds again; card
+            // head-corrupt-row-rebuilds-every-read-2026-11-11.
+            Err(WorkError::Corrupt { .. }) => self.head_at(self.high_water().await?).await,
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Reads the held board once in the background, so the first board read
+    /// after a host opens `work.db` finds it built. A failure is logged only:
+    /// the next read builds it again.
+    pub fn warm_board(self: &Arc<Self>) {
+        let work = Arc::clone(self);
+        tokio::spawn(async move {
+            if let Err(error) = work.board_head().await {
+                eprintln!("hylla: the board could not be read ahead of its first reader: {error}");
+            }
+        });
     }
 
     /// The whole board at the latest write, as [`head`](Self::head) reads it,

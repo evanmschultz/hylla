@@ -3,7 +3,7 @@
 //! real SQLite file, real moves, and the adapter's own read counters.
 //!
 //! This limits the release and each queue read. A move and a settings catch-up each
-//! load a whole head of their own, which nothing here limits; elapsed time and bytes
+//! read the handle's held board, which nothing here limits; elapsed time and bytes
 //! are printed for a person to read and fail nothing.
 //!
 //! The byte counter covers the whole process, so this file keeps to its own test
@@ -529,7 +529,7 @@ fn printed(read: &str, cost: &Cost) {
 /// What each queue read costs now, beside the whole head each of them once loaded: the
 /// head's line is the before, each other line the after. A read writes nothing, and
 /// each narrowed read stays off the board's other cards and comments. The holes read
-/// keeps its head, so its limit runs the other way, and a narrowing shows up here.
+/// takes the handle's held board, read once above, so it too stays under the board.
 #[allow(clippy::too_many_lines)]
 #[tokio::test]
 async fn each_queue_read_prints_its_cost_beside_a_whole_head() {
@@ -618,8 +618,10 @@ async fn each_queue_read_prints_its_cost_beside_a_whole_head() {
     .await
     .expect("holes");
     let cost = since(start, &work);
-    printed("board_holes, which keeps its head", &cost);
-    assert!(cost.payload_rows >= whole_board, "{cost:?}");
+    printed("board_holes, on the handle's held board", &cost);
+    // Its head is the board this handle already holds: it reads its own
+    // rows, never the whole board again.
+    assert!(cost.payload_rows < whole_board, "{cost:?}");
 
     assert_eq!(work.high_water().await.expect("mark"), mark, "a read wrote");
 

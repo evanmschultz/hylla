@@ -1097,6 +1097,23 @@ impl WorkGraph {
             }
             missing.push((id, text));
         }
+        // A refusal is marked on the row in place, with no new version, so a
+        // held board does not see it: the rows still unembedded are read
+        // again, and only those, before anything is sent to the model. A
+        // cleared refusal is still read from the held row; card
+        // held-board-embedding-unrejected-stale-2026-11-11.
+        if !missing.is_empty() {
+            use futures::TryStreamExt;
+            let ids: Vec<NodeId> = missing.iter().map(|(id, _)| (*id).clone()).collect();
+            let rejected: HashSet<NodeId> = self
+                .storage
+                .nodes_by_ids_at(&self.scope, &ids, head.at())
+                .try_filter(|row| std::future::ready(row.core.embedding_rejected))
+                .map_ok(|row| row.core.id)
+                .try_collect()
+                .await?;
+            missing.retain(|(id, _)| !rejected.contains(*id));
+        }
         missing.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
         let mut scored: Vec<(NodeId, f32)> = hits.into_iter().map(|h| (h.id, h.score)).collect();
         if !missing.is_empty() {
