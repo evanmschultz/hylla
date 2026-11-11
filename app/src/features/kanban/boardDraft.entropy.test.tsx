@@ -297,6 +297,45 @@ describe("a save whose answer was lost (entropy)", () => {
     expect(box().value).toBe("Begun, answer lost, then more");
   });
 
+  // A quit that stops waiting for a save's answer: the board took the words,
+  // the page never heard. The box opened after the relaunch must know them
+  // for its own, never show them as another device's.
+  it("opens its own landed words as its own after a relaunch, with no clash", async () => {
+    const board = new DraftBoard();
+    board.put(TARGET, "Begun");
+    const answers = board.answers();
+    const d = desktop({
+      ...answers,
+      hylla_draft_save: (args) => {
+        answers.hylla_draft_save(args);
+        return new Promise(() => {});
+      },
+    });
+    const first = render(<Box client={d.client} />);
+    await waitFor(() => expect(box().value).toBe("Begun"));
+    fireEvent.change(box(), { target: { value: "Begun, then the quit" } });
+    await waitFor(() =>
+      expect(board.read(TARGET)?.text).toBe("Begun, then the quit"),
+    );
+    first.unmount();
+    const again = desktop(answers);
+    render(<Box client={again.client} />);
+    await waitFor(() => expect(again.calls("hylla_draft_get")).toHaveLength(1));
+    await pause(700);
+    expect(screen.queryByTestId("draft-clash")).toBe(null);
+    expect(box().value).toBe("Begun, then the quit");
+    expect(board.read(TARGET)?.text).toBe("Begun, then the quit");
+    // Words typed after it save on over it.
+    fireEvent.change(box(), {
+      target: { value: "Begun, then the quit, more" },
+    });
+    await waitFor(
+      () => expect(board.read(TARGET)?.text).toBe("Begun, then the quit, more"),
+      { timeout: 3000 },
+    );
+    expect(screen.queryByTestId("draft-clash")).toBe(null);
+  });
+
   for (const phone of ["writes on", "sends it"] as const) {
     it(`never takes the other device's change for its own when the phone ${phone} after the lost answer`, async () => {
       const board = new DraftBoard();

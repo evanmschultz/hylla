@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { judge } from "@/a11y.test-support";
-import type { AppCloseBlocker } from "@/app/hooks/useAppCloseGuard";
+import type { AppCloseBlocker, NotSaved } from "@/app/hooks/useAppCloseGuard";
 import type { Tab } from "@/modules/tabs";
 import {
   act,
@@ -42,6 +42,8 @@ function ask(onSaveClose: () => Promise<void>) {
       onConfirmDeleteClose={vi.fn()}
       pendingAppClose={null}
       appCloseError={null}
+      appCloseSaving={false}
+      appCloseNotSaved={null}
       onCancelAppClose={vi.fn()}
       onConfirmAppClose={vi.fn()}
     />,
@@ -52,6 +54,10 @@ function ask(onSaveClose: () => Promise<void>) {
 function askQuit(
   blocker: AppCloseBlocker,
   appCloseError: string | null = null,
+  {
+    saving = false,
+    notSaved = null,
+  }: { saving?: boolean; notSaved?: NotSaved | null } = {},
 ) {
   const told = { onCancelAppClose: vi.fn(), onConfirmAppClose: vi.fn() };
   render(
@@ -69,6 +75,8 @@ function askQuit(
       onConfirmDeleteClose={vi.fn()}
       pendingAppClose={blocker}
       appCloseError={appCloseError}
+      appCloseSaving={saving}
+      appCloseNotSaved={notSaved}
       {...told}
     />,
   );
@@ -101,6 +109,8 @@ it("says close ends programs running in this terminal", async () => {
       onConfirmDeleteClose={vi.fn()}
       pendingAppClose={null}
       appCloseError={null}
+      appCloseSaving={false}
+      appCloseNotSaved={null}
       onCancelAppClose={vi.fn()}
       onConfirmAppClose={vi.fn()}
     />,
@@ -144,6 +154,102 @@ describe("quitting Hylla", () => {
     expect(onConfirmAppClose).toHaveBeenCalledTimes(1);
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(onCancelAppClose).toHaveBeenCalled();
+  });
+
+  it("while saving, says so, and Quit stays reachable but names the wait", async () => {
+    const { dialog, onConfirmAppClose } = askQuit(
+      { reason: "quit", dirtyEditors: 0, endingTerminals: 0 },
+      null,
+      { saving: true },
+    );
+    expect(within(dialog).getByRole("status").textContent).toBe(
+      "Saving before Hylla quits…",
+    );
+    const saving = within(dialog).getByRole("button", { name: "Saving…" });
+    // Never disabled: focus must not fall out of the question.
+    expect((saving as HTMLButtonElement).disabled).toBe(false);
+    expect(saving.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(saving);
+    expect(onConfirmAppClose).toHaveBeenCalledTimes(1);
+    await judge(dialog);
+  });
+
+  it("says each thing not saved, why, what it means for the words, and offers Quit anyway", async () => {
+    const { dialog, onConfirmAppClose, onCancelAppClose } = askQuit(
+      { reason: "quit", dirtyEditors: 0, endingTerminals: 0 },
+      null,
+      {
+        notSaved: {
+          layout: "settings.db: attempt to write a readonly database",
+          drafts: [
+            {
+              id: "c1|",
+              what: "Your comment on “Plan”",
+              why: "The board did not take it: offline",
+            },
+            {
+              id: "c2|q1",
+              what: "Your answer on “Ship it”",
+              why: "It changed on another device. The board keeps the other device's text; yours was not written over it.",
+            },
+          ],
+        },
+      },
+    );
+    const alert = within(dialog).getByTestId("quit-not-saved");
+    expect(alert.getAttribute("role")).toBe("alert");
+    expect(alert.getAttribute("data-tone")).toBe("error");
+    expect(
+      [...alert.querySelectorAll("li")].map((li) => li.textContent),
+    ).toEqual([
+      "Your comment on “Plan”. The board did not take it: offline",
+      "Your answer on “Ship it”. It changed on another device. The board keeps the other device's text; yours was not written over it.",
+      "The window layout. settings.db: attempt to write a readonly database",
+    ]);
+    // A store that took the words is no proof they outlive the quit.
+    expect(alert.textContent).toContain("only on this device");
+    expect(alert.textContent).toContain("cannot promise");
+    expect(alert.textContent).toContain("choose Cancel and copy them");
+    expect(
+      within(dialog)
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+    ).toEqual(["Cancel", "Quit anyway"]);
+    await judge(dialog);
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Quit anyway" }),
+    );
+    expect(onConfirmAppClose).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(onCancelAppClose).toHaveBeenCalled();
+  });
+
+  it("drafts alone not saved name no layout", () => {
+    const { dialog } = askQuit(
+      { reason: "quit", dirtyEditors: 0, endingTerminals: 0 },
+      null,
+      {
+        notSaved: {
+          layout: null,
+          drafts: [{ id: "c1|", what: "Your comment on “Plan”", why: "x" }],
+        },
+      },
+    );
+    const alert = within(dialog).getByTestId("quit-not-saved");
+    expect(
+      [...alert.querySelectorAll("li")].map((li) => li.textContent),
+    ).toEqual(["Your comment on “Plan”. x"]);
+  });
+
+  it("a layout alone not saved says nothing of words", () => {
+    const { dialog } = askQuit(
+      { reason: "quit", dirtyEditors: 0, endingTerminals: 0 },
+      null,
+      { notSaved: { layout: "No answer within 5 s.", drafts: [] } },
+    );
+    const alert = within(dialog).getByTestId("quit-not-saved");
+    expect(alert.textContent).toContain("Hylla did not quit");
+    expect(alert.textContent).not.toContain("only on this device");
   });
 
   // DL-653 item 2: at a shutdown, restart or logout macOS ends everything,

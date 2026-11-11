@@ -113,7 +113,8 @@ async function longCard(page: Page, testInfo: TestInfo): Promise<FreeCard> {
 }
 
 async function openLongQuestion(page: Page, card: FreeCard) {
-  await page.goto(KANBAN_URL);
+  // longCard already opened this page to measure its actual line height.
+  // A second navigation cancels that page's pending lazy module imports.
   const opener = page.locator(`[data-board-card-id="${card.id}"]`);
   await expect(opener).toBeAttached({ timeout: 30_000 });
   await opener.scrollIntoViewIfNeeded();

@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
 
-import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
+import {
+  installUnopenedDrafts,
+  keptTypedTexts,
+  stubDraftStorage,
+} from "@/lib/fieldDraft.test-support";
 import type {
   CardAnswerOutcome,
   HyllaClient,
@@ -76,17 +80,8 @@ beforeEach(() => {
   kept = stubDraftStorage();
 });
 
-/**
- * How many typed texts the device keeps; the same store holds its place
- * with the board's copy too, which is no typed text.
- */
-function keptTexts(): number {
-  let n = 0;
-  for (let i = 0; i < kept.length; i++) {
-    if (kept.key(i)?.startsWith("hylla:field-draft:")) n += 1;
-  }
-  return n;
-}
+/** How many typed texts the device keeps (`keptTypedTexts`). */
+const keptTexts = keptTypedTexts;
 afterEach(() => {
   cleanup();
   clearMocks();
@@ -2710,11 +2705,9 @@ describe("keptOn", () => {
     ]);
   });
 
-  it("says the store could not be read, never that nothing is kept", () => {
+  it("says the store could not be read, never that nothing is kept", async () => {
     keep(OPEN_Q, "yes, publish");
-    kept.key = () => {
-      throw new Error("the store is locked");
-    };
+    await installUnopenedDrafts("the store is locked");
     expect(keptOn(card())).toBe(null);
   });
 });

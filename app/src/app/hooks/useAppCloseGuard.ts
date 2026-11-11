@@ -1,4 +1,9 @@
-import { flushBoardDrafts } from "@/features/kanban/boardDraft";
+import type { UnsavedDraft } from "@/features/kanban/boardDraft";
+import {
+  draftSaveFailure,
+  flushDrafts,
+  unsavedDrafts,
+} from "@/lib/flushDrafts";
 import type { Tab } from "@/modules/tabs";
 import { flushWorkbench } from "@/modules/workbench/store";
 import { invoke } from "@tauri-apps/api/core";
@@ -61,10 +66,16 @@ export interface QuitClient {
   ready(): Promise<void>;
   /** How many terminals a quit now would end. */
   endingTerminals(): Promise<number>;
-  /** Saves now what every open draft owes the board. */
-  flushDrafts(): Promise<void>;
-  /** How long a quit waits for `flushDrafts`. */
-  draftSaveWithinMs: number;
+  /** Saves the window layout now. */
+  flushLayout(): Promise<void>;
+  /**
+   * Saves board copies, then device copies, and names every unsuccessful copy.
+   */
+  flushDrafts(): Promise<UnsavedDraft[]>;
+  /** Unsuccessful board and device copies, including pending writes. */
+  unsavedDrafts(): UnsavedDraft[];
+  /** How long a quit waits for the layout and the drafts. */
+  saveWithinMs: number;
   /** Quits, the person having said so. */
   quit(): Promise<void>;
   /**
@@ -75,36 +86,68 @@ export interface QuitClient {
 }
 
 /**
- * How long an answered quit waits for comment and answer drafts to reach the
- * board. Past it the app quits all the same: the words stay on this device,
- * and the box sends them to the board when it next opens.
+ * How long an answered quit, or an update's, waits for the window layout and
+ * for comment and answer drafts to reach the board. Past it the quit stops
+ * waiting and says what is not saved: a store that does not answer must
+ * never keep the person in the app.
  */
-export const DRAFT_SAVE_WITHIN_MS = 5000;
+export const SAVE_WITHIN_MS = 5000;
+
+/** What a quit could not save, said to the person before it goes on. */
+export type NotSaved = {
+  /** Why the window layout was not saved; `null` when it was. */
+  layout: string | null;
+  /** Each draft whose words the board does not hold. */
+  drafts: UnsavedDraft[];
+};
+
+/** `null` once everything is saved; else what is not, each with why. */
+function notSavedOf(left: NotSaved): NotSaved | null {
+  return left.layout === null && left.drafts.length === 0 ? null : left;
+}
 
 /**
- * Every draft's board copy saved, or the bound passed, said in the console:
- * a board that does not answer must never keep the person from quitting.
+ * Saves the layout and every draft's board copy, waiting no longer than the
+ * bound, and says what is not saved. Never throws: a failed save is told, so
+ * the person can still quit.
  */
-async function boardDraftsSaved(client: QuitClient): Promise<void> {
+export async function saveBeforeQuit(
+  client: QuitClient,
+): Promise<NotSaved | null> {
   let bound: ReturnType<typeof setTimeout> | undefined;
-  const passed = new Promise<"passed">((resolve) => {
-    bound = setTimeout(() => resolve("passed"), client.draftSaveWithinMs);
+  const passed = new Promise<void>((resolve) => {
+    bound = setTimeout(resolve, client.saveWithinMs);
   });
+  const late = `No answer within ${client.saveWithinMs / 1000} s.`;
   try {
-    const how = await Promise.race([client.flushDrafts(), passed]);
-    if (how === "passed") {
-      console.error(
-        `quit: drafts did not reach the board within ${client.draftSaveWithinMs} ms; they are kept on this device and saved when their box next opens`,
-      );
-    }
+    const [layout, drafts] = await Promise.all([
+      Promise.race([
+        client.flushLayout().then(
+          () => null,
+          // The store's own words, without the error's class name.
+          (e: unknown) => (e instanceof Error ? e.message : String(e)),
+        ),
+        passed.then(() => late),
+      ]),
+      Promise.race([
+        client.flushDrafts().catch((e: unknown) => {
+          console.error("quit: the drafts' save failed:", e);
+          return draftSaveFailure(client.unsavedDrafts(), e);
+        }),
+        passed.then(() => client.unsavedDrafts()),
+      ]),
+    ]);
+    return notSavedOf({ layout, drafts });
   } finally {
     clearTimeout(bound);
   }
 }
 
 export const tauriQuitClient: QuitClient = {
-  flushDrafts: flushBoardDrafts,
-  draftSaveWithinMs: DRAFT_SAVE_WITHIN_MS,
+  flushLayout: () => flushWorkbench({ reportError: "caller" }),
+  flushDrafts,
+  unsavedDrafts,
+  saveWithinMs: SAVE_WITHIN_MS,
   onCloseRequested: (ask) =>
     getCurrentWindow().onCloseRequested((event) => {
       event.preventDefault();
@@ -129,6 +172,14 @@ export function useAppCloseGuard(
   const [pendingAppClose, setPendingAppClose] =
     useState<AppCloseBlocker | null>(null);
   const [appCloseError, setAppCloseError] = useState<string | null>(null);
+  /** Quit was pressed and the app is saving, within the bound. */
+  const [appCloseSaving, setAppCloseSaving] = useState(false);
+  /**
+   * What the last Quit could not save. While it is shown, Quit quits at
+   * once: the person has read what stays behind.
+   */
+  const [appCloseNotSaved, setNotSaved] = useState<NotSaved | null>(null);
+  const told = useRef(false);
   const live = useRef(true);
   /** A question is open and unanswered. */
   const asking = useRef(false);
@@ -151,6 +202,8 @@ export function useAppCloseGuard(
     if (live.current) {
       asking.current = true;
       setAppCloseError(null);
+      told.current = false;
+      setNotSaved(null);
       setPendingAppClose({
         reason,
         dirtyEditors,
@@ -205,11 +258,18 @@ export function useAppCloseGuard(
     setAppCloseError(null);
     const id = ++attempt.current;
     try {
-      await Promise.all([
-        flushWorkbench({ reportError: "caller" }),
-        boardDraftsSaved(client),
-      ]);
-      if (!live.current || id !== attempt.current || !asking.current) return;
+      // Told what stays behind, the person's Quit quits: no second wait.
+      if (!told.current) {
+        setAppCloseSaving(true);
+        const left = await saveBeforeQuit(client);
+        if (!live.current || id !== attempt.current || !asking.current) return;
+        if (left !== null) {
+          console.error("quit: not saved:", JSON.stringify(left));
+          told.current = true;
+          setNotSaved(left);
+          return;
+        }
+      }
       await client.quit();
       if (!live.current || id !== attempt.current) return;
       asking.current = false;
@@ -219,13 +279,19 @@ export function useAppCloseGuard(
       console.error("quit failed:", e);
       setAppCloseError(String(e));
     } finally {
-      if (id === attempt.current) confirming.current = false;
+      if (id === attempt.current) {
+        confirming.current = false;
+        setAppCloseSaving(false);
+      }
     }
   }, [client]);
 
   const cancelAppClose = useCallback(() => {
     setPendingAppClose(null);
     setAppCloseError(null);
+    // The attempt it ends no longer clears its own saving state.
+    setAppCloseSaving(false);
+    setNotSaved(null);
     // The dialog closing after Quit, or a second close of one Cancel, is no
     // Cancel: only a question still open is answered here.
     if (!asking.current) return;
@@ -240,5 +306,12 @@ export function useAppCloseGuard(
     });
   }, [client]);
 
-  return { pendingAppClose, appCloseError, confirmAppClose, cancelAppClose };
+  return {
+    pendingAppClose,
+    appCloseError,
+    appCloseSaving,
+    appCloseNotSaved,
+    confirmAppClose,
+    cancelAppClose,
+  };
 }

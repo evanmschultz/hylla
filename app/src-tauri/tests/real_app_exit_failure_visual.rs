@@ -183,7 +183,7 @@ async fn keyboard_focus_control(app: &RealApp, report: &Path, shots: &Path) -> s
 }
 
 // Tab and Enter go through AppKit, not an untrusted dispatchEvent or click.
-async fn keyboard_button(
+async fn keyboard_focus_button(
     app: &RealApp,
     report: &Path,
     scope: &str,
@@ -221,8 +221,6 @@ async fn keyboard_button(
                 control["reachable"], true,
                 "native Tab did not reach its bell control: {control}"
             );
-            println!("exit visual: activating {name:?} in {scope}");
-            key(app, report, "\r", 36).await;
             return;
         }
     }
@@ -231,6 +229,18 @@ async fn keyboard_button(
         "native Tab control was not reachable: {control}; target: {name:?} in {scope}"
     );
     panic!("{name:?} was not keyboard reachable in {scope}; positive control: {control}");
+}
+
+async fn keyboard_button(
+    app: &RealApp,
+    report: &Path,
+    scope: &str,
+    name: &str,
+    control: &serde_json::Value,
+) {
+    keyboard_focus_button(app, report, scope, name, control).await;
+    println!("exit visual: activating {name:?} in {scope}");
+    key(app, report, "\r", 36).await;
 }
 
 async fn pending(app: &RealApp) {
@@ -307,7 +317,9 @@ async fn capture(app: &RealApp, shots: &Path, name: &str, selector: &str) {
            return label(el) && r.width > 0 && r.height > 0
              && s.visibility === 'visible' && s.display !== 'none';
          });
-         const expected = root.matches('[data-testid=quit-ask]') ? ['Cancel', 'Quit']
+         // Told what it did not save, the question's Quit quits anyway.
+         const expected = root.matches('[data-testid=quit-ask]')
+           ? ['Cancel', root.querySelector('[data-testid=quit-not-saved]') ? 'Quit anyway' : 'Quit']
            : root.matches('[data-testid=update-waiting]') ? ['Retry', 'Not now'] : ['Not now'];
          const names = buttons.map(label);
          const areas = buttons.map((el) => {
@@ -358,7 +370,8 @@ async fn capture(app: &RealApp, shots: &Path, name: &str, selector: &str) {
                  const checks = [...node.any, ...node.all, ...node.none];
                  const el = node.target.length === 1 && typeof node.target[0] === 'string'
                    ? document.querySelector(node.target[0]) : null;
-                 if (!el?.matches('p[role=alert]') || !el.closest(
+                 // An alert's own text, or a line of a list inside one.
+                 if (!el?.closest('[role=alert]') || !el.closest(
                    '[data-testid=quit-ask],[data-testid=update-waiting]')
                    || !checks.some((c) => c.data?.messageKey === 'elmPartiallyObscuring'))
                    return { ok: false, target: node.target, reason: 'unreviewed contrast uncertainty' };
@@ -387,7 +400,9 @@ async fn capture(app: &RealApp, shots: &Path, name: &str, selector: &str) {
                  let clear = true;
                  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
                  for (let text = walker.nextNode(); text; text = walker.nextNode()) {
-                   if (text.parentElement !== el) { simple = false; continue; }
+                   // A child's text counts only when it is drawn as the line is.
+                   const own = text.parentElement;
+                   if (own !== el && getComputedStyle(own).color !== s.color) { simple = false; continue; }
                    for (let i = 0; i < text.length; i++) {
                      if (!text.textContent[i].trim()) continue;
                      const range = document.createRange();
@@ -400,7 +415,7 @@ async fn capture(app: &RealApp, shots: &Path, name: &str, selector: &str) {
                        // paragraph box whose empty area caused axe uncertainty.
                        for (let y = rect.top + 0.5; clear && y < rect.bottom; y++)
                          for (let x = rect.left + 0.5; clear && x < rect.right; x++)
-                           clear &&= document.elementFromPoint(x, y) === el;
+                           clear &&= el.contains(document.elementFromPoint(x, y));
                      }
                    }
                  }
@@ -470,7 +485,7 @@ async fn quit_focus_stays_inside(app: &RealApp, report: &Path) {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "native visual diagnostic: needs wdio binary and existing HYLLA_REALAPP_SHOT_DIR"]
-async fn real_app_quit_layout_ipc_failure_stays_open_and_keyboard_cancel_works() {
+async fn real_app_quit_layout_ipc_failure_is_said_and_quit_anyway_ends_the_app() {
     let (app, data, shots) = launch("quit_layout_ipc_failure_visual").await;
     let report = data.path().join("key.json");
     let control = keyboard_focus_control(&app, &report, &shots).await;
@@ -508,7 +523,35 @@ async fn real_app_quit_layout_ipc_failure_stays_open_and_keyboard_cancel_works()
     .await;
     capture(&app, &shots, "quit-layout-ipc-failed", "body").await;
     quit_focus_stays_inside(&app, &report).await;
-    // The retained Quit button is the retry; no failed save may remove it.
+    // Cancel keeps the app; nothing quit.
+    keyboard_button(
+        &app,
+        &report,
+        "[data-testid=\"quit-ask\"]",
+        "Cancel",
+        &control,
+    )
+    .await;
+    app.until_ok(
+        "Cancel clears the question and quits nothing",
+        WAIT,
+        "const done = arguments[arguments.length - 1];
+         done({ ok: !document.querySelector('[data-testid=\"quit-ask\"]')
+           && window.__exitFault.quits === 0 });",
+    )
+    .await;
+    // Asked again, a layout write that never answers holds the quit only
+    // for its bound, then is said, and Quit anyway ends the app.
+    app.native_input(&report, serde_json::json!({ "kind": "quit_menu_item" }))
+        .await;
+    app.until_ok(
+        "Quit question, asked again",
+        WAIT,
+        "const done = arguments[arguments.length - 1];
+         done({ ok: !!document.querySelector('[data-testid=\"quit-ask\"]')
+           && !document.querySelector('[data-testid=\"quit-not-saved\"]') });",
+    )
+    .await;
     keyboard_button(
         &app,
         &report,
@@ -519,30 +562,51 @@ async fn real_app_quit_layout_ipc_failure_stays_open_and_keyboard_cancel_works()
     .await;
     pending(&app).await;
     app.until_ok(
-        "retry clears the old quit error",
+        "the unanswered layout write said once the bound passes",
         WAIT,
         "const done = arguments[arguments.length - 1];
-         done({ ok: !document.querySelector('[data-testid=\"quit-ask\"] [role=\"alert\"]') });",
-    )
-    .await;
-    keyboard_button(
-        &app,
-        &report,
-        "[data-testid=\"quit-ask\"]",
-        "Cancel",
-        &control,
-    )
-    .await;
-    reject(&app).await;
-    app.until_ok(
-        "Cancel clears the question despite the late rejection",
-        WAIT,
-        "const done = arguments[arguments.length - 1];
-         done({ ok: !document.querySelector('[data-testid=\"quit-ask\"]')
+         const error = document.querySelector('[data-testid=\"quit-not-saved\"]');
+         done({ ok: !!error && error.getAttribute('role') === 'alert'
+           && error.textContent.includes('The window layout. No answer within 5 s.')
            && window.__exitFault.quits === 0 });",
     )
     .await;
-    drop(app.end().await);
+    capture(&app, &shots, "quit-layout-ipc-unanswered", "body").await;
+    keyboard_focus_button(
+        &app,
+        &report,
+        "[data-testid=\"quit-ask\"]",
+        "Quit anyway",
+        &control,
+    )
+    .await;
+    // Return ends this WebView, so its invoke callback may never arrive.
+    // The owned app's exit below, not that callback, proves activation.
+    let sent = app
+        .try_run_async_with(
+            "const done = arguments[arguments.length - 1];
+             window.__TAURI_INTERNALS__.invoke('plugin:event|emit',
+               { event: 'wdio-native-input', payload: { input: arguments[0], report: arguments[1] } })
+               .then(() => done({ ok: true }), (e) => done({ ok: false, error: String(e) }));",
+            serde_json::json!([
+                { "kind": "key", "chars": "\r", "key_code": 36, "window": "main" },
+                report.display().to_string()
+            ]),
+        )
+        .await;
+    if let Ok(answer) = &sent {
+        assert_eq!(answer["ok"], true, "native Return: {answer}");
+    }
+    println!("exit visual: final native Return acknowledgement: {sent:?}");
+    let mut app = app.end().await;
+    let deadline = std::time::Instant::now() + WAIT;
+    while app.alive() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "Quit anyway did not end the app within {WAIT:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

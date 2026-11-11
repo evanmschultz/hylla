@@ -244,7 +244,7 @@ impl MarkupStore {
                     id: id.to_owned(),
                     meta,
                     copies: Vec::new(),
-                })
+                });
             }
             Err(e) => return Err(io("list", &dir, &e)),
         };

@@ -2,6 +2,8 @@ import "../../styles/globals.css";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Spinner } from "@/components/ui/spinner";
+import { startDeviceDrafts } from "@/lib/fieldDraft";
+import { createHyllaClient } from "@/lib/hylla";
 import { VIEW_NAME } from "@/lib/viewNames";
 import { useWorkingFolder } from "@/lib/workingFolder";
 import { paintStoredTheme } from "@/modules/theme/fastPath";
@@ -26,6 +28,9 @@ import ReactDOM from "react-dom/client";
  */
 
 const KanbanBoard = React.lazy(() => import("./KanbanPage"));
+
+// The board's kept words come from the devserver's recovery store here.
+startDeviceDrafts(createHyllaClient());
 
 /**
  * Catches lazy-chunk load rejection + render crashes below the Suspense

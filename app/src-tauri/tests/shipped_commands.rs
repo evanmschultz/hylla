@@ -265,19 +265,24 @@ fn invoked_by_frontend(dir: &Path) -> BTreeSet<String> {
     found
 }
 
+/// Recovery stays local to each host, with the same commands served by both.
+const HOST_LOCAL_RECOVERY: [&str; 3] = [
+    "hylla_recovery_load",
+    "hylla_recovery_write",
+    "hylla_recovery_delete",
+];
+
 /// What the desktop UI and the phone running it both need present: every
 /// literal the frontend invokes and every command the RPC table dispatches,
-/// less what the phone's own binary serves. The exclusion is derived from the
-/// PHONE crate, never from this one: asking what THIS crate defines would
-/// subtract a command deleted from it, so deleting one would excuse itself
-/// while every caller broke at runtime.
+/// less phone-only commands. The exclusion is derived from the PHONE crate,
+/// never this one: deleting a desktop command must not excuse its callers.
 fn required(root: &Path, phone_defined: &BTreeSet<String>) -> BTreeSet<String> {
     let mut want = invoked_by_frontend(&root.join("../src"));
     want.extend(rpc_dispatched(&root.join("src/modules/remote/rpc")));
-    want.difference(phone_defined)
+    want.into_iter()
+        .filter(|c| !phone_defined.contains(c) || HOST_LOCAL_RECOVERY.contains(&c.as_str()))
         .filter(|c| !NOT_A_TAURI_COMMAND.contains(&c.as_str()))
         .filter(|c| !CHAT_ONLY_UNSERVED.contains(&c.as_str()))
-        .cloned()
         .collect()
 }
 
@@ -393,15 +398,38 @@ fn the_shipped_handler_holds_what_the_desktop_and_the_phone_call_and_names_the_r
     let required = required(&root, &phone_defined);
     let named: BTreeSet<String> = NO_CALLER_YET.iter().map(|s| (*s).to_owned()).collect();
 
-    // `required` subtracts every name the phone defines, so a name defined by
-    // BOTH crates would subtract the DESKTOP's obligation too: deleting it
-    // here would excuse itself, which is the hole this lock exists to close.
-    assert!(
-        defined.is_disjoint(&phone_defined),
-        "both crates define {:?}; the phone-side subtraction would excuse \
-         deleting the desktop's copy, so these names must not collide",
-        defined.intersection(&phone_defined).collect::<Vec<_>>()
+    // Recovery is local to each host. Its shared names must not subtract
+    // the desktop obligation, even if a desktop definition is deleted.
+    let shared: BTreeSet<String> = HOST_LOCAL_RECOVERY
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+    assert_eq!(
+        defined
+            .intersection(&phone_defined)
+            .cloned()
+            .collect::<BTreeSet<_>>(),
+        shared,
+        "only host-local recovery commands may share names"
     );
+    let phone_registered: BTreeSet<String> =
+        self::registered(&read(&root.join("../../mobile/src-tauri/src/lib.rs")))
+            .into_iter()
+            .collect();
+    for command in HOST_LOCAL_RECOVERY {
+        assert!(
+            required.contains(command),
+            "desktop obligation lost: {command}"
+        );
+        assert!(
+            registered.contains(command),
+            "desktop recovery not registered: {command}"
+        );
+        assert!(
+            phone_registered.contains(command),
+            "phone recovery not registered: {command}"
+        );
+    }
     assert!(
         required.contains("pty_write") && required.contains("pty_open"),
         "the frontend scan reads no typing commands, so it proves nothing"

@@ -12,6 +12,7 @@ pub mod notices;
 pub mod pair_approval;
 pub mod phone_link;
 pub mod quit_guard;
+pub mod recovery;
 pub mod refusal;
 pub mod settings_cmds;
 pub mod settings_groups;
@@ -2424,6 +2425,10 @@ pub fn run() {
     let remote_root = data_dirs.root.path.clone();
     let drops = remote_root.as_std_path().join("drops");
     let holding = file_drop::Holding(drops.clone());
+    let recovery = recovery::RecoveryState::open(remote_root.as_std_path());
+    if let Err(e) = &recovery.0 {
+        log::error!("recovery store: not opened, so no box keeps its words: {e}");
+    }
     pty::ids::install(remote_root.as_std_path());
     pty::shell_init::install(data_dirs.shell_integration().path.as_std_path());
     // Not a refusal: the app runs without it, and each terminal says why it
@@ -2605,6 +2610,7 @@ pub fn run() {
             }
         })
         .manage(shell::ShellState::default())
+        .manage(recovery)
         .manage(fs::watch::FsWatchState::default())
         .manage(history::HistoryState::default())
         .manage(lsp::LspState::default())
@@ -2862,6 +2868,9 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         app_store::hylla_app_store_get,
         app_store::hylla_app_store_set,
         app_store::hylla_app_store_delete,
+        recovery::hylla_recovery_load,
+        recovery::hylla_recovery_write,
+        recovery::hylla_recovery_delete,
         settings_cmds::hylla_ui_layout_get,
         settings_cmds::hylla_ui_layout_set,
         settings_cmds::hylla_ui_layout_reset,

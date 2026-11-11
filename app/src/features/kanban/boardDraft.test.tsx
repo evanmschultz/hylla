@@ -1,7 +1,16 @@
 // @vitest-environment jsdom
 
-import { useFieldDraft } from "@/lib/fieldDraft";
-import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
+import type { RecoveryLoaded } from "@/lib/deviceDrafts";
+import {
+  deviceDrafts,
+  fieldPlace,
+  startDeviceDrafts,
+  useFieldDraft,
+} from "@/lib/fieldDraft";
+import {
+  MemoryRecoveryStore,
+  stubDraftStorage,
+} from "@/lib/fieldDraft.test-support";
 import type { DraftTarget, HyllaClient, LinkRequest } from "@/lib/hylla";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import {
@@ -13,11 +22,21 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { type ReactElement, useState } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   type BoardDraft,
   DraftConflict,
   flushBoardDrafts,
+  type UnsavedDraft,
+  unsavedBoardDrafts,
   useBoardDraft,
 } from "./boardDraft";
 import { DraftBoard } from "./boardDraft.test-support";
@@ -590,6 +609,101 @@ describe("a comment draft on the board (DL-738)", () => {
     expect(board.read(TARGET)?.text).toBe("First words, then more");
   });
 
+  it("a quit's flush says nothing is left once the board holds the words", async () => {
+    const { board, d } = setUp();
+    render(<Box client={d.client} />);
+    await waitFor(() => expect(d.calls("hylla_draft_get")).toHaveLength(1));
+    fireEvent.change(box(), { target: { value: "Words to keep" } });
+    let left!: UnsavedDraft[];
+    await act(async () => {
+      left = await flushBoardDrafts();
+    });
+    expect(left).toEqual([]);
+    expect(board.read(TARGET)?.text).toBe("Words to keep");
+    expect(unsavedBoardDrafts()).toEqual([]);
+  });
+
+  it("a quit's flush on a board that cannot be reached names the box and why, and the words stay here", async () => {
+    const { board, d } = setUp();
+    render(<Box client={d.client} />);
+    await waitFor(() => expect(d.calls("hylla_draft_get")).toHaveLength(1));
+    board.away = true;
+    fireEvent.change(box(), { target: { value: "Typed with the board away" } });
+    let left!: UnsavedDraft[];
+    await act(async () => {
+      left = await flushBoardDrafts();
+    });
+    expect(left).toEqual([
+      {
+        id: `${TARGET.card_id}|`,
+        what: "A draft",
+        // The client's own words for the failure follow the colon.
+        why: expect.stringMatching(/^The board did not take it: \S/),
+      },
+    ]);
+    expect(board.read(TARGET)).toBeUndefined();
+    expect(typed()).toBe("Typed with the board away");
+    // Each round tried once: an unreachable board costs no long wait.
+    expect(d.calls("hylla_draft_save")).toHaveLength(3);
+  });
+
+  it("a quit's flush never writes over another device's newer draft, and says so", async () => {
+    const { board, d } = setUp();
+    render(<Box client={d.client} />);
+    await waitFor(() => expect(d.calls("hylla_draft_get")).toHaveLength(1));
+    fireEvent.change(box(), { target: { value: "First words" } });
+    await waitFor(() => expect(board.read(TARGET)?.text).toBe("First words"));
+    // The other device writes on, and this one types before it hears.
+    board.put(TARGET, "The other device's newer words");
+    fireEvent.change(box(), { target: { value: "First words, then mine" } });
+    let left!: UnsavedDraft[];
+    await act(async () => {
+      left = await flushBoardDrafts();
+    });
+    expect(board.read(TARGET)?.text).toBe("The other device's newer words");
+    expect(typed()).toBe("First words, then mine");
+    expect(left).toEqual([
+      {
+        id: `${TARGET.card_id}|`,
+        what: "A draft",
+        why: "It changed on another device. The board keeps the other device's text; yours was not written over it.",
+      },
+    ]);
+  });
+
+  it("a save whose answer never comes is named as unanswered, read at any moment", async () => {
+    const board = new DraftBoard();
+    const answers = board.answers();
+    const d = desktop({
+      ...answers,
+      hylla_draft_save: () => new Promise(() => {}),
+    });
+    render(<Box client={d.client} />);
+    await waitFor(() => expect(d.calls("hylla_draft_get")).toHaveLength(1));
+    fireEvent.change(box(), { target: { value: "Its answer is lost" } });
+    let ended = false;
+    void flushBoardDrafts().then(() => {
+      ended = true;
+    });
+    await waitFor(() => expect(d.calls("hylla_draft_save")).toHaveLength(1));
+    await act(() => new Promise((r) => setTimeout(r, 0)));
+    expect(ended).toBe(false);
+    expect(unsavedBoardDrafts()).toEqual([
+      {
+        id: `${TARGET.card_id}|`,
+        what: "A draft",
+        why: "The board had not answered its save.",
+      },
+    ]);
+  });
+
+  it("a box that keeps nothing on the board, or holds no words, is never named", async () => {
+    const { d } = setUp();
+    render(<Box client={d.client} target={null as unknown as DraftTarget} />);
+    fireEvent.change(box(), { target: { value: "Only on this device" } });
+    expect(unsavedBoardDrafts()).toEqual([]);
+  });
+
   it("says in plain words when the card was deleted, keeps the text, and stops trying", async () => {
     const { board, d } = setUp();
     render(<Box client={d.client} />);
@@ -617,4 +731,130 @@ describe("a comment draft on the board (DL-738)", () => {
     expect(typed()).toBe("Words for a card, more still");
     expect(screen.queryByTestId("draft-clash")).toBe(null);
   }, 10_000);
+
+  it("saves words typed while this device's drafts were closed, never an empty box over the board's copy", async () => {
+    // The page says on the console that the drafts did not open.
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    onTestFinished(() => logged.mockRestore());
+    const { board, d } = setUp();
+    const view = stubDraftStorage();
+    render(<Box client={d.client} />);
+    await waitFor(() => expect(d.calls("hylla_draft_get")).toHaveLength(1));
+    fireEvent.change(box(), { target: { value: "Half an answer" } });
+    await waitFor(() =>
+      expect(board.read(TARGET)?.text).toBe("Half an answer"),
+    );
+    // Emptied, and the app gone before the board copy followed: this device
+    // keeps the box's place with the board, and no words.
+    fireEvent.change(box(), { target: { value: "" } });
+    cleanup();
+    expect(await deviceDrafts().flush()).toEqual([]);
+
+    // Relaunched with drafts that do not open at first, and no board.
+    const later = new ClosedAtFirst();
+    for (const [k, r] of view.recovery.records) later.records.set(k, r);
+    later.epoch = view.recovery.epoch;
+    const drafts = startDeviceDrafts(later, () => null);
+    board.away = true;
+    render(<Box client={d.client} />);
+    await act(() => drafts.load());
+    expect(drafts.loadStatus()).toBe("failed");
+    fireEvent.change(box(), { target: { value: "Typed while closed" } });
+
+    later.open = true;
+    await act(() => drafts.retry());
+    expect(typed()).toBe("Typed while closed");
+    board.away = false;
+    await waitFor(
+      () => expect(board.read(TARGET)?.text).toBe("Typed while closed"),
+      { timeout: 6000 },
+    );
+    expect(d.calls("hylla_draft_clear")).toHaveLength(0);
+    expect(typed()).toBe("Typed while closed");
+    expect(await drafts.flush()).toEqual([]);
+    expect(later.body(fieldPlace(KEY).box)?.text).toBe("Typed while closed");
+  }, 10_000);
+
+  it("keeps this device's newer words once its drafts open, never the board's older copy shown while they were closed", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    onTestFinished(() => logged.mockRestore());
+    const { board, d } = setUp();
+    const view = stubDraftStorage();
+    render(<Box client={d.client} />);
+    await waitFor(() => expect(d.calls("hylla_draft_get")).toHaveLength(1));
+    fireEvent.change(box(), { target: { value: "The board's words" } });
+    await waitFor(() =>
+      expect(board.read(TARGET)?.text).toBe("The board's words"),
+    );
+    const read = board.read(TARGET)?.version;
+    // Written on here with the board out of reach: this device keeps newer
+    // words than the board, over the version the board still holds.
+    board.away = true;
+    fireEvent.change(box(), { target: { value: "This device's newer words" } });
+    cleanup();
+    expect(await deviceDrafts().flush()).toEqual([]);
+    expect(view.recovery.body(fieldPlace(KEY).box)?.text).toBe(
+      "This device's newer words",
+    );
+
+    // Relaunched with drafts that do not open at first, and the board there:
+    // the box shows the board's copy meanwhile.
+    const later = new ClosedAtFirst();
+    for (const [k, r] of view.recovery.records) later.records.set(k, r);
+    later.epoch = view.recovery.epoch;
+    const drafts = startDeviceDrafts(later, () => null);
+    board.away = false;
+    render(<Box client={d.client} />);
+    await act(() => drafts.load());
+    expect(drafts.loadStatus()).toBe("failed");
+    await waitFor(() => expect(typed()).toBe("The board's words"));
+    // Long enough for a save typing would arm: none is made while closed.
+    await act(() => new Promise((r) => setTimeout(r, 800)));
+    expect(board.read(TARGET)?.version).toBe(read);
+
+    later.open = true;
+    await act(() => drafts.retry());
+    await waitFor(() => expect(typed()).toBe("This device's newer words"));
+    await waitFor(() =>
+      expect(board.read(TARGET)?.text).toBe("This device's newer words"),
+    );
+    const saves = d.calls("hylla_draft_save");
+    expect(
+      (saves[saves.length - 1]?.request as { base?: string } | undefined)?.base,
+    ).toBe(read);
+    expect(screen.queryByTestId("draft-clash")).toBe(null);
+    expect(typed()).toBe("This device's newer words");
+    expect(await drafts.flush()).toEqual([]);
+    expect(later.body(fieldPlace(KEY).box)?.text).toBe(
+      "This device's newer words",
+    );
+  }, 10_000);
+
+  it("saves to the board words typed while this device's drafts never open, when the board holds no copy", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    onTestFinished(() => logged.mockRestore());
+    const { board, d } = setUp();
+    stubDraftStorage();
+    // Drafts that do not open, and a board that holds nothing for this box:
+    // the board is the only place these words can be kept.
+    const closed = new ClosedAtFirst();
+    const drafts = startDeviceDrafts(closed, () => null);
+    render(<Box client={d.client} />);
+    await act(() => drafts.load());
+    expect(drafts.loadStatus()).toBe("failed");
+    await waitFor(() => expect(d.calls("hylla_draft_get")).toHaveLength(1));
+    fireEvent.change(box(), { target: { value: "Kept on the board" } });
+    await waitFor(() =>
+      expect(board.read(TARGET)?.text).toBe("Kept on the board"),
+    );
+  }, 10_000);
 });
+
+/** Drafts that cannot be opened until `open` is set, as a phone's at launch. */
+class ClosedAtFirst extends MemoryRecoveryStore {
+  open = false;
+  override async recoveryLoad(): Promise<RecoveryLoaded> {
+    if (!this.open) throw new Error("the recovery store has not opened yet");
+    return super.recoveryLoad();
+  }
+}

@@ -15,6 +15,7 @@ pub mod offline;
 pub mod phone_lock;
 pub mod push;
 pub mod question_link;
+pub mod recovery;
 
 /// Every shipped declaration into a store holding none of it, and a retired seeded retry count
 /// up to the shipped one, then the lock that store declares, then a retired unlock method moved
@@ -71,14 +72,26 @@ fn shipped<R: tauri::Runtime>(
         .plugin(opener())
         // A tapped push opens what an opened link opens, through the same route.
         .plugin(hylla_push::init(question_link::on_tapped))
-        .setup(|app| boot(app.handle(), phone_lock::STORE))
+        .setup(|app| {
+            use tauri::Manager;
+            // The unsent words typed on this phone, in its own data folder. A
+            // store that cannot open is said by every box; the boot goes on.
+            let data = app.path().app_data_dir().map_err(|e| e.to_string());
+            app.state::<recovery::RecoveryState>()
+                .open(data.as_deref().map_err(String::clone));
+            boot(app.handle(), phone_lock::STORE)
+        })
         .manage(link_identity::Secrets(std::sync::Arc::new(
             link_identity::Keychain,
         )))
         .manage(link_commands::LinkSession::default())
         .manage(question_link::Pending::default())
         .manage(markup::OpenMarkup::default())
+        .manage(recovery::RecoveryState::default())
         .invoke_handler(tauri::generate_handler![
+            recovery::hylla_recovery_load,
+            recovery::hylla_recovery_write,
+            recovery::hylla_recovery_delete,
             markup::markup_stage,
             markup::markup_open,
             markup::markup_pending,
@@ -704,6 +717,34 @@ mod tests {
         app.state::<link_identity::Secrets>();
         app.state::<link_commands::LinkSession>();
         app.state::<markup::OpenMarkup>();
+        // The setup hook opened the phone's own recovery store, under its own
+        // data directory, and handed it to the commands: without it every box
+        // on the phone says its words are not kept. A folder alone is not
+        // enough, so the managed store is asked to load and keep a box.
+        let store = app
+            .state::<recovery::RecoveryState>()
+            .store()
+            .unwrap_or_else(|e| panic!("the shipped setup left no open recovery store: {e}"));
+        let epoch = store.load().expect("the managed store loads").epoch;
+        let record = hylla_recovery::Record {
+            key: "comment/boot".into(),
+            generation: hylla_recovery::Generation { epoch, seq: 1 },
+            moved_from: None,
+            body: serde_json::json!({ "text": "typed at boot" }),
+        };
+        assert_eq!(
+            hylla_recovery::answer_write(&store, &record).expect("the managed store writes"),
+            hylla_recovery::WriteAnswer::Written
+        );
+        let kept = std::fs::read_dir(dir.join(recovery::DIR))
+            .unwrap_or_else(|e| panic!("no recovery folder under {dir:?}: {e}"))
+            .filter_map(Result::ok)
+            .any(|e| e.file_name().to_string_lossy().ends_with(".json"));
+        assert!(
+            kept,
+            "the managed store wrote outside {dir:?}/{}",
+            recovery::DIR
+        );
     }
 
     /// A cold start opens the URL before the webview listens: the shipped
@@ -783,7 +824,10 @@ mod tests {
     /// handler list is a macro, so a name can only be checked against a second
     /// copy — which at least makes dropping one a two-site edit rather than the
     /// silent deletion of a screen's only route to the phone.
-    const COMMANDS: [&str; 20] = [
+    const COMMANDS: [&str; 23] = [
+        "hylla_recovery_load",
+        "hylla_recovery_write",
+        "hylla_recovery_delete",
         "markup_stage",
         "markup_open",
         "markup_pending",

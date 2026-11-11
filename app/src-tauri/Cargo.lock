@@ -3612,6 +3612,7 @@ dependencies = [
  "hylla-llm",
  "hylla-mcp",
  "hylla-model",
+ "hylla-recovery",
  "hylla-remote-link",
  "hylla-runtime",
  "hylla-search",
@@ -3838,6 +3839,7 @@ dependencies = [
  "hylla-log",
  "hylla-model",
  "hylla-prompt",
+ "hylla-recovery",
  "hylla-runtime",
  "hylla-search",
  "hylla-settings",
@@ -4022,6 +4024,16 @@ dependencies = [
  "hylla-settings",
  "hylla-storage",
  "hylla-workflow",
+ "thiserror 2.0.20",
+]
+
+[[package]]
+name = "hylla-recovery"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
  "thiserror 2.0.20",
 ]
 
