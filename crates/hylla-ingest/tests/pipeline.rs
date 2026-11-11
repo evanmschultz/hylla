@@ -36,6 +36,14 @@ async fn embedding_store() -> SqliteStorage {
     storage
 }
 
+/// Full-ingest ordinals are declared independently of the legacy edit band.
+fn position(ordinal: i64) -> hylla_model::IngestPosition {
+    hylla_model::IngestPosition {
+        snapshot: hylla_model::IngestCount::try_from(ordinal).expect("fixture ingest count"),
+        ..testing::first_gitless_position()
+    }
+}
+
 /// Pipeline carrying the shared fixture embedding declaration, for the tests
 /// whose subject is downstream of the eligible-content declaration gate.
 fn embedding_pipeline(
@@ -43,6 +51,7 @@ fn embedding_pipeline(
     blobs: FsBlobStore,
 ) -> IngestPipeline<SqliteStorage, PdfiumDocLoader, FsBlobStore> {
     IngestPipeline::new(storage, None, blobs)
+        .with_position_request(testing::gitless_position_request())
         .with_language_servers(testing::serverless_languages())
         .with_content_embedding(testing::content_embedding_runtime())
         .with_embedding_units(testing::shipped_embedding_units())
@@ -203,7 +212,7 @@ async fn retained_caller_reversioned_target_case(route: RetainedCallerRoute) {
         Snapshot::committed(2).unwrap(),
     );
     pipeline
-        .ingest(&root, artifact.clone(), s1)
+        .ingest(&root, artifact.clone(), s1, position(1))
         .await
         .expect("seed caller and callee");
     let at_s1 = NodeQuery {
@@ -268,6 +277,7 @@ async fn retained_caller_reversioned_target_case(route: RetainedCallerRoute) {
     if matches!(route, RetainedCallerRoute::Full) {
         let pipeline =
             IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blob_store().0)
+                .with_position_request(testing::gitless_position_request())
                 .with_content_embedding(testing::content_embedding_runtime_for_model(
                     "full-route-model",
                 ))
@@ -298,13 +308,13 @@ async fn retained_caller_reversioned_target_case(route: RetainedCallerRoute) {
                         }),
                 );
         let full = pipeline
-            .ingest(&root, artifact.clone(), s2)
+            .ingest(&root, artifact.clone(), s2, position(2))
             .await
             .expect("full restatement");
         assert_eq!(full.unchanged.nodes, 0);
     } else {
         pipeline
-            .ingest(&root, artifact.clone(), s2)
+            .ingest(&root, artifact.clone(), s2, position(2))
             .await
             .expect("re-ingest changed callee");
     }
@@ -440,7 +450,7 @@ async fn open_edge_endpoint_oracle_rejects_a_closed_only_endpoint() {
     let s1 = Snapshot::committed(1).unwrap();
     let s2 = Snapshot::committed(2).unwrap();
     embedding_pipeline(source.clone(), blobs)
-        .ingest(&utf8_root(&repo), artifact, s1)
+        .ingest(&utf8_root(&repo), artifact, s1, position(1))
         .await
         .expect("real bage fixture");
     let edges: Vec<hylla_model::Edge> = source
@@ -467,7 +477,7 @@ async fn open_edge_endpoint_oracle_rejects_a_closed_only_endpoint() {
         .await
         .expect("bage nodes");
     assert!(!nodes.truncated);
-    let mut pair: Vec<_> = nodes
+    let pair: Vec<_> = nodes
         .items
         .into_iter()
         .filter(|node| node.core.id == edge.from || node.core.id == edge.to)
@@ -475,15 +485,9 @@ async fn open_edge_endpoint_oracle_rejects_a_closed_only_endpoint() {
     assert_eq!(pair.len(), 2, "both real endpoints must be present");
     for closed_only in [false, true] {
         let storage = store().await;
-        if closed_only {
-            let endpoint = pair
-                .iter_mut()
-                .find(|node| node.core.id == edge.to)
-                .expect("target endpoint");
-            endpoint.version = endpoint.version.close(s2).expect("forward close");
-        }
         storage
             .apply(ChangeSet {
+                position: position(1),
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: pair.clone(),
@@ -491,6 +495,28 @@ async fn open_edge_endpoint_oracle_rejects_a_closed_only_endpoint() {
             })
             .await
             .expect("persist the oracle control fixture");
+        if closed_only {
+            let mut endpoint = pair
+                .iter()
+                .find(|node| node.core.id == edge.to)
+                .expect("target endpoint")
+                .clone();
+            endpoint.version = endpoint.version.close(s2).expect("forward close");
+            endpoint.axes = endpoint
+                .axes
+                .close(position(2), false)
+                .expect("close fixture axes");
+            storage
+                .apply(ChangeSet {
+                    position: position(2),
+                    scope: scope.clone(),
+                    evict_file_paths: Vec::new(),
+                    nodes: vec![endpoint],
+                    edges: Vec::new(),
+                })
+                .await
+                .expect("retire only the target endpoint");
+        }
         let windows = storage
             .node_windows(&scope, &edge.to)
             .await
@@ -538,7 +564,12 @@ async fn ingest_pipeline_ingests_a_real_multi_lang_fixture_repo_with_non_zero_co
     let artifact = ArtifactRef::new("github.com/me/fixture", "main").unwrap();
 
     let report = pipeline
-        .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+        .ingest(
+            &root,
+            artifact.clone(),
+            Snapshot::committed(1).unwrap(),
+            position(1),
+        )
         .await
         .expect("first ingest succeeds");
 
@@ -578,12 +609,22 @@ async fn ingest_pipeline_rejects_a_re_ingest_at_a_non_forward_version() {
     let artifact = ArtifactRef::new("github.com/me/fixture-forward", "main").unwrap();
 
     pipeline
-        .ingest(&root, artifact.clone(), Snapshot::committed(5).unwrap())
+        .ingest(
+            &root,
+            artifact.clone(),
+            Snapshot::committed(5).unwrap(),
+            position(1),
+        )
         .await
         .expect("first ingest at committed band 5 succeeds");
 
     let err = pipeline
-        .ingest(&root, artifact.clone(), Snapshot::committed(3).unwrap())
+        .ingest(
+            &root,
+            artifact.clone(),
+            Snapshot::committed(3).unwrap(),
+            position(2),
+        )
         .await
         .expect_err("re-ingest at a lower committed band must be rejected");
 
@@ -613,12 +654,22 @@ async fn rejected_reingest_is_a_pure_no_op_against_storage() {
     let artifact = ArtifactRef::new("github.com/me/fixture-noop", "main").unwrap();
 
     let first = pipeline
-        .ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
+        .ingest(
+            &root,
+            artifact.clone(),
+            Snapshot::committed(2).unwrap(),
+            position(1),
+        )
         .await
         .expect("first ingest at committed band 2 succeeds");
 
     pipeline
-        .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+        .ingest(
+            &root,
+            artifact.clone(),
+            Snapshot::committed(1).unwrap(),
+            position(2),
+        )
         .await
         .expect_err("backward re-ingest must be rejected");
 
@@ -628,7 +679,12 @@ async fn rejected_reingest_is_a_pure_no_op_against_storage() {
     // rejected call left no intermediate state behind for the next valid
     // ingest to trip over.
     let third = pipeline
-        .ingest(&root, artifact.clone(), Snapshot::committed(3).unwrap())
+        .ingest(
+            &root,
+            artifact.clone(),
+            Snapshot::committed(3).unwrap(),
+            position(2),
+        )
         .await
         .expect("a forward ingest after a rejected backward one still succeeds");
     assert_eq!(
@@ -672,7 +728,12 @@ async fn display_name_is_preserved_through_a_reingest() {
 
     // First ingest seeds the artifact row (display_name defaults to artifact_id).
     pipeline
-        .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+        .ingest(
+            &root,
+            artifact.clone(),
+            Snapshot::committed(1).unwrap(),
+            position(1),
+        )
         .await
         .expect("first ingest seeds the artifact row");
 
@@ -692,7 +753,12 @@ async fn display_name_is_preserved_through_a_reingest() {
 
     // Re-ingest at the next committed band must NOT clobber display_name.
     pipeline
-        .ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
+        .ingest(
+            &root,
+            artifact.clone(),
+            Snapshot::committed(2).unwrap(),
+            position(2),
+        )
         .await
         .expect("re-ingest at the next band");
 
@@ -742,7 +808,7 @@ async fn every_ingested_node_window_is_dated_through_its_snapshots() {
     );
 
     pipeline
-        .ingest(&root, artifact.clone(), c1)
+        .ingest(&root, artifact.clone(), c1, position(1))
         .await
         .expect("first ingest");
     std::fs::write(
@@ -751,7 +817,7 @@ async fn every_ingested_node_window_is_dated_through_its_snapshots() {
     )
     .expect("edit lib.rs");
     pipeline
-        .ingest(&root, artifact.clone(), c2)
+        .ingest(&root, artifact.clone(), c2, position(2))
         .await
         .expect("second ingest");
 
@@ -830,6 +896,7 @@ async fn non_committed_snapshot_is_rejected_through_the_pipeline_before_any_writ
     let storage = store().await;
     let (blobs, _blob_dir) = blob_store();
     let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+        .with_position_request(testing::gitless_position_request())
         .with_language_servers(testing::serverless_languages());
 
     let repo = fixture_repo();
@@ -839,7 +906,7 @@ async fn non_committed_snapshot_is_rejected_through_the_pipeline_before_any_writ
     // Working-band snapshot (band 1, seq 5) — off a committed boundary.
     let working = Snapshot::working(1, 5).unwrap();
     let err = pipeline
-        .ingest(&root, artifact.clone(), working)
+        .ingest(&root, artifact.clone(), working, position(1))
         .await
         .expect_err("a non-committed (working-band) ingest snapshot must be rejected");
 
@@ -870,6 +937,7 @@ async fn negative_multiple_of_scale_is_rejected_through_the_pipeline() {
     let storage = store().await;
     let (blobs, _blob_dir) = blob_store();
     let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+        .with_position_request(testing::gitless_position_request())
         .with_language_servers(testing::serverless_languages());
 
     let repo = fixture_repo();
@@ -884,7 +952,7 @@ async fn negative_multiple_of_scale_is_rejected_through_the_pipeline() {
     );
 
     let err = pipeline
-        .ingest(&root, artifact.clone(), negative)
+        .ingest(&root, artifact.clone(), negative, position(1))
         .await
         .expect_err("a negative-band snapshot must be rejected");
     match err {
@@ -924,7 +992,12 @@ async fn non_committed_ingest_rejects_above_reconcile() {
 
     // Committed head at band 1 (so reconcile's head_band == 1 in a real ingest).
     pipeline
-        .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+        .ingest(
+            &root,
+            artifact.clone(),
+            Snapshot::committed(1).unwrap(),
+            position(1),
+        )
         .await
         .expect("seed committed band 1");
 
@@ -952,7 +1025,7 @@ async fn non_committed_ingest_rejects_above_reconcile() {
     // placement ABOVE reconcile keeps the sweep from running.
     let working = Snapshot::working(2, 5).unwrap();
     let err = pipeline
-        .ingest(&root, artifact.clone(), working)
+        .ingest(&root, artifact.clone(), working, position(2))
         .await
         .expect_err("non-committed ingest must be rejected");
     assert!(
@@ -981,14 +1054,23 @@ async fn non_committed_ingest_rejects_above_reconcile() {
 /// past `-1`, so the guard keeps passing). The fail-loud reject closes that.
 #[tokio::test]
 async fn polluted_meta_latest_version_is_typed_reject() {
-    let storage = store().await;
+    let storage = embedding_store().await;
     let (blobs, _blob_dir) = blob_store();
-    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
-        .with_language_servers(testing::serverless_languages());
+    let pipeline = embedding_pipeline(storage.clone(), blobs);
 
     let repo = fixture_repo();
     let root = utf8_root(&repo);
     let artifact = ArtifactRef::new("github.com/me/polluted-meta", "main").unwrap();
+
+    pipeline
+        .ingest(
+            &root,
+            artifact.clone(),
+            Snapshot::committed(1).unwrap(),
+            position(1),
+        )
+        .await
+        .expect("publish provenance before corrupting the metadata");
 
     // Seed the artifact row via a raw out-of-band upsert with a NON-committed
     // (negative) latest_version — the S2 pollution shape.
@@ -1006,7 +1088,12 @@ async fn polluted_meta_latest_version_is_typed_reject() {
     .expect("seed polluted meta");
 
     let err = pipeline
-        .ingest(&root, artifact.clone(), Snapshot::committed(0).unwrap())
+        .ingest(
+            &root,
+            artifact.clone(),
+            Snapshot::committed(0).unwrap(),
+            position(2),
+        )
         .await
         .expect_err("a polluted non-committed head must be a typed reject");
     match err {
@@ -1029,7 +1116,12 @@ async fn polluted_meta_latest_version_is_typed_reject() {
         "reject left the head untouched"
     );
     let err2 = pipeline
-        .ingest(&root, artifact.clone(), Snapshot::committed(0).unwrap())
+        .ingest(
+            &root,
+            artifact.clone(),
+            Snapshot::committed(0).unwrap(),
+            position(2),
+        )
         .await
         .expect_err("second re-ingest is the SAME typed reject, not a silent rewrite");
     assert!(matches!(err2, IngestError::NonCommittedMeta { .. }));
@@ -1062,7 +1154,12 @@ async fn reingest_refuses_and_the_open_edit_session_survives_on_disk() {
     let artifact = ArtifactRef::new("github.com/me/live-session", "main").unwrap();
 
     pipeline
-        .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+        .ingest(
+            &root,
+            artifact.clone(),
+            Snapshot::committed(1).unwrap(),
+            position(1),
+        )
         .await
         .expect("seed committed band 1");
 
@@ -1091,7 +1188,12 @@ async fn reingest_refuses_and_the_open_edit_session_survives_on_disk() {
 
     // The re-ingest a user runs without realising the session is open.
     let err = pipeline
-        .ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
+        .ingest(
+            &root,
+            artifact.clone(),
+            Snapshot::committed(2).unwrap(),
+            position(2),
+        )
         .await
         .expect_err("ingest must REFUSE while an edit session is open");
     assert!(

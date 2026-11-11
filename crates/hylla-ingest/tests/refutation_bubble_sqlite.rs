@@ -58,6 +58,8 @@ fn node(segment: &str) -> Node {
             split_label: None,
             structural_only: false,
         },
+        axes: hylla_model::AxisWindows::open(hylla_ingest::testing::first_gitless_position())
+            .expect("fixture axes"),
         version: SnapshotWindow::open(Snapshot::committed(1).expect("committed(1)")),
         enrichment: Some(Enrichment {
             algo_provenance: SmolStr::from("summarize@0.1.0"),
@@ -82,6 +84,8 @@ fn dep_edge(from: &str, to: &str, verb: &str) -> Edge {
         confidence: 0.9,
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
+        axes: hylla_model::AxisWindows::open(hylla_ingest::testing::first_gitless_position())
+            .expect("fixture axes"),
         version: SnapshotWindow::open(Snapshot::committed(1).expect("committed(1)")),
         span: None,
     }
@@ -98,6 +102,8 @@ fn contains_edge(from: &str, to: &str) -> Edge {
         confidence: 1.0,
         confidence_tier: ConfidenceTier::Extracted,
         veracity: None,
+        axes: hylla_model::AxisWindows::open(hylla_ingest::testing::first_gitless_position())
+            .expect("fixture axes"),
         version: SnapshotWindow::open(Snapshot::committed(1).expect("committed(1)")),
         span: None,
     }
@@ -141,17 +147,48 @@ async fn seed() -> SqliteStorage {
         dep_edge("citer", "refuted", "cites"),
     ];
 
-    Storage::apply(
-        &store,
-        ChangeSet {
-            scope: scope(),
-            evict_file_paths: Vec::new(),
-            nodes,
-            edges,
-        },
-    )
-    .await
-    .expect("seed apply");
+    let candidate = Snapshot::committed(1).expect("first publication");
+    let request_digest = hylla_storage::IngestDigest::new("a".repeat(64)).expect("digest");
+    store
+        .apply_ingest_candidate(hylla_storage::IngestCandidateApply {
+            position_request: hylla_ingest::testing::gitless_position_request(),
+            artifact: artifact(),
+            expected_base: None,
+            expected_mutation_epoch: store
+                .artifact_mutation_epoch(&artifact())
+                .await
+                .expect("epoch"),
+            candidate,
+            publication_mapping: None,
+            request_digest: request_digest.clone(),
+            write_digest: hylla_storage::IngestDigest::new("b".repeat(64)).expect("digest"),
+            changes: ChangeSet {
+                position: hylla_ingest::testing::first_gitless_position(),
+                scope: scope(),
+                evict_file_paths: Vec::new(),
+                nodes,
+                edges,
+            },
+            retained_summary_invalidations: Vec::new(),
+            embeddings: Vec::new(),
+            payload_version: hylla_storage::INGEST_RECEIPT_PAYLOAD_VERSION,
+            receipt_seed: vec![1],
+        })
+        .await
+        .expect("seed apply");
+    store
+        .finalize_ingest_candidate(hylla_storage::IngestFinalize {
+            artifact: artifact(),
+            candidate,
+            publication_mapping: None,
+            request_digest,
+            payload_version: hylla_storage::INGEST_RECEIPT_PAYLOAD_VERSION,
+            result_receipt: vec![1],
+            split_label: None,
+            structural_only: false,
+        })
+        .await
+        .expect("seed publish");
     store
 }
 
@@ -259,6 +296,7 @@ async fn a_lower_credibility_is_never_raised_by_the_clamp() {
     Storage::apply(
         &store,
         ChangeSet {
+            position: hylla_ingest::testing::first_gitless_position(),
             scope: scope(),
             evict_file_paths: Vec::new(),
             nodes: vec![retracted],
@@ -443,6 +481,7 @@ async fn a_dependant_with_no_summary_is_reported_not_silently_skipped() {
     Storage::apply(
         &store,
         ChangeSet {
+            position: hylla_ingest::testing::first_gitless_position(),
             scope: scope(),
             evict_file_paths: Vec::new(),
             nodes: vec![bare],
@@ -481,6 +520,7 @@ async fn a_cycle_terminates_and_flags_each_member_once() {
     Storage::apply(
         &store,
         ChangeSet {
+            position: hylla_ingest::testing::first_gitless_position(),
             scope: scope(),
             evict_file_paths: Vec::new(),
             nodes: Vec::new(),
